@@ -1,0 +1,2586 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'self' about:; base-uri 'none'; form-action 'none'">
+<title>Memora · Atlas / Offline tour</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1827;color:#f0fbff;font:14px system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
+nav{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding:12px;align-items:center}
+a{padding:8px 13px;color:#c8d6e4;text-decoration:none;border-radius:9px}
+a:hover{background:#1c3449}a[aria-current]{background:#b2f6e5;color:#073f43}
+section{position:relative;flex:1;overflow:hidden}
+iframe{border:none;position:absolute;top:50%;left:50%;transform-origin:0 0;pointer-events:none}
+footer{padding:12px 16px;text-align:center;color:#b8cbdb;font-size:12px}
+@media(max-width:680px){a{font-size:12px;padding:6px}}
+</style>
+<nav aria-label="Tour">
+<a href="#overview">01 Overview · 总览</a>
+<a href="#review">02 Review · 审核</a>
+<a href="#conflict">03 Conflicts · 冲突</a>
+<a href="#context">04 Context Lab · 上下文</a>
+</nav>
+<section><iframe title="Memora workbench snapshot" sandbox tabindex="-1"></iframe></section>
+<footer>Atlas · Read-only snapshots with synthetic data &nbsp; / &nbsp; 模拟数据，只读快照 &nbsp; · &nbsp; ← →</footer>
+<template id="appearance"><style>
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+:root {
+  color-scheme: light;
+  --ink: #142b45;
+  --text: #23394c;
+  --muted: #51677a;
+  --soft: #687c90;
+  --line: #536e861f;
+  --accent: #00747e;
+  --strong: #005b69;
+  --action: linear-gradient(135deg, #009d9e, #007383 70%, #00687b);
+  --wash: #00adbd16;
+  --hover: #ffffff79;
+  --surface: #ffffffa8;
+  --sheet: #f5fafc;
+  --edge: #ffffffed;
+  --glass: #f9fbff83;
+  --read: #ffffffbf;
+  --focus: #26a9ad;
+  --glow: #8ee9df;
+  --periwinkle: #b4bcff;
+  --sky: #b4e3ff;
+  --sand: #ffe3c5;
+  --bg: #e8f2fa;
+  --warn: #895412;
+  --warn-bg: #fff2d7;
+  --success: #146844;
+  --success-bg: #daffec;
+  --danger: #ab424e;
+  --shadow: 0 14px 46px -22px #20457944, 0 3px 10px -5px #1d416122;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --ink: #f1f7ff;
+  --text: #dee9f4;
+  --muted: #afc3d8;
+  --soft: #a2b6cd;
+  --line: #aec8e827;
+  --accent: #66e5de;
+  --strong: #9ef5ec;
+  --wash: #43dfdf1c;
+  --hover: #bddeff14;
+  --surface: #263952cf;
+  --sheet: #14263b;
+  --edge: #c9e8ff36;
+  --glass: #12253aa6;
+  --read: #122338db;
+  --glow: #115f68;
+  --periwinkle: #423f87;
+  --sky: #164164;
+  --sand: #543e50;
+  --bg: #0c1727;
+  --warn: #ffce86;
+  --warn-bg: #5c432c;
+  --success: #83efc4;
+  --success-bg: #164532;
+  --danger: #ff999f;
+  --shadow: 0 16px 45px -22px #0009;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  font:
+    14px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Segoe UI',
+    sans-serif;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+.desktop body {
+  background: color-mix(in srgb, var(--bg) 75%, transparent);
+}
+body:before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(ellipse 54% 70% at -3% 4%, var(--glow), transparent 88%),
+    radial-gradient(ellipse 44% 58% at 103% 14%, var(--periwinkle), transparent 86%),
+    radial-gradient(ellipse 54% 46% at 67% 109%, var(--glow), transparent 80%),
+    radial-gradient(ellipse 48% 56% at 0 100%, var(--sky), transparent 90%),
+    radial-gradient(ellipse 53% 80% at 35% 70%, var(--sand), transparent 80%);
+}
+#shell {
+  max-width: 1680px;
+  height: 100vh;
+  height: 100dvh;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 0 clamp(14px, 2.2vw, 42px) clamp(14px, 2vw, 36px);
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  outline-offset: 2px;
+}
+button,
+select {
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    box-shadow 0.15s,
+    transform 0.15s;
+}
+button,
+.line,
+.brand,
+.tools,
+.project,
+.rowtop,
+.meta,
+.badge,
+.search,
+nav,
+.actions,
+.strip span,
+#pager,
+.buttons,
+.sourceTitle,
+.matchHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+button {
+  padding: 7px 11px;
+  justify-content: center;
+  font-weight: 520;
+  border-radius: 11px;
+  white-space: nowrap;
+}
+button:enabled:hover,
+select:hover {
+  background-color: var(--hover);
+  color: var(--ink);
+}
+button:enabled:active {
+  transform: scale(0.97);
+}
+button:disabled {
+  opacity: 0.43;
+  cursor: default;
+}
+button:focus-visible,
+textarea:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--focus);
+}
+svg.icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  vertical-align: middle;
+}
+header {
+  height: clamp(72px, 10vh, 99px);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+.brand {
+  font-size: 23px;
+  font-weight: 690;
+  letter-spacing: -1px;
+  color: var(--ink);
+}
+.brand svg {
+  width: 39px;
+  height: 39px;
+  filter: drop-shadow(0 4px 4px #08798722);
+}
+.glass {
+  background: var(--glass);
+  border: 1px solid var(--edge);
+  box-shadow:
+    var(--shadow),
+    inset 0 1px 1px #ffffff58,
+    inset 0 -1px 2px #4295c017;
+  -webkit-backdrop-filter: blur(32px) saturate(145%);
+  backdrop-filter: blur(32px) saturate(145%);
+}
+nav.glass {
+  border-radius: 32px;
+  padding: 4px;
+  gap: 2px;
+  box-shadow:
+    0 4px 14px -5px #23477431,
+    inset 0 1px 1px #fff5;
+}
+nav button {
+  border-radius: 24px;
+  padding: 9px 21px;
+  font-size: 14px;
+  font-weight: 590;
+  color: var(--muted);
+  letter-spacing: -0.15px;
+}
+nav [aria-pressed='true'],
+nav [aria-pressed='true']:hover {
+  background: var(--surface);
+  color: var(--strong);
+  box-shadow:
+    0 3px 9px #3d607526,
+    inset 0 0 0 1px var(--edge);
+}
+.tools {
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+.tools button,
+.controls > .line > button#filters,
+.iconBtn {
+  padding: 8px;
+  border-radius: 50%;
+}
+.project {
+  padding-right: 14px;
+  border-right: 1px solid var(--line);
+  margin-right: 5px;
+  min-width: 0;
+}
+.project b {
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+main {
+  display: grid;
+  grid-template-columns: clamp(335px, 30vw, 445px) minmax(0, 1fr);
+  gap: clamp(12px, 1.45vw, 24px);
+  min-height: 0;
+  flex: 1;
+}
+.pane {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 26px;
+}
+#detail,
+#result {
+  background: var(--read);
+}
+.controls {
+  padding: 21px 21px 0;
+}
+.line,
+.rowtop,
+.matchHead {
+  justify-content: space-between;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+h1,
+h2 {
+  color: var(--ink);
+  font-weight: 630;
+  letter-spacing: -0.6px;
+}
+h1 {
+  font-size: 20px;
+}
+#total {
+  font: 500 14px var(--mono);
+  color: var(--soft);
+  margin-left: 4px;
+  letter-spacing: -0.5px;
+}
+.search {
+  padding: 9px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: var(--surface);
+  margin: 15px 0 12px;
+  color: var(--muted);
+  box-shadow: 0 1px 5px #2563860c;
+}
+.search:focus-within {
+  box-shadow: 0 0 0 2px var(--focus);
+}
+.search input {
+  min-width: 0;
+  flex: 1;
+  outline: none;
+  color: var(--ink);
+  padding: 0;
+}
+::placeholder {
+  color: var(--soft);
+}
+kbd {
+  font: 12px var(--mono);
+  border: 1px solid var(--line);
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+select {
+  min-width: 0;
+  font-size: 13px;
+  border-radius: 8px;
+  color: var(--muted);
+  padding: 6px;
+}
+#states {
+  justify-content: flex-start;
+  margin: 0 -4px;
+  padding-bottom: 12px;
+  gap: 5px;
+  color: var(--muted);
+}
+#states > * {
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+#states select {
+  width: auto;
+  max-width: 99px;
+  font-weight: 500;
+}
+#states [aria-pressed='true'],
+#filters[aria-expanded='true'] {
+  background: var(--wash);
+  color: var(--strong);
+  font-weight: 640;
+}
+#filterBar {
+  margin-bottom: 12px;
+}
+#filterBar select {
+  flex: 1;
+  background: var(--surface);
+}
+.scroll {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #7393a546 transparent;
+}
+#queue,
+#matches {
+  padding: 0 10px 10px;
+  border-top: 1px solid var(--line);
+}
+.row {
+  position: relative;
+  width: 100%;
+  text-align: left;
+  padding: 15px 13px;
+  display: block;
+  white-space: normal;
+  font-weight: 400;
+  border: 1px solid transparent;
+  border-radius: 16px;
+  margin: 5px 0;
+  color: var(--text);
+}
+
+.row[aria-current='true'],
+.row[aria-current='true']:hover {
+  background: linear-gradient(120deg, var(--surface), var(--wash)), var(--surface);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  box-shadow:
+    0 4px 14px #1c719114,
+    inset 0 0 0 1px var(--edge);
+}
+.rowtop {
+  font-size: 12px;
+  color: var(--muted);
+}
+.rowtop strong,
+.sourceTitle strong {
+  font-weight: 600;
+  color: var(--ink);
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rowtop .meta {
+  min-width: 0;
+  flex: 1;
+}
+.agent {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: #fff;
+  background: linear-gradient(135deg, #779cbc, #426586);
+  box-shadow: inset 0 1px 1px #fff5;
+}
+.agent svg {
+  width: 16px;
+  height: 16px;
+}
+.agent.codex {
+  background: linear-gradient(145deg, #4299fa, #3655be);
+}
+.agent.claude {
+  background: #c16c49;
+}
+.agent.cursor {
+  background: linear-gradient(145deg, #61737f, #182637);
+}
+.agent.qoder {
+  background: #0e866e;
+}
+.agent.pi {
+  background: #7559c9;
+}
+.agent.opencode {
+  background: #52498c;
+}
+.snippet {
+  margin: 9px 0 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  font-size: 14px;
+}
+.tag {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--accent);
+}
+.tag.preference {
+  color: light-dark(#7950ae, #cfacfa);
+}
+.tag.decision {
+  color: light-dark(#b1642c, #f7af78);
+}
+.tag.semantic {
+  color: light-dark(#3262a6, #9bc1ff);
+}
+.strip {
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+  min-height: 49px;
+}
+.strip .icon,
+.badge .icon {
+  width: 15px;
+  height: 15px;
+}
+#pager button {
+  padding: 4px;
+}
+#pager {
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.articleBody {
+  padding: clamp(22px, 3vw, 50px);
+  overflow-wrap: anywhere;
+  position: relative;
+}
+.hero {
+  position: relative;
+  isolation: isolate;
+  border-bottom: 1px solid var(--line);
+  padding: 28px clamp(22px, 3vw, 50px) 26px;
+  background: linear-gradient(115deg, transparent 10%, #6ce6cd25 55%, #8993fa3b);
+  overflow: hidden;
+  flex: none;
+}
+.hero h2 {
+  font-size: clamp(25px, 2.5vw, 34px);
+  margin: 17px 0 8px;
+  line-height: 1.28;
+  letter-spacing: -1.15px;
+}
+.hero .meta {
+  font-size: 13px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.hero .orbit {
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: 100%;
+  width: 48%;
+  z-index: -1;
+  pointer-events: none;
+}
+.badge {
+  display: inline-flex;
+  font-size: 12px;
+  line-height: 22px;
+  font-weight: 560;
+  padding: 1px 10px;
+  border-radius: 15px;
+  background: var(--surface);
+  color: var(--muted);
+  width: fit-content;
+}
+.badge.pending {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.badge.active {
+  background: var(--success-bg);
+  color: var(--success);
+}
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.id {
+  font: 12px var(--mono);
+  letter-spacing: 0.1px;
+  color: var(--muted);
+}
+h3,
+.eyebrow {
+  font-size: 13px;
+  font-weight: 590;
+  color: var(--muted);
+  letter-spacing: 0.2px;
+}
+.bodyText {
+  font-size: 16px;
+  line-height: 1.9;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 13px 0 32px;
+  color: var(--ink);
+  user-select: text;
+}
+.bodyText code {
+  font: 0.89em/1.6 var(--mono);
+  color: var(--strong);
+  background: var(--wash);
+  border-radius: 5px;
+  padding: 2px 4px;
+  white-space: pre-wrap;
+}
+.sourceBlock {
+  margin: 12px 0 24px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--hover);
+}
+details + details {
+  border-top: 1px solid var(--line);
+}
+summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  list-style: none;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary > span:nth-child(2) {
+  min-width: 0;
+  flex: 1;
+}
+summary small {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 12px;
+  margin-top: 3px;
+  color: var(--muted);
+}
+summary .agent {
+  height: 34px;
+  width: 34px;
+  border-radius: 11px;
+}
+summary .agent svg {
+  width: 21px;
+  height: 21px;
+}
+summary > .icon {
+  transition: transform 0.18s;
+  color: var(--soft);
+}
+details[open] summary > .icon {
+  transform: rotate(90deg);
+}
+.facts {
+  padding: 0 16px 14px;
+  font: 12px/1.7 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.log {
+  font-size: 13px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--muted);
+  margin: 12px 0;
+}
+.log:before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 0 0 4px var(--wash);
+  margin: 0 4px;
+}
+.log time {
+  margin-left: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.actions {
+  padding: 17px clamp(16px, 2.5vw, 36px);
+  border-top: 1px solid var(--line);
+  background: var(--hover);
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.push {
+  margin-right: auto;
+}
+.actions button,
+button.primary,
+.secondary,
+.danger {
+  min-height: 40px;
+  padding: 9px 17px;
+  border-radius: 13px;
+  font-size: 14px;
+}
+button.primary,
+button.primary:hover {
+  background: var(--action);
+  color: #fff;
+  box-shadow:
+    inset 0 1px 1px #ffffff6b,
+    0 5px 11px -4px #057f8d6a;
+}
+button.primary:hover {
+  filter: brightness(1.07);
+}
+.secondary {
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+button.danger,
+button.danger:hover {
+  color: var(--danger);
+}
+button.danger:hover {
+  background: #da4b5511;
+}
+dialog {
+  width: min(490px, 92vw);
+  border-radius: 23px;
+  background: var(--sheet);
+  padding: 24px;
+  border: 1px solid var(--edge);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+dialog::backdrop {
+  background: #0e223f3b;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+dialog h2 {
+  font-size: 20px;
+}
+dialog p {
+  margin: 12px 0;
+  color: var(--muted);
+}
+dialog .buttons {
+  margin-top: 20px;
+  justify-content: flex-end;
+}
+dialog select {
+  border: 1px solid var(--line);
+}
+#toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 12px 22px;
+  color: white;
+  background: #132d43ef;
+  box-shadow: var(--shadow);
+  border-radius: 17px;
+  z-index: 10;
+  max-width: 92vw;
+}
+.error {
+  color: var(--danger);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.empty {
+  margin: auto;
+  padding: 38px 24px;
+  text-align: center;
+  color: var(--muted);
+  max-width: 440px;
+}
+.empty > .icon {
+  width: 38px;
+  height: 38px;
+  color: var(--accent);
+  margin-bottom: 12px;
+}
+.empty h2 {
+  font-size: 18px;
+  margin-bottom: 7px;
+}
+.empty button {
+  margin: 16px auto 0;
+}
+.link {
+  padding: 3px 6px;
+  color: var(--accent);
+  font-size: 13px;
+  display: inline-flex;
+}
+#experiment {
+  margin-top: 19px;
+  font-size: 13px;
+  font-weight: 530;
+}
+textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 12px;
+  border-radius: 14px;
+  resize: vertical;
+  min-height: 80px;
+  max-height: 28vh;
+  line-height: 1.6;
+  font-weight: 400;
+  margin: 8px 0;
+  font-size: 14px;
+}
+input[type='range'] {
+  accent-color: var(--accent);
+  width: 100%;
+  cursor: pointer;
+  margin: 12px 0 18px;
+}
+#budget {
+  width: 84px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px;
+  font: 13px var(--mono);
+  text-align: right;
+}
+#experiment button {
+  width: 100%;
+}
+#matchesHeading {
+  padding: 16px 22px 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.match {
+  padding: 14px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.matchHead {
+  font-size: 12px;
+  color: var(--muted);
+}
+.match label {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+}
+input[type='checkbox'] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+}
+.meter {
+  display: flex;
+  gap: 3px;
+  margin: 14px 0 28px;
+}
+.meter span {
+  height: 21px;
+  background: var(--line);
+  border-radius: 4px;
+  flex: 1;
+}
+.meter .used {
+  background: var(--accent);
+}
+.preview {
+  font: 14px/1.85 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 18px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  margin: 10px 0;
+}
+#result .controls {
+  padding: 20px 32px 0;
+}
+#result .articleBody {
+  padding-top: 24px;
+}
+#result .actions {
+  font-size: 13px;
+  color: var(--muted);
+}
+.hint {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  margin-top: 10px;
+}
+@media (max-width: 950px) {
+  header {
+    gap: 5px;
+  }
+  .brand {
+    font-size: 20px;
+  }
+  .brand svg {
+    width: 32px;
+  }
+  nav button {
+    padding: 8px 11px;
+    font-size: 13px;
+  }
+  main {
+    grid-template-columns: 300px minmax(0, 1fr);
+  }
+  .controls {
+    padding: 16px 14px 0;
+  }
+  .actions button {
+    padding: 8px 11px;
+  }
+  .project {
+    font-size: 12px;
+  }
+  .hero .orbit {
+    right: -12%;
+  }
+}
+@media (min-width: 761px) {
+  .mobile {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  #shell {
+    padding: 0 10px 10px;
+  }
+  header {
+    grid-template-columns: 1fr 1fr;
+    height: auto;
+    padding: 9px 6px;
+    gap: 7px;
+  }
+  nav.glass {
+    grid-column: 1/-1;
+    grid-row: 2;
+    justify-self: stretch;
+  }
+  nav button {
+    flex: 1;
+  }
+  main {
+    grid-template-columns: 1fr;
+  }
+  #inbox:not(.reading) article,
+  #inbox.reading aside,
+  #lab:not(.reading) #result,
+  #lab.reading section:first-child {
+    display: none;
+  }
+  .actions {
+    padding: 12px;
+    gap: 6px;
+  }
+  .actions button {
+    font-size: 13px;
+    padding: 8px;
+  }
+  .articleBody {
+    padding: 18px;
+  }
+  .hero {
+    padding: 16px 18px;
+  }
+  .hero h2 {
+    margin-top: 12px;
+  }
+  .hero .orbit {
+    opacity: 0.66;
+    right: -4%;
+    width: 37%;
+  }
+  .bodyText {
+    font-size: 15px;
+  }
+  .tools {
+    gap: 1px;
+  }
+  .project {
+    padding-right: 6px;
+  }
+  .pane {
+    border-radius: 21px;
+  }
+}
+@media (max-height: 690px) and (min-width: 761px) {
+  header {
+    height: 60px;
+  }
+}
+@media (max-height: 690px) {
+  .hero {
+    padding-block: 15px;
+  }
+  .hero h2 {
+    margin: 9px 0 4px;
+    font-size: 24px;
+  }
+  .actions {
+    padding-block: 10px;
+  }
+  .articleBody {
+    padding-block: 18px;
+  }
+  #lab > section:first-child {
+    overflow: auto;
+  }
+  #matches {
+    flex: none;
+    overflow: visible;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.choice > input {
+  flex: none;
+  cursor: pointer;
+}
+.choice > .row {
+  min-width: 0;
+}
+.choice + .choice {
+  border-top: 1px solid var(--line);
+}
+#multiple {
+  font-size: 13px;
+  color: var(--accent);
+  padding: 6px;
+}
+#selection {
+  padding: 0 16px 10px;
+}
+#selection button {
+  font-size: 13px;
+  padding: 6px 12px;
+  min-height: 32px;
+}
+.selectedSource {
+  font-size: 13px;
+  color: var(--muted);
+  max-height: 20vh;
+  overflow: auto;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.selectedSource div {
+  padding: 6px 8px;
+  border-left: 2px solid var(--accent);
+  margin-bottom: 7px;
+}
+dialog {
+  max-height: 92vh;
+}
+.hero:before {
+  position: absolute;
+  inset: 0;
+  content: '';
+  z-index: -1;
+  background: radial-gradient(ellipse 46% 130% at var(--shine, 73%) 100%, #77dde636, transparent 85%);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hero .orbit {
+    animation: drift 14s ease-in-out infinite alternate;
+    transform-origin: 64% 50%;
+  }
+  @keyframes drift {
+    to {
+      transform: translate(-2%, 1%) rotate(-8deg);
+    }
+  }
+}
+
+.matchMeta {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+@media (max-width: 760px) {
+  #lab .controls {
+    padding: 14px 16px 0;
+  }
+  #result .actions {
+    flex-wrap: nowrap;
+    font-size: 12px;
+  }
+  .hero .meta {
+    font-size: 12px;
+  }
+}
+
+.desktop header {
+  display: none;
+}
+.desktop #shell {
+  padding-top: 20px;
+}
+#brief {
+  grid-template-columns: clamp(198px, 19vw, 242px) minmax(0, 1fr);
+  gap: clamp(18px, 2vw, 36px);
+  width: min(100%, 1200px);
+  margin: 0 auto;
+}
+#shelf {
+  display: flex;
+  flex-direction: column;
+  padding: 15px 0 7px;
+  overflow: auto;
+  min-width: 0;
+}
+.bookName {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 12px 26px;
+  font-size: 21px;
+  letter-spacing: -0.7px;
+  color: var(--ink);
+}
+.bookName strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bookName .icon {
+  color: var(--accent);
+  width: 24px;
+  height: 24px;
+}
+#shelves {
+  display: grid;
+  gap: 6px;
+}
+#shelves button {
+  padding: 12px 14px;
+  gap: 12px;
+  justify-content: flex-start;
+  border-radius: 15px;
+  color: var(--muted);
+  font-size: 15px;
+}
+#shelves button span {
+  margin-left: auto;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#shelves [aria-pressed='true'] {
+  background: var(--surface);
+  box-shadow:
+    0 4px 16px -6px #20457924,
+    inset 0 0 0 1px var(--edge);
+  color: var(--strong);
+  font-weight: 650;
+}
+#model {
+  margin-top: auto;
+  padding: 26px 6px 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+#stats summary {
+  gap: 6px;
+  padding: 10px 0;
+}
+#stats summary .icon {
+  width: 15px;
+  color: var(--muted);
+  transform: none;
+}
+#stats details[open] .icon:last-child {
+  transform: rotate(90deg);
+}
+#stats details div {
+  padding-bottom: 12px;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
+}
+#organize {
+  width: 100%;
+  background: var(--glass);
+  color: var(--strong);
+  border: 1px solid var(--edge);
+}
+#progress:not(:empty) {
+  margin-top: 10px;
+}
+#book {
+  background: var(--read);
+  --pad: clamp(20px, 3.4vw, 52px);
+}
+#bookHeading {
+  padding: 26px var(--pad) 20px;
+  border-bottom: 1px solid var(--line);
+}
+#bookHeading h1 {
+  font-size: 25px;
+  font-weight: 690;
+}
+#bookHeading span {
+  font-size: 18px;
+  color: var(--accent);
+  margin-left: 4px;
+}
+#bookHeading p {
+  font-size: 14px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+#pages {
+  padding: 0 calc(var(--pad) - 14px);
+}
+#firstRun {
+  margin: auto;
+}
+.note {
+  padding: 20px 14px 14px;
+  border-bottom: 1px solid var(--line);
+  transition: background 0.16s;
+}
+.note:last-child {
+  border-bottom: 0;
+}
+.note:has(input:checked) {
+  background: var(--wash);
+}
+.noteLine {
+  display: flex;
+  gap: 15px;
+}
+.note input[type='checkbox'],
+#pickAll {
+  width: 18px;
+  height: 18px;
+  margin: 3px 0 0;
+  cursor: pointer;
+  flex: none;
+}
+.writing {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.writing label {
+  display: block;
+}
+.writing label[for],
+#decisions label {
+  cursor: pointer;
+}
+.writing strong {
+  font-weight: 640;
+  font-size: 17px;
+  color: var(--ink);
+  display: block;
+}
+.writing label span {
+  display: block;
+  line-height: 1.78;
+  font-size: 15px;
+  margin: 5px 0 7px;
+}
+.noteTools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+  margin-left: -7px;
+  flex-wrap: wrap;
+}
+.noteTools button {
+  padding: 4px 8px;
+  gap: 4px;
+}
+.noteTools button:not(.primary):hover {
+  background: var(--wash);
+  color: var(--strong);
+}
+.noteTools button .icon {
+  width: 13px;
+}
+.noteTools button[aria-expanded='true'] .icon {
+  transform: rotate(90deg);
+}
+.noteTools button.primary {
+  margin-left: auto;
+  padding: 6px 12px;
+  min-height: 34px;
+}
+.quotes {
+  background: var(--glass);
+  border-radius: 14px;
+  margin-top: 10px;
+  padding: 2px 16px;
+}
+.quotes blockquote {
+  margin: 14px 0;
+  font-size: 14px;
+  padding-left: 12px;
+  border-left: 2px solid var(--focus);
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.quotes b {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+#decisions {
+  padding: 14px var(--pad);
+}
+#decisions label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+}
+#pickAll {
+  margin: 0;
+}
+.contrast {
+  padding: 22px 14px;
+}
+.contrast h2 {
+  font-size: 18px;
+  line-height: 1.65;
+  margin-bottom: 16px;
+}
+.contrast > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.contrast .note {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  display: flex;
+  padding: 22px;
+  min-width: 0;
+}
+.contrast .noteLine {
+  flex: 1;
+  min-width: 0;
+}
+.contrast .writing {
+  display: flex;
+  flex-direction: column;
+}
+.contrast label {
+  flex: 1;
+  margin-bottom: 12px;
+}
+@media (max-width: 960px) {
+  .contrast > div {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 760px) {
+  #brief {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 10px;
+  }
+  #shelf {
+    padding: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: 5px;
+    overflow: visible;
+    position: relative;
+  }
+  .bookName,
+  #stats,
+  #shelves .icon {
+    display: none;
+  }
+  #model {
+    padding: 0;
+    margin: 0 0 0 auto;
+  }
+  #shelves {
+    display: flex;
+    overflow: auto;
+    gap: 0;
+  }
+  #shelves button {
+    padding: 9px;
+    gap: 4px;
+    font-size: 13px;
+  }
+  #organize {
+    padding: 6px;
+    font-size: 0;
+    gap: 0;
+    width: 36px;
+    min-height: 34px;
+  }
+  #progress:not(:empty) {
+    position: absolute;
+    z-index: 2;
+    top: 84%;
+    right: 0;
+    background: var(--sheet);
+    padding: 12px;
+    border-radius: 12px;
+  }
+  #bookHeading {
+    padding: 14px 20px;
+  }
+  #bookHeading h1 {
+    font-size: 20px;
+  }
+  #bookHeading p {
+    font-size: 13px;
+  }
+  .noteLine {
+    gap: 10px;
+  }
+  nav button {
+    padding: 8px 5px;
+  }
+}
+@media (max-width: 420px) {
+  nav .icon {
+    display: none;
+  }
+  #shelves button {
+    padding: 8px 6px;
+  }
+  #shelves button span {
+    display: none;
+  }
+}
+.overview {
+  padding: 24px 14px 32px;
+}
+.overview .line {
+  display: flex;
+  align-items: center;
+}
+.overview small,
+.overview .line button {
+  color: var(--muted);
+  font-size: 13px;
+}
+.highlights {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.highlights button,
+.priority,
+.coverage {
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  padding: 16px 18px;
+}
+.highlights button {
+  display: grid;
+  justify-content: start;
+  gap: 5px;
+  color: var(--strong);
+  text-align: left;
+}
+.highlights button:first-child:not(:disabled),
+.priority {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn-bg) 80%, var(--surface));
+}
+.highlights button:last-child {
+  color: var(--success);
+}
+.highlights span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+}
+.highlights b {
+  font-size: 30px;
+  font-weight: 590;
+  letter-spacing: -1px;
+}
+.priority {
+  margin-top: 14px;
+  width: 100%;
+  text-align: left;
+  justify-content: space-between;
+}
+.priority strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 16px;
+}
+.priority small {
+  color: inherit;
+}
+.coverage {
+  margin: 16px 0 26px;
+}
+.meter {
+  height: 7px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--line);
+  display: flex;
+  margin: 13px 0 7px;
+}
+.meter i {
+  background: var(--accent);
+}
+.meter i + i {
+  background: var(--periwinkle);
+}
+.moment {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  gap: 12px;
+  text-align: left;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.moment span:nth-child(3) {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.moment:hover,
+.noteTools button[aria-pressed='true'] {
+  background: var(--wash);
+  color: var(--strong);
+}
+.highlights button:hover:not(:disabled),
+.priority:hover {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+@media (max-width: 750px) {
+  .highlights {
+    gap: 5px;
+  }
+  .highlights button {
+    padding: 9px;
+  }
+  .highlights .icon,
+  .moment small:last-child {
+    display: none;
+  }
+  .moment {
+    gap: 6px;
+    grid-template-columns: auto auto 1fr;
+  }
+}
+
+#library {
+  width: min(100%, 1230px);
+  margin: 0 auto;
+  grid-template-columns: clamp(232px, 23vw, 290px) minmax(0, 1fr);
+  gap: 24px;
+}
+header .tools {
+  grid-column: 3;
+}
+header .tools #home {
+  border-radius: 12px;
+  padding-right: 10px;
+}
+#directory {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  padding: 17px 0 10px;
+}
+#directory h1 {
+  padding-left: 10px;
+  font-size: 21px;
+}
+#projectCount {
+  font-size: 15px;
+  color: var(--accent);
+  padding-left: 4px;
+}
+#openFolder {
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  color: var(--strong);
+  font-size: 14px;
+  justify-content: start;
+  padding: 11px 13px;
+  gap: 10px;
+  margin: 20px 0 11px;
+  border-radius: 14px;
+  box-shadow: 0 2px 6px #3548660b;
+}
+#openFolder:hover,
+#folders button:hover {
+  background: var(--read);
+}
+#folders button {
+  width: 100%;
+  justify-content: start;
+  padding: 12px;
+  gap: 10px;
+  border-radius: 14px;
+  text-align: left;
+  white-space: normal;
+}
+#folders .icon {
+  color: var(--accent);
+}
+#folders button span {
+  min-width: 0;
+  flex: 1;
+}
+#folders b,
+#folders small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#folders b {
+  color: var(--ink);
+  font-size: 15px;
+}
+#folders small {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 430;
+  max-width: 100%;
+  text-align: left;
+}
+#directory > .meta {
+  padding: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+#collection {
+  background: var(--read);
+  --gutter: clamp(16px, 3vw, 38px);
+}
+.collectionHead {
+  padding: 24px var(--gutter) 0;
+  border-bottom: 1px solid var(--line);
+}
+.collectionHead h1 {
+  font-size: 25px;
+  white-space: nowrap;
+}
+.collectionHead label {
+  width: min(52%, 330px);
+  background: var(--surface);
+  margin: 0;
+  border-radius: 14px;
+}
+#views {
+  display: flex;
+  gap: 24px;
+  margin-top: 18px;
+  overflow: auto;
+}
+#views button {
+  color: var(--muted);
+  padding: 8px 0 12px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+#views button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--strong);
+  font-weight: 640;
+}
+#feed {
+  padding: 0 calc(var(--gutter) - 12px);
+}
+#feed .entry {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  flex-direction: column;
+  gap: 6px;
+  padding: 19px 38px 19px 12px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: 0;
+  width: 100%;
+  border-bottom: 1px solid var(--line);
+}
+#feed .entry:hover {
+  background: var(--wash);
+}
+#feed .entry > .icon {
+  position: absolute;
+  right: 10px;
+  top: calc(50% - 9px);
+  color: var(--soft);
+}
+.entryLabel,
+.entryLabel > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.entryLabel > span:first-child {
+  color: var(--strong);
+  font-weight: 570;
+  max-width: 80%;
+  overflow-wrap: anywhere;
+}
+.entryLabel > span + span:before {
+  content: '·';
+  color: var(--muted);
+}
+.entryLabel .icon {
+  width: 15px;
+}
+.entryLabel .active {
+  color: var(--success);
+}
+.entry strong {
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--ink);
+  font-weight: 640;
+}
+.entryText {
+  font-size: 15px;
+  line-height: 1.7;
+  font-weight: 420;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+#moreRows {
+  padding: 10px var(--gutter);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+#feed > .empty,
+#pages > .empty {
+  margin-top: clamp(0px, 10vh, 120px);
+  padding-bottom: 20px;
+}
+#chooseFirst,
+#seeAll,
+#import {
+  margin: auto;
+}
+#embed, #rescan {
+  width: 100%;
+  margin: 3px 0 8px;
+  font-size: 13px;
+}
+#backHome {
+  padding: 0;
+  margin: 0 4px 26px;
+  justify-content: flex-start;
+}
+#backHome .icon:last-child {
+  width: 17px;
+  margin-left: auto;
+}
+.note.located {
+  box-shadow: inset 3px 0 0 var(--focus);
+  background: var(--wash);
+}
+@media (max-width: 950px) {
+  #library {
+    gap: 12px;
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+  #folders button {
+    padding: 10px 6px;
+  }
+  #views {
+    gap: 17px;
+  }
+}
+@media (max-width: 760px) {
+  header .tools {
+    grid-column: 2;
+  }
+  #library {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  #directory {
+    padding: 0;
+    flex-direction: row;
+    gap: 8px;
+    align-items: center;
+  }
+  #directory > .meta,
+  #directory > .line {
+    display: none;
+  }
+  #folders {
+    display: flex;
+  }
+  #folders button {
+    flex: 0 0 160px;
+    padding: 6px;
+    background: var(--glass);
+    margin-right: 6px;
+  }
+  #folders button span {
+    max-width: 120px;
+  }
+  #openFolder {
+    margin: 0;
+    padding: 9px;
+    gap: 6px;
+  }
+  #model {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  #rescan {
+    padding: 5px;
+    width: 32px;
+    margin: 0;
+    font-size: 0;
+    gap: 0;
+  }
+  .collectionHead {
+    padding-top: 14px;
+  }
+  .collectionHead h1 {
+    font-size: 19px;
+  }
+  #views {
+    gap: 14px;
+    margin-top: 8px;
+  }
+  #views button {
+    font-size: 13px;
+    padding: 7px 0;
+  }
+  #progress:not(:empty) {
+    background: var(--sheet);
+    box-shadow: var(--shadow);
+  }
+  #book:has(#import) #shelves {
+    display: none;
+  }
+}
+.desktop #openFolder {
+  display: none;
+}
+#folderFilter {
+  margin: 20px 0 12px;
+  background: var(--surface);
+  border-radius: 13px;
+}
+#folders button .icon:last-child {
+  width: 15px;
+  color: var(--muted);
+}
+#folders button[hidden] {
+  display: none;
+}
+#folders button b {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#feed .entry:focus-visible {
+  outline-offset: -3px;
+}
+#backHome strong {
+  font-size: 18px;
+}
+#shelves[hidden] {
+  display: none;
+}
+@media (max-width: 760px) {
+  #folderFilter {
+    display: none;
+  }
+}
+
+body {
+  --dockW: min(410px, 32vw);
+  --bar: 64px;
+}
+body[data-dock] #shell,
+body:not([data-dock]) #shell {
+  padding-bottom: var(--bar);
+}
+#chatOpen,
+#dock {
+  position: fixed;
+  z-index: 5;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  border: 1px solid var(--edge);
+  box-shadow:
+    0 8px 32px #17344a29,
+    inset 0 1px 1px #ffffff50;
+  background: color-mix(in srgb, var(--sheet) 89%, transparent);
+  backdrop-filter: blur(34px) saturate(145%);
+  -webkit-backdrop-filter: blur(34px) saturate(145%);
+}
+#chatOpen {
+  height: 40px;
+  border-radius: 26px;
+  padding: 0 16px;
+  color: var(--strong);
+  gap: 10px;
+}
+#chatOpen:hover {
+  background: var(--sheet);
+}
+#dock {
+  width: min(610px, 96vw);
+  height: min(580px, 85vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: 24px;
+  padding: 12px;
+  overflow: hidden;
+}
+#dockBar,
+#chatButtons {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+#dockBar {
+  padding: 0 3px 10px 4px;
+  border-bottom: 1px solid var(--line);
+}
+#dockBar b {
+  flex: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  margin-left: 4px;
+}
+#dock button {
+  padding: 6px;
+  border-radius: 10px;
+  color: var(--muted);
+}
+#dock button:hover {
+  background: var(--wash);
+}
+#dock #chatNew {
+  font-size: 20px;
+  line-height: 18px;
+}
+#transcript {
+  padding: 16px 9px;
+}
+.question,
+.answer {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.75;
+  font-size: 15px;
+}
+.question {
+  margin: 0 0 12px auto;
+  padding: 9px 14px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--wash);
+  width: fit-content;
+  max-width: 88%;
+}
+.question small {
+  display: block;
+  color: var(--accent);
+}
+.answer {
+  margin-bottom: 24px;
+}
+.answer code {
+  font-size: 13px;
+  background: var(--wash);
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.chatError {
+  color: var(--danger);
+}
+#composer {
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--surface);
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+}
+#composer:focus-within {
+  border-color: var(--focus);
+}
+#dock #draft {
+  font-size: 15px;
+  min-height: 28px;
+  line-height: 24px;
+  padding: 2px;
+  background: none;
+  outline: none;
+  border: 0;
+  width: 100%;
+  resize: none;
+  margin: 0;
+}
+#agentName,
+.chatStatus {
+  color: var(--muted);
+  font-size: 12px;
+  margin-right: auto;
+}
+#dock #send {
+  background: var(--action);
+  color: white;
+  border-radius: 50%;
+  padding: 7px;
+}
+#dock #reference {
+  align-self: flex-start;
+  color: var(--strong);
+  background: var(--wash);
+  font-size: 12px;
+}
+.externalAgent .askNote {
+  display: none;
+}
+.externalAgent #agentName {
+  color: var(--warn);
+}
+body:is([data-dock='SingleRow'], [data-dock='TwoRow']) #dock {
+  height: auto;
+  padding: 7px;
+}
+body:is([data-dock='SingleRow'], [data-dock='TwoRow']) #transcript,
+body[data-dock='SingleRow'] #dockBar {
+  display: none;
+}
+body:is([data-dock='SingleRow'], [data-dock='TwoRow']) #composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding: 6px 10px;
+}
+body:is([data-dock='SingleRow'], [data-dock='TwoRow']) #reference {
+  grid-column: 1/-1;
+  justify-self: start;
+}
+body[data-dock='TwoRow'] #dockBar {
+  border: 0;
+  padding-bottom: 4px;
+}
+body[data-dock='SidePanel'] #dock {
+  width: calc(var(--dockW) - 14px);
+  left: auto;
+  right: 12px;
+  top: 14px;
+  transform: none;
+  height: auto;
+}
+body[data-dock='SidePanel'] #shell {
+  margin-right: var(--dockW);
+  padding: 14px;
+}
+body[data-dock='SidePanel'] #library,
+body[data-dock='SidePanel'] #brief {
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 14px;
+}
+body[data-dock='SidePanel'] #grip {
+  position: absolute;
+  left: 0;
+  top: 20px;
+  bottom: 20px;
+  width: 9px;
+  cursor: col-resize;
+}
+body[data-dock='Fullscreen'] #dock {
+  width: 100vw;
+  height: 100dvh;
+  bottom: 0;
+  border-radius: 0;
+  padding: 18px max(16px, calc(50% - 420px));
+  background: var(--sheet);
+}
+body[data-dock='Fullscreen'] #shell {
+  visibility: hidden;
+}
+@media (max-width: 650px) {
+  #dockBar {
+    gap: 0;
+  }
+  #dockBar button {
+    padding: 4px;
+  }
+  body[data-dock='SingleRow'] #agentName {
+    font-size: 10px;
+  }
+}
+.answer pre {
+  background: var(--wash);
+  font: 13px/1.6 var(--mono);
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 6px 0;
+}
+.answer hr {
+  margin: 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+.answer .subheading {
+  font-size: 16px;
+  color: var(--ink);
+}
+#draft::placeholder {
+  color: var(--muted);
+}
+body[data-dock='SingleRow'] #shell {
+  padding-bottom: 78px;
+}
+body[data-dock='TwoRow'] #shell,
+body[data-dock='SingleRow']:has(#reference:not([hidden])) #shell {
+  padding-bottom: 122px;
+}
+#dock #chatNew {
+  font-weight: 470;
+}
+#dock #send:disabled {
+  background: var(--muted);
+}
+#provider {
+  min-width: 0;
+  max-width: min(185px, 36vw);
+  padding: 4px 6px;
+  background: var(--wash);
+  color: var(--strong);
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 560;
+}
+#agentName {
+  white-space: nowrap;
+  font-size: 11px;
+}
+#agentName.connected {
+  color: var(--success);
+}
+.externalAgent #provider {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+@media (max-width: 620px) {
+  body:is([data-dock='SingleRow'], [data-dock='TwoRow']) #agentName {
+    display: none;
+  }
+  #provider {
+    max-width: 112px;
+  }
+}
+#contextMode {
+  min-width: 0;
+  flex: none;
+  font-size: 12px;
+  padding: 4px;
+  color: var(--strong);
+  background: var(--wash);
+  border-radius: 8px;
+}
+#chatButtons {
+  flex-wrap: wrap;
+}
+.refs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  margin: 6px 0 12px;
+  font-size: 12px;
+}
+#dock .refs button {
+  background: var(--wash);
+  padding: 3px 7px;
+  color: var(--strong);
+  font-family: var(--mono);
+}
+.savedChats {
+  max-height: 40vh;
+  overflow: auto;
+}
+.savedChats .line {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  gap: 12px;
+}
+.savedChats button:first-child {
+  flex: 1;
+  overflow-wrap: anywhere;
+  display: block;
+  text-align: left;
+}
+.savedChats button:hover {
+  color: var(--accent);
+}
+.savedChats small {
+  display: block;
+  color: var(--muted);
+}
+#sessionOptions {
+  display: flex;
+  gap: 6px;
+  padding: 8px 6px 0;
+}
+#sessionOptions select {
+  padding: 3px 4px;
+  max-width: 60%;
+  font-size: 12px;
+  min-width: 0;
+  color: var(--muted);
+  background: transparent;
+}
+body:is([data-dock='SingleRow'], [data-dock='TwoRow']) #sessionOptions {
+  display: none;
+}
+#dock .saveRule {
+  margin-top: 6px;
+  font-size: 12px;
+  gap: 4px;
+  color: var(--strong);
+}
+.ruleSources {
+  max-height: 24vh;
+  overflow: auto;
+  margin: 10px 0;
+}
+.ruleSources label {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 9px 0;
+  line-height: 1.5;
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+#replaceRule {
+  max-width: 100%;
+}
+@media (max-width: 620px) {
+  body:is([data-dock='SingleRow'], [data-dock='TwoRow']) #composer {
+    display: flex;
+    align-items: stretch;
+  }
+}
+
+</style></template>
+<template id="overview"><div id="shell">
+      <header>
+        <div class="brand"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InRpbGUiIHgyPSIuOCIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjZmZmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZGVmMWZmIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJmb2xkIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjMDJlN2MwIi8+PHN0b3Agb2Zmc2V0PSIuNDYiIHN0b3AtY29sb3I9IiMwMDkyYWIiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxODQxOTciLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9IndpbmciIHgxPSIuMSIgeTE9Ii44IiB4Mj0iLjk1IiB5Mj0iLjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjMTE3ZWNjIi8+PHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiM0ZDc0ZWUiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNhOTZhZjciLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNoaW5lIiB4MT0iLjgiIHkxPSIwIiB4Mj0iLjEiIHkyPSIuOCI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNjNmZmZmQiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM1M2ZiZmYiIHN0b3Atb3BhY2l0eT0iLjEiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjMiIHk9IjMiIHdpZHRoPSIxMjIiIGhlaWdodD0iMTIyIiByeD0iMzUiIGZpbGw9InVybCgjdGlsZSkiIHN0cm9rZT0id2hpdGUiIHN0cm9rZS13aWR0aD0iMyIvPgogIDxwYXRoIGQ9Ik0xOCA5NVY0M1ExOCAxOSAzOSAyOEw3MiA1NlY5MUw0MiA2NVY4MVE0MiAxMDEgMTggOTVaIiBmaWxsPSJ1cmwoI2ZvbGQpIi8+CiAgPHBhdGggZD0iTTg2IDk0VjY0TDU3IDkwUTQ4IDk3IDQzIDg4VjY0TDg5IDI3UTExMCAxNyAxMTAgNDJWODJRMTEwIDEwMCA4NiA5NFoiIGZpbGw9InVybCgjd2luZykiLz4KICA8cGF0aCBkPSJNMTggNDNRMTggMTggNDAgMjlMODUgNjZWODVRODUgMTAwIDcyIDkxTDI5IDU1UTE4IDQ2IDE4IDQzWiIgZmlsbD0idXJsKCNzaGluZSkiLz4KICA8cGF0aCBkPSJNNDQgNjRMODkgMjdRMTAyIDIwIDEwOCAzMkw1NyA3N1oiIGZpbGw9IiNhZWVjZmYiIG9wYWNpdHk9Ii4zMyIvPgo8L3N2Zz4K" width="38" height="38" alt="">Memora</div>
+        <nav class="glass" aria-label="工作台">
+          <button id="briefTab" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h4"></path></svg>项目记忆</button>
+          <button id="reviewTab" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6"></path></svg>资料库</button>
+          <button id="labTab" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10"></path></svg>上下文</button>
+        </nav>
+        <div class="tools">
+          <button id="home" class="project">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><b id="project">Atlas</b>
+          </button>
+          <button id="sync" aria-label="刷新工作台">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10A9 9 0 1 0 19 18M21 4v6h-6"></path></svg>
+          </button>
+          <button id="theme" aria-label="切换明暗外观"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"></path></svg></button>
+        </div>
+      </header>
+
+      <main id="brief">
+        <aside id="shelf">
+          <button class="bookName" id="backHome">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><strong id="bookName">Atlas</strong><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>
+          </button>
+          <div id="shelves"><button aria-pressed="true" data-shelf="today"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"></path></svg>今日<span></span></button><button aria-pressed="false" data-shelf="pending"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>整理建议<span>4</span></button><button aria-pressed="false" data-shelf="conflict"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3M10 7h11M3 17h11M18 17h3M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"></path></svg>需要确认<span>1</span></button><button aria-pressed="false" data-shelf="active"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"></path></svg>知识库<span>5</span></button><button aria-pressed="false" data-shelf="timeline"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 6v6l4 2"></path></svg>时间线<span></span></button><button aria-pressed="false" data-shelf="archive"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6"></path></svg>已归档<span>0</span></button></div>
+          <div id="model">
+            <div id="stats"><details><summary><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3"></path></svg>本机整理 · 12月17日 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></summary>
+  <div>Synthetic fixture<br>扫描 11 条，过滤 0 条，去重 0 条。<br>模型阅读 11 段节选，生成 11 条候选，最终引用 11 条原文。<br>沿用 0 组，截取长文 0 条，依据不足 0 组。</div></details></div>
+            <button id="embed"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5"></path></svg>更新向量索引</button>
+            <button id="rescan"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6"></path></svg>更新项目记录</button>
+            <button class="secondary" id="organize"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10A9 9 0 1 0 19 18M21 4v6h-6"></path></svg>重新整理</button>
+            <div id="progress" role="status"></div>
+          </div>
+        </aside>
+        <section class="glass pane" id="book">
+          <div id="bookHeading"><h1>今日变化 <span>12月17日</span></h1><p>今天有 16 条变动 · 最近整理于 12月17日 17:28</p></div>
+          <div id="pages" class="scroll"><div class="overview"><div class="highlights"><button data-shelf="conflict"><span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3M10 7h11M3 17h11M18 17h3M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"></path></svg>需要确认</span><b>1</b></button><button data-shelf="pending"><span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>整理建议</span><b>4</b></button><button data-shelf="active"><span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"></path></svg>已采纳</span><b>5</b></button></div>
+  <button class="priority" data-shelf="conflict"><div><small>待你决定</small><strong>超过 500 条记录时，应该提示拆分还是转为后台导入？</strong></div><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></button>
+  <div class="coverage"><div class="line"><b>上次整理</b><small>11 条原文被引用</small></div>
+   <div class="meter"><i style="width:100%"></i><i style="width:0%"></i></div>
+   <small>扫描 11 · 阅读 11 · 去重 0 · 过滤 0 · 沿用 0 组决定</small></div>
+   <div class="line"><b>最近变化</b><button data-shelf="timeline">查看全部 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></button></div>
+  <button class="moment" data-jump="22"><small>12月17日</small><span class="badge proposed">整理建议</span><span>异步导入策略</span><small>#22</small></button><button class="moment" data-jump="21"><small>12月17日</small><span class="badge proposed">整理建议</span><span>批量导入上限</span><small>#21</small></button><button class="moment" data-jump="20"><small>12月17日</small><span class="badge proposed">整理建议</span><span>请求追踪</span><small>#20</small></button><button class="moment" data-jump="19"><small>12月17日</small><span class="badge proposed">整理建议</span><span>测试隔离</span><small>#19</small></button><button class="moment" data-jump="18"><small>12月17日</small><span class="badge proposed">整理建议</span><span>错误信息</span><small>#18</small></button><button class="moment" data-jump="17"><small>12月17日</small><span class="badge proposed">整理建议</span><span>发布检查清单</span><small>#17</small></button></div></div>
+
+        </section>
+      </main>
+
+
+    </div><button id="chatOpen"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>问 Memora <kbd>⌘ J</kbd></button></template>
+<template id="review"><div id="shell">
+      <header>
+        <div class="brand"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InRpbGUiIHgyPSIuOCIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjZmZmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZGVmMWZmIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJmb2xkIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjMDJlN2MwIi8+PHN0b3Agb2Zmc2V0PSIuNDYiIHN0b3AtY29sb3I9IiMwMDkyYWIiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxODQxOTciLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9IndpbmciIHgxPSIuMSIgeTE9Ii44IiB4Mj0iLjk1IiB5Mj0iLjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjMTE3ZWNjIi8+PHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiM0ZDc0ZWUiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNhOTZhZjciLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNoaW5lIiB4MT0iLjgiIHkxPSIwIiB4Mj0iLjEiIHkyPSIuOCI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNjNmZmZmQiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM1M2ZiZmYiIHN0b3Atb3BhY2l0eT0iLjEiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjMiIHk9IjMiIHdpZHRoPSIxMjIiIGhlaWdodD0iMTIyIiByeD0iMzUiIGZpbGw9InVybCgjdGlsZSkiIHN0cm9rZT0id2hpdGUiIHN0cm9rZS13aWR0aD0iMyIvPgogIDxwYXRoIGQ9Ik0xOCA5NVY0M1ExOCAxOSAzOSAyOEw3MiA1NlY5MUw0MiA2NVY4MVE0MiAxMDEgMTggOTVaIiBmaWxsPSJ1cmwoI2ZvbGQpIi8+CiAgPHBhdGggZD0iTTg2IDk0VjY0TDU3IDkwUTQ4IDk3IDQzIDg4VjY0TDg5IDI3UTExMCAxNyAxMTAgNDJWODJRMTEwIDEwMCA4NiA5NFoiIGZpbGw9InVybCgjd2luZykiLz4KICA8cGF0aCBkPSJNMTggNDNRMTggMTggNDAgMjlMODUgNjZWODVRODUgMTAwIDcyIDkxTDI5IDU1UTE4IDQ2IDE4IDQzWiIgZmlsbD0idXJsKCNzaGluZSkiLz4KICA8cGF0aCBkPSJNNDQgNjRMODkgMjdRMTAyIDIwIDEwOCAzMkw1NyA3N1oiIGZpbGw9IiNhZWVjZmYiIG9wYWNpdHk9Ii4zMyIvPgo8L3N2Zz4K" width="38" height="38" alt="">Memora</div>
+        <nav class="glass" aria-label="工作台">
+          <button id="briefTab" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h4"></path></svg>项目记忆</button>
+          <button id="reviewTab" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6"></path></svg>资料库</button>
+          <button id="labTab" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10"></path></svg>上下文</button>
+        </nav>
+        <div class="tools">
+          <button id="home" class="project">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><b id="project">Atlas</b>
+          </button>
+          <button id="sync" aria-label="刷新工作台">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10A9 9 0 1 0 19 18M21 4v6h-6"></path></svg>
+          </button>
+          <button id="theme" aria-label="切换明暗外观"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"></path></svg></button>
+        </div>
+      </header>
+
+      <main id="brief">
+        <aside id="shelf">
+          <button class="bookName" id="backHome">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><strong id="bookName">Atlas</strong><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>
+          </button>
+          <div id="shelves"><button aria-pressed="false" data-shelf="today"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"></path></svg>今日<span></span></button><button aria-pressed="true" data-shelf="pending"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>整理建议<span>4</span></button><button aria-pressed="false" data-shelf="conflict"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3M10 7h11M3 17h11M18 17h3M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"></path></svg>需要确认<span>1</span></button><button aria-pressed="false" data-shelf="active"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"></path></svg>知识库<span>5</span></button><button aria-pressed="false" data-shelf="timeline"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 6v6l4 2"></path></svg>时间线<span></span></button><button aria-pressed="false" data-shelf="archive"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6"></path></svg>已归档<span>0</span></button></div>
+          <div id="model">
+            <div id="stats"><details><summary><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3"></path></svg>本机整理 · 12月17日 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></summary>
+  <div>Synthetic fixture<br>扫描 11 条，过滤 0 条，去重 0 条。<br>模型阅读 11 段节选，生成 11 条候选，最终引用 11 条原文。<br>沿用 0 组，截取长文 0 条，依据不足 0 组。</div></details></div>
+            <button id="embed"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5"></path></svg>更新向量索引</button>
+            <button id="rescan"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6"></path></svg>更新项目记录</button>
+            <button class="secondary" id="organize"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10A9 9 0 1 0 19 18M21 4v6h-6"></path></svg>重新整理</button>
+            <div id="progress" role="status"></div>
+          </div>
+        </aside>
+        <section class="glass pane" id="book">
+          <div id="bookHeading"><h1>整理建议 <span>4</span></h1><p>勾选值得保留的做法。采纳后，项目里的 Agent 才能检索到这些摘要。</p></div>
+          <div id="pages" class="scroll"><article class="note" data-note="17">
+ <div class="noteLine">
+ <input type="checkbox" id="pick17" value="17" checked="">
+ <div class="writing">
+ <label for="pick17"><strong>发布检查清单</strong><span>发布前运行支付回归测试，并把结果附在版本说明中。</span></label>
+ <div class="noteTools"><button data-cite="17" aria-expanded="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>1 条出处</button>
+ <button class="askNote" data-ask="17"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>追问</button> <button data-edit="17">修改后采纳</button><button data-reject="17">忽略</button></div>
+ <div class="quotes"><blockquote><b>项目规则 · 文档  · AGENTS.md</b><div>发布说明中要列出支付回归测试的结果。</div></blockquote></div>
+ </div></div></article><article class="note" data-note="18">
+ <div class="noteLine">
+ <input type="checkbox" id="pick18" value="18" checked="">
+ <div class="writing">
+ <label for="pick18"><strong>错误信息</strong><span>同步失败时保留草稿，并在编辑器中提供重试入口。</span></label>
+ <div class="noteTools"><button data-cite="18" aria-expanded="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>1 条出处</button>
+ <button class="askNote" data-ask="18"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>追问</button> <button data-edit="18">修改后采纳</button><button data-reject="18">忽略</button></div>
+
+ </div></div></article><article class="note" data-note="19">
+ <div class="noteLine">
+ <input type="checkbox" id="pick19" value="19">
+ <div class="writing">
+ <label for="pick19"><strong>测试隔离</strong><span>集成测试使用临时数据库，每个用例结束后清理自己的数据。</span></label>
+ <div class="noteTools"><button data-cite="19" aria-expanded="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>1 条出处</button>
+ <button class="askNote" data-ask="19"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>追问</button> <button data-edit="19">修改后采纳</button><button data-reject="19">忽略</button></div>
+
+ </div></div></article><article class="note" data-note="20">
+ <div class="noteLine">
+ <input type="checkbox" id="pick20" value="20">
+ <div class="writing">
+ <label for="pick20"><strong>请求追踪</strong><span>跨服务请求沿用同一个追踪标识，便于定位超时。</span></label>
+ <div class="noteTools"><button data-cite="20" aria-expanded="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>1 条出处</button>
+ <button class="askNote" data-ask="20"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>追问</button> <button data-edit="20">修改后采纳</button><button data-reject="20">忽略</button></div>
+
+ </div></div></article></div>
+          <div id="decisions" class="actions"><label class="push"><input type="checkbox" id="pickAll"> 全选建议</label><button id="adopt" class="primary"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"></path></svg>采纳所选 · 2</button></div>
+        </section>
+      </main>
+
+
+    </div><button id="chatOpen"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>问 Memora <kbd>⌘ J</kbd></button></template>
+<template id="conflict"><div id="shell">
+      <header>
+        <div class="brand"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InRpbGUiIHgyPSIuOCIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjZmZmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZGVmMWZmIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJmb2xkIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjMDJlN2MwIi8+PHN0b3Agb2Zmc2V0PSIuNDYiIHN0b3AtY29sb3I9IiMwMDkyYWIiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxODQxOTciLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9IndpbmciIHgxPSIuMSIgeTE9Ii44IiB4Mj0iLjk1IiB5Mj0iLjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjMTE3ZWNjIi8+PHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiM0ZDc0ZWUiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNhOTZhZjciLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNoaW5lIiB4MT0iLjgiIHkxPSIwIiB4Mj0iLjEiIHkyPSIuOCI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNjNmZmZmQiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM1M2ZiZmYiIHN0b3Atb3BhY2l0eT0iLjEiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjMiIHk9IjMiIHdpZHRoPSIxMjIiIGhlaWdodD0iMTIyIiByeD0iMzUiIGZpbGw9InVybCgjdGlsZSkiIHN0cm9rZT0id2hpdGUiIHN0cm9rZS13aWR0aD0iMyIvPgogIDxwYXRoIGQ9Ik0xOCA5NVY0M1ExOCAxOSAzOSAyOEw3MiA1NlY5MUw0MiA2NVY4MVE0MiAxMDEgMTggOTVaIiBmaWxsPSJ1cmwoI2ZvbGQpIi8+CiAgPHBhdGggZD0iTTg2IDk0VjY0TDU3IDkwUTQ4IDk3IDQzIDg4VjY0TDg5IDI3UTExMCAxNyAxMTAgNDJWODJRMTEwIDEwMCA4NiA5NFoiIGZpbGw9InVybCgjd2luZykiLz4KICA8cGF0aCBkPSJNMTggNDNRMTggMTggNDAgMjlMODUgNjZWODVRODUgMTAwIDcyIDkxTDI5IDU1UTE4IDQ2IDE4IDQzWiIgZmlsbD0idXJsKCNzaGluZSkiLz4KICA8cGF0aCBkPSJNNDQgNjRMODkgMjdRMTAyIDIwIDEwOCAzMkw1NyA3N1oiIGZpbGw9IiNhZWVjZmYiIG9wYWNpdHk9Ii4zMyIvPgo8L3N2Zz4K" width="38" height="38" alt="">Memora</div>
+        <nav class="glass" aria-label="工作台">
+          <button id="briefTab" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h4"></path></svg>项目记忆</button>
+          <button id="reviewTab" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6"></path></svg>资料库</button>
+          <button id="labTab" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10"></path></svg>上下文</button>
+        </nav>
+        <div class="tools">
+          <button id="home" class="project">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><b id="project">Atlas</b>
+          </button>
+          <button id="sync" aria-label="刷新工作台">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10A9 9 0 1 0 19 18M21 4v6h-6"></path></svg>
+          </button>
+          <button id="theme" aria-label="切换明暗外观"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"></path></svg></button>
+        </div>
+      </header>
+
+      <main id="brief">
+        <aside id="shelf">
+          <button class="bookName" id="backHome">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><strong id="bookName">Atlas</strong><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>
+          </button>
+          <div id="shelves"><button aria-pressed="false" data-shelf="today"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"></path></svg>今日<span></span></button><button aria-pressed="false" data-shelf="pending"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>整理建议<span>4</span></button><button aria-pressed="true" data-shelf="conflict"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3M10 7h11M3 17h11M18 17h3M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"></path></svg>需要确认<span>1</span></button><button aria-pressed="false" data-shelf="active"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"></path></svg>知识库<span>5</span></button><button aria-pressed="false" data-shelf="timeline"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 6v6l4 2"></path></svg>时间线<span></span></button><button aria-pressed="false" data-shelf="archive"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6"></path></svg>已归档<span>0</span></button></div>
+          <div id="model">
+            <div id="stats"><details><summary><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3"></path></svg>本机整理 · 12月17日 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></summary>
+  <div>Synthetic fixture<br>扫描 11 条，过滤 0 条，去重 0 条。<br>模型阅读 11 段节选，生成 11 条候选，最终引用 11 条原文。<br>沿用 0 组，截取长文 0 条，依据不足 0 组。</div></details></div>
+            <button id="embed"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5"></path></svg>更新向量索引</button>
+            <button id="rescan"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6"></path></svg>更新项目记录</button>
+            <button class="secondary" id="organize"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10A9 9 0 1 0 19 18M21 4v6h-6"></path></svg>重新整理</button>
+            <div id="progress" role="status"></div>
+          </div>
+        </aside>
+        <section class="glass pane" id="book">
+          <div id="bookHeading"><h1>需要确认 <span>1</span></h1><p>同一件事出现了不同做法。采纳一条会归档另一条，也可以暂时保留分歧。</p></div>
+          <div id="pages" class="scroll"><section class="contrast"><h2>超过 500 条记录时，应该提示拆分还是转为后台导入？</h2><div><article class="note" data-note="21">
+ <div class="noteLine">
+
+ <div class="writing">
+ <label><strong>批量导入上限</strong><span>单次最多导入 500 条记录，超出后提示拆分。</span></label>
+ <div class="noteTools"><button data-cite="21" aria-expanded="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>1 条出处</button>
+ <button class="askNote" data-ask="21"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>追问</button> <button class="primary" data-choose="21">采纳这一条</button></div>
+ <div class="quotes"><blockquote><b>项目规则 · 文档  · AGENTS.md</b><div>批量导入时，单个文件最多允许 500 条记录。</div></blockquote></div>
+ </div></div></article><article class="note" data-note="22">
+ <div class="noteLine">
+
+ <div class="writing">
+ <label><strong>异步导入策略</strong><span>超过 500 条的文件自动切换为后台导入任务。</span></label>
+ <div class="noteTools"><button data-cite="22" aria-expanded="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>1 条出处</button>
+ <button class="askNote" data-ask="22"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>追问</button> <button class="primary" data-choose="22">采纳这一条</button></div>
+ <div class="quotes"><blockquote><b>项目规则 · 文档  · AGENTS.md</b><div>大文件使用异步导入，不再要求用户手动拆分。</div></blockquote></div>
+ </div></div></article></div></section></div>
+
+        </section>
+      </main>
+
+
+    </div><button id="chatOpen"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>问 Memora <kbd>⌘ J</kbd></button></template>
+<template id="context"><div id="shell">
+      <header>
+        <div class="brand"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InRpbGUiIHgyPSIuOCIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjZmZmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZGVmMWZmIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJmb2xkIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjMDJlN2MwIi8+PHN0b3Agb2Zmc2V0PSIuNDYiIHN0b3AtY29sb3I9IiMwMDkyYWIiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxODQxOTciLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9IndpbmciIHgxPSIuMSIgeTE9Ii44IiB4Mj0iLjk1IiB5Mj0iLjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjMTE3ZWNjIi8+PHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiM0ZDc0ZWUiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNhOTZhZjciLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNoaW5lIiB4MT0iLjgiIHkxPSIwIiB4Mj0iLjEiIHkyPSIuOCI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNjNmZmZmQiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM1M2ZiZmYiIHN0b3Atb3BhY2l0eT0iLjEiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjMiIHk9IjMiIHdpZHRoPSIxMjIiIGhlaWdodD0iMTIyIiByeD0iMzUiIGZpbGw9InVybCgjdGlsZSkiIHN0cm9rZT0id2hpdGUiIHN0cm9rZS13aWR0aD0iMyIvPgogIDxwYXRoIGQ9Ik0xOCA5NVY0M1ExOCAxOSAzOSAyOEw3MiA1NlY5MUw0MiA2NVY4MVE0MiAxMDEgMTggOTVaIiBmaWxsPSJ1cmwoI2ZvbGQpIi8+CiAgPHBhdGggZD0iTTg2IDk0VjY0TDU3IDkwUTQ4IDk3IDQzIDg4VjY0TDg5IDI3UTExMCAxNyAxMTAgNDJWODJRMTEwIDEwMCA4NiA5NFoiIGZpbGw9InVybCgjd2luZykiLz4KICA8cGF0aCBkPSJNMTggNDNRMTggMTggNDAgMjlMODUgNjZWODVRODUgMTAwIDcyIDkxTDI5IDU1UTE4IDQ2IDE4IDQzWiIgZmlsbD0idXJsKCNzaGluZSkiLz4KICA8cGF0aCBkPSJNNDQgNjRMODkgMjdRMTAyIDIwIDEwOCAzMkw1NyA3N1oiIGZpbGw9IiNhZWVjZmYiIG9wYWNpdHk9Ii4zMyIvPgo8L3N2Zz4K" width="38" height="38" alt="">Memora</div>
+        <nav class="glass" aria-label="工作台">
+          <button id="briefTab" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h4"></path></svg>项目记忆</button>
+          <button id="reviewTab" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6"></path></svg>资料库</button>
+          <button id="labTab" aria-pressed="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10"></path></svg>上下文</button>
+        </nav>
+        <div class="tools">
+          <button id="home" class="project">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><b id="project">Atlas</b>
+          </button>
+          <button id="sync" aria-label="刷新工作台">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10A9 9 0 1 0 19 18M21 4v6h-6"></path></svg>
+          </button>
+          <button id="theme" aria-label="切换明暗外观"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"></path></svg></button>
+        </div>
+      </header>
+
+
+
+      <main id="lab" class="reading">
+        <section class="glass pane">
+          <div class="controls">
+            <div class="line">
+              <h1>上下文实验室</h1>
+              <span class="badge"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3"></path></svg>本地试算</span>
+            </div>
+            <form id="experiment">
+              <label for="task">当前任务</label>
+              <textarea rows="3" id="task" required="" maxlength="2000" placeholder="输入要交给 Agent 的任务或关键词…" style="">发布前，如何验证数据库迁移和灰度发布？</textarea>
+              <div class="line">
+                <label for="budget">上下文预算</label><span><input type="number" id="budget" min="1" max="32768" required="" value="512" style=""> B</span>
+              </div>
+              <input type="range" aria-label="调整字节预算" id="slider" min="1" max="32768" value="512" style="">
+              <button class="primary"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l14 8-14 8z"></path></svg>模拟召回</button>
+            </form>
+          </div>
+          <div id="matchesHeading" class="line"><h3>词项检索 · 4</h3><span>待审核可试算</span></div>
+          <div class="scroll" id="matches"><div class="match"><div class="matchHead">
+     <button class="link" data-inspect="12">#12 · 项目约束</button>
+     <span>已选入</span>
+
+   </div><p class="snippet">每次发布前，在预发布环境验证数据库迁移和回滚脚本。</p><div class="matchMeta">项目规则 · 82 B</div></div><div class="match"><div class="matchHead">
+     <button class="link" data-inspect="14">#14 · 操作方法</button>
+     <span>已选入</span>
+
+   </div><p class="snippet">灰度发布先开放 5% 的流量，观察 15 分钟后再扩大范围。</p><div class="matchMeta">项目规则 · 81 B</div></div><div class="match"><div class="matchHead">
+     <button class="link" data-inspect="19">#19 · 项目约束</button>
+     <span>待审核</span>
+     <label><input type="checkbox" value="19">试算</label>
+   </div><p class="snippet">集成测试使用临时数据库，每个用例结束后清理自己的数据。</p><div class="matchMeta">项目规则 · 88 B</div></div><div class="match"><div class="matchHead">
+     <button class="link" data-inspect="17">#17 · 操作方法</button>
+     <span>待审核</span>
+     <label><input type="checkbox" value="17">试算</label>
+   </div><p class="snippet">发布前运行支付回归测试，并把结果附在版本说明中。</p><div class="matchMeta">项目规则 · 79 B</div></div></div>
+        </section>
+        <section id="result" class="glass pane"><div class="hero"><svg class="orbit" viewBox="50 0 350 180" preserveAspectRatio="xMaxYMid meet" aria-hidden="true"><defs><linearGradient id="prism10" gradientUnits="userSpaceOnUse" x1="-80" y1="-40" x2="94" y2="36"><stop stop-color="#009997"></stop><stop offset=".35" stop-color="#00cacf"></stop><stop offset=".65" stop-color="#6596ef"></stop><stop offset="1" stop-color="#945eea"></stop></linearGradient></defs><g fill="none" stroke="url(#prism10)" stroke-width="1.24" opacity=".74" transform="translate(50 17) scale(.80)"><ellipse rx="85" ry="44" transform="translate(282 88) rotate(0)"></ellipse><ellipse rx="86.91231645561038" ry="43.9094485977772" transform="translate(281.8754918219436 90.01855625869985) rotate(2.7)"></ellipse><ellipse rx="88.8029875441521" ry="43.63881933566437" transform="translate(281.50337658653854 92.01426462993834) rotate(5.4)"></ellipse><ellipse rx="90.65061290084898" ry="43.19117544605736" transform="translate(280.88786623832885 93.96453583978504) rotate(8.100000000000001)"></ellipse><ellipse rx="92.4342793923471" ry="42.57158377669372" transform="translate(280.03592769295386 95.84729491414416) rotate(10.8)"></ellipse><ellipse rx="94.13379783090856" ry="41.787057439381755" transform="translate(278.95720397914994 97.64123104373682) rotate(13.5)"></ellipse><ellipse rx="95.729931494319" ry="40.846476429112" transform="translate(277.663905090029 99.32603879955894) rotate(16.200000000000003)"></ellipse><ellipse rx="97.2046138649088" ry="39.760487112057476" transform="translate(276.17066977907905 100.88264796851483) rotate(18.900000000000002)"></ellipse><ellipse rx="98.54115312311666" ry="38.541381720150454" transform="translate(274.4943998652069 102.29343940773425) rotate(21.6)"></ellipse><ellipse rx="99.72442108094806" ry="37.202959216227754" transform="translate(272.6540689223132 103.54244447433406) rotate(24.3)"></ellipse><ellipse rx="100.7410244168046" ry="35.76036910460148" transform="translate(270.67050751882704 104.61552577329375) rotate(27)"></ellipse><ellipse rx="101.57945627349054" ry="34.22993995495168" transform="translate(268.5661674380586 105.50053717757335) rotate(29.700000000000003)"></ellipse><ellipse rx="102.23022650346945" ry="32.6289945804663" transform="translate(266.36486754814115 106.18746130921775) rotate(32.400000000000006)"></ellipse><ellipse rx="102.68596908713516" ry="30.97565396221304" transform="translate(264.0915241980429 106.66852292530933) rotate(35.1)"></ellipse><ellipse rx="102.94152550823722" ry="29.288632139108756" transform="translate(261.77186919127456 106.93827692536152) rotate(37.800000000000004)"></ellipse><ellipse rx="102.99400314274092" ry="27.587024385111267" transform="translate(259.432158529528 106.9936699840043) rotate(40.5)"></ellipse><ellipse rx="102.84280800022253" ry="25.890091071240274" transform="translate(257.09887522295537 106.83407511134601) rotate(43.2)"></ellipse><ellipse rx="102.4896514472026" ry="24.217039658876978" transform="translate(254.79842953095584 106.46129874982498) rotate(45.900000000000006)"></ellipse><ellipse rx="101.93853083631616" ry="22.586807291943927" transform="translate(252.5568600264229 105.8795603272226) rotate(48.6)"></ellipse><ellipse rx="101.19568426057688" ry="21.017846448787967" transform="translate(250.39953886708346 105.09544449727561) rotate(51.300000000000004)"></ellipse><ellipse rx="100.2695199448685" ry="19.527916079956643" transform="translate(248.35088460994038 104.11782660847231) rotate(54)"></ellipse><ellipse rx="99.1705210738755" ry="18.13388059596397" transform="translate(246.43408581945044 102.95777224464638) rotate(56.7)"></ellipse><ellipse rx="97.91112713369913" ry="16.85151898028792" transform="translate(244.67083859789588 101.62841197446019) rotate(59.400000000000006)"></ellipse><ellipse rx="96.50559311024358" ry="15.695346188235519" transform="translate(243.08110100882385 100.14479272747934) rotate(62.1)"></ellipse><ellipse rx="94.96982813809585" ry="14.678448853248291" transform="translate(241.6828671732164 98.52370747910118) rotate(64.80000000000001)"></ellipse><ellipse rx="93.32121542622001" ry="13.8123371602762" transform="translate(240.4919635953798 96.78350517212111) rotate(67.5)"></ellipse><ellipse rx="91.57841549871388" ry="13.10681456285427" transform="translate(239.52187002392463 94.94388302642021) rotate(70.2)"></ellipse><ellipse rx="89.76115497773117" ry="12.569866818544552" transform="translate(238.78356687549876 93.02566358760512) rotate(72.9)"></ellipse><ellipse rx="87.89000329931926" ry="12.207571598743002" transform="translate(238.28541094827162 91.05055903817032) rotate(75.60000000000001)"></ellipse><ellipse rx="85.9861398895096" ry="12.02402969597107" transform="translate(238.03304083196022 89.0409254389268) rotate(78.30000000000001)"></ellipse><ellipse rx="84.0711144359771" ry="12.02131860731159" transform="translate(238.02931308505345 87.01950968242026) rotate(81)"></ellipse><ellipse rx="82.16660296873542" ry="12.199469019374522" transform="translate(238.27426990163997 85.00919202255405) rotate(83.7)"></ellipse><ellipse rx="80.29416251077312" ry="12.556464460957502" transform="translate(238.76513863381658 83.03272709470497) rotate(86.4)"></ellipse><ellipse rx="78.47498707572109" ry="13.088264127332723" transform="translate(239.49636317508248 81.11248635770559) rotate(89.10000000000001)"></ellipse><ellipse rx="76.72966777439596" ry="13.7888486178137" transform="translate(240.45966684949383 79.27020487297351) rotate(91.80000000000001)"></ellipse><ellipse rx="75.07795974555545" ry="14.650288068901853" transform="translate(241.64414609474005 77.5267352869752) rotate(94.5)"></ellipse><ellipse rx="73.5385585489588" ry="15.66283191181893" transform="translate(243.03639387875103 75.90181180167873) rotate(97.2)"></ellipse><ellipse rx="72.12888855172295" ry="16.815019238466398" transform="translate(244.6206514528913 74.41382680459645) rotate(99.9)"></ellipse><ellipse rx="70.86490570321303" ry="18.09380852658785" transform="translate(246.37898672405828 73.07962268672486) rotate(102.60000000000001)"></ellipse><ellipse rx="69.76091693084379" ry="19.48472525578493" transform="translate(248.29149722670428 71.91430120477956) rotate(105.30000000000001)"></ellipse><ellipse rx="68.82941820103729" ry="20.97202574353215" transform="translate(250.3365353973567 70.93105254553936) rotate(108)"></ellipse><ellipse rx="68.08095307831259" ry="22.53887534674298" transform="translate(252.4909536017716 70.14100602710774) rotate(110.7)"></ellipse><ellipse rx="67.52399338346692" ry="24.167539011837036" transform="translate(254.73036614127594 69.55310412699285) rotate(113.4)"></ellipse><ellipse rx="67.16484330166898" ry="25.839582016486382" transform="translate(257.0294252726688 69.17400126287282) rotate(116.10000000000001)"></ellipse><ellipse rx="67.0075680258582" ry="27.536078630860057" transform="translate(259.36210811743257 69.00798847173922) rotate(118.80000000000001)"></ellipse><ellipse rx="67.05394774312953" ry="29.237826336545826" transform="translate(261.7020112127505 69.05694483997006) rotate(121.50000000000001)"></ellipse><ellipse rx="67.30345748492877" ry="30.925563178421275" transform="translate(264.02264937032925 69.32031623409148) rotate(124.2)"></ellipse><ellipse rx="67.75327306913238" ry="32.580185789284535" transform="translate(266.2977554602662 69.79512157297307) rotate(126.9)"></ellipse><ellipse rx="68.39830306675397" ry="34.182965619440225" transform="translate(268.5015777267303 70.47598657046252) rotate(129.60000000000002)"></ellipse><ellipse rx="69.23124643144848" ry="35.715760923753955" transform="translate(270.6091712701617 71.35520456652895) rotate(132.3)"></ellipse><ellipse rx="70.24267513951025" ry="37.16122210670995" transform="translate(272.5966803967262 72.42282375837193) rotate(135)"></ellipse><ellipse rx="71.42114090496887" ry="38.50298810118632" transform="translate(274.4416086391312 73.6667598441338) rotate(137.70000000000002)"></ellipse><ellipse rx="72.75330476188257" ry="39.725871558151205" transform="translate(276.1230733924579 75.07293280420939) rotate(140.4)"></ellipse><ellipse rx="74.22408804709715" ry="40.81603075113172" transform="translate(277.6220422828061 76.62542627193588) rotate(143.10000000000002)"></ellipse><ellipse rx="75.81684307450732" ry="41.76112624968155" transform="translate(278.92154859331214 78.30666768975772) rotate(145.8)"></ellipse><ellipse rx="77.51354156897189" ry="42.55046058847218" transform="translate(280.00688330914926 80.09762721169255) rotate(148.5)"></ellipse><ellipse rx="79.29497872701302" ry="43.17509935110359" transform="translate(280.8657616077674 81.97803310073597) rotate(151.20000000000002)"></ellipse><ellipse rx="81.14099059455164" ry="43.62797229809591" transform="translate(281.4884619098819 83.92660118313783) rotate(153.9)"></ellipse><ellipse rx="83.03068230119703" ry="43.903953394401775" transform="translate(281.8679359173024 85.92127576237465) rotate(156.60000000000002)"></ellipse><ellipse rx="84.94266456772351" ry="43.99991883061401" transform="translate(281.99988839209425 87.93947926593037) rotate(159.3)"></ellipse></g></svg>
+   <div class="meta"><button class="mobile iconBtn" id="returnMatches" aria-label="返回匹配列表"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></svg></button><span class="badge active">当前 MCP 结果</span></div>
+   <h2>上下文预览</h2>
+   <div class="meta">选入 2 条 · 超出预算 0 条</div></div>
+   <section class="articleBody scroll">
+   <div class="line"><h3>预算使用</h3><span class="id">163 / 512 B</span></div>
+   <div class="meter" aria-hidden="true"><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class="used"></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span></div>
+   <div class="line"><h3>实际注入文本</h3><button class="iconBtn" id="copyResult" aria-label="复制注入文本"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8h12v13H8zM16 5V3H4v14h1"></path></svg></button></div>
+   <pre class="preview">[#12] 每次发布前，在预发布环境验证数据库迁移和回滚脚本。
+[#14] 灰度发布先开放 5% 的流量，观察 15 分钟后再扩大范围。
+</pre>
+
+   </section>
+   <div class="actions"><span class="push">按相关性选入 · 字节预算 · 每组最多 100 条</span><button class="secondary mobile" id="seeMatches">查看匹配</button></div></section>
+      </main>
+    </div><button id="chatOpen"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5"></path></svg>问 Memora <kbd>⌘ J</kbd></button></template>
+
+<script>
+const links = [...document.querySelectorAll('nav a')];
+const frame = document.querySelector('iframe');
+const panel = document.querySelector('section');
+function fit() {
+  const scale = Math.min(panel.clientWidth / 1344, panel.clientHeight / 840);
+  frame.width = 1344;
+  frame.height = 840;
+  frame.style.transform = 'scale(' + scale + ') translate(-50%, -50%)';
+}
+function show() {
+  const current = links.find(a => a.hash === location.hash) || links[0];
+  for (const a of links) {
+    if (a === current) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  const theme = current.hash === '#context' ? 'dark' : 'light';
+  frame.srcdoc = '<!doctype html><html lang="zh-CN" data-theme="' + theme + '">' +
+    document.getElementById('appearance').innerHTML + '<body inert>' +
+    document.querySelector(current.hash).innerHTML + '</body></html>';
+}
+addEventListener('keydown', e => {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  const index = links.findIndex(a => a.hasAttribute('aria-current'));
+  const next = index + (e.key === 'ArrowRight' ? 1 : -1);
+  location.hash = links[(next + links.length) % links.length].hash;
+});
+addEventListener('hashchange', show);
+new ResizeObserver(fit).observe(panel);
+fit();
+show();
+</script>
+</html>

@@ -2,6 +2,8 @@
 
 # Memora
 
+[![CI](https://github.com/phodal/memora/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/phodal/memora/actions/workflows/ci.yml)
+
 [English](README.md) · **简体中文**
 
 **让不同编程助手共享你审核过的项目记忆。**
@@ -9,6 +11,12 @@
 Memora 从本机已有的 Agent 会话、记忆和规则中查找经验。打开「项目记忆」，用本机模型把记录整理成一页建议。检查原话、修改措辞或批量采纳后，项目内的 Agent 才能检索这些摘要。手工提炼、搜索和召回均可脱离模型运行。
 
 **当前是可运行的原型。** 支持 Codex、Claude Code、Cursor、Qoder、Pi、OpenCode 的部分本地格式。SQLite 存放记忆、来源、审核和游标。FTS5 索引可以重建。见 [架构与边界](docs/architecture.md) 和 [九个参考项目的源码对比](docs/references.md)。
+
+![Atlas 项目总览，包含四条整理建议、一组冲突和五条已采纳记忆](docs/screenshots/overview.jpg)
+
+[下载离线 HTML 演示](https://github.com/phodal/memora/raw/refs/heads/main/docs/demo.html) · [查看源文件](docs/demo.html)
+
+保存后用浏览器打开，按 ← 和 → 切换四个只读视图。截图和 HTML 快照来自实际运行的 Memora 工作台，使用虚构项目 Atlas 的模拟规则。浏览演示无需启动服务或模型。
 
 ## 两分钟试用
 
@@ -121,6 +129,17 @@ node desktop/cargo.mjs run
 - **资料库** 支持全文搜索、类型和 Agent 筛选。选中记忆后展开证据、查看历史，按需采纳、拒绝或撤回。用「多选」跨页选取原始观察，合并提炼成单独的候选。用 `/` 聚焦搜索框，方向键切换记录。
 - **上下文** 输入任务或检索词，设定 UTF-8 字节预算。实际结果与 `memory.recall` 共用规则。勾选待审记录可以模拟它们参与排序时的输出。试算只影响预览，不会写入审核记录。点击命中项可回到审核详情。
 - 两个入口都支持 `--db` 选择私有数据库。需要自动增量采集时在另一个终端运行同项目、同数据库的 `memora watch`，然后刷新工作台。
+
+### 从核对原文到预览上下文
+
+| 批量审核 | 解决冲突 |
+| --- | --- |
+| [![勾选两条建议并展开项目规则原文](docs/screenshots/review.jpg)](docs/screenshots/review.jpg) | [![对照两种批量导入策略和各自的原文](docs/screenshots/conflict.jpg)](docs/screenshots/conflict.jpg) |
+| 展开发布检查清单的出处，核对后批量采纳。 | 超过 500 条记录时，对照原文决定提示拆分还是转入后台。 |
+
+**上下文实验室**展示 Agent 能召回的内容。这里的发布任务在 512 字节预算内选入了两条已采纳规则，待审建议仍可单独试算。
+
+![深色模式下的上下文实验室，两条发布规则共占 163 字节](docs/screenshots/context.jpg)
 
 ## ChatDock 与 ACP
 

@@ -2,6 +2,8 @@
 
 # Memora
 
+[![CI](https://github.com/phodal/memora/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/phodal/memora/actions/workflows/ci.yml)
+
 **English** · [简体中文](README.zh-CN.md)
 
 **Give your coding agents a shared memory you can review.**
@@ -11,6 +13,12 @@ Memora reads local coding sessions and project rules, keeps the evidence in SQLi
 Suppose one agent discovers that your release build needs a particular test. You can check the original conversation, approve a one-line rule, and let another agent recall it on the next release. Revoke it when the build changes.
 
 [Quick start](#quick-start) · [Workbench](#workbench) · [MCP](#connect-an-mcp-client) · [Local models](#optional-local-models) · [Privacy](#privacy) · [Contributing](#contributing) · [License](#license)
+
+![Atlas project overview showing four suggestions, one conflict, and five approved memories](docs/screenshots/overview.jpg)
+
+[Download the offline HTML tour](https://github.com/phodal/memora/raw/refs/heads/main/docs/demo.html) · [View source](docs/demo.html)
+
+Open the saved file in a browser and use ← and → to explore four read-only views. These screenshots and HTML snapshots come from a running Memora workbench seeded with synthetic Atlas project rules. No model or server is required to view them.
 
 ## Quick start
 
@@ -91,6 +99,17 @@ Run `memora web` to open the project picker, or `memora --project . web` to star
 | Ask Memora · 问 Memora | Press ⌘J to ask a question, inspect citations, or turn an answer into a proposal for review. |
 
 Opening a folder registers it. Choose **导入项目记录** to import its history. With the local chat model running, **开始整理** groups observations and proposes up to 24 ordinary suggestions per run, with conflicts listed separately. Check the evidence before approving a suggestion.
+
+### From evidence to context
+
+| Review suggestions | Resolve a conflict |
+| --- | --- |
+| [![Select two proposals and inspect the original project rule](docs/screenshots/review.jpg)](docs/screenshots/review.jpg) | [![Compare two competing import policies and their sources](docs/screenshots/conflict.jpg)](docs/screenshots/conflict.jpg) |
+| Check the source of a proposed release checklist before approving a batch. | Decide whether a large import should be split or processed in the background. |
+
+**Context Lab** shows which approved rules fit a task. Here, two release checks fit within a 512-byte budget. Pending suggestions remain available for a trial.
+
+![Context Lab in dark mode with two selected rules using 163 of 512 bytes](docs/screenshots/context.jpg)
 
 ### macOS desktop
 
