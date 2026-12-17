@@ -124,10 +124,7 @@ fn output(data: impl serde::Serialize) -> Result<()> {
 }
 fn main() -> Result<()> {
     let args = Args::parse();
-    let home = args
-        .home
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .context("no home")?;
+    let home = args.home.or_else(std::env::home_dir).context("no home")?;
     let db = if let Some(path) = args.db {
         path
     } else {

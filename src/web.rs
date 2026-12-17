@@ -418,7 +418,7 @@ pub struct Workbench {
 }
 impl Workbench {
     pub fn bind(center: Center, port: u16) -> Result<Self> {
-        let home = std::env::var_os("HOME").context("no home")?.into();
+        let home = std::env::home_dir().context("no home")?;
         Self::listen(Library::new(center.db, home, Some(&center.project))?, port)
     }
     pub fn open(db: PathBuf, home: PathBuf, project: Option<PathBuf>, port: u16) -> Result<Self> {

@@ -15,6 +15,7 @@ use memora::web::Workbench;
 use std::path::PathBuf;
 
 #[derive(Parser)]
+#[command(version)]
 struct Args {
     #[arg(long)]
     project: Option<PathBuf>,
@@ -239,7 +240,10 @@ impl Render for Desktop {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let home = args.home.unwrap_or(PathBuf::from(std::env::var("HOME")?));
+    let home = args
+        .home
+        .or_else(std::env::home_dir)
+        .ok_or_else(|| anyhow::anyhow!("no home"))?;
     let db = match args.db {
         Some(path) => path,
         None => memora::default_database(&home)?,

@@ -36,7 +36,7 @@ fn executable(path: &Path) -> bool {
 }
 
 pub(super) fn discover() -> Vec<Provider> {
-    let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
+    let home = env::home_dir().unwrap_or_default();
     let mut dirs = vec![
         home.join(".opencode/bin"),
         home.join(".local/bin"),

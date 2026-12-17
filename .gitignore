@@ -19,11 +19,16 @@ MEMORY.md
 *.webp
 *.har
 
-# Resolve the optional GPUI host separately from the CLI lock.
-/desktop/Cargo.lock
 
 # Local model weights and Python build artifacts
 *.gguf
 *.safetensors
 __pycache__/
 *.pyc
+
+# Release staging directories are never source inputs.
+/dist/
+/artifacts/
+/npm/vendor/
+!/npm/package.json
+/npm/LICENSE
