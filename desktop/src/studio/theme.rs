@@ -1,0 +1,425 @@
+//! Colors, icons and controls taken from the browser workbench stylesheet.
+use gpui_kit::{
+    AnyElement, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Stateful, Styled, div, px,
+    rgba, svg, FontWeight,
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::InteractiveElement;
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub dark: bool,
+}
+
+impl Palette {
+    fn c(self, light: u32, dark: u32) -> Hsla {
+        rgba(if self.dark { dark } else { light }).into()
+    }
+    pub fn ink(self) -> Hsla {
+        self.c(0x142b45ff, 0xf1f7ffff)
+    }
+    pub fn text(self) -> Hsla {
+        self.c(0x23394cff, 0xdee9f4ff)
+    }
+    pub fn muted(self) -> Hsla {
+        self.c(0x51677aff, 0xafc3d8ff)
+    }
+    #[allow(dead_code)]
+    pub fn soft(self) -> Hsla {
+        self.c(0x687c90ff, 0xa2b6cdff)
+    }
+    pub fn line(self) -> Hsla {
+        self.c(0x536e861f, 0xaec8e827)
+    }
+    pub fn accent(self) -> Hsla {
+        self.c(0x00747eff, 0x66e5deff)
+    }
+    pub fn strong(self) -> Hsla {
+        self.c(0x005b69ff, 0x9ef5ecff)
+    }
+    pub fn wash(self) -> Hsla {
+        self.c(0x00adbd16, 0x43dfdf1c)
+    }
+    pub fn hover(self) -> Hsla {
+        self.c(0xffffff79, 0xbddeff14)
+    }
+    pub fn surface(self) -> Hsla {
+        self.c(0xffffffa8, 0x263952cf)
+    }
+    pub fn edge(self) -> Hsla {
+        self.c(0xffffffed, 0xc9e8ff36)
+    }
+    pub fn glass(self) -> Hsla {
+        self.c(0xf9fbff83, 0x12253aa6)
+    }
+    pub fn read(self) -> Hsla {
+        self.c(0xffffffbf, 0x122338db)
+    }
+    #[allow(dead_code)]
+    pub fn sheet(self) -> Hsla {
+        self.c(0xf5fafcff, 0x14263bff)
+    }
+    pub fn canvas(self) -> Hsla {
+        self.c(0xe8f2fabf, 0x0c1727bf)
+    }
+    pub fn warn(self) -> Hsla {
+        self.c(0x895412ff, 0xffce86ff)
+    }
+    pub fn warn_bg(self) -> Hsla {
+        self.c(0xfff2d7ff, 0x5c432cff)
+    }
+    pub fn success(self) -> Hsla {
+        self.c(0x146844ff, 0x83efc4ff)
+    }
+    pub fn success_bg(self) -> Hsla {
+        self.c(0xdaffecff, 0x164532ff)
+    }
+    pub fn danger(self) -> Hsla {
+        self.c(0xab424eff, 0xff999fff)
+    }
+    pub fn action(self) -> Hsla {
+        self.c(0x007383ff, 0x0c8f96ff)
+    }
+    #[allow(dead_code)]
+    pub fn muted_hex(self) -> &'static str {
+        if self.dark { "#afc3d8" } else { "#51677a" }
+    }
+    pub fn accent_hex(self) -> &'static str {
+        if self.dark { "#66e5de" } else { "#00747e" }
+    }
+    #[allow(dead_code)]
+    pub fn strong_hex(self) -> &'static str {
+        if self.dark { "#9ef5ec" } else { "#005b69" }
+    }
+    pub fn soft_hex(self) -> &'static str {
+        if self.dark { "#a2b6cd" } else { "#687c90" }
+    }
+}
+
+pub fn icon(name: &str, color: &str, size: f32) -> AnyElement {
+    let path = match name {
+        "settings" => "M3 6h9m4 0h5M3 12h3m4 0h11M3 18h10m4 0h4M12 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+        "clock" => "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 6v6l4 2",
+        "book" => "M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14",
+        "up" => "M12 20V4m-7 7 7-7 7 7",
+        "down" => "M5 9l7 7 7-7",
+        "inbox" => "M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6",
+        "flask" => "M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10",
+        "folder" => "M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+        "refresh" => "M21 10A9 9 0 1 0 19 18M21 4v6h-6",
+        "moon" => "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z",
+        "sun" => "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19",
+        "filter" => "M3 7h3M10 7h11M3 17h11M18 17h3M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0",
+        "search" => "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5",
+        "lock" => "M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3",
+        "play" => "M6 4l14 8-14 8z",
+        "check" => "M4 12l5 5L20 6",
+        "x" => "M6 6l12 12M6 18 18 6",
+        "star" => "M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v5M16.5 4.5h5",
+        "left" => "M15 6l-6 6 6 6",
+        "right" => "M9 6l6 6-6 6",
+        "copy" => "M8 8h12v13H8zM16 5V3H4v14h1",
+        "agent" => "M5 8h14l2 3v7H3v-7zM9 12v2M15 12v2M12 5v3",
+        "codex" => "M7 9l3 3-3 3M13 15h4M2 5h20v14H2z",
+        "cursor" => "M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M3 7l9 15 9-15",
+        "claude" => "M12 2v20M2 12h20M5 5l14 14M5 19L19 5M8 3l8 18M3 8l18 8M3 16l18-8M8 21l8-18",
+        "qoder" => "M19 18a9 9 0 1 0-6 3M13 13l8 8",
+        "opencode" => "M4 3h16v18H4zM9 8h6v8H9z",
+        "pi" => "M3 7h18M8 7l-2 12M16 7v10q0 2 3 2",
+        "project" => "M4 4h16v16H4zM8 8h8M8 12h8M8 16h4",
+        _ => "M5 8h14l2 3v7H3v-7zM9 12v2M15 12v2M12 5v3",
+    };
+    let data = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"#
+    );
+    svg()
+        .data(data.as_bytes())
+        .size(px(size))
+        .into_any_element()
+}
+
+pub fn agent_mark(agent: &str, size: f32) -> Div {
+    let (name, color) = match agent {
+        "codex" => ("codex", 0x3655beff),
+        "claude" => ("claude", 0xc16c49ff),
+        "cursor" => ("cursor", 0x182637ff),
+        "qoder" => ("qoder", 0x0e866eff),
+        "pi" => ("pi", 0x7559c9ff),
+        "opencode" => ("opencode", 0x52498cff),
+        "project" => ("project", 0x00747eff),
+        _ => ("agent", 0x426586ff),
+    };
+    div()
+        .size(px(size))
+        .rounded(px(size * 0.33))
+        .flex_shrink_0()
+        .bg(rgba(color))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(name, "#ffffff", size * 0.62))
+}
+
+pub fn badge(state: &str, label: &str, p: Palette) -> Div {
+    let (bg, fg) = match state {
+        "pending" | "rejected" => (p.warn_bg(), p.warn()),
+        "active" => (p.success_bg(), p.success()),
+        _ => (p.surface(), p.muted()),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .rounded(px(15.))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(12.))
+        .child(
+            div()
+                .size(px(6.))
+                .rounded_full()
+                .bg(fg),
+        )
+        .child(label.to_string())
+}
+
+#[derive(Clone, Copy)]
+pub enum Btn {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+    Quiet,
+}
+
+pub fn button(id: impl Into<ElementId>, label: impl Into<String>, kind: Btn, p: Palette) -> Stateful<Div> {
+    control(id, None, label, kind, p)
+}
+
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    symbol: &str,
+    label: impl Into<String>,
+    kind: Btn,
+    p: Palette,
+) -> Stateful<Div> {
+    control(id, Some(symbol), label, kind, p)
+}
+
+fn control(
+    id: impl Into<ElementId>,
+    symbol: Option<&str>,
+    label: impl Into<String>,
+    kind: Btn,
+    p: Palette,
+) -> Stateful<Div> {
+    let label = label.into();
+    let mut el = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .px(px(14.))
+        .py(px(8.))
+        .rounded(px(13.))
+        .text_size(px(14.))
+        .cursor_pointer();
+    el = match kind {
+        Btn::Primary => el.bg(p.action()).text_color(rgba(0xffffffff)),
+        Btn::Secondary => el.bg(p.surface()).border(px(1.)).border_color(p.line()).text_color(p.strong()),
+        Btn::Danger => el.text_color(p.danger()),
+        Btn::Quiet => el.text_color(p.strong()),
+        Btn::Ghost => el.text_color(p.muted()),
+    };
+    let el = el.hover(move |style| {
+        if matches!(kind, Btn::Ghost | Btn::Danger | Btn::Quiet) {
+            style.bg(p.hover()).text_color(if matches!(kind, Btn::Danger) { p.danger() } else { p.ink() })
+        } else {
+            style
+        }
+    });
+    let color = if matches!(kind, Btn::Primary) { "#ffffff" } else { p.strong_hex() };
+    if let Some(symbol) = symbol {
+        el.child(icon(symbol, color, 16.)).child(label)
+    } else {
+        el.child(label)
+    }
+}
+
+pub fn pane(read: bool, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .overflow_hidden()
+        .rounded(px(26.))
+        .bg(if read { p.read() } else { p.glass() })
+        .border(px(1.))
+        .border_color(p.edge())
+        .shadow_md()
+}
+
+pub fn empty(symbol: &str, title: &str, hint: &str, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .py(px(38.))
+        .px(px(24.))
+        .text_color(p.muted())
+        .child(icon(symbol, p.accent_hex(), 38.))
+        .child(
+            div()
+                .mt(px(12.))
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.ink())
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .mt(px(7.))
+                .text_size(px(14.))
+                .text_center()
+                .child(hint.to_string()),
+        )
+}
+
+pub fn heading(text: impl Into<String>, size: f32, p: Palette) -> Div {
+    div()
+        .text_size(px(size))
+        .font_weight(FontWeight::BOLD)
+        .text_color(p.ink())
+        .child(text.into())
+}
+
+pub fn muted(text: impl Into<String>, p: Palette) -> Div {
+    div().text_size(px(13.)).text_color(p.muted()).child(text.into())
+}
+
+pub fn h(gap: f32) -> Div {
+    div().flex().flex_row().items_center().gap(px(gap))
+}
+
+pub fn v(gap: f32) -> Div {
+    div().flex().flex_col().gap(px(gap))
+}
+
+pub fn check(on: bool, p: Palette) -> Div {
+    div()
+        .size(px(16.))
+        .rounded(px(4.))
+        .flex_shrink_0()
+        .border(px(1.5))
+        .border_color(p.accent())
+        .when(on, |mark| {
+            mark.bg(p.accent()).child(icon("check", "#ffffff", 12.))
+        })
+}
+
+pub fn view_tab(id: impl Into<ElementId>, label: impl Into<String>, on: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .pt(px(8.))
+        .pb(px(12.))
+        .cursor_pointer()
+        .text_size(px(14.))
+        .text_color(if on { p.strong() } else { p.muted() })
+        .font_weight(if on { FontWeight::BOLD } else { FontWeight::NORMAL })
+        .border_b(px(2.))
+        .border_color(if on { p.accent() } else { rgba(0x00000000).into() })
+        .child(label.into())
+}
+
+pub fn shelf_row(
+    id: impl Into<ElementId>,
+    symbol: &str,
+    title: impl Into<String>,
+    count: Option<String>,
+    on: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    let mut row = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .px(px(14.))
+        .py(px(12.))
+        .rounded(px(15.))
+        .cursor_pointer()
+        .text_size(px(15.))
+        .text_color(if on { p.strong() } else { p.muted() })
+        .font_weight(if on { FontWeight::BOLD } else { FontWeight::NORMAL });
+    if on {
+        row = row.bg(p.surface()).border_1().border_color(p.edge());
+    }
+    row = row.child(icon(symbol, p.accent_hex(), 18.)).child(title.into());
+    if let Some(count) = count {
+        row = row.child(div().flex_1()).child(div().text_size(px(13.)).child(count));
+    }
+    row
+}
+
+pub fn chip(id: impl Into<ElementId>, label: impl Into<String>, on: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(12.))
+        .py(px(7.))
+        .rounded(px(12.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .bg(if on { p.wash() } else { rgba(0x00000000).into() })
+        .text_color(if on { p.strong() } else { p.text() })
+        .child(label.into())
+}
+
+pub fn search_field(state: &Entity<InputState>, symbol: &str, p: Palette) -> Div {
+    search_box(state, symbol, p).child(
+        div()
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(p.line())
+            .text_size(px(12.))
+            .text_color(p.muted())
+            .child("/"),
+    )
+}
+
+pub fn search_box(state: &Entity<InputState>, symbol: &str, p: Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(12.))
+        .h(px(42.))
+        .rounded(px(14.))
+        .bg(p.surface())
+        .border_1()
+        .border_color(p.line())
+        .child(icon(symbol, p.soft_hex(), 16.))
+        .child(Input::new(state).appearance(false).bordered(false).w_full())
+}
+
+pub fn text_box(state: &Entity<TextareaState>, height: f32) -> Textarea {
+    Textarea::new(state)
+        .appearance(false)
+        .bordered(false)
+        .h(px(height))
+}
+
+pub fn kind_color(kind: &str, p: Palette) -> Hsla {
+    match kind {
+        "preference" => rgba(if p.dark { 0xcfacfa_ff } else { 0x7950ae_ff }).into(),
+        "decision" => rgba(if p.dark { 0xf7af78_ff } else { 0xb1642c_ff }).into(),
+        "semantic" => rgba(if p.dark { 0x9bc1ff_ff } else { 0x3262a6_ff }).into(),
+        _ => p.accent(),
+    }
+}
