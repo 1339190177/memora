@@ -13,8 +13,8 @@ mod mcp;
     about = "A local, project-bound memory center for coding agents"
 )]
 struct Args {
-    #[arg(long, default_value = ".")]
-    project: PathBuf,
+    #[arg(long)]
+    project: Option<PathBuf>,
     #[arg(long)]
     db: Option<PathBuf>,
     #[arg(long)]
@@ -86,6 +86,19 @@ enum Command {
         #[arg(long, value_enum, default_value = "procedural")]
         kind: Kind,
     },
+    /// Propose a brief from imported evidence with a local llama.cpp model.
+    Consolidate {
+        #[arg(long, default_value_t = 18884)]
+        port: u16,
+    },
+    /// Index active memories and current suggestions on local Qwen3. Include raw observations only on request.
+    Embed {
+        /// Also build English search translations of current summaries on local port 18884.
+        #[arg(long)]
+        english: bool,
+        #[arg(long)]
+        history: bool,
+    },
     Reindex,
     /// Open Review Inbox and Context Lab on loopback.
     #[cfg(feature = "web")]
@@ -120,7 +133,14 @@ fn main() -> Result<()> {
     } else {
         memora::default_database(&home)?
     };
-    let mut center = Center::open(&db, &args.project)?;
+    #[cfg(feature = "web")]
+    if let Command::Web { port } = args.command {
+        let app = memora::web::Workbench::open(db, home, args.project, port)?;
+        println!("{}", app.url());
+        app.run();
+        return Ok(());
+    }
+    let mut center = Center::open(&db, args.project.unwrap_or_else(|| PathBuf::from(".")))?;
     let t = now();
     match args.command {
         Command::Discover { archives } => output(center.discover(&home, archives)),
@@ -142,8 +162,19 @@ fn main() -> Result<()> {
             limit,
             active,
         } => output(center.search(Some(&query), active.then_some(State::Active), limit, t)?),
+        Command::Embed { history, english } => {
+            let coverage = center.embed(history, t, |done, total| {
+                eprintln!("Embedding {done}/{total}")
+            })?;
+            if english {
+                let changed = center
+                    .index_english(t, |n, total| eprintln!("English summaries {n}/{total}"))?;
+                eprintln!("English summaries updated: {changed}");
+            }
+            output(coverage)
+        }
         Command::Sources => output(center.counts()?),
-        Command::Inbox { limit } => output(center.search(None, Some(State::Pending), limit, t)?),
+        Command::Inbox { limit } => output(center.inbox(limit, t)?),
         Command::Recall { task, budget } => output(center.recall(&task, budget, t)?),
         Command::Explain { id } => output(center.explain(id, t)?),
         Command::Store {
@@ -170,11 +201,9 @@ fn main() -> Result<()> {
             kind,
         } => output(center.distill("local", observations, content, kind, t)?),
         #[cfg(feature = "web")]
-        Command::Web { port } => {
-            let app = memora::web::Workbench::bind(center, port)?;
-            println!("{}", app.url());
-            app.run();
-            Ok(())
+        Command::Web { .. } => unreachable!(),
+        Command::Consolidate { port } => {
+            output(center.consolidate(port, |i, n| eprintln!("Local inference {i}/{n}"))?)
         }
         Command::Reindex => center.reindex(),
         Command::Mcp { agent } => mcp::serve(center, agent),

@@ -1,0 +1,466 @@
+.desktop header {
+  display: none;
+}
+.desktop #shell {
+  padding-top: 20px;
+}
+#brief {
+  grid-template-columns: clamp(198px, 19vw, 242px) minmax(0, 1fr);
+  gap: clamp(18px, 2vw, 36px);
+  width: min(100%, 1200px);
+  margin: 0 auto;
+}
+#shelf {
+  display: flex;
+  flex-direction: column;
+  padding: 15px 0 7px;
+  overflow: auto;
+  min-width: 0;
+}
+.bookName {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 12px 26px;
+  font-size: 21px;
+  letter-spacing: -0.7px;
+  color: var(--ink);
+}
+.bookName strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bookName .icon {
+  color: var(--accent);
+  width: 24px;
+  height: 24px;
+}
+#shelves {
+  display: grid;
+  gap: 6px;
+}
+#shelves button {
+  padding: 12px 14px;
+  gap: 12px;
+  justify-content: flex-start;
+  border-radius: 15px;
+  color: var(--muted);
+  font-size: 15px;
+}
+#shelves button span {
+  margin-left: auto;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#shelves [aria-pressed='true'] {
+  background: var(--surface);
+  box-shadow:
+    0 4px 16px -6px #20457924,
+    inset 0 0 0 1px var(--edge);
+  color: var(--strong);
+  font-weight: 650;
+}
+#model {
+  margin-top: auto;
+  padding: 26px 6px 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+#stats summary {
+  gap: 6px;
+  padding: 10px 0;
+}
+#stats summary .icon {
+  width: 15px;
+  color: var(--muted);
+  transform: none;
+}
+#stats details[open] .icon:last-child {
+  transform: rotate(90deg);
+}
+#stats details div {
+  padding-bottom: 12px;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
+}
+#organize {
+  width: 100%;
+  background: var(--glass);
+  color: var(--strong);
+  border: 1px solid var(--edge);
+}
+#progress:not(:empty) {
+  margin-top: 10px;
+}
+#book {
+  background: var(--read);
+  --pad: clamp(20px, 3.4vw, 52px);
+}
+#bookHeading {
+  padding: 26px var(--pad) 20px;
+  border-bottom: 1px solid var(--line);
+}
+#bookHeading h1 {
+  font-size: 25px;
+  font-weight: 690;
+}
+#bookHeading span {
+  font-size: 18px;
+  color: var(--accent);
+  margin-left: 4px;
+}
+#bookHeading p {
+  font-size: 14px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+#pages {
+  padding: 0 calc(var(--pad) - 14px);
+}
+#firstRun {
+  margin: auto;
+}
+.note {
+  padding: 20px 14px 14px;
+  border-bottom: 1px solid var(--line);
+  transition: background 0.16s;
+}
+.note:last-child {
+  border-bottom: 0;
+}
+.note:has(input:checked) {
+  background: var(--wash);
+}
+.noteLine {
+  display: flex;
+  gap: 15px;
+}
+.note input[type='checkbox'],
+#pickAll {
+  width: 18px;
+  height: 18px;
+  margin: 3px 0 0;
+  cursor: pointer;
+  flex: none;
+}
+.writing {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.writing label {
+  display: block;
+}
+.writing label[for],
+#decisions label {
+  cursor: pointer;
+}
+.writing strong {
+  font-weight: 640;
+  font-size: 17px;
+  color: var(--ink);
+  display: block;
+}
+.writing label span {
+  display: block;
+  line-height: 1.78;
+  font-size: 15px;
+  margin: 5px 0 7px;
+}
+.noteTools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+  margin-left: -7px;
+  flex-wrap: wrap;
+}
+.noteTools button {
+  padding: 4px 8px;
+  gap: 4px;
+}
+.noteTools button:not(.primary):hover {
+  background: var(--wash);
+  color: var(--strong);
+}
+.noteTools button .icon {
+  width: 13px;
+}
+.noteTools button[aria-expanded='true'] .icon {
+  transform: rotate(90deg);
+}
+.noteTools button.primary {
+  margin-left: auto;
+  padding: 6px 12px;
+  min-height: 34px;
+}
+.quotes {
+  background: var(--glass);
+  border-radius: 14px;
+  margin-top: 10px;
+  padding: 2px 16px;
+}
+.quotes blockquote {
+  margin: 14px 0;
+  font-size: 14px;
+  padding-left: 12px;
+  border-left: 2px solid var(--focus);
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.quotes b {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+#decisions {
+  padding: 14px var(--pad);
+}
+#decisions label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+}
+#pickAll {
+  margin: 0;
+}
+.contrast {
+  padding: 22px 14px;
+}
+.contrast h2 {
+  font-size: 18px;
+  line-height: 1.65;
+  margin-bottom: 16px;
+}
+.contrast > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.contrast .note {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  display: flex;
+  padding: 22px;
+  min-width: 0;
+}
+.contrast .noteLine {
+  flex: 1;
+  min-width: 0;
+}
+.contrast .writing {
+  display: flex;
+  flex-direction: column;
+}
+.contrast label {
+  flex: 1;
+  margin-bottom: 12px;
+}
+@media (max-width: 960px) {
+  .contrast > div {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 760px) {
+  #brief {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 10px;
+  }
+  #shelf {
+    padding: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: 5px;
+    overflow: visible;
+    position: relative;
+  }
+  .bookName,
+  #stats,
+  #shelves .icon {
+    display: none;
+  }
+  #model {
+    padding: 0;
+    margin: 0 0 0 auto;
+  }
+  #shelves {
+    display: flex;
+    overflow: auto;
+    gap: 0;
+  }
+  #shelves button {
+    padding: 9px;
+    gap: 4px;
+    font-size: 13px;
+  }
+  #organize {
+    padding: 6px;
+    font-size: 0;
+    gap: 0;
+    width: 36px;
+    min-height: 34px;
+  }
+  #progress:not(:empty) {
+    position: absolute;
+    z-index: 2;
+    top: 84%;
+    right: 0;
+    background: var(--sheet);
+    padding: 12px;
+    border-radius: 12px;
+  }
+  #bookHeading {
+    padding: 14px 20px;
+  }
+  #bookHeading h1 {
+    font-size: 20px;
+  }
+  #bookHeading p {
+    font-size: 13px;
+  }
+  .noteLine {
+    gap: 10px;
+  }
+  nav button {
+    padding: 8px 5px;
+  }
+}
+@media (max-width: 420px) {
+  nav .icon {
+    display: none;
+  }
+  #shelves button {
+    padding: 8px 6px;
+  }
+  #shelves button span {
+    display: none;
+  }
+}
+.overview {
+  padding: 24px 14px 32px;
+}
+.overview .line {
+  display: flex;
+  align-items: center;
+}
+.overview small,
+.overview .line button {
+  color: var(--muted);
+  font-size: 13px;
+}
+.highlights {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.highlights button,
+.priority,
+.coverage {
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  padding: 16px 18px;
+}
+.highlights button {
+  display: grid;
+  justify-content: start;
+  gap: 5px;
+  color: var(--strong);
+  text-align: left;
+}
+.highlights button:first-child:not(:disabled),
+.priority {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn-bg) 80%, var(--surface));
+}
+.highlights button:last-child {
+  color: var(--success);
+}
+.highlights span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+}
+.highlights b {
+  font-size: 30px;
+  font-weight: 590;
+  letter-spacing: -1px;
+}
+.priority {
+  margin-top: 14px;
+  width: 100%;
+  text-align: left;
+  justify-content: space-between;
+}
+.priority strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 16px;
+}
+.priority small {
+  color: inherit;
+}
+.coverage {
+  margin: 16px 0 26px;
+}
+.meter {
+  height: 7px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--line);
+  display: flex;
+  margin: 13px 0 7px;
+}
+.meter i {
+  background: var(--accent);
+}
+.meter i + i {
+  background: var(--periwinkle);
+}
+.moment {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  gap: 12px;
+  text-align: left;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.moment span:nth-child(3) {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.moment:hover,
+.noteTools button[aria-pressed='true'] {
+  background: var(--wash);
+  color: var(--strong);
+}
+.highlights button:hover:not(:disabled),
+.priority:hover {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+@media (max-width: 750px) {
+  .highlights {
+    gap: 5px;
+  }
+  .highlights button {
+    padding: 9px;
+  }
+  .highlights .icon,
+  .moment small:last-child {
+    display: none;
+  }
+  .moment {
+    gap: 6px;
+    grid-template-columns: auto auto 1fr;
+  }
+}

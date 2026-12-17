@@ -1,0 +1,333 @@
+#library {
+  width: min(100%, 1230px);
+  margin: 0 auto;
+  grid-template-columns: clamp(232px, 23vw, 290px) minmax(0, 1fr);
+  gap: 24px;
+}
+header .tools {
+  grid-column: 3;
+}
+header .tools #home {
+  border-radius: 12px;
+  padding-right: 10px;
+}
+#directory {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  padding: 17px 0 10px;
+}
+#directory h1 {
+  padding-left: 10px;
+  font-size: 21px;
+}
+#projectCount {
+  font-size: 15px;
+  color: var(--accent);
+  padding-left: 4px;
+}
+#openFolder {
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  color: var(--strong);
+  font-size: 14px;
+  justify-content: start;
+  padding: 11px 13px;
+  gap: 10px;
+  margin: 20px 0 11px;
+  border-radius: 14px;
+  box-shadow: 0 2px 6px #3548660b;
+}
+#openFolder:hover,
+#folders button:hover {
+  background: var(--read);
+}
+#folders button {
+  width: 100%;
+  justify-content: start;
+  padding: 12px;
+  gap: 10px;
+  border-radius: 14px;
+  text-align: left;
+  white-space: normal;
+}
+#folders .icon {
+  color: var(--accent);
+}
+#folders button span {
+  min-width: 0;
+  flex: 1;
+}
+#folders b,
+#folders small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#folders b {
+  color: var(--ink);
+  font-size: 15px;
+}
+#folders small {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 430;
+  max-width: 100%;
+  text-align: left;
+}
+#directory > .meta {
+  padding: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+#collection {
+  background: var(--read);
+  --gutter: clamp(16px, 3vw, 38px);
+}
+.collectionHead {
+  padding: 24px var(--gutter) 0;
+  border-bottom: 1px solid var(--line);
+}
+.collectionHead h1 {
+  font-size: 25px;
+  white-space: nowrap;
+}
+.collectionHead label {
+  width: min(52%, 330px);
+  background: var(--surface);
+  margin: 0;
+  border-radius: 14px;
+}
+#views {
+  display: flex;
+  gap: 24px;
+  margin-top: 18px;
+  overflow: auto;
+}
+#views button {
+  color: var(--muted);
+  padding: 8px 0 12px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+#views button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--strong);
+  font-weight: 640;
+}
+#feed {
+  padding: 0 calc(var(--gutter) - 12px);
+}
+#feed .entry {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  flex-direction: column;
+  gap: 6px;
+  padding: 19px 38px 19px 12px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: 0;
+  width: 100%;
+  border-bottom: 1px solid var(--line);
+}
+#feed .entry:hover {
+  background: var(--wash);
+}
+#feed .entry > .icon {
+  position: absolute;
+  right: 10px;
+  top: calc(50% - 9px);
+  color: var(--soft);
+}
+.entryLabel,
+.entryLabel > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.entryLabel > span:first-child {
+  color: var(--strong);
+  font-weight: 570;
+  max-width: 80%;
+  overflow-wrap: anywhere;
+}
+.entryLabel > span + span:before {
+  content: '·';
+  color: var(--muted);
+}
+.entryLabel .icon {
+  width: 15px;
+}
+.entryLabel .active {
+  color: var(--success);
+}
+.entry strong {
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--ink);
+  font-weight: 640;
+}
+.entryText {
+  font-size: 15px;
+  line-height: 1.7;
+  font-weight: 420;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+#moreRows {
+  padding: 10px var(--gutter);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+#feed > .empty,
+#pages > .empty {
+  margin-top: clamp(0px, 10vh, 120px);
+  padding-bottom: 20px;
+}
+#chooseFirst,
+#seeAll,
+#import {
+  margin: auto;
+}
+#embed, #rescan {
+  width: 100%;
+  margin: 3px 0 8px;
+  font-size: 13px;
+}
+#backHome {
+  padding: 0;
+  margin: 0 4px 26px;
+  justify-content: flex-start;
+}
+#backHome .icon:last-child {
+  width: 17px;
+  margin-left: auto;
+}
+.note.located {
+  box-shadow: inset 3px 0 0 var(--focus);
+  background: var(--wash);
+}
+@media (max-width: 950px) {
+  #library {
+    gap: 12px;
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+  #folders button {
+    padding: 10px 6px;
+  }
+  #views {
+    gap: 17px;
+  }
+}
+@media (max-width: 760px) {
+  header .tools {
+    grid-column: 2;
+  }
+  #library {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  #directory {
+    padding: 0;
+    flex-direction: row;
+    gap: 8px;
+    align-items: center;
+  }
+  #directory > .meta,
+  #directory > .line {
+    display: none;
+  }
+  #folders {
+    display: flex;
+  }
+  #folders button {
+    flex: 0 0 160px;
+    padding: 6px;
+    background: var(--glass);
+    margin-right: 6px;
+  }
+  #folders button span {
+    max-width: 120px;
+  }
+  #openFolder {
+    margin: 0;
+    padding: 9px;
+    gap: 6px;
+  }
+  #model {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  #rescan {
+    padding: 5px;
+    width: 32px;
+    margin: 0;
+    font-size: 0;
+    gap: 0;
+  }
+  .collectionHead {
+    padding-top: 14px;
+  }
+  .collectionHead h1 {
+    font-size: 19px;
+  }
+  #views {
+    gap: 14px;
+    margin-top: 8px;
+  }
+  #views button {
+    font-size: 13px;
+    padding: 7px 0;
+  }
+  #progress:not(:empty) {
+    background: var(--sheet);
+    box-shadow: var(--shadow);
+  }
+  #book:has(#import) #shelves {
+    display: none;
+  }
+}
+.desktop #openFolder {
+  display: none;
+}
+#folderFilter {
+  margin: 20px 0 12px;
+  background: var(--surface);
+  border-radius: 13px;
+}
+#folders button .icon:last-child {
+  width: 15px;
+  color: var(--muted);
+}
+#folders button[hidden] {
+  display: none;
+}
+#folders button b {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#feed .entry:focus-visible {
+  outline-offset: -3px;
+}
+#backHome strong {
+  font-size: 18px;
+}
+#shelves[hidden] {
+  display: none;
+}
+@media (max-width: 760px) {
+  #folderFilter {
+    display: none;
+  }
+}

@@ -1,13 +1,24 @@
+//! Memora local workspace.
 //! The loopback workbench is the human review surface. MCP has no access to this API.
+mod agents;
+mod chat;
+mod chat_dock;
+mod context;
+mod library;
+pub mod native;
 use crate::{
     Center, Kind, Review, State,
     domain::query,
     store::{SCOPED, memory, name},
 };
+use anyhow::Context as _;
 use anyhow::{Result, ensure};
-use rusqlite::params;
+use library::{Filter, Library};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use std::{collections::HashMap, path::PathBuf};
 use std::{
     io::Read,
     path::Path,
@@ -15,9 +26,67 @@ use std::{
 };
 use tiny_http::{Header, Method, Request, Response, Server};
 
+fn search_scores(
+    db: &rusqlite::Connection,
+    project: &str,
+    task: &str,
+    now: i64,
+    mixed: bool,
+) -> (&'static str, Option<HashMap<i64, f32>>) {
+    if task.trim().is_empty() {
+        return ("", Some(HashMap::new()));
+    }
+    let scores = crate::embedding::scores(db, project, task, now, mixed);
+    let metric = match &scores {
+        Ok(s) if !s.is_empty() => "混合检索",
+        Ok(_) => "词项检索",
+        Err(_) => "向量服务离线 · 词项检索",
+    };
+    (metric, scores.ok())
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Dock {
+        dock: Option<chat_dock::ChatDock>,
+        event: Option<chat_dock::ChatDockEvent>,
+        wide: bool,
+    },
+    Chat {
+        agent: Option<String>,
+        action: chat::Action,
+    },
+    Feedback {
+        id: i64,
+        value: i32,
+    },
+    Pin {
+        id: i64,
+        pinned: bool,
+    },
+    Timeline,
+    Projects,
+    OpenFolder {
+        path: String,
+    },
+    Browse {
+        filter: Filter,
+        search: String,
+        offset: u32,
+    },
+    Scan,
+    Brief,
+    Revise {
+        id: i64,
+        content: String,
+    },
+    Adopt {
+        ids: Vec<i64>,
+    },
+    Embed,
+    Consolidate,
+    Progress,
     Inbox {
         state: Option<State>,
         kind: Option<Kind>,
@@ -31,6 +100,11 @@ enum Command {
     Review {
         id: i64,
         action: Review,
+    },
+    Suggest {
+        ids: Vec<i64>,
+        content: String,
+        replaces: Option<i64>,
     },
     Distill {
         ids: Vec<i64>,
@@ -57,6 +131,76 @@ struct Entry {
 impl Center {
     fn handle(&mut self, command: Command, now: i64) -> Result<Value> {
         Ok(match command {
+            Command::Feedback { id, value } => {
+                ensure!(
+                    (-1..=1).contains(&value)
+                        && self.explain(id, now)?.memory.state == State::Active,
+                    "只可评价已采纳的记忆"
+                );
+                self.db.execute("INSERT INTO recall_hint(memory_id,feedback) VALUES(?,?) ON CONFLICT(memory_id) DO UPDATE SET feedback=excluded.feedback",params![id,value])?;
+                json!({})
+            }
+            Command::Pin { id, pinned } => {
+                let m = self.explain(id, now)?.memory;
+                ensure!(!pinned || m.state == State::Active, "只可收藏已采纳的记忆");
+                self.db.execute(
+                    if pinned {
+                        "INSERT OR IGNORE INTO personal_pin VALUES(?)"
+                    } else {
+                        "DELETE FROM personal_pin WHERE memory_id=?"
+                    },
+                    [id],
+                )?;
+                json!({})
+            }
+            Command::Timeline => {
+                let mut stmt=self.db.prepare("SELECT a.memory_id,a.at,a.action,b.title,substr(m.content,1,160),m.replaces FROM audit a JOIN memory m ON m.id=a.memory_id LEFT JOIN brief_item b ON b.id=m.id WHERE m.project=? AND (a.action!='proposed' OR b.id IS NOT NULL) ORDER BY a.at DESC,a.rowid DESC LIMIT 120")?;
+                let events=stmt.query_map([&self.project],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,i64>(1)?,"action":r.get::<_,String>(2)?,"title":r.get::<_,Option<String>>(3)?,"content":r.get::<_,String>(4)?,"replaces":r.get::<_,Option<i64>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                json!({"events":events})
+            }
+            Command::Brief => {
+                let run = self
+                    .db
+                    .query_row(
+                        "SELECT model,at,report FROM brief_run WHERE project=?",
+                        [&self.project],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, String>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let mut notes = vec![];
+                let mut stmt=self.db.prepare("SELECT m.id,b.title,b.peer,b.reason,coalesce(h.feedback,0),p.memory_id IS NOT NULL FROM brief_item b JOIN memory m ON b.id=m.id LEFT JOIN recall_hint h ON h.memory_id=m.id LEFT JOIN personal_pin p ON p.memory_id=m.id WHERE m.project=? AND (rank IS NOT NULL OR m.state='active') ORDER BY b.rank IS NULL,b.rank,m.id")?;
+                let mut rows = stmt.query([&self.project])?;
+                while let Some(r) = rows.next()? {
+                    let d = self.explain(r.get(0)?, now)?;
+                    notes.push(json!({"memory":d.memory,"title":r.get::<_,String>(1)?,"peer":r.get::<_,Option<i64>>(2)?,"reason":r.get::<_,Option<String>>(3)?,"feedback":r.get::<_,i32>(4)?,"pinned":r.get::<_,bool>(5)?,"sources":d.observations}));
+                }
+                let stats = if let Some((model, at, raw)) = run {
+                    json!({"model":model,"at":at,"report":serde_json::from_str::<crate::reflection::Report>(&raw)?})
+                } else {
+                    Value::Null
+                };
+                json!({"notes":notes,"run":stats,"project":Path::new(&self.project).file_name().unwrap_or_default().to_string_lossy()})
+            }
+            Command::Revise { id, content } => json!({"id":self.revise(id,content,now)?}),
+            Command::Adopt { ids } => {
+                self.adopt(ids, now)?;
+                json!({})
+            }
+            Command::Embed
+            | Command::Consolidate
+            | Command::Progress
+            | Command::Scan
+            | Command::Projects
+            | Command::OpenFolder { .. }
+            | Command::Chat { .. }
+            | Command::Dock { .. }
+            | Command::Browse { .. } => unreachable!(),
             Command::Inbox {
                 state,
                 kind,
@@ -64,40 +208,53 @@ impl Center {
                 search,
                 offset,
             } => {
-                let search = (!search.trim().is_empty())
+                let (metric, scores) = search_scores(
+                    &self.db,
+                    &self.project,
+                    &search,
+                    now,
+                    state != Some(State::Active),
+                );
+                let embedding_offline = scores.is_none();
+                let scores = scores.unwrap_or_default();
+                let neighbors = serde_json::to_string(
+                    &crate::retrieval::Neighbors::load(&self.db, &self.project, &scores)?.ids,
+                )?;
+                let terms = (!search.trim().is_empty())
                     .then(|| query(&search))
                     .transpose()?;
                 let filter="WHERE (?3 IS NULL OR status=?3)
                     AND (?4 IS NULL OR kind=?4)
                     AND (?5 IS NULL OR EXISTS(SELECT 1 FROM evidence e WHERE e.agent=?5 AND
                         (e.memory_id=scoped.id OR e.memory_id IN (SELECT observation FROM support WHERE summary=scoped.id))))
-                    AND (?6 IS NULL OR id IN (SELECT rowid FROM terms WHERE terms MATCH ?6))";
+                    AND (?6 IS NULL OR id IN (SELECT rowid FROM terms WHERE terms MATCH ?6) OR id IN (SELECT value FROM json_each(?7)))";
                 let args = params![
                     self.project,
                     now,
                     state.map(name),
                     kind.map(name),
                     agent,
-                    search
+                    terms,
+                    neighbors
                 ];
-                let total: i64 = self.db.query_row(
+                let mut total: i64 = self.db.query_row(
                     &format!("{SCOPED} SELECT count(*) FROM scoped {filter}"),
                     args,
                     |r| r.get(0),
                 )?;
                 let sql=format!("{SCOPED}
-                    SELECT id,kind,substr(content,1,240),topic,status,observed_at,valid_from,valid_until,replaces,sources,
+                    SELECT id,kind,substr(content,1,480),topic,status,observed_at,valid_from,valid_until,replaces,sources,
                     (SELECT group_concat(DISTINCT agent) FROM evidence e WHERE e.memory_id=scoped.id
                        OR e.memory_id IN (SELECT observation FROM support WHERE summary=scoped.id)),
                     (SELECT max(event_time) FROM evidence e WHERE e.memory_id=scoped.id),
                     EXISTS(SELECT 1 FROM support WHERE summary=scoped.id) AS summary,
                     EXISTS(SELECT 1 FROM evidence e WHERE e.memory_id=scoped.id AND path!='proposal' AND live)
                     FROM scoped {filter}
-                    ORDER BY summary DESC,topic IS NOT NULL DESC,
+                    ORDER BY coalesce((SELECT key FROM json_each(?7) WHERE value=scoped.id),64),summary DESC,topic IS NOT NULL DESC,
                      row_number() OVER (PARTITION BY kind ORDER BY length(content) BETWEEN 48 AND 450 DESC,id DESC),
                      CASE kind WHEN 'preference' THEN 0 WHEN 'decision' THEN 1 WHEN 'semantic' THEN 2
                      WHEN 'procedural' THEN 3 WHEN 'constraint' THEN 4 ELSE 5 END, id DESC LIMIT 40 OFFSET {offset}");
-                let items = self
+                let mut items = self
                     .db
                     .prepare(&sql)?
                     .query_map(args, |r| {
@@ -113,11 +270,41 @@ impl Center {
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut rerank = crate::rerank::Rerank::default();
+                let ranked_search = matches!(state, None | Some(State::Active | State::Pending));
+                if ranked_search && embedding_offline {
+                    items.truncate(crate::rerank::LIMIT);
+                    total = items.len() as i64;
+                } else if ranked_search && !scores.is_empty() {
+                    let candidates = items
+                        .iter()
+                        .filter(|e| matches!(e.item.state, State::Pending | State::Active))
+                        .map(|e| e.item.clone())
+                        .collect();
+                    let selected = rerank.select(&self.db, &search, candidates);
+                    items = selected
+                        .into_iter()
+                        .filter_map(|m| {
+                            let index = items.iter().position(|e| e.item.id == m.id)?;
+                            Some(items.swap_remove(index))
+                        })
+                        .collect();
+                    total = items.len() as i64;
+                }
+                for entry in &mut items {
+                    entry.item.content = entry.item.content.chars().take(240).collect();
+                }
+                let metric = rerank.label(metric);
                 json!({"project":Path::new(&self.project).file_name().unwrap_or_default().to_string_lossy(),
-                       "items":items,"total":total,"agents":self.counts()?})
+                       "metric":metric,"items":items,"total":total,"agents":self.counts()?})
             }
             Command::Detail { id } => serde_json::to_value(self.explain(id, now)?)?,
             Command::Review { id, action } => json!({"state":self.review(id,action,"local",now)?}),
+            Command::Suggest {
+                ids,
+                content,
+                replaces,
+            } => json!({"id":self.suggest(ids,content,replaces,now)?}),
             Command::Distill { ids, content, kind } => {
                 json!({"id":self.distill("local",ids,content,kind,now)?})
             }
@@ -127,13 +314,62 @@ impl Center {
                 trial,
             } => {
                 ensure!(budget <= 32768, "budget exceeds MCP limit");
-                let eligible = self.search(Some(&task), Some(State::Active), 100, now)?;
+                let (metric, scores) = search_scores(&self.db, &self.project, &task, now, true);
+                let embedding_offline = scores.is_none();
+                let scores = scores.unwrap_or_default();
+                // Pending records must not occupy active-only semantic slots.
+                let mut active_scores = HashMap::new();
+                if !scores.is_empty() {
+                    let mut stmt = self.db.prepare(&format!(
+                        "{SCOPED} SELECT id FROM scoped WHERE status='active'"
+                    ))?;
+                    for id in stmt.query_map(params![self.project, now], |r| r.get::<_, i64>(0))? {
+                        let id = id?;
+                        if let Some(score) = scores.get(&id) {
+                            active_scores.insert(id, *score);
+                        }
+                    }
+                }
+                let mut eligible = crate::retrieval::blend(
+                    &self.db,
+                    &self.project,
+                    &task,
+                    now,
+                    false,
+                    &active_scores,
+                )?;
+
+                let mut matches =
+                    crate::retrieval::blend(&self.db, &self.project, &task, now, true, &scores)?;
+                let mut rerank = crate::rerank::Rerank::default();
+                if !active_scores.is_empty() {
+                    eligible = rerank.select(&self.db, &task, eligible);
+                }
+                if !scores.is_empty() {
+                    matches.retain(|m| {
+                        m.state == State::Pending || eligible.iter().any(|e| e.id == m.id)
+                    });
+                    matches = rerank.select(&self.db, &task, matches);
+                }
+                if embedding_offline {
+                    eligible.truncate(crate::rerank::LIMIT);
+                }
+                let metric = rerank.label(metric);
                 let actual = crate::Context::assemble(&eligible, budget);
-                let mut matches = self.search(Some(&task), None, 100, now)?;
-                let projected = crate::Context::trial(&eligible, &matches, &trial, budget);
-                matches.retain(|m| m.state != State::Active);
-                let mut results = eligible;
-                results.extend(matches);
+                let mut results = eligible.clone();
+                results.extend(matches.iter().filter(|m| m.state != State::Active).cloned());
+                if embedding_offline || !scores.is_empty() {
+                    results.truncate(crate::rerank::LIMIT);
+                    matches.retain(|m| results.iter().any(|r| r.id == m.id));
+                }
+                let projected = if trial.is_empty() {
+                    actual.clone()
+                } else {
+                    crate::Context::trial(&eligible, &matches, &trial, budget)
+                };
+                rerank
+                    .relevance
+                    .retain(|id, _| results.iter().any(|r| r.id == *id));
                 let mut sources = self.db.prepare(
                     "SELECT DISTINCT agent FROM evidence WHERE memory_id=?1
                      OR memory_id IN (SELECT observation FROM support WHERE summary=?1) ORDER BY agent"
@@ -148,27 +384,62 @@ impl Center {
                     cost.insert(m.id, m.context_line().len());
                     m.content = m.content.chars().take(200).collect()
                 }
-                json!({"actual":actual,"preview":projected,"results":results,"agents":agents,"cost":cost})
+                let similarity = results
+                    .iter()
+                    .filter_map(|m| scores.get(&m.id).map(|s| (m.id, *s)))
+                    .collect::<HashMap<_, _>>();
+                json!({"metric":metric,"relevance":rerank.relevance,"similarity":similarity,"actual":actual,"preview":projected,"results":results,"agents":agents,"cost":cost})
             }
         })
     }
 }
 
+#[derive(Default, Clone, Serialize)]
+struct Progress {
+    running: bool,
+    scanning: bool,
+    embedding: bool,
+    translating: bool,
+    unchanged: bool,
+    scanned: Option<usize>,
+    done: usize,
+    total: usize,
+    error: Option<String>,
+}
 pub struct Workbench {
-    center: Center,
+    providers: Vec<agents::Provider>,
+    chats: HashMap<(i64, String), chat::Chat>,
+    jobs: HashMap<i64, Arc<Mutex<Progress>>>,
+    library: Library,
+    current: Option<Center>,
     server: Server,
     origin: String,
     key: String,
 }
 impl Workbench {
     pub fn bind(center: Center, port: u16) -> Result<Self> {
+        let home = std::env::var_os("HOME").context("no home")?.into();
+        Self::listen(Library::new(center.db, home, Some(&center.project))?, port)
+    }
+    pub fn open(db: PathBuf, home: PathBuf, project: Option<PathBuf>, port: u16) -> Result<Self> {
+        let initial = project.as_deref().map(Center::directory).transpose()?;
+        Self::listen(
+            Library::new(Center::database(db)?, home, initial.as_deref())?,
+            port,
+        )
+    }
+    fn listen(library: Library, port: u16) -> Result<Self> {
         let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow::anyhow!("{e}"))?;
         let origin = format!("http://{}", server.server_addr());
         let mut bytes = [0u8; 24];
         getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
         let key = blake3::hash(&bytes).to_hex().to_string();
         Ok(Self {
-            center,
+            library,
+            current: None,
+            providers: agents::discover(),
+            chats: Default::default(),
+            jobs: Default::default(),
             server,
             origin,
             key,
@@ -196,6 +467,207 @@ impl Workbench {
             let _ = req.respond(response);
         }
     }
+    fn dispatch(&mut self, cmd: Command, scope: Option<i64>, now: i64) -> Result<Value> {
+        match cmd {
+            Command::Dock { dock, event, wide } => {
+                let mut next = dock.unwrap_or_else(|| chat_dock::ChatDock::new(false));
+                if let Some(event) = event {
+                    next = next.apply(event)
+                }
+                return Ok(
+                    json!({"dock":next,"view":next.effective(chat_dock::DockFit{side_panel:wide,overlay:true})}),
+                );
+            }
+            Command::Chat { agent, action } => {
+                let id = scope.or(self.library.initial).unwrap_or(0);
+                let available: Vec<_> = self
+                    .providers
+                    .iter()
+                    .filter(|p| id != 0 || !p.external)
+                    .collect();
+                let provider = available
+                    .iter()
+                    .copied()
+                    .find(|p| agent.as_ref().is_none_or(|a| a == &p.id))
+                    .context("该 Agent 在当前范围不可用")?;
+                let chat = self.chats.entry((id, provider.id.clone())).or_default();
+                match action {
+                    chat::Action::Ask {
+                        question,
+                        reference,
+                        scope,
+                    } => {
+                        ensure!(
+                            !provider.external
+                                || (reference.is_none() && scope == context::Scope::Off),
+                            "外部 Agent 不接收记忆"
+                        );
+                        let cwd = if id == 0 {
+                            self.library.home.clone()
+                        } else {
+                            PathBuf::from(self.library.path(id)?)
+                        };
+                        let attachment =
+                            self.library.context(id, scope, &question, reference, now)?;
+                        chat.ask(cwd, question, attachment, provider.clone())?;
+                    }
+                    chat::Action::Save => {
+                        ensure!(!provider.external, "仅可保存本机对话");
+                        let (title, turns) = chat.saved()?;
+                        self.library.db.execute("INSERT INTO saved_chat(workspace_id,agent,at,title,turns) VALUES(?,?,?,?,?)",params![id,provider.id,now,title,turns])?;
+                    }
+                    chat::Action::History => {
+                        let mut stmt=self.library.db.prepare("SELECT id,title,at FROM saved_chat WHERE workspace_id=? AND agent=? ORDER BY id DESC")?;
+                        let sessions=stmt.query_map(params![id,provider.id],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"title":r.get::<_,String>(1)?,"at":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                        return Ok(json!({"sessions":sessions}));
+                    }
+                    chat::Action::Restore { id: key } => {
+                        ensure!(!provider.external, "仅可恢复本机对话");
+                        let turns:String=self.library.db.query_row("SELECT turns FROM saved_chat WHERE id=? AND workspace_id=? AND agent=?",params![key,id,provider.id],|r|r.get(0))?;
+                        chat.restore(&turns)?;
+                    }
+                    chat::Action::Delete { id: key } => {
+                        self.library.db.execute(
+                            "DELETE FROM saved_chat WHERE id=? AND workspace_id=? AND agent=?",
+                            params![key, id, provider.id],
+                        )?;
+                    }
+                    chat::Action::Configure { model, value } => {
+                        ensure!(!model || provider.external, "本机模式使用指定的本地模型");
+                        chat.configure(model, value)?;
+                    }
+                    chat::Action::Stop => chat.stop(),
+                    chat::Action::Clear => {
+                        chat.stop();
+                        *chat = Default::default();
+                    }
+                    chat::Action::Read => {}
+                }
+                return Ok(
+                    json!({"chat":chat.snapshot(),"external":provider.external,"agent":provider.id,"agents":self.providers}),
+                );
+            }
+            Command::Projects => {
+                let mut catalog = self.library.projects()?;
+                catalog["initial"] = json!(self.library.initial);
+                return Ok(catalog);
+            }
+            Command::OpenFolder { path } => return Ok(json!({"id":self.library.open(&path)?})),
+            Command::Browse {
+                filter,
+                search,
+                offset,
+            } => return self.library.browse(filter, &search, offset, now),
+            _ => {}
+        }
+        let id = scope.or(self.library.initial).context("请先选择一个项目")?;
+        let project = self.library.path(id)?;
+        let progress = self.jobs.entry(id).or_default().clone();
+        match cmd {
+            Command::Progress => Ok(serde_json::to_value(progress.lock().unwrap().clone())?),
+            Command::Embed | Command::Consolidate | Command::Scan => {
+                let mut state = progress.lock().unwrap();
+                if !state.running {
+                    let path = self
+                        .library
+                        .db
+                        .path()
+                        .filter(|p| !p.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("需要本地数据库"))?
+                        .to_owned();
+                    let home = self.library.home.clone();
+                    let embedding = matches!(cmd, Command::Embed);
+                    let scanning = matches!(cmd, Command::Scan);
+                    *state = Progress {
+                        running: true,
+                        scanning,
+                        embedding,
+                        ..Progress::default()
+                    };
+                    let progress = progress.clone();
+                    std::thread::spawn(move || {
+                        let result =
+                            Center::open(path, &project).and_then(|mut c| {
+                                ensure!(c.project == project, "项目目录已变更");
+                                if embedding {
+                                    c.embed(false, now, |done, total| {
+                                        let mut state = progress.lock().unwrap();
+                                        state.done = done;
+                                        state.total = total;
+                                    })?;
+                                    // A CLI-built English index opts this project into incremental refresh.
+                                    let bilingual:bool=c.db.query_row(
+                                    "SELECT EXISTS(SELECT 1 FROM english_summary e JOIN memory m
+                                     ON m.id=e.memory_id WHERE m.project=?)",
+                                    [&c.project],|r|r.get(0))?;
+                                    if bilingual {
+                                        c.index_english(now, |done, total| {
+                                            let mut state = progress.lock().unwrap();
+                                            state.translating = true;
+                                            state.done = done;
+                                            state.total = total;
+                                        })?;
+                                    }
+                                    return Ok(());
+                                }
+                                if scanning {
+                                    let report = c.scan(&home, false, now)?;
+                                    progress.lock().unwrap().scanned = Some(report.observations);
+                                    ensure!(
+                                        report.errors.is_empty(),
+                                        "有 {} 个来源未能导入，请检查文件权限",
+                                        report.errors.len()
+                                    );
+                                    return Ok(());
+                                }
+                                c.consolidate(18884, |done, total| {
+                                    let mut state = progress.lock().unwrap();
+                                    state.done = done;
+                                    state.total = total;
+                                })
+                                .map(|report| progress.lock().unwrap().unchanged = report.unchanged)
+                            });
+                        let mut state = progress.lock().unwrap();
+                        state.running = false;
+                        let translating = state.translating;
+                        state.error = result.err().map(|e| {
+                            if translating {return "向量已更新，英文索引未完成。请检查本机模型（18884）后重试。".into()}
+                            if embedding{return "索引未完成，请检查本机 Qwen3 Embedding 服务（18885）。已完成的批次可复用。".into()}
+                            if scanning {
+                                return format!("导入未全部完成 · {e}");
+                            }
+                            match e.to_string().as_str() {
+                                "local llama.cpp is unavailable" => {
+                                    "请先启动本机 llama.cpp（127.0.0.1:18884），再重新整理。"
+                                }
+                                "no suitable observations" => {
+                                    "没有可整理的记录。请先导入项目记录。"
+                                }
+                                _ => "本地整理未完成，上次结果仍然保留。请检查模型后重试。",
+                            }
+                            .into()
+                        });
+                    });
+                }
+                Ok(serde_json::to_value(state.clone())?)
+            }
+            _ => {
+                if self.current.as_ref().is_none_or(|c| c.project != project) {
+                    let path = self
+                        .library
+                        .db
+                        .path()
+                        .filter(|p| !p.is_empty())
+                        .context("需要本地数据库")?;
+                    self.current = Some(Center {
+                        db: Center::database(path)?,
+                        project,
+                    });
+                }
+                self.current.as_mut().unwrap().handle(cmd, now)
+            }
+        }
+    }
     fn respond(&mut self, req: &mut Request) -> (u16, &'static str, String) {
         let json = "application/json; charset=utf-8";
         let header = |key: &'static str| {
@@ -214,10 +686,24 @@ impl Workbench {
                 "text/html; charset=utf-8",
                 include_str!("../web/index.html").into(),
             ),
+            (&Method::Get, "/memora.svg") => (
+                200,
+                "image/svg+xml",
+                include_str!("../web/memora.svg").into(),
+            ),
             (&Method::Get, "/app.js") => (
                 200,
                 "text/javascript; charset=utf-8",
-                include_str!("../web/app.js").into(),
+                concat!(
+                    include_str!("../web/app.js"),
+                    "\n",
+                    include_str!("../web/brief.js"),
+                    "\n",
+                    include_str!("../web/library.js"),
+                    "\n",
+                    include_str!("../web/chat.js")
+                )
+                .into(),
             ),
             (&Method::Get, "/style.css") => (
                 200,
@@ -225,7 +711,13 @@ impl Workbench {
                 concat!(
                     include_str!("../web/shell.css"),
                     "\n",
-                    include_str!("../web/style.css")
+                    include_str!("../web/style.css"),
+                    "\n",
+                    include_str!("../web/brief.css"),
+                    "\n",
+                    include_str!("../web/library.css"),
+                    "\n",
+                    include_str!("../web/chat.css")
                 )
                 .into(),
             ),
@@ -235,6 +727,12 @@ impl Workbench {
                 {
                     return denied;
                 }
+                let Ok(scope) = header("X-Memora-Project")
+                    .map(str::parse::<i64>)
+                    .transpose()
+                else {
+                    return denied;
+                };
                 let Ok(cmd) = serde_json::from_reader(req.as_reader().take(256 * 1024)) else {
                     return (400, json, r#"{"error":"Invalid request"}"#.into());
                 };
@@ -242,7 +740,7 @@ impl Workbench {
                     .duration_since(UNIX_EPOCH)
                     .unwrap()
                     .as_secs() as i64;
-                match self.center.handle(cmd, now) {
+                match self.dispatch(cmd, scope, now) {
                     Ok(result) => (200, json, result.to_string()),
                     Err(e) => (422, json, json!({"error":e.to_string()}).to_string()),
                 }
@@ -277,6 +775,13 @@ mod tests {
         }
         db.review(ids[0], Review::Approve, "owner", 2)?;
         db.review(ids[2], Review::Reject, "owner", 2)?;
+        let scores = HashMap::from([(ids[0], 0.61), (ids[1], 0.85), (ids[2], 0.98)]);
+        let recalled =
+            crate::retrieval::blend(&db.db, &db.project, "unrelated", 3, false, &scores)?;
+        assert_eq!(
+            recalled.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![ids[0]]
+        );
         let experiment = |budget| Command::Lab {
             task: "engine".into(),
             budget,
@@ -326,6 +831,84 @@ mod tests {
         let mut second = Center::open(path, other.path())?;
         assert_eq!(second.handle(inbox(), 4)?["total"], 0);
         assert!(second.handle(Command::Detail { id: summary }, 4).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn global_browse_keeps_same_named_projects_distinct_and_writes_scoped() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().canonicalize()?;
+        let db = home.join("library.sqlite3");
+        let mut ids = vec![];
+        for name in ["east", "west"] {
+            let dir = home.join(name).join("demo");
+            fs::create_dir_all(&dir)?;
+            fs::write(
+                dir.join("AGENTS.md"),
+                format!("Use the {name} engine for builds"),
+            )?;
+            let mut c = Center::open(&db, &dir)?;
+            c.scan(&home, false, 1)?;
+            ids.push(c.inbox(1, 1)?[0].id);
+        }
+        let mut app = Workbench::open(db.clone(), home.clone(), None, 0)?;
+        let list = app.dispatch(Command::Projects, None, 2)?;
+        assert!(list["initial"].is_null());
+        let projects = list["projects"].as_array().unwrap();
+        assert_eq!(projects.len(), 2);
+        let east = projects[0]["id"].as_i64();
+        let west = projects[1]["id"].as_i64();
+        assert_ne!(east, west);
+        assert_eq!(app.library.open("~/east/demo/.")?, east.unwrap());
+        let query = |filter| Command::Browse {
+            filter,
+            search: "engine".into(),
+            offset: 0,
+        };
+        let all = app.dispatch(query(Filter::Records), None, 3)?;
+        assert_eq!(all["items"].as_array().unwrap().len(), 2);
+        assert_ne!(all["items"][0]["project"], all["items"][1]["project"]);
+        assert!(
+            app.dispatch(Command::Detail { id: ids[0] }, west, 3)
+                .is_err()
+        );
+        let adopt = || Command::Review {
+            id: ids[0],
+            action: Review::Approve,
+        };
+        assert!(app.dispatch(adopt(), None, 4).is_err());
+        assert!(app.dispatch(adopt(), west, 4).is_err());
+        app.dispatch(adopt(), east, 4)?;
+        let active = app.dispatch(query(Filter::Active), None, 5)?;
+        assert_eq!(active["items"][0]["project"].as_i64(), east);
+        let lab = || Command::Lab {
+            task: "engine".into(),
+            trial: vec![],
+            budget: 1024,
+        };
+        assert_eq!(
+            app.dispatch(lab(), west, 5)?["actual"]["selected"],
+            json!([])
+        );
+        assert_eq!(
+            app.dispatch(lab(), east, 5)?["actual"]["selected"],
+            json!([ids[0]])
+        );
+        assert!(app.dispatch(lab(), None, 5).is_err());
+        fs::create_dir(home.join("empty"))?;
+        let empty = app.library.open("~/empty")?;
+        assert!(app.library.open("~/missing").is_err());
+        drop(app);
+        let mut reopened = Workbench::open(db, home.clone(), None, 0)?;
+        let list = reopened.dispatch(Command::Projects, None, 6)?;
+        assert_eq!(list["projects"][0]["id"], empty);
+        assert_eq!(list["projects"][0]["records"], 0);
+        assert_eq!(list["projects"].as_array().unwrap().len(), 3);
         Ok(())
     }
 }

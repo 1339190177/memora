@@ -3,47 +3,99 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Memora · Review Inbox</title>
-    <link rel="icon" href="data:," />
+    <title>Memora · 项目记忆</title>
+    <link rel="icon" href="/memora.svg" />
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/app.js"></script>
   </head>
   <body>
     <div id="shell">
       <header>
-        <div class="brand">
-          <svg viewBox="0 0 44 44" aria-hidden="true">
-            <defs>
-              <linearGradient id="loop" x1="0" y1="0" x2="1" y2="1">
-                <stop stop-color="#24d9c9" />
-                <stop offset=".5" stop-color="#0085a2" />
-                <stop offset="1" stop-color="#7365d7" />
-              </linearGradient>
-            </defs>
-            <g transform="rotate(35 22 22)" fill="none" stroke="url(#loop)" stroke-width="3.5">
-              <ellipse cx="14" cy="22" rx="8" ry="15" />
-              <ellipse cx="22" cy="22" rx="8" ry="19" />
-              <ellipse cx="30" cy="22" rx="8" ry="15" />
-            </g></svg
-          >Memora
-        </div>
-        <nav class="glass" aria-label="工作台">
-          <button id="reviewTab" aria-pressed="true"><i data-icon="inbox"></i>Review Inbox</button>
-          <button id="labTab" aria-pressed="false"><i data-icon="flask"></i>Context Lab</button>
+        <div class="brand"><img src="/memora.svg" width="38" height="38" alt="" />Memora</div>
+        <nav hidden class="glass" aria-label="工作台">
+          <button id="briefTab" aria-pressed="true"><i data-icon="project"></i>项目记忆</button>
+          <button id="reviewTab" aria-pressed="false"><i data-icon="inbox"></i>资料库</button>
+          <button id="labTab" aria-pressed="false"><i data-icon="flask"></i>上下文</button>
         </nav>
         <div class="tools">
-          <span class="project" title="仅本机 · 当前项目"
-            ><i data-icon="folder"></i><b id="project"></b
-          ></span>
-          <button id="sync" title="刷新工作台" aria-label="刷新工作台"><i data-icon="refresh"></i></button>
-          <button id="theme" title="切换明暗外观" aria-label="切换明暗外观"><i data-icon="moon"></i></button>
+          <button id="home" class="project" title="切换项目">
+            <i data-icon="folder"></i><b id="project"></b>
+          </button>
+          <button id="sync" title="刷新工作台" aria-label="刷新工作台">
+            <i data-icon="refresh"></i>
+          </button>
+          <button id="theme" title="切换明暗外观" aria-label="切换明暗外观">
+            <i data-icon="moon"></i>
+          </button>
         </div>
       </header>
-      <main id="inbox">
+      <main id="library" hidden>
+        <aside id="directory">
+          <div class="line">
+            <h1>全部项目 <span id="projectCount"></span></h1>
+          </div>
+          <label class="search" id="folderFilter" hidden
+            ><i data-icon="search"></i
+            ><input id="filterFolders" type="search" placeholder="查找项目…" aria-label="查找项目"
+          /></label>
+          <button id="openFolder"><i data-icon="folder"></i>打开文件夹</button>
+          <div id="folders" class="scroll"></div>
+          <span class="meta"><i data-icon="lock"></i>仅此设备</span>
+        </aside>
+        <section id="collection" class="glass pane">
+          <div class="collectionHead">
+            <div class="line">
+              <h1>全局记忆</h1>
+              <label class="search"
+                ><i data-icon="search"></i
+                ><input
+                  type="search"
+                  id="findAll"
+                  aria-label="跨项目搜索"
+                  placeholder="跨项目搜索记忆…"
+                /><kbd>/</kbd></label
+              >
+            </div>
+            <div id="views">
+              <button data-view="highlights" aria-pressed="true">精选</button>
+              <button data-view="personal">个人收藏</button>
+              <button data-view="pending">待确认</button>
+              <button data-view="active">已采纳</button>
+              <button data-view="records">全部记录</button>
+            </div>
+          </div>
+          <div id="feed" class="scroll" aria-live="polite"></div>
+          <div id="moreRows" class="line" hidden>
+            <button id="prevRows">上一页</button><span id="rowCount"></span
+            ><button id="nextRows">下一页</button>
+          </div>
+        </section>
+      </main>
+      <main id="brief" hidden>
+        <aside id="shelf">
+          <button class="bookName" id="backHome" title="切换项目">
+            <i data-icon="folder"></i><strong id="bookName"></strong><i data-icon="right"></i>
+          </button>
+          <div id="shelves"></div>
+          <div id="model">
+            <div id="stats"></div>
+            <button id="embed" title="为已采纳记忆和本轮建议生成本地向量"><i data-icon="search"></i>更新向量索引</button>
+            <button id="rescan"><i data-icon="inbox"></i>更新项目记录</button>
+            <button class="secondary" id="organize"><i data-icon="refresh"></i>重新整理</button>
+            <div id="progress" role="status"></div>
+          </div>
+        </aside>
+        <section class="glass pane" id="book">
+          <div id="bookHeading"></div>
+          <div id="pages" class="scroll"></div>
+          <div id="decisions" class="actions" hidden></div>
+        </section>
+      </main>
+      <main id="inbox" hidden>
         <aside class="glass pane">
           <div class="controls">
             <div class="line">
-              <h1>记忆审核 <span id="total"></span></h1>
+              <h1>资料库 <span id="total"></span></h1>
               <div class="buttons">
                 <button id="multiple" title="多选提炼" aria-pressed="false">多选</button
                 ><button
@@ -67,7 +119,7 @@
               <select id="kind" aria-label="记忆类型"></select>
             </div>
             <div id="states" class="line">
-              <button data-state="pending" aria-pressed="true">待审核</button>
+              <button data-state="pending" aria-pressed="true">未采纳</button>
               <button data-state="active">已采纳</button>
               <select id="history" aria-label="其他状态"></select>
             </div>
@@ -101,7 +153,9 @@
               ></textarea>
               <div class="line">
                 <label for="budget">上下文预算</label
-                ><span><input type="number" id="budget" min="1" max="32768" required value="4096" /> B</span>
+                ><span
+                  ><input type="number" id="budget" min="1" max="32768" required value="4096" /> B</span
+                >
               </div>
               <input type="range" aria-label="调整字节预算" id="slider" min="1" max="32768" value="4096" />
               <button class="primary"><i data-icon="play"></i>模拟召回</button>
@@ -113,6 +167,45 @@
         <section id="result" class="glass pane"></section>
       </main>
     </div>
+    <button id="chatOpen" hidden><i data-icon="star"></i>问 Memora <kbd>⌘ J</kbd></button>
+    <aside id="dock" hidden aria-label="Memora 对话">
+      <div id="grip"></div>
+      <div id="dockBar">
+        <img src="/memora.svg" alt="" width="26" height="26" /><b id="chatTitle">Memora</b>
+        <button id="history" title="保存与恢复本机对话" aria-label="对话历史">
+          <i data-icon="clock"></i>
+        </button>
+        <button id="chatNew" title="清空对话" aria-label="清空对话">＋</button>
+        <button id="shrink" title="折叠消息" aria-label="折叠消息"><i data-icon="down"></i></button>
+        <button id="side" title="侧栏或浮窗" aria-label="侧栏或浮窗"><i data-icon="panel"></i></button>
+        <button id="full" title="全屏或还原" aria-label="全屏或还原"><i data-icon="full"></i></button>
+        <button id="hideChat" title="收起对话" aria-label="收起对话"><i data-icon="x"></i></button>
+      </div>
+      <div id="sessionOptions" hidden>
+        <select id="acpMode" aria-label="Agent 模式"></select
+        ><select id="acpModel" aria-label="Agent 模型"></select>
+      </div>
+      <div class="scroll" id="transcript"></div>
+      <form id="composer">
+        <button type="button" id="reference" hidden></button>
+        <textarea
+          rows="1"
+          maxlength="12000"
+          id="draft"
+          aria-label="对话内容"
+          placeholder="向 Memora 提问…"
+        ></textarea>
+        <div id="chatButtons">
+          <select id="provider" aria-label="选择 ACP Agent"></select
+          ><select id="contextMode" aria-label="本次提问的记忆范围"></select
+          ><span id="agentName"></span>
+          <button type="button" id="unfold" title="展开对话" aria-label="展开对话">
+            <i data-icon="up"></i>
+          </button>
+          <button id="send" aria-label="发送"><i data-icon="up"></i></button>
+        </div>
+      </form>
+    </aside>
     <dialog id="dialog"></dialog>
     <div id="toast" role="status" hidden></div>
   </body>

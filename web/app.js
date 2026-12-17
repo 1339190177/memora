@@ -7,6 +7,14 @@ const esc = (v) =>
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
 const icons = {
+ clock:'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 6v6l4 2',
+ book:'M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14',
+
+  up: 'M12 20V4m-7 7 7-7 7 7',
+  down: 'M5 9l7 7 7-7',
+  panel: 'M3 4h18v16H3zM15 4v16',
+  full: 'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
+  stop: 'M6 6h12v12H6z',
   inbox: 'M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6',
   flask: 'M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10',
   folder: 'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
@@ -64,7 +72,12 @@ const agents = {
   local: '本地',
 };
 const actor = (a) => esc(Object.hasOwn(agents, a) ? agents[a] : a);
-const roles = { user: '用户', assistant: '助手', document: '文档', author: '作者' };
+const roles = {
+  user: '用户',
+  assistant: '助手',
+  document: '文档',
+  author: '作者',
+};
 const opts = (obj) =>
   Object.entries(obj)
     .map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`)
@@ -81,7 +94,13 @@ function time(t, short = false) {
     'zh-CN',
     short
       ? { month: 'short', day: 'numeric' }
-      : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false },
+      : {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        },
   );
 }
 // An optical thread drawing, rendered locally. The body is never sent to an image service.
@@ -95,7 +114,9 @@ function orbit(seed) {
   }
   return `<svg class="orbit" viewBox="50 0 350 180" preserveAspectRatio="xMaxYMid meet" aria-hidden="true"><defs><linearGradient id="prism${seed}" gradientUnits="userSpaceOnUse" x1="-80" y1="-40" x2="94" y2="36"><stop stop-color="#009997"/><stop offset=".35" stop-color="#00cacf"/><stop offset=".65" stop-color="#6596ef"/><stop offset="1" stop-color="#945eea"/></linearGradient></defs><g fill="none" stroke="url(#prism${seed})" stroke-width="1.24" opacity=".74" transform="translate(50 17) scale(.80)">${lines}</g></svg>`;
 }
-const key = location.hash.slice(1) || sessionStorage.getItem('session');
+const [incoming, requested] = location.hash.slice(1).split('@');
+const key = incoming || sessionStorage.getItem('session');
+let projectId = Number(incoming ? requested : (sessionStorage.getItem('scope') ?? undefined));
 if (key) {
   sessionStorage.setItem('session', key);
   history.replaceState(null, '', '/');
@@ -103,7 +124,11 @@ if (key) {
 async function api(op, data = {}) {
   const r = await fetch('/api', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Memora': key || '' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Memora': key || '',
+      ...(Number.isInteger(projectId) ? { 'X-Memora-Project': String(projectId) } : {}),
+    },
     body: JSON.stringify({ op, ...data }),
   });
   if (r.status === 403) throw Error('请使用当前 Memora 窗口提供的本地链接重新打开。');
@@ -124,6 +149,7 @@ function showError(e) {
 }
 function theme(value) {
   document.documentElement.dataset.theme = value;
+  if (window.memoraDesktop) window.ipc.postMessage(value);
   $('theme').innerHTML = icon(value === 'dark' ? 'sun' : 'moon');
 }
 theme(
@@ -168,7 +194,10 @@ const queue = $('queue'),
 $('kind').innerHTML = '<option value="">全部类型</option>' + opts(kinds);
 $('history').innerHTML =
   '<option disabled value="_">更多状态</option>' +
-  opts({ '': '全部状态', ...Object.fromEntries(Object.entries(states).slice(2)) });
+  opts({
+    '': '全部状态',
+    ...Object.fromEntries(Object.entries(states).slice(2)),
+  });
 $('filters').onclick = () => {
   $('filterBar').hidden = !$('filterBar').hidden;
   $('filters').setAttribute('aria-expanded', !$('filterBar').hidden);
@@ -177,7 +206,7 @@ function row(m) {
   const a = m.agents[0] || 'local';
   const checkable = multiple && m.imported && ['pending', 'active'].includes(m.state);
   return `<div class="choice">${checkable ? `<input aria-label="选择记忆 #${m.id}" type="checkbox" value="${m.id}" ${picked.has(m.id) ? 'checked' : ''}>` : ''}<button class="row" aria-current="${m.id === selected}" data-id="${m.id}">
-   <span class="rowtop"><span class="meta">${agentIcon(a)}<strong>${m.summary ? '人工提炼' : actor(a)}</strong><span class="tag ${m.kind}">${kinds[m.kind]}</span></span>
+   <span class="rowtop"><span class="meta">${agentIcon(a)}<strong>${m.summary ? '提炼摘要' : actor(a)}</strong><span class="tag ${m.kind}">${kinds[m.kind]}</span></span>
     ${state ? `<time title="${m.event_time ? '来源时间' : '收录时间'}">${time(m.event_time || m.observed_at, true)}</time>` : badge(m.state)}</span>
    <span class="snippet">${esc(m.content)}</span></button></div>`;
 }
@@ -196,7 +225,7 @@ async function load(preferred, keep = false) {
     offset = Math.max(0, offset - 40);
     return load();
   }
-  $('project').textContent = data.project;
+
   const old = $('source').value;
   $('source').innerHTML =
     '<option value="">全部来源</option>' +
@@ -204,7 +233,7 @@ async function load(preferred, keep = false) {
   $('source').value = old;
   items = data.items;
   total = data.total;
-  $('total').textContent = fmt(total);
+  $('total').textContent = [fmt(total), data.metric].filter(Boolean).join(' · ');
   $('states')
     .querySelectorAll('button')
     .forEach((b) => b.setAttribute('aria-pressed', b.dataset.state === state));
@@ -299,7 +328,7 @@ async function openDetail(id, focus) {
    <div class="meta">${agentIcon(names[0])}${actor(names[0])}${names.length > 1 ? ` 等 ${names.length} 个来源` : ''} · ${time(m.observed_at)} 收录</div>
  </div>
  <section class="articleBody scroll">
-  <div class="line"><h3>${summary ? '提炼摘要' : '记忆内容'}</h3><button class="iconBtn" id="copyBody" aria-label="复制记忆" title="复制记忆">${icon('copy')}</button></div>
+  <div class="line"><h3>${summary ? '提炼摘要' : '记忆内容'}</h3><button class="askNote" data-ask="${m.id}">${icon('star')}追问</button><button class="iconBtn" id="copyBody" aria-label="复制记忆" title="复制记忆">${icon('copy')}</button></div>
   <div class="bodyText">${esc(m.content).replace(/\x60([^\x60\n]+)\x60/g, '<code>$1</code>')}</div>
   ${m.topic ? `<p>主题 · ${esc(m.topic)}</p>` : ''}
   ${m.valid_until ? `<p>有效期至 ${time(m.valid_until)}</p>` : ''}
@@ -395,18 +424,26 @@ let labSeq = 0,
   lastTask = '',
   labTimer;
 function switchPage(lab) {
+  $('brief').hidden = true;
+  $('briefTab').setAttribute('aria-pressed', false);
+  if (window.memoraDesktop) window.ipc.postMessage(lab ? 'lab' : 'inbox');
   if (lab) $('lab').classList.remove('reading');
   $('reviewTab').setAttribute('aria-pressed', !lab);
   $('labTab').setAttribute('aria-pressed', lab);
   $('inbox').hidden = lab;
   $('lab').hidden = !lab;
-  document.title = 'Memora · ' + (lab ? 'Context Lab' : 'Review Inbox');
+  document.title = 'Memora · ' + (lab ? '上下文' : '资料库');
   if (lab && $('task').value.trim()) runLab().catch(showError);
 }
-$('reviewTab').onclick = () => switchPage(false);
+$('reviewTab').onclick = () => {
+  switchPage(false);
+  load(selected, true).catch(showError);
+};
 $('labTab').onclick = () => switchPage(true);
 $('sync').onclick = () => {
-  if ($('lab').hidden) load(selected, true).catch(showError);
+  if (!$('library').hidden) return refreshLibrary().catch(showError);
+  if (!$('brief').hidden) showBrief();
+  else if ($('lab').hidden) load(selected, true).catch(showError);
   else if ($('task').value.trim()) runLab().catch(showError);
   else $('task').focus();
 };
@@ -441,7 +478,7 @@ async function runLab() {
   const preview = trial.size > 0;
   const output = preview ? r.preview : r.actual;
   $('matchesHeading').innerHTML =
-    `<h3>检索结果 · ${r.results.length}</h3>${preview ? '<button class="link" id="clearTrial">清除试算</button>' : '<span>待审核可试算</span>'}`;
+    `<h3>${esc(r.metric)} · ${r.results.length}</h3>${preview ? '<button class="link" id="clearTrial">清除试算</button>' : '<span>待审核可试算</span>'}`;
   if (preview)
     $('clearTrial').onclick = () => {
       trial.clear();
@@ -464,7 +501,7 @@ async function runLab() {
      <button class="link" data-inspect="${m.id}">#${m.id} · ${kinds[m.kind]}</button>
      <span>${status}</span>
      ${m.state === 'pending' ? `<label><input type="checkbox" value="${m.id}" ${trial.has(m.id) ? 'checked' : ''}>试算</label>` : ''}
-   </div><p class="snippet">${esc(m.content)}</p><div class="matchMeta">${esc(r.agents[m.id]?.map((a) => (Object.hasOwn(agents, a) ? agents[a] : a)).join(' · '))} · ${fmt(r.cost[m.id])} B</div></div>`;
+   </div><p class="snippet">${esc(m.content)}</p><div class="matchMeta">${esc(r.agents[m.id]?.map((a) => (Object.hasOwn(agents, a) ? agents[a] : a)).join(' · '))} · ${fmt(r.cost[m.id])} B${r.relevance?.[m.id] != null ? (r.relevance[m.id] < 0 ? " · 弱匹配" : " · 本机精选") : r.similarity[m.id] != null ? " · 余弦 " + r.similarity[m.id].toFixed(3) : ""}</div></div>`;
       })
       .join('') || empty('search', '没有匹配项', '试试更短的关键词，多个关键词用空格分开。');
   $('matches').scrollTop = pos;
@@ -532,6 +569,8 @@ document.addEventListener('keydown', (e) => {
     return;
   if (e.key === '/') {
     e.preventDefault();
+    if (!$('library').hidden) return $('findAll').focus();
+    if (!$('brief').hidden) $('reviewTab').click();
     $($('lab').hidden ? 'search' : 'task').focus();
   }
   if (e.key === 'Escape') document.querySelectorAll('main').forEach((m) => m.classList.remove('reading'));
@@ -544,11 +583,6 @@ document.addEventListener('keydown', (e) => {
     }
   }
 });
-load().catch((e) => {
-  detail.innerHTML = empty('lock', '无法打开工作台', esc(e.message));
-  showError(e);
-});
-
 if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
   document.addEventListener('pointermove', (e) => {
     const hero = e.target.closest('.hero');
