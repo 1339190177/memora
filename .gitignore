@@ -21,3 +21,9 @@ MEMORY.md
 
 # Resolve the optional GPUI host separately from the CLI lock.
 /desktop/Cargo.lock
+
+# Local model weights and Python build artifacts
+*.gguf
+*.safetensors
+__pycache__/
+*.pyc

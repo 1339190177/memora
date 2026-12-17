@@ -6,15 +6,19 @@ publish = false
 
 [features]
 default = ["cli","web"]
-web = ["dep:tiny_http","dep:getrandom"]
-cli = ["dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
+web = ["dep:tempfile","dep:agent-client-protocol","dep:tokio","dep:tiny_http","dep:getrandom","local-model"]
+local-model = ["dep:ureq"]
+cli = ["local-model","dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
 
 [[bin]]
 name = "memora"
 required-features = ["cli"]
 
 [dependencies]
+tempfile = {version="3", optional=true}
+agent-client-protocol = {version="=3.5.0",features=["process"],optional=true}
 anyhow = "1"
+ureq = { version="3.5", default-features=false, features=["json"], optional=true }
 tiny_http = {version="0.12", optional=true}
 getrandom = {version="0.4", optional=true}
 blake3 = "1"
@@ -26,7 +30,7 @@ zstd = "0.13"
 clap = {version = "4", features = ["derive"], optional = true}
 rmcp = {version = "3.2", features = ["transport-io"], optional = true}
 schemars = {version = "1", optional = true}
-tokio = {version = "1", features = ["rt-multi-thread", "macros"], optional = true}
+tokio = {version = "1", features = ["rt-multi-thread", "macros","time","sync"], optional = true}
 
 [dev-dependencies]
 tempfile = "3"
