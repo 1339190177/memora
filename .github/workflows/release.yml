@@ -162,6 +162,6 @@ jobs:
         run: |
           sha256sum -c SHA256SUMS
           gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Memora $TAG" \
-            --notes "Native Rust CLI for macOS, Linux (glibc), and Windows on x64 and ARM64. The two Memora desktop ZIPs are ad-hoc signed macOS apps without Apple notarization. The phodal-memora tarball is the offline npm distribution. Verify downloads with SHA256SUMS." \
+            --notes "Manage local models, sync project changes, review suggestions generated in the background and connect coding agents via MCP. Automatic desktop updates are opt-in starting in 0.0.2. Install manually when upgrading from 0.0.1. Includes native CLI builds for macOS, Linux (glibc) and Windows on x64 and ARM64. The two Memora desktop ZIPs are ad-hoc signed macOS apps without Apple notarization. The phodal-memora tarball is the offline npm distribution. Verify downloads with SHA256SUMS." \
             ./*
           gh release edit "$TAG" --draft=false --latest

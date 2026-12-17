@@ -1,6 +1,5 @@
-use crate::now;
+use crate::{Center, Proposal, State};
 use anyhow::{Result, ensure};
-use memora::{Center, Proposal, State};
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -10,6 +9,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +40,10 @@ struct Update {
     content: String,
 }
 
+fn now() -> i64 {
+    UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64
+}
+
 struct Server {
     center: Mutex<Center>,
     actor: String,
@@ -52,7 +56,15 @@ impl Server {
             .center
             .lock()
             .map_err(|_| "store unavailable".to_string())?;
-        f(&mut center)
+        let result = f(&mut center);
+        if result.is_ok() && matches!(self.actor.as_str(), "codex" | "cursor" | "claude") {
+            // Activity is informational. Never fail a successful proposal over telemetry.
+            let _ = center.db.execute(
+                "INSERT OR REPLACE INTO mcp_activity(project,client,last_call) VALUES(?,?,?)",
+                rusqlite::params![center.project, self.actor, now()],
+            );
+        }
+        result
             .and_then(|data| Ok(serde_json::to_string(&data)?))
             .map_err(|e| e.to_string())
     }

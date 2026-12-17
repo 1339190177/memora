@@ -464,3 +464,15 @@
     grid-template-columns: auto auto 1fr;
   }
 }
+.shortlist {
+  margin: 22px 0;
+}
+.shortlist .note {
+  padding-inline: 0;
+}
+.shortlist .quickApprove {
+  color: var(--strong);
+  background: var(--wash);
+  padding: 5px 10px;
+  border-radius: 10px;
+}

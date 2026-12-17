@@ -33,7 +33,7 @@ jobs:
           cargo +stable fmt --check
           cargo +stable fmt --manifest-path desktop/Cargo.toml --check
           node --check desktop/cargo.mjs
-          cat web/app.js web/brief.js web/library.js web/chat.js | node --check
+          cat web/app.js web/brief.js web/connect.js web/settings.js web/library.js web/chat.js | node --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
       - run: cargo +stable test --locked --no-default-features

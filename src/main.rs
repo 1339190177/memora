@@ -1,11 +1,11 @@
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
+use memora::mcp;
 use memora::{Center, Kind, Proposal, Review, State};
 use std::{
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-mod mcp;
 
 #[derive(Parser)]
 #[command(
@@ -134,6 +134,26 @@ fn main() -> Result<()> {
     if let Command::Web { port } = args.command {
         let app = memora::web::Workbench::open(db, home, args.project, port)?;
         println!("{}", app.url());
+        let models = app.models.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                #[cfg(unix)]
+                {
+                    let mut term =
+                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                            .unwrap();
+                    tokio::select! {_=term.recv()=>(),_=tokio::signal::ctrl_c()=>()}
+                }
+                #[cfg(not(unix))]
+                let _ = tokio::signal::ctrl_c().await;
+            });
+            models.lock().unwrap().stop_all();
+            std::process::exit(0);
+        });
         app.run();
         return Ok(());
     }

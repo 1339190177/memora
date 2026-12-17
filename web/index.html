@@ -21,6 +21,7 @@
           <button id="home" class="project" title="切换项目">
             <i data-icon="folder"></i><b id="project"></b>
           </button>
+          <button id="settings" aria-label="本地模型" title="本地模型"><i data-icon="settings"></i></button>
           <button id="sync" title="刷新工作台" aria-label="刷新工作台">
             <i data-icon="refresh"></i>
           </button>
@@ -79,9 +80,10 @@
           <div id="shelves"></div>
           <div id="model">
             <div id="stats"></div>
+            <button id="connections" title="后台同步与 Agent 接入" aria-label="同步与接入"><i data-icon="clock"></i>同步与接入<span id="syncDot" hidden></span></button>
             <button id="embed" title="为已采纳记忆和本轮建议生成本地向量"><i data-icon="search"></i>更新向量索引</button>
-            <button id="rescan"><i data-icon="inbox"></i>更新项目记录</button>
-            <button class="secondary" id="organize"><i data-icon="refresh"></i>重新整理</button>
+            <button id="rescan" title="更新项目记录"><i data-icon="inbox"></i>更新项目记录</button>
+            <button class="secondary" id="organize" title="重新整理"><i data-icon="refresh"></i>重新整理</button>
             <div id="progress" role="status"></div>
           </div>
         </aside>

@@ -139,6 +139,9 @@ impl Engine {
         let base = format!("http://127.0.0.1:{port}/v1");
         let mut response = agent
             .get(format!("{base}/models"))
+            .config()
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
             .call()
             .context("local llama.cpp is unavailable")?;
         let models: Models = response.body_mut().read_json()?;

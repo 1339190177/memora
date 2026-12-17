@@ -1,6 +1,6 @@
 {
   "name": "@phodal/memora",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Local-first memory for coding agents. Native Rust CLI, browser workbench and MCP server.",
   "license": "MIT",
   "author": "Phodal Huang",

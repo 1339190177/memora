@@ -1,11 +1,13 @@
 [package]
 name = "memora-desktop"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [dependencies]
+sha2 = "0.10"
+tempfile = "3"
 pero-chat-ui = { git = "https://github.com/phodal/pero.git", rev = "bab5d83356144475b18861f72b718d992dbc7770", features = ["native"] }
 pero-contracts = { git = "https://github.com/phodal/pero.git", rev = "bab5d83356144475b18861f72b718d992dbc7770" }
 async-channel = "2"
@@ -15,7 +17,7 @@ clap = { version = "4", features = ["derive"] }
 gpui-kit = "=0.11.0"
 gpui-webview = "=0.11.0"
 wry = {package = "lb-wry", version = "=0.53.3"}
-memora = {path = "..", default-features = false, features = ["web"]}
+memora = {path = "..", default-features = false, features = ["web", "cli"]}
 
 [profile.dev]
 debug = 0

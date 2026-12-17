@@ -3,9 +3,12 @@
 mod agents;
 mod chat;
 mod chat_dock;
+mod connect;
 mod context;
 mod library;
+pub mod models;
 pub mod native;
+mod sync;
 use crate::{
     Center, Kind, Review, State,
     domain::query,
@@ -67,6 +70,24 @@ enum Command {
     },
     Timeline,
     Projects,
+    RecentProjects,
+    Models {
+        request: models::Action,
+    },
+    Connection {
+        client: connect::Client,
+        install: bool,
+    },
+    SyncSettings {
+        minutes: Option<i64>,
+    },
+    ModelStatus,
+    ScanAndOrganize,
+    AutoSettings {
+        enabled: bool,
+    },
+    #[serde(skip)]
+    AutoOrganize,
     OpenFolder {
         path: String,
     },
@@ -196,6 +217,14 @@ impl Center {
             | Command::Consolidate
             | Command::Progress
             | Command::Scan
+            | Command::SyncSettings { .. }
+            | Command::Connection { .. }
+            | Command::Models { .. }
+            | Command::RecentProjects
+            | Command::ModelStatus
+            | Command::AutoSettings { .. }
+            | Command::AutoOrganize
+            | Command::ScanAndOrganize
             | Command::Projects
             | Command::OpenFolder { .. }
             | Command::Chat { .. }
@@ -397,6 +426,7 @@ impl Center {
 #[derive(Default, Clone, Serialize)]
 struct Progress {
     running: bool,
+    automatic: bool,
     scanning: bool,
     embedding: bool,
     translating: bool,
@@ -407,6 +437,7 @@ struct Progress {
     error: Option<String>,
 }
 pub struct Workbench {
+    pub models: Arc<Mutex<models::Models>>,
     providers: Vec<agents::Provider>,
     chats: HashMap<(i64, String), chat::Chat>,
     jobs: HashMap<i64, Arc<Mutex<Progress>>>,
@@ -434,9 +465,14 @@ impl Workbench {
         let mut bytes = [0u8; 24];
         getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
         let key = blake3::hash(&bytes).to_hex().to_string();
+        let models = Arc::new(Mutex::new(models::Models::load(
+            &library.home,
+            &library.db,
+        )?));
         Ok(Self {
             library,
             current: None,
+            models,
             providers: agents::discover(),
             chats: Default::default(),
             jobs: Default::default(),
@@ -449,7 +485,23 @@ impl Workbench {
         format!("{}/#{}", self.origin, self.key)
     }
     pub fn run(mut self) {
-        while let Ok(mut req) = self.server.recv() {
+        let mut tick = std::time::Instant::now();
+        loop {
+            if std::time::Instant::now() >= tick {
+                let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64;
+                if let Err(err) = self.tick(now) {
+                    eprintln!("Memora background sync: {err}");
+                }
+                tick = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            }
+            let mut req = match self
+                .server
+                .recv_timeout(tick.saturating_duration_since(std::time::Instant::now()))
+            {
+                Ok(Some(req)) => req,
+                Ok(None) => continue,
+                Err(_) => break,
+            };
             let (status, mime, body) = self.respond(&mut req);
             let mut response = Response::from_string(body).with_status_code(status);
             for (key, val) in [
@@ -547,6 +599,19 @@ impl Workbench {
                     json!({"chat":chat.snapshot(),"external":provider.external,"agent":provider.id,"agents":self.providers}),
                 );
             }
+            Command::Models { request } => {
+                return self
+                    .models
+                    .lock()
+                    .unwrap()
+                    .handle(&self.library.db, request);
+            }
+            Command::RecentProjects => {
+                return Ok(json!({"folders":library::recent_projects(&self.library.home)}));
+            }
+            Command::ModelStatus => {
+                return Ok(json!({"model":crate::reflection::local_model().ok()}));
+            }
             Command::Projects => {
                 let mut catalog = self.library.projects()?;
                 catalog["initial"] = json!(self.library.initial);
@@ -564,8 +629,17 @@ impl Workbench {
         let project = self.library.path(id)?;
         let progress = self.jobs.entry(id).or_default().clone();
         match cmd {
+            Command::AutoSettings { enabled } => self.set_auto(id, enabled, now),
+            Command::SyncSettings { minutes } => self.sync_settings(id, minutes, now),
+            Command::Connection { client, install } => {
+                client.setup(&self.library, &project, install)
+            }
             Command::Progress => Ok(serde_json::to_value(progress.lock().unwrap().clone())?),
-            Command::Embed | Command::Consolidate | Command::Scan => {
+            Command::AutoOrganize
+            | Command::Embed
+            | Command::Consolidate
+            | Command::Scan
+            | Command::ScanAndOrganize => {
                 let mut state = progress.lock().unwrap();
                 if !state.running {
                     let path = self
@@ -577,9 +651,12 @@ impl Workbench {
                         .to_owned();
                     let home = self.library.home.clone();
                     let embedding = matches!(cmd, Command::Embed);
-                    let scanning = matches!(cmd, Command::Scan);
+                    let scanning = matches!(cmd, Command::Scan | Command::ScanAndOrganize);
+                    let combined = matches!(cmd, Command::ScanAndOrganize);
+                    let automatic = matches!(cmd, Command::AutoOrganize);
                     *state = Progress {
                         running: true,
+                        automatic,
                         scanning,
                         embedding,
                         ..Progress::default()
@@ -613,23 +690,42 @@ impl Workbench {
                                 if scanning {
                                     let report = c.scan(&home, false, now)?;
                                     progress.lock().unwrap().scanned = Some(report.observations);
+                                    c.db.execute(
+                                        "UPDATE project_sync SET checked_at=?, observations=?, withdrawn=?, failures=? WHERE workspace_id=?",
+                                        params![now, report.observations as i64, report.withdrawn as i64, report.errors.len() as i64, id],
+                                    )?;
+                                    let changed = report.snapshots + report.appended + report.withdrawn + report.observations > 0;
+                                    c.db.execute("UPDATE auto_brief SET dirty=dirty OR ?1, failure=?2 WHERE workspace_id=?3",
+                                        params![changed,(!report.errors.is_empty()).then_some("导入未完成，暂缓整理"),id])?;
                                     ensure!(
                                         report.errors.is_empty(),
                                         "有 {} 个来源未能导入，请检查文件权限",
                                         report.errors.len()
                                     );
-                                    return Ok(());
+                                    if !combined || (report.observations == 0 && !c.db.query_row(
+                                        "SELECT EXISTS(SELECT 1 FROM memory m JOIN evidence e ON e.memory_id=m.id WHERE m.project=? AND e.live AND e.path!='proposal')",
+                                        [&c.project], |r| r.get::<_, bool>(0))?) {
+                                        return Ok(());
+                                    }
+                                    progress.lock().unwrap().scanning = false;
                                 }
-                                c.consolidate(18884, |done, total| {
+                                let organized = c.consolidate(18884, |done, total| {
                                     let mut state = progress.lock().unwrap();
                                     state.done = done;
                                     state.total = total;
                                 })
-                                .map(|report| progress.lock().unwrap().unchanged = report.unchanged)
+                                ;
+                                if organized.is_ok() {
+                                    c.db.execute("UPDATE auto_brief SET dirty=0,completed=?,failure=NULL WHERE workspace_id=?",params![now,id])?;
+                                } else if automatic {
+                                    c.db.execute("UPDATE auto_brief SET failure='整理失败，下一轮同步后重试' WHERE workspace_id=?",[id])?;
+                                }
+                                organized.map(|report| progress.lock().unwrap().unchanged = report.unchanged)
                             });
                         let mut state = progress.lock().unwrap();
                         state.running = false;
                         let translating = state.translating;
+                        let scanning = state.scanning;
                         state.error = result.err().map(|e| {
                             if translating {return "向量已更新，英文索引未完成。请检查本机模型（18884）后重试。".into()}
                             if embedding{return "索引未完成，请检查本机 Qwen3 Embedding 服务（18885）。已完成的批次可复用。".into()}
@@ -699,6 +795,10 @@ impl Workbench {
                     "\n",
                     include_str!("../web/brief.js"),
                     "\n",
+                    include_str!("../web/connect.js"),
+                    "\n",
+                    include_str!("../web/settings.js"),
+                    "\n",
                     include_str!("../web/library.js"),
                     "\n",
                     include_str!("../web/chat.js")
@@ -714,6 +814,8 @@ impl Workbench {
                     include_str!("../web/style.css"),
                     "\n",
                     include_str!("../web/brief.css"),
+                    "\n",
+                    include_str!("../web/connect.css"),
                     "\n",
                     include_str!("../web/library.css"),
                     "\n",
@@ -836,79 +938,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod navigation_tests {
-    use super::*;
-    use std::fs;
-    #[test]
-    fn global_browse_keeps_same_named_projects_distinct_and_writes_scoped() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let home = tmp.path().canonicalize()?;
-        let db = home.join("library.sqlite3");
-        let mut ids = vec![];
-        for name in ["east", "west"] {
-            let dir = home.join(name).join("demo");
-            fs::create_dir_all(&dir)?;
-            fs::write(
-                dir.join("AGENTS.md"),
-                format!("Use the {name} engine for builds"),
-            )?;
-            let mut c = Center::open(&db, &dir)?;
-            c.scan(&home, false, 1)?;
-            ids.push(c.inbox(1, 1)?[0].id);
-        }
-        let mut app = Workbench::open(db.clone(), home.clone(), None, 0)?;
-        let list = app.dispatch(Command::Projects, None, 2)?;
-        assert!(list["initial"].is_null());
-        let projects = list["projects"].as_array().unwrap();
-        assert_eq!(projects.len(), 2);
-        let east = projects[0]["id"].as_i64();
-        let west = projects[1]["id"].as_i64();
-        assert_ne!(east, west);
-        assert_eq!(app.library.open("~/east/demo/.")?, east.unwrap());
-        let query = |filter| Command::Browse {
-            filter,
-            search: "engine".into(),
-            offset: 0,
-        };
-        let all = app.dispatch(query(Filter::Records), None, 3)?;
-        assert_eq!(all["items"].as_array().unwrap().len(), 2);
-        assert_ne!(all["items"][0]["project"], all["items"][1]["project"]);
-        assert!(
-            app.dispatch(Command::Detail { id: ids[0] }, west, 3)
-                .is_err()
-        );
-        let adopt = || Command::Review {
-            id: ids[0],
-            action: Review::Approve,
-        };
-        assert!(app.dispatch(adopt(), None, 4).is_err());
-        assert!(app.dispatch(adopt(), west, 4).is_err());
-        app.dispatch(adopt(), east, 4)?;
-        let active = app.dispatch(query(Filter::Active), None, 5)?;
-        assert_eq!(active["items"][0]["project"].as_i64(), east);
-        let lab = || Command::Lab {
-            task: "engine".into(),
-            trial: vec![],
-            budget: 1024,
-        };
-        assert_eq!(
-            app.dispatch(lab(), west, 5)?["actual"]["selected"],
-            json!([])
-        );
-        assert_eq!(
-            app.dispatch(lab(), east, 5)?["actual"]["selected"],
-            json!([ids[0]])
-        );
-        assert!(app.dispatch(lab(), None, 5).is_err());
-        fs::create_dir(home.join("empty"))?;
-        let empty = app.library.open("~/empty")?;
-        assert!(app.library.open("~/missing").is_err());
-        drop(app);
-        let mut reopened = Workbench::open(db, home.clone(), None, 0)?;
-        let list = reopened.dispatch(Command::Projects, None, 6)?;
-        assert_eq!(list["projects"][0]["id"], empty);
-        assert_eq!(list["projects"][0]["records"], 0);
-        assert_eq!(list["projects"].as_array().unwrap().len(), 3);
-        Ok(())
-    }
-}
+mod navigation_tests;

@@ -5,7 +5,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
 
-const MODEL: &str = "Qwen3-Embedding-0.6B-Q8_0";
+pub(crate) const MODEL: &str = "Qwen3-Embedding-0.6B-Q8_0";
 const DIM: usize = 1024;
 const ENDPOINT: &str = "http://127.0.0.1:18885/v1/embeddings";
 #[derive(Deserialize)]

@@ -20,9 +20,11 @@ Open the saved file in a browser and use ← and → to explore four read-only v
 
 ## Quick start
 
-**Download Memora 0.0.1 for macOS** · [Apple silicon](https://github.com/phodal/memora/releases/download/v0.0.1/Memora-0.0.1-darwin-arm64.zip) · [Intel](https://github.com/phodal/memora/releases/download/v0.0.1/Memora-0.0.1-darwin-x64.zip)
+**Download Memora 0.0.2 for macOS** · [Apple silicon](https://github.com/phodal/memora/releases/download/v0.0.2/Memora-0.0.2-darwin-arm64.zip) · [Intel](https://github.com/phodal/memora/releases/download/v0.0.2/Memora-0.0.2-darwin-x64.zip)
 
 Unzip it, move **Memora.app** to Applications, and open it. The app is ad-hoc signed and lacks Apple notarization, so macOS may block the first launch.
+
+Upgrading from 0.0.1? Replace the app manually once. Optional automatic updates start with 0.0.2.
 
 Choose **Open folder (打开文件夹)** and select a project. Click **Import project records (导入项目记录)** to read its rules and local coding sessions. The interface is currently in Simplified Chinese.
 
@@ -52,6 +54,24 @@ For browser access on macOS, Linux, or Windows, [install the CLI](#command-line)
 | Ask Memora · 问 Memora | Press ⌘J to ask a question, inspect citations, or turn an answer into a proposal for review. |
 
 Opening a folder registers it. Choose **导入项目记录** to import its history. With the local chat model running, **开始整理** groups observations and proposes up to 24 ordinary suggestions per run, with conflicts listed separately. Check the evidence before approving a suggestion.
+
+### First run
+
+In an empty workspace, **Find recent projects (查找最近项目)** checks the first line of up to 128 recently modified Codex, Claude Code, Pi and Qoder session files. It lists up to five available folders. Selecting a folder registers it. Import requires a separate click.
+
+With a trusted offline model running, choose **Import and organize (导入并整理)** or **Import only (仅导入)**. Without a model, import and distill records manually in Library. Today shows conflicts separately and previews up to three ordinary suggestions. Expand their sources before approving.
+
+### Sync and connections
+
+In **Project memory → 同步与接入**, choose a 1, 5, 15 or 60 minute interval. Sync is off by default. Each project remembers its setting. The workbench checks immediately and imports changes while running, even with the browser tab closed. Quitting the app or stopping the web server pauses sync until the next launch. Sync alone imports records. Enable **有变化时自动整理** to queue an initial review and process subsequent changes. The queue waits for a chat model started by Memora. Review suggestions stay pending until you decide. Vector indexing remains manual.
+
+In **本地模型**, choose a trusted local `llama-server` on desktop, put it on PATH or set `MEMORA_LLAMA_SERVER`. Select a chat GGUF with structured output support (first shard for split files), then click **启动**. You can configure Qwen3 embeddings and BGE reranking separately and opt into startup per model. Memora does not download weights. It stops its own servers on exit and leaves external services running.
+
+On macOS, **桌面应用更新** offers manual checks or optional checks at launch. Automatic updates are off by default. When enabled, the installed app checks the public GitHub release and downloads a newer build for your architecture. Requests include no memory content. Memora checks SHA-256 against GitHub metadata, bundle identity, version, architecture and code signature before asking you to restart. An ad hoc signature does not authenticate the publisher. A standalone development binary can only check for updates.
+
+Select Codex (`.codex/config.toml`), Claude Code (`.mcp.json`) or Cursor (`.cursor/mcp.json`). Preview the configuration, then choose **创建项目配置**. Existing files are never overwritten. Merge just the Memora entry if needed. The config includes local executable, project and database paths. Keep it out of version control. Move Memora.app into Applications before setup and update the path if you move it later.
+
+Only connect trusted clients. Reload the project, accept any client approval prompts, ask the agent to call `memory.list`, then click **刷新**. The timestamp shows the last successful tool call for that client label. To disconnect, remove the Memora entry and restart the client. Clients may send approved memories to their model providers.
 
 ### From evidence to context
 

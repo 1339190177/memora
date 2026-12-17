@@ -269,7 +269,7 @@ header .tools #home {
     align-items: center;
     gap: 3px;
   }
-  #rescan {
+  #embed, #rescan {
     padding: 5px;
     width: 32px;
     margin: 0;
@@ -331,3 +331,77 @@ header .tools #home {
     display: none;
   }
 }
+
+#library.welcome {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  max-width: 940px;
+}
+.welcome #directory, .welcome .collectionHead { display: none; }
+.welcome #collection {
+  background: radial-gradient(ellipse at 50% 0%, var(--wash), transparent 65%), var(--glass);
+}
+.welcome #feed, #pages:has(.startCard) {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(12px, 4vw, 40px);
+}
+.startCard {
+  margin: auto;
+  width: min(100%, 520px);
+  text-align: center;
+  color: var(--muted);
+  line-height: 1.65;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.startCard h1 {
+  margin: 16px 0 6px;
+  color: var(--ink);
+  font-size: clamp(23px, 3vw, 32px);
+  letter-spacing: -0.03em;
+}
+.startCard p { max-width: 28em; margin: 12px auto; }
+.startCard small { font-size: 12px; color: var(--muted); }
+.startCard small .icon { width: 14px; vertical-align: middle; margin-right: 6px; }
+.startCard .startPath { font-family: var(--mono); }
+.startActions, .modelReady {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.startActions { margin: 26px auto; }
+.startActions button, #recentList button, .modelReady button {
+  padding: 11px 16px;
+  gap: 8px;
+  border-radius: 14px;
+}
+.startCard #chooseFirst, .startCard #import, .startCard #firstRun { margin: 0; }
+.modelReady { border-top: 1px solid var(--line); padding-top: 16px; font-size: 13px; }
+.modelReady span { max-width: 60%; }
+.modelReady button { padding: 6px; color: var(--accent); }
+.startCard details { font-size: 13px; margin-top: 8px; }
+.startCard summary { cursor: pointer; color: var(--strong); }
+#startProgress:not(:empty) { margin: 12px auto; color: var(--strong); }
+#recentList:not(:empty) { margin-bottom: 18px; }
+#recentList button {
+  width: 100%;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+#recentList button:hover { background: var(--hover); }
+#recentList button span:nth-child(2) { flex: 1; min-width: 0; }
+#recentList b, #recentList small {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#recentList b { color: var(--ink); font-size: 15px; }
+.startCard details summary { justify-content: center; }
+.startCard p { text-wrap: pretty; }

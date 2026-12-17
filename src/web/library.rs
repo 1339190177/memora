@@ -22,6 +22,7 @@ struct Project {
     name: String,
     path: String,
     records: i64,
+    sync_minutes: Option<i64>,
     available: bool,
 }
 
@@ -70,7 +71,7 @@ impl Library {
             "INSERT OR IGNORE INTO workspace(path) SELECT DISTINCT project FROM memory",
             [],
         )?;
-        let mut stmt=self.db.prepare("SELECT id,path,(SELECT count(*) FROM memory m WHERE m.project=w.path AND EXISTS(SELECT 1 FROM evidence e WHERE e.memory_id=m.id AND e.live AND e.path!='proposal')) FROM workspace w ORDER BY opened DESC,path")?;
+        let mut stmt=self.db.prepare("SELECT id,path,(SELECT count(*) FROM memory m WHERE m.project=w.path AND EXISTS(SELECT 1 FROM evidence e WHERE e.memory_id=m.id AND e.live AND e.path!='proposal')),s.minutes FROM workspace w LEFT JOIN project_sync s ON s.workspace_id=w.id ORDER BY opened DESC,path")?;
         let projects = stmt
             .query_map([], |r| {
                 let path: String = r.get(1)?;
@@ -86,6 +87,7 @@ impl Library {
                     available: dir.is_dir(),
                     path,
                     records: r.get(2)?,
+                    sync_minutes: r.get(3)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -120,4 +122,95 @@ impl Library {
         items.truncate(30);
         Ok(json!({"items":items,"more":more}))
     }
+}
+
+/// Read only the first session line, on explicit request. Nothing is registered
+/// until a person chooses a directory with OpenFolder.
+pub(super) fn recent_projects(home: &Path) -> Vec<Value> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut sessions = Vec::new();
+    for (agent, root, depth) in [
+        ("codex", ".codex/sessions", 5),
+        ("pi", ".pi/agent/sessions", 2),
+        ("claude", ".claude/projects", 2),
+        ("qoder", ".qoder/projects", 3),
+    ] {
+        let root = home.join(root);
+        if root.is_symlink() {
+            continue;
+        }
+        for entry in walkdir::WalkDir::new(root)
+            .max_depth(depth)
+            .into_iter()
+            .flatten()
+        {
+            if entry.file_type().is_file()
+                && entry.path().extension().is_some_and(|x| x == "jsonl")
+                && let Some(at) = entry.metadata().ok().and_then(|m| m.modified().ok())
+            {
+                sessions.push((at, entry.into_path(), agent));
+            }
+        }
+    }
+    sessions.sort_unstable_by(|a, b| b.cmp(a));
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (_, file, agent) in sessions.into_iter().take(128) {
+        let Ok(file) = std::fs::File::open(file) else {
+            continue;
+        };
+        let mut header = String::new();
+        if BufReader::new(file.take(256 * 1024))
+            .read_line(&mut header)
+            .is_err()
+            || !header.ends_with('\n')
+        {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<Value>(&header) else {
+            continue;
+        };
+        let Some(cwd) = row.get("payload").unwrap_or(&row)["cwd"].as_str() else {
+            continue;
+        };
+        let dir = Path::new(cwd);
+        if !dir.is_absolute()
+            || dir.parent().is_none()
+            || dir == home
+            || !seen.insert(cwd.to_owned())
+        {
+            continue;
+        }
+        if let Ok(path) = Center::directory(dir) {
+            found.push(json!({"path":path,"agent":agent,"name":dir.file_name().unwrap_or_default().to_string_lossy()}));
+            if found.len() == 5 {
+                break;
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn recent_folders_ignore_message_bodies_duplicates_and_missing_paths() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().canonicalize()?;
+    let sessions = home.join(".codex/sessions");
+    let project = home.join("Atlas");
+    std::fs::create_dir_all(&sessions)?;
+    std::fs::create_dir(&project)?;
+    let header = json!({"payload":{"cwd":project}});
+    let other = json!({"cwd":sessions});
+    for name in ["one.jsonl", "two.jsonl"] {
+        std::fs::write(sessions.join(name), format!("{header}\n{other}\n"))?;
+    }
+    std::fs::write(
+        sessions.join("missing.jsonl"),
+        format!("{}\n", json!({"cwd":home.join("deleted")})),
+    )?;
+    assert_eq!(
+        recent_projects(&home),
+        vec![json!({"path":project,"agent":"codex","name":"Atlas"})]
+    );
+    Ok(())
 }

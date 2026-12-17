@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::collections::HashMap;
 
-const MODEL: &str = "bge-reranker-v2-m3";
+pub(crate) const MODEL: &str = "bge-reranker-v2-m3";
 pub(crate) const LIMIT: usize = 3;
 pub(crate) const POOL: usize = 16;
 #[derive(Deserialize)]
