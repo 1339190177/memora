@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  core:
+    name: Rust, web and protocol tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - name: Check formatting and browser scripts
+        run: |
+          cargo +stable fmt --check
+          cargo +stable fmt --manifest-path desktop/Cargo.toml --check
+          node --check desktop/cargo.mjs
+          cat web/app.js web/brief.js web/library.js web/chat.js | node --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked
+      - run: cargo +stable test --locked --no-default-features
+      - name: Exercise synthetic projects on loopback
+        run: |
+          cargo +stable build --locked
+          python3 scripts/check_consolidation.py
+          python3 scripts/check_acp.py
+          python3 scripts/check_mcp.py
+
+  desktop:
+    name: macOS desktop
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: phodal/pero
+          ref: bab5d83356144475b18861f72b718d992dbc7770
+          path: deps/pero
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            clients/web/src/theme.generated.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: longbridge/gpui-kit
+          ref: e97fe438129c5e4ccab504f2e6fafd9a4e396bba
+          path: deps/gpui-kit
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: desktop
+      - name: Check native ChatPanel and WebView integration
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          PERO_PATH: ${{ github.workspace }}/deps/pero
+          PERO_GPUI_KIT_PATH: ${{ github.workspace }}/deps/gpui-kit
+        run: node desktop/cargo.mjs clippy -- -D warnings
