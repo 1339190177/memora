@@ -1,0 +1,318 @@
+//! The all-projects library. Copy follows `web/library.js`.
+use super::format;
+use super::theme::{self, Btn, Palette};
+use super::Studio;
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, Window, div, img, px,
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::scroll::ScrollableElement;
+
+const VIEWS: &[(&str, &str)] = &[
+    ("highlights", "精选"),
+    ("personal", "个人收藏"),
+    ("pending", "待确认"),
+    ("active", "已采纳"),
+    ("records", "全部记录"),
+];
+
+impl Studio {
+    pub(crate) fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let welcome = self.projects.is_empty();
+        let term = self.folder_filter.read(cx).value().to_lowercase();
+        let mut sidebar = theme::v(10.).w(px(268.)).flex_shrink_0().min_h(px(0.));
+        if !welcome {
+            sidebar = sidebar
+                .child(theme::search_box(&self.folder_filter, "search", p))
+                .child(theme::muted(format!("{} 个项目", self.projects.len()), p));
+            let mut folders = theme::v(4.);
+            for project in self.projects.clone() {
+                let path = project["path"].as_str().unwrap_or("").to_string();
+                if !term.is_empty() && !path.to_lowercase().contains(&term) {
+                    continue;
+                }
+                let id = project["id"].as_i64().unwrap_or(0);
+                let available = project["available"].as_bool().unwrap_or(false);
+                let records = project["records"].as_i64().unwrap_or(0);
+                let minutes = project["sync_minutes"].as_i64().unwrap_or(0);
+                let label = format::project_label(&self.projects, id);
+                let meta = if available {
+                    format!("{} 条记录", format::comma(records))
+                } else {
+                    "目录离线".into()
+                };
+                let meta = if minutes > 0 {
+                    format!("{meta} · 每 {minutes} 分钟同步")
+                } else {
+                    meta
+                };
+                let open_path = path.clone();
+                folders = folders.child(
+                    div()
+                        .id(format!("folder-{id}"))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(14.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(p.hover()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if available {
+                                this.open_path(open_path.clone(), cx);
+                            } else {
+                                this.open_project(id, None, cx);
+                            }
+                        }))
+                        .child(theme::icon("folder", p.accent_hex(), 16.))
+                        .child(
+                            theme::v(2.)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(theme::heading(label, 14., p))
+                                .child(theme::muted(meta, p)),
+                        )
+                        .child(theme::icon("right", p.soft_hex(), 14.)),
+                );
+            }
+            sidebar = sidebar.child(
+                div()
+                    .id("library-folders")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scrollbar()
+                    .child(folders),
+            );
+        }
+        let feed = if welcome {
+            self.welcome(p, window, cx)
+        } else {
+            self.feed_view(p, cx)
+        };
+        div()
+            .flex()
+            .size_full()
+            .gap(px(18.))
+            .max_w(px(1230.))
+            .mx_auto()
+            .when(!welcome, |row| row.child(sidebar))
+            .child(div().flex_1().min_w(px(0.)).min_h(px(0.)).child(feed))
+            .into_any_element()
+    }
+
+    fn welcome(&mut self, p: Palette, _window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let mut recent = theme::v(6.).w_full();
+        if !self.recent_note.is_empty() && self.recent.is_empty() {
+            recent = recent.child(theme::muted(self.recent_note.clone(), p).w_full().text_center());
+        }
+        for (index, folder) in self.recent.clone().into_iter().enumerate() {
+            let path = folder["path"].as_str().unwrap_or("").to_string();
+            let name = folder["name"].as_str().unwrap_or("").to_string();
+            let agent = folder["agent"].as_str().unwrap_or("local").to_string();
+            let open = path.clone();
+            recent = recent.child(
+                div()
+                    .id(format!("recent-{index}"))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(14.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_path(open.clone(), cx)))
+                    .child(theme::agent_mark(&agent, 28.))
+                    .child(
+                        theme::v(2.)
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(theme::heading(name, 14., p))
+                            .child(theme::muted(path, p)),
+                    )
+                    .child(theme::muted(format::agent(&agent), p))
+                    .child(theme::icon("right", p.soft_hex(), 14.)),
+            );
+        }
+        theme::pane(false, p)
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .p(px(36.))
+            .child(img(self.logo.clone()).size(px(72.)))
+            .child(div().mt(px(16.)).child(theme::heading("从一个项目开始", 28., p)))
+            .child(
+                div()
+                    .mt(px(8.))
+                    .child(theme::muted("把编程会话里的决定，整理成可复用的项目记忆。", p)),
+            )
+            .child(
+                theme::h(10.)
+                    .mt(px(18.))
+                    .child(
+                        theme::icon_button("welcome-open", "folder", "打开文件夹", Btn::Primary, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
+                    )
+                    .child(
+                        theme::icon_button("welcome-recent", "clock", "查找最近项目", Btn::Secondary, p).on_click(
+                            cx.listener(|this, _, _, cx| this.load_recent(cx)),
+                        ),
+                    ),
+            )
+            .child(div().mt(px(16.)).w_full().max_w(px(520.)).child(recent))
+            .child(
+                theme::h(6.)
+                    .mt(px(16.))
+                    .child(theme::icon("lock", p.soft_hex(), 14.))
+                    .child(theme::muted("查找时只读取本机会话首行。打开项目不会自动导入。", p)),
+            )
+    }
+
+    fn feed_view(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let search = self.find_all.read(cx).value().trim().to_string();
+        let mut chips = theme::h(4.).flex_wrap();
+        for (view, label) in VIEWS {
+            let selected = *view == self.view;
+            let next = *view;
+            chips = chips.child(
+                theme::chip(format!("view-{view}"), *label, selected, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.view = next;
+                        this.page_offset = 0;
+                        this.browse(cx);
+                    },
+                )),
+            );
+        }
+        let body = if self.feed.is_empty() {
+            let (symbol, title, hint) = if !search.is_empty() {
+                ("search", "没有匹配的记忆", "试试其他关键词或切换到全部记录。")
+            } else if self.view == "personal" {
+                ("star", "还没有收藏", "在项目知识库中收藏已采纳的规则，即可在这里跨项目查看。")
+            } else if self.view == "highlights" {
+                ("star", "还没有提炼摘要", "进入项目导入记录并整理，或直接浏览已导入的记录。")
+            } else {
+                ("inbox", "没有符合条件的记录", "打开项目可以导入或更新本机记录。")
+            };
+            theme::v(12.)
+                .child(theme::empty(symbol, title, hint, p))
+                .when(self.view == "highlights" && search.is_empty(), |column| {
+                    column.child(
+                        theme::button("see-all", "查看全部记录", Btn::Secondary, p).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.view = "records";
+                                this.page_offset = 0;
+                                this.browse(cx);
+                            }),
+                        ),
+                    )
+                })
+                .into_any_element()
+        } else {
+            let mut list = theme::v(6.);
+            for (index, item) in self.feed.clone().into_iter().enumerate() {
+                let id = item["id"].as_i64().unwrap_or(0);
+                let project = item["project"].as_i64().unwrap_or(0);
+                let state = item["state"].as_str().unwrap_or("").to_string();
+                let title = item["title"].as_str().unwrap_or("").to_string();
+                let content = item["content"].as_str().unwrap_or("").to_string();
+                let peer = item["peer"].as_i64().is_some();
+                let status = if state != "pending" {
+                    format::state(&state).to_string()
+                } else if peer {
+                    "有分歧".into()
+                } else if !title.is_empty() {
+                    "待确认".into()
+                } else {
+                    "未采纳".into()
+                };
+                let label = format::project_label(&self.projects, project);
+                let focus = serde_json::json!({
+                    "id": id,
+                    "state": state,
+                    "summary": !title.is_empty(),
+                    "conflict": peer,
+                });
+                list = list.child(
+                    div()
+                        .id(format!("entry-{index}"))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .px(px(14.))
+                        .py(px(12.))
+                        .rounded(px(16.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(p.hover()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_project(project, Some(focus.clone()), cx);
+                        }))
+                        .child(
+                            theme::h(8.)
+                                .child(theme::icon("folder", p.accent_hex(), 14.))
+                                .child(theme::muted(label, p))
+                                .child(theme::badge(&state, &status, p)),
+                        )
+                        .when(!title.is_empty(), |card| card.child(theme::heading(title.clone(), 15., p)))
+                        .child(div().text_color(p.text()).line_clamp(3).child(content)),
+                );
+            }
+            list.into_any_element()
+        };
+        let start = self.page_offset + 1;
+        let end = self.page_offset + self.feed.len() as u32;
+        let more = self.feed_more;
+        let offset = self.page_offset;
+        theme::pane(false, p)
+            .flex_1()
+            .p(px(16.))
+            .gap(px(12.))
+            .child(theme::heading("全部项目", 22., p))
+            .child(theme::search_box(&self.find_all, "search", p))
+            .child(chips)
+            .child(
+                div()
+                    .id("library-feed")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scrollbar()
+                    .child(body),
+            )
+            .when(!self.feed.is_empty() || offset > 0, |pane| {
+                pane.child(
+                    theme::h(8.).justify_end().child(
+                        theme::button("feed-prev", "上一页", Btn::Ghost, p)
+                            .when(offset == 0, |button| button.opacity(0.4))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if offset == 0 {
+                                    return;
+                                }
+                                this.page_offset = offset.saturating_sub(30);
+                                this.browse(cx);
+                            })),
+                    ).child(theme::muted(
+                        if self.feed.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{start} – {end}")
+                        },
+                        p,
+                    )).child(
+                        theme::button("feed-next", "下一页", Btn::Ghost, p)
+                            .when(!more, |button| button.opacity(0.4))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !more {
+                                    return;
+                                }
+                                this.page_offset = offset + 30;
+                                this.browse(cx);
+                            })),
+                    ),
+                )
+            })
+    }
+}

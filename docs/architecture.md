@@ -106,7 +106,7 @@ Context Lab 先单独计算可注入记忆，再针对人工试算的候选重�
 
 ## 工作台与 Context Lab
 
-`web` 特性把工作台的 HTML、CSS 和脚本编入二进制，运行时不需要 Node、CDN 或外部模型。`desktop/` 是独立的 macOS 桌面入口。参考 Pero 的 GPUI Kit 与 WKWebView 组合，GPUI 负责窗口、标题栏、系统模糊背景及在外部浏览器打开的操作。WebView 与浏览器使用同一页面。液态玻璃风格由半透明叠层、背景模糊、边缘高光、指针光斑和动态轨迹组成，支持深浅外观与减少动态效果。原生面板构建使用 Pero 的主题与 GPUI Kit 补丁，不启动 Pero Host。
+`web` 特性把工作台的 HTML、CSS 和脚本编入二进制，运行时不需要 Node、CDN 或外部模型。`desktop/` 是独立的 macOS 桌面入口。GPUI 负责窗口、标题栏、系统模糊背景、工作台页面，以及在外部浏览器打开的操作。原生页面与浏览器使用同一套文案和本机 API。液态玻璃风格由半透明叠层、背景模糊、边缘高光、指针光斑和动态轨迹组成，支持深浅外观与减少动态效果。原生面板构建使用 Pero 的主题与 GPUI Kit 补丁，不启动 Pero Host。
 
 本机工作台绑定一个数据库和回环端口。`workspace` 以规范化目录保存项目和最近打开次序。全局查询通过独立的只读操作访问该数据库。每个标签页独立选择项目，切换时清空原项目的选择、编辑和试算状态。扫描与整理进度按项目分开。MCP 不提供目录切换、全局读取或扫描能力。每次启动生成内存密钥，入口脚本从 URL 片段读取密钥，移除片段并在该标签页的 sessionStorage 中保留。数据请求使用同源 POST、会话头和 Origin 校验。正文按文本渲染，页面不加载远程资源。这个入口属于本机审核人，禁止配置为 Agent 工具或对外代理。
 
@@ -140,7 +140,7 @@ Context Lab 先单独计算可注入记忆，再针对人工试算的候选重�
 
 ## ChatDock 和 ACP
 
-`src/web/chat_dock.rs` 移植自 Pero 的 `crates/pero-ui/src/chat_dock.rs`。Rust 维护收起、输入、浮窗、侧栏与全屏之间的转换。浏览器使用 `web/chat.js`。桌面由 `desktop/src/native.rs` 在 WebView 旁挂载 Pero ChatPanel，绑定 HostCommand 和 HostEvent。`src/web/native.rs` 只接受本机 Agent，按会话复用 ACP 进程，使用只读连接解析引用，正文不会随跳转传入 URL。
+`src/web/chat_dock.rs` 移植自 Pero 的 `crates/pero-ui/src/chat_dock.rs`。Rust 维护收起、输入、浮窗、侧栏与全屏之间的转换。浏览器使用 `web/chat.js`。桌面由 `desktop/src/native.rs` 在工作台旁挂载 Pero ChatPanel，绑定 HostCommand 和 HostEvent。`src/web/native.rs` 只接受本机 Agent，按会话复用 ACP 进程，使用只读连接解析引用，正文不会随跳转传入 URL。
 
 `src/web/agents.rs` 只发现已安装的候选命令，首次提问时按所选模式启动进程。`src/web/chat.rs` 使用 agent-client-protocol SDK 建立会话、接收增量消息和取消生成。工作台按项目和 Agent 隔离对话。[context.rs](../src/web/context.rs) 在宿主侧按用户选择组装资料，ACP 进程只收到选定文本。仅本机模式允许自动召回和显式引用。saved_chat 按项目与 Agent 保存用户手动选择的会话快照。恢复对话时新建 ACP 会话，不依赖供应商会话恢复。外部命令的文件及网络访问由命令本身控制。
 

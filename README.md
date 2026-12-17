@@ -208,7 +208,7 @@ The CLI defaults to the current directory for project commands. Use `--db` befor
 
 ### Build the macOS app from source
 
-The desktop app uses a GPUI window, a WebView for the workbench, and Pero's native ChatPanel. Building it from source requires Node.js and local checkouts of [Pero](https://github.com/phodal/pero) and [GPUI Kit](https://github.com/longbridge/gpui-kit). The CLI and browser build independently.
+The desktop app draws the workbench natively with GPUI, using the same copy, layout, and loopback API as the browser, and keeps Pero's native ChatPanel. Building it from source requires Node.js and local checkouts of [Pero](https://github.com/phodal/pero) and [GPUI Kit](https://github.com/longbridge/gpui-kit). The CLI and browser build independently.
 
 From the Memora checkout, point the build script at the matching revisions.
 
