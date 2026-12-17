@@ -13,3 +13,11 @@
 /exports/
 /sessions/
 MEMORY.md
+
+/desktop/target/
+*.png
+*.webp
+*.har
+
+# Resolve the optional GPUI host separately from the CLI lock.
+/desktop/Cargo.lock
