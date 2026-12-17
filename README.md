@@ -47,6 +47,21 @@ memora --project . inbox --limit 5
 - `distill "结论" ID1 ID2` 从导入记录创建摘要。`store "结论" --kind decision --topic storage.engine` 提交独立候选，`--replaces ID` 指明替代目标。`--valid-until` 使用 Unix 秒。
 - `review ID approve` 批准整条正文，`reject` 拒绝候选，`revoke` 撤回已批准项。优先审核简短摘要。`reindex` 由全库的正文重建检索索引。
 
+## 本地工作台
+
+先在同一个项目目录运行 `memora scan`。然后选择一个入口。下面的命令在 Memora 仓库根目录执行，使用相同项目和默认数据库。
+
+```sh
+cargo run --locked -- --project /path/to/project web
+cargo run --manifest-path desktop/Cargo.toml -- --project /path/to/project
+```
+
+- 浏览器入口只监听 `127.0.0.1`，启动后在终端输出带临时访问密钥的链接。请勿转发或截图。停止进程后链接失效。
+- 桌面入口为独立的 GPUI Kit 0.11 应用，在 macOS 上使用本地 WebView。点击标题栏的「在浏览器中打开」可访问同一服务，关闭桌面窗口也会停止该服务。桌面包首次构建会解析自己的依赖锁。
+- **Review Inbox** 支持全文搜索、类型和 Agent 筛选。选中记忆后展开证据、查看历史，按需采纳、拒绝或撤回。用「多选」跨页选取原始观察，合并提炼成单独的候选。用 `/` 聚焦搜索框，方向键切换记录。
+- **Context Lab** 输入任务或检索词，设定 UTF-8 字节预算。实际结果与 `memory.recall` 共用规则。勾选待审记录可以模拟它们参与排序时的输出。试算只影响预览，不会写入审核记录。点击命中项可回到审核详情。
+- 两个入口都支持 `--db` 选择私有数据库。工作台不主动扫描磁盘。需要增量采集时在另一个终端运行同项目、同数据库的 `memora watch`，然后刷新工作台。
+
 ## MCP 与库接入
 
 给各客户端配置相同的绝对项目目录、相同的本地数据库和不同的 `--agent` 标签。stdio 进程不会主动扫描。示例参数用实际绝对路径替换。
