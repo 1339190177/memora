@@ -152,6 +152,12 @@ Rust 消费方可用 `cargo add memora --path ../memora --no-default-features` �
 
 ## 命令行
 
+使用 Node.js 18 或更高版本，可以通过 [@phodal/memora](https://www.npmjs.com/package/@phodal/memora) 启动浏览器工作台。打开终端输出的本机链接，注意保密。
+
+```sh
+npx @phodal/memora web
+```
+
 从 [GitHub Releases](https://github.com/phodal/memora/releases) 下载适合系统的独立 CLI，并将可执行文件放到 PATH 中。支持 macOS、Linux（glibc）与 Windows 的 x64 和 ARM64。也可以从源码安装。
 
 从源码安装需要支持 Rust 2024 的稳定版 Rust 和 C 编译器。

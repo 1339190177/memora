@@ -142,6 +142,12 @@ Memora starts an ACP session when you send a message. On macOS, the local OpenCo
 
 ## Command line
 
+With Node.js 18 or later, launch the browser workbench using [@phodal/memora](https://www.npmjs.com/package/@phodal/memora). Open the private local URL printed in your terminal.
+
+```sh
+npx @phodal/memora web
+```
+
 Download the standalone CLI for macOS, Linux (glibc), or Windows from [GitHub Releases](https://github.com/phodal/memora/releases) and put the executable on your PATH. Each platform supports x64 and ARM64.
 
 To build from source, use stable Rust with edition 2024 support and a C compiler.
