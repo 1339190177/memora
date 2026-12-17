@@ -1,0 +1,16 @@
+{
+  "name": "@phodal/memora",
+  "version": "0.0.1",
+  "description": "Local-first memory for coding agents. Native Rust CLI, browser workbench and MCP server.",
+  "license": "MIT",
+  "author": "Phodal Huang",
+  "repository": { "type": "git", "url": "git+https://github.com/phodal/memora.git" },
+  "homepage": "https://github.com/phodal/memora#readme",
+  "keywords": ["memora", "mcp", "coding-agents", "memory", "rust"],
+  "bin": { "memora": "memora.cjs" },
+  "files": ["memora.cjs", "vendor"],
+  "engines": { "node": ">=18" },
+  "os": ["darwin", "linux", "win32"],
+  "cpu": ["arm64", "x64"],
+  "publishConfig": { "access": "public" }
+}

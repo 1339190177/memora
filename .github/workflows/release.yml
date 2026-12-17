@@ -1,0 +1,167 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Create the version tag and publish the GitHub Release from main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: 2
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          python3 - <<'PY'
+          import json, os, tomllib
+          from pathlib import Path
+          version = json.loads(Path("npm/package.json").read_text())["version"]
+          for manifest in ["Cargo.toml", "desktop/Cargo.toml"]:
+              if tomllib.loads(Path(manifest).read_text())["package"]["version"] != version:
+                  raise SystemExit("Mismatched package versions")
+          tag = "v" + version
+          if os.environ["GITHUB_REF_TYPE"] == "tag" and os.environ["GITHUB_REF_NAME"] != tag:
+              raise SystemExit("Version must match tag")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("tag=" + tag, file=out)
+          PY
+
+  build:
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, target: linux-x64 }
+          - { runner: ubuntu-22.04-arm, target: linux-arm64 }
+          - { runner: windows-2025, target: win32-x64 }
+          - { runner: windows-11-arm, target: win32-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+          - { runner: macos-15, target: darwin-arm64 }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install native Rust if missing on Windows ARM
+        if: matrix.target == 'win32-arm64'
+        shell: pwsh
+        run: |
+          if (!(Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe -OutFile "$env:RUNNER_TEMP/rustup-init.exe"
+            & "$env:RUNNER_TEMP/rustup-init.exe" -y --profile minimal
+            "$HOME\.cargo\bin" >> $env:GITHUB_PATH
+          }
+          "RUSTUP_TOOLCHAIN=stable-aarch64-pc-windows-msvc" >> $env:GITHUB_ENV
+      - run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal
+      - name: Build and smoke-test the CLI
+        run: |
+          cargo build --release --locked
+          python scripts/release.py cli ${{ matrix.target }}
+        if: runner.os == 'Windows'
+      - name: Build and smoke-test the CLI
+        if: runner.os != 'Windows'
+        run: |
+          cargo build --release --locked
+          python3 scripts/release.py cli ${{ matrix.target }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: runner.os == 'macOS'
+        with:
+          repository: phodal/pero
+          ref: bab5d83356144475b18861f72b718d992dbc7770
+          path: deps/pero
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            clients/web/src/theme.generated.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: runner.os == 'macOS'
+        with:
+          repository: longbridge/gpui-kit
+          ref: e97fe438129c5e4ccab504f2e6fafd9a4e396bba
+          path: deps/gpui-kit
+          persist-credentials: false
+      - name: Build and ad-hoc sign the desktop app
+        if: runner.os == 'macOS'
+        env:
+          PERO_PATH: ${{ github.workspace }}/deps/pero
+          PERO_GPUI_KIT_PATH: ${{ github.workspace }}/deps/gpui-kit
+        run: |
+          node desktop/cargo.mjs build --release --locked
+          python3 scripts/release.py desktop ${{ matrix.target }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: binaries-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: binaries-*
+          merge-multiple: true
+          path: dist
+      - name: Validate archives, pack npm, test offline install and checksum
+        run: python3 scripts/release.py assemble
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    if: github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && inputs.publish)
+    needs: [version, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release
+          path: dist
+      - name: Publish verified release assets
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Memora $TAG" \
+            --notes "Native Rust CLI for macOS, Linux (glibc), and Windows on x64 and ARM64. The two Memora desktop ZIPs are ad-hoc signed macOS apps without Apple notarization. The phodal-memora tarball is the offline npm distribution. Verify downloads with SHA256SUMS." \
+            ./*
+          gh release edit "$TAG" --draft=false --latest
