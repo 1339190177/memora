@@ -176,3 +176,7 @@ python3 scripts/check_mcp.py
 ```
 
 测试仅使用临时合成数据。最后一个脚本启动两个本地 MCP 进程，在它们保持连接时执行审核、替代与撤销。
+
+## 许可证
+
+Memora 采用 [MIT 许可证](LICENSE)。

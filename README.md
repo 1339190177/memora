@@ -10,7 +10,7 @@ Memora reads local coding sessions and project rules, keeps the evidence in SQLi
 
 Suppose one agent discovers that your release build needs a particular test. You can check the original conversation, approve a one-line rule, and let another agent recall it on the next release. Revoke it when the build changes.
 
-[Quick start](#quick-start) · [Workbench](#workbench) · [MCP](#connect-an-mcp-client) · [Local models](#optional-local-models) · [Privacy](#privacy) · [Contributing](#contributing)
+[Quick start](#quick-start) · [Workbench](#workbench) · [MCP](#connect-an-mcp-client) · [Local models](#optional-local-models) · [Privacy](#privacy) · [Contributing](#contributing) · [License](#license)
 
 ## Quick start
 
@@ -200,3 +200,7 @@ python3 scripts/check_mcp.py
 ```
 
 More documentation in Chinese · [Architecture and source formats](docs/architecture.md) · [Reference projects](docs/references.md).
+
+## License
+
+Memora is distributed under the [MIT License](LICENSE).
