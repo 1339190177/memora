@@ -1,0 +1,246 @@
+//! BGE cross-encoder logits from the offline llama.cpp server.
+use crate::{Memory, domain::sensitive};
+use anyhow::{Result, ensure};
+use serde::Deserialize;
+use std::collections::HashMap;
+
+const MODEL: &str = "bge-reranker-v2-m3";
+pub(crate) const LIMIT: usize = 3;
+pub(crate) const POOL: usize = 16;
+#[derive(Deserialize)]
+struct Response {
+    model: String,
+    results: Vec<Row>,
+}
+#[derive(Deserialize)]
+struct Row {
+    index: usize,
+    relevance_score: f32,
+}
+
+impl Response {
+    fn ordered(self, n: usize) -> Result<Vec<f32>> {
+        ensure!(
+            self.model == MODEL && self.results.len() == n,
+            "invalid rerank response"
+        );
+        let mut rows = self.results;
+        rows.sort_by_key(|r| r.index);
+        rows.into_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                ensure!(
+                    i == r.index && r.relevance_score.is_finite(),
+                    "invalid rerank score"
+                );
+                Ok(r.relevance_score)
+            })
+            .collect()
+    }
+}
+fn infer(db: &rusqlite::Connection, task: &str, hits: &mut [Memory]) -> Result<Vec<f32>> {
+    // Short English keyword searches lack context. Enrich only the private
+    // scoring copy, never the returned text or the agent's evidence.
+    if task.is_ascii()
+        && task.bytes().any(|b| b.is_ascii_alphabetic())
+        && task.split_whitespace().count() <= 8
+    {
+        use rusqlite::OptionalExtension;
+        let mut hint =
+            db.prepare("SELECT aliases FROM recall_hint WHERE memory_id=? AND aliases!=''")?;
+        for m in hits.iter_mut() {
+            if let Some(aliases) = hint
+                .query_row([m.id], |r| r.get::<_, String>(0))
+                .optional()?
+                && !sensitive(&aliases)
+            {
+                m.content.push('\n');
+                m.content.push_str(&aliases);
+            }
+        }
+    }
+    let agent = crate::embedding::client(3);
+    let query = task.chars().take(256).collect::<String>();
+    let documents = hits
+        .iter()
+        .map(|m| m.content.chars().take(480).collect::<String>())
+        .collect::<Vec<_>>();
+    let mut scores = score(&agent, &query, &documents)?;
+    if task
+        .split_whitespace()
+        .filter(|word| word.bytes().any(|b| b.is_ascii_alphabetic()))
+        .count()
+        > 8
+    {
+        let (indices, translated) = english_documents(db, hits)?;
+        // Losing the optional second pass must not discard successful original scores.
+        if !translated.is_empty()
+            && let Ok(extra) = score(&agent, &query, &translated)
+        {
+            for (i, english) in indices.into_iter().zip(extra) {
+                scores[i] = scores[i].max(english);
+            }
+        }
+    }
+    Ok(scores)
+}
+
+fn english_documents(
+    db: &rusqlite::Connection,
+    hits: &[Memory],
+) -> Result<(Vec<usize>, Vec<String>)> {
+    let mut stmt =
+        db.prepare("SELECT digest,translation FROM english_summary WHERE memory_id=?")?;
+    let mut indices = Vec::new();
+    let mut translated = Vec::new();
+    for (i, m) in hits.iter().enumerate() {
+        let mut rows = stmt.query([m.id])?;
+        if let Some(row) = rows.next()?
+            && row.get::<_, String>(0)? == blake3::hash(m.content.as_bytes()).to_hex().as_str()
+        {
+            indices.push(i);
+            translated.push(row.get::<_, String>(1)?.chars().take(480).collect());
+        }
+    }
+    Ok((indices, translated))
+}
+
+fn score(agent: &ureq::Agent, query: &str, documents: &[String]) -> Result<Vec<f32>> {
+    let mut scores = Vec::with_capacity(documents.len());
+    for batch in documents.chunks(8) {
+        let response: Response = agent
+            .post("http://127.0.0.1:18886/v1/rerank")
+            .send_json(serde_json::json!({"model":MODEL,"query":query,"documents":batch}))?
+            .body_mut()
+            .read_json()?;
+        scores.extend(response.ordered(batch.len())?);
+    }
+    Ok(scores)
+}
+
+// Scores are logits, not probabilities. A weak leader needs a single result.
+// Keep the first-stage ordering for ties.
+fn shortlist(scores: &[f32]) -> Vec<usize> {
+    let mut indices = (0..scores.len())
+        .filter(|&i| scores[i] >= -2.)
+        .collect::<Vec<_>>();
+    indices.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+    if let Some(&first) = indices.first() {
+        let best = scores[first];
+        indices.retain(|&i| scores[i] >= best - 1.);
+        indices.truncate(if best < 0. { 1 } else { LIMIT });
+    }
+    indices
+}
+
+#[derive(Default)]
+pub(crate) struct Rerank {
+    pub relevance: HashMap<i64, f32>,
+    offline: bool,
+}
+impl Rerank {
+    #[cfg(feature = "web")]
+    pub fn label(&self, base: &str) -> String {
+        if self.offline {
+            "重排离线 · 前三条".into()
+        } else if self.relevance.is_empty() {
+            base.into()
+        } else {
+            "本机重排".into()
+        }
+    }
+    pub fn select(
+        &mut self,
+        db: &rusqlite::Connection,
+        task: &str,
+        mut hits: Vec<Memory>,
+    ) -> Vec<Memory> {
+        hits.retain(|m| !sensitive(&m.content));
+        hits.truncate(POOL);
+        if hits.is_empty() {
+            return hits;
+        }
+        let mut unseen = hits
+            .iter()
+            .filter(|m| !self.relevance.contains_key(&m.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !self.offline {
+            match infer(db, task, &mut unseen) {
+                Ok(scores) => self
+                    .relevance
+                    .extend(unseen.iter().map(|m| m.id).zip(scores)),
+                Err(_) => self.offline = true,
+            }
+        }
+        if self.offline {
+            hits.truncate(LIMIT);
+            return hits;
+        }
+        let scores = hits
+            .iter()
+            .map(|m| self.relevance[&m.id])
+            .collect::<Vec<_>>();
+        shortlist(&scores)
+            .into_iter()
+            .map(|i| hits[i].clone())
+            .collect()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn translations_follow_source_content_and_candidate_position() -> Result<()> {
+        use crate::{Center, Kind, Proposal};
+        let dir = tempfile::tempdir()?;
+        let mut center = Center::open(":memory:", dir.path())?;
+        let mut hits = Vec::new();
+        for text in ["缺少索引", "内容已修改", "发布前核对版本"] {
+            let id = center.propose(
+                "demo",
+                Proposal {
+                    kind: Kind::Decision,
+                    content: text.into(),
+                    topic: None,
+                    replaces: None,
+                    valid_until: None,
+                },
+                1,
+            )?;
+            hits.push(center.explain(id, 2)?.memory);
+        }
+        let digest = blake3::hash(hits[2].content.as_bytes())
+            .to_hex()
+            .to_string();
+        center.db.execute("INSERT INTO english_summary VALUES (?1,'obsolete','old'),(?2,?3,'verify release version')",rusqlite::params![hits[1].id,hits[2].id,digest])?;
+        let (positions, text) = english_documents(&center.db, &hits)?;
+        assert_eq!(positions, [2]);
+        assert_eq!(text, ["verify release version"]);
+        assert_eq!(hits[2].content, "发布前核对版本");
+        Ok(())
+    }
+    #[test]
+    fn only_close_competitors_survive() {
+        assert_eq!(shortlist(&[3., 4., 1., 4., 3.9]), [1, 3, 4]);
+        assert_eq!(shortlist(&[0., 3., 2.1]), [1, 2]);
+        assert_eq!(shortlist(&[-1.5, -1.4]), [1]);
+        assert!(shortlist(&[-2.1, -8.]).is_empty());
+    }
+    #[test]
+    fn response_must_cover_each_candidate_once() {
+        for (ids, expected) in [([1, 0], true), ([0, 0], false), ([0, 2], false)] {
+            let response = Response {
+                model: MODEL.into(),
+                results: ids
+                    .into_iter()
+                    .map(|index| Row {
+                        index,
+                        relevance_score: index as f32,
+                    })
+                    .collect(),
+            };
+            assert_eq!(response.ordered(2).ok(), expected.then_some(vec![0., 1.]));
+        }
+    }
+}

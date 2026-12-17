@@ -101,6 +101,7 @@ pub enum Review {
     Approve,
     Reject,
     Revoke,
+    Reopen,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Memory {
@@ -131,6 +132,7 @@ impl Memory {
             }
             (Pending, Review::Reject) => Ok(Rejected),
             (Active, Review::Revoke) => Ok(Revoked),
+            (Rejected | Revoked, Review::Reopen) => Ok(Pending),
             _ => anyhow::bail!("invalid review of {:?}", self.state),
         }
     }
@@ -155,7 +157,7 @@ pub struct Explanation {
     pub observations: Vec<i64>,
     pub current_topic_owner: Option<i64>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Context {
     pub text: String,
     pub selected: Vec<i64>,

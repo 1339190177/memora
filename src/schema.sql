@@ -28,3 +28,26 @@ CREATE VIEW IF NOT EXISTS supported_memory AS
          WHERE s.summary=m.id AND (orig.state NOT IN ('active','pending')
            OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id=orig.id AND e.live))) AS missing_support
  FROM memory m;
+CREATE TABLE IF NOT EXISTS model_cache(
+ project TEXT NOT NULL, digest TEXT NOT NULL, response TEXT NOT NULL,
+ PRIMARY KEY(project,digest));
+CREATE TABLE IF NOT EXISTS brief_item(
+ id INTEGER PRIMARY KEY REFERENCES memory, title TEXT NOT NULL, rank INTEGER,
+ peer INTEGER REFERENCES memory, reason TEXT);
+CREATE TABLE IF NOT EXISTS brief_run(
+ project TEXT PRIMARY KEY, model TEXT NOT NULL, at INTEGER NOT NULL, report TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workspace(
+ id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, opened INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS recall_hint(
+ memory_id INTEGER PRIMARY KEY REFERENCES memory, aliases TEXT NOT NULL DEFAULT '',
+ feedback INTEGER NOT NULL DEFAULT 0 CHECK(feedback BETWEEN -1 AND 1));
+CREATE TABLE IF NOT EXISTS personal_pin(memory_id INTEGER PRIMARY KEY REFERENCES memory);
+CREATE TABLE IF NOT EXISTS saved_chat(
+ id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, agent TEXT NOT NULL,
+ at INTEGER NOT NULL, title TEXT NOT NULL, turns TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS embedding(
+ memory_id INTEGER PRIMARY KEY REFERENCES memory, model TEXT NOT NULL,
+ digest TEXT NOT NULL, vector BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS english_summary(
+ memory_id INTEGER PRIMARY KEY REFERENCES memory ON DELETE CASCADE,
+ digest TEXT NOT NULL, translation TEXT NOT NULL);
