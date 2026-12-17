@@ -1,4 +1,5 @@
-let notebook,
+let busy = false,
+  notebook,
   shelf = 'today',
   progressTimer;
 const marked = new Set();
@@ -21,6 +22,7 @@ async function showBrief() {
   try {
     await readBrief();
     await progress('progress');
+    checkModels();
   } catch (e) {
     showError(e);
   }
@@ -28,8 +30,9 @@ async function showBrief() {
 $('briefTab').onclick = showBrief;
 
 async function readBrief() {
-  notebook = await api('brief');
-  notebook.events = (await api('timeline')).events;
+  const [brief, timeline, catalog] = await Promise.all([api('brief'), api('timeline'), api('projects')]);
+  projects = catalog.projects;
+  notebook = { ...brief, events: timeline.events };
   const { run } = notebook;
   const current = projects.find((p) => p.id === projectId);
   $('rescan').hidden = !current.available || (!run && !current.records);
@@ -45,6 +48,7 @@ async function readBrief() {
   if (shelf === 'conflict' && !groups.conflict.length) shelf = groups.pending.length ? 'pending' : 'active';
   for (const id of marked) if (!groups.pending.some((n) => n.memory.id === id)) marked.delete(id);
   paintBook();
+  updateActions();
 }
 
 function groupNotes() {
@@ -67,25 +71,27 @@ function groupNotes() {
 }
 function noteRow(n, pair = false) {
   const { memory: m, title, sources } = n;
-  const check = shelf === 'pending';
+  const check = shelf === 'pending' && n.ranked;
   const action = pair
     ? m.state === 'pending'
       ? `<button class="primary" data-choose="${m.id}">${m.replaces ? '替换现行规则' : '采纳这一条'}</button>${m.replaces ? '<button data-reject="' + m.id + '">保留原规则</button>' : ''}`
       : badge(m.state)
+    : shelf === 'pending' && !n.ranked
+      ? `<button class="secondary" data-jump="${m.id}">审核摘要</button>`
     : check
       ? `<button data-edit="${m.id}">修改后采纳</button><button data-reject="${m.id}">忽略</button>`
       : m.state === 'active'
         ? `<button data-pin="${m.id}" aria-pressed="${n.pinned}">${n.pinned ? '已收藏' : '收藏'}</button>${[1, -1].map((value) => `<button data-feedback="${value}" data-mid="${m.id}" aria-pressed="${n.feedback === value}">${value === 1 ? '有用' : '少推荐'}</button>`).join('')}<button data-revoke="${m.id}">撤回</button>`
         : badge(m.state) +
-          (['rejected', 'revoked'].includes(m.state)
+          (n.ranked && ['rejected', 'revoked'].includes(m.state)
             ? `<button data-reopen="${m.id}">重新考虑</button>`
             : '');
   return `<article class="note" data-note="${m.id}">
  <div class="noteLine">
  ${check ? `<input type="checkbox" id="pick${m.id}" value="${m.id}" ${marked.has(m.id) ? 'checked' : ''}>` : ''}
  <div class="writing">
- <label ${check ? `for="pick${m.id}"` : ''}><strong>${esc(title)}</strong><span>${esc(m.content)}</span></label>
- <div class="noteTools"><button data-cite="${m.id}" aria-expanded="false">${icon('right')}${sources.length} 条出处</button>
+ <label ${check ? `for="pick${m.id}"` : ''}><strong>${esc(title || (sources.length ? "手动提炼" : kinds[m.kind]))}</strong><span>${esc(m.content)}</span></label>
+ <div class="noteTools">${sources.length ? `<button data-cite="${m.id}" aria-expanded="false">${icon('right')}${sources.length} 条出处</button>` : `<button data-jump="${m.id}">查看来源</button>`}
  <button class="askNote" data-ask="${m.id}">${icon('star')}追问</button> ${action}</div>
  <div class="quotes" hidden></div>
  </div></div></article>`;
@@ -102,20 +108,16 @@ function paintBook() {
         : `<button aria-pressed="${key === shelf}" data-shelf="${key}">${icon(symbol)}${title}<span>${['today', 'timeline'].includes(key) ? '' : groups[key].length}</span></button>`,
     )
     .join('');
-  $('shelves').hidden = !run;
-  $('bookHeading').hidden = !run;
   $('organize').hidden = !run || !current.available;
-  if (run && (shelf === 'timeline' || shelf === 'today')) return overview(groups, run);
+  if (shelf === 'timeline' || shelf === 'today') return overview(groups, run, current);
   const caption = {
-    pending: '勾选值得保留的做法。采纳后，项目里的 Agent 才能检索到这些摘要。',
+    pending: '手动提炼的摘要可逐条审核，模型建议可勾选后批量采纳。',
     conflict: '同一件事出现了不同做法。采纳一条会归档另一条，也可以暂时保留分歧。',
-    active: '这些摘要已可用于当前项目。可以在上下文中预览检索结果。',
+    active: '这些记忆已可用于当前项目。可以在上下文中预览检索结果。',
     archive: '已忽略、已撤回或来源失效的摘要不会进入上下文。',
   };
   $('bookHeading').innerHTML =
     `<h1>${shelves[shelf][1]} <span>${list.length}</span></h1><p>${caption[shelf]}</p>`;
-  $('shelves').hidden = !run;
-  $('bookHeading').hidden = !run;
   $('pages').innerHTML = list.length
     ? list
         .map((row) =>
@@ -124,27 +126,16 @@ function paintBook() {
             : noteRow(row),
         )
         .join('')
-    : !run
-      ? current.records
-        ? `${empty('star', '整理一份项目记忆', '已导入 ' + fmt(current.records) + ' 条记录。使用本机模型提炼建议，原文仍可在资料库查看。')}<button class="primary" id="firstRun">开始整理</button>`
-        : current.available
-          ? `${empty('folder', '导入 ' + esc(projectLabel(current)) + ' 的项目记录', '读取项目规则和可归属到此目录的本机 Agent 会话。可在导入后选择是否运行本机模型。')}<button class="primary" id="import">导入项目记录</button>`
-          : empty('folder', '项目文件夹不可用', '已导入的记录仍可在资料库查看。')
-      : empty(
-          'check',
-          {
-            pending: '没有待采纳的建议',
-            active: '还没有采纳的建议',
-            archive: '归档为空',
-            conflict: '没有待确认的分歧',
-          }[shelf],
-          '',
-        );
+    : empty('check', {
+        pending: '暂无待采纳的建议',
+        active: '暂无已采纳的记忆',
+        archive: '归档为空',
+        conflict: '没有待确认的分歧',
+      }[shelf], '<button class="secondary" data-records>浏览资料库</button>');
   if (shelf === 'conflict')
     for (const b of $('pages').querySelectorAll('[data-cite]'))
       citations(b, +b.dataset.cite).catch(showError);
-  $('organize').hidden = !run || !current.available;
-  $('decisions').hidden = shelf !== 'pending' || !list.length;
+  $('decisions').hidden = shelf !== 'pending' || !list.some(n => n.ranked);
   if (!$('decisions').hidden) {
     $('decisions').innerHTML =
       `<label class="push"><input type="checkbox" id="pickAll"> 全选建议</label><button id="adopt" class="primary"></button>`;
@@ -152,7 +143,7 @@ function paintBook() {
   }
 }
 function updateSelection() {
-  const total = groupNotes().pending.length;
+  const total = groupNotes().pending.filter(n => n.ranked).length;
   $('pickAll').checked = marked.size === total;
   $('pickAll').indeterminate = marked.size > 0 && marked.size < total;
   $('adopt').disabled = !marked.size;
@@ -220,6 +211,8 @@ $('brief').onclick = async (e) => {
   if (!b) return;
   const { shelf: next, cite, choose, reject, revoke, edit, reopen } = b.dataset;
   try {
+    if (b === $('modelSettings')) return;
+    if (b.hasAttribute('data-records')) return openRecords();
     if (b.dataset.jump) return inspectMemory(+b.dataset.jump).catch(showError);
     if (b.dataset.pin || b.dataset.feedback) {
       const on = b.getAttribute('aria-pressed') === 'true';
@@ -231,6 +224,7 @@ $('brief').onclick = async (e) => {
     if (next) {
       shelf = next;
       paintBook();
+      updateActions();
       $('pages').scrollTop = 0;
       return;
     }
@@ -272,6 +266,18 @@ $('brief').onclick = async (e) => {
   }
 };
 
+function updateActions() {
+  $('modelSettings').disabled = busy || checkingModels;
+  if ($('saveModels')) $('saveModels').disabled = busy || checkingModels;
+  for (const id of ['rescan', 'import', 'embed', 'organize', 'firstRun']) {
+    const button = $(id);
+    if (!button) continue;
+    const service = id === 'embed' ? 'embedding' : ['organize', 'firstRun'].includes(id) ? 'chat' : null;
+    const error = service && modelStatus?.[service].error;
+    button.disabled = busy || !!(service && (!modelStatus || checkingModels || error));
+    button.title = error ? error + '，请检查模型设置' : button.textContent;
+  }
+}
 async function progress(op, polling = false) {
   clearTimeout(progressTimer);
   const p = await api(op);
@@ -288,23 +294,24 @@ async function progress(op, polling = false) {
               ? '正在合并相似做法…'
               : `本机提炼中 · ${p.done} / ${p.total - 2} 批`
       : '');
-  for (const b of [$('embed'),$('organize'), $('firstRun'), $('rescan'), $('import')]) if (b) b.disabled = p.running;
+  busy = p.running;
+  updateActions();
   if (p.running) progressTimer = setTimeout(() => progress('progress', true).catch(showError), 750);
   else if (polling || op !== 'progress') {
     if(p.embedding&&!p.error)toast(p.translating?'双语索引已更新':p.total?'向量索引已更新':'已是最新索引或暂无可索引记忆');
     if(p.unchanged)toast('原始资料没有变化，已沿用上次的整理与审核结果');
+    await readBrief();
     if (p.scanning) {
-      projects = (await api('projects')).projects;
       const n = projects.find((p) => p.id === projectId).records;
       if (!p.error) toast(n ? '项目记录已更新，共 ' + fmt(n) + ' 条' : '未找到可导入的项目规则或会话');
     }
-    await readBrief();
+    if (p.error && !p.scanning) checkModels();
   }
 }
 
-function overview(groups, run) {
+function overview(groups, run, current) {
   $('decisions').hidden = true;
-  const r = run.report;
+  const r = run?.report;
   const today = shelf === 'today';
   const events = notebook.events;
   const labels = {
@@ -317,7 +324,7 @@ function overview(groups, run) {
   };
   const activity = events.filter((e) => new Date(e.at * 1000).toDateString() === new Date().toDateString());
   $('bookHeading').innerHTML = today
-    ? `<h1>今日变化 <span>${time(Date.now(), true)}</span></h1><p>今天有 ${activity.length} 条变动 · 最近整理于 ${time(run.at)}</p>`
+    ? `<h1>今日变化 <span>${time(Date.now(), true)}</span></h1><p>已导入 ${fmt(current.records)} 条记录 · 今天有 ${activity.length} 条变动${run ? " · 最近整理于 " + time(run.at) : ""}</p>`
     : `<h1>决策时间线</h1><p>最近 ${events.length} 条变动 · 点击查看证据与版本关系</p>`;
   const highlights = [
     ['conflict', 'filter', '需要确认', groups.conflict.length],
@@ -325,24 +332,34 @@ function overview(groups, run) {
     ['active', 'book', '已采纳', groups.active.length],
   ];
   const recent = today ? events.slice(0, 6) : events;
+  const introduction = current.records
+    ? `<b>从资料库开始</b><p>查看原文，选择一条或多条记录手动提炼。也可以用本机模型生成建议。</p>
+       <div class="buttons"><button class="primary" data-records>浏览资料库</button>
+       ${current.available ? '<button class="secondary" id="firstRun">开始整理</button>' : ''}</div>`
+    : current.available
+      ? `<b>导入 ${esc(projectLabel(current))} 的项目记录</b><p>读取项目规则和属于此目录的本机会话。导入后即可手动提炼，无需模型。</p>
+         <button class="primary" id="import">导入项目记录</button>`
+      : '项目文件夹不可用，可在资料库查看已导入的记录。';
   $('pages').innerHTML = `<div class="overview">${
     today
       ? `<div class="highlights">${highlights.map(([key, ic, label, num]) => `<button data-shelf="${key}" ${num ? '' : 'disabled'}><span>${icon(ic)}${label}</span><b>${num}</b></button>`).join('')}</div>
   ${groups.conflict.length ? `<button class="priority" data-shelf="conflict"><div><small>待你决定</small><strong>${esc(groups.conflict[0][0].reason)}</strong></div>${icon('right')}</button>` : ''}
-  <div class="coverage"><div class="line"><b>上次整理</b><small>${fmt(r.sources)} 条原文被引用</small></div>
+  ${!run ? `<div class="coverage introduction">${introduction}</div>` : `<div class="coverage"><div class="line"><b>上次整理</b><small>${fmt(r.sources)} 条原文被引用</small></div>
    <div class="meter"><i style="width:${(100 * r.excerpts) / Math.max(1, r.scanned)}%"></i><i style="width:${(100 * r.duplicates) / Math.max(1, r.scanned)}%"></i></div>
-   <small>扫描 ${fmt(r.scanned)} · 阅读 ${fmt(r.excerpts)} · 去重 ${fmt(r.duplicates)} · 过滤 ${fmt(r.skipped)} · 沿用 ${r.retained} 组决定</small></div>
+   <small>扫描 ${fmt(r.scanned)} · 阅读 ${fmt(r.excerpts)} · 去重 ${fmt(r.duplicates)} · 过滤 ${fmt(r.skipped)} · 沿用 ${r.retained} 组决定</small></div>`}
    <div class="line"><b>最近变化</b><button data-shelf="timeline">查看全部 ${icon('right')}</button></div>`
       : ''
   }
-  ${recent.map((e) => `<button class="moment" data-jump="${e.id}"><small>${time(e.at, true)}</small><span class="badge ${esc(e.action)}">${labels[e.action] || esc(e.action)}</span><span>${esc(e.title || e.content)}</span><small>${e.replaces ? '#' + e.replaces + ' → ' : ''}#${e.id}</small></button>`).join('') || empty('clock', '还没有决策记录', '')}</div>`;
+  ${recent.map((e) => `<button class="moment" data-jump="${e.id}"><small>${time(e.at, true)}</small><span class="badge ${esc(e.action)}">${labels[e.action] || esc(e.action)}</span><span>${esc(e.title || e.content)}</span><small>${e.replaces ? '#' + e.replaces + ' → ' : ''}#${e.id}</small></button>`).join('') || '<p class="noActivity">提炼和审核后的变化会显示在这里。</p>'}</div>`;
 }
 async function inspectMemory(id) {
   const d = await api('detail', { id });
   if (mode === 'Fullscreen') await changeDock('Escape');
   if (mode === 'Popup') await changeDock(wideDock.matches ? 'ShowSidePanel' : 'Minimize');
+  resetFilters();
   switchPage(false);
   state = d.memory.state;
   await load(id);
-  await openDetail(id, true);
+  if (selected !== id) await openDetail(id, true);
+  else $('inbox').classList.add('reading');
 }

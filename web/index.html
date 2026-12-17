@@ -79,13 +79,17 @@
           <div id="shelves"></div>
           <div id="model">
             <div id="stats"></div>
+            <button id="modelSettings" title="配置和检测本机模型">
+              <i data-icon="filter"></i>模型设置
+            </button>
             <button id="embed" title="为已采纳记忆和本轮建议生成本地向量"><i data-icon="search"></i>更新向量索引</button>
-            <button id="rescan"><i data-icon="inbox"></i>更新项目记录</button>
+            <button id="rescan" title="更新项目记录"><i data-icon="inbox"></i>更新项目记录</button>
             <button class="secondary" id="organize"><i data-icon="refresh"></i>重新整理</button>
-            <div id="progress" role="status"></div>
+            <div id="modelStatus" role="status">正在检测模型…</div>
           </div>
         </aside>
         <section class="glass pane" id="book">
+          <div id="progress" role="status"></div>
           <div id="bookHeading"></div>
           <div id="pages" class="scroll"></div>
           <div id="decisions" class="actions" hidden></div>
@@ -121,7 +125,7 @@
             <div id="states" class="line">
               <button data-state="pending" aria-pressed="true">未采纳</button>
               <button data-state="active">已采纳</button>
-              <select id="history" aria-label="其他状态"></select>
+              <select id="reviewState" aria-label="其他状态"></select>
             </div>
           </div>
           <div id="selection" class="line" hidden>
@@ -172,7 +176,7 @@
       <div id="grip"></div>
       <div id="dockBar">
         <img src="/memora.svg" alt="" width="26" height="26" /><b id="chatTitle">Memora</b>
-        <button id="history" title="保存与恢复本机对话" aria-label="对话历史">
+        <button id="chatHistory" title="保存与恢复本机对话" aria-label="对话历史">
           <i data-icon="clock"></i>
         </button>
         <button id="chatNew" title="清空对话" aria-label="清空对话">＋</button>

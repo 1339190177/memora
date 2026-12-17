@@ -88,12 +88,13 @@ enum Command {
     },
     /// Propose a brief from imported evidence with a local llama.cpp model.
     Consolidate {
-        #[arg(long, default_value_t = 18884)]
-        port: u16,
+        /// Override the local chat port saved in the workbench (default 18884).
+        #[arg(long)]
+        port: Option<u16>,
     },
     /// Index active memories and current suggestions on local Qwen3. Include raw observations only on request.
     Embed {
-        /// Also build English search translations of current summaries on local port 18884.
+        /// Also build English search translations of current summaries on the configured chat port.
         #[arg(long)]
         english: bool,
         #[arg(long)]
@@ -200,7 +201,7 @@ fn main() -> Result<()> {
         #[cfg(feature = "web")]
         Command::Web { .. } => unreachable!(),
         Command::Consolidate { port } => {
-            output(center.consolidate(port, |i, n| eprintln!("Local inference {i}/{n}"))?)
+            output(center.consolidate_with_port(port, |i, n| eprintln!("Local inference {i}/{n}"))?)
         }
         Command::Reindex => center.reindex(),
         Command::Mcp { agent } => mcp::serve(center, agent),

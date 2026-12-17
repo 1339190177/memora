@@ -1,6 +1,6 @@
 //! Discover installed ACP entry points without starting a provider or reading credentials.
 use agent_client_protocol::{AcpAgent, AcpAgentConfig};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -74,6 +74,8 @@ pub(super) fn discover() -> Vec<Provider> {
         };
         if bin == "opencode"
             && cfg!(target_os = "macos")
+            // Keep bearer credentials out of OpenCode config and arguments.
+            && env::var_os("MEMORA_CHAT_KEY_FILE").is_none()
             && executable(Path::new("/usr/bin/sandbox-exec"))
         {
             providers.push(Provider {
@@ -108,6 +110,7 @@ impl Provider {
         self,
         cwd: &mut PathBuf,
         scratch: &mut Option<tempfile::TempDir>,
+        settings: &crate::models::Settings,
     ) -> Result<Option<AcpAgent>> {
         match self.launch {
             Launch::BuiltIn => Ok(None),
@@ -122,13 +125,12 @@ impl Provider {
                 let root = dir.path().canonicalize()?;
                 *cwd = root.join("workspace");
                 std::fs::create_dir(&*cwd)?;
-                let model =
-                    crate::reflection::local_model().context("请启动本机 llama.cpp（18884）")?;
+                let model = crate::models::catalog(settings.chat, None, &settings.model)?;
                 let config = json!({
                     "model":format!("local/{model}"),"small_model":format!("local/{model}"),
                     "enabled_providers":["local"],"permission":"deny",
                     "provider":{"local":{"npm":"@ai-sdk/openai-compatible","name":"Local",
-                        "options":{"baseURL":"http://127.0.0.1:18884/v1","apiKey":"local"},
+                        "options":{"baseURL":format!("http://127.0.0.1:{}/v1",settings.chat),"apiKey":"local"},
                         "models":{(model.clone()):{"name":model,"limit":{"context":24576,"output":2048}}}}}
                 });
                 std::fs::write(root.join("config.json"), serde_json::to_vec(&config)?)?;

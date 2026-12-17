@@ -1,0 +1,167 @@
+// Run after cargo build --locked. Uses a temporary home, project and model catalog.
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const { once } = require('node:events');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { createInterface } = require('node:readline');
+const { chromium } = require('playwright');
+
+async function check() {
+  const home = fs.mkdtempSync(join(tmpdir(), 'memora-ui-'));
+  const project = join(home, 'Atlas');
+  fs.mkdirSync(project);
+  fs.writeFileSync(join(project, 'AGENTS.md'), 'Run cargo test before release.\n');
+  const key = join(home, 'fixture-key');
+  fs.writeFileSync(key, 'fixture-only', { mode: 0o600 });
+  const embeddingModel = 'Qwen3-Embedding-0.6B-Q8_0';
+  let offerEmbeddings = false;
+  let embedded = false;
+  const catalog = http.createServer((req, res) => {
+    if (req.url === '/v1/embeddings') {
+      assert.equal(req.headers.authorization, undefined);
+      embedded = true;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ model: embeddingModel, data: [{ index: 0, embedding: Array(1024).fill(1) }] }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') {
+      assert.equal(req.headers.authorization, 'Bearer fixture-only');
+      let raw = '';
+      req.on('data', chunk => raw += chunk);
+      req.on('end', () => {
+        const body = JSON.parse(raw);
+        assert.equal(body.model, 'fixture');
+        assert.equal(body.stream, true);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"choices":[{"delta":{"content":"fixture reply"}}]}\n\ndata: [DONE]\n\n');
+      });
+      return;
+    }
+    assert.equal(req.url, '/v1/models');
+    assert.equal(req.method, 'GET');
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    const data = req.headers.authorization === 'Bearer fixture-only'
+      ? [{ id: 'other' }, { id: 'fixture' }] : [];
+    if (offerEmbeddings) data.push({ id: embeddingModel });
+    res.end(JSON.stringify({ data }));
+  });
+  catalog.listen(0, '127.0.0.1');
+  await once(catalog, 'listening');
+  const port = String(catalog.address().port);
+  const server = spawn('target/debug/memora', ['--home', home, '--db', join(home, 'test.db'), 'web'],
+    { env: { ...process.env, MEMORA_ACP_AGENT: '', MEMORA_CHAT_KEY_PORT: port, MEMORA_CHAT_KEY_FILE: key } });
+  let browser;
+  try {
+    const [url] = await once(createInterface({ input: server.stdout }), 'line');
+    browser = await chromium.launch({ channel: 'chromium' });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    const button = name => page.getByRole('button', { name, exact: true });
+    const click = name => button(name).click();
+    const visible = selector => page.locator(selector).waitFor();
+    await page.goto(url);
+    await page.locator('#openFolder').click();
+    await page.getByLabel('项目文件夹').fill(project);
+    await click('打开');
+    await click('导入项目记录');
+    await visible('#firstRun');
+    await click('模型设置');
+    await page.getByLabel('对话与整理端口').fill(port);
+    await page.getByLabel('向量端口').fill(port);
+    await page.getByLabel('对话模型 ID').fill('missing');
+    await click('保存并检测');
+    await page.locator('#modelReport').filter({ hasText: '未找到指定模型' }).waitFor();
+    assert(await button('开始整理').isDisabled());
+    await page.getByLabel('对话模型 ID').fill('fixture');
+    await click('保存并检测');
+    await page.locator('#modelReport').filter({ hasText: '对话与整理 · fixture' }).waitFor();
+    await click('关闭');
+    await page.reload();
+    await page.locator('#modelStatus').filter({ hasText: '对话 可用' }).waitFor();
+    await visible('#firstRun:enabled');
+    assert(await button('更新向量索引').isDisabled());
+    await click('浏览资料库');
+    await visible('#distill');
+    const ids = await page.locator('[id]').evaluateAll(nodes => nodes.map(n => n.id));
+    assert.equal(new Set(ids).size, ids.length);
+    const other = page.getByLabel('其他状态');
+    await other.click();
+    await page.keyboard.press('Escape');
+    await other.selectOption('revoked');
+    await visible('#allRecords');
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    await click('查看全部记录');
+    await page.getByLabel('搜索记忆').fill('absent');
+    await click('清除筛选');
+    await click('提炼');
+    await page.getByLabel('提炼摘要').fill('Run cargo test before release');
+    await click('创建待审摘要');
+    await page.locator('#detail h3').filter({ hasText: '提炼摘要' }).waitFor();
+    await click('项目记忆');
+    await page.locator('#shelves [data-shelf=pending]').click();
+    await click('审核摘要');
+    await click('采纳记忆');
+    await page.getByRole('dialog').getByRole('button', { name: '采纳记忆' }).click();
+    await visible('#detail #toLab');
+    assert.equal(await page.locator('#detail .bodyText').innerText(), 'Run cargo test before release');
+    await click('项目记忆');
+    await page.locator('#shelves [data-shelf=active]').click();
+    await click('1 条出处');
+    await visible('.quotes blockquote');
+    await click('时间线');
+    await visible('.moment .active');
+    await click('今日');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await visible('#modelStatus');
+    for (const id of ['book', 'model', 'pages', 'shelf']) {
+      assert(await page.locator('#' + id).evaluate(el => el.scrollWidth <= el.clientWidth + 1), id);
+    }
+    await click('上下文');
+    await page.getByLabel('当前任务').fill('cargo');
+    await click('模拟召回');
+    await visible('.preview');
+    assert.match(await page.locator('.preview').innerText(), /Run cargo test before release/);
+    await page.locator('#chatOpen').click();
+    await click('展开对话');
+    await click('对话历史');
+    await page.getByRole('heading', { name: '本机对话' }).waitFor();
+    await click('关闭');
+    await page.getByLabel('对话内容').fill('fixture question');
+    await click('发送');
+    await page.getByText('fixture reply', { exact: true }).waitFor();
+    await click('对话历史');
+    await click('保存当前对话');
+    await page.getByText('对话已保存到本机').waitFor();
+    await click('清空对话');
+    await page.getByText('想聊哪条记忆？').waitFor();
+    await click('对话历史');
+    await page.locator('[data-restore]').click();
+    await page.getByText('fixture reply', { exact: true }).waitFor();
+    await click('收起对话');
+    await click('项目记忆');
+    offerEmbeddings = true;
+    await click('模型设置');
+    await click('保存并检测');
+    await page.locator('#modelReport').filter({ hasText: embeddingModel }).waitFor();
+    await click('关闭');
+    await click('更新向量索引');
+    await page.getByText('向量索引已更新', { exact: true }).waitFor();
+    assert(embedded);
+    assert.deepEqual(errors, []);
+    console.log('Workbench review, history, model settings and mobile recall passed');
+  } finally {
+    await browser?.close();
+    server.kill();
+    catalog.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+check().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

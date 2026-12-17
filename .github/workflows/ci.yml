@@ -33,7 +33,7 @@ jobs:
           cargo +stable fmt --check
           cargo +stable fmt --manifest-path desktop/Cargo.toml --check
           node --check desktop/cargo.mjs
-          cat web/app.js web/brief.js web/library.js web/chat.js | node --check
+          cat web/app.js web/models.js web/brief.js web/library.js web/chat.js | node --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
       - run: cargo +stable test --locked --no-default-features
@@ -43,6 +43,11 @@ jobs:
           python3 scripts/check_consolidation.py
           python3 scripts/check_acp.py
           python3 scripts/check_mcp.py
+      - name: Test the browser workbench
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit --no-fund playwright@1.57.0
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install --with-deps --no-shell chromium
+          NODE_PATH="$RUNNER_TEMP/ui/node_modules" node scripts/check_workbench.cjs
 
   desktop:
     name: macOS desktop

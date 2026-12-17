@@ -91,7 +91,47 @@
   border: 1px solid var(--edge);
 }
 #progress:not(:empty) {
-  margin-top: 10px;
+  padding: 10px var(--pad);
+  background: var(--wash);
+  color: var(--strong);
+  font-size: 13px;
+}
+#modelStatus {
+  padding: 6px 0;
+  font-size: 12px;
+  text-align: center;
+}
+#modelSettings {
+  width: 100%;
+  color: var(--strong);
+}
+#localModels label {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+  font-size: 14px;
+}
+#localModels input {
+  padding: 9px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 9px;
+}
+#modelReport {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: var(--strong);
+  font-size: 14px;
+}
+.introduction p, .noActivity {
+  color: var(--muted);
+  font-size: 14px;
+  margin: 8px 0 16px;
+  line-height: 1.6;
+}
+.introduction .buttons {
+  flex-wrap: wrap;
 }
 #book {
   background: var(--read);
@@ -118,8 +158,8 @@
 #pages {
   padding: 0 calc(var(--pad) - 14px);
 }
-#firstRun {
-  margin: auto;
+#pages .introduction #import {
+  margin: 0;
 }
 .note {
   padding: 20px 14px 14px;
@@ -274,11 +314,8 @@
   }
   #shelf {
     padding: 0;
-    flex-direction: row;
-    align-items: center;
-    gap: 5px;
+    gap: 4px;
     overflow: visible;
-    position: relative;
   }
   .bookName,
   #stats,
@@ -287,7 +324,24 @@
   }
   #model {
     padding: 0;
-    margin: 0 0 0 auto;
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  #model button {
+    width: auto;
+    padding: 6px;
+    margin: 0;
+    font-size: 13px;
+  }
+  #model button .icon {
+    display: none;
+  }
+  #modelStatus {
+    width: 100%;
+    text-align: left;
+    padding: 2px 6px;
   }
   #shelves {
     display: flex;
@@ -298,22 +352,6 @@
     padding: 9px;
     gap: 4px;
     font-size: 13px;
-  }
-  #organize {
-    padding: 6px;
-    font-size: 0;
-    gap: 0;
-    width: 36px;
-    min-height: 34px;
-  }
-  #progress:not(:empty) {
-    position: absolute;
-    z-index: 2;
-    top: 84%;
-    right: 0;
-    background: var(--sheet);
-    padding: 12px;
-    border-radius: 12px;
   }
   #bookHeading {
     padding: 14px 20px;
@@ -453,7 +491,7 @@
     gap: 5px;
   }
   .highlights button {
-    padding: 9px;
+    padding: 9px 5px;
   }
   .highlights .icon,
   .moment small:last-child {

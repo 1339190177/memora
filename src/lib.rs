@@ -4,6 +4,8 @@ mod domain;
 #[cfg(feature = "local-model")]
 pub mod embedding;
 #[cfg(feature = "local-model")]
+mod models;
+#[cfg(feature = "local-model")]
 mod rerank;
 mod retrieval;
 mod store;

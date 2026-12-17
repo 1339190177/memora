@@ -192,7 +192,7 @@ $('combine').onclick = () => confirmAction('distill', picked.values().next().val
 const queue = $('queue'),
   detail = $('detail');
 $('kind').innerHTML = '<option value="">全部类型</option>' + opts(kinds);
-$('history').innerHTML =
+$('reviewState').innerHTML =
   '<option disabled value="_">更多状态</option>' +
   opts({
     '': '全部状态',
@@ -238,12 +238,12 @@ async function load(preferred, keep = false) {
     .querySelectorAll('button')
     .forEach((b) => b.setAttribute('aria-pressed', b.dataset.state === state));
   const other = !['pending', 'active'].includes(state);
-  $('history').setAttribute('aria-pressed', other);
-  $('history').value = other ? state : '_';
+  $('reviewState').setAttribute('aria-pressed', other);
+  $('reviewState').value = other ? state : '_';
   const pos = queue.scrollTop;
   queue.innerHTML = items.length
     ? items.map(row).join('')
-    : empty('inbox', '没有匹配的记忆', '试试更换筛选条件或搜索词。');
+    : emptyQueue();
   queue.scrollTop = keep ? pos : 0;
   $('pager').innerHTML = `${total ? offset + 1 : 0}–${offset + items.length} / ${fmt(total)}
  <button aria-label="上一页" ${offset === 0 ? 'disabled' : ''}>${icon('left')}</button>
@@ -261,8 +261,27 @@ async function load(preferred, keep = false) {
   if (id) return openDetail(id, false);
   selected = null;
   detailSeq++;
-  detail.innerHTML = empty('inbox', '这里还没有记忆', '更换筛选条件，或在当前项目运行 memora scan。');
+  detail.innerHTML = empty('book', '记忆详情', '选择一条记录，查看来源与审核历史。');
   $('inbox').classList.remove('reading');
+}
+function resetFilters() {
+  clearTimeout(debounce);
+  offset = 0;
+  $('kind').value = $('source').value = $('search').value = '';
+}
+function openRecords(next = '') {
+  resetFilters();
+  $('inbox').classList.remove('reading');
+  switchPage(false);
+  filter(next);
+}
+function emptyQueue() {
+  const filtered = $('search').value.trim() || $('kind').value || $('source').value;
+  if (filtered)
+    return empty('search', '没有匹配的记忆', '试试其他关键词，或清除搜索和筛选。<button id="clearFilters" class="secondary">清除筛选</button>');
+  if (state)
+    return empty('inbox', '暂无' + states[state] + '的记忆', '<button id="allRecords" class="secondary">查看全部记录</button>');
+  return empty('folder', '暂无记录', '在项目记忆中导入项目规则和会话。<button id="goBrief" class="secondary">前往项目记忆</button>');
 }
 function filter(next) {
   state = next;
@@ -272,7 +291,7 @@ function filter(next) {
 $('states')
   .querySelectorAll('button')
   .forEach((b) => (b.onclick = () => filter(b.dataset.state)));
-$('history').onchange = (e) => filter(e.target.value);
+$('reviewState').onchange = (e) => filter(e.target.value);
 for (const id of ['source', 'kind']) $(id).onchange = () => filter(state);
 let debounce;
 $('search').oninput = () => {
@@ -290,6 +309,9 @@ queue.onchange = (e) => {
   selection();
 };
 queue.onclick = (e) => {
+  if (e.target.id === 'clearFilters') return openRecords(state);
+  if (e.target.id === 'allRecords') return openRecords();
+  if (e.target.id === 'goBrief') return showBrief();
   const b = e.target.closest('[data-id]');
   if (b) openDetail(+b.dataset.id, true).catch(showError);
 };
@@ -345,7 +367,7 @@ async function openDetail(id, focus) {
    ${
      pending
        ? `<button class="primary" id="approve" ${conflict ? 'disabled' : ''}>${icon('check')}采纳记忆</button>`
-       : `<button class="secondary" id="toLab">${icon('flask')}Context Lab</button>`
+       : `<button class="secondary" id="toLab">${icon('flask')}上下文实验室</button>`
    }
  </div>`;
   $('copyBody').onclick = () => copy(m.content);
@@ -402,17 +424,20 @@ function confirmAction(action, m, inputs = [m]) {
         picked.clear();
         selection();
         state = 'pending';
-        offset = 0;
-        $('kind').value = '';
-        $('source').value = '';
-        $('search').value = '';
+        resetFilters();
       }
       picked.delete(m.id);
       selection();
+      if (action === 'approve') {
+        await inspectMemory(m.id);
+        toast(`#${m.id} · 已采纳，可在上下文中模拟召回`);
+        return;
+      }
       await load(writing ? r.id : next, !writing);
       if (writing) $('inbox').classList.add('reading');
       toast(writing ? '已生成待审摘要' : `#${m.id} · ${states[r.state]}`);
     } catch (e) {
+      if (!dialog.open) return showError(e);
       dialog.querySelector('.error').textContent = e.message;
       $('confirm').disabled = false;
     }
@@ -449,7 +474,7 @@ $('sync').onclick = () => {
 };
 function labStart() {
   $('result').innerHTML =
-    `<div class="hero">${orbit(3)}<span class="badge">${icon('flask')} Context Lab</span><h2>上下文预览</h2><div class="meta">与 MCP 共用召回规则</div></div>` +
+    `<div class="hero">${orbit(3)}<span class="badge">${icon('flask')} 上下文实验室</span><h2>上下文预览</h2><div class="meta">与 MCP 共用召回规则</div></div>` +
     empty(
       'flask',
       '哪些记忆会被带入任务？',

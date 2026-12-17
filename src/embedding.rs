@@ -5,9 +5,9 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
 
-const MODEL: &str = "Qwen3-Embedding-0.6B-Q8_0";
+pub(crate) const MODEL: &str = "Qwen3-Embedding-0.6B-Q8_0";
 const DIM: usize = 1024;
-const ENDPOINT: &str = "http://127.0.0.1:18885/v1/embeddings";
+
 #[derive(Deserialize)]
 struct Row {
     index: usize,
@@ -55,9 +55,9 @@ pub(crate) fn client(timeout: u64) -> ureq::Agent {
         .build()
         .new_agent()
 }
-fn encode(agent: &ureq::Agent, texts: &[&str]) -> Result<Vec<Unit>> {
+fn encode(agent: &ureq::Agent, port: u16, texts: &[&str]) -> Result<Vec<Unit>> {
     let mut response: Response = agent
-        .post(ENDPOINT)
+        .post(format!("http://127.0.0.1:{port}/v1/embeddings"))
         .send_json(serde_json::json!({"model":MODEL,"input":texts}))?
         .body_mut()
         .read_json()?;
@@ -109,11 +109,12 @@ impl Center {
                 pending.push((r.get::<_, i64>(0)?, text, digest));
             }
         }
+        let port = crate::models::Settings::read(&self.db)?.embedding;
         let agent = client(90);
         progress(0, pending.len());
         for chunk in pending.chunks(8) {
             let texts = chunk.iter().map(|(_, s, _)| s.as_str()).collect::<Vec<_>>();
-            let vectors = encode(&agent, &texts)?;
+            let vectors = encode(&agent, port, &texts)?;
             let tx = self.db.transaction()?;
             for ((id, _, digest), vector) in chunk.iter().zip(vectors) {
                 tx.execute("INSERT OR REPLACE INTO embedding(memory_id,model,digest,vector) VALUES(?,?,?,?)",params![id,MODEL,digest,vector.bytes()])?;
@@ -150,7 +151,12 @@ pub(crate) fn scores(
         "Instruct: Given a task, retrieve relevant coding project memories and decisions.\nQuery: {}",
         task.chars().take(1024).collect::<String>()
     );
-    let q = encode(&client(3), &[&prompt])?.remove(0);
+    let q = encode(
+        &client(3),
+        crate::models::Settings::read(db)?.embedding,
+        &[&prompt],
+    )?
+    .remove(0);
     Ok(vectors
         .into_iter()
         .filter_map(|(id, v)| q.similarity(&v).map(|score| (id, score)))
