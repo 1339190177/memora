@@ -264,18 +264,6 @@ header .tools #home {
     padding: 9px;
     gap: 6px;
   }
-  #model {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-  }
-  #embed, #rescan {
-    padding: 5px;
-    width: 32px;
-    margin: 0;
-    font-size: 0;
-    gap: 0;
-  }
   .collectionHead {
     padding-top: 14px;
   }
@@ -341,7 +329,7 @@ header .tools #home {
 .welcome #collection {
   background: radial-gradient(ellipse at 50% 0%, var(--wash), transparent 65%), var(--glass);
 }
-.welcome #feed, #pages:has(.startCard) {
+.welcome #feed, #pages:has(> .startCard) {
   display: flex;
   flex-direction: column;
   padding: clamp(12px, 4vw, 40px);

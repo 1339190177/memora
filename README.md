@@ -117,6 +117,10 @@ Manual review, full-text search, and keyword recall work without inference. For 
 | `18885` | Qwen3 embeddings | Building or querying a vector index |
 | `18886` | BGE reranking | Selecting up to three results from a pool of 16 |
 
+Open **项目记忆 → 模型设置** to set the chat port, exact chat model ID and embedding port for this database. A blank ID selects the first catalog entry. Custom ports apply to interactive tasks. Background review always waits for a server launched by Memora on port `18884`. The workbench checks `/v1/models` on loopback when opening or refreshing the project. Catalog checks send no memory text. Manual review, the knowledge base and the timeline work before the first model run. Use `consolidate --port` to override the saved chat port for one run.
+
+For an authenticated local chat server such as oMLX, set `MEMORA_CHAT_KEY_FILE` to a private file containing only the bearer key and `MEMORA_CHAT_KEY_PORT` to the trusted port before launching Memora. The built-in agent reads this file only for the matching chat port. Memora keeps the key out of the database and browser and disables local OpenCode when a key file is configured. Embeddings use a separate, unauthenticated endpoint.
+
 <details>
 <summary>llama.cpp launch commands and model requirements</summary>
 
@@ -232,6 +236,8 @@ python3 scripts/check_consolidation.py
 python3 scripts/check_acp.py
 python3 scripts/check_mcp.py
 ```
+
+For browser regression tests, install Playwright 1.57.0 and its Chromium browser, then run `node scripts/check_workbench.cjs`. The CI workflow installs both in a temporary directory.
 
 More documentation in Chinese · [Architecture and source formats](docs/architecture.md) · [Reference projects](docs/references.md).
 

@@ -10,6 +10,7 @@ function openSettings() {
   if (dialog.open) dialog.close();
   dialog.innerHTML = `<section class="connectPanel" id="settingsPanel">
     <div class="line"><h2>本地模型</h2><button id="closeSettings" aria-label="关闭">${icon('x')}</button></div>
+    <details id="endpoints"><summary>对话与向量服务设置</summary><div id="endpointFields"></div></details>
     <div class="setupHead"><b>llama.cpp</b><button id="runtime" class="secondary" ${window.memoraDesktop ? '' : 'hidden'}>选择程序</button></div>
     <small class="localFile" id="runtimePath">正在检测…</small>
     <div id="roles" class="choices">${Object.entries(modelRoles).map(([role,[title]])=>
@@ -20,10 +21,11 @@ function openSettings() {
     <section id="desktopUpdate" ${window.memoraDesktop ? '' : 'hidden'}></section>
   </section>`;
   dialog.showModal();
+  setupEndpoints();
   dialog.addEventListener('close', () => {
     if (dialog.open && $('settingsPanel')) return;
     clearTimeout(modelTimer);
-    if (projectId && !$('brief').hidden && !notebook?.run) showBrief();
+    if (projectId && !$('brief').hidden) showBrief();
   }, { once:true });
   $('closeSettings').onclick = () => dialog.close();
   $('runtime').onclick = () => window.ipc.postMessage('pick-runtime');

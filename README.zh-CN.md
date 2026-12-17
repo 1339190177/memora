@@ -87,7 +87,11 @@ macOS 的 **桌面应用更新** 支持手动检查，默认关闭自动更新�
 
 ## 用本机模型整理
 
-先启动自己的离线 llama.cpp 服务。下面的权重文件需要事先保存在本机。
+在「项目记忆 → 模型设置」中填写对话端口、对话模型 ID 和向量端口。同一数据库共用这些设置。模型 ID 留空时使用目录中的首个模型。自定义端口用于手动发起的任务，后台自动整理只使用由 Memora 在 `18884` 端口启动的服务。进入或刷新项目时，工作台仅通过本机回环地址查询 `/v1/models`，检测时不发送记忆正文。未运行自动整理时也能进入知识库、查看时间线或手动提炼。`consolidate --port` 可临时覆盖保存的对话端口。
+
+对需要认证的本机对话服务（如 oMLX），启动 Memora 前将 `MEMORA_CHAT_KEY_FILE` 设为只存放密钥的私有文件路径，将 `MEMORA_CHAT_KEY_PORT` 设为可信服务的端口。只有匹配的对话端口会收到密钥。密钥不会写入数据库或返回浏览器。配置密钥文件后，本机对话使用内置 Agent，停用本机 OpenCode。向量服务使用单独的免认证接口。
+
+使用 llama.cpp 时，先启动自己的离线服务。下面的权重文件需要事先保存在本机。
 
 ```sh
 llama-server --offline --host 127.0.0.1 --port 18884 -m /path/to/model.gguf -c 24576 -np 1 --reasoning off
@@ -128,7 +132,7 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 ### 英文长句检索
 
-在已运行本机摘要模型（18884）和向量服务（18885）的情况下执行 `memora --project . embed --english`。这一步会为当前待审和已采纳的含中文摘要生成本地英文译文。已有向量可以复用。建过英文索引的项目在工作台点击「更新向量索引」也会补齐新增或变更的摘要。
+在已运行本机摘要模型（默认 18884）和向量服务（默认 18885）的情况下执行 `memora --project . embed --english`。这一步会为当前待审和已采纳的含中文摘要生成本地英文译文。已有向量可以复用。建过英文索引的项目在工作台点击「更新向量索引」也会补齐新增或变更的摘要。
 
 长英文问题会分别对原文和有效译文打分，取较高分。两者占用同一个候选位，只返回原文。未生成译文或译文打分不可用时沿用原文分数。翻译只发生在建索引时。译文与模型缓存保存在同一个本机私有数据库，和原文一样请勿上传。
 
@@ -142,7 +146,7 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 工作台启动时从 PATH 和常见安装目录查找 ACP 命令。首次发送时才启动 Agent，建立 ACP v1 会话。选择器中的「已连接」表示会话已建立，悬停可查看 Agent 返回的身份。全局、各项目、不同 Agent 分别维护会话。桌面直接使用 Pero 的原生 GPUI ChatPanel，只显示本机 Agent。可新建和切换对话，点击引用编号在左侧查看证据。原生会话仅保留在当前项目窗口内，切换项目会重置。浏览器的对话独立。
 
-- macOS 检测到 OpenCode 和 sandbox-exec 时，默认使用「OpenCode · 本机」。Memora 启动 `opencode acp`，使用临时 HOME、空工作目录和仅允许回环连接的网络策略，模型来自 `http://127.0.0.1:18884/v1`。先启动上面的 llama.cpp 服务。未检测到该组合时默认使用「内置 · 本机」，也可手动切换。
+- macOS 检测到 OpenCode 和 sandbox-exec 时，默认使用「OpenCode · 本机」。Memora 启动 `opencode acp`，使用临时 HOME、空工作目录和仅允许回环连接的网络策略，模型来自设置中的本机对话服务（默认 `http://127.0.0.1:18884/v1`）。先启动上面的 llama.cpp 服务。未检测到该组合时默认使用「内置 · 本机」，也可手动切换。
 - 只有浏览器项目视图可使用标为「外部」的 Agent。支持 OpenCode、Codex ACP、Cursor、Claude Code ACP、GitHub Copilot、Qoder、Qwen Code 和 Gemini CLI。设置 `MEMORA_ACP_AGENT` 可指定项目默认的 ACP stdio 命令。发现命令不代表已登录或能够推理。
 - 外部 Agent 会收到项目路径和手动输入的问题。Memora 拒绝记忆附件和 ACP 授权请求，不提供终端、文件或 MCP 工具。外部进程自身仍可读写文件和访问网络，可能留存对话。请只选择可信的命令，避免输入私密内容。
 
@@ -228,6 +232,8 @@ python3 scripts/check_consolidation.py
 python3 scripts/check_acp.py
 python3 scripts/check_mcp.py
 ```
+
+安装 Playwright 1.57.0 和对应的 Chromium 后，可运行 `node scripts/check_workbench.cjs` 验证浏览器流程。CI 会将依赖安装在临时目录。
 
 测试仅使用临时合成数据。最后一个脚本启动两个本地 MCP 进程，在它们保持连接时执行审核、替代与撤销。
 

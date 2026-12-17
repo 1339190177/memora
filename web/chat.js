@@ -157,8 +157,8 @@ function paintChat() {
   }
   $('contextMode').hidden = external || !!reference;
   $('contextMode').disabled = running;
-  $('history').hidden = external;
-  $('history').disabled = running;
+  $('chatHistory').hidden = external;
+  $('chatHistory').disabled = running;
   $('provider').title =
     (conversation.connected || 'ACP') + (external ? ' · 外部进程可能联网' : ' · 仅本机');
   $('send').innerHTML = icon(running ? 'stop' : 'up');
@@ -299,7 +299,7 @@ async function historyDialog() {
   };
   if (!dialog.open) dialog.showModal();
 }
-$('history').onclick = () => historyDialog().catch(showError);
+$('chatHistory').onclick = () => historyDialog().catch(showError);
 
 for (const name of ['acpMode', 'acpModel']) {
   $(name).onchange = () =>

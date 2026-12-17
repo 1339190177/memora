@@ -81,7 +81,9 @@ enum Command {
     SyncSettings {
         minutes: Option<i64>,
     },
-    ModelStatus,
+    ModelStatus {
+        settings: Option<crate::models::Settings>,
+    },
     ScanAndOrganize,
     AutoSettings {
         enabled: bool,
@@ -175,7 +177,7 @@ impl Center {
                 json!({})
             }
             Command::Timeline => {
-                let mut stmt=self.db.prepare("SELECT a.memory_id,a.at,a.action,b.title,substr(m.content,1,160),m.replaces FROM audit a JOIN memory m ON m.id=a.memory_id LEFT JOIN brief_item b ON b.id=m.id WHERE m.project=? AND (a.action!='proposed' OR b.id IS NOT NULL) ORDER BY a.at DESC,a.rowid DESC LIMIT 120")?;
+                let mut stmt=self.db.prepare("SELECT a.memory_id,a.at,a.action,b.title,substr(m.content,1,160),m.replaces FROM audit a JOIN memory m ON m.id=a.memory_id LEFT JOIN brief_item b ON b.id=m.id WHERE m.project=? AND (a.action!='proposed' OR b.id IS NOT NULL OR EXISTS(SELECT 1 FROM support WHERE summary=m.id)) ORDER BY a.at DESC,a.rowid DESC LIMIT 120")?;
                 let events=stmt.query_map([&self.project],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,i64>(1)?,"action":r.get::<_,String>(2)?,"title":r.get::<_,Option<String>>(3)?,"content":r.get::<_,String>(4)?,"replaces":r.get::<_,Option<i64>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 json!({"events":events})
             }
@@ -195,11 +197,35 @@ impl Center {
                     )
                     .optional()?;
                 let mut notes = vec![];
-                let mut stmt=self.db.prepare("SELECT m.id,b.title,b.peer,b.reason,coalesce(h.feedback,0),p.memory_id IS NOT NULL FROM brief_item b JOIN memory m ON b.id=m.id LEFT JOIN recall_hint h ON h.memory_id=m.id LEFT JOIN personal_pin p ON p.memory_id=m.id WHERE m.project=? AND (rank IS NOT NULL OR m.state='active') ORDER BY b.rank IS NULL,b.rank,m.id")?;
-                let mut rows = stmt.query([&self.project])?;
+                // Direct approvals and manually distilled summaries have no brief_item.
+                // Keep model-only actions restricted to ranked suggestions.
+                let mut stmt = self.db.prepare(&format!(
+                    "{SCOPED}
+                    SELECT s.id,s.kind,s.content,s.topic,s.status,s.observed_at,s.valid_from,
+                           s.valid_until,s.replaces,s.sources,b.title,b.peer,b.reason,
+                           coalesce(h.feedback,0),p.memory_id IS NOT NULL,b.rank IS NOT NULL
+                    FROM scoped s LEFT JOIN brief_item b ON b.id=s.id
+                    LEFT JOIN recall_hint h ON h.memory_id=s.id
+                    LEFT JOIN personal_pin p ON p.memory_id=s.id
+                    WHERE b.rank IS NOT NULL OR s.state='active'
+                       OR (b.id IS NULL AND EXISTS(SELECT 1 FROM support WHERE summary=s.id))
+                    ORDER BY b.rank IS NULL,b.rank,s.id DESC"
+                ))?;
+                let mut sources = self.db.prepare(
+                    "SELECT observation FROM support WHERE summary=? ORDER BY observation",
+                )?;
+                let mut rows = stmt.query(params![self.project, now])?;
                 while let Some(r) = rows.next()? {
-                    let d = self.explain(r.get(0)?, now)?;
-                    notes.push(json!({"memory":d.memory,"title":r.get::<_,String>(1)?,"peer":r.get::<_,Option<i64>>(2)?,"reason":r.get::<_,Option<String>>(3)?,"feedback":r.get::<_,i32>(4)?,"pinned":r.get::<_,bool>(5)?,"sources":d.observations}));
+                    let m = memory(r)?;
+                    let ids = sources
+                        .query_map([m.id], |r| r.get::<_, i64>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    notes.push(json!({
+                        "memory":m, "title":r.get::<_,Option<String>>(10)?,
+                        "peer":r.get::<_,Option<i64>>(11)?, "reason":r.get::<_,Option<String>>(12)?,
+                        "feedback":r.get::<_,i32>(13)?, "pinned":r.get::<_,bool>(14)?,
+                        "ranked":r.get::<_,bool>(15)?, "sources":ids
+                    }));
                 }
                 let stats = if let Some((model, at, raw)) = run {
                     json!({"model":model,"at":at,"report":serde_json::from_str::<crate::reflection::Report>(&raw)?})
@@ -221,7 +247,7 @@ impl Center {
             | Command::Connection { .. }
             | Command::Models { .. }
             | Command::RecentProjects
-            | Command::ModelStatus
+            | Command::ModelStatus { .. }
             | Command::AutoSettings { .. }
             | Command::AutoOrganize
             | Command::ScanAndOrganize
@@ -561,7 +587,13 @@ impl Workbench {
                         };
                         let attachment =
                             self.library.context(id, scope, &question, reference, now)?;
-                        chat.ask(cwd, question, attachment, provider.clone())?;
+                        chat.ask(
+                            cwd,
+                            question,
+                            attachment,
+                            provider.clone(),
+                            crate::models::Settings::read(&self.library.db)?,
+                        )?;
                     }
                     chat::Action::Save => {
                         ensure!(!provider.external, "仅可保存本机对话");
@@ -609,8 +641,12 @@ impl Workbench {
             Command::RecentProjects => {
                 return Ok(json!({"folders":library::recent_projects(&self.library.home)}));
             }
-            Command::ModelStatus => {
-                return Ok(json!({"model":crate::reflection::local_model().ok()}));
+            Command::ModelStatus { settings } => {
+                if let Some(settings) = settings {
+                    settings.save(&self.library.db)?;
+                }
+                let settings = crate::models::Settings::read(&self.library.db)?;
+                return Ok(crate::models::status(&settings));
             }
             Command::Projects => {
                 let mut catalog = self.library.projects()?;
@@ -709,12 +745,13 @@ impl Workbench {
                                     }
                                     progress.lock().unwrap().scanning = false;
                                 }
-                                let organized = c.consolidate(18884, |done, total| {
+                                // Automatic jobs only use the server managed by the workbench.
+                                let port = automatic.then_some(18884);
+                                let organized = c.consolidate_with_port(port, |done, total| {
                                     let mut state = progress.lock().unwrap();
                                     state.done = done;
                                     state.total = total;
-                                })
-                                ;
+                                });
                                 if organized.is_ok() {
                                     c.db.execute("UPDATE auto_brief SET dirty=0,completed=?,failure=NULL WHERE workspace_id=?",params![now,id])?;
                                 } else if automatic {
@@ -727,14 +764,14 @@ impl Workbench {
                         let translating = state.translating;
                         let scanning = state.scanning;
                         state.error = result.err().map(|e| {
-                            if translating {return "向量已更新，英文索引未完成。请检查本机模型（18884）后重试。".into()}
-                            if embedding{return "索引未完成，请检查本机 Qwen3 Embedding 服务（18885）。已完成的批次可复用。".into()}
+                            if translating {return "向量已更新，英文索引未完成。请检查对话模型设置后重试。".into()}
+                            if embedding{return "索引未完成，请检查模型设置中的向量服务。已完成的批次可复用。".into()}
                             if scanning {
                                 return format!("导入未全部完成 · {e}");
                             }
                             match e.to_string().as_str() {
-                                "local llama.cpp is unavailable" => {
-                                    "请先启动本机 llama.cpp（127.0.0.1:18884），再重新整理。"
+                                "无法连接模型服务" | "未找到指定模型" | "需要认证" => {
+                                    "请检查模型设置，或进入资料库手动提炼。"
                                 }
                                 "no suitable observations" => {
                                     "没有可整理的记录。请先导入项目记录。"
@@ -792,6 +829,8 @@ impl Workbench {
                 "text/javascript; charset=utf-8",
                 concat!(
                     include_str!("../web/app.js"),
+                    "\n",
+                    include_str!("../web/models.js"),
                     "\n",
                     include_str!("../web/brief.js"),
                     "\n",
@@ -930,7 +969,24 @@ mod tests {
         assert_eq!(r["total"], 2);
         assert_eq!(r["items"][0]["id"], summary);
         assert_eq!(r["items"][0]["agents"], json!(["project"]));
+        let brief = db.handle(Command::Brief, 4)?;
+        assert!(brief["run"].is_null());
+        assert_eq!(brief["notes"][0]["sources"], json!([source]));
+        assert_eq!(brief["notes"][0]["ranked"], false);
+        assert!(db.adopt(vec![summary], 4).is_err());
+        db.review(summary, Review::Approve, "owner", 5)?;
+        db.review(source, Review::Approve, "owner", 5)?;
+        let brief = db.handle(Command::Brief, 5)?;
+        let notes = brief["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 2);
+        assert!(notes.iter().all(|n| n["memory"]["state"] == "active"));
+        db.review(source, Review::Revoke, "owner", 6)?;
+        assert_eq!(
+            db.handle(Command::Brief, 6)?["notes"][0]["memory"]["state"],
+            "stale"
+        );
         let mut second = Center::open(path, other.path())?;
+        assert_eq!(second.handle(Command::Brief, 6)?["notes"], json!([]));
         assert_eq!(second.handle(inbox(), 4)?["total"], 0);
         assert!(second.handle(Command::Detail { id: summary }, 4).is_err());
         Ok(())
