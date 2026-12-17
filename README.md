@@ -1,70 +1,114 @@
+<p align="center"><img src="web/memora.svg" width="88" alt="Memora"></p>
+
 # Memora
 
-A local-first memory center for coding agents. One Rust crate, a review CLI and a project-bound MCP server.
+**English** · [简体中文](README.zh-CN.md)
 
-Memora 从本机已有的 Agent 会话、记忆和规则中查找经验。你可以选中几条记录，写出一句可复用的结论，审核后让其他 Agent 读到它。整个过程无需模型服务或网络。
+**Give your coding agents a shared memory you can review.**
 
-**当前是可运行的原型。** 支持 Codex、Claude Code、Cursor、Qoder、Pi、OpenCode 的部分本地格式。SQLite 存放记忆、来源、审核和游标。FTS5 索引可以重建。见 [架构与边界](docs/architecture.md) 和 [九个参考项目的源码对比](docs/references.md)。
+Memora reads local coding sessions and project rules, keeps the evidence in SQLite, and lets you decide what agents can recall through the Model Context Protocol (MCP). It ships as a Rust library, a CLI, a browser workbench, and an optional macOS desktop app.
 
-## 两分钟试用
+Suppose one agent discovers that your release build needs a particular test. You can check the original conversation, approve a one-line rule, and let another agent recall it on the next release. Revoke it when the build changes.
 
-使用 Rust 2024 工具链。在仓库根目录执行。下面的例子生成临时项目和合成规则，不读取日常使用的 Agent 目录。
+[Quick start](#quick-start) · [Workbench](#workbench) · [MCP](#connect-an-mcp-client) · [Local models](#optional-local-models) · [Privacy](#privacy) · [Contributing](#contributing)
+
+## Quick start
+
+Use a recent stable Rust toolchain with the 2024 edition, a C compiler for bundled SQLite, and a POSIX shell. This demo uses a temporary home, one synthetic rule, and no models or API keys.
 
 ```sh
+git clone https://github.com/phodal/memora.git
+cd memora
 cargo build --locked
+
 demo=$(mktemp -d)
 mkdir -p "$demo/project" "$demo/home"
 printf '%s\n' 'Run cargo test before release' > "$demo/project/AGENTS.md"
 demo_memora() {
   target/debug/memora --project "$demo/project" --home "$demo/home" "$@"
 }
+
 demo_memora scan
 demo_memora search cargo
 demo_memora recall cargo
+
 summary=$(demo_memora distill 'Before release, run cargo test' 1)
 demo_memora explain "$summary"
 demo_memora review "$summary" approve
 demo_memora recall cargo --budget 200
+
 demo_memora review "$summary" revoke
 demo_memora recall cargo
 ```
 
-第一个和最后一个 `recall` 的 `selected` 都应为空。中间一次只返回你审核的摘要。`1` 是此空库首次导入的记录 ID。
+The first import gets ID `1` in the empty database. `search` finds that record immediately. The three `recall` calls show how review controls visibility.
 
-## 接入自己的项目
+| When | Expected `selected` IDs |
+| --- | --- |
+| After import | `[]` |
+| After approval | Only the summary ID |
+| After revocation | `[]` |
+
+Run `demo_memora web` in the same shell to inspect the demo in your browser. Keep the access URL private.
+
+## Use your own project
+
+Install from the checkout, then switch to the project you want to index.
 
 ```sh
 cargo install --path . --locked
+cd /path/to/project
 memora --project . discover
 memora --project . scan
-memora --project . sources
-memora --project . search "构建"
 memora --project . inbox --limit 5
+memora --project . web
 ```
 
-- `discover` 列出来源，可能读取首行确认归属。`scan --archives` 额外读取 Codex 归档与压缩文件。`watch --seconds 60` 在前台轮询，退出即停止。
-- `search` 是个人历史检索，包含待审和历史版本。`search --active` 与 `recall` 只取当前已批准项。`explain ID` 在本地展示原始路径、位置、审计及版本关系。
-- `distill "结论" ID1 ID2` 从导入记录创建摘要。`store "结论" --kind decision --topic storage.engine` 提交独立候选，`--replaces ID` 指明替代目标。`--valid-until` 使用 Unix 秒。
-- `review ID approve` 批准整条正文，`reject` 拒绝候选，`revoke` 撤回已批准项。优先审核简短摘要。`reindex` 由全库的正文重建检索索引。
+Memora is an early prototype. It supports selected local formats from Codex, Claude Code, Cursor, Qoder, Pi, and OpenCode, along with project files such as `AGENTS.md`. Run `discover` to check what it can read. Some formats require reading a header to identify the project.
 
-## 本地工作台
+| Task | Command |
+| --- | --- |
+| Check imported sources | `memora sources` |
+| Include archived Codex sessions | `memora scan --archives` |
+| Poll for changes in the foreground | `memora watch --seconds 60` |
+| Search local history, including pending records | `memora search "release"` |
+| Inspect a record and its evidence | `memora explain 42` |
+| Combine two observations into a proposal | `memora distill "Run tests before release" 42 57` |
+| Preview approved context within a UTF-8 byte budget | `memora recall "prepare release" --budget 4096` |
 
-先在同一个项目目录运行 `memora scan`。然后选择一个入口。下面的命令在 Memora 仓库根目录执行，使用相同项目和默认数据库。
+The CLI defaults to the current directory for project commands. Use `--db` before the subcommand to select another private database.
+
+## Workbench
+
+Run `memora web` to open the project picker, or `memora --project . web` to start in a project. Open the loopback URL printed in the terminal. The interface is currently in Simplified Chinese.
+
+| View | What you can do |
+| --- | --- |
+| Global memory · 全局记忆 | Browse projects, search across the database, and revisit pinned summaries. |
+| Project memory · 项目记忆 | Review suggestions in batches, resolve conflicts individually, and trace changes on the timeline. |
+| Library · 资料库 | Filter by source or type, inspect evidence, and turn selected observations into a proposal. |
+| Context Lab · 上下文 | Compare actual MCP recall with a trial that includes selected pending records. Trials do not change approvals. |
+| Ask Memora · 问 Memora | Press ⌘J to ask a question, inspect citations, or turn an answer into a proposal for review. |
+
+Opening a folder registers it. Choose **导入项目记录** to import its history. With the local chat model running, **开始整理** groups observations and proposes up to 24 ordinary suggestions per run, with conflicts listed separately. Check the evidence before approving a suggestion.
+
+### macOS desktop
+
+The optional desktop app uses a GPUI window, a WebView for the workbench, and Pero's native ChatPanel. It requires Node.js and local checkouts of [Pero](https://github.com/phodal/pero) and [GPUI Kit](https://github.com/longbridge/gpui-kit). The CLI and browser build independently.
+
+From the Memora checkout, point the build script at the matching revisions.
 
 ```sh
-cargo run --locked -- --project /path/to/project web
-cargo run --manifest-path desktop/Cargo.toml -- --project /path/to/project
+export PERO_PATH=/path/to/pero
+export PERO_GPUI_KIT_PATH=/path/to/gpui-kit
+node desktop/cargo.mjs run
 ```
 
-- 浏览器入口只监听 `127.0.0.1`，启动后在终端输出带临时访问密钥的链接。请勿转发或截图。停止进程后链接失效。
-- 桌面入口为独立的 GPUI Kit 0.11 应用，在 macOS 上使用本地 WebView。点击标题栏的「在浏览器中打开」可访问同一服务，关闭桌面窗口也会停止该服务。桌面包首次构建会解析自己的依赖锁。
-- **Review Inbox** 支持全文搜索、类型和 Agent 筛选。选中记忆后展开证据、查看历史，按需采纳、拒绝或撤回。用「多选」跨页选取原始观察，合并提炼成单独的候选。用 `/` 聚焦搜索框，方向键切换记录。
-- **Context Lab** 输入任务或检索词，设定 UTF-8 字节预算。实际结果与 `memory.recall` 共用规则。勾选待审记录可以模拟它们参与排序时的输出。试算只影响预览，不会写入审核记录。点击命中项可回到审核详情。
-- 两个入口都支持 `--db` 选择私有数据库。工作台不主动扫描磁盘。需要增量采集时在另一个终端运行同项目、同数据库的 `memora watch`，然后刷新工作台。
+Tested with Pero `bab5d833` and GPUI Kit `e97fe438` (0.11.0). The wrapper applies Pero's patches to a build copy. The native panel supports local agents only. Switching projects resets native conversations. Browser conversations are separate.
 
-## MCP 与库接入
+## Connect an MCP client
 
-给各客户端配置相同的绝对项目目录、相同的本地数据库和不同的 `--agent` 标签。stdio 进程不会主动扫描。示例参数用实际绝对路径替换。
+Configure one stdio server per project. Use the same absolute project path and database across clients, and give each client a distinct `--agent` label. If your client cannot find `memora` on its PATH, use the absolute path to the installed executable.
 
 ```json
 {
@@ -77,16 +121,72 @@ cargo run --manifest-path desktop/Cargo.toml -- --project /path/to/project
 }
 ```
 
-Rust 消费方可用 `cargo add memora --path ../memora --no-default-features` 跳过 CLI 与 MCP 依赖。`Center::open(db_path, project_dir)` 绑定项目。调用时传入 Unix 秒，示例见 [生命周期测试](tests/lifecycle.rs)。
+The server starts without scanning. Import and review records separately.
 
-## 隐私
+- `memory.search` and `memory.list` read current, approved project memories.
+- `memory.recall` assembles task context within a byte budget. `memory.explain` returns contributing agent labels without source paths or transcripts.
+- `memory.store`, `memory.update`, and `memory.supersede` submit proposals. Approval stays with the human reviewer.
 
-- 数据库默认位于 `~/.local/share/memora/center.sqlite3`。可用全局参数 `--db` 指向其他私有目录。库包含明文历史、路径和 FTS 索引。不要放入代码仓库、云同步盘或公开 CI。
-- Memora 不向外部服务上传记忆，也不改写原始 Agent 文件。MCP 客户端可能把**已批准的正文**发往其模型服务。审核时检查正文里的路径、账号及其他敏感信息。内置字符串过滤只覆盖部分常见凭据。
-- 撤销、替代和来源下线只影响后续可见性。历史和审计仍保留。需销毁测试数据时，先退出相关进程，再删除专用测试目录。
-- 面向单机可信用户。具有本机文件或 Shell 权限的进程仍能读数据库或运行 CLI。项目过滤与 Agent 标签不能提供多租户鉴权。
+To embed the core in Rust, run `cargo add memora --path ../memora --no-default-features` from a sibling crate. `Center::open(db_path, project_dir)` binds a project. See the [lifecycle tests](tests/lifecycle.rs) for a complete example.
 
-## 验证
+## Optional local models
+
+Manual review, full-text search, and keyword recall work without inference. For semantic retrieval, run the services you need in separate terminals. Use trusted offline llama.cpp servers, keep weights outside the repository, and replace the model paths below.
+
+| Loopback port | Purpose | When needed |
+| --- | --- | --- |
+| `18884` | Chat, consolidation, English translations | Generating suggestions, asking questions, or building a bilingual index |
+| `18885` | Qwen3 embeddings | Building or querying a vector index |
+| `18886` | BGE reranking | Selecting up to three results from a pool of 16 |
+
+<details>
+<summary>llama.cpp launch commands and model requirements</summary>
+
+Use a chat model that supports JSON Schema output through `/v1/chat/completions`.
+
+```sh
+llama-server --offline --no-ui --host 127.0.0.1 --port 18884 \
+  -m /path/to/chat-model.gguf -c 24576 -np 1 --reasoning off
+```
+
+For embeddings, use Qwen3-Embedding-0.6B Q8_0 with 1,024 dimensions and the exact alias shown here.
+
+```sh
+llama-server --offline --no-ui --host 127.0.0.1 --port 18885 \
+  --alias Qwen3-Embedding-0.6B-Q8_0 -m /path/to/Qwen3-Embedding-0.6B-Q8_0.gguf \
+  --embedding --pooling last -c 8192 -b 8192 -ub 8192 -np 1
+```
+
+For reranking, use a server with `/v1/rerank` support and BGE-reranker-v2-m3 Q8_0.
+
+```sh
+llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
+  --alias bge-reranker-v2-m3 -m /path/to/bge-reranker-v2-m3-Q8_0.gguf \
+  --reranking -c 8192 -b 8192 -ub 8192 -np 1
+```
+
+</details>
+
+After scanning, run `memora consolidate` to propose summaries. Use `memora embed` to index approved records and current suggestions. Add `--history` to include pending observations, or `--english` to generate English translations of Chinese summaries for long English queries. Translations assist scoring only. Results and citations retain the source text.
+
+Indexed projects combine lexical and vector matches. Reranking can return zero to three results. If the reranker is unavailable, Memora falls back to the first three candidates. If embeddings are unavailable, keyword retrieval still works.
+
+### Agent Client Protocol
+
+Memora starts an ACP session when you send a message. On macOS, the local OpenCode option uses a temporary home, an empty working directory, and a loopback-only network policy when `sandbox-exec` is available. The built-in agent uses the local chat model. Project chat recalls approved memories by default. You can explicitly attach a record for review.
+
+## Privacy
+
+- **Keep the database private.** The default is `~/.local/share/memora/center.sqlite3`. It contains plaintext history, paths, saved conversations, indexes, and model caches. Keep it outside repositories and synced folders.
+- **Protect the workbench URL.** Its temporary key grants access to the entire database. The initial project selection only controls the opening view. Stop the process to invalidate the URL.
+- **Review what leaves your machine.** MCP clients may forward approved text to their model providers. External ACP agents in the browser receive your typed prompt and project path and may have independent filesystem and network access. A local proxy can also forward data remotely.
+- **Revocation affects future recall.** It preserves history and audit records. Project scoping assumes a trusted local user. Agent labels do not authenticate callers.
+
+## Contributing
+
+Use synthetic fixtures for issues, tests, and screenshots. Include the command you ran, the expected result, and the result you observed. Avoid attaching real transcripts, workbench URLs, or database files.
+
+Run these checks from the repository root with Rust and Python 3 installed.
 
 ```sh
 cargo fmt --check
@@ -94,7 +194,9 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --no-default-features
 cargo build --locked
+python3 scripts/check_consolidation.py
+python3 scripts/check_acp.py
 python3 scripts/check_mcp.py
 ```
 
-测试仅使用临时合成数据。最后一个脚本启动两个本地 MCP 进程，在它们保持连接时执行审核、替代与撤销。
+More documentation in Chinese · [Architecture and source formats](docs/architecture.md) · [Reference projects](docs/references.md).

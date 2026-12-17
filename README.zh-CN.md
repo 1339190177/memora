@@ -1,0 +1,178 @@
+<p align="center"><img src="web/memora.svg" width="88" alt="Memora"></p>
+
+# Memora
+
+[English](README.md) · **简体中文**
+
+**让不同编程助手共享你审核过的项目记忆。**
+
+Memora 从本机已有的 Agent 会话、记忆和规则中查找经验。打开「项目记忆」，用本机模型把记录整理成一页建议。检查原话、修改措辞或批量采纳后，项目内的 Agent 才能检索这些摘要。手工提炼、搜索和召回均可脱离模型运行。
+
+**当前是可运行的原型。** 支持 Codex、Claude Code、Cursor、Qoder、Pi、OpenCode 的部分本地格式。SQLite 存放记忆、来源、审核和游标。FTS5 索引可以重建。见 [架构与边界](docs/architecture.md) 和 [九个参考项目的源码对比](docs/references.md)。
+
+## 两分钟试用
+
+准备支持 Rust 2024 的近期稳定版 Rust 和 C 编译器。下面的例子生成临时项目和合成规则，不读取日常使用的 Agent 目录。
+
+```sh
+git clone https://github.com/phodal/memora.git
+cd memora
+cargo build --locked
+demo=$(mktemp -d)
+mkdir -p "$demo/project" "$demo/home"
+printf '%s\n' 'Run cargo test before release' > "$demo/project/AGENTS.md"
+demo_memora() {
+  target/debug/memora --project "$demo/project" --home "$demo/home" "$@"
+}
+demo_memora scan
+demo_memora search cargo
+demo_memora recall cargo
+summary=$(demo_memora distill 'Before release, run cargo test' 1)
+demo_memora explain "$summary"
+demo_memora review "$summary" approve
+demo_memora recall cargo --budget 200
+demo_memora review "$summary" revoke
+demo_memora recall cargo
+```
+
+第一个和最后一个 `recall` 的 `selected` 都应为空。中间一次只返回你审核的摘要。`1` 是此空库首次导入的记录 ID。
+
+## 接入自己的项目
+
+```sh
+cargo install --path . --locked
+memora --project . discover
+memora --project . scan
+memora --project . sources
+memora --project . search "构建"
+memora --project . inbox --limit 5
+```
+
+- `discover` 列出来源，可能读取首行确认归属。`scan --archives` 额外读取 Codex 归档与压缩文件。`watch --seconds 60` 在前台轮询，退出即停止。
+- `search` 是个人历史检索，包含待审和历史版本。`search --active` 与 `recall` 只取当前已批准项。`explain ID` 在本地展示原始路径、位置、审计及版本关系。
+- `distill "结论" ID1 ID2` 从导入记录创建摘要。`store "结论" --kind decision --topic storage.engine` 提交独立候选，`--replaces ID` 指明替代目标。`--valid-until` 使用 Unix 秒。
+- `review ID approve` 批准整条正文，`reject` 拒绝候选，`revoke` 撤回已批准项。优先审核简短摘要。`reindex` 由全库的正文重建检索索引。
+
+## 用本机模型整理
+
+先启动自己的离线 llama.cpp 服务。下面的权重文件需要事先保存在本机。
+
+```sh
+llama-server --offline --host 127.0.0.1 --port 18884 -m /path/to/model.gguf -c 24576 -np 1 --reasoning off
+```
+
+扫描后，在「项目记忆」点击「开始整理」。也可以运行 `memora --project . consolidate`，用 `--port` 指定其他本机端口。只连接 IPv4 回环地址，禁用代理与重定向。请确认端口由可信的离线推理进程占用。模型需要支持 `/v1/models` 和带 JSON Schema 的 `/v1/chat/completions`。仅提供回环接口的云端转发器仍然可能把数据传出本机。
+
+- 每次模型归并最多选取 24 组普通建议，另列模型识别出的分歧。未入选的原始资料可在「资料库」搜索。`inbox` 在首次整理后也只列当前待决摘要。
+- 「修改后采纳」保留原始出处。全选只包括普通建议。冲突可暂时搁置，采纳一边会归档另一边。要改选，先撤回已采纳的版本，再从归档中选择「重新考虑」。
+- 模型只阅读通过筛选的节选。可能遗漏冲突或错误推断长期偏好。出处便于人工核对，模型给出的结论没有自动生效的权限。
+- 关闭模型后仍可查阅和审核。再次整理先检查本机模型。节选、去重映射、模型标识与整理规则未变时复用整轮结果，审核操作不会触发重新推理。输入有变化时复用相同请求的缓存。整理仅处理已导入记录，需要更新来源时先运行 `scan`。
+
+## 本机向量检索
+
+使用本机 llama.cpp 和 Qwen3-Embedding-0.6B-GGUF 的 Q8_0 权重。将模型放在仓库外，在单独的终端启动服务。
+
+```sh
+llama-server --offline --no-ui --host 127.0.0.1 --port 18885 \
+  --alias Qwen3-Embedding-0.6B-Q8_0 -m /path/to/Qwen3-Embedding-0.6B-Q8_0.gguf \
+  --embedding --pooling last -c 8192 -b 8192 -ub 8192 -np 1
+```
+
+在项目中点「更新向量索引」或运行 `memora --project . embed`，覆盖生效记忆和当前待审摘要。加 `--history` 可同时索引待审原文。支持断点续建，内容变化后再执行一次。只使用可信的本机服务，索引与原文一样属于私有数据。
+
+项目资料库和上下文试算支持向量与词项混合检索。服务离线时继续用词项。MCP 和对话中的「项目记忆」自动召回只使用当前生效的内容。全局搜索仍按关键词查找。
+
+### 本机重排
+
+在向量索引就绪后，另开终端运行支持 `/v1/rerank` 的 llama.cpp。使用 `gpustack/bge-reranker-v2-m3-GGUF` 的 Q8_0 权重，将文件保存在仓库之外。
+
+```sh
+llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
+  --alias bge-reranker-v2-m3 -m /path/to/bge-reranker-v2-m3-Q8_0.gguf \
+  --reranking -c 8192 -b 8192 -ub 8192 -np 1
+```
+
+项目资料库的待审和已采纳搜索、Context Lab、MCP recall 和项目问答自动使用本机重排。每个候选池取前 16 条，最终展示 0 到 3 条。初排同时保留向量近邻与当前摘要，减少英文词项挤掉中文摘要的情况。短英文查询会用已有的双语检索词辅助本机打分。检索词不会进入证据或 Agent 上下文。弱匹配最多一条，低于门槛可返回空。重排服务不可用时取初排前三。未建索引时沿用词项检索。空搜索、全局浏览和按历史状态查档案不受精简限制。
+
+### 英文长句检索
+
+在已运行本机摘要模型（18884）和向量服务（18885）的情况下执行 `memora --project . embed --english`。这一步会为当前待审和已采纳的含中文摘要生成本地英文译文。已有向量可以复用。建过英文索引的项目在工作台点击「更新向量索引」也会补齐新增或变更的摘要。
+
+长英文问题会分别对原文和有效译文打分，取较高分。两者占用同一个候选位，只返回原文。未生成译文或译文打分不可用时沿用原文分数。翻译只发生在建索引时。译文与模型缓存保存在同一个本机私有数据库，和原文一样请勿上传。
+
+## 本地工作台
+
+工作台目前使用中文界面。默认从「全部项目」进入。在 Memora 仓库根目录任选一个入口启动。
+
+```sh
+cargo run --locked -- web
+node desktop/cargo.mjs run
+```
+
+桌面构建使用 Pero 的主题与 GPUI Kit 补丁脚本。请分别将 `PERO_PATH` 和 `PERO_GPUI_KIT_PATH` 指向 [Pero](https://github.com/phodal/pero/tree/bab5d83356144475b18861f72b718d992dbc7770) 和 [GPUI Kit](https://github.com/longbridge/gpui-kit/tree/e97fe438129c5e4ccab504f2e6fafd9a4e396bba) 的本地检出目录。单独使用核心 crate 或浏览器无需这两个仓库。
+
+- 点击「打开文件夹」。桌面端使用系统目录选择器，浏览器端输入服务所在电脑的绝对路径或以 `~/` 开头的路径。只有点击「导入项目记录」或「更新项目记录」才执行扫描。导入完成后可以选择「开始整理」。
+- 「全局记忆」汇总当前数据库里已打开或已导入的项目。默认显示模型建议和已采纳内容。输入关键词会跨项目搜索全部记录，选择结果后进入对应项目。点左上角项目名返回。全局视图只用于查阅，审批和上下文试算限定在项目内。
+- `--project /path/to/project` 可直接进入指定目录。在工作台中它仅控制初始页面，持有工作台链接的人可以查看整个库。MCP 仍按项目隔离。
+- 浏览器入口只监听 `127.0.0.1`，启动后在终端输出带临时访问密钥的链接。请勿转发或截图。停止进程后链接失效。
+- 桌面入口为独立的 GPUI Kit 0.11 应用，在 macOS 上使用本地 WebView。点击标题栏的「在浏览器中打开」可访问同一服务，关闭桌面窗口也会停止该服务。桌面包首次构建会解析自己的依赖锁。
+- **今日** 显示待确认的分歧、普通建议、已采纳的知识和最近变化。选择时间线中的一条记录可以查看版本与原始证据。新规则与已知规则冲突时需单独确认替换，旧规则在确认后退出召回。
+- **知识库** 提供「有用」「少推荐」两种反馈。再次点击取消。反馈只调整召回排序。收藏的已采纳摘要可在全局「个人收藏」查看，撤回、失效或被替代后不再出现在收藏列表中。项目检索不会自动引入其他项目的收藏。
+- **资料库** 支持全文搜索、类型和 Agent 筛选。选中记忆后展开证据、查看历史，按需采纳、拒绝或撤回。用「多选」跨页选取原始观察，合并提炼成单独的候选。用 `/` 聚焦搜索框，方向键切换记录。
+- **上下文** 输入任务或检索词，设定 UTF-8 字节预算。实际结果与 `memory.recall` 共用规则。勾选待审记录可以模拟它们参与排序时的输出。试算只影响预览，不会写入审核记录。点击命中项可回到审核详情。
+- 两个入口都支持 `--db` 选择私有数据库。需要自动增量采集时在另一个终端运行同项目、同数据库的 `memora watch`，然后刷新工作台。
+
+## ChatDock 与 ACP
+
+底部「问 Memora」或 `⌘J` 打开输入栏。Enter 发送，Shift + Enter 换行。浏览器中可以收起、弹出、停靠右侧、拖动分隔线或全屏。原始记录与整理建议旁的「追问」附上该条正文，发送前可移除。本机项目对话可以带上匹配的已采纳记忆，或切换到待确认、决策历史和不附加。全局对话默认不附加，可手动选择个人收藏。切换范围只影响本次发送的资料，开始新对话可清空先前上下文。
+
+有引用的本机项目回答可点「提炼为待审建议」。编辑文字、核对勾选原文后，可提交新建议或提出替换，由人审核后生效。Agent 无权执行审核。浏览器对话栏的时钟按钮可在数据库中手动保存、恢复或删除本机对话。恢复后首次发送会在新会话中带上最近最多 6 轮问答，合计最多 8,000 字节。
+
+首次会话建立后，支持相应 ACP 能力的 Agent 可以切换模式。外部 Agent 还可切换其提供的模型选项。本机 OpenCode 锁定本机模型。需要认证时请通过对应客户端登录。
+
+工作台启动时从 PATH 和常见安装目录查找 ACP 命令。首次发送时才启动 Agent，建立 ACP v1 会话。选择器中的「已连接」表示会话已建立，悬停可查看 Agent 返回的身份。全局、各项目、不同 Agent 分别维护会话。桌面直接使用 Pero 的原生 GPUI ChatPanel，只显示本机 Agent。可新建和切换对话，点击引用编号在左侧查看证据。原生会话仅保留在当前项目窗口内，切换项目会重置。浏览器的对话独立。
+
+- macOS 检测到 OpenCode 和 sandbox-exec 时，默认使用「OpenCode · 本机」。Memora 启动 `opencode acp`，使用临时 HOME、空工作目录和仅允许回环连接的网络策略，模型来自 `http://127.0.0.1:18884/v1`。先启动上面的 llama.cpp 服务。未检测到该组合时默认使用「内置 · 本机」，也可手动切换。
+- 只有浏览器项目视图可使用标为「外部」的 Agent。支持 OpenCode、Codex ACP、Cursor、Claude Code ACP、GitHub Copilot、Qoder、Qwen Code 和 Gemini CLI。设置 `MEMORA_ACP_AGENT` 可指定项目默认的 ACP stdio 命令。发现命令不代表已登录或能够推理。
+- 外部 Agent 会收到项目路径和手动输入的问题。Memora 拒绝记忆附件和 ACP 授权请求，不提供终端、文件或 MCP 工具。外部进程自身仍可读写文件和访问网络，可能留存对话。请只选择可信的命令，避免输入私密内容。
+
+## MCP 与库接入
+
+给各客户端配置相同的绝对项目目录、相同的本地数据库和不同的 `--agent` 标签。stdio 进程不会主动扫描。示例参数用实际绝对路径替换。
+
+```json
+{
+  "mcpServers": {
+    "memora": {
+      "command": "memora",
+      "args": ["--project", "/path/to/project", "mcp", "--agent", "editor"]
+    }
+  }
+}
+```
+
+Rust 消费方可用 `cargo add memora --path ../memora --no-default-features` 跳过 CLI 与 MCP 依赖。`Center::open(db_path, project_dir)` 绑定项目。调用时传入 Unix 秒，示例见 [生命周期测试](tests/lifecycle.rs)。
+
+## 隐私
+
+- 数据库默认位于 `~/.local/share/memora/center.sqlite3`。可用全局参数 `--db` 指向其他私有目录。库包含明文历史、手动保存的问答、路径、模型输出缓存和 FTS 索引。不要放入代码仓库、云同步盘或公开 CI。
+- Memora 不向外部服务上传记忆，也不改写原始 Agent 文件。MCP 客户端可能把**已批准的正文**发往其模型服务。审核时检查正文里的路径、账号及其他敏感信息。内置字符串过滤只覆盖部分常见凭据。
+- 撤销、替代和来源下线只影响后续可见性。历史和审计仍保留。需销毁测试数据时，先退出相关进程，再删除专用测试目录。
+- 面向单机可信用户。具有本机文件或 Shell 权限的进程仍能读数据库或运行 CLI。项目过滤与 Agent 标签不能提供多租户鉴权。
+
+## 贡献与验证
+
+提交问题或修复时请附上最小复现步骤和合成数据。请勿附带真实会话、数据库、访问链接、模型文件或含私人路径的日志。
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo test --locked --no-default-features
+cargo build --locked
+python3 scripts/check_consolidation.py
+python3 scripts/check_acp.py
+python3 scripts/check_mcp.py
+```
+
+测试仅使用临时合成数据。最后一个脚本启动两个本地 MCP 进程，在它们保持连接时执行审核、替代与撤销。
