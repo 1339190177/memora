@@ -5,8 +5,12 @@ edition = "2024"
 publish = false
 
 [features]
-default = []
+default = ["cli"]
 cli = ["dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
+
+[[bin]]
+name = "memora"
+required-features = ["cli"]
 
 [dependencies]
 anyhow = "1"

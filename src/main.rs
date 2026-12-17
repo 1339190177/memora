@@ -1,0 +1,177 @@
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+use memora::{Center, Kind, Proposal, Review, State};
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+mod mcp;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "A local, project-bound memory center for coding agents"
+)]
+struct Args {
+    #[arg(long, default_value = ".")]
+    project: PathBuf,
+    #[arg(long)]
+    db: Option<PathBuf>,
+    #[arg(long)]
+    home: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// List source paths without persisting their contents.
+    Discover {
+        #[arg(long)]
+        archives: bool,
+    },
+    /// Import local history. All new items start pending.
+    Scan {
+        #[arg(long)]
+        archives: bool,
+    },
+    /// Repeat scans in the foreground until stopped.
+    Watch {
+        #[arg(long,default_value_t=60,value_parser=clap::value_parser!(u64).range(1..))]
+        seconds: u64,
+        #[arg(long)]
+        archives: bool,
+    },
+    /// Show live source and distinct memory counts by agent.
+    Sources,
+    /// Local inspection includes historical and pending records.
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        #[arg(long)]
+        active: bool,
+    },
+    Inbox {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    Recall {
+        task: String,
+        #[arg(long, default_value_t = 4096)]
+        budget: usize,
+    },
+    Explain {
+        id: i64,
+    },
+    Store {
+        content: String,
+        #[arg(long, value_enum, default_value = "semantic")]
+        kind: Kind,
+        #[arg(long)]
+        topic: Option<String>,
+        #[arg(long)]
+        replaces: Option<i64>,
+        #[arg(long)]
+        valid_until: Option<i64>,
+    },
+    Review {
+        id: i64,
+        action: Review,
+    },
+    /// Propose a concise summary grounded in one or more imported observations.
+    Distill {
+        content: String,
+        #[arg(required = true)]
+        observations: Vec<i64>,
+        #[arg(long, value_enum, default_value = "procedural")]
+        kind: Kind,
+    },
+    Reindex,
+    /// Serve project-scoped MCP over stdio. No scan or approval tools.
+    Mcp {
+        #[arg(long, default_value = "mcp")]
+        agent: String,
+    },
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+fn output(data: impl serde::Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(&data)?);
+    Ok(())
+}
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let home = args
+        .home
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .context("no home")?;
+    let db = if let Some(path) = args.db {
+        path
+    } else {
+        let dir = home.join(".local/share/memora");
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(&dir)?;
+        dir.join("center.sqlite3")
+    };
+    let mut center = Center::open(&db, &args.project)?;
+    let t = now();
+    match args.command {
+        Command::Discover { archives } => output(center.discover(&home, archives)),
+        Command::Scan { archives } => {
+            let report = center.scan(&home, archives, t)?;
+            output(&report)?;
+            ensure!(
+                report.errors.is_empty(),
+                "some sources failed, see scan report"
+            );
+            Ok(())
+        }
+        Command::Watch { seconds, archives } => loop {
+            output(center.scan(&home, archives, now())?)?;
+            std::thread::sleep(Duration::from_secs(seconds));
+        },
+        Command::Search {
+            query,
+            limit,
+            active,
+        } => output(center.search(Some(&query), active.then_some(State::Active), limit, t)?),
+        Command::Sources => output(center.counts()?),
+        Command::Inbox { limit } => output(center.search(None, Some(State::Pending), limit, t)?),
+        Command::Recall { task, budget } => output(center.recall(&task, budget, t)?),
+        Command::Explain { id } => output(center.explain(id, t)?),
+        Command::Store {
+            content,
+            kind,
+            topic,
+            replaces,
+            valid_until,
+        } => output(center.propose(
+            "local",
+            Proposal {
+                content,
+                kind,
+                topic,
+                replaces,
+                valid_until,
+            },
+            t,
+        )?),
+        Command::Review { id, action } => output(center.review(id, action, "local", t)?),
+        Command::Distill {
+            content,
+            observations,
+            kind,
+        } => output(center.distill("local", observations, content, kind, t)?),
+        Command::Reindex => center.reindex(),
+        Command::Mcp { agent } => mcp::serve(center, agent),
+    }
+}

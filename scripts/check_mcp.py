@@ -1,0 +1,75 @@
+"""Exercise the compiled stdio server in an isolated, synthetic project."""
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+
+def run(binary, root):
+    base = [binary, "--db", str(root / "test.db"), "--project", str(root)]
+    def cli(*args):
+        return json.loads(subprocess.check_output([*base, *map(str, args)]))
+
+    def client(agent):
+        proc = subprocess.Popen([*base, "mcp", "--agent", agent], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True)
+
+        def send(method, params, seq=None):
+            msg = {"jsonrpc": "2.0", "method": method, "params": params}
+            if seq is not None:
+                msg["id"] = seq
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+            if seq is not None:
+                reply = json.loads(proc.stdout.readline())
+                assert reply["id"] == seq and "result" in reply, reply
+                return reply["result"]
+
+        send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                            "clientInfo": {"name": agent, "version": "1"}}, 1)
+        send("notifications/initialized", {})
+        names = {t["name"] for t in send("tools/list", {}, 2)["tools"]}
+        assert names == {"memory." + s for s in
+                         ("list", "search", "recall", "explain", "store", "update", "supersede")}
+        seq = 2
+
+        def call(name, expect_error=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "memory." + name, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if not expect_error:
+                return json.loads(result["content"][0]["text"])
+
+        return proc, call
+
+    writer, write = client("writer")
+    reader, read = client("reader")
+    try:
+        first = write("store", kind="decision", topic="cache", content="Cache uses oak")
+        assert read("list") == []
+        read("explain", True, id=first)
+        assert cli("review", first, "approve") == "active"
+        assert read("search", query="oak")[0]["id"] == first
+        explanation = read("explain", id=first)
+        assert explanation["agents"] == ["writer"] and str(root) not in json.dumps(explanation)
+        candidate = write("update", id=first, content="Cache uses pine")
+        assert read("recall", task="Cache")["selected"] == [first]
+        cli("review", candidate, "reject")
+        current = write("supersede", replaces=first, content="Cache uses birch", kind="decision")
+        cli("review", current, "approve")
+        assert read("recall", task="Cache")["selected"] == [current]
+        read("explain", True, id=first)
+        cli("review", current, "revoke")
+        assert read("list") == []
+    finally:
+        for proc in (writer, reader):
+            proc.stdin.close()
+            assert proc.wait(timeout=5) == 0
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        run(sys.argv[1] if len(sys.argv) > 1 else "target/debug/memora", pathlib.Path(folder))
+    print("Seven tools, two clients, review and revocation passed")
