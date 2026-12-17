@@ -1,0 +1,15 @@
+/target/
+/local/
+.env*
+*.db*
+*.sqlite*
+*.json
+*.jsonl*
+*.log
+*.zst
+*.ndjson
+.DS_Store
+/memories/
+/exports/
+/sessions/
+MEMORY.md
