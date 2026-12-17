@@ -6,11 +6,11 @@
 
 [English](README.md) · **简体中文**
 
-**让不同编程助手共享你审核过的项目记忆。**
+**把散落在编程助手会话里的经验，整理成可复用的项目记忆。**
 
-Memora 从本机已有的 Agent 会话、记忆和规则中查找经验。打开「项目记忆」，用本机模型把记录整理成一页建议。检查原话、修改措辞或批量采纳后，项目内的 Agent 才能检索这些摘要。手工提炼、搜索和召回均可脱离模型运行。
+Memora 是本地运行的项目记忆工作台。你可以在一个窗口里核对不同 Agent 的原话、处理冲突，再预览下次任务会用到哪些规则。记录保存在本机，只有采纳后才会进入项目的 MCP 召回结果。
 
-**当前是可运行的原型。** 支持 Codex、Claude Code、Cursor、Qoder、Pi、OpenCode 的部分本地格式。SQLite 存放记忆、来源、审核和游标。FTS5 索引可以重建。见 [架构与边界](docs/architecture.md) 和 [九个参考项目的源码对比](docs/references.md)。
+[快速开始](#快速开始) · [工作台](#本地工作台) · [本机模型](#用本机模型整理) · [MCP](#mcp-与库接入) · [命令行](#命令行) · [隐私](#隐私)
 
 ![Atlas 项目总览，包含四条整理建议、一组冲突和五条已采纳记忆](docs/screenshots/overview.jpg)
 
@@ -18,48 +18,50 @@ Memora 从本机已有的 Agent 会话、记忆和规则中查找经验。打开
 
 保存后用浏览器打开，按 ← 和 → 切换四个只读视图。截图和 HTML 快照来自实际运行的 Memora 工作台，使用虚构项目 Atlas 的模拟规则。浏览演示无需启动服务或模型。
 
-## 两分钟试用
+## 快速开始
 
-准备支持 Rust 2024 的近期稳定版 Rust 和 C 编译器。下面的例子生成临时项目和合成规则，不读取日常使用的 Agent 目录。
+**在 Mac 上打开 Memora**。在 [GitHub Releases](https://github.com/phodal/memora/releases) 查找桌面应用。若还没有安装包，可先看上方离线演示，或[从源码运行](#从源码运行-macos-桌面端)。Apple 芯片选 `Memora-…-darwin-arm64.zip`，Intel 选 `Memora-…-darwin-x64.zip`。解压后将 **Memora.app** 拖入「应用程序」并打开。当前版本使用临时签名，未经 Apple 公证，macOS 可能会拦截首次启动。
 
-```sh
-git clone https://github.com/phodal/memora.git
-cd memora
-cargo build --locked
-demo=$(mktemp -d)
-mkdir -p "$demo/project" "$demo/home"
-printf '%s\n' 'Run cargo test before release' > "$demo/project/AGENTS.md"
-demo_memora() {
-  target/debug/memora --project "$demo/project" --home "$demo/home" "$@"
-}
-demo_memora scan
-demo_memora search cargo
-demo_memora recall cargo
-summary=$(demo_memora distill 'Before release, run cargo test' 1)
-demo_memora explain "$summary"
-demo_memora review "$summary" approve
-demo_memora recall cargo --budget 200
-demo_memora review "$summary" revoke
-demo_memora recall cargo
-```
+选择 **打开文件夹**，打开你正在开发的项目。点击 **导入项目记录** 后，Memora 才会读取项目规则和属于该项目的本机会话。
 
-第一个和最后一个 `recall` 的 `selected` 都应为空。中间一次只返回你审核的摘要。`1` 是此空库首次导入的记录 ID。
+- **想先浏览？** 打开 **资料库**，搜索某个技术决策，查看原始出处。
+- **想整理大量会话？** [配置本机模型](#用本机模型整理)后，在 **项目记忆** 点击 **开始整理**。核对建议，勾选后点击 **采纳所选**。有冲突的建议可以单独处理。
+- **想知道 Agent 会读到什么？** 打开 **上下文**，输入下一项任务，点击 **模拟召回**。
 
-## 接入自己的项目
+### 不用模型试一次
 
-```sh
-cargo install --path . --locked
-memora --project . discover
-memora --project . scan
-memora --project . sources
-memora --project . search "构建"
-memora --project . inbox --limit 5
-```
+可以用一个空文件夹试用，在里面创建 `AGENTS.md`，写入一行 `Run cargo test before release.`。
 
-- `discover` 列出来源，可能读取首行确认归属。`scan --archives` 额外读取 Codex 归档与压缩文件。`watch --seconds 60` 在前台轮询，退出即停止。
-- `search` 是个人历史检索，包含待审和历史版本。`search --active` 与 `recall` 只取当前已批准项。`explain ID` 在本地展示原始路径、位置、审计及版本关系。
-- `distill "结论" ID1 ID2` 从导入记录创建摘要。`store "结论" --kind decision --topic storage.engine` 提交独立候选，`--replaces ID` 指明替代目标。`--valid-until` 使用 Unix 秒。
-- `review ID approve` 批准整条正文，`reject` 拒绝候选，`revoke` 撤回已批准项。优先审核简短摘要。`reindex` 由全库的正文重建检索索引。
+1. 打开这个文件夹，点击 **导入项目记录**。
+2. 打开 **资料库**，选择这条规则，核对 **来源追溯**。点击 **提炼**，填入 `Run cargo test before release`，选择 **创建待审摘要**。
+3. 在新摘要中点击 **采纳记忆** 并确认。原始记录可以留在待审列表。
+4. 打开 **上下文**，在 **当前任务** 输入 `cargo`，点击 **模拟召回**。在 **当前 MCP 结果** 中应能看到刚采纳的摘要。
+
+## 本地工作台
+
+工作台目前使用中文界面。默认从「全部项目」进入。在 macOS、Linux 或 Windows 上[安装命令行工具](#命令行)后，运行 `memora web` 打开浏览器工作台，或直接打开下载的 Memora.app。
+
+- 点击「打开文件夹」。桌面端使用系统目录选择器，浏览器端输入服务所在电脑的绝对路径或以 `~/` 开头的路径。只有点击「导入项目记录」或「更新项目记录」才执行扫描。导入完成后可以选择「开始整理」。
+- 「全局记忆」汇总当前数据库里已打开或已导入的项目。默认显示模型建议和已采纳内容。输入关键词会跨项目搜索全部记录，选择结果后进入对应项目。点左上角项目名返回。全局视图只用于查阅，审批和上下文试算限定在项目内。
+- `--project /path/to/project` 可直接进入指定目录。在工作台中它仅控制初始页面，持有工作台链接的人可以查看整个库。MCP 仍按项目隔离。
+- 浏览器入口只监听 `127.0.0.1`，启动后在终端输出带临时访问密钥的链接。请勿转发或截图。停止进程后链接失效。
+- 桌面入口为独立的 GPUI Kit 0.11 应用，在 macOS 上使用本地 WebView。点击标题栏的「在浏览器中打开」可访问同一服务，关闭桌面窗口也会停止该服务。
+- **今日** 显示待确认的分歧、普通建议、已采纳的知识和最近变化。选择时间线中的一条记录可以查看版本与原始证据。新规则与已知规则冲突时需单独确认替换，旧规则在确认后退出召回。
+- **知识库** 提供「有用」「少推荐」两种反馈。再次点击取消。反馈只调整召回排序。收藏的已采纳摘要可在全局「个人收藏」查看，撤回、失效或被替代后不再出现在收藏列表中。项目检索不会自动引入其他项目的收藏。
+- **资料库** 支持全文搜索、类型和 Agent 筛选。选中记忆后展开证据、查看历史，按需采纳、拒绝或撤回。用「多选」跨页选取原始观察，合并提炼成单独的候选。用 `/` 聚焦搜索框，方向键切换记录。
+- **上下文** 输入任务或检索词，设定 UTF-8 字节预算。实际结果与 `memory.recall` 共用规则。勾选待审记录可以模拟它们参与排序时的输出。试算只影响预览，不会写入审核记录。点击命中项可回到审核详情。
+- 两个入口都支持 `--db` 选择私有数据库。需要自动增量采集时在另一个终端运行同项目、同数据库的 `memora watch`，然后刷新工作台。
+
+### 从核对原文到预览上下文
+
+| 批量审核 | 解决冲突 |
+| --- | --- |
+| [![勾选两条建议并展开项目规则原文](docs/screenshots/review.jpg)](docs/screenshots/review.jpg) | [![对照两种批量导入策略和各自的原文](docs/screenshots/conflict.jpg)](docs/screenshots/conflict.jpg) |
+| 展开发布检查清单的出处，核对后批量采纳。 | 超过 500 条记录时，对照原文决定提示拆分还是转入后台。 |
+
+**上下文实验室**展示 Agent 能召回的内容。这里的发布任务在 512 字节预算内选入了两条已采纳规则，待审建议仍可单独试算。
+
+![深色模式下的上下文实验室，两条发布规则共占 163 字节](docs/screenshots/context.jpg)
 
 ## 用本机模型整理
 
@@ -108,39 +110,6 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 长英文问题会分别对原文和有效译文打分，取较高分。两者占用同一个候选位，只返回原文。未生成译文或译文打分不可用时沿用原文分数。翻译只发生在建索引时。译文与模型缓存保存在同一个本机私有数据库，和原文一样请勿上传。
 
-## 本地工作台
-
-工作台目前使用中文界面。默认从「全部项目」进入。在 Memora 仓库根目录任选一个入口启动。
-
-```sh
-cargo run --locked -- web
-node desktop/cargo.mjs run
-```
-
-桌面构建使用 Pero 的主题与 GPUI Kit 补丁脚本。请分别将 `PERO_PATH` 和 `PERO_GPUI_KIT_PATH` 指向 [Pero](https://github.com/phodal/pero/tree/bab5d83356144475b18861f72b718d992dbc7770) 和 [GPUI Kit](https://github.com/longbridge/gpui-kit/tree/e97fe438129c5e4ccab504f2e6fafd9a4e396bba) 的本地检出目录。单独使用核心 crate 或浏览器无需这两个仓库。
-
-- 点击「打开文件夹」。桌面端使用系统目录选择器，浏览器端输入服务所在电脑的绝对路径或以 `~/` 开头的路径。只有点击「导入项目记录」或「更新项目记录」才执行扫描。导入完成后可以选择「开始整理」。
-- 「全局记忆」汇总当前数据库里已打开或已导入的项目。默认显示模型建议和已采纳内容。输入关键词会跨项目搜索全部记录，选择结果后进入对应项目。点左上角项目名返回。全局视图只用于查阅，审批和上下文试算限定在项目内。
-- `--project /path/to/project` 可直接进入指定目录。在工作台中它仅控制初始页面，持有工作台链接的人可以查看整个库。MCP 仍按项目隔离。
-- 浏览器入口只监听 `127.0.0.1`，启动后在终端输出带临时访问密钥的链接。请勿转发或截图。停止进程后链接失效。
-- 桌面入口为独立的 GPUI Kit 0.11 应用，在 macOS 上使用本地 WebView。点击标题栏的「在浏览器中打开」可访问同一服务，关闭桌面窗口也会停止该服务。桌面包首次构建会解析自己的依赖锁。
-- **今日** 显示待确认的分歧、普通建议、已采纳的知识和最近变化。选择时间线中的一条记录可以查看版本与原始证据。新规则与已知规则冲突时需单独确认替换，旧规则在确认后退出召回。
-- **知识库** 提供「有用」「少推荐」两种反馈。再次点击取消。反馈只调整召回排序。收藏的已采纳摘要可在全局「个人收藏」查看，撤回、失效或被替代后不再出现在收藏列表中。项目检索不会自动引入其他项目的收藏。
-- **资料库** 支持全文搜索、类型和 Agent 筛选。选中记忆后展开证据、查看历史，按需采纳、拒绝或撤回。用「多选」跨页选取原始观察，合并提炼成单独的候选。用 `/` 聚焦搜索框，方向键切换记录。
-- **上下文** 输入任务或检索词，设定 UTF-8 字节预算。实际结果与 `memory.recall` 共用规则。勾选待审记录可以模拟它们参与排序时的输出。试算只影响预览，不会写入审核记录。点击命中项可回到审核详情。
-- 两个入口都支持 `--db` 选择私有数据库。需要自动增量采集时在另一个终端运行同项目、同数据库的 `memora watch`，然后刷新工作台。
-
-### 从核对原文到预览上下文
-
-| 批量审核 | 解决冲突 |
-| --- | --- |
-| [![勾选两条建议并展开项目规则原文](docs/screenshots/review.jpg)](docs/screenshots/review.jpg) | [![对照两种批量导入策略和各自的原文](docs/screenshots/conflict.jpg)](docs/screenshots/conflict.jpg) |
-| 展开发布检查清单的出处，核对后批量采纳。 | 超过 500 条记录时，对照原文决定提示拆分还是转入后台。 |
-
-**上下文实验室**展示 Agent 能召回的内容。这里的发布任务在 512 字节预算内选入了两条已采纳规则，待审建议仍可单独试算。
-
-![深色模式下的上下文实验室，两条发布规则共占 163 字节](docs/screenshots/context.jpg)
-
 ## ChatDock 与 ACP
 
 底部「问 Memora」或 `⌘J` 打开输入栏。Enter 发送，Shift + Enter 换行。浏览器中可以收起、弹出、停靠右侧、拖动分隔线或全屏。原始记录与整理建议旁的「追问」附上该条正文，发送前可移除。本机项目对话可以带上匹配的已采纳记忆，或切换到待确认、决策历史和不附加。全局对话默认不附加，可手动选择个人收藏。切换范围只影响本次发送的资料，开始新对话可清空先前上下文。
@@ -178,6 +147,44 @@ Rust 消费方可用 `cargo add memora --path ../memora --no-default-features` �
 - Memora 不向外部服务上传记忆，也不改写原始 Agent 文件。MCP 客户端可能把**已批准的正文**发往其模型服务。审核时检查正文里的路径、账号及其他敏感信息。内置字符串过滤只覆盖部分常见凭据。
 - 撤销、替代和来源下线只影响后续可见性。历史和审计仍保留。需销毁测试数据时，先退出相关进程，再删除专用测试目录。
 - 面向单机可信用户。具有本机文件或 Shell 权限的进程仍能读数据库或运行 CLI。项目过滤与 Agent 标签不能提供多租户鉴权。
+
+## 命令行
+
+从 [GitHub Releases](https://github.com/phodal/memora/releases) 下载适合系统的独立 CLI，并将可执行文件放到 PATH 中。支持 macOS、Linux（glibc）与 Windows 的 x64 和 ARM64。也可以从源码安装。
+
+从源码安装需要支持 Rust 2024 的稳定版 Rust 和 C 编译器。
+
+```sh
+git clone https://github.com/phodal/memora.git
+cd memora
+cargo install --path . --locked
+```
+
+### 接入自己的项目
+
+```sh
+cd /path/to/project
+memora --project . discover
+memora --project . scan
+memora --project . sources
+memora --project . search "构建"
+memora --project . inbox --limit 5
+```
+
+- `discover` 列出来源，可能读取首行确认归属。`scan --archives` 额外读取 Codex 归档与压缩文件。`watch --seconds 60` 在前台轮询，退出即停止。
+- `search` 是个人历史检索，包含待审和历史版本。`search --active` 与 `recall` 只取当前已批准项。`explain ID` 在本地展示原始路径、位置、审计及版本关系。
+- `distill "结论" ID1 ID2` 从导入记录创建摘要。`store "结论" --kind decision --topic storage.engine` 提交独立候选，`--replaces ID` 指明替代目标。`--valid-until` 使用 Unix 秒。
+- `review ID approve` 批准整条正文，`reject` 拒绝候选，`revoke` 撤回已批准项。优先审核简短摘要。`reindex` 由全库的正文重建检索索引。
+
+### 从源码运行 macOS 桌面端
+
+若从源码启动桌面端，请在仓库根目录运行以下命令。
+
+```sh
+node desktop/cargo.mjs run --locked
+```
+
+桌面构建使用 Pero 的主题与 GPUI Kit 补丁脚本。请分别将 `PERO_PATH` 和 `PERO_GPUI_KIT_PATH` 指向 [Pero](https://github.com/phodal/pero/tree/bab5d83356144475b18861f72b718d992dbc7770) 和 [GPUI Kit](https://github.com/longbridge/gpui-kit/tree/e97fe438129c5e4ccab504f2e6fafd9a4e396bba) 的本地检出目录。单独使用核心 crate 或浏览器无需这两个仓库。
 
 ## 贡献与验证
 

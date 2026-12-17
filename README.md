@@ -6,13 +6,11 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Give your coding agents a shared memory you can review.**
+**Turn coding sessions into project memory you can review.**
 
-Memora reads local coding sessions and project rules, keeps the evidence in SQLite, and lets you decide what agents can recall through the Model Context Protocol (MCP). It ships as a Rust library, a CLI, a browser workbench, and an optional macOS desktop app.
+Memora is a local workspace for reviewing what your coding agents have learned. Compare sources, resolve conflicting suggestions, and preview the rules an agent would receive for its next task. Records stay on your machine. Only approved memories are eligible for MCP recall.
 
-Suppose one agent discovers that your release build needs a particular test. You can check the original conversation, approve a one-line rule, and let another agent recall it on the next release. Revoke it when the build changes.
-
-[Quick start](#quick-start) · [Workbench](#workbench) · [MCP](#connect-an-mcp-client) · [Local models](#optional-local-models) · [Privacy](#privacy) · [Contributing](#contributing) · [License](#license)
+[Quick start](#quick-start) · [Workbench](#workbench) · [Local models](#optional-local-models) · [MCP](#connect-an-mcp-client) · [Command line](#command-line) · [Privacy](#privacy)
 
 ![Atlas project overview showing four suggestions, one conflict, and five approved memories](docs/screenshots/overview.jpg)
 
@@ -22,73 +20,26 @@ Open the saved file in a browser and use ← and → to explore four read-only v
 
 ## Quick start
 
-Use a recent stable Rust toolchain with the 2024 edition, a C compiler for bundled SQLite, and a POSIX shell. This demo uses a temporary home, one synthetic rule, and no models or API keys.
+**Open Memora on macOS.** Look for the desktop app in [GitHub Releases](https://github.com/phodal/memora/releases). If no build is available yet, try the offline tour above or [build from source](#build-the-macos-app-from-source). Choose `Memora-…-darwin-arm64.zip` for Apple silicon or `Memora-…-darwin-x64.zip` for Intel. Unzip it, move **Memora.app** to Applications, and open it. The app is ad-hoc signed and lacks Apple notarization, so macOS may block the first launch.
 
-```sh
-git clone https://github.com/phodal/memora.git
-cd memora
-cargo build --locked
+Choose **Open folder (打开文件夹)** and select a project. Click **Import project records (导入项目记录)** to read its rules and local coding sessions. The interface is currently in Simplified Chinese.
 
-demo=$(mktemp -d)
-mkdir -p "$demo/project" "$demo/home"
-printf '%s\n' 'Run cargo test before release' > "$demo/project/AGENTS.md"
-demo_memora() {
-  target/debug/memora --project "$demo/project" --home "$demo/home" "$@"
-}
+- **Find a past decision.** Search **Library (资料库)** and inspect the original source.
+- **Review a large history.** [Configure a local model](#optional-local-models), then choose **Project memory (项目记忆) → Start organizing (开始整理)**. Check the suggestions and click **Approve selected (采纳所选)**. Handle conflicts separately.
+- **See what an agent would receive.** Open **Context (上下文)**, enter your next task, and click **Simulate recall (模拟召回)**.
 
-demo_memora scan
-demo_memora search cargo
-demo_memora recall cargo
+### Try it without a model
 
-summary=$(demo_memora distill 'Before release, run cargo test' 1)
-demo_memora explain "$summary"
-demo_memora review "$summary" approve
-demo_memora recall cargo --budget 200
+Create a folder containing an `AGENTS.md` file with one line, `Run cargo test before release.`
 
-demo_memora review "$summary" revoke
-demo_memora recall cargo
-```
-
-The first import gets ID `1` in the empty database. `search` finds that record immediately. The three `recall` calls show how review controls visibility.
-
-| When | Expected `selected` IDs |
-| --- | --- |
-| After import | `[]` |
-| After approval | Only the summary ID |
-| After revocation | `[]` |
-
-Run `demo_memora web` in the same shell to inspect the demo in your browser. Keep the access URL private.
-
-## Use your own project
-
-Install from the checkout, then switch to the project you want to index.
-
-```sh
-cargo install --path . --locked
-cd /path/to/project
-memora --project . discover
-memora --project . scan
-memora --project . inbox --limit 5
-memora --project . web
-```
-
-Memora is an early prototype. It supports selected local formats from Codex, Claude Code, Cursor, Qoder, Pi, and OpenCode, along with project files such as `AGENTS.md`. Run `discover` to check what it can read. Some formats require reading a header to identify the project.
-
-| Task | Command |
-| --- | --- |
-| Check imported sources | `memora sources` |
-| Include archived Codex sessions | `memora scan --archives` |
-| Poll for changes in the foreground | `memora watch --seconds 60` |
-| Search local history, including pending records | `memora search "release"` |
-| Inspect a record and its evidence | `memora explain 42` |
-| Combine two observations into a proposal | `memora distill "Run tests before release" 42 57` |
-| Preview approved context within a UTF-8 byte budget | `memora recall "prepare release" --budget 4096` |
-
-The CLI defaults to the current directory for project commands. Use `--db` before the subcommand to select another private database.
+1. Open this folder and click **导入项目记录**.
+2. In **Library (资料库)**, select the rule and check its source. Click **Distill (提炼)**, enter `Run cargo test before release`, then choose **Create pending summary (创建待审摘要)**.
+3. On the new summary, click **Approve memory (采纳记忆)** and confirm. The original record can stay pending.
+4. Open **Context (上下文)**, enter `cargo` in **Current task (当前任务)**, and click **Simulate recall (模拟召回)**. Look for your approved summary under **Current MCP result (当前 MCP 结果)**.
 
 ## Workbench
 
-Run `memora web` to open the project picker, or `memora --project . web` to start in a project. Open the loopback URL printed in the terminal. The interface is currently in Simplified Chinese.
+For browser access on macOS, Linux, or Windows, [install the CLI](#command-line), run `memora web`, and open the private local URL it prints. Enter the absolute folder path on the machine running Memora.
 
 | View | What you can do |
 | --- | --- |
@@ -110,20 +61,6 @@ Opening a folder registers it. Choose **导入项目记录** to import its histo
 **Context Lab** shows which approved rules fit a task. Here, two release checks fit within a 512-byte budget. Pending suggestions remain available for a trial.
 
 ![Context Lab in dark mode with two selected rules using 163 of 512 bytes](docs/screenshots/context.jpg)
-
-### macOS desktop
-
-The optional desktop app uses a GPUI window, a WebView for the workbench, and Pero's native ChatPanel. It requires Node.js and local checkouts of [Pero](https://github.com/phodal/pero) and [GPUI Kit](https://github.com/longbridge/gpui-kit). The CLI and browser build independently.
-
-From the Memora checkout, point the build script at the matching revisions.
-
-```sh
-export PERO_PATH=/path/to/pero
-export PERO_GPUI_KIT_PATH=/path/to/gpui-kit
-node desktop/cargo.mjs run
-```
-
-Tested with Pero `bab5d833` and GPUI Kit `e97fe438` (0.11.0). The wrapper applies Pero's patches to a build copy. The native panel supports local agents only. Switching projects resets native conversations. Browser conversations are separate.
 
 ## Connect an MCP client
 
@@ -200,6 +137,56 @@ Memora starts an ACP session when you send a message. On macOS, the local OpenCo
 - **Protect the workbench URL.** Its temporary key grants access to the entire database. The initial project selection only controls the opening view. Stop the process to invalidate the URL.
 - **Review what leaves your machine.** MCP clients may forward approved text to their model providers. External ACP agents in the browser receive your typed prompt and project path and may have independent filesystem and network access. A local proxy can also forward data remotely.
 - **Revocation affects future recall.** It preserves history and audit records. Project scoping assumes a trusted local user. Agent labels do not authenticate callers.
+
+## Command line
+
+Download the standalone CLI for macOS, Linux (glibc), or Windows from [GitHub Releases](https://github.com/phodal/memora/releases) and put the executable on your PATH. Each platform supports x64 and ARM64.
+
+To build from source, use stable Rust with edition 2024 support and a C compiler.
+
+```sh
+git clone https://github.com/phodal/memora.git
+cd memora
+cargo install --path . --locked
+```
+
+### Use your own project
+
+```sh
+cd /path/to/project
+memora --project . discover
+memora --project . scan
+memora --project . inbox --limit 5
+memora --project . web
+```
+
+Memora is an early prototype. It supports selected local formats from Codex, Claude Code, Cursor, Qoder, Pi, and OpenCode, along with project files such as `AGENTS.md`. Run `discover` to check what it can read. Some formats require reading a header to identify the project.
+
+| Task | Command |
+| --- | --- |
+| Check imported sources | `memora sources` |
+| Include archived Codex sessions | `memora scan --archives` |
+| Poll for changes in the foreground | `memora watch --seconds 60` |
+| Search local history, including pending records | `memora search "release"` |
+| Inspect a record and its evidence | `memora explain 42` |
+| Combine two observations into a proposal | `memora distill "Run tests before release" 42 57` |
+| Preview approved context within a UTF-8 byte budget | `memora recall "prepare release" --budget 4096` |
+
+The CLI defaults to the current directory for project commands. Use `--db` before the subcommand to select another private database.
+
+### Build the macOS app from source
+
+The desktop app uses a GPUI window, a WebView for the workbench, and Pero's native ChatPanel. Building it from source requires Node.js and local checkouts of [Pero](https://github.com/phodal/pero) and [GPUI Kit](https://github.com/longbridge/gpui-kit). The CLI and browser build independently.
+
+From the Memora checkout, point the build script at the matching revisions.
+
+```sh
+export PERO_PATH=/path/to/pero
+export PERO_GPUI_KIT_PATH=/path/to/gpui-kit
+node desktop/cargo.mjs run --locked
+```
+
+Tested with Pero `bab5d833` and GPUI Kit `e97fe438` (0.11.0). The wrapper applies Pero's patches to a build copy. The native panel supports local agents only. Switching projects resets native conversations. Browser conversations are separate.
 
 ## Contributing
 
