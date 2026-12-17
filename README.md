@@ -20,7 +20,9 @@ Open the saved file in a browser and use ← and → to explore four read-only v
 
 ## Quick start
 
-**Open Memora on macOS.** Look for the desktop app in [GitHub Releases](https://github.com/phodal/memora/releases). If no build is available yet, try the offline tour above or [build from source](#build-the-macos-app-from-source). Choose `Memora-…-darwin-arm64.zip` for Apple silicon or `Memora-…-darwin-x64.zip` for Intel. Unzip it, move **Memora.app** to Applications, and open it. The app is ad-hoc signed and lacks Apple notarization, so macOS may block the first launch.
+**Download Memora 0.0.1 for macOS** · [Apple silicon](https://github.com/phodal/memora/releases/download/v0.0.1/Memora-0.0.1-darwin-arm64.zip) · [Intel](https://github.com/phodal/memora/releases/download/v0.0.1/Memora-0.0.1-darwin-x64.zip)
+
+Unzip it, move **Memora.app** to Applications, and open it. The app is ad-hoc signed and lacks Apple notarization, so macOS may block the first launch.
 
 Choose **Open folder (打开文件夹)** and select a project. Click **Import project records (导入项目记录)** to read its rules and local coding sessions. The interface is currently in Simplified Chinese.
 

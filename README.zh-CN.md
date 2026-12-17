@@ -20,7 +20,9 @@ Memora 是本地运行的项目记忆工作台。你可以在一个窗口里核�
 
 ## 快速开始
 
-**在 Mac 上打开 Memora**。在 [GitHub Releases](https://github.com/phodal/memora/releases) 查找桌面应用。若还没有安装包，可先看上方离线演示，或[从源码运行](#从源码运行-macos-桌面端)。Apple 芯片选 `Memora-…-darwin-arm64.zip`，Intel 选 `Memora-…-darwin-x64.zip`。解压后将 **Memora.app** 拖入「应用程序」并打开。当前版本使用临时签名，未经 Apple 公证，macOS 可能会拦截首次启动。
+**下载 Mac 版 Memora 0.0.1** · [Apple 芯片](https://github.com/phodal/memora/releases/download/v0.0.1/Memora-0.0.1-darwin-arm64.zip) · [Intel](https://github.com/phodal/memora/releases/download/v0.0.1/Memora-0.0.1-darwin-x64.zip)
+
+解压后将 **Memora.app** 拖入「应用程序」并打开。当前版本使用临时签名，未经 Apple 公证，macOS 可能会拦截首次启动。
 
 选择 **打开文件夹**，打开你正在开发的项目。点击 **导入项目记录** 后，Memora 才会读取项目规则和属于该项目的本机会话。
 
