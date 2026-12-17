@@ -322,6 +322,50 @@ pub fn check(on: bool, p: Palette) -> Div {
         })
 }
 
+pub fn view_tab(id: impl Into<ElementId>, label: impl Into<String>, on: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .pt(px(8.))
+        .pb(px(12.))
+        .cursor_pointer()
+        .text_size(px(14.))
+        .text_color(if on { p.strong() } else { p.muted() })
+        .font_weight(if on { FontWeight::BOLD } else { FontWeight::NORMAL })
+        .border_b(px(2.))
+        .border_color(if on { p.accent() } else { rgba(0x00000000).into() })
+        .child(label.into())
+}
+
+pub fn shelf_row(
+    id: impl Into<ElementId>,
+    symbol: &str,
+    title: impl Into<String>,
+    count: Option<String>,
+    on: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    let mut row = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .px(px(14.))
+        .py(px(12.))
+        .rounded(px(15.))
+        .cursor_pointer()
+        .text_size(px(15.))
+        .text_color(if on { p.strong() } else { p.muted() })
+        .font_weight(if on { FontWeight::BOLD } else { FontWeight::NORMAL });
+    if on {
+        row = row.bg(p.surface()).border_1().border_color(p.edge());
+    }
+    row = row.child(icon(symbol, p.accent_hex(), 18.)).child(title.into());
+    if let Some(count) = count {
+        row = row.child(div().flex_1()).child(div().text_size(px(13.)).child(count));
+    }
+    row
+}
+
 pub fn chip(id: impl Into<ElementId>, label: impl Into<String>, on: bool, p: Palette) -> Stateful<Div> {
     div()
         .id(id)
@@ -333,6 +377,20 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<String>, on: bool, p: Pal
         .bg(if on { p.wash() } else { rgba(0x00000000).into() })
         .text_color(if on { p.strong() } else { p.text() })
         .child(label.into())
+}
+
+pub fn search_field(state: &Entity<InputState>, symbol: &str, p: Palette) -> Div {
+    search_box(state, symbol, p).child(
+        div()
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(p.line())
+            .text_size(px(12.))
+            .text_color(p.muted())
+            .child("/"),
+    )
 }
 
 pub fn search_box(state: &Entity<InputState>, symbol: &str, p: Palette) -> Div {

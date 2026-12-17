@@ -24,9 +24,18 @@ impl Studio {
         let term = self.folder_filter.read(cx).value().to_lowercase();
         let mut sidebar = theme::v(10.).w(px(268.)).flex_shrink_0().min_h(px(0.));
         if !welcome {
-            sidebar = sidebar
-                .child(theme::search_box(&self.folder_filter, "search", p))
-                .child(theme::muted(format!("{} 个项目", self.projects.len()), p));
+            sidebar = sidebar.child(
+                theme::h(6.)
+                    .px(px(10.))
+                    .child(theme::heading("全部项目", 21., p))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(p.accent())
+                            .child(self.projects.len().to_string()),
+                    ),
+            )
+            .child(theme::search_box(&self.folder_filter, "search", p));
             let mut folders = theme::v(4.);
             for project in self.projects.clone() {
                 let path = project["path"].as_str().unwrap_or("").to_string();
@@ -78,14 +87,21 @@ impl Studio {
                         .child(theme::icon("right", p.soft_hex(), 14.)),
                 );
             }
-            sidebar = sidebar.child(
-                div()
-                    .id("library-folders")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scrollbar()
-                    .child(folders),
-            );
+            sidebar = sidebar
+                .child(
+                    div()
+                        .id("library-folders")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scrollbar()
+                        .child(folders),
+                )
+                .child(
+                    theme::h(6.)
+                        .px(px(12.))
+                        .child(theme::icon("lock", p.soft_hex(), 14.))
+                        .child(theme::muted("仅此设备", p)),
+                );
         }
         let feed = if welcome {
             self.welcome(p, window, cx)
@@ -174,12 +190,12 @@ impl Studio {
 
     fn feed_view(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
         let search = self.find_all.read(cx).value().trim().to_string();
-        let mut chips = theme::h(4.).flex_wrap();
+        let mut chips = theme::h(24.).mt(px(8.));
         for (view, label) in VIEWS {
             let selected = *view == self.view;
             let next = *view;
             chips = chips.child(
-                theme::chip(format!("view-{view}"), *label, selected, p).on_click(cx.listener(
+                theme::view_tab(format!("view-{view}"), *label, selected, p).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.view = next;
                         this.page_offset = 0;
@@ -240,25 +256,28 @@ impl Studio {
                 list = list.child(
                     div()
                         .id(format!("entry-{index}"))
+                        .w_full()
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
-                        .px(px(14.))
-                        .py(px(12.))
-                        .rounded(px(16.))
+                        .gap(px(6.))
+                        .px(px(12.))
+                        .py(px(19.))
+                        .border_b(px(1.))
+                        .border_color(p.line())
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.hover()))
+                        .hover(move |style| style.bg(p.wash()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_project(project, Some(focus.clone()), cx);
                         }))
                         .child(
-                            theme::h(8.)
-                                .child(theme::icon("folder", p.accent_hex(), 14.))
-                                .child(theme::muted(label, p))
-                                .child(theme::badge(&state, &status, p)),
+                            theme::h(7.)
+                                .child(theme::icon("folder", p.accent_hex(), 15.))
+                                .child(div().text_size(px(12.)).text_color(p.strong()).child(label))
+                                .child(div().text_size(px(12.)).text_color(p.muted()).child("·"))
+                                .child(div().text_size(px(12.)).text_color(if state == "active" { p.success() } else { p.muted() }).child(status)),
                         )
-                        .when(!title.is_empty(), |card| card.child(theme::heading(title.clone(), 15., p)))
-                        .child(div().text_color(p.text()).line_clamp(3).child(content)),
+                        .when(!title.is_empty(), |card| card.child(theme::heading(title.clone(), 17., p)))
+                        .child(div().text_size(px(15.)).text_color(p.text()).line_clamp(4).child(content)),
                 );
             }
             list.into_any_element()
@@ -267,13 +286,21 @@ impl Studio {
         let end = self.page_offset + self.feed.len() as u32;
         let more = self.feed_more;
         let offset = self.page_offset;
-        theme::pane(false, p)
+        theme::pane(true, p)
             .flex_1()
-            .p(px(16.))
-            .gap(px(12.))
-            .child(theme::heading("全部项目", 22., p))
-            .child(theme::search_box(&self.find_all, "search", p))
-            .child(chips)
+            .child(
+                div()
+                    .px(px(28.))
+                    .pt(px(24.))
+                    .border_b(px(1.))
+                    .border_color(p.line())
+                    .child(
+                        theme::h(12.)
+                            .child(theme::heading("全局记忆", 25., p).flex_shrink_0())
+                            .child(div().flex_1().max_w(px(330.)).child(theme::search_field(&self.find_all, "search", p))),
+                    )
+                    .child(chips),
+            )
             .child(
                 div()
                     .id("library-feed")

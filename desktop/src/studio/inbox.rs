@@ -58,7 +58,7 @@ impl Studio {
                             })),
                     ),
             )
-            .child(theme::search_box(&self.search, "search", p));
+            .child(theme::search_field(&self.search, "search", p));
         if self.filters {
             let mut kinds = theme::h(4.).flex_wrap().child(
                 theme::chip("kind-all", "全部类型", self.kind_filter.is_empty(), p).on_click(cx.listener(|this, _, _, cx| {

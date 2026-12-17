@@ -47,20 +47,19 @@ impl Studio {
                 "archive" => groups.archive.len(),
                 _ => 0,
             };
-            let text = if matches!(*key, "today" | "timeline") {
-                (*title).to_string()
+            let count = if matches!(*key, "today" | "timeline") {
+                None
             } else {
-                format!("{title}  {count}")
+                Some(count.to_string())
             };
             let shelf = *key;
             shelves = shelves.child(
-                theme::chip(format!("shelf-{key}"), text, self.shelf == shelf, p)
+                theme::shelf_row(format!("shelf-{key}"), symbol, *title, count, self.shelf == shelf, p)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.shelf = shelf;
                         this.located = None;
                         cx.notify();
-                    }))
-                    .child(theme::icon(symbol, p.accent_hex(), 14.)),
+                    })),
             );
         }
         let chat_blocked = self.busy || self.checking || chat_error.is_some() || self.model_status.is_null();
@@ -77,24 +76,30 @@ impl Studio {
                     .gap(px(8.))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.go_home(cx)))
-                    .child(theme::icon("folder", p.accent_hex(), 16.))
-                    .child(theme::heading(label, 16., p).flex_1().line_clamp(2))
+                    .child(theme::icon("folder", p.accent_hex(), 24.))
+                    .child(theme::heading(label, 21., p).flex_1().line_clamp(1))
                     .child(theme::icon("right", p.soft_hex(), 14.)),
             )
             .child(shelves)
             .child(div().flex_1())
             .child(self.stats_line(&run, p))
             .child(
-                theme::button("connections", "同步与接入", Btn::Ghost, p)
+                theme::icon_button("connections", "clock", "同步与接入", Btn::Ghost, p)
+                    .w_full()
+                    .justify_start()
                     .on_click(cx.listener(|this, _, _, cx| this.open_connect(cx))),
             )
             .child(
-                theme::button("model-settings", "模型设置", Btn::Ghost, p)
+                theme::icon_button("model-settings", "filter", "模型设置", Btn::Ghost, p)
+                    .w_full()
+                    .justify_start()
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
             )
             .when(show_embed, |column| {
                 column.child(
-                    theme::button("embed", "更新向量索引", Btn::Ghost, p)
+                    theme::icon_button("embed", "search", "更新向量索引", Btn::Ghost, p)
+                        .w_full()
+                        .justify_start()
                         .when(embed_blocked, |button| button.opacity(0.45))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !embed_blocked {
@@ -105,7 +110,9 @@ impl Studio {
             })
             .when(show_rescan, |column| {
                 column.child(
-                    theme::button("rescan", "更新项目记录", Btn::Ghost, p)
+                    theme::icon_button("rescan", "inbox", "更新项目记录", Btn::Ghost, p)
+                        .w_full()
+                        .justify_start()
                         .when(self.busy, |button| button.opacity(0.45))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if !this.busy {
@@ -116,7 +123,9 @@ impl Studio {
             })
             .when(show_organize, |column| {
                 column.child(
-                    theme::button("organize", "重新整理", Btn::Secondary, p)
+                    theme::icon_button("organize", "refresh", "重新整理", Btn::Secondary, p)
+                        .w_full()
+                        .justify_start()
                         .when(chat_blocked, |button| button.opacity(0.45))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !chat_blocked {
@@ -125,7 +134,7 @@ impl Studio {
                         })),
                 )
             })
-            .child(theme::muted(self.model_line(), p));
+            .child(theme::muted(self.model_line(), p).w_full().text_center().text_size(px(12.)));
         let intro = self.brief["notes"].as_array().is_none_or(|notes| notes.is_empty())
             && self.events.is_empty()
             && !run.is_object()
@@ -137,6 +146,7 @@ impl Studio {
         } else {
             self.shelf_pages(&groups, p, window, cx)
         };
+        let (head, accent, caption) = self.book_head(&groups, &run, records);
         let progress = self.progress.clone();
         div()
             .flex()
@@ -152,21 +162,91 @@ impl Studio {
                     .flex_1()
                     .min_w(px(0.))
                     .min_h(px(0.))
-                    .p(px(8.))
+                    .when(!progress.is_empty(), |pane| {
+                        pane.child(
+                            div()
+                                .px(px(24.))
+                                .py(px(10.))
+                                .bg(p.wash())
+                                .text_size(px(13.))
+                                .text_color(p.strong())
+                                .child(progress),
+                        )
+                    })
+                    .child(
+                        div()
+                            .px(px(28.))
+                            .pt(px(22.))
+                            .pb(px(16.))
+                            .border_b(px(1.))
+                            .border_color(p.line())
+                            .child(
+                                theme::h(6.)
+                                    .child(theme::heading(head, 25., p))
+                                    .when(!accent.is_empty(), |row| {
+                                        row.child(div().text_size(px(18.)).text_color(p.accent()).child(accent))
+                                    }),
+                            )
+                            .child(theme::muted(caption, p).mt(px(4.))),
+                    )
                     .child(
                         div()
                             .id("memory-pages")
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scrollbar()
-                            .p(px(16.))
-                            .when(!progress.is_empty(), |page| {
-                                page.child(theme::muted(progress, p).mb(px(8.)))
-                            })
+                            .px(px(14.))
+                            .py(px(8.))
                             .child(pages),
                     ),
             )
             .into_any_element()
+    }
+
+    fn book_head(&self, groups: &super::data::Groups, run: &Value, records: i64) -> (String, String, String) {
+        let now = format::now();
+        match self.shelf {
+            "today" => {
+                let activity = self.events.iter().filter(|event| {
+                    format::epoch(&event["at"]).is_some_and(|at| format::same_day(at, now))
+                }).count();
+                let recent = if run.is_object() {
+                    format!(" · 最近整理于 {}", format::when(&run["at"], false))
+                } else {
+                    String::new()
+                };
+                (
+                    "今日变化".into(),
+                    format::when(&Value::from(now), true),
+                    format!("已导入 {} 条记录 · 今天有 {activity} 条变动{recent}", format::comma(records)),
+                )
+            }
+            "timeline" => (
+                "决策时间线".into(),
+                String::new(),
+                format!("最近 {} 条变动 · 点击查看证据与版本关系", self.events.len()),
+            ),
+            "pending" => (
+                "整理建议".into(),
+                groups.pending.len().to_string(),
+                "手动提炼的摘要可逐条审核，模型建议可勾选后批量采纳。".into(),
+            ),
+            "conflict" => (
+                "需要确认".into(),
+                groups.conflict.len().to_string(),
+                "同一件事出现了不同做法。采纳一条会归档另一条，也可以暂时保留分歧。".into(),
+            ),
+            "active" => (
+                "知识库".into(),
+                groups.active.len().to_string(),
+                "这些记忆已可用于当前项目。可以在上下文中预览检索结果。".into(),
+            ),
+            _ => (
+                "已归档".into(),
+                groups.archive.len().to_string(),
+                "已忽略、已撤回或来源失效的摘要不会进入上下文。".into(),
+            ),
+        }
     }
 
     fn model_line(&self) -> String {
@@ -201,12 +281,13 @@ impl Studio {
         let imported = records > 0;
         let last_scan = self.last_scan;
         let path = current["path"].as_str().unwrap_or("").to_string();
+        let project_name = format::project_label(&self.projects, current["id"].as_i64().unwrap_or(self.project));
         let title = if imported {
-            if chat_ready { "整理项目记录" } else { "从资料库手动提炼" }
+            if chat_ready { "整理项目记录".into() } else { "从资料库手动提炼".into() }
         } else if last_scan == Some(0) {
-            "未找到可导入的记录"
+            "未找到可导入的记录".into()
         } else {
-            "本地项目"
+            project_name
         };
         let description = if imported {
             if chat_ready {
@@ -229,13 +310,21 @@ impl Studio {
             format!("127.0.0.1:{chat} · {model}")
         };
         let blocked = self.busy || self.checking || self.model_status["chat"]["error"].as_str().is_some();
-        theme::v(12.)
+        div()
+            .w_full()
+            .max_w(px(520.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .items_center()
+            .text_center()
+            .gap(px(12.))
             .child(theme::badge("active", if imported { "项目记忆" } else { "本地项目" }, p))
             .child(theme::heading(title, 28., p))
             .child(theme::muted(path, p))
             .child(div().child(description.to_string()))
             .child({
-                let mut actions = theme::h(8.).flex_wrap();
+                let mut actions = theme::h(8.).flex_wrap().justify_center();
                 if imported || (chat_ready && last_scan != Some(0)) {
                     if imported {
                         actions = actions.child(
@@ -317,48 +406,61 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let today = self.shelf == "today";
-        let now = format::now();
-        let activity = self.events.iter().filter(|event| {
-            format::epoch(&event["at"]).is_some_and(|at| format::same_day(at, now))
-        }).count();
-        let heading = if today {
-            format!("今日变化  {}", format::when(&Value::from(now), true))
-        } else {
-            "决策时间线".into()
-        };
-        let caption = if today {
-            let recent = if run.is_object() {
-                format!(" · 最近整理于 {}", format::when(&run["at"], false))
-            } else {
-                String::new()
-            };
-            format!("已导入 {} 条记录 · 今天有 {activity} 条变动{recent}", format::comma(records))
-        } else {
-            format!("最近 {} 条变动 · 点击查看证据与版本关系", self.events.len())
-        };
-        let mut page = theme::v(14.)
-            .child(theme::heading(heading, 26., p))
-            .child(theme::muted(caption, p));
+        let mut page = theme::v(14.);
         if today {
-            for (key, _symbol, label, count) in [
+            let mut highlights = theme::h(12.);
+            for (index, (key, symbol, label, count)) in [
                 ("conflict", "filter", "需要确认", groups.conflict.len()),
                 ("pending", "star", "整理建议", groups.pending.len()),
                 ("active", "book", "已采纳", groups.active.len()),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let shelf = key;
-                page = page.child(
-                    theme::h(8.).child(
-                        theme::chip(format!("highlight-{key}"), format!("{label}  {count}"), false, p)
-                            .when(count == 0, |chip| chip.opacity(0.4))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if count > 0 {
-                                    this.shelf = shelf;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                let color = match index {
+                    0 => p.warn(),
+                    2 => p.success(),
+                    _ => p.strong(),
+                };
+                let icon_color = match index {
+                    0 if p.dark => "#ffce86",
+                    0 => "#895412",
+                    2 if p.dark => "#83efc4",
+                    2 => "#146844",
+                    _ => p.accent_hex(),
+                };
+                let background = if index == 0 { p.warn_bg() } else { p.surface() };
+                highlights = highlights.child(
+                    div()
+                        .id(format!("highlight-{key}"))
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .p(px(16.))
+                        .rounded(px(18.))
+                        .bg(background)
+                        .border_1()
+                        .border_color(p.edge())
+                        .cursor_pointer()
+                        .when(count == 0, |card| card.opacity(0.45))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if count > 0 {
+                                this.shelf = shelf;
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            theme::h(7.)
+                                .text_color(color)
+                                .child(theme::icon(symbol, icon_color, 16.))
+                                .child(div().text_size(px(14.)).child(label)),
+                        )
+                        .child(div().text_size(px(30.)).font_weight(gpui_kit::FontWeight::BOLD).text_color(color).child(count.to_string())),
                 );
             }
+            page = page.child(highlights);
             if let Some(pair) = groups.conflict.first() {
                 let reason = pair.first().and_then(|note| note["reason"].as_str()).unwrap_or("").to_string();
                 page = page.child(
@@ -382,22 +484,62 @@ impl Studio {
                     page = page.child(self.note_card(note, false, p, window, cx));
                 }
             }
+            if groups.pending.is_empty() && groups.conflict.is_empty() && groups.active.is_empty() && run.is_object() {
+                page = page.child(theme::muted("本轮没有待审建议，可以在资料库查看原文并手动提炼。", p));
+            }
             if run.is_object() {
                 let report = &run["report"];
-                page = page.child(theme::muted(
-                    format!(
-                        "上次整理 · {} 条原文被引用 · 扫描 {} · 阅读 {} · 去重 {}",
-                        format::comma(report["sources"].as_i64().unwrap_or(0)),
-                        format::comma(report["scanned"].as_i64().unwrap_or(0)),
-                        format::comma(report["excerpts"].as_i64().unwrap_or(0)),
-                        format::comma(report["duplicates"].as_i64().unwrap_or(0))
-                    ),
-                    p,
-                ));
+                let scanned = report["scanned"].as_i64().unwrap_or(0).max(1) as f32;
+                let excerpts = report["excerpts"].as_i64().unwrap_or(0) as f32 / scanned;
+                let duplicates = report["duplicates"].as_i64().unwrap_or(0) as f32 / scanned;
+                page = page.child(
+                    div()
+                        .p(px(16.))
+                        .rounded(px(18.))
+                        .bg(p.surface())
+                        .border_1()
+                        .border_color(p.edge())
+                        .child(
+                            theme::h(8.)
+                                .child(theme::heading("上次整理", 15., p).flex_1())
+                                .child(theme::muted(format!("{} 条原文被引用", format::comma(report["sources"].as_i64().unwrap_or(0))), p)),
+                        )
+                        .child(
+                            div()
+                                .mt(px(12.))
+                                .h(px(7.))
+                                .rounded(px(9.))
+                                .bg(p.line())
+                                .flex()
+                                .overflow_hidden()
+                                .child(div().h_full().w(gpui_kit::relative(excerpts)).bg(p.accent()))
+                                .child(div().h_full().w(gpui_kit::relative(duplicates)).bg(rgba(0xb4bcffff))),
+                        )
+                        .child(theme::muted(
+                            format!(
+                                "扫描 {} · 阅读 {} · 去重 {} · 过滤 {} · 沿用 {} 组决定",
+                                format::comma(report["scanned"].as_i64().unwrap_or(0)),
+                                format::comma(report["excerpts"].as_i64().unwrap_or(0)),
+                                format::comma(report["duplicates"].as_i64().unwrap_or(0)),
+                                format::comma(report["skipped"].as_i64().unwrap_or(0)),
+                                report["retained"].as_i64().unwrap_or(0)
+                            ),
+                            p,
+                        ).mt(px(8.))),
+                );
             } else if current["available"].as_bool().unwrap_or(false) {
                 page = page.child(self.start_card(current, records, chat_ready, p, cx));
             }
-            page = page.child(theme::heading("最近变化", 16., p));
+            page = page.child(
+                theme::h(8.)
+                    .child(theme::heading("最近变化", 16., p).flex_1())
+                    .child(
+                        theme::button("all-changes", "查看全部", Btn::Ghost, p).on_click(cx.listener(|this, _, _, cx| {
+                            this.shelf = "timeline";
+                            cx.notify();
+                        })),
+                    ),
+            );
         }
         let events: Vec<Value> = if today {
             self.events.iter().take(6).cloned().collect()
@@ -439,15 +581,7 @@ impl Studio {
     }
 
     fn shelf_pages(&mut self, groups: &super::data::Groups, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let (title, caption) = match self.shelf {
-            "pending" => ("整理建议", "手动提炼的摘要可逐条审核，模型建议可勾选后批量采纳。"),
-            "conflict" => ("需要确认", "同一件事出现了不同做法。采纳一条会归档另一条，也可以暂时保留分歧。"),
-            "active" => ("知识库", "这些记忆已可用于当前项目。可以在上下文中预览检索结果。"),
-            _ => ("已归档", "已忽略、已撤回或来源失效的摘要不会进入上下文。"),
-        };
-        let mut page = theme::v(12.)
-            .child(theme::heading(title, 26., p))
-            .child(theme::muted(caption, p));
+        let mut page = theme::v(12.);
         if self.shelf == "conflict" {
             if groups.conflict.is_empty() {
                 page = page.child(theme::empty("check", "没有待确认的分歧", "", p));
@@ -545,11 +679,12 @@ impl Studio {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .p(px(14.))
-            .rounded(px(18.))
-            .bg(if located { p.wash() } else { rgba(0x00000000).into() })
-            .border_1()
-            .border_color(if located { p.accent() } else { p.line() })
+            .px(px(14.))
+            .pt(px(20.))
+            .pb(px(14.))
+            .border_b(px(1.))
+            .border_color(p.line())
+            .bg(if located || marked { p.wash() } else { rgba(0x00000000).into() })
             .child(
                 theme::h(8.)
                     .when(check, |row| {
