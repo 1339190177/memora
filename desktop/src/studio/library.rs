@@ -258,8 +258,8 @@ impl Studio {
                         .id(format!("entry-{index}"))
                         .w_full()
                         .flex()
-                        .flex_col()
-                        .gap(px(6.))
+                        .items_center()
+                        .gap(px(8.))
                         .px(px(12.))
                         .py(px(19.))
                         .border_b(px(1.))
@@ -270,14 +270,20 @@ impl Studio {
                             this.open_project(project, Some(focus.clone()), cx);
                         }))
                         .child(
-                            theme::h(7.)
-                                .child(theme::icon("folder", p.accent_hex(), 15.))
-                                .child(div().text_size(px(12.)).text_color(p.strong()).child(label))
-                                .child(div().text_size(px(12.)).text_color(p.muted()).child("·"))
-                                .child(div().text_size(px(12.)).text_color(if state == "active" { p.success() } else { p.muted() }).child(status)),
+                            theme::v(6.)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(
+                                    theme::h(7.)
+                                        .child(theme::icon("folder", p.accent_hex(), 15.))
+                                        .child(div().text_size(px(12.)).text_color(p.strong()).child(label))
+                                        .child(div().text_size(px(12.)).text_color(p.muted()).child("·"))
+                                        .child(div().text_size(px(12.)).text_color(if state == "active" { p.success() } else { p.muted() }).child(status)),
+                                )
+                                .when(!title.is_empty(), |card| card.child(theme::heading(title.clone(), 17., p)))
+                                .child(div().text_size(px(15.)).text_color(p.text()).line_clamp(4).child(content)),
                         )
-                        .when(!title.is_empty(), |card| card.child(theme::heading(title.clone(), 17., p)))
-                        .child(div().text_size(px(15.)).text_color(p.text()).line_clamp(4).child(content)),
+                        .child(theme::icon("right", p.soft_hex(), 16.)),
                 );
             }
             list.into_any_element()
