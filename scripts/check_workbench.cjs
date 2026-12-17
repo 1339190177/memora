@@ -34,7 +34,17 @@ async function check() {
       req.on('end', () => {
         const body = JSON.parse(raw);
         assert.equal(body.model, 'fixture');
-        assert.equal(body.stream, true);
+        if (!body.stream) {
+          const data = JSON.parse(body.messages[1].content);
+          const props = body.response_format.json_schema.schema.properties;
+          const result = props.claims
+            ? { claims: [{ title: 'Release', kind: 'constraint', content: 'Run tests before deployment', sources: [data[0].id] }] }
+            : props.groups ? { groups: [{ keep: 1, same: [] }], conflicts: [] }
+            : { ids: [data.quotes[0].id], aliases: 'deployment', same: 0, opposite: 0 };
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(result) } }] }));
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.end('data: {"choices":[{"delta":{"content":"fixture reply"}}]}\n\ndata: [DONE]\n\n');
       });
@@ -65,10 +75,10 @@ async function check() {
     const click = name => button(name).click();
     const visible = selector => page.locator(selector).waitFor();
     await page.goto(url);
-    await page.locator('#openFolder').click();
+    await page.locator('#chooseFirst').click();
     await page.getByLabel('项目文件夹').fill(project);
     await click('打开');
-    await click('导入项目记录');
+    await page.locator('#import').click();
     await visible('#firstRun');
     await click('模型设置');
     await page.getByLabel('对话与整理端口').fill(port);
@@ -103,6 +113,8 @@ async function check() {
     await click('创建待审摘要');
     await page.locator('#detail h3').filter({ hasText: '提炼摘要' }).waitFor();
     await click('项目记忆');
+    await visible('.shortlist [data-jump]');
+    assert.equal(await page.locator('.shortlist [data-approve]').count(), 0);
     await page.locator('#shelves [data-shelf=pending]').click();
     await click('审核摘要');
     await click('采纳记忆');
@@ -152,6 +164,23 @@ async function check() {
     await click('更新向量索引');
     await page.getByText('向量索引已更新', { exact: true }).waitFor();
     assert(embedded);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('#home').click();
+    await visible('#openFolder');
+    await page.locator('#settings').click();
+    await page.locator('#endpoints summary').click();
+    await visible('#chatPort');
+    assert.equal(await page.locator('#chatPort').inputValue(), port);
+    await click('关闭');
+    const second = join(home, 'Orion');
+    fs.mkdirSync(second);
+    fs.writeFileSync(join(second, 'AGENTS.md'), 'Run tests before deployment.\n');
+    await page.locator('#openFolder').click();
+    await page.getByLabel('项目文件夹').fill(second);
+    await click('打开');
+    await click('导入并整理');
+    await page.locator('.shortlist [data-approve]').click();
+    await visible('.moment .active');
     assert.deepEqual(errors, []);
     console.log('Workbench review, history, model settings and mobile recall passed');
   } finally {

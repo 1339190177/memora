@@ -52,3 +52,18 @@ CREATE TABLE IF NOT EXISTS english_summary(
  memory_id INTEGER PRIMARY KEY REFERENCES memory ON DELETE CASCADE,
  digest TEXT NOT NULL, translation TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS local_models(id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_sync(
+ workspace_id INTEGER PRIMARY KEY REFERENCES workspace(id),
+ minutes INTEGER NOT NULL CHECK(minutes IN (1,5,15,60)),
+ next_at INTEGER NOT NULL,
+ checked_at INTEGER, observations INTEGER, withdrawn INTEGER, failures INTEGER);
+CREATE TABLE IF NOT EXISTS mcp_activity(
+ project TEXT NOT NULL, client TEXT NOT NULL, last_call INTEGER NOT NULL,
+ PRIMARY KEY(project,client));
+CREATE TABLE IF NOT EXISTS local_weight(
+ role TEXT PRIMARY KEY, path TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS auto_brief(
+ workspace_id INTEGER PRIMARY KEY REFERENCES project_sync(workspace_id) ON DELETE CASCADE,
+ dirty INTEGER NOT NULL DEFAULT 1, completed INTEGER, failure TEXT);
+CREATE TABLE IF NOT EXISTS model_autostart(
+ role TEXT PRIMARY KEY REFERENCES local_weight(role) ON DELETE CASCADE);

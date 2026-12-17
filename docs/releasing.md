@@ -1,6 +1,6 @@
 # Releasing Memora
 
-Use a stable version such as `0.0.1`. Set the same version in `Cargo.toml`,
+Use a stable version such as `0.0.2`. Set the same version in `Cargo.toml`,
 `desktop/Cargo.toml`, and `npm/package.json`. Refresh both Cargo lockfiles with
 `cargo check` and `node desktop/cargo.mjs check` using the desktop prerequisites
 in the [README](../README.md#build-the-macos-app-from-source). Commit the manifests and locks together.
@@ -16,7 +16,7 @@ and tests an offline install. Inspect the resulting `release` artifact.
 To publish, use **one** of these paths after CI passes.
 
 - Run `gh workflow run release.yml --ref main -f publish=true` to create the tag at the workflow commit and publish the release.
-- Push a matching tag such as `v0.0.1` to run the same workflow for a specific commit.
+- Push a matching tag such as `v0.0.2` to run the same workflow for a specific commit.
 
 Only the publish job gets write access. It verifies checksums, uploads to a
 draft, then publishes the draft. Check for a partial draft before retrying a
@@ -28,7 +28,7 @@ Publish the exact GitHub tarball from a fresh directory. Keep npm credentials
 on the publishing machine. The workflow does not publish to the registry.
 
 ```sh
-version=0.0.1
+version=0.0.2
 (
   set -eu
   cd "$(mktemp -d)"

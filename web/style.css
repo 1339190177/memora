@@ -478,7 +478,9 @@ dialog select {
 }
 #toast {
   position: fixed;
-  bottom: 24px;
+  pointer-events: none;
+  width: max-content;
+  bottom: var(--bar, 64px);
   left: 50%;
   transform: translateX(-50%);
   padding: 12px 22px;

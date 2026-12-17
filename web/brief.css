@@ -124,14 +124,20 @@
   color: var(--strong);
   font-size: 14px;
 }
-.introduction p, .noActivity {
+.noActivity {
   color: var(--muted);
   font-size: 14px;
   margin: 8px 0 16px;
   line-height: 1.6;
 }
-.introduction .buttons {
-  flex-wrap: wrap;
+#endpoints {
+  margin: 12px 0;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+#endpoints summary {
+  color: var(--accent);
+  cursor: pointer;
 }
 #book {
   background: var(--read);
@@ -158,8 +164,18 @@
 #pages {
   padding: 0 calc(var(--pad) - 14px);
 }
-#pages .introduction #import {
-  margin: 0;
+#manageModels {
+  margin: 0 auto;
+  color: var(--accent);
+}
+.overview .startCard {
+  margin: 18px auto;
+}
+.overview .startCard :is(.badge, h1, .startPath) {
+  display: none;
+}
+.overview .startActions {
+  margin: 14px auto;
 }
 .note {
   padding: 20px 14px 14px;
@@ -501,4 +517,16 @@
     gap: 6px;
     grid-template-columns: auto auto 1fr;
   }
+}
+.shortlist {
+  margin: 22px 0;
+}
+.shortlist .note {
+  padding-inline: 0;
+}
+.shortlist .quickApprove {
+  color: var(--strong);
+  background: var(--wash);
+  padding: 5px 10px;
+  border-radius: 10px;
 }

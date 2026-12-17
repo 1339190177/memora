@@ -1,4 +1,5 @@
 mod native;
+mod update;
 use anyhow::Result;
 use clap::Parser;
 use gpui_kit::prelude::FluentBuilder;
@@ -23,6 +24,17 @@ struct Args {
     home: Option<PathBuf>,
     #[arg(long)]
     db: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Mode>,
+}
+
+#[derive(clap::Subcommand)]
+enum Mode {
+    /// Serve the selected project over stdio without opening a window.
+    Mcp {
+        #[arg(long, default_value = "mcp")]
+        agent: String,
+    },
 }
 
 struct Desktop {
@@ -121,6 +133,15 @@ impl Render for Desktop {
                         this.dock_open = !this.dock_open;
                         cx.notify()
                     })),
+            )
+            .child(
+                Button::new("settings")
+                    .small()
+                    .ghost()
+                    .rounded(px(18.))
+                    .icon(IconName::Settings)
+                    .tooltip("本地模型与更新")
+                    .on_click(cx.listener(|this, _, _, cx| this.script("openSettings()", cx))),
             )
             .child(
                 Button::new("theme")
@@ -248,7 +269,15 @@ fn main() -> Result<()> {
         Some(path) => path,
         None => memora::default_database(&home)?,
     };
+    if let Some(Mode::Mcp { agent }) = args.command {
+        let project = args
+            .project
+            .ok_or_else(|| anyhow::anyhow!("MCP requires --project"))?;
+        return memora::mcp::serve(memora::Center::open(db, project)?, agent);
+    }
+    let updater = std::sync::Arc::new(std::sync::Mutex::new(update::Updater::new(&home)));
     let app = Workbench::open(db.clone(), home, args.project, 0)?;
+    let models = app.models.clone();
     let url = app.url();
     std::thread::spawn(move || app.run());
     gpui_kit::application()
@@ -257,6 +286,12 @@ fn main() -> Result<()> {
             gpui_kit::init(cx);
             native::appearance(false, cx);
             gpui_kit::component::set_locale("zh-CN");
+            let cleanup = models.clone();
+            cx.on_app_quit(move |_| {
+                cleanup.lock().unwrap().stop_all();
+                async {}
+            })
+            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -281,6 +316,8 @@ fn main() -> Result<()> {
                 win.set_window_title("Memora");
                 let origin = url.split('#').next().unwrap().to_owned();
                 let (sender, events) = async_channel::unbounded::<String>();
+                let notify = sender.clone();
+                update::Updater::request(&updater, "auto", &notify);
                 let page = cx.new(|cx| {
                     let builder = wry::WebViewBuilder::new()
                         .with_url(&url)
@@ -296,13 +333,38 @@ fn main() -> Result<()> {
                 cx.new(|cx| {
                     cx.spawn_in(win, async move |this, cx| {
                         while let Ok(msg) = events.recv().await {
-                            if msg == "pick" {
+                            if let Some(action) = msg.strip_prefix("updates:") {
+                                update::Updater::request(&updater, action, &notify);
+                                let state = updater.lock().unwrap();
+                                if state.restart {
+                                    let _ = cx.update(|_, cx| cx.quit());
+                                    break;
+                                }
+                                let _ = this.update(cx, |this: &mut Desktop, cx| {
+                                    this.script(
+                                        &format!("window.showUpdate?.({})", state.state()),
+                                        cx,
+                                    )
+                                });
+                                continue;
+                            }
+                            if matches!(msg.as_str(), "pick" | "pick-model" | "pick-runtime") {
+                                let folder = msg == "pick";
                                 let picker = cx.update(|_, cx| {
                                     cx.prompt_for_paths(PathPromptOptions {
-                                        files: false,
-                                        directories: true,
+                                        files: !folder,
+                                        directories: folder,
                                         multiple: false,
-                                        prompt: Some("打开项目".into()),
+                                        prompt: Some(
+                                            if folder {
+                                                "打开项目"
+                                            } else if msg == "pick-runtime" {
+                                                "选择 llama-server"
+                                            } else {
+                                                "选择 GGUF 模型"
+                                            }
+                                            .into(),
+                                        ),
                                     })
                                 });
                                 if let Ok(picker) = picker
@@ -311,7 +373,27 @@ fn main() -> Result<()> {
                                     && let Ok(encoded) = serde_json::to_string(path)
                                 {
                                     let _ = this.update(cx, |this: &mut Desktop, cx| {
-                                        this.script(&format!("openFolder({encoded})"), cx)
+                                        match msg.as_str() {
+                                            "pick-runtime" => {
+                                                if models
+                                                    .lock()
+                                                    .unwrap()
+                                                    .select_server(path)
+                                                    .is_ok()
+                                                {
+                                                    this.script("refreshModels()", cx)
+                                                } else {
+                                                    this.script(
+                                                        "toast('请选择 llama-server 可执行文件')",
+                                                        cx,
+                                                    )
+                                                }
+                                            }
+                                            "pick-model" => {
+                                                this.script(&format!("pickWeight({encoded})"), cx)
+                                            }
+                                            _ => this.script(&format!("openFolder({encoded})"), cx),
+                                        }
                                     });
                                 }
                                 continue;

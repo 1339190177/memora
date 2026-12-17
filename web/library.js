@@ -56,7 +56,7 @@ async function refreshLibrary(known) {
   $('folders').innerHTML = projects
     .map(
       (p) =>
-        `<button data-project="${p.id}" title="${esc(p.path)}">${icon('folder')}<span><b>${esc(projectLabel(p))}</b><small>${p.available ? fmt(p.records) + ' 条记录' : '目录离线'}</small></span>${icon('right')}</button>`,
+        `<button data-project="${p.id}" title="${esc(p.path)}">${icon('folder')}<span><b>${esc(projectLabel(p))}</b><small>${p.available ? fmt(p.records) + ' 条记录' : '目录离线'}${p.sync_minutes ? ' · 每 ' + p.sync_minutes + ' 分钟同步' : ''}</small></span>${icon('right')}</button>`,
     )
     .join('');
   return browse();
@@ -76,9 +76,47 @@ function projectLabel(project) {
   }
   return project.path;
 }
+function welcome() {
+  $('feed').innerHTML = `<section class="startCard">
+    <img src="/memora.svg" width="72" height="72" alt="">
+    <h1>从一个项目开始</h1>
+    <p>把编程会话里的决定，整理成可复用的项目记忆。</p>
+    <div class="startActions">
+      <button class="primary" id="chooseFirst">${icon('folder')}打开文件夹</button>
+      <button class="secondary" id="recentFolders">${icon('clock')}查找最近项目</button>
+    </div>
+    <div id="recentList" aria-live="polite"></div>
+    <small>${icon('lock')}查找时只读取本机会话首行。打开项目不会自动导入。</small>
+  </section>`;
+  $('chooseFirst').onclick = pickFolder;
+  $('recentFolders').onclick = async (e) => {
+    const button = e.currentTarget, list = $('recentList');
+    button.disabled = true;
+    list.textContent = '正在查找最近使用的项目…';
+    try {
+      const { folders } = await api('recent_projects');
+      list.innerHTML = folders.map((f, i) =>
+        `<button data-folder="${i}">${agentIcon(f.agent)}<span><b>${esc(f.name)}</b><small>${esc(f.path)}</small></span>${actor(f.agent)}${icon('right')}</button>`,
+      ).join('') || '没有找到可打开的最近项目。可以直接选择项目文件夹。';
+      list.onclick = (event) => {
+        const row = event.target.closest('[data-folder]');
+        if (row) openFolder(folders[row.dataset.folder].path);
+      };
+    } catch (err) {
+      list.textContent = err.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
 async function browse() {
   const seq = ++feedSeq,
     search = $('findAll').value.trim();
+  $('library').classList.toggle('welcome', !projects.length);
+  if (!projects.length) {
+    $('moreRows').hidden = true;
+    return welcome();
+  }
   const { items, more } = await api('browse', { filter: view, search, offset: pageOffset });
   if (seq !== feedSeq) return;
   if (!items.length && pageOffset) {
@@ -91,11 +129,7 @@ async function browse() {
   $('rowCount').textContent = `${pageOffset + 1} – ${pageOffset + items.length}`;
   $('feed').scrollTop = 0;
   if (!items.length) {
-    const noProjects = !projects.length;
-    $('feed').innerHTML = noProjects
-      ? empty('folder', '打开你的第一个项目', '打开文件夹后，再选择导入该项目的规则和 Agent 会话。') +
-        `<button class="primary" id="chooseFirst">打开文件夹</button>`
-      : search
+    $('feed').innerHTML = search
         ? empty('search', '没有匹配的记忆', '试试其他关键词或切换到全部记录。')
         : view === 'personal'
           ? empty('star', '还没有收藏', '在项目知识库中收藏已采纳的规则，即可在这里跨项目查看。')
@@ -103,7 +137,6 @@ async function browse() {
             ? empty('star', '还没有提炼摘要', '进入项目导入记录并整理，或直接浏览已导入的记录。') +
               `<button id="seeAll" class="secondary">查看全部记录</button>`
             : empty('inbox', '没有符合条件的记录', '打开项目可以导入或更新本机记录。');
-    if ($('chooseFirst')) $('chooseFirst').onclick = pickFolder;
     if ($('seeAll')) $('seeAll').onclick = () => setView('records');
     return;
   }
@@ -183,6 +216,7 @@ async function startWorkspace() {
     shelf = focus.state === 'active' ? 'active' : focus.conflict ? 'conflict' : 'pending';
   }
   await showBrief();
+  syncStatus().catch(showError);
   if (!focus) return;
   const row = document.querySelector(`[data-note="${focus.id}"]`);
   if (row) {

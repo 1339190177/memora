@@ -1,0 +1,85 @@
+#connections {
+  width: 100%;
+  margin: 3px 0 8px;
+  background: var(--wash);
+  color: var(--strong);
+  gap: 8px;
+}
+#syncDot {
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  border-radius: 50%;
+}
+#syncDot.failed { background: var(--danger); }
+dialog:has(.connectPanel) { width: min(530px, 94vw); max-height: 90dvh; overflow: auto; }
+.connectPanel { font-size: 14px; }
+.connectPanel .meta { margin-top: 5px; overflow-wrap: anywhere; }
+.setupHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 16px 0 8px;
+  flex-wrap: wrap;
+}
+.setupHead b { font-size: 16px; }
+.connectPanel small, .connectPanel p {
+  color: var(--muted);
+  line-height: 1.55;
+  font-size: 13px;
+}
+.connectPanel p { margin: 10px 0 3px; }
+.connectPanel .choices {
+  display: flex;
+  padding: 4px;
+  background: var(--line);
+  border-radius: 14px;
+}
+.choices button {
+  flex: 1;
+  padding: 9px 3px;
+  color: var(--muted);
+  font-size: 13px;
+  gap: 6px;
+}
+.choices button[aria-pressed=true] {
+  background: var(--read);
+  box-shadow: 0 2px 5px #10204016;
+  color: var(--strong);
+}
+#clientSetup details { margin: 10px 0; }
+#clientSetup summary, #checkClient { cursor: pointer; color: var(--accent); font-size: 13px; }
+#clientSetup pre {
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 12px;
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+@media (max-width: 760px) {
+  #connections { width: 32px; padding: 5px; margin: 0; font-size: 0; gap: 0; }
+  #syncDot { flex: none; }
+}
+@media (max-width: 470px) {
+  .connectPanel .choices button { font-size: 12px; }
+  #clients .agent { display: none; }
+}
+#settingsPanel #roles { margin-top: 20px; }
+.localFile { display: block; overflow-wrap: anywhere; line-height: 1.6; }
+#settingsPanel .buttons { margin: 14px 0; flex-wrap: wrap; }
+#weightPath {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  width: 100%;
+  border-radius: 10px;
+  font-size: 13px;
+  padding: 10px 12px;
+  margin-top: 12px;
+}
+#desktopUpdate { border-top: 1px solid var(--line); margin-top: 18px; }
+#settingsPanel small .icon { width: 14px; vertical-align: middle; }
+#autoStatus { display: block; margin-top: 6px; }
+#openModels { color: var(--accent); font-size: 13px; }

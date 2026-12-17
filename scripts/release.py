@@ -87,6 +87,8 @@ def desktop(target):
         shutil.copyfile("LICENSE", contents / "Resources/LICENSE")
         subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
         subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
+        subprocess.run([sys.executable, "scripts/check_mcp.py", "target/release/memora", str(exe)],
+                       check=True, timeout=90)
         with zipfile.ZipFile(DIST / f"Memora-{VERSION}-{target}.zip", "x", zipfile.ZIP_DEFLATED) as z:
             for entry in ["MacOS/Memora", "Info.plist", "Resources/Memora.icns",
                           "Resources/LICENSE", "_CodeSignature/CodeResources"]:

@@ -31,3 +31,6 @@ pub fn default_database(home: &std::path::Path) -> std::io::Result<std::path::Pa
 
 #[cfg(feature = "local-model")]
 pub mod reflection;
+
+#[cfg(feature = "cli")]
+pub mod mcp;

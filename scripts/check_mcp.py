@@ -6,13 +6,13 @@ import sys
 import tempfile
 
 
-def run(binary, root):
+def run(binary, root, server=None):
     base = [binary, "--db", str(root / "test.db"), "--project", str(root)]
     def cli(*args):
         return json.loads(subprocess.check_output([*base, *map(str, args)]))
 
     def client(agent):
-        proc = subprocess.Popen([*base, "mcp", "--agent", agent], stdin=subprocess.PIPE,
+        proc = subprocess.Popen([server or binary, *base[1:], "mcp", "--agent", agent], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, text=True)
 
         def send(method, params, seq=None):
@@ -71,5 +71,6 @@ def run(binary, root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
-        run(sys.argv[1] if len(sys.argv) > 1 else "target/debug/memora", pathlib.Path(folder))
+        run(sys.argv[1] if len(sys.argv) > 1 else "target/debug/memora", pathlib.Path(folder),
+            sys.argv[2] if len(sys.argv) > 2 else None)
     print("Seven tools, two clients, review and revocation passed")
