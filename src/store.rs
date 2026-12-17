@@ -8,7 +8,7 @@ pub struct Center {
     pub(crate) db: Connection,
     pub(crate) project: String,
 }
-fn name<T: Serialize>(v: T) -> String {
+pub(crate) fn name<T: Serialize>(v: T) -> String {
     serde_json::to_string(&v)
         .unwrap()
         .trim_matches('"')
@@ -21,13 +21,14 @@ fn decode<T: DeserializeOwned>(r: &Row, col: usize) -> rusqlite::Result<T> {
     })
 }
 
-const READ:&str="WITH scoped AS (
+pub(crate) const SCOPED: &str = "WITH scoped AS (
  SELECT *,CASE
  WHEN state IN ('active','pending') AND (sources=0 OR missing_support) THEN 'stale'
  WHEN state IN ('active','pending') AND valid_until<=?2 THEN 'expired'
  ELSE state END AS status FROM supported_memory WHERE project=?1
-) SELECT id,kind,content,topic,status,observed_at,valid_from,valid_until,replaces,sources FROM scoped ";
-fn memory(r: &Row) -> rusqlite::Result<Memory> {
+) ";
+const READ: &str = "SELECT id,kind,content,topic,status,observed_at,valid_from,valid_until,replaces,sources FROM scoped ";
+pub(crate) fn memory(r: &Row) -> rusqlite::Result<Memory> {
     Ok(Memory {
         id: r.get(0)?,
         kind: decode(r, 1)?,
@@ -43,7 +44,7 @@ fn memory(r: &Row) -> rusqlite::Result<Memory> {
 }
 fn get(db: &Connection, project: &str, id: i64, now: i64) -> Result<Memory> {
     Ok(db.query_row(
-        &format!("{READ} WHERE id=?3"),
+        &format!("{SCOPED}{READ} WHERE id=?3"),
         params![project, now, id],
         memory,
     )?)
@@ -52,7 +53,7 @@ fn owner(db: &Connection, project: &str, m: &Memory, now: i64) -> Result<Option<
     if let Some(topic) = &m.topic {
         return Ok(db
             .query_row(
-                &format!("{READ} WHERE topic=?3 AND status='active'"),
+                &format!("{SCOPED}{READ} WHERE topic=?3 AND status='active'"),
                 params![project, now, topic],
                 memory,
             )
@@ -219,10 +220,10 @@ impl Center {
         let filter = " (?3 IS NULL OR status=?3) ";
         let stmt = if q.is_some() {
             format!(
-                "{READ} JOIN terms ON terms.rowid=scoped.id WHERE {filter} AND terms MATCH ?4 ORDER BY bm25(terms),id DESC LIMIT ?5"
+                "{SCOPED}{READ} JOIN terms ON terms.rowid=scoped.id WHERE {filter} AND terms MATCH ?4 ORDER BY bm25(terms),id DESC LIMIT ?5"
             )
         } else {
-            format!("{READ} WHERE {filter} AND ?4 IS NULL ORDER BY id DESC LIMIT ?5")
+            format!("{SCOPED}{READ} WHERE {filter} AND ?4 IS NULL ORDER BY id DESC LIMIT ?5")
         };
         Ok(self
             .db

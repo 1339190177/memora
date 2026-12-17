@@ -87,6 +87,12 @@ enum Command {
         kind: Kind,
     },
     Reindex,
+    /// Open Review Inbox and Context Lab on loopback.
+    #[cfg(feature = "web")]
+    Web {
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+    },
     /// Serve project-scoped MCP over stdio. No scan or approval tools.
     Mcp {
         #[arg(long, default_value = "mcp")]
@@ -112,15 +118,7 @@ fn main() -> Result<()> {
     let db = if let Some(path) = args.db {
         path
     } else {
-        let dir = home.join(".local/share/memora");
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.recursive(true).create(&dir)?;
-        dir.join("center.sqlite3")
+        memora::default_database(&home)?
     };
     let mut center = Center::open(&db, &args.project)?;
     let t = now();
@@ -171,6 +169,13 @@ fn main() -> Result<()> {
             observations,
             kind,
         } => output(center.distill("local", observations, content, kind, t)?),
+        #[cfg(feature = "web")]
+        Command::Web { port } => {
+            let app = memora::web::Workbench::bind(center, port)?;
+            println!("{}", app.url());
+            app.run();
+            Ok(())
+        }
         Command::Reindex => center.reindex(),
         Command::Mcp { agent } => mcp::serve(center, agent),
     }

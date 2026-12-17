@@ -5,7 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
-default = ["cli"]
+default = ["cli","web"]
+web = ["dep:tiny_http","dep:getrandom"]
 cli = ["dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
 
 [[bin]]
@@ -14,6 +15,8 @@ required-features = ["cli"]
 
 [dependencies]
 anyhow = "1"
+tiny_http = {version="0.12", optional=true}
+getrandom = {version="0.4", optional=true}
 blake3 = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

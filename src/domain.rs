@@ -94,7 +94,8 @@ pub enum State {
     Stale,
     Expired,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum Review {
     Approve,
@@ -115,6 +116,9 @@ pub struct Memory {
     pub sources: usize,
 }
 impl Memory {
+    pub(crate) fn context_line(&self) -> String {
+        format!("[#{}] {}\n", self.id, self.content)
+    }
     pub(crate) fn transition(&self, action: Review, current: Option<i64>) -> Result<State> {
         use State::*;
         match (self.state, action) {
@@ -159,12 +163,36 @@ pub struct Context {
     pub bytes: usize,
 }
 impl Context {
+    /// Project what would fit if the named pending hits were also eligible.
+    /// Only the local reviewer can supply a trial set. This is not a review operation.
+    #[cfg(feature = "web")]
+    pub(crate) fn trial(active: &[Memory], mixed: &[Memory], ids: &[i64], budget: usize) -> Self {
+        let mut simulation = Vec::new();
+        for hit in mixed {
+            if hit.state == State::Active || (hit.state == State::Pending && ids.contains(&hit.id))
+            {
+                let mut candidate = hit.clone();
+                candidate.state = State::Active;
+                simulation.push(candidate);
+            }
+        }
+        // Active hits beyond the first mixed page still compete for the budget.
+        simulation.extend(
+            active
+                .iter()
+                .filter(|hit| !mixed.iter().any(|m| m.id == hit.id))
+                .cloned(),
+        );
+        simulation.truncate(100);
+        Self::assemble(&simulation, budget)
+    }
+
     pub fn assemble(hits: &[Memory], budget: usize) -> Self {
         let mut text = String::new();
         let mut selected = vec![];
         let mut over_budget = vec![];
         for m in hits.iter().filter(|m| m.state == State::Active) {
-            let line = format!("[#{}] {}\n", m.id, m.content);
+            let line = m.context_line();
             if text.len() + line.len() > budget {
                 over_budget.push(m.id);
                 continue;
