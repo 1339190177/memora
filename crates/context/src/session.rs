@@ -82,7 +82,7 @@ fn session_name(agent: &str, path: &str, position: &str) -> String {
     }
 }
 
-fn excerpt(content: &str, q: &str) -> String {
+pub(crate) fn excerpt(content: &str, q: &str) -> String {
     let lower = content.to_ascii_lowercase();
     let pos = q
         .split_whitespace()
@@ -108,10 +108,30 @@ impl ContextEngine<'_> {
     /// Search conversations only. Keep every occurrence, including repeated text
     /// across sessions. A missing model never drops exact keyword matches.
     pub fn search_sessions(&self, request: &SessionQuery<'_>, now: i64) -> Result<SessionPage> {
+        let mut page = self.session_candidates(request, now, request.query.trim(), true)?;
+        for hit in &mut page.items {
+            hit.content = excerpt(&hit.content, request.query.trim());
+        }
+        Ok(page)
+    }
+
+    pub(crate) fn session_candidates(
+        &self,
+        request: &SessionQuery<'_>,
+        now: i64,
+        keywords: &str,
+        semantic: bool,
+    ) -> Result<SessionPage> {
         ensure!((1..=100).contains(&request.limit), "limit must be 1..100");
         let q = request.query.trim();
-        let terms = (!q.is_empty()).then(|| query(q)).transpose()?;
-        let (mode, dense) = self.history_neighbors(q, now);
+        let terms = (!keywords.is_empty())
+            .then(|| query(keywords))
+            .transpose()?;
+        let (mode, dense) = if semantic {
+            self.history_neighbors(q, now)
+        } else {
+            (RetrievalMode::Lexical, Default::default())
+        };
         let encoded = serde_json::to_string(&dense)?;
         // Page over evidence IDs, not message bodies. Fetch visibility and content
         // only for that page. The count survives an offset past the last match.
@@ -169,7 +189,7 @@ impl ContextEngine<'_> {
                 session,
                 role: r.get(5)?,
                 event_time: r.get(6)?,
-                content: excerpt(&r.get::<_, String>(7)?, q),
+                content: r.get(7)?,
                 state: serde_json::from_value(r.get::<_, String>(8)?.into())?,
                 kind: serde_json::from_value(r.get::<_, String>(9)?.into())?,
                 similarity: r.get(10)?,

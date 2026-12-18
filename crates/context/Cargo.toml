@@ -7,9 +7,11 @@ publish = false
 
 [features]
 default = []
-local-model = ["memora-memory/local-model", "dep:ureq"]
+code = ["dep:memora-code"]
+local-model = ["memora-code?/local-model", "memora-memory/local-model", "dep:ureq"]
 
 [dependencies]
+memora-code = { path = "../code", optional = true }
 memora-memory = { path = "../memory" }
 anyhow = "1"
 ureq = { version="3.5", default-features=false, features=["json"], optional=true }

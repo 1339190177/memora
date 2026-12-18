@@ -8,7 +8,7 @@ use memora_memory::{
 use rusqlite::{Connection, params};
 use std::collections::{BTreeSet, HashMap};
 
-fn terms(s: &str) -> BTreeSet<String> {
+pub(crate) fn terms(s: &str) -> BTreeSet<String> {
     let mut words = BTreeSet::new();
     let mut latin = String::new();
     let mut prev = None;

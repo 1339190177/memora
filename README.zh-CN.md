@@ -215,6 +215,18 @@ memora --project . inbox --limit 5
 - `distill "结论" ID1 ID2` 从导入记录创建摘要。`store "结论" --kind decision --topic storage.engine` 提交独立候选，`--replaces ID` 指明替代目标。`--valid-until` 使用 Unix 秒。
 - `review ID approve` 批准整条正文，`reject` 拒绝候选，`revoke` 撤回已批准项。优先审核简短摘要。`reindex` 由全库的正文重建检索索引。
 
+### 查找代码和历史决策
+
+在 Git 项目根目录执行。先用 `memora scan` 导入本项目的会话。代码索引只读取已跟踪文件，文件改动后重新运行会复用未变的索引。
+
+```sh
+memora code-index
+memora code "ContextEngine::simulate"
+memora code "桌面端跨页合并为什么漏掉证据" --history
+```
+
+结果包含定义行号、代码片段、调用名和可能的调用方。`--history` 会显示未审核的本地会话和引用位置，可用 `memora session <occurrence>` 复核。源码索引仅用于本地查询。启用本机模型后，可运行 `memora code-index --embed` 和 `memora embed --history` 分别构建代码与会话向量。查询时可用 `--lexical` 关闭模型调用。详见[检索评测](eval/README.md)。
+
 ### 从源码运行 macOS 桌面端
 
 若从源码启动桌面端，请在仓库根目录运行以下命令。

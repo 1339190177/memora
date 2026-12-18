@@ -213,6 +213,12 @@ Memora is an early prototype. It supports selected local formats from Codex, Cla
 
 The CLI defaults to the current directory for project commands. Use `--db` before the subcommand to select another private database.
 
+### Look up code and past decisions
+
+Run `memora code-index` in a Git project to index tracked Rust, JavaScript, TypeScript, JSX, TSX and Python files. Repeat after edits. Use `memora code "ContextEngine::simulate"` to locate a definition and possible callers. Callers are matched by name. After `memora scan`, try `memora code "why did selection lose items across pages" --history` to include local messages and source references. This can include unreviewed material. Neither command exposes source or conversation search over MCP.
+
+For local semantic search, use `memora code-index --embed` and `memora embed --history`. Use `--lexical` on a code query to skip model calls. See the [retrieval evaluation](eval/README.md).
+
 ### Build the macOS app from source
 
 The desktop app draws the workbench natively with GPUI, using the same copy, layout, and loopback API as the browser, and keeps Pero's native ChatPanel. Building it from source requires Node.js and local checkouts of [Pero](https://github.com/phodal/pero) and [GPUI Kit](https://github.com/longbridge/gpui-kit). The CLI and browser build independently.

@@ -18,7 +18,7 @@ struct Response {
     model: String,
     data: Vec<Row>,
 }
-struct Unit(Vec<f32>);
+pub struct Unit(Vec<f32>);
 impl Unit {
     fn new(mut values: Vec<f32>) -> Result<Self> {
         let norm = values.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -31,10 +31,10 @@ impl Unit {
         }
         Ok(Self(values))
     }
-    fn bytes(&self) -> Vec<u8> {
+    pub fn bytes(&self) -> Vec<u8> {
         self.0.iter().flat_map(|x| x.to_le_bytes()).collect()
     }
-    fn similarity(&self, blob: &[u8]) -> Option<f32> {
+    pub fn similarity(&self, blob: &[u8]) -> Option<f32> {
         if blob.len() != DIM * 4 {
             return None;
         }
@@ -55,7 +55,7 @@ pub fn client(timeout: u64) -> ureq::Agent {
         .build()
         .new_agent()
 }
-fn encode(agent: &ureq::Agent, port: u16, texts: &[&str]) -> Result<Vec<Unit>> {
+pub fn encode(agent: &ureq::Agent, port: u16, texts: &[&str]) -> Result<Vec<Unit>> {
     let mut response: Response = agent
         .post(format!("http://127.0.0.1:{port}/v1/embeddings"))
         .send_json(serde_json::json!({"model":MODEL,"input":texts}))?

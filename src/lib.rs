@@ -58,3 +58,6 @@ pub fn default_database(home: &std::path::Path) -> std::io::Result<std::path::Pa
 
 #[cfg(feature = "cli")]
 pub mod mcp;
+
+#[cfg(feature = "code")]
+pub use memora_context::code;

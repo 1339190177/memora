@@ -21,17 +21,18 @@ flowchart LR
     L --> J
 ```
 
-## 两个核心 crate 和宿主
+## 核心 crate 和宿主
 
-依赖方向为 `memora → memora-context → memora-memory`。宿主也直接调用 `memora-memory` 完成写操作。三者共用一个项目绑定和一个 SQLite 连接。桌面应用继续独立构建。
+宿主 `memora` 调用 `memora-context` 和 `memora-memory`。启用 `code` 后，Context Engine 还会调用 `memora-code`。代码索引复用记忆库的敏感内容过滤和可选本机向量客户端。它们按项目共用 SQLite 连接，桌面应用继续独立构建。
 
 | 层 | 职责 | 对外入口 |
 |---|---|---|
 | [memora-memory](../crates/memory/src/lib.rs) | [采集](../crates/memory/src/collect.rs)、[领域规则](../crates/memory/src/domain.rs)、[证据与审核](../crates/memory/src/store.rs)、可选的本机整理和索引 | `MemoryStore` |
+| [memora-code](../crates/code/src/lib.rs) | [语法解析](../crates/code/src/parse.rs)、增量索引、[符号与调用搜索](../crates/code/src/search.rs) | `CodeIndex` |
 | [memora-context](../crates/context/src/lib.rs) | 只读检索、排序、[字节预算](../crates/context/src/context.rs)、命中解释、试算和[历史会话](../crates/context/src/session.rs) | `ContextEngine::for_store(&store)` |
 | [memora](../src/lib.rs) | 兼容原有 `Center`，绑定时间、项目、MCP 权限和 UI 协议 | [CLI](../src/main.rs)、[MCP](../src/mcp.rs)、[工作台](../src/web.rs) |
 
-两个核心 crate 默认都无 UI、MCP 和模型服务依赖。启用 `memora-context/local-model` 时复用记忆库里的向量和本机配置。浏览器和 GPUI 通过相同的工作台命令读取结果。将来拆出记忆 UI 时，可以保留这套命令，单独移动视图与交互状态。
+核心 crate 默认都无 UI、MCP 和模型服务依赖。启用 `memora-context/local-model` 时复用记忆库里的向量和本机配置。浏览器和 GPUI 通过相同的工作台命令读取结果。将来拆出记忆 UI 时，可以保留这套命令，单独移动视图与交互状态。
 
 ### 任务上下文
 
@@ -44,6 +45,14 @@ flowchart LR
 资料库的「历史会话」和 `memora sessions` 在当前项目已导入的用户、助手消息中查找，包含未采纳的消息。关键词命中优先，`embed --history` 后还可以按向量补充已索引的待审和有效记录。向量服务离线时保留关键词结果。查询按消息出现的位置分页，默认 20 条，最多 100 条。正文相同的消息共享记忆 ID，仍可在不同会话中分别定位。
 
 `memora session <occurrence>` 默认展示命中前 3 条、后 4 条，并补充窗口之外较晚的最后两条，便于核实后续修正。每侧最多 32 条。这里的顺序只涵盖导入且来源仍有效的文本。JSONL 按文件内字节位置排序，OpenCode 按会话 ID 分组后按时间与分片排序。`occurrence` 是当前数据库里的证据行号，适合临时跳转，重建数据库后应重新查询。来源撤回后无法继续打开。MCP 没有历史查询接口，人工批准单条消息仍会使该条正文可供 Agent 召回。
+
+### 代码结构与会话关联
+
+`code-index` 显式索引当前 Git 工作树中已跟踪的 Rust、JS、TS、JSX、TSX 与 Python 文件，包括已跟踪文件的未提交修改。跳过符号链接、超过 1 MiB 的文件和非 UTF-8 源码。按文件内容摘要复用未变记录，变更或移除时在同一事务中删除旧符号与全文记录。代码索引独立于记忆审核，工作台同步不会隐式索引代码。数据库含源码片段和检索词，应按私有资料保护。
+
+Tree-sitter 提取定义、限定名、行区间和显式调用名。调用方按同一项目中的名字匹配，未做跨模块类型推导或重载解析。初排结合精确名称、FTS5 和可选向量排名。返回前复核文件摘要，已变更的候选会进入 `stale`，需重新索引。索引只覆盖定义内的文本，长定义全文最多索引 16,000 字符，向量使用开头 1,100 字符。
+
+[代码与历史关联](../crates/context/src/code.rs)由 `code --history` 显式开启。仅当消息片段和任务相关，且引用的路径与行号能映射到项目内的定义时，才增加该定义的分数。文件名缩写需要在项目里唯一才能回查子目录。每个引用带有消息位置与行号，可用 `session` 复核。历史行号可能因代码演进而漂移，不能保证仍是同一个符号。代码与会话查询只提供给本地 CLI 和受信任 Rust 宿主，不进入 MCP 的自动召回。
 
 ## 采集契约
 

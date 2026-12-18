@@ -43,6 +43,24 @@ enum Command {
     },
     /// Show live source and distinct memory counts by agent.
     Sources,
+    /// Index tracked source files in the current Git working tree.
+    CodeIndex {
+        /// Also compute vectors with the configured local embedding model.
+        #[arg(long)]
+        embed: bool,
+    },
+    /// Find definitions, call sites and optional local conversation evidence.
+    Code {
+        query: String,
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+        /// Search local conversations as well, including unreviewed messages.
+        #[arg(long)]
+        history: bool,
+        /// Disable code vector search.
+        #[arg(long)]
+        lexical: bool,
+    },
     /// Local inspection includes historical and pending records.
     Search {
         query: String,
@@ -201,6 +219,21 @@ fn main() -> Result<()> {
             output(center.scan(&home, archives, now())?)?;
             std::thread::sleep(Duration::from_secs(seconds));
         },
+        Command::CodeIndex { embed } => {
+            let engine = center.engine();
+            let index = engine.code_index();
+            let mut report = index.refresh()?;
+            if embed {
+                report.embedded = index.embed()?;
+            }
+            output(report)
+        }
+        Command::Code {
+            query,
+            limit,
+            history,
+            lexical,
+        } => output(center.engine().code(&query, limit, !lexical, history, t)?),
         Command::Search {
             query,
             limit,
