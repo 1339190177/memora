@@ -5,15 +5,17 @@ use crate::{
     session::{SessionHit, SessionQuery},
 };
 use anyhow::{Result, ensure};
+#[cfg(feature = "local-model")]
+pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
 use memora_code::{CodeIndex, Hint, Results};
-pub use memora_code::{Hit, Location, Report};
+pub use memora_code::{Hit, Location, Report, Results as CodeResults, TrackedTree};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
 #[cfg(feature = "local-model")]
 mod rank;
 #[cfg(feature = "local-model")]
-pub use rank::Ranking;
+pub use rank::{Ranking, RerankPolicy};
 
 #[derive(Serialize)]
 pub struct CodeContext {
@@ -29,6 +31,7 @@ pub struct CodeOptions {
     pub semantic: bool,
     pub history: bool,
     pub expand: bool,
+    pub modules: bool,
 }
 impl ContextEngine<'_> {
     pub fn code_index(&self) -> CodeIndex<'_> {
@@ -49,6 +52,7 @@ impl ContextEngine<'_> {
                 semantic,
                 history,
                 expand: true,
+                modules: false,
             },
             now,
         )
@@ -60,11 +64,27 @@ impl ContextEngine<'_> {
         options: CodeOptions,
         now: i64,
     ) -> Result<CodeContext> {
+        self.code_internal(query, options, now, false)
+    }
+
+    #[cfg(feature = "local-model")]
+    pub fn code_refined(&self, query: &str, options: CodeOptions, now: i64) -> Result<CodeContext> {
+        self.code_internal(query, options, now, true)
+    }
+
+    fn code_internal(
+        &self,
+        query: &str,
+        options: CodeOptions,
+        now: i64,
+        _refine: bool,
+    ) -> Result<CodeContext> {
         let CodeOptions {
             limit,
             semantic,
             history,
             expand,
+            modules,
         } = options;
         ensure!(
             !query.trim().is_empty() && query.len() <= 4096 && (1..=50).contains(&limit),
@@ -118,10 +138,13 @@ impl ContextEngine<'_> {
                 hit
             })
             .collect();
-        let results = self
+        let index = self
             .code_index()
             .with_expansion(expand)
-            .search(query, limit, semantic, &hints)?;
+            .with_modules(modules);
+        #[cfg(feature = "local-model")]
+        let index = index.with_refinement(_refine);
+        let results = index.search(query, limit, semantic, &hints)?;
         Ok(CodeContext {
             results,
             history,

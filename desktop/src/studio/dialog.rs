@@ -253,6 +253,12 @@ impl Studio {
             .map(|row| row.2)
             .unwrap_or("");
         let mut controls = theme::v(8.).child(theme::muted(blurb, p));
+        if role == "embed" {
+            controls = controls.child(theme::muted(
+                "由 Memora 启动后，会自动为最近打开的 Git 项目补齐代码向量。外部服务仅供手动使用。",
+                p,
+            ));
+        }
         if let Some(item) = item {
             let online = item["online"].as_str().map(str::to_owned);
             let owned = item["owned"].as_bool().unwrap_or(false);
@@ -385,7 +391,7 @@ impl Studio {
             let report = describe_models(&self.model_status);
             body = body.child(
                 theme::v(8.)
-                    .child(theme::muted("同一数据库的项目共用这些设置。仅连接 127.0.0.1，请使用可信的离线服务。后台自动整理只使用由 Memora 启动的 18884 端口服务。", p))
+                    .child(theme::muted("同一数据库共用设置。仅连接 127.0.0.1，请使用可信的离线服务。自动整理和代码向量只使用 Memora 启动的服务，端口分别为 18884 和 18885。", p))
                     .child(theme::muted("对话与整理端口", p))
                     .child(theme::search_box(&self.chat_port, "filter", p))
                     .child(theme::muted("对话模型 ID", p))

@@ -67,6 +67,29 @@
   font-size: 13px;
   color: var(--muted);
 }
+#codeIndex {
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 4px 7px 8px;
+  font-variant-numeric: tabular-nums;
+  width: 100%;
+}
+#codeStatus {
+  white-space: pre-line;
+}
+#codeProgress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 6px;
+  border: 0;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--line);
+  accent-color: var(--accent);
+}
+#codeProgress::-webkit-progress-bar { background: var(--line); }
+#codeProgress::-webkit-progress-value { background: var(--accent); }
 #stats summary {
   gap: 6px;
   padding: 10px 0;
@@ -354,6 +377,12 @@
   #model button .icon {
     display: none;
   }
+  #codeStatus {
+    white-space: normal;
+  }
+  #codeIndex {
+    padding: 2px 6px;
+  }
   #modelStatus {
     width: 100%;
     text-align: left;
@@ -529,4 +558,42 @@
   background: var(--wash);
   padding: 5px 10px;
   border-radius: 10px;
+}
+
+dialog:has(#codeForm) {
+  width: min(740px, 94vw);
+  max-height: 90dvh;
+  overflow: auto;
+}
+#codeForm .search {
+  flex: 1;
+  min-width: 0;
+}
+#codeHits {
+  max-height: 50dvh;
+  overflow: auto;
+}
+#codeHits details {
+  border-top: 1px solid var(--line);
+}
+#codeHits summary {
+  padding: 10px 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, monospace;
+}
+#codeHits summary span {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+#codeHits pre {
+  margin: 0 0 10px;
+  padding: 12px;
+  overflow: auto;
+  background: var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.6;
 }

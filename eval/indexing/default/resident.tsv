@@ -1,0 +1,5 @@
+entry	n	same_order	first_sync_ms	end_p50_ms	end_p95_ms	scan_p50_ms	scan_p95_ms	dot_p50_ms	dot_p95_ms	merge_p50_ms	merge_p95_ms
+mcp_stream	100	100	0	122.3	163.8	34.05	44.24	0	0	0	0
+mcp_matrix	100	100	30.443	89.4	115.3	3.01	4.52	1.18	1.29	1.73	3.09
+web_matrix	100	100	34.061	88.1	116.6	3.05	4.64	1.18	1.26	1.73	3.06
+web_stream	100	100	0	121.15	151.7	33.93	41.87	0	0	0	0

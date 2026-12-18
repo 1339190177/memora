@@ -1,0 +1,8 @@
+run	tag	before	after	added
+bothA	previous_lexical	8	8	0
+bothA	previous_default	8	478	470
+bothA	previous_repeat	478	491	13
+bothB	holdout_lexical	8	8	0
+bothB	holdout_default	8	324	316
+bothB	holdout_repeat	324	334	10
+load	holdout_after_load	256	477	221

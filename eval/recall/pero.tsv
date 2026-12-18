@@ -1,0 +1,21 @@
+path	symbol	query	line
+crates/pero-agent-ui/src/agent_metro_map.rs	pick	在下列代码中，什么地方会导致弹出栈的长度增加（pop_n）？	520
+crates/pero-agent-ui/src/context_map_mark.rs	mix	Where is the behavior of clamping a value to the range [0, 1] implemented, given that a value is passed to a function and the function's return value is then used in a calculation with another value in the same range?	157
+crates/pero-agent-ui/src/handoff_relay.rs	name_line	在什么地方实现了动画效果？当用户打开某个特定页面时，页面中某些元素会出现渐变的颜色效果。	739
+crates/pero-agent-ui/src/agent_ledger.rs	act_button	Where is the hover button behavior implemented, including the relevant feature and an observable condition or side effect, when the button is hovered over in the gallery context and the agent ledger state is updated accordingly?	919
+crates/pero-agent-ui/src/root_cause_tree_draw.rs	bend	在实现曲线弯道的算法中，什么地方计算了弯道的长度（len）？	195
+crates/pero-agent-ui/src/fallback_chain_draw.rs	skin	Where is the behavior implemented that sets the color of 'ink' when the 'clean' parameter is true or false, and the color is different in both cases, resulting in a different visual effect being observed in the UI when 'ink' is used to draw something on the screen?	37
+crates/pero-agent-ui/src/tool_calls_network_view.rs	sort_head	当用户鼠标悬浮在某个排序选项上时，会触发什么行为？	261
+crates/pero-runtime/src/compute/locked_script.rs	stage	Where is the behavior implemented that checks if an input matches its admitted digest, and what is the observable condition or side effect of this behavior?	214
+crates/pero-ui/src/paper_workspace/pcgym_environment.rs	inspect_pcgym_environment	在 PCGym 环境检查中，何时将错误信息设置为不可用状态？	112
+packages/notebook/src/notebook-print.ts	parsePrintSettings	Where is the default print settings fallback value created when the provided value is invalid or missing, and what is the relevant feature or condition that triggers this creation?	22
+packages/app-sdk/src/host-client/core.ts	createAppEventHub	当应用程序事件中心的订阅函数被调用时，哪个部分会将回调函数从事件的监听集合中移除？	148
+crates/pero-ui/src/workspace_draft_upload.rs	record_workspace_draft_edit	Where is the behavior implemented that prevents a draft from being recorded if its source does not originate from a file, and what observable condition or side effect is this behavior based on?	56
+apps/notebook/backend/workspace.py	parse	在处理物料数据时，什么地方会检查物料数据的层级深度是否超过限制？	98
+crates/pero-ui/src/chat_dock_view.rs	dock_header	Where is the behavior implemented that determines the title of the dock header based on the active chat, and what is the observable condition or side effect of this behavior?	318
+crates/pero-agent-ui/src/context_compaction_mark.rs	tool_svg	在工具图标生成函数中，何时将图标设置为EDIT？	276
+apps/notebook/backend/mixture.py	parse_mixture_preparation	Where is the behavior implemented that checks if the 'recordedAt' timestamp matches the required UTC format?	104
+crates/pero-agent-ui/src/approval_gates.rs	page	在以下代码中，什么地方会改变 `self.pick` 的值？	288
+crates/pero-host/src/app_canvas.rs	request	Where is the error handling for a response status code that is not a success implemented?	59
+crates/pero-agent-ui/src/agent_monitor.rs	settled	在处理 AgentMonitorState 时，哪个部分负责将未完成的步骤反转排序后添加到结果中？	890
+crates/pero-agent-ui/src/timesplit.rs	sheen	Where is the color transition from peak to clear implemented, given the observable condition that the color transition is visible in the rendered UI?	784

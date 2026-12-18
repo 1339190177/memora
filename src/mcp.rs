@@ -52,6 +52,7 @@ fn now() -> i64 {
 
 struct Server {
     center: Mutex<Center>,
+    code: Option<crate::code::VectorCache>,
     actor: String,
     tool_router: ToolRouter<Self>,
 }
@@ -77,6 +78,22 @@ impl Server {
 }
 #[tool_router]
 impl Server {
+    #[tool(
+        name = "code.search",
+        description = "Find definitions and source excerpts in this Git project only. Does not search memory or conversations."
+    )]
+    fn code_search(&self, Parameters(p): Parameters<Search>) -> Reply {
+        let cache = self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| {
+            db.engine().code_index().with_cache(cache).search(
+                &p.query,
+                p.limit.unwrap_or(8),
+                true,
+                &[],
+            )
+        })
+    }
+
     #[tool(
         name = "memory.search",
         description = "Search current reviewed project memories only."
@@ -185,12 +202,21 @@ impl ServerHandler for Server {
         )
     }
 }
+pub fn serve(center: Center, actor: String) -> Result<()> {
+    serve_with_code(center, actor, false)
+}
+
 #[tokio::main]
-pub async fn serve(center: Center, actor: String) -> Result<()> {
+pub async fn serve_with_code(center: Center, actor: String, enable_code: bool) -> Result<()> {
+    let mut tool_router = Server::tool_router();
+    if !enable_code {
+        tool_router.remove_route("code.search");
+    }
     let server = Server {
         center: Mutex::new(center),
+        code: enable_code.then(Default::default),
         actor,
-        tool_router: Server::tool_router(),
+        tool_router,
     };
     server
         .serve(rmcp::transport::stdio())

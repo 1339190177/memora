@@ -1,0 +1,311 @@
+//! Fuse independent evidence at the definition and file levels. No new index:
+//! both FTS tables and chunk embeddings are maintained by the same refresh.
+use super::{CodeIndex, Scores, han, terms};
+use anyhow::Result;
+use rusqlite::params;
+use std::collections::{BTreeSet, HashMap};
+
+fn rr(rank: usize) -> f32 {
+    10. / (9. + rank as f32)
+}
+
+// Count different code clues in the same passage, ignoring repetitions.
+// A quoted key and a qualified access are stronger together than either alone.
+fn clues(task: &str, modules: bool) -> BTreeSet<&str> {
+    task.split(|c: char| {
+        han(c) || !c.is_alphanumeric() && !matches!(c, '_' | '.' | '\'' | '"' | '`')
+    })
+    .map(|s| s.trim_matches('.'))
+    .filter(|s| {
+        s.len() >= 3
+            && (s.contains('.')
+                || (modules && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+                || matches!(s.as_bytes()[0], b'\'' | b'"' | b'`')
+                    && s.as_bytes().first() == s.as_bytes().last())
+    })
+    .take(8)
+    .collect()
+}
+
+fn matches_clue(body: &str, clue: &str) -> bool {
+    if let Some(quote) = clue
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '\'' | '"' | '`'))
+    {
+        let key = clue.trim_matches(quote);
+        return !key.is_empty()
+            && body.match_indices(key).any(|(i, _)| {
+                i > 0
+                    && matches!(body.as_bytes()[i - 1], b'\'' | b'"' | b'`')
+                    && body.as_bytes().get(i + key.len()) == body.as_bytes().get(i - 1)
+            });
+    }
+    if !clue.contains('.') {
+        return body
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| word == clue);
+    }
+    body.contains(clue)
+}
+
+// Only quoted tokenizer output can enter an FTS expression.
+fn anchors(task: &str) -> (String, bool) {
+    let mut constraints = BTreeSet::new();
+    let mut phrases = BTreeSet::new();
+    let mut words = Vec::new();
+    let mixed = task.chars().any(han);
+    for token in task
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.'))
+        .map(|w| w.trim_matches('.'))
+        .filter(|w| !w.is_empty())
+        .take(48)
+    {
+        let normalized = terms(token)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if normalized.contains(' ') {
+            phrases.insert(format!("\"{normalized}\""));
+        }
+        let digits = token.bytes().take_while(u8::is_ascii_digit).count();
+        if let Ok(n) = token[..digits].parse::<u64>() {
+            let power = match token[digits..].to_ascii_lowercase().as_str() {
+                "kb" | "kib" => 1,
+                "mb" | "mib" => 2,
+                "gb" | "gib" => 3,
+                _ => continue,
+            };
+            if let Some(bytes) = n.checked_mul(1024u64.pow(power)) {
+                constraints.insert(format!("\"{bytes}\""));
+                constraints.insert(format!("\"{n}{}\"", " 1024".repeat(power as usize)));
+            }
+        }
+        if !normalized.is_empty() {
+            words.push(normalized);
+        }
+    }
+    // Latin identifiers inside unsegmented prose often describe variables
+    // used together. For prose in English use adjacent content words.
+    if mixed {
+        words.sort();
+        words.dedup();
+    }
+    if mixed && (2..=5).contains(&words.len()) {
+        constraints.insert(format!("(\"{}\")", words.join("\" AND \"")));
+    } else if !mixed {
+        for pair in words.windows(2) {
+            if pair.iter().all(|w| {
+                w.len() >= 4
+                    && !matches!(
+                        w.as_str(),
+                        "when"
+                            | "where"
+                            | "this"
+                            | "that"
+                            | "with"
+                            | "from"
+                            | "what"
+                            | "which"
+                            | "does"
+                            | "have"
+                            | "into"
+                    )
+            }) {
+                phrases.insert(format!("\"{} {}\"", pair[0], pair[1]));
+            }
+        }
+    }
+    let precise = !constraints.is_empty();
+    if precise {
+        phrases = constraints;
+    }
+    if phrases.is_empty() {
+        return (String::new(), false);
+    }
+    (
+        format!(
+            "body : ({})",
+            phrases
+                .into_iter()
+                .take(24)
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        ),
+        precise,
+    )
+}
+
+impl CodeIndex<'_> {
+    pub(super) fn passages(&self, task: &str, query: &str, scores: &mut Scores) -> Result<bool> {
+        let mut stmt = self.db.prepare(
+            "SELECT s.id,c.id,c.body FROM code_passages JOIN code_chunk c ON c.id=code_passages.rowid
+             JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON f.id=s.file
+             WHERE f.project=? AND code_passages MATCH ?
+             ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600",
+        )?;
+        let (anchor, precise) = anchors(task);
+        let literals = clues(task, self.modules);
+        for q in [query, anchor.as_str()] {
+            if q.is_empty() {
+                continue;
+            }
+            let mut rank = 0;
+            let mut rows = stmt.query(params![self.project, q])?;
+            while let Some(r) = rows.next()? {
+                let id = r.get(0)?;
+                let c = scores.entry(id).or_default();
+                if !literals.is_empty() && c.literal < 2 {
+                    let body = r.get_ref(2)?.as_str()?;
+                    let matched = literals
+                        .iter()
+                        .filter(|s| matches_clue(body, s))
+                        .take(2)
+                        .count();
+                    if matched > c.literal {
+                        c.literal = matched;
+                        c.lexical_chunk = Some(r.get(1)?);
+                    }
+                }
+                // One vote per definition, including definitions outside the
+                // whole-symbol shortlist. Prefer the more specific preview.
+                let route = if q == query {
+                    &mut c.passage
+                } else {
+                    &mut c.anchor_rank
+                };
+                if route.is_none() {
+                    rank += 1;
+                    *route = Some(rank);
+                    if c.literal == 0 {
+                        c.lexical_chunk = Some(r.get(1)?);
+                    }
+                }
+            }
+        }
+        Ok(precise)
+    }
+
+    // Search a named file even when all its definitions are outside the
+    // global BM25 shortlist. Unqualified basenames must be unambiguous.
+    fn named_files(&self, task: &str, scores: &mut Scores) -> Result<()> {
+        let mut lookup = self.db.prepare_cached(
+            "SELECT id FROM code_symbol WHERE file=(
+                SELECT min(id) FROM code_file WHERE project=?1 AND
+                    (path=?2 OR (instr(?2,'/')=0 AND substr(path,-length(?2)-1)='/'||?2))
+                HAVING count(*)=1)",
+        )?;
+        for path in task
+            .split(|c: char| han(c) || !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/'))
+            .map(|s| s.trim_start_matches("./").trim_end_matches('.'))
+            .filter(|s| crate::parse::grammar(std::path::Path::new(s)).is_some())
+            .take(4)
+        {
+            let mut rows = lookup.query(params![self.project, path])?;
+            while let Some(r) = rows.next()? {
+                let c = scores.entry(r.get(0)?).or_default();
+                c.named = true;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn fuse(
+        &self,
+        task: &str,
+        scores: &mut Scores,
+        ranks: &HashMap<i64, usize>,
+        precise: bool,
+        confidence: f32,
+    ) -> Result<()> {
+        self.named_files(task, scores)?;
+        // Re-rank the phrase shortlist by semantic relevance within that set.
+        // In particular a numeric constant may be common across unrelated APIs.
+        // Reserve more weight for selective byte limits and identifier
+        // conjunctions. Broad phrases are only supporting evidence.
+        let weight = if precise && scores.values().filter(|c| c.anchor_rank.is_some()).count() <= 32
+        {
+            2.0
+        } else {
+            1.0
+        };
+        let mut anchored = scores
+            .iter()
+            .filter_map(|(&id, c)| Some((id, c.anchor_rank?, c.similarity?)))
+            .collect::<Vec<_>>();
+        anchored.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.1.cmp(&b.1)));
+        let local = anchored
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, _, _))| (id, i + 1))
+            .collect::<HashMap<_, _>>();
+        // Pool the best evidence in each channel across definitions. Files
+        // with many near-identical definitions get no extra votes.
+        let mut shortlist = HashMap::new();
+        let wants_tests = terms(task)
+            .split_whitespace()
+            .any(|w| matches!(w, "test" | "tests" | "testing" | "spec" | "测试"));
+        for (&id, c) in scores.iter_mut() {
+            let evidence = [
+                c.lexical.map_or(0., rr) * 0.8,
+                c.passage.map_or(0., rr) * 0.20,
+                weight
+                    * (c.anchor_rank.map_or(0., rr) * 0.55
+                        + local.get(&id).map_or(0., |&r| 0.45 * confidence * rr(r))),
+                ranks.get(&id).map_or(0., |&r| 1.5 * confidence * rr(r)),
+            ];
+            c.score = if c.exact { 10. } else { 0. }
+                + c.boost * 2.5
+                + 0.85 * c.literal as f32
+                + c.purpose
+                + c.identifier_score
+                + if c.site { 0.8 } else { 0. }
+                + evidence.iter().sum::<f32>();
+            if c.score >= 0.08 || c.named {
+                shortlist.insert(id, evidence);
+            }
+        }
+        // Visit the unique shortlist first. A project-first plan can probe
+        // every (file, candidate) pair even for a tiny list of identifiers.
+        let ids = serde_json::to_string(&shortlist.keys().collect::<Vec<_>>())?;
+        let mut stmt = self.db.prepare(
+            "SELECT s.id,f.id,f.path FROM json_each(?1) a
+             CROSS JOIN code_symbol s ON s.id=a.value
+             CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2",
+        )?;
+        let mut files = HashMap::<i64, [f32; 4]>::new();
+        let mut members = Vec::new();
+        let mut rows = stmt.query(params![ids, self.project])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let file: i64 = row.get(1)?;
+            let path = row.get_ref(2)?.as_str()?;
+            // Keep hand-written declarations above generated bindings for a
+            // bare, exact identifier. A named path still wins explicitly.
+            if super::generated(path) && scores[&id].exact && !scores[&id].named {
+                scores.get_mut(&id).unwrap().score -= 2.;
+            }
+            let evidence = shortlist[&id];
+            let pool = files.entry(file).or_default();
+            for (best, value) in pool.iter_mut().zip(evidence) {
+                *best = best.max(value);
+            }
+            let test = !wants_tests
+                && path
+                    .split(['/', '.', '_', '-'])
+                    .any(|p| matches!(p, "test" | "tests" | "spec"));
+            members.push((id, file, test));
+        }
+        for (id, file, test) in members {
+            let c = scores.get_mut(&id).unwrap();
+            if c.named {
+                c.score += 1.75;
+            }
+            c.score += 0.08 * files[&file].iter().sum::<f32>();
+            if test && !c.named && !c.exact && c.references.is_empty() {
+                c.score *= 0.65;
+            }
+        }
+        Ok(())
+    }
+}

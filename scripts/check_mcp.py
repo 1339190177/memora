@@ -11,8 +11,8 @@ def run(binary, root, server=None):
     def cli(*args):
         return json.loads(subprocess.check_output([*base, *map(str, args)]))
 
-    def client(agent):
-        proc = subprocess.Popen([server or binary, *base[1:], "mcp", "--agent", agent], stdin=subprocess.PIPE,
+    def client(agent, code=False):
+        proc = subprocess.Popen([server or binary, *base[1:], "mcp", "--agent", agent, *(["--code"] if code else [])], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, text=True)
 
         def send(method, params, seq=None):
@@ -30,6 +30,15 @@ def run(binary, root, server=None):
                             "clientInfo": {"name": agent, "version": "1"}}, 1)
         send("notifications/initialized", {})
         names = {t["name"] for t in send("tools/list", {}, 2)["tools"]}
+        if code:
+            names.remove("code.search")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            (root / "lib.rs").write_text("fn project_marker() {}")
+            subprocess.run(["git", "add", "lib.rs"], cwd=root, check=True)
+            cli("code-index")
+            result = send("tools/call", {"name": "code.search", "arguments": {"query": "project_marker"}}, 3)
+            hits = json.loads(result["content"][0]["text"])
+            assert hits["hits"][0]["path"] == "lib.rs" and "history" not in hits
         assert names == {"memory." + s for s in
                          ("list", "search", "recall", "explain", "store", "update", "supersede")}
         seq = 2
@@ -44,6 +53,9 @@ def run(binary, root, server=None):
 
         return proc, call
 
+    enabled, _ = client("project", code=True)
+    enabled.stdin.close()
+    assert enabled.wait(timeout=5) == 0
     writer, write = client("writer")
     reader, read = client("reader")
     try:
@@ -85,4 +97,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         run(sys.argv[1] if len(sys.argv) > 1 else "target/debug/memora", pathlib.Path(folder),
             sys.argv[2] if len(sys.argv) > 2 else None)
-    print("Seven tools, two clients, review and revocation passed")
+    print("Default memory tools, opt-in code search, review and revocation passed")

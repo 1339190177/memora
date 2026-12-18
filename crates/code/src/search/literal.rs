@@ -1,0 +1,122 @@
+//! Exact text is available even during the initial SQLite transaction. Only
+//! read the same visible, bounded files as the parser. A line is not a symbol.
+use super::{Hit, Location, Results};
+use anyhow::{Result, ensure};
+use std::{path::Path, thread};
+
+pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) -> Result<Results> {
+    ensure!(
+        !paths.is_empty(),
+        "run code-index in this Git project first"
+    );
+    let lanes = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4);
+    // Each reader retains only its own best K lines. Stable ordering is
+    // independent of disk latency, and a common literal cannot exhaust memory.
+    let mut lines = thread::scope(|scope| -> Result<Vec<_>> {
+        let mut readers = Vec::new();
+        for part in paths.chunks(paths.len().div_ceil(lanes)) {
+            readers.push(scope.spawn(move || -> Result<Vec<_>> {
+                let mut best: Vec<(_, String)> = Vec::new();
+                for path in part {
+                    let Some(src) = crate::read(root, path)? else {
+                        continue;
+                    };
+                    if !src.contains(task) {
+                        continue;
+                    }
+                    for (n, line) in src.lines().enumerate() {
+                        let Some(offset) = line.find(task) else {
+                            continue;
+                        };
+                        if memora_memory::sensitive(line) {
+                            continue;
+                        }
+                        let declaration = line[..offset]
+                            .split_whitespace()
+                            .next_back()
+                            .is_some_and(|word| {
+                                matches!(
+                                    word,
+                                    "fn" | "struct"
+                                        | "enum"
+                                        | "type"
+                                        | "trait"
+                                        | "impl"
+                                        | "function"
+                                        | "class"
+                                        | "interface"
+                                        | "def"
+                                        | "const"
+                                )
+                            });
+                        let key = (!declaration, super::generated(path), path, n + 1);
+                        if best.len() == limit && key >= best[limit - 1].0 {
+                            continue;
+                        }
+                        let start = line[..offset]
+                            .char_indices()
+                            .rev()
+                            .nth(100)
+                            .map_or(0, |(i, _)| i);
+                        let excerpt = line[start..].chars().take(400).collect::<String>();
+                        let at = best.partition_point(|(k, _)| *k < key);
+                        best.insert(at, (key, excerpt));
+                        best.truncate(limit);
+                    }
+                }
+                Ok(best)
+            }));
+        }
+        let mut all = Vec::new();
+        for reader in readers {
+            all.extend(
+                reader
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("source reader failed"))??,
+            );
+        }
+        Ok(all)
+    })?;
+    lines.sort_unstable_by_key(|(key, _)| *key);
+    let hits = lines
+        .into_iter()
+        .take(limit)
+        .map(|((_, _, path, n), snippet)| Hit {
+            location: Location {
+                path: path.clone(),
+                name: task.into(),
+                kind: "text".into(),
+                start: n,
+                end: n,
+                call_line: None,
+                resolution: None,
+                confidence: None,
+            },
+            snippet,
+            snippet_start: n,
+            snippet_end: n,
+            purpose: None,
+            calls: vec![],
+            callers: vec![],
+            callees: vec![],
+            expanded_from: None,
+            imported_from: None,
+            implementation_basis: None,
+            identifier: None,
+            lexical_rank: None,
+            similarity: None,
+            references: vec![],
+        })
+        .collect();
+    Ok(Results {
+        hits,
+        literal_only: true,
+        dispatches: vec![],
+        semantic: false,
+        offline: false,
+        stale: vec![],
+        checked: Default::default(),
+    })
+}

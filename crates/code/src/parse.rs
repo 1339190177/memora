@@ -16,10 +16,11 @@ pub fn grammar(path: &Path) -> Option<Language> {
     })
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Symbol {
     pub name: String,
     pub qualified: String,
-    pub kind: &'static str,
+    pub kind: String,
     pub start: usize,
     pub end: usize,
     pub chunks: Vec<crate::chunk::Chunk>,
@@ -112,7 +113,7 @@ fn called(
         inference = types.receiver(function.child_by_field_name("value")?, src, owner, server);
     }
     Some(Site {
-        inference: inference.as_ref().map(|i| i.1),
+        inference: inference.as_ref().map(|i| i.1.to_owned()),
         name: ident.into(),
         receiver: inference.map_or_else(|| receiver.into(), |i| i.0),
         line: name.start_position().row + 1,
@@ -189,7 +190,7 @@ pub fn extract(
                 is_test,
                 name: name.into(),
                 qualified: owner.clone(),
-                kind,
+                kind: kind.into(),
                 start: node.start_position().row + 1,
                 end: node.end_position().row + 1,
                 chunks: crate::chunk::split(node, src, docs),

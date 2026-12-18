@@ -116,11 +116,11 @@ impl CodeIndex<'_> {
 
     // Soft penalties only within the shortlist. A file with several
     // highly relevant definitions can still occupy multiple positions.
-    pub(super) fn diversify(
+    pub(super) fn diversify_shortlist(
         &self,
         ranked: &mut [(f32, i64)],
         scores: &Scores,
-        verified: &mut HashMap<String, bool>,
+        verified: &mut Verified,
     ) -> Result<()> {
         let mut stmt = self.db.prepare(
             "SELECT f.path,f.digest,s.name FROM code_symbol s JOIN code_file f ON f.id=s.file
@@ -160,7 +160,7 @@ impl CodeIndex<'_> {
     pub(super) fn neighbors(
         &self,
         id: i64,
-        verified: &mut HashMap<String, bool>,
+        verified: &mut Verified,
         scores: &Scores,
         intent: Intent,
     ) -> Result<Vec<Neighbor>> {
@@ -239,7 +239,7 @@ impl CodeIndex<'_> {
     pub(super) fn expand_calls(
         &self,
         scores: &mut Scores,
-        verified: &mut HashMap<String, bool>,
+        verified: &mut Verified,
         intent: Intent,
     ) -> Result<()> {
         let mut seeds = scores
@@ -260,6 +260,7 @@ impl CodeIndex<'_> {
             if !verify(verified, Path::new(self.project), &path, hash)? {
                 continue;
             }
+            self.expand_importers(id, &path, score, scores, verified)?;
             if test && intent == Intent::Implementation {
                 continue;
             }
@@ -295,6 +296,7 @@ impl CodeIndex<'_> {
                 let c = scores.entry(link.id).or_default();
                 if !c.exact && c.link_score < bonus {
                     c.link_score = bonus;
+                    c.imported_from = None;
                     c.via = Some(Expansion {
                         path: path.clone(),
                         name: name.clone(),

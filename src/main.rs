@@ -7,6 +7,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RerankMode {
+    Always,
+    Auto,
+}
+
 #[derive(Parser)]
 #[command(
     version,
@@ -64,14 +70,22 @@ enum Command {
         /// Disable code vector search.
         #[arg(long)]
         lexical: bool,
-        /// Keep caller and callee links but disable their contribution to ranking.
+        /// Experimental. Wait up to 600 ms for up to 16 body vectors from the active workbench.
+        #[arg(long, conflicts_with_all = ["lexical", "rerank", "rerank_full"])]
+        refine: bool,
+        /// Disable call and reverse import expansion while keeping caller and callee links.
         #[arg(long)]
         no_expand: bool,
-        /// Keep supported graph answers or ask the local model to compare compact excerpts.
-        #[arg(long, conflicts_with = "lexical")]
-        rerank: bool,
-        /// Compare full excerpts with the local model even when the graph suggests an answer.
-        #[arg(long, conflicts_with_all = ["lexical", "rerank"])]
+        /// Include extractive purpose summaries and experimental module-based query expansion.
+        #[arg(long)]
+        modules: bool,
+        /// Ask the local chat model to choose among up to eight excerpts.
+        /// `--rerank=auto` skips the model for a clear semantic winner. A graph-supported
+        /// first result can still be kept without a chat call.
+        #[arg(long, value_enum, num_args=0..=1, require_equals=true, default_missing_value="always", conflicts_with_all=["lexical", "rerank_full", "refine"])]
+        rerank: Option<RerankMode>,
+        /// Compare full excerpts even when the graph suggests an answer.
+        #[arg(long, conflicts_with_all = ["lexical", "rerank", "refine"])]
         rerank_full: bool,
     },
     /// Local inspection includes historical and pending records.
@@ -168,6 +182,9 @@ enum Command {
     Mcp {
         #[arg(long, default_value = "mcp")]
         agent: String,
+        /// Allow this client to search source excerpts in the selected Git project.
+        #[arg(long)]
+        code: bool,
     },
 }
 fn now() -> i64 {
@@ -247,7 +264,9 @@ fn main() -> Result<()> {
             limit,
             history,
             lexical,
+            refine,
             no_expand,
+            modules,
             rerank,
             rerank_full,
         } => {
@@ -257,11 +276,18 @@ fn main() -> Result<()> {
                 semantic: !lexical,
                 history,
                 expand: !no_expand,
+                modules,
             };
-            output(if rerank_full {
+            output(if refine {
+                engine.code_refined(&query, options, t)?
+            } else if rerank_full {
                 engine.code_reranked_full(&query, options, t)?
-            } else if rerank {
-                engine.code_reranked(&query, options, t)?
+            } else if let Some(mode) = rerank {
+                let policy = match mode {
+                    RerankMode::Always => memora::code::RerankPolicy::Always,
+                    RerankMode::Auto => memora::code::RerankPolicy::Auto,
+                };
+                engine.code_with_rerank_policy(&query, options, t, policy)?
             } else {
                 engine.code_with_options(&query, options, t)?
             })
@@ -354,6 +380,6 @@ fn main() -> Result<()> {
             output(center.consolidate_with_port(port, |i, n| eprintln!("Local inference {i}/{n}"))?)
         }
         Command::Reindex => center.reindex(),
-        Command::Mcp { agent } => mcp::serve(center, agent),
+        Command::Mcp { agent, code } => mcp::serve_with_code(center, agent, code),
     }
 }

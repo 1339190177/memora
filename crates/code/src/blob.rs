@@ -1,0 +1,122 @@
+//! Path-independent parse products. Hash the actual working bytes as a Git
+//! blob, never trust the staged object for a modified or filtered file.
+use crate::tree::ParsedFile;
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, params};
+use std::{collections::HashMap, path::Path, sync::OnceLock};
+
+pub(crate) fn version() -> [u8; 32] {
+    static VERSION: OnceLock<[u8; 32]> = OnceLock::new();
+    *VERSION.get_or_init(|| {
+        let mut h = blake3::Hasher::new();
+        h.update(b"memora-git-blob-v2");
+        for src in [
+            include_str!("parse.rs"),
+            include_str!("parse/http.rs"),
+            include_str!("parse/types.rs"),
+            include_str!("graph.rs"),
+            include_str!("trigram.rs"),
+            include_str!("chunk.rs"),
+            include_str!("imports.rs"),
+            include_str!("../../memory/src/domain.rs"),
+        ] {
+            h.update(src.as_bytes());
+        }
+        for package in include_str!("../../../Cargo.lock")
+            .split("[[package]]")
+            .filter(|p| p.trim_start().starts_with("name = \"tree-sitter"))
+        {
+            h.update(package.as_bytes());
+        }
+        *h.finalize().as_bytes()
+    })
+}
+
+#[derive(Hash, Eq, PartialEq)]
+pub(crate) struct Key {
+    oid: [u8; 20],
+    grammar: String,
+    digest: String,
+}
+impl Key {
+    pub fn new(path: &str, src: &str, digest: String) -> Self {
+        let mut hash = sha1_smol::Sha1::new();
+        hash.update(format!("blob {}\0", src.len()).as_bytes());
+        hash.update(src.as_bytes());
+        let extension = Path::new(path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let grammar = match extension {
+            "js" | "jsx" | "mjs" | "cjs" => "js",
+            "ts" | "mts" | "cts" => "ts",
+            other => other,
+        }
+        .to_owned();
+        Self {
+            oid: hash.digest().bytes(),
+            grammar,
+            digest,
+        }
+    }
+}
+pub(crate) struct Cache(HashMap<Key, i64>);
+
+impl Cache {
+    // Only keys cross worker threads. The single transaction owner loads
+    // one matched payload at a time and rebuilds path-dependent rows.
+    pub fn open(db: &Connection, repository: &[u8; 32]) -> Result<Self> {
+        let mut stmt = db.prepare(
+            "SELECT oid,grammar,digest,id FROM code_blob WHERE repository=? AND version=?",
+        )?;
+        let entries = stmt
+            .query_map(params![repository, version()], |r| {
+                Ok((
+                    Key {
+                        oid: r.get(0)?,
+                        grammar: r.get(1)?,
+                        digest: r.get(2)?,
+                    },
+                    r.get(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Self(entries))
+    }
+    pub fn lookup(&self, key: &Key) -> Option<i64> {
+        self.0.get(key).copied()
+    }
+    pub fn load(db: &Connection, id: i64) -> Result<ParsedFile> {
+        let (digest, payload): (String, Vec<u8>) = db.query_row(
+            "SELECT digest,payload FROM code_blob WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let parsed: ParsedFile = serde_json::from_slice(&payload)?;
+        ensure!(parsed.digest == digest, "invalid parse cache");
+        Ok(parsed)
+    }
+    pub fn store(
+        db: &Connection,
+        repository: &[u8; 32],
+        key: Key,
+        parsed: &ParsedFile,
+    ) -> Result<i64> {
+        let mut stmt=db.prepare_cached("INSERT OR IGNORE INTO code_blob(repository,version,oid,grammar,digest,payload) VALUES(?,?,?,?,?,?)")?;
+        if stmt.execute(params![
+            repository,
+            version(),
+            key.oid,
+            key.grammar,
+            key.digest,
+            serde_json::to_vec(parsed)?
+        ])? == 1
+        {
+            let row = db.last_insert_rowid();
+            db.prepare_cached("INSERT INTO code_positions(blob,postings) VALUES(?,?)")?
+                .execute(params![row, crate::trigram::build(parsed)])?;
+            return Ok(row);
+        }
+        Ok(db.query_row("SELECT id FROM code_blob WHERE repository=? AND version=? AND oid=? AND grammar=? AND digest=?",params![repository,version(),key.oid,key.grammar,key.digest],|r|r.get(0))?)
+    }
+}

@@ -1,0 +1,21 @@
+path	symbol	query	line
+crates/pero-agent-ui/src/agent_monitor.rs	apply	当用户点击'Open'按钮时，状态变更的位置在哪里？	746
+apps/paper-agent/backend/paper_agent/literature.py	discover	Where is the behavior implemented to handle the case when the OpenAlex API does not supply a relationship between works, such as 'related' or 'referenced'?	559
+crates/pero-ui/src/paper_workspace/reading_view.rs	pdf_lookup_error	在pdf_lookup_error函数中，什么地方触发了重新加载pdf的行为？	187
+apps/notebook/backend/control_lab_canvas.py	require_saved_control_parameters	Where is the validation of a column's kind and schema information implemented, given that it is pinned from a table and has a source of type ParameterField?	6
+crates/pero-ui/src/remote_view/targets.rs	worker_status	在特定场景下，worker状态何时被标记为'cloud.worker.busy'？	3
+crates/pero-contracts/src/shortcuts.rs	menu	Where is the behavior implemented that collects accelerators for each command in the menu, given that the menu is being generated for a specific platform and the accelerators are based on the platform's key bindings for each command?	210
+crates/pero-chat-ui/src/team_board.rs	old_requests_cannot_show_after_switch_or_reconnect	在什么地方，当用户切换或重新连接后，旧请求不能显示的行为被实现？	537
+crates/pero-agent-ui/src/previews/run_controls/copy.rs	stopped_or_done	Where is the behavior implemented that handles the case when the state's phase is not Done and the count of words in the state's answer is 0 or 1, resulting in a specific string being returned in these cases?	220
+crates/pero-agent-ui/src/agent_graph.rs	costs	在计算成本时，什么地方决定了部分成本（part）是否应该被添加到总成本（base）中？	445
+crates/pero-agent-ui/src/recap.rs	action_btn	Where is the hover effect behavior implemented for the action button when it's not disabled, and what observable condition or side effect triggers this behavior?	1352
+crates/pero-agent-ui/src/model_router/draw.rs	paint_flow	在绘制流程图时，什么地方决定了每个模型的颜色？	398
+apps/virtual-cell/backend/local_comparisons.py	__init__	Where is the behavior implemented to save a comparison run's result when it was interrupted, and what is the observable condition or side effect of this behavior?	40
+crates/pero-ui/src/native_cloud.rs	contribution_ready	在特定场景下，任务ID被更新到 contribution_selected 中的哪个位置？	750
+packages/notebook/src/mixture.ts	recipe	Where is the validation for duplicate ingredient identities implemented, given an observable condition or side effect?	33
+crates/pero-contracts/src/session_artifact.rs	scope	当请求类型为 RegisterText、RegisterFile、Read、ResolveSnapshot 或 Context 时，返回 artifact_id 的行为在哪里实现？	493
+clients/electron/src/main/app-use.ts	executeCall	Where is the session scope set when the access is not 'app-data' or 'background-computer' and the session is not the app owner or the session scope is not undefined respectively?	370
+clients/electron/src/main/computer-client.ts	start	在什么地方处理了超过16MB的输出缓冲区？	93
+crates/pero-agent-ui/src/agent_crew.rs	apply	Where is the behavior implemented that updates the 'last_from' field of a 'live' object when a 'hand' beat is applied, and what observable condition or side effect is associated with this behavior?	1077
+crates/pero-agent-ui/src/components/decision.rs	frame	在哪里实现了背景色随着皮肤变化而变化的行为？	770
+apps/control-lab/backend/control_lab/conversation.py	_chart	Where is the 'schemaVersion' value in the generated document determined?	159

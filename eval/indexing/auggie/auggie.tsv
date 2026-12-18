@@ -1,0 +1,6 @@
+scenario	new_client_cache	git_base	skipped	first_indexed	first_unknown	uploaded	all_upload_batches	rejected	confirmed	index_s	watch_s	process_to_done_s
+original	1	0	0	4358	1550	1549	17	1	5907	121.2924	139.3249	NA
+prefixed	1	0	0	0	5908	5907	61	1	5907	139.0644	156.6002	140.684
+same_tree	1	0	0	5907	1	0	0	1	5907	6.8308	13.4597	9.4833
+git_new_clone	1	1	5907	0	1	0	0	1	5907	3.0816	4.8731	5.0894
+git_reopen	0	1	5907	0	1	0	0	1	5907	3.1237	5.2705	4.6616

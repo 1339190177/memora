@@ -1,0 +1,15 @@
+tag	n	file1	file3	file5	symbol8	symbol12	p50_ms	p95_ms
+previous_lexical	60	20	26	26	25	28	150.6	179.5
+previous_default	60	26	36	38	34	38	329.9	375.4
+previous_repeat	60	32	37	38	34	38	307.55	342.2
+holdout_lexical	40	18	23	23	22	24	157.0	184.9
+holdout_default	40	24	27	28	27	29	341.35	417.4
+holdout_repeat	40	24	27	28	27	29	320.45	358.2
+previous_full	60	28	36	39	37	38	313.05	341.3
+holdout_full	40	23	30	31	30	31	310.9	355.8
+holdout_opening	40	11	16	19	20	21	124.7	173.9
+holdout_after_load	40	24	27	28	27	29	153.1	215.2
+combined_lexical	100	38	49	49	47	52	151.45	181.4
+combined_default	100	50	63	66	61	67	333.7	399.6
+combined_repeat	100	56	64	66	61	67	309.45	345.8
+combined_full	100	51	66	70	67	69	312.1	342.6

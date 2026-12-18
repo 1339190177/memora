@@ -40,7 +40,7 @@ async function setupEndpoints() {
     return;
   }
   fields.innerHTML = `<form id="localModels">
-    <p>同一数据库的项目共用这些设置。仅连接 127.0.0.1，请使用可信的离线服务。后台自动整理只使用由 Memora 启动的 18884 端口服务。</p>
+    <p>同一数据库共用设置。仅连接 127.0.0.1，请使用可信的离线服务。自动整理和代码向量只使用 Memora 启动的服务，端口分别为 18884 和 18885。</p>
     <label>对话与整理端口<input type="number" required min="1" max="65535" id="chatPort"></label>
     <label>对话模型 ID<input id="modelId" maxlength="512" placeholder="留空使用目录中的首个模型" autocomplete="off"></label>
     <label>向量端口<input type="number" required min="1" max="65535" id="embeddingPort"></label>

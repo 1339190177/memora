@@ -1,0 +1,5 @@
+name	n	same_order	total_p50_ms	total_p95_ms	search.visible_p50_ms	search.visible_p95_ms	search.visibility_wait_p50_ms	search.visibility_wait_p95_ms	dense.wait_p50_ms	dense.wait_p95_ms	dense.scan_p50_ms	dense.scan_p95_ms	search.routing_p50_ms	search.routing_p95_ms
+profile-route_0	100	100	81.59	114.48	24.14	26.06	NA	NA	0.01	0.02	3.17	4.55	9.8	10.96
+profile-parallel_1	100	100	63.83	89.62	24.91	25.88	0.02	22.53	0.01	0.01	3.08	6.57	9.74	10.96
+profile-parallel_2	100	100	64.21	89.79	25.24	26.08	0.01	22.95	0.01	0.01	3.29	5.29	9.74	10.94
+profile-route_3	100	100	80.65	108.62	24.09	25.41	NA	NA	0.01	0.01	3.17	4.45	9.7	10.98

@@ -1,6 +1,6 @@
 // Run after cargo build --locked. Uses a temporary home, project and model catalog.
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const { once } = require('node:events');
@@ -14,6 +14,9 @@ async function check() {
   const project = join(home, 'Atlas');
   fs.mkdirSync(project);
   fs.writeFileSync(join(project, 'AGENTS.md'), 'Run cargo test before release.\n');
+  fs.writeFileSync(join(project, 'entry.rs'), 'fn start_atlas() {}\n');
+  execFileSync('git', ['init', '-q'], { cwd: project });
+  execFileSync('git', ['add', 'entry.rs'], { cwd: project });
   const key = join(home, 'fixture-key');
   fs.writeFileSync(key, 'fixture-only', { mode: 0o600 });
   const embeddingModel = 'Qwen3-Embedding-0.6B-Q8_0';
@@ -78,6 +81,15 @@ async function check() {
     await page.locator('#chooseFirst').click();
     await page.getByLabel('项目文件夹').fill(project);
     await click('打开');
+    await page.locator('#codeStatus').filter({ hasText: '代码可查 · 1 文件' }).waitFor();
+    await click('查找代码');
+    await page.getByLabel('代码查询').fill('start_atlas');
+    await page.getByLabel('代码查询').press('Enter');
+    await page.locator('#codeHits details').filter({ hasText: 'entry.rs:1' }).waitFor();
+    assert.equal((await page.locator('#codeHits pre').textContent()).trim(), 'fn start_atlas() {}');
+    await page.keyboard.press('Escape');
+    await page.locator('#dialog').waitFor({ state: 'hidden' });
+    assert.equal(embedded, false);
     await page.locator('#import').click();
     await visible('#firstRun');
     await click('模型设置');
@@ -161,6 +173,9 @@ async function check() {
     await click('保存并检测');
     await page.locator('#modelReport').filter({ hasText: embeddingModel }).waitFor();
     await click('关闭');
+    // A reachable user-configured catalog is not a managed background service.
+    await page.locator('#codeStatus').filter({ hasText: '自定义向量端口仅供手动使用' }).waitFor();
+    assert.equal(embedded, false);
     await click('更新向量索引');
     await page.getByText('向量索引已更新', { exact: true }).waitFor();
     assert(embedded);
@@ -178,6 +193,7 @@ async function check() {
     await page.locator('#openFolder').click();
     await page.getByLabel('项目文件夹').fill(second);
     await click('打开');
+    await page.locator('#codeIndex').waitFor({ state: 'hidden' });
     await click('导入并整理');
     await page.locator('.shortlist [data-approve]').click();
     await visible('.moment .active');

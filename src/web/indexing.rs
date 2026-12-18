@@ -1,0 +1,705 @@
+//! One SQLite writer per workbench. A project switch supersedes queued work;
+//! independently committed vector batches survive a switch or process exit.
+mod pool;
+mod router;
+pub(super) mod translate;
+use super::{Library, models::Models};
+use crate::{
+    Center,
+    code::{IndexTimer, Priority, TrackedTree, VectorProgress},
+    embedding, models,
+};
+use anyhow::{Result, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const POLL: Duration = Duration::from_secs(2);
+
+// Aim for a foreground hand-off around 100 ms. Long passages and slower
+// devices shrink the next batch. Short summaries can fill a larger one.
+fn next_batch(size: usize, elapsed: Duration) -> usize {
+    match elapsed.as_millis() {
+        0..=65 => (size + 1).min(8),
+        66..=125 => size,
+        _ => (size / 2).max(1),
+    }
+}
+
+// Native chat and the HTTP workbench can enter local inference on separate
+// threads. They share the same GPU. Dropping a guard also covers cancellation.
+static FOREGROUND: AtomicUsize = AtomicUsize::new(0);
+
+#[must_use]
+pub(super) struct Foreground(());
+
+pub(super) fn foreground() -> Foreground {
+    FOREGROUND.fetch_add(1, Ordering::AcqRel);
+    Foreground(())
+}
+
+impl Drop for Foreground {
+    fn drop(&mut self) {
+        FOREGROUND.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    #[default]
+    Scanning,
+    Preparing,
+    WaitingModel,
+    LoadingModel,
+    CustomPort,
+    Yielding,
+    Embedding,
+    Ready,
+    Unavailable,
+    Failed,
+    Retry,
+}
+
+#[derive(Default, Serialize)]
+struct Status {
+    phase: Phase,
+    scanned: usize,
+    total: usize,
+    files: usize,
+    updated: usize,
+    reused: usize,
+    parsed: usize,
+    blob_hits: usize,
+    removed: usize,
+    skipped_files: usize,
+    symbols: usize,
+    reused_vectors: usize,
+    cache_hits: usize,
+    primary_vectors: usize,
+    cpu_vectors: usize,
+    cpu_threads: usize,
+    parallel: bool,
+    #[serde(flatten)]
+    vectors: VectorProgress,
+    priority: Option<Priority>,
+}
+
+impl Status {
+    fn label(&self) -> String {
+        let v = self.vectors;
+        let done = v.covered_symbols + v.module_vectors;
+        let total = self.symbols + v.modules;
+        let files = self.files;
+        match self.phase {
+            Phase::Scanning if self.total == 0 => "正在检查代码…".into(),
+            Phase::Scanning if self.total == self.scanned => "正在关联代码符号…".into(),
+            Phase::Scanning => format!("代码索引 · {}/{} 文件", self.scanned, self.total),
+            Phase::Preparing => format!("代码可查 · {files} 文件\n正在匹配可复用向量…"),
+            Phase::WaitingModel if done > 0 => {
+                format!("代码可查 · {files} 文件\n语义覆盖 {done}/{total} · 等待模型")
+            }
+            Phase::WaitingModel => format!("代码可查 · {files} 文件\n请在 Memora 中启动向量模型"),
+            Phase::LoadingModel => format!("代码可查 · {files} 文件\n向量模型加载中…"),
+            Phase::CustomPort => format!("代码可查 · {files} 文件\n自定义向量端口仅供手动使用"),
+            Phase::Yielding => format!("代码可查 · {files} 文件\n向量等待前台任务"),
+            Phase::Embedding if v.pending_chunks > 0 => format!(
+                "代码可查 · {files} 文件\n按需补齐正文 · 待处理 {}",
+                v.pending_chunks
+            ),
+            Phase::Embedding => {
+                let devices = if cfg!(target_os = "macos") && self.cpu_vectors > 0 {
+                    " · CPU + GPU"
+                } else {
+                    ""
+                };
+                format!("代码可查 · {files} 文件\n语义覆盖 {done}/{total}{devices}")
+            }
+            Phase::Ready if files == 0 => "没有支持的已跟踪源码".into(),
+            Phase::Ready if self.symbols == 0 => format!("已检查 {files} 文件 · 未找到代码定义"),
+            Phase::Ready if v.skipped > 0 => format!(
+                "代码可查 · {files} 文件\n语义覆盖 {done}/{total} · 跳过 {}",
+                v.skipped
+            ),
+            Phase::Ready => {
+                let reuse = if self.cache_hits > 0 {
+                    format!(" · 复用 {}", self.cache_hits)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "索引就绪 · {files} 文件{reuse}\n正文按需 · 已补 {} 片段",
+                    v.chunk_vectors
+                )
+            }
+            Phase::Unavailable => String::new(),
+            Phase::Failed => "代码索引失败，稍后重试".into(),
+            Phase::Retry => format!("代码可查 · {files} 文件\n向量服务异常，稍后重试"),
+        }
+    }
+}
+
+struct Request {
+    router: Arc<router::Router>,
+    project: String,
+    status: Weak<Mutex<Status>>,
+}
+
+impl Request {
+    fn active(&self) -> bool {
+        self.status.strong_count() > 0
+    }
+    fn update(&self, f: impl FnOnce(&mut Status)) {
+        if let Some(s) = self.status.upgrade() {
+            f(&mut s.lock().unwrap());
+        }
+    }
+}
+
+/// SQLite has one writer, even in WAL mode. Signal only actual contention:
+/// browsing a project must never starve its initial full-text build.
+#[derive(Default, Clone)]
+pub(super) struct Writes(Arc<AtomicBool>);
+
+impl Writes {
+    fn prioritize(&self, db: &mut rusqlite::Connection) -> Result<()> {
+        let waiting = self.0.clone();
+        // Acquire the lock before reading in a read-modify-write transaction.
+        // Upgrading an outdated WAL snapshot would bypass the busy handler.
+        db.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
+        db.busy_handler(Some(move |attempt: i32| {
+            if attempt >= 500 {
+                return false;
+            }
+            waiting.store(true, Ordering::Release);
+            thread::sleep(Duration::from_millis(10));
+            true
+        }))?;
+        Ok(())
+    }
+
+    pub fn open(&self, path: &str, project: String) -> Result<Center> {
+        let mut db = crate::MemoryStore::database(path)?;
+        self.prioritize(&mut db)?;
+        Ok(Center(crate::MemoryStore::registered(db, project)))
+    }
+}
+
+pub(super) struct Indexing {
+    pub writes: Writes,
+    matrix: crate::code::VectorCache,
+    router: Arc<router::Router>,
+    pub adaptive: bool,
+    tx: mpsc::Sender<Request>,
+    thread: thread::Thread,
+    current: Option<(i64, Arc<Mutex<Status>>)>,
+}
+
+impl Indexing {
+    pub fn new(library: &mut Library, models: &Arc<Mutex<Models>>) -> Result<Self> {
+        let db = library.db.path().unwrap_or_default().to_owned();
+        let writes = Writes::default();
+        writes.prioritize(&mut library.db)?;
+        let waiting = writes.0.clone();
+        let models = Arc::downgrade(models);
+        let (tx, rx) = mpsc::channel::<Request>();
+        let worker = thread::Builder::new()
+            .name("memora-code".into())
+            .spawn(move || {
+                for request in rx {
+                    while request.active() {
+                        let Err(e) = watch(&db, &request, &models, &waiting) else {
+                            break;
+                        };
+                        if !request.active() {
+                            break;
+                        }
+                        if !std::path::Path::new(&request.project).is_dir() {
+                            request.update(|s| s.phase = Phase::Unavailable);
+                            break;
+                        }
+                        eprintln!("Memora code index: {e}");
+                        request.update(|s| s.phase = Phase::Failed);
+                        thread::park_timeout(Duration::from_secs(10));
+                    }
+                }
+            })?;
+        let mut indexing = Self {
+            writes,
+            matrix: Default::default(),
+            router: Default::default(),
+            adaptive: std::env::var("MEMORA_INDEX_ROUTE").as_deref() != Ok("fixed"),
+            tx,
+            thread: worker.thread().clone(),
+            current: None,
+        };
+        if let Some(id) = library.initial {
+            indexing.activate(id, library.path(id)?)?;
+        }
+        Ok(indexing)
+    }
+
+    pub fn activate(&mut self, id: i64, project: String) -> Result<()> {
+        if let Some((active, status)) = &self.current
+            && *active == id
+            && !matches!(
+                status.lock().unwrap().phase,
+                Phase::Unavailable | Phase::Failed
+            )
+        {
+            return Ok(());
+        }
+        self.matrix.clear();
+        let status = Arc::new(Mutex::new(Status::default()));
+        self.router = Arc::default();
+        self.tx.send(Request {
+            router: self.router.clone(),
+            project,
+            status: Arc::downgrade(&status),
+        })?;
+        self.current = Some((id, status));
+        self.thread.unpark();
+        Ok(())
+    }
+
+    pub fn encode(&self, models: &Mutex<Models>, port: u16, text: &str) -> Result<embedding::Unit> {
+        self.router.encode(models, port, text)
+    }
+
+    pub fn matrix(&self, id: i64) -> Result<&crate::code::VectorCache> {
+        ensure!(
+            self.current
+                .as_ref()
+                .is_some_and(|(active, _)| *active == id),
+            "inactive project"
+        );
+        Ok(&self.matrix)
+    }
+
+    pub fn status(&self, id: i64) -> Result<Value> {
+        let Some((_, status)) = self.current.as_ref().filter(|(active, _)| *active == id) else {
+            return Ok(json!({"phase":"inactive","label":""}));
+        };
+        let status = status.lock().unwrap();
+        let mut value = serde_json::to_value(&*status)?;
+        value["label"] = json!(status.label());
+        Ok(value)
+    }
+}
+
+impl Drop for Indexing {
+    fn drop(&mut self) {
+        self.current = None;
+        self.thread.unpark();
+    }
+}
+
+fn watch(
+    db: &str,
+    job: &Request,
+    models: &Weak<Mutex<Models>>,
+    waiting: &AtomicBool,
+) -> Result<()> {
+    let Some(mut tree) = TrackedTree::discover(&job.project)? else {
+        job.update(|s| s.phase = Phase::Unavailable);
+        return Ok(());
+    };
+    ensure!(!db.is_empty(), "code indexing needs a persistent database");
+    let center = Center::open(db, &job.project)?;
+    ensure!(center.project() == job.project, "project directory changed");
+    let engine = center.engine();
+    let index = engine.code_index();
+    let version = || {
+        center
+            .connection()
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+    };
+    let service = || {
+        models
+            .upgrade()
+            .and_then(|m| m.lock().unwrap().managed_embedding())
+    };
+    let custom = || -> Result<bool> {
+        Ok(models::Settings::read(center.connection())?.embedding != Models::embedding_port())
+    };
+    // An initial GGUF digest reads hundreds of MiB. Overlap it with
+    // parsing, even on a warm database. The model loop still checks the
+    // live process and the weight stamps before using a cached digest.
+    let mut prefetch = if !custom()?
+        && let Some((_, model)) = service()
+    {
+        thread::Builder::new()
+            .name("memora-code-weights".into())
+            .spawn(move || {
+                let mut timer = IndexTimer::start();
+                let _ = model.fingerprint();
+                timer.lap("model.prefetch", 1);
+            })
+            .ok()
+    } else {
+        None
+    };
+    'scan: while job.active() {
+        waiting.store(false, Ordering::Release);
+        let check = || {
+            ensure!(job.active(), "project changed");
+            ensure!(!waiting.load(Ordering::Acquire), "foreground write pending");
+            Ok(())
+        };
+        let refresh = index.refresh_tree(&tree, |done, total| {
+            check()?;
+            job.update(|s| {
+                s.phase = Phase::Scanning;
+                s.scanned = done;
+                s.total = total;
+            });
+            Ok(())
+        });
+        if refresh.is_err() && waiting.load(Ordering::Acquire) && job.active() {
+            thread::park_timeout(Duration::from_millis(100));
+            tree = TrackedTree::read(&job.project)?;
+            continue;
+        }
+        let report = refresh?;
+        job.update(|s| {
+            s.phase = Phase::Preparing;
+            s.files = report.updated + report.reused;
+            s.updated = report.updated;
+            s.reused = report.reused;
+            s.parsed = report.parsed;
+            s.blob_hits = report.blob_hits;
+            s.removed = report.removed;
+            s.skipped_files = report.skipped;
+            s.symbols = report.symbols;
+            s.reused_vectors = report.reused_vectors;
+            s.cache_hits = report.cache_hits;
+            s.vectors = VectorProgress {
+                chunks: report.chunks,
+                modules: report.modules,
+                ..Default::default()
+            };
+            s.priority = None;
+        });
+        if let Some(worker) = prefetch.take() {
+            let _ = worker.join();
+        }
+        let mut next_scan = Instant::now() + POLL;
+        // Reattach on model start or stop without rebuilding the source index.
+        'model: while job.active() {
+            let mut timer = IndexTimer::start();
+            let external = custom()?;
+            let managed = if external { None } else { service() };
+            let pid = managed.as_ref().map(|(id, _)| *id);
+            let mut parallel = false;
+            let mut threads = 0;
+            if let Some((_, model)) = &managed {
+                let weights = model.fingerprint()?;
+                timer.lap("model.fingerprint", 1);
+                waiting.store(false, Ordering::Release);
+                let bind = index.bind_worktree(&tree, &weights, check);
+                if bind.is_err() && waiting.load(Ordering::Acquire) && job.active() {
+                    thread::park_timeout(Duration::from_millis(100));
+                    continue;
+                }
+                let hits = bind?;
+                timer.lap("model.bind", hits);
+                job.update(|s| s.cache_hits += hits);
+                parallel = model.parallel;
+                threads = model.cpu_threads;
+            }
+            let recent = tree.recent(8);
+            let mut seen = version()?;
+            let mut queue = index.automatic_queue(&report.changed_paths, &recent)?;
+            timer.lap("model.queue", queue.backlog());
+            let mut initial = Some(timer);
+            let mut pool = pool::Pool::new(models, parallel, threads != 0, job.router.clone())?;
+            let mut verified = false;
+            let mut next_demand = Instant::now();
+            while job.active() {
+                if Instant::now() >= next_scan {
+                    let next = TrackedTree::read(&job.project)?;
+                    if tree != next {
+                        tree = next;
+                        continue 'scan;
+                    }
+                    let current = version()?;
+                    if current != seen && pid.is_none() && queue.priority().is_some() {
+                        seen = current;
+                        queue = index.automatic_queue(&report.changed_paths, &recent)?;
+                    }
+                    next_scan = Instant::now() + POLL;
+                }
+                if custom()? != external || (!external && service().map(|(id, _)| id) != pid) {
+                    continue 'model;
+                }
+                if Instant::now() >= next_demand {
+                    queue.poll_requests()?;
+                    next_demand = Instant::now() + Duration::from_millis(100);
+                }
+                let pending = queue.priority().or_else(|| pool.active());
+                let phase = if pending.is_none() {
+                    pool.idle();
+                    if let Some(mut timer) = initial.take() {
+                        timer.lap("model.ready", queue.progress().covered_symbols);
+                    }
+                    Phase::Ready
+                } else if FOREGROUND.load(Ordering::Acquire) > 0 {
+                    Phase::Yielding
+                } else if external {
+                    Phase::CustomPort
+                } else if let Some(pid) = pid {
+                    if pool.retrying() {
+                        verified = false;
+                        Phase::Retry
+                    } else if verified
+                        || models::catalog(Models::embedding_port(), None, embedding::MODEL).is_ok()
+                    {
+                        verified = true;
+                        if !job.active() || FOREGROUND.load(Ordering::Acquire) > 0 {
+                            continue;
+                        }
+                        pool.dispatch(pid, &mut queue)?;
+                        Phase::Embedding
+                    } else {
+                        Phase::LoadingModel
+                    }
+                } else {
+                    Phase::WaitingModel
+                };
+                let delay = match phase {
+                    Phase::Yielding => Duration::from_millis(50),
+                    Phase::Ready if pid.is_some() => Duration::from_millis(100),
+                    Phase::WaitingModel | Phase::Ready | Phase::CustomPort => POLL,
+                    _ => Duration::from_millis(400),
+                };
+                job.update(|s| {
+                    s.phase = phase;
+                    s.vectors = queue.progress();
+                    s.priority = pending;
+                    s.parallel = parallel;
+                    s.cpu_threads = threads;
+                });
+                if pool.active().is_some() {
+                    pool.collect(&mut queue, job)?;
+                } else {
+                    thread::park_timeout(
+                        delay.min(next_scan.saturating_duration_since(Instant::now())),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::{Command, Workbench};
+    use std::{fs, path::Path};
+
+    #[test]
+    fn batch_feedback_is_bounded_and_stable_around_the_target() {
+        let tick = |size, ms| next_batch(size, Duration::from_millis(ms));
+        assert_eq!(tick(4, 45), 5);
+        assert_eq!(tick(8, 5), 8);
+        assert_eq!(tick(4, 100), 4);
+        assert_eq!(tick(4, 180), 2);
+        assert_eq!(tick(1, 500), 1);
+    }
+
+    fn fixture(root: &Path, count: usize) -> Result<()> {
+        fs::create_dir_all(root)?;
+        for i in 0..count {
+            fs::write(
+                root.join(format!("source{i}.rs")),
+                format!("fn item{i}() {{}}\n"),
+            )?;
+        }
+        fs::write(root.join("AGENTS.md"), "Run all tests before release.\n")?;
+        for cmd in [vec!["init", "-q"], vec!["add", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(cmd)
+                    .current_dir(root)
+                    .status()?
+                    .success()
+            );
+        }
+        fs::write(root.join("unregistered.rs"), "fn private_copy(){}")?;
+        Ok(())
+    }
+
+    fn wait(app: &mut Workbench, id: i64, phase: &str) -> Result<Value> {
+        let start = Instant::now();
+        loop {
+            let s = app.dispatch(Command::CodeStatus { activate: false }, Some(id), 0)?;
+            if s["phase"] == phase {
+                return Ok(s);
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(10),
+                "waiting for {phase}, got {s}"
+            );
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    #[test]
+    fn opening_tracks_only_selected_git_sources_and_does_not_import_sessions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().canonicalize()?;
+        let db = home.join("db");
+        let first = home.join("first");
+        fixture(&first, 3)?;
+        fixture(&home.join("second"), 1)?;
+        let mut app = Workbench::open(db.clone(), home.clone(), Some(first.clone()), 0)?;
+        let a = app.library.initial.unwrap();
+        let s = wait(&mut app, a, "waiting_model")?;
+        assert_eq!(
+            (s["files"].as_u64(), s["chunk_vectors"].as_u64()),
+            (Some(3), Some(0))
+        );
+        assert_eq!(app.library.projects()?["projects"][0]["records"], 0);
+        let a_center = Center::open(&db, &first)?;
+        let search = |query| a_center.engine().code_index().search(query, 4, false, &[]);
+        assert_eq!(search("item1")?.hits[0].location.path, "source1.rs");
+        assert!(search("private_copy")?.hits.is_empty());
+        let foreground = foreground();
+        fs::write(first.join("source1.rs"), "fn different_name() {}\n")?;
+        fs::remove_file(first.join("source0.rs"))?;
+        let changed = wait(&mut app, a, "yielding")?;
+        assert_eq!(changed["files"], 2);
+        assert_eq!(changed["priority"], "changed");
+        assert_eq!(
+            search("different_name")?.hits[0].location.path,
+            "source1.rs"
+        );
+        drop(foreground);
+        wait(&mut app, a, "waiting_model")?;
+        let b = app.dispatch(
+            Command::OpenFolder {
+                path: "~/second".into(),
+            },
+            None,
+            0,
+        )?["id"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(wait(&mut app, b, "waiting_model")?["files"], 1);
+        let search = || Command::CodeSearch {
+            query: "item0".into(),
+            limit: Some(1),
+            lexical: true,
+            bilingual: false,
+        };
+        assert!(app.dispatch(search(), Some(a), 0).is_err());
+        let result = app.dispatch(search(), Some(b), 0)?;
+        assert_eq!(result["hits"][0]["path"], "source0.rs");
+        assert!(result.get("history").is_none());
+        assert_eq!(
+            app.dispatch(Command::CodeStatus { activate: false }, Some(a), 0)?["phase"],
+            "inactive"
+        );
+        assert!(
+            app.dispatch(Command::CodeStatus { activate: true }, Some(-1), 0)
+                .is_err()
+        );
+        app.dispatch(Command::CodeStatus { activate: true }, Some(a), 0)?;
+        assert_eq!(wait(&mut app, a, "waiting_model")?["files"], 2);
+        assert_eq!(
+            app.library
+                .db
+                .query_row("SELECT count(*) FROM memory", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_a_new_git_project_and_manual_vector_completion_are_detected() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().canonicalize()?;
+        let folder = home.join("folder");
+        fs::create_dir(&folder)?;
+        let db = home.join("db");
+        let mut app = Workbench::open(db.clone(), home.clone(), Some(folder.clone()), 0)?;
+        let id = app.library.initial.unwrap();
+        wait(&mut app, id, "unavailable")?;
+        fixture(&folder, 2)?;
+        app.dispatch(Command::CodeStatus { activate: true }, Some(id), 0)?;
+        assert_eq!(wait(&mut app, id, "waiting_model")?["files"], 2);
+        let external = rusqlite::Connection::open(&db)?;
+        for table in ["code_chunk", "code_module"] {
+            external.execute(
+                &format!("UPDATE {table} SET vector=zeroblob(4096),model=?"),
+                [embedding::MODEL],
+            )?;
+        }
+        let s = wait(&mut app, id, "ready")?;
+        assert_eq!(s["chunk_vectors"], 2);
+        assert_eq!(s["module_vectors"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_writes_can_interrupt_a_cold_build_and_the_index_recovers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().canonicalize()?;
+        let db = home.join("db");
+        fixture(&home.join("large"), 256)?;
+        fixture(&home.join("small"), 1)?;
+        let mut app = Workbench::open(db.clone(), home.clone(), None, 0)?;
+        let open = |app: &mut Workbench, path: &str| -> Result<i64> {
+            Ok(
+                app.dispatch(Command::OpenFolder { path: path.into() }, None, 0)?["id"]
+                    .as_i64()
+                    .unwrap(),
+            )
+        };
+        let a = open(&mut app, "~/large")?;
+        let start = Instant::now();
+        while app.indexing.status(a)?["scanned"].as_u64().unwrap_or(0) == 0 {
+            ensure!(
+                start.elapsed() < Duration::from_secs(10),
+                "scan did not start"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        app.dispatch(Command::Scan, Some(a), 1)?;
+        loop {
+            let progress = app.dispatch(Command::Progress, Some(a), 1)?;
+            if progress["running"] == false {
+                assert_eq!(progress["error"], Value::Null);
+                assert_eq!(progress["scanned"], 1);
+                break;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(10),
+                "foreground write timed out"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let b = open(&mut app, "~/small")?;
+        assert_eq!(wait(&mut app, b, "waiting_model")?["files"], 1);
+        assert_eq!(open(&mut app, "~/large")?, a);
+        assert_eq!(wait(&mut app, a, "waiting_model")?["files"], 256);
+        assert_eq!(
+            Center::open(&db, home.join("large"))?
+                .engine()
+                .code_index()
+                .refresh()?
+                .reused,
+            256
+        );
+        Ok(())
+    }
+}

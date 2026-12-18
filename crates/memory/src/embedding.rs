@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
 
 pub const MODEL: &str = "Qwen3-Embedding-0.6B-Q8_0";
-const DIM: usize = 1024;
+pub const DIM: usize = 1024;
 
 #[derive(Deserialize)]
 struct Row {
@@ -34,6 +34,9 @@ impl Unit {
     pub fn bytes(&self) -> Vec<u8> {
         self.0.iter().flat_map(|x| x.to_le_bytes()).collect()
     }
+    pub fn values(&self) -> &[f32] {
+        &self.0
+    }
     pub fn similarity(&self, blob: &[u8]) -> Option<f32> {
         if blob.len() != DIM * 4 {
             return None;
@@ -48,10 +51,13 @@ impl Unit {
     }
 }
 pub fn client(timeout: u64) -> ureq::Agent {
+    client_with_timeout(Duration::from_secs(timeout))
+}
+pub fn client_with_timeout(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(timeout)))
+        .timeout_global(Some(timeout))
         .build()
         .new_agent()
 }

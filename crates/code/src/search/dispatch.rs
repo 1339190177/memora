@@ -37,7 +37,7 @@ impl CodeIndex<'_> {
         &self,
         task: &str,
         scores: &mut Scores,
-        verified: &mut HashMap<String, bool>,
+        verified: &mut Verified,
     ) -> Result<Vec<Dispatch>> {
         let mut seeds = scores
             .iter()

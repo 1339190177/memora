@@ -36,6 +36,9 @@ enum Mode {
     Mcp {
         #[arg(long, default_value = "mcp")]
         agent: String,
+        /// Allow this client to search source excerpts in the selected Git project.
+        #[arg(long)]
+        code: bool,
     },
 }
 
@@ -298,11 +301,11 @@ fn main() -> Result<()> {
         Some(path) => path,
         None => memora::default_database(&home)?,
     };
-    if let Some(Mode::Mcp { agent }) = args.command {
+    if let Some(Mode::Mcp { agent, code }) = args.command {
         let project = args
             .project
             .ok_or_else(|| anyhow::anyhow!("MCP requires --project"))?;
-        return memora::mcp::serve(memora::Center::open(db, project)?, agent);
+        return memora::mcp::serve_with_code(memora::Center::open(db, project)?, agent, code);
     }
     let updater = std::sync::Arc::new(std::sync::Mutex::new(update::Updater::new(&home)));
     let app = Workbench::open(db.clone(), home, args.project, 0)?;

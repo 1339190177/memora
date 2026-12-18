@@ -116,7 +116,7 @@ impl CodeIndex<'_> {
     pub(super) fn test_callee(
         &self,
         scores: &mut Scores,
-        verified: &mut HashMap<String, bool>,
+        verified: &mut Verified,
     ) -> Result<Option<(i64, i64)>> {
         let mut seeds = scores
             .iter()
@@ -220,16 +220,14 @@ mod tests {
         for (id, action) in [(2, 0.94), (3, 0.61), (4, 0.92)] {
             scores.entry(id).or_default().action = Some(action);
         }
-        assert_eq!(
-            index.test_callee(&mut scores, &mut HashMap::new())?,
-            Some((1, 3))
-        );
+        let allow = || Verified::new(files.iter().map(|(path, _)| (*path).to_owned()).collect());
+        assert_eq!(index.test_callee(&mut scores, &mut allow())?, Some((1, 3)));
         assert_eq!(scores[&3].via.as_ref().unwrap().name, "test_flow");
         for (path, src) in files {
             std::fs::write(root.join(path), "// changed")?;
-            let mut verified = HashMap::new();
+            let mut verified = allow();
             assert!(index.test_callee(&mut scores, &mut verified)?.is_none());
-            assert_eq!(verified.get(path), Some(&false));
+            assert_eq!(verified.checked.get(path), Some(&None));
             std::fs::write(root.join(path), src)?;
         }
         Ok(())

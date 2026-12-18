@@ -1,0 +1,21 @@
+path	symbol	query	line
+entrix/runners/shell.py	_smart_truncate	在处理超长文本时，系统会在输出中显示多少个省略号（...）？	26
+entrix/structure/builtin.py	_parent_symbol_name	Where is the behavior implemented that returns the result of `_rust_impl_name` or `None` when `ancestor.type` is `	1156
+entrix/review_trigger.py	collect_changed_files	在收集更改和未跟踪文件的过程中，哪个逻辑用于去重文件路径？	106
+entrix/reporters/visual.py	_renderable	Where is the 'hard-gate failed' count in the summary text updated with the actual number of hard-gate failures?	164
+entrix/loaders/evidence_loader.py	_load_manifest_paths	在加载证据文件列表时，哪个条件会导致程序跳过当前条目？	115
+entrix/cli.py	_print_release_trigger_report	Where is the report of triggers printed when there are multiple triggers with reasons?	851
+entrix/release_trigger.py	load_release_manifest	在加载发布清单时，哪个部分负责解析发布清单中的每个项的大小（size_bytes）和未压缩大小（unpacked_size_bytes）？	132
+entrix/structure/impact.py	git_changed_files	Where is the deduplication of changed files implemented, including the relevant feature and an observable condition or side effect, when the base is not 'HEAD' and there are untracked files in the repository root directory 'src' and its subdirectories 'apps' and 'crates'?	15
+entrix/reporters/terminal.py	print_footer	在什么地方，根据硬门限是否被阻塞，决定是否显示 'BLOCK - Score too low' 的信息？	103
+entrix/presets/routa.py	should_ignore_changed_file	Where is the logic to determine if a file should be ignored when changed implemented, given a file path starts with any of the following strings: 'tmp/', 'docs/', '.entrix/', '.code-review-graph/', 'node_modules/'?	22
+entrix/runners/graph.py	build_graph	在什么地方实现了根据 `build_mode` 值决定是否重新构建图的逻辑？	85
+entrix/runners/sarif.py	_parse_json_from_text	What is the behavior of the JSON decoding process when the input string contains a partial JSON object?	126
+entrix/server.py	get_dimension_status	在什么地方实现了对未通过门限检查的结果进行标记的逻辑？	62
+entrix/engine.py	_run_metric_batch	Where is the behavior implemented that prevents probe metrics from being executed in parallel with other metrics when the parallel flag is set to True and the metric's evidence type is PROBE?	176
+entrix/file_budgets.py	resolve_budget	在什么地方实现了根据文件扩展名计算最大行数的逻辑？	85
+entrix/analysis/long_file.py	_leading_comments_for_symbol	Where is the behavior implemented that determines the last comment on a line with no leading whitespace, when iterating over the source lines from the start line to the beginning of the file?	376
+entrix/governance.py	enforce	在评估报告中，当硬门控阻塞时，哪个行为会导致退出码为 2？	75
+entrix/runners/shell.py	_run_captured	Where is the behavior implemented that captures both the stdout and stderr of the subprocess, and returns them as a single string, and what is the relevant feature for this behavior?	145
+entrix/structure/builtin.py	_load_ignore_patterns	在加载忽略模式列表时，哪个特性会将用户自定义的忽略模式添加到默认忽略模式列表中？	1264
+entrix/review_trigger.py	load_review_triggers	Where is the minimum number of boundaries for a review trigger rule loaded from the configuration file, and what is the default value if it is not specified in the configuration file?	76

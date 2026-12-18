@@ -41,6 +41,7 @@ jobs:
         run: |
           cargo +stable build --locked
           python3 scripts/check_consolidation.py
+          python3 scripts/check_code_modules.py
           python3 scripts/check_acp.py
           python3 scripts/check_mcp.py
       - name: Test the browser workbench

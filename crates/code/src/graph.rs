@@ -8,12 +8,15 @@ use std::{
     path::Path,
 };
 
-#[derive(Debug, Ord, PartialOrd, Eq, PartialEq)]
+#[derive(Debug, Ord, PartialOrd, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Site {
     pub name: String,
     pub receiver: String,
     pub line: usize,
-    pub inference: Option<&'static str>,
+    /// Parser label such as `constructor` or `field_type`. Owned so blob caches
+    /// can round-trip it.
+    #[serde(default)]
+    pub inference: Option<String>,
 }
 
 struct Definition {

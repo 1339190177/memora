@@ -112,7 +112,27 @@ Choose **打开文件夹** to select a project, then **导入项目记录** to r
 | 上下文 (Context Lab) | Compare actual MCP recall with a trial that includes selected pending records. Trials do not change approvals. |
 | 问 Memora (Ask Memora) | Press ⌘J to ask a question, inspect citations, or turn an answer into a proposal for review. |
 
-With a local chat model running, **开始整理** groups observations and proposes up to 24 ordinary suggestions per run, with conflicts listed separately. Check the evidence before approving with **采纳所选**.
+Opening a Git project registers it and starts indexing tracked source files locally in the background. Choose **导入项目记录** to import its history. With the local chat model running, **开始整理** groups observations and proposes up to 24 ordinary suggestions per run, with conflicts listed separately. Check the evidence before approving a suggestion with **采纳所选**.
+
+### First run
+
+In an empty workspace, **Find recent projects (查找最近项目)** checks the first line of up to 128 recently modified Codex, Claude Code, Pi and Qoder session files. It lists up to five available folders. Selecting a Git project starts local code indexing. Importing session history requires a separate click.
+
+With a trusted offline model running, choose **Import and organize (导入并整理)** or **Import only (仅导入)**. Without a model, import and distill records manually in Library. Today shows conflicts separately and previews up to three ordinary suggestions. Expand their sources before approving.
+
+### Sync and connections
+
+In **Project memory → 同步与接入**, choose a 1, 5, 15 or 60 minute interval. Sync is off by default. Each project remembers its setting. The workbench checks immediately and imports changes while running, even with the browser tab closed. Quitting the app or stopping the web server pauses sync until the next launch. Sync alone imports records. Enable **有变化时自动整理** to queue an initial review and process subsequent changes. The queue waits for a chat model started by Memora. Review suggestions stay pending until you decide. Building vectors for imported memories remains a manual step.
+
+In **本地模型**, choose a trusted local `llama-server` on desktop, put it on PATH or set `MEMORA_LLAMA_SERVER`. Select a chat GGUF with structured output support (first shard for split files), then click **启动**. You can configure Qwen3 embeddings and BGE reranking separately and opt into startup per model. Memora does not download weights. It stops its own servers on exit and leaves external services running.
+
+On macOS, **桌面应用更新** offers manual checks or optional checks at launch. Automatic updates are off by default. When enabled, the installed app checks the public GitHub release and downloads a newer build for your architecture. Requests include no memory content. Memora checks SHA-256 against GitHub metadata, bundle identity, version, architecture and code signature before asking you to restart. An ad hoc signature does not authenticate the publisher. A standalone development binary can only check for updates.
+
+Select Codex (`.codex/config.toml`), Claude Code (`.mcp.json`) or Cursor (`.cursor/mcp.json`). Preview the configuration, then choose **创建项目配置**. Existing files are never overwritten. Merge just the Memora entry if needed. The config includes local executable, project and database paths. Keep it out of version control. Move Memora.app into Applications before setup and update the path if you move it later.
+
+Only connect trusted clients. Reload the project, accept any client approval prompts, ask the agent to call `memory.list`, then click **刷新**. The timestamp shows the last successful tool call for that client label. To disconnect, remove the Memora entry and restart the client. Clients may send approved memories to their model providers.
+
+### From evidence to context
 
 | Review suggestions | Resolve a conflict |
 | --- | --- |
@@ -217,6 +237,10 @@ memora code-deps src/main.rs
 - \`--rerank\` and \`--rerank-full\` are opt-in and conflict with \`--lexical\`. With \`--rerank\`, a first result already supported by a matching command or test can be kept with \`rerank.status\` set to \`graph\` and no chat call. Otherwise up to eight compact excerpts go to the configured loopback chat model, which may move one result to first place. \`--rerank-full\` compares the original excerpts even when the graph suggests an answer. Both keep the original order on model failure. See the [first-hit and latency evaluation](eval/first/README.md).
 - For semantic code search, run \`memora code-index --embed\` and \`memora embed --history\`. After upgrading, rerun \`code-index\` to rebuild the index.
 - \`code-deps\` takes a project-relative file path and lists resolved local imports and reverse dependencies with source line, local alias and target file. Resolution is syntax-based and can miss dynamic imports and package aliases.
+- Opening a Git project indexes tracked source in the background. Unsaved buffers and untracked files stay out. Force-added files that match ignore rules are excluded. During the initial build, \`memora code\` can return exact lines with \`literal_only: true\`. See the [indexing architecture](crates/code/README.md) and the [Pero cold-start benchmark](eval/indexing/README.md).
+- With the embedding model on port \`18885\`, Memora embeds symbol and module summaries first and requests missing body vectors for the passages shown in the first eight hits. \`--lexical\` skips that. Workbench and MCP code search can keep a project matrix of up to 256 MiB; set \`MEMORA_INDEX_MATRIX=0\` to stream from SQLite. \`MEMORA_INDEX_CPU_THREADS=0\` disables the CPU helper. Linked worktrees share identical vectors and keep their own paths.
+- \`--no-expand\` also disables reverse-import expansion while keeping call links. \`--modules\` adds extractive \`purpose\` summaries and is off by default. See the [recall](eval/recall/README.md) and [module](eval/modules/README.md) evaluations.
+- \`--rerank=auto\` skips the chat call when the first hit has a clear embedding lead and no same-named rival, returning \`rerank.status = "confident"\`. \`memora --project . mcp --code\` opts one client into \`code.search\`. \`--refine\` waits briefly for a wider on-demand body shortlist. See the [cost evaluation](eval/cost/README.md).
 
 ## Optional local models
 
@@ -228,7 +252,7 @@ Manual review, full-text search and keyword recall work without inference. For s
 | \`18885\` | Qwen3 embeddings | Building or querying a vector index |
 | \`18886\` | BGE reranking | Selecting up to three results from a pool of 16 |
 
-In **项目记忆 → 模型设置**, set the chat port, exact chat model ID and embedding port for this database. A blank ID selects the first catalog entry. Custom ports apply to interactive tasks; background review always waits for a server launched by Memora on port \`18884\`. Use \`consolidate --port\` to override the saved chat port for one run.
+Open **项目记忆 → 模型设置** to set the chat port, exact chat model ID and embedding port for this database. A blank ID selects the first catalog entry. Custom ports apply to interactive tasks. Background review and automatic code vectors use servers launched by Memora on primary ports `18884` and `18885` respectively. The CPU indexing helper uses an ephemeral loopback port. The workbench checks `/v1/models` on loopback when opening or refreshing the project. Catalog checks send no memory text. Manual review, the knowledge base and the timeline work before the first model run. Use `consolidate --port` to override the saved chat port for one run.
 
 For an authenticated local chat server such as oMLX, set \`MEMORA_CHAT_KEY_FILE\` to a private file containing only the bearer key and \`MEMORA_CHAT_KEY_PORT\` to the trusted port before launching Memora. The key is kept out of the database and browser, and local OpenCode is disabled when a key file is configured.
 
@@ -302,6 +326,7 @@ cargo test --workspace --locked
 cargo test --workspace --locked --no-default-features
 cargo build --locked
 python3 scripts/check_consolidation.py
+python3 scripts/check_code_modules.py
 python3 scripts/check_acp.py
 python3 scripts/check_mcp.py
 \`\`\`

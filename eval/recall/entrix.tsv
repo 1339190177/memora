@@ -1,0 +1,21 @@
+path	symbol	query	line
+entrix/runners/graph.py	probe_impact	当分析影响范围时，哪个行为会导致分析结果不可用并阻止图谱分析？	538
+entrix/structure/builtin.py	_resolve_call_candidates	Where is the behavior implemented that returns a list of candidates when there is exactly one global candidate and it is not a generic symbol name, but an empty list otherwise?	1211
+entrix/release_trigger.py	_artifact_group_key	在以下代码中，什么地方决定了 artifact 的显示名称？	163
+entrix/cli.py	cmd_review_trigger	Where is the behavior implemented that determines if a human review is required based on the report?	825
+entrix/engine.py	filter_dimensions_for_incremental	在什么地方，根据 `preset` 的值，决定了 `Dimension` 的 `weight` 值？	85
+entrix/analysis/long_file.py	_symbol_commit_count	Where is the behavior implemented that calls the function `_count_symbol_commits` with the provided arguments when the cache key is not found in the cache dictionary?	427
+entrix/presets/routa.py	domains_from_files	在哪里处理了文件名包含 'package' 的情况？	33
+entrix/governance.py	filter_metrics	Where is the filtering of metrics based on their execution scope implemented, given that the policy's execution scope is not None and the metric's execution scope matches the policy's execution scope?	38
+entrix/structure/protocol.py	impact_radius	在计算blast半径时，影响文件数量是如何计算的？	26
+entrix/structure/impact.py	git_commit_changed_files	Where is the list of changed files filtered to exclude empty lines?	73
+entrix/review_trigger.py	_changed_files_in_directory	在处理目录时，哪个逻辑负责过滤出该目录及其子目录的修改文件？	158
+entrix/reporters/visual.py	close	Where is the behavior implemented that keeps one final, static snapshot of captured log output so it's easier to read than only the last live frame?	109
+entrix/runners/sarif.py	run	在以下代码中，什么地方会触发异常并将异常信息写入 MetricResult 中？触发条件是执行 SARIF 指令超时或解析 SARIF 文件出错。	29
+entrix/reporters/terminal.py	print_header	Where is the condition checked to see if the report is being printed in dry-run mode, and what is the observable condition or side effect of this behavior?	14
+entrix/loaders/evidence_loader.py	_parse_enum	在处理枚举类型时，什么地方会将枚举值转换为正常的枚举实例？	40
+entrix/file_budgets.py	evaluate_paths	Where is the behavior implemented that allows a file's line count to be increased if its baseline line count at HEAD is greater than its configured maximum lines, and the reason for the maximum lines is empty or not provided in the config file?	148
+entrix/server.py	analyze_change_impact	在分析变更影响的过程中，什么时候会返回一个'unavailable'状态的字典？	103
+entrix/runners/shell.py	_emit_progress	Where is the callback function invoked when a progress callback is provided, given a specific event, metric, and optional result?	254
+entrix/scoring.py	score_dimension	在计算单个维度的得分时，哪个逻辑会导致 _SCORABLE_PASS_STATES 中的状态被忽略？	12
+entrix/structure/adapter.py	_ensure_loaded	Where is the code-review-graph library imported from a custom source, if provided in the environment variables, and what is the observable condition for this import to occur?	29

@@ -5,13 +5,14 @@ use crate::graph::Site;
 use std::collections::HashMap;
 use tree_sitter::Node;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Http {
     pub requests: Vec<(String, usize, String)>,
     pub endpoints: Vec<(String, String)>,
     pub branches: Vec<Branch>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Branch {
     pub route: String,
     pub tag: String,
@@ -425,7 +426,10 @@ pub(super) fn json_value(
         .strip_prefix("self.")
         .and_then(|v| v.strip_suffix('.'))
     {
-        (types.field(owner, field, false)?, Some("field_type"))
+        (
+            types.field(owner, field, false)?,
+            Some("field_type".to_owned()),
+        )
     } else {
         let module = prefix.strip_suffix("::").filter(|v| {
             !v.is_empty()
