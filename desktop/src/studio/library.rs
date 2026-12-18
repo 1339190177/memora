@@ -1,13 +1,13 @@
 //! The all-projects library. Copy follows `web/library.js`.
+use super::Studio;
 use super::format;
 use super::theme::{self, Btn, Palette};
-use super::Studio;
-use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, img, px,
-};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, img, px,
+};
 
 const VIEWS: &[(&str, &str)] = &[
     ("highlights", "精选"),
@@ -24,18 +24,19 @@ impl Studio {
         let term = self.folder_filter.read(cx).value().to_lowercase();
         let mut sidebar = theme::v(10.).w(px(268.)).flex_shrink_0().min_h(px(0.));
         if !welcome {
-            sidebar = sidebar.child(
-                theme::h(6.)
-                    .px(px(10.))
-                    .child(theme::heading("全部项目", 21., p))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .text_color(p.accent())
-                            .child(self.projects.len().to_string()),
-                    ),
-            )
-            .child(theme::search_box(&self.folder_filter, "search", p));
+            sidebar = sidebar
+                .child(
+                    theme::h(6.)
+                        .px(px(10.))
+                        .child(theme::heading("全部项目", 21., p))
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .text_color(p.accent())
+                                .child(self.projects.len().to_string()),
+                        ),
+                )
+                .child(theme::search_box(&self.folder_filter, "search", p));
             let mut folders = theme::v(4.);
             for project in self.projects.clone() {
                 let path = project["path"].as_str().unwrap_or("").to_string();
@@ -66,7 +67,10 @@ impl Studio {
                         .gap(px(8.))
                         .px(px(10.))
                         .py(px(8.))
-                        .rounded(px(14.))
+                        .rounded(px(theme::Radius::ROW))
+                        .bg(p.glass())
+                        .border_1()
+                        .border_color(p.edge())
                         .cursor_pointer()
                         .hover(move |style| style.bg(p.hover()))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -119,10 +123,19 @@ impl Studio {
             .into_any_element()
     }
 
-    fn welcome(&mut self, p: Palette, _window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn welcome(
+        &mut self,
+        p: Palette,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         let mut recent = theme::v(6.).w_full();
         if !self.recent_note.is_empty() && self.recent.is_empty() {
-            recent = recent.child(theme::muted(self.recent_note.clone(), p).w_full().text_center());
+            recent = recent.child(
+                theme::muted(self.recent_note.clone(), p)
+                    .w_full()
+                    .text_center(),
+            );
         }
         for (index, folder) in self.recent.clone().into_iter().enumerate() {
             let path = folder["path"].as_str().unwrap_or("").to_string();
@@ -138,7 +151,10 @@ impl Studio {
                     .gap(px(10.))
                     .px(px(12.))
                     .py(px(8.))
-                    .rounded(px(14.))
+                    .rounded(px(theme::Radius::ROW))
+                    .bg(p.glass())
+                    .border_1()
+                    .border_color(p.edge())
                     .cursor_pointer()
                     .hover(move |style| style.bg(p.hover()))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_path(open.clone(), cx)))
@@ -160,23 +176,33 @@ impl Studio {
             .justify_center()
             .p(px(36.))
             .child(img(self.logo.clone()).size(px(72.)))
-            .child(div().mt(px(16.)).child(theme::heading("从一个项目开始", 28., p)))
             .child(
                 div()
-                    .mt(px(8.))
-                    .child(theme::muted("把编程会话里的决定，整理成可复用的项目记忆。", p)),
+                    .mt(px(16.))
+                    .child(theme::heading("从一个项目开始", 28., p)),
             )
+            .child(div().mt(px(8.)).child(theme::muted(
+                "把编程会话里的决定，整理成可复用的项目记忆。",
+                p,
+            )))
             .child(
                 theme::h(10.)
                     .mt(px(18.))
                     .child(
                         theme::icon_button("welcome-open", "folder", "打开文件夹", Btn::Primary, p)
-                            .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.pick_folder(window, cx)),
+                            ),
                     )
                     .child(
-                        theme::icon_button("welcome-recent", "clock", "查找最近项目", Btn::Secondary, p).on_click(
-                            cx.listener(|this, _, _, cx| this.load_recent(cx)),
-                        ),
+                        theme::icon_button(
+                            "welcome-recent",
+                            "clock",
+                            "查找最近项目",
+                            Btn::Secondary,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.load_recent(cx))),
                     ),
             )
             .child(div().mt(px(16.)).w_full().max_w(px(520.)).child(recent))
@@ -184,7 +210,10 @@ impl Studio {
                 theme::h(6.)
                     .mt(px(16.))
                     .child(theme::icon("lock", p.soft_hex(), 14.))
-                    .child(theme::muted("查找时只读取本机会话首行。打开项目不会自动导入。", p)),
+                    .child(theme::muted(
+                        "查找时只读取本机会话首行。打开项目不会自动导入。",
+                        p,
+                    )),
             )
     }
 
@@ -206,13 +235,29 @@ impl Studio {
         }
         let body = if self.feed.is_empty() {
             let (symbol, title, hint) = if !search.is_empty() {
-                ("search", "没有匹配的记忆", "试试其他关键词或切换到全部记录。")
+                (
+                    "search",
+                    "没有匹配的记忆",
+                    "试试其他关键词或切换到全部记录。",
+                )
             } else if self.view == "personal" {
-                ("star", "还没有收藏", "在项目知识库中收藏已采纳的规则，即可在这里跨项目查看。")
+                (
+                    "star",
+                    "还没有收藏",
+                    "在项目知识库中收藏已采纳的规则，即可在这里跨项目查看。",
+                )
             } else if self.view == "highlights" {
-                ("star", "还没有提炼摘要", "进入项目导入记录并整理，或直接浏览已导入的记录。")
+                (
+                    "star",
+                    "还没有提炼摘要",
+                    "进入项目导入记录并整理，或直接浏览已导入的记录。",
+                )
             } else {
-                ("inbox", "没有符合条件的记录", "打开项目可以导入或更新本机记录。")
+                (
+                    "inbox",
+                    "没有符合条件的记录",
+                    "打开项目可以导入或更新本机记录。",
+                )
             };
             theme::v(12.)
                 .child(theme::empty(symbol, title, hint, p))
@@ -258,26 +303,61 @@ impl Studio {
                         .id(format!("entry-{index}"))
                         .w_full()
                         .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .px(px(12.))
-                        .py(px(19.))
-                        .border_b(px(1.))
-                        .border_color(p.line())
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(14.))
+                        .py(px(14.))
+                        .rounded(px(theme::Radius::CARD))
+                        .bg(p.surface())
+                        .border_1()
+                        .border_color(p.edge())
                         .cursor_pointer()
                         .hover(move |style| style.bg(p.wash()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_project(project, Some(focus.clone()), cx);
                         }))
                         .child(
-                            theme::h(7.)
-                                .child(theme::icon("folder", p.accent_hex(), 15.))
-                                .child(div().text_size(px(12.)).text_color(p.strong()).child(label))
-                                .child(div().text_size(px(12.)).text_color(p.muted()).child("·"))
-                                .child(div().text_size(px(12.)).text_color(if state == "active" { p.success() } else { p.muted() }).child(status)),
+                            theme::v(6.)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(
+                                    theme::h(7.)
+                                        .child(theme::icon("folder", p.accent_hex(), 15.))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(p.strong())
+                                                .child(label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(p.muted())
+                                                .child("·"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(if state == "active" {
+                                                    p.success()
+                                                } else {
+                                                    p.muted()
+                                                })
+                                                .child(status),
+                                        ),
+                                )
+                                .when(!title.is_empty(), |card| {
+                                    card.child(theme::heading(title.clone(), 17., p))
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .text_color(p.text())
+                                        .line_clamp(4)
+                                        .child(content),
+                                ),
                         )
-                        .when(!title.is_empty(), |card| card.child(theme::heading(title.clone(), 17., p)))
-                        .child(div().text_size(px(15.)).text_color(p.text()).line_clamp(4).child(content)),
+                        .child(theme::icon("right", p.soft_hex(), 16.)),
                 );
             }
             list.into_any_element()
@@ -297,7 +377,11 @@ impl Studio {
                     .child(
                         theme::h(12.)
                             .child(theme::heading("全局记忆", 25., p).flex_shrink_0())
-                            .child(div().flex_1().max_w(px(330.)).child(theme::search_field(&self.find_all, "search", p))),
+                            .child(div().flex_1().max_w(px(330.)).child(theme::search_field(
+                                &self.find_all,
+                                "search",
+                                p,
+                            ))),
                     )
                     .child(chips),
             )
@@ -307,38 +391,44 @@ impl Studio {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scrollbar()
+                    .px(px(16.))
+                    .py(px(10.))
                     .child(body),
             )
             .when(!self.feed.is_empty() || offset > 0, |pane| {
                 pane.child(
-                    theme::h(8.).justify_end().child(
-                        theme::button("feed-prev", "上一页", Btn::Ghost, p)
-                            .when(offset == 0, |button| button.opacity(0.4))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if offset == 0 {
-                                    return;
-                                }
-                                this.page_offset = offset.saturating_sub(30);
-                                this.browse(cx);
-                            })),
-                    ).child(theme::muted(
-                        if self.feed.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{start} – {end}")
-                        },
-                        p,
-                    )).child(
-                        theme::button("feed-next", "下一页", Btn::Ghost, p)
-                            .when(!more, |button| button.opacity(0.4))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !more {
-                                    return;
-                                }
-                                this.page_offset = offset + 30;
-                                this.browse(cx);
-                            })),
-                    ),
+                    theme::h(8.)
+                        .justify_end()
+                        .child(
+                            theme::button("feed-prev", "上一页", Btn::Ghost, p)
+                                .when(offset == 0, |button| button.opacity(0.4))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if offset == 0 {
+                                        return;
+                                    }
+                                    this.page_offset = offset.saturating_sub(30);
+                                    this.browse(cx);
+                                })),
+                        )
+                        .child(theme::muted(
+                            if self.feed.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{start} – {end}")
+                            },
+                            p,
+                        ))
+                        .child(
+                            theme::button("feed-next", "下一页", Btn::Ghost, p)
+                                .when(!more, |button| button.opacity(0.4))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !more {
+                                        return;
+                                    }
+                                    this.page_offset = offset + 30;
+                                    this.browse(cx);
+                                })),
+                        ),
                 )
             })
     }

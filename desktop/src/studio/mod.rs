@@ -8,17 +8,20 @@ mod library;
 mod memory;
 mod theme;
 
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Image,
-    ImageFormat, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px, rgba,
+    ImageFormat, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px,
+    rgba,
 };
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use memora::web::models::Models;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use theme::Palette;
+pub use theme::{Palette as Glass, Radius, frost, lights, stroke_icon, toolbar_button};
 
 pub enum StudioEvent {
     Scope { id: i64, label: String },
@@ -118,6 +121,9 @@ pub struct Studio {
     multiple: bool,
     picked: Vec<i64>,
     filters: bool,
+    menu: Option<&'static str>,
+    pending_budget: Option<usize>,
+    pending_slider: Option<f32>,
     kind_filter: String,
     source_filter: String,
     reading: bool,
@@ -134,6 +140,7 @@ pub struct Studio {
     search: Entity<InputState>,
     task: Entity<TextareaState>,
     budget_input: Entity<InputState>,
+    budget_slider: Entity<SliderState>,
     draft: Entity<TextareaState>,
     chat_port: Entity<InputState>,
     model_id: Entity<InputState>,
@@ -157,8 +164,16 @@ impl Studio {
         let folder_filter = cx.new(|cx| InputState::new(window, cx).placeholder("查找项目…"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索记忆…"));
         let budget_input = cx.new(|cx| InputState::new(window, cx));
+        let budget_slider = cx.new(|_| {
+            SliderState::new()
+                .min(1.)
+                .max(32768.)
+                .step(1.)
+                .default_value(4096.)
+        });
         let chat_port = cx.new(|cx| InputState::new(window, cx));
-        let model_id = cx.new(|cx| InputState::new(window, cx).placeholder("留空使用目录中的首个模型"));
+        let model_id =
+            cx.new(|cx| InputState::new(window, cx).placeholder("留空使用目录中的首个模型"));
         let embed_port = cx.new(|cx| InputState::new(window, cx));
         let task = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("输入要交给 Agent 的任务或关键词…")
@@ -197,13 +212,27 @@ impl Studio {
         .detach();
         cx.subscribe(&budget_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                let next = this.budget(cx) as f32;
+                if (this.budget_slider.read(cx).value().start() - next).abs() > 0.5 {
+                    this.pending_slider = Some(next);
+                }
                 this.queue_lab(false, cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&budget_slider, |this, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(SliderValue::Single(value)) = event {
+                let next = value.round().clamp(1., 32768.) as usize;
+                if this.budget(cx) != next {
+                    this.pending_budget = Some(next);
+                    cx.notify();
+                }
             }
         })
         .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let studio = Self {
+        Self {
             origin,
             key,
             models,
@@ -252,6 +281,9 @@ impl Studio {
             multiple: false,
             picked: Vec::new(),
             filters: false,
+            menu: None,
+            pending_budget: None,
+            pending_slider: None,
             kind_filter: String::new(),
             source_filter: String::new(),
             reading: false,
@@ -268,6 +300,7 @@ impl Studio {
             search,
             task,
             budget_input,
+            budget_slider,
             draft,
             chat_port,
             model_id,
@@ -277,8 +310,7 @@ impl Studio {
                 ImageFormat::Svg,
                 include_bytes!("../../../web/memora.svg").to_vec(),
             )),
-        };
-        studio
+        }
     }
 
     pub fn boot(&mut self, cx: &mut Context<Self>) {
@@ -349,25 +381,32 @@ impl Studio {
     }
 
     pub fn inspect(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.call(json!({"op": "detail", "id": id}), cx, move |this, result, cx| {
-            let detail = match result {
-                Ok(detail) => detail,
-                Err(error) => {
-                    this.fail(error, cx);
-                    return;
-                }
-            };
-            this.page = Page::Inbox;
-            this.inbox_state = detail["memory"]["state"].as_str().unwrap_or("pending").to_string();
-            this.offset = 0;
-            this.kind_filter.clear();
-            this.source_filter.clear();
-            this.selected = Some(id);
-            this.detail = detail;
-            this.reading = true;
-            this.emit_page(cx);
-            this.load_inbox(Some(id), cx);
-        });
+        self.call(
+            json!({"op": "detail", "id": id}),
+            cx,
+            move |this, result, cx| {
+                let detail = match result {
+                    Ok(detail) => detail,
+                    Err(error) => {
+                        this.fail(error, cx);
+                        return;
+                    }
+                };
+                this.page = Page::Inbox;
+                this.inbox_state = detail["memory"]["state"]
+                    .as_str()
+                    .unwrap_or("pending")
+                    .to_string();
+                this.offset = 0;
+                this.kind_filter.clear();
+                this.source_filter.clear();
+                this.selected = Some(id);
+                this.detail = detail;
+                this.reading = true;
+                this.emit_page(cx);
+                this.load_inbox(Some(id), cx);
+            },
+        );
     }
 
     fn emit_scope(&self, cx: &mut Context<Self>) {
@@ -456,7 +495,12 @@ impl Studio {
             this.projects = data["projects"].as_array().cloned().unwrap_or_default();
             if initial {
                 let id = data["initial"].as_i64().unwrap_or(0);
-                if this.projects.iter().any(|item| item["id"].as_i64() == Some(id)) && id != 0 {
+                if this
+                    .projects
+                    .iter()
+                    .any(|item| item["id"].as_i64() == Some(id))
+                    && id != 0
+                {
                     this.project = id;
                     this.page = Page::Brief;
                     this.emit_scope(cx);
@@ -544,8 +588,10 @@ impl Studio {
     }
 
     fn open_path(&mut self, path: String, cx: &mut Context<Self>) {
-        self.call(json!({"op": "open_folder", "path": path}), cx, |this, result, cx| {
-            match result {
+        self.call(
+            json!({"op": "open_folder", "path": path}),
+            cx,
+            |this, result, cx| match result {
                 Ok(data) => {
                     this.dialog = None;
                     if let Some(id) = data["id"].as_i64() {
@@ -559,8 +605,8 @@ impl Studio {
                         this.fail(error, cx);
                     }
                 }
-            }
-        });
+            },
+        );
     }
 
     pub fn pick_folder(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -577,8 +623,10 @@ impl Studio {
             if let Ok(Ok(Some(paths))) = task.await
                 && let Some(path) = paths.into_iter().next()
             {
-                this.update(cx, |this, cx| this.open_path(path.display().to_string(), cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    this.open_path(path.display().to_string(), cx)
+                })
+                .ok();
             }
         })
         .detach();
@@ -622,21 +670,43 @@ impl Render for Studio {
                 _ => self.memory(narrow, window, cx),
             }
         };
+        let pending_budget = self.pending_budget.take();
+        let pending_slider = self.pending_slider.take();
+        if pending_budget.is_some() || pending_slider.is_some() {
+            let studio = cx.entity();
+            window.defer(cx, move |window, cx| {
+                studio.update(cx, |this, cx| {
+                    if let Some(value) = pending_budget {
+                        let text = value.to_string();
+                        if this.budget_input.read(cx).value().as_ref() != text {
+                            this.budget_input
+                                .update(cx, |state, cx| state.set_value(text, window, cx));
+                        }
+                    }
+                    if let Some(value) = pending_slider
+                        && (this.budget_slider.read(cx).value().start() - value).abs() > 0.5
+                    {
+                        this.budget_slider
+                            .update(cx, |state, cx| state.set_value(value, window, cx));
+                    }
+                });
+            });
+        }
         let toast = self.toast_text.clone();
         let dialog = self.dialog.clone();
         div()
             .id("memora-studio")
             .relative()
             .size_full()
-            .bg(p.canvas())
             .text_size(px(14.))
             .text_color(p.text())
             .overflow_hidden()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                this.key(event, window, cx);
-            }))
-            .child(self.backdrop(p))
+            .on_key_down(
+                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    this.key(event, window, cx);
+                }),
+            )
             .child(
                 div()
                     .size_full()
@@ -651,17 +721,7 @@ impl Render for Studio {
 }
 
 impl Studio {
-    fn backdrop(&self, p: Palette) -> impl IntoElement {
-        div()
-            .absolute()
-            .top(px(-80.))
-            .left(px(-60.))
-            .size(px(520.))
-            .rounded_full()
-            .bg(rgba(if p.dark { 0x115f6844 } else { 0x8ee9df55 }))
-    }
-
-    fn toast_view(&self, text: String, _p: Palette) -> impl IntoElement {
+    fn toast_view(&self, text: String, p: Palette) -> impl IntoElement {
         div()
             .absolute()
             .bottom(px(28.))
@@ -673,10 +733,12 @@ impl Studio {
                 div()
                     .px(px(22.))
                     .py(px(12.))
-                    .rounded(px(17.))
-                    .bg(rgba(0x132d43ef))
+                    .rounded_full()
+                    .bg(rgba(0x132d43cc))
+                    .border_1()
+                    .border_color(rgba(0xffffff40))
                     .text_color(rgba(0xffffffff))
-                    .shadow_md()
+                    .shadow(theme::frost(p))
                     .child(text),
             )
     }
@@ -707,14 +769,16 @@ impl Studio {
         }
         if key == "/" {
             self.focus_find(window, cx);
-        } else if self.page == Page::Inbox && matches!(key, "up" | "down" | "arrowup" | "arrowdown") {
+        } else if self.page == Page::Inbox && matches!(key, "up" | "down" | "arrowup" | "arrowdown")
+        {
             self.move_selection(key == "down" || key == "arrowdown", cx);
         }
     }
 
     fn typing(&self, window: &Window, cx: &App) -> bool {
         let input = |field: &Entity<InputState>| field.read(cx).focus_handle(cx).is_focused(window);
-        let area = |field: &Entity<TextareaState>| field.read(cx).focus_handle(cx).is_focused(window);
+        let area =
+            |field: &Entity<TextareaState>| field.read(cx).focus_handle(cx).is_focused(window);
         input(&self.find_all)
             || input(&self.folder_filter)
             || input(&self.search)
@@ -728,7 +792,8 @@ impl Studio {
 
     fn focus_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project == 0 {
-            self.find_all.update(cx, |state, cx| state.focus(window, cx));
+            self.find_all
+                .update(cx, |state, cx| state.focus(window, cx));
         } else if self.page == Page::Lab {
             self.task.update(cx, |state, cx| state.focus(window, cx));
         } else if self.page == Page::Inbox {
