@@ -1,5 +1,7 @@
 # Memora 与 Augment 的代码定位实测
 
+[首位排序与重排延迟](first/README.md) 沿用 16 条路径检查实际实现是否排在第一，另用 32 道新盲题对比原排序、新排序、两种重排和真实 Auggie。
+
 [Graph P1 评测](p1/README.md) 单独衡量 HTTP / Command 关联和 Rust 类型推断对 16 条路径的收益，另用 32 道全新盲题对比本机重排与真实 Auggie。
 
 [Graph P0 评测](graph/README.md) 对比关图、旧图、新图、本机重排序和 Auggie MCP，并列出 32 道新题的逐题得失。

@@ -23,12 +23,38 @@ pub enum Ranking {
     Unavailable,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Adaptive,
+    Full,
+}
+
 impl ContextEngine<'_> {
     pub fn code_reranked(
         &self,
         query: &str,
+        options: CodeOptions,
+        now: i64,
+    ) -> Result<CodeContext> {
+        self.rank_code(query, options, now, Mode::Adaptive)
+    }
+
+    /// Use all eight original excerpts without the graph shortcut.
+    pub fn code_reranked_full(
+        &self,
+        query: &str,
+        options: CodeOptions,
+        now: i64,
+    ) -> Result<CodeContext> {
+        self.rank_code(query, options, now, Mode::Full)
+    }
+
+    fn rank_code(
+        &self,
+        query: &str,
         mut options: CodeOptions,
         now: i64,
+        mode: Mode,
     ) -> Result<CodeContext> {
         ensure!(options.semantic, "reranking requires model-enabled search");
         let limit = options.limit;
@@ -36,7 +62,7 @@ impl ContextEngine<'_> {
         options.limit = limit.max(POOL);
         let mut result = self.code_with_options(query, options, now)?;
         let hits = &mut result.results.hits;
-        result.rerank = Some(promote(query.trim(), hits, |documents| {
+        result.rerank = Some(promote(query.trim(), hits, mode, |documents| {
             Settings::read(self.db)?.choose(INSTRUCTION, query.trim(), documents)
         }));
         hits.truncate(limit);
@@ -47,6 +73,7 @@ impl ContextEngine<'_> {
 fn promote(
     query: &str,
     hits: &mut [Hit],
+    mode: Mode,
     choose: impl FnOnce(&[String]) -> Result<usize>,
 ) -> Ranking {
     let n = hits.len().min(POOL);
@@ -80,7 +107,7 @@ fn promote(
         }),
         _ => false,
     };
-    if supported {
+    if mode == Mode::Adaptive && supported {
         return Ranking::Graph;
     }
     let terms = query
@@ -92,7 +119,16 @@ fn promote(
     let documents = hits[..n]
         .iter()
         .map(|h| {
-            let excerpt = compact(&h.snippet, &terms);
+            let excerpt = match mode {
+                Mode::Adaptive => compact(&h.snippet, &terms),
+                Mode::Full => h
+                    .snippet
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
             format!("{} {}\n{}", h.location.path, h.location.name, excerpt)
         })
         .collect::<Vec<_>>();
@@ -195,6 +231,25 @@ mod tests {
     }
 
     #[test]
+    fn full_mode_keeps_long_excerpts_even_for_supported_paths() {
+        let mut hits = candidates(8);
+        hits[0].implementation_basis = Some("dispatch");
+        hits[0].similarity = Some(0.8);
+        hits[0].snippet = format!("  fn start() {{\n {}\n  }}", "call();\n".repeat(100));
+        let status = promote("where?", &mut hits, Mode::Full, |docs| {
+            assert_eq!(docs[0].matches("call();").count(), 100);
+            Ok(3)
+        });
+        assert!(matches!(
+            status,
+            Ranking::Selected {
+                original_rank: 3,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn only_skip_for_the_matching_test_and_callee() {
         let mut hits = candidates(8);
         hits[0].implementation_basis = Some("test_callee");
@@ -207,12 +262,12 @@ mod tests {
             direction: "callee",
         });
         assert!(matches!(
-            promote("where?", &mut hits, |_| panic!()),
+            promote("where?", &mut hits, Mode::Adaptive, |_| panic!()),
             Ranking::Graph
         ));
         hits.swap(1, 2);
         assert!(matches!(
-            promote("where?", &mut hits, |_| Ok(2)),
+            promote("where?", &mut hits, Mode::Adaptive, |_| Ok(2)),
             Ranking::Selected { .. }
         ));
         assert_eq!(hits[0].location.start, 3);
@@ -236,17 +291,17 @@ mod tests {
         let mut hits = candidates(9);
         hits[0].implementation_basis = Some("dispatch");
         assert!(matches!(
-            promote("where?", &mut hits, |_| Ok(1)),
+            promote("where?", &mut hits, Mode::Adaptive, |_| Ok(1)),
             Ranking::Selected { .. }
         ));
         hits[0].similarity = Some(0.7);
         assert!(matches!(
-            promote("where?", &mut hits, |_| panic!()),
+            promote("where?", &mut hits, Mode::Adaptive, |_| panic!()),
             Ranking::Graph
         ));
         hits[7].snippet = format!("{}password=secret", "safe();\n".repeat(90));
         assert!(matches!(
-            promote("where?", &mut hits, |_| panic!()),
+            promote("where?", &mut hits, Mode::Adaptive, |_| panic!()),
             Ranking::Sensitive
         ));
     }
@@ -254,7 +309,7 @@ mod tests {
     #[test]
     fn only_the_selected_hit_moves_and_keeps_its_evidence() {
         let mut hits = candidates(10);
-        let status = promote("Which entry?", &mut hits, |docs| {
+        let status = promote("Which entry?", &mut hits, Mode::Adaptive, |docs| {
             assert_eq!(docs.len(), POOL);
             assert!(docs[2].contains("Widget::entry3"));
             Ok(3)
@@ -279,27 +334,27 @@ mod tests {
         let mut hits = candidates(10);
         for result in [Ok(0), Ok(9), Err(anyhow::anyhow!("offline"))] {
             assert!(matches!(
-                promote("Which entry?", &mut hits, |_| result),
+                promote("Which entry?", &mut hits, Mode::Adaptive, |_| result),
                 Ranking::Unavailable
             ));
         }
         for q in ["Widget::entry1", "entry1"] {
             assert!(matches!(
-                promote(q, &mut hits, |_| panic!()),
+                promote(q, &mut hits, Mode::Adaptive, |_| panic!()),
                 Ranking::Exact
             ));
         }
         assert!(matches!(
-            promote("password=secret", &mut hits, |_| panic!()),
+            promote("password=secret", &mut hits, Mode::Adaptive, |_| panic!()),
             Ranking::Sensitive
         ));
         hits[2].snippet = "api_key=hidden".into();
         assert!(matches!(
-            promote("Which entry?", &mut hits, |_| panic!()),
+            promote("Which entry?", &mut hits, Mode::Adaptive, |_| panic!()),
             Ranking::Sensitive
         ));
         assert!(matches!(
-            promote("Which entry?", &mut hits[..1], |_| panic!()),
+            promote("Which entry?", &mut hits[..1], Mode::Adaptive, |_| panic!()),
             Ranking::Insufficient
         ));
         assert!(

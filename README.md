@@ -221,7 +221,9 @@ For Rust methods, the index uses local annotations, constructor calls, parameter
 
 For local semantic search, use `memora code-index --embed` and `memora embed --history`. Use `--lexical` on a code query to skip model calls. After upgrading, rerun `code-index` (with `--embed` for vectors) to rebuild the index.
 
-For a behavior question, try `memora code "Where does the app recover an interrupted update?" --rerank`. This sends the question and up to eight local code excerpts to the configured loopback chat model. It can promote one existing result and leaves the others in order. It adds a model round trip, so it is off by default and conflicts with `--lexical`. If the model is unavailable, results keep their initial order. See the [code-only reranking evaluation](eval/rerank/README.md).
+For questions about an implementation, `implementation_basis` explains when a verified command path, a method called by a test or a callee matching the requested action changed the initial ranking. Semantic queries can encode a test description and the action separately. Use `--no-expand` to disable these graph preferences.
+
+Try `memora code "Where does the app recover an interrupted update?" --rerank`. When a matching command or test already supports the first result, `rerank.status` can be `graph` and no chat call is needed. Other eligible questions send up to eight compact code excerpts to the configured loopback chat model. The model can move one result to first place. Displayed snippets are unchanged. Use `--rerank-full` instead to compare the original excerpts even when the graph already suggests an implementation. Both modes are opt-in, conflict with `--lexical` and keep the original order on model failure. See the [first-hit and latency evaluation](eval/first/README.md).
 
 Run `memora code-deps src/main.rs` with a project-relative file path to inspect resolved local imports and their reverse dependencies. Each binding includes the source line, local alias and target file. Reindex after module moves or changes to imports. Resolution is syntax-based and can miss dynamic imports and package aliases.
 

@@ -67,9 +67,12 @@ enum Command {
         /// Keep caller and callee links but disable their contribution to ranking.
         #[arg(long)]
         no_expand: bool,
-        /// Ask the local chat model to choose the best of up to eight source excerpts.
+        /// Keep supported graph answers or ask the local model to compare compact excerpts.
         #[arg(long, conflicts_with = "lexical")]
         rerank: bool,
+        /// Compare full excerpts with the local model even when the graph suggests an answer.
+        #[arg(long, conflicts_with_all = ["lexical", "rerank"])]
+        rerank_full: bool,
     },
     /// Local inspection includes historical and pending records.
     Search {
@@ -246,6 +249,7 @@ fn main() -> Result<()> {
             lexical,
             no_expand,
             rerank,
+            rerank_full,
         } => {
             let engine = center.engine();
             let options = memora::code::CodeOptions {
@@ -254,7 +258,9 @@ fn main() -> Result<()> {
                 history,
                 expand: !no_expand,
             };
-            output(if rerank {
+            output(if rerank_full {
+                engine.code_reranked_full(&query, options, t)?
+            } else if rerank {
                 engine.code_reranked(&query, options, t)?
             } else {
                 engine.code_with_options(&query, options, t)?
