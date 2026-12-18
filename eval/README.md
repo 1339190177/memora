@@ -1,6 +1,8 @@
 # Memora 与 Augment 的代码定位实测
 
-最新的 [Graph P0 评测](graph/README.md) 对比关图、旧图、新图、本机重排序和 Auggie MCP，并列出 32 道新题的逐题得失。
+[Graph P1 评测](p1/README.md) 单独衡量 HTTP / Command 关联和 Rust 类型推断对 16 条路径的收益，另用 32 道全新盲题对比本机重排与真实 Auggie。
+
+[Graph P0 评测](graph/README.md) 对比关图、旧图、新图、本机重排序和 Auggie MCP，并列出 32 道新题的逐题得失。
 
 [候选重排序评测](rerank/README.md)包含第二轮 32 道盲测、16 道补充题和前一轮的回归结果。
 
