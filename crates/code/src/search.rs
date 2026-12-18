@@ -1,3 +1,5 @@
+mod importers;
+mod recall;
 use super::{CodeIndex, digest, read};
 use anyhow::{Result, ensure};
 use rusqlite::params;
@@ -37,6 +39,8 @@ pub struct Hit {
     pub callers: Vec<Location>,
     pub callees: Vec<Location>,
     pub expanded_from: Option<Expansion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported_from: Option<Dependency>,
     pub identifier: Option<String>,
     pub lexical_rank: Option<usize>,
     pub similarity: Option<f32>,
@@ -138,6 +142,11 @@ struct Candidate {
     link_score: f32,
     via: Option<Expansion>,
     lexical: Option<usize>,
+    passage: Option<usize>,
+    anchor: Option<usize>,
+    literal: usize,
+    named: bool,
+    imported_from: Option<Dependency>,
     lexical_chunk: Option<i64>,
     semantic_chunk: Option<i64>,
     similarity: Option<f32>,
@@ -268,8 +277,7 @@ impl CodeIndex<'_> {
         }
         let q = query(task);
         if !q.is_empty() {
-            // Score the complete symbol once. Separate chunk matches choose
-            // the preview without letting long functions vote repeatedly.
+            // Full definitions and individual passages have separate rankings.
             let mut symbols = self.db.prepare(
                 "SELECT s.id FROM code_terms JOIN code_symbol s ON s.id=code_terms.rowid
                 JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
@@ -281,21 +289,8 @@ impl CodeIndex<'_> {
             {
                 scores.entry(id?).or_default().lexical = Some(i + 1);
             }
-            let mut stmt = self.db.prepare(
-                "SELECT s.id,c.id FROM code_passages JOIN code_chunk c ON c.id=code_passages.rowid
-                JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON f.id=s.file
-                WHERE f.project=? AND code_passages MATCH ?
-                ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600",
-            )?;
-            for pair in stmt.query_map(params![self.project, q], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-            })? {
-                let (id, chunk) = pair?;
-                if let Some(c) = scores.get_mut(&id) {
-                    c.lexical_chunk.get_or_insert(chunk);
-                }
-            }
         }
+        let precise = self.passages(task, &q, &mut scores)?;
         let mut locate = self.db.prepare(
             "SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file
             WHERE f.project=?1 AND (f.path=?2 OR (instr(?2,'/')=0 AND f.path=(
@@ -344,15 +339,7 @@ impl CodeIndex<'_> {
             .enumerate()
             .map(|(i, (id, _))| (id, i + 1))
             .collect::<HashMap<_, _>>();
-        // Reciprocal ranks are comparable across BM25 and cosine scales.
-        let rr = |rank: usize| 10. / (9. + rank as f32);
-        for (id, c) in &mut scores {
-            c.score = if c.exact { 10. } else { 0. }
-                + c.lexical.map_or(0., rr)
-                + ranks.get(id).map_or(0., |&r| 1.5 * rr(r))
-                + c.boost * 2.5
-                + c.identifier_score;
-        }
+        self.fuse(task, &mut scores, &ranks, precise)?;
         if self.expand {
             self.expand_calls(&mut scores, &mut verified)?;
         }
@@ -395,7 +382,7 @@ impl CodeIndex<'_> {
             });
             let best = if c.exact {
                 None
-            } else if c.lexical <= ranks.get(&id).copied() {
+            } else if c.literal > 0 || c.anchor.is_some() || c.lexical <= ranks.get(&id).copied() {
                 c.lexical_chunk.or(c.semantic_chunk)
             } else {
                 c.semantic_chunk.or(c.lexical_chunk)
@@ -412,6 +399,7 @@ impl CodeIndex<'_> {
                 callers: incoming,
                 callees: outgoing,
                 expanded_from: c.via,
+                imported_from: c.imported_from,
                 identifier: c.identifier,
                 lexical_rank: c.lexical,
                 similarity: c.similarity,
@@ -521,6 +509,7 @@ impl CodeIndex<'_> {
             if !verify(verified, Path::new(self.project), &path, hash)? {
                 continue;
             }
+            self.expand_importers(id, &path, score, scores, verified)?;
             let links = self.neighbors(id, verified)?;
             let strength = if scores[&id].exact || scores[&id].similarity.is_some() {
                 0.38
@@ -532,6 +521,7 @@ impl CodeIndex<'_> {
                 let c = scores.entry(next).or_default();
                 if c.link_score < scale && !c.exact {
                     c.link_score = scale;
+                    c.imported_from = None;
                     c.via = Some(Expansion {
                         path: path.clone(),
                         name: name.clone(),

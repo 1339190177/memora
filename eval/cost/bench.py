@@ -82,7 +82,10 @@ def prepare(binary, folder, source, name, embedding):
     print(name, report, flush=True, file=sys.stderr)
 
 
-def questions(name):
+def questions(name, cases=None):
+    if cases is not None:
+        with cases.open() as source:
+            return [dict(r, group=name) for r in csv.DictReader(source, delimiter="\t")]
     sets = {
         "memora": [
             ("dev", "blind/cases"),
@@ -103,7 +106,7 @@ def questions(name):
     return rows
 
 
-def augment(name, source):
+def augment(name, source, cases=None):
     from tempfile import TemporaryDirectory
 
     if name == "memora":
@@ -111,18 +114,18 @@ def augment(name, source):
     with TemporaryDirectory() as tmp:
         repo = Path(tmp).resolve() / "public"
         archive(source, repo, name)
-        compare.CASES = questions(name)
+        compare.CASES = questions(name, cases)
         compare.report(list(compare.augment(repo, require_index=True)))
 
 
-def score(binary, folder, name, mode, model):
+def score(binary, folder, name, mode, model, *, cases=None, no_expand=False):
     with sqlite3.connect(folder / "db") as conn:
         chunks, vectors = conn.execute(
             "SELECT count(*),count(vector) FROM code_chunk"
         ).fetchone()
     if not chunks or vectors != chunks:
         raise RuntimeError(f"Incomplete index for {name}: {vectors}/{chunks} vectors")
-    cases = questions(name)
+    cases = questions(name, cases)
     writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     writer.writerow(
         [
@@ -139,6 +142,8 @@ def score(binary, folder, name, mode, model):
         ]
     )
     flags = {"base": [], "always": ["--rerank"], "auto": ["--rerank=auto"]}[mode]
+    if no_expand:
+        flags.append("--no-expand")
     for i, case in enumerate(cases, 1):
         start = perf_counter()
         result = invoke(binary, folder, "code", case["query"], "--limit", "12", *flags)
@@ -202,13 +207,19 @@ if __name__ == "__main__":
     parser.add_argument("--chat", type=int)
     parser.add_argument("--label")
     parser.add_argument(
+        "--cases", type=Path, help="override the question TSV for this repository"
+    )
+    parser.add_argument(
+        "--no-expand", action="store_true", help="disable Memora ranking expansion"
+    )
+    parser.add_argument(
         "action", choices=["index", "base", "always", "auto", "augment"]
     )
     args = parser.parse_args()
     if args.action in ("index", "augment") and not args.source:
         parser.error("--source required")
     if args.action == "augment":
-        augment(args.name, args.source)
+        augment(args.name, args.source, args.cases)
         sys.exit(0)
     if not args.work:
         parser.error("--work required")
@@ -228,4 +239,6 @@ if __name__ == "__main__":
             args.name,
             args.action,
             "none" if args.action == "base" else args.label,
+            cases=args.cases,
+            no_expand=args.no_expand,
         )

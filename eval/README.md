@@ -1,5 +1,7 @@
 # Memora 与 Augment 的代码定位实测
 
+[多路召回与第二轮跨仓库盲测](recall/README.md)复查 9 道漏题，对比新旧初排、关闭图扩展、按需重排和 Augment。
+
 [按需重排序与跨仓库盲测](cost/README.md)比较三种本机模型，并在 Pero 和 Entrix 的公开快照上对照 Augment。
 
 [候选重排序评测](rerank/README.md)包含第二轮 32 道盲测、16 道补充题和前一轮的回归结果。

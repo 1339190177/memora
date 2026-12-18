@@ -70,7 +70,7 @@ enum Command {
         /// Disable code vector search.
         #[arg(long)]
         lexical: bool,
-        /// Keep caller and callee links but disable their contribution to ranking.
+        /// Disable call and reverse import expansion while keeping caller and callee links.
         #[arg(long)]
         no_expand: bool,
         /// Ask the local chat model to choose the best of up to eight source excerpts.

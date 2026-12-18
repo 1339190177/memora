@@ -533,3 +533,167 @@ fn rust_forwards_types_through_library_and_finds_separate_impls() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn imported_type_users_are_one_hop_evidence_even_without_calls() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("api.ts"),
+        "export interface Envelope { id: number }",
+    )?;
+    fs::write(
+        root.join("decode.ts"),
+        "import type { Envelope as Packet } from './api';\nexport function decode(value: Packet) { return value.id; }\nfunction unrelated(value: PacketSize) { return 1; }",
+    )?;
+    fs::write(
+        root.join("next.ts"),
+        "import {decode} from './decode';\nfunction pipeline(x: any){ return decode(x); }",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let direct = engine.code_index().with_expansion(false);
+    assert!(
+        direct
+            .search("Envelope", 10, false, &[])?
+            .hits
+            .iter()
+            .all(|h| h.location.path == "api.ts")
+    );
+    let expanded = index.search("Envelope", 10, false, &[])?;
+    assert_eq!(expanded.hits[0].location.name, "Envelope");
+    let users = expanded
+        .hits
+        .iter()
+        .filter_map(|h| {
+            h.imported_from
+                .as_ref()
+                .map(|edge| (&h.location.name, edge))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(users.len(), 1, "{expanded:?}");
+    let (name, edge) = users[0];
+    assert_eq!(name, "decode");
+    assert_eq!(
+        (
+            edge.source.as_str(),
+            edge.line,
+            edge.local.as_str(),
+            edge.original.as_str(),
+            edge.target.as_str()
+        ),
+        ("decode.ts", 1, "Packet", "Envelope", "api.ts")
+    );
+    assert!(expanded.hits.iter().all(|h| h.location.path != "next.ts"));
+    fs::write(
+        root.join("decode.ts"),
+        "export function decode(){return 42;}",
+    )?;
+    let stale = index.search("Envelope", 10, false, &[])?;
+    assert_eq!(stale.stale, ["decode.ts"]);
+    assert_eq!(stale.hits.len(), 1);
+    index.refresh()?;
+    assert!(index.dependencies("api.ts")?.imported_by.is_empty());
+    Ok(())
+}
+
+#[test]
+fn joint_file_and_symbol_ranking_respects_path_and_preserves_exact_hits() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    for dir in ["server", "client"] {
+        fs::create_dir(root.join(dir))?;
+        fs::write(
+            root.join(dir).join("codec.py"),
+            "def parse():\n    return 1\n\ndef write_record():\n    return 0\n",
+        )?;
+    }
+    fs::write(
+        root.join("writer.py"),
+        "def write_record():\n    return 1\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let hits = index
+        .search("write_record in server/codec.py", 4, false, &[])?
+        .hits;
+    assert_eq!(hits[0].location.path, "server/codec.py", "{hits:?}");
+    assert_eq!(hits[0].location.name, "write_record");
+    assert_eq!(
+        index
+            .search("write_record", 4, false, &[])?
+            .hits
+            .iter()
+            .take(3)
+            .filter(|h| h.location.name == "write_record")
+            .count(),
+        3
+    );
+    Ok(())
+}
+
+#[test]
+fn passage_matches_recover_unit_expressions_and_preserve_the_matching_chunk() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let mut src = String::from("def validate(payload):\n");
+    for _ in 0..140 {
+        src.push_str("    inspect(payload)\n");
+    }
+    src.push_str("    return len(payload) < 48 * 1024 * 1024\n");
+    fs::write(root.join("upload.py"), src)?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let hits = index.search("48MiB", 1, false, &[])?.hits;
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].lexical_rank.is_none());
+    assert!(hits[0].snippet.contains("48 * 1024 * 1024"));
+    assert!(hits[0].snippet_start > 1);
+    Ok(())
+}
+
+#[test]
+fn import_expansion_requires_an_unambiguous_binding_and_qualified_namespace() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("orders.py"), "class Receipt:\n    pass\n")?;
+    fs::write(root.join("other.py"), "class Bill:\n    pass\n")?;
+    fs::write(
+        root.join("printout.py"),
+        "import orders as api\ndef render(x: api.Receipt):\n    return x\ndef wrong(x: other_api.Receipt):\n    return x\n",
+    )?;
+    fs::write(
+        root.join("collision.py"),
+        "from orders import Receipt as Data\nfrom other import Bill as Data\ndef ambiguous(x: Data):\n    return x\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let results = index.search("Receipt", 10, false, &[])?;
+    let users = results
+        .hits
+        .iter()
+        .filter(|h| h.imported_from.is_some())
+        .map(|h| h.location.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(users, ["render"]);
+    fs::remove_file(root.join("orders.py"))?;
+    let stale = index.search("Receipt", 10, false, &[])?;
+    assert!(stale.hits.iter().all(|h| h.imported_from.is_none()));
+    Ok(())
+}
