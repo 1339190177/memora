@@ -77,7 +77,11 @@ impl CodeIndex<'_> {
         });
         hits.truncate(limit);
         // Subsequent decisions must recheck files from BOTH retrieval passes.
-        original.checked.extend(translated.checked);
+        for (path, hash) in translated.checked {
+            if let Some(previous) = original.checked.insert(path, hash.clone()) {
+                ensure!(previous == hash, "source changed during expansion");
+            }
+        }
         original.hits = hits;
         original.stale.extend(translated.stale);
         original.stale.sort();

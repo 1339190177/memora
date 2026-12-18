@@ -132,4 +132,23 @@ mod tests {
             assert_eq!(DecisionLoop::new(false).observe(vals), Decision::Keep);
         }
     }
+
+    #[test]
+    fn noul_consults_at_most_one_additional_window() {
+        let mut policy = DecisionLoop::noul();
+        assert_eq!(policy.observe(&[0.35, 0.34]), Decision::Order(vec![0, 1]));
+        assert_eq!(policy.observe(&[0.99]), Decision::Keep);
+        let mut policy = DecisionLoop::noul();
+        assert!(matches!(policy.observe(&[0.; WINDOW]), Decision::Expand(_)));
+        let mut next = [0.; WINDOW];
+        next[WINDOW - 1] = 1.;
+        let Decision::Order(order) = policy.observe(&next) else {
+            panic!("strong second window")
+        };
+        assert_eq!(order[0], WINDOW * 2 - 1);
+        assert_eq!(policy.observe(&next), Decision::Keep);
+        let mut policy = DecisionLoop::noul();
+        assert!(matches!(policy.observe(&[0.02]), Decision::Expand(_)));
+        assert_eq!(policy.no_progress(), Decision::Keep);
+    }
 }

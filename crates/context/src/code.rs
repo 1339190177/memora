@@ -17,7 +17,7 @@ mod decision;
 #[cfg(feature = "local-model")]
 mod rank;
 #[cfg(feature = "local-model")]
-pub use rank::{Ranking, RerankPolicy};
+pub use rank::{Ranking, RerankPolicy, clear_lead};
 
 #[derive(Serialize)]
 pub struct CodeContext {

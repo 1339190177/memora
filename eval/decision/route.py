@@ -44,6 +44,7 @@ def run(binary, folder, output):
                     and not result["history"]
                     and not result["stale"]
                     and not result["offline"]
+                    and not result["literal_only"]
                 )
                 hits = result["hits"]
                 file, symbol = ranks(hits, range(len(hits)), case)
@@ -62,7 +63,7 @@ def run(binary, folder, output):
                     "expanded": info.get("expanded", 0),
                     "api_ms": info.get("api_ms", 0),
                     "tokens": info.get("input_tokens", 0),
-                    "model": info.get("model"),
+                    "model": info.get("model") or "-",
                 }
                 if f.tell() == 0:
                     writer = csv.DictWriter(

@@ -82,24 +82,6 @@ fn parse(response: &Value, n: usize) -> Result<Vec<f32>> {
         .collect()
 }
 
-fn confident(hits: &[Hit]) -> bool {
-    let Some((top, others)) = hits.split_first() else {
-        return false;
-    };
-    let Some(sim) = top.similarity else {
-        return false;
-    };
-    let name = top.location.name.rsplit("::").next();
-    !others
-        .iter()
-        .any(|h| h.location.name.rsplit("::").next() == name)
-        && others
-            .iter()
-            .filter_map(|h| h.similarity)
-            .reduce(f32::max)
-            .is_some_and(|runner| sim - runner >= 0.03)
-}
-
 pub fn search(
     engine: &ContextEngine<'_>,
     query: &str,
@@ -151,7 +133,7 @@ pub fn search(
         "insufficient"
     } else if !hosted {
         "local"
-    } else if confident(&r.hits[..n]) {
+    } else if crate::code::clear_lead(&r.hits[..n]).is_some() {
         "confident"
     } else {
         "score"
@@ -237,4 +219,38 @@ pub fn search(
     let mut data = serde_json::to_value(result)?;
     data["rerank"] = json!({"status":outcome,"translated":translated.is_some(),"calls":calls,"expanded":expanded,"api_ms":api_ms,"model":model,"input_tokens":input_tokens});
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probabilities_must_match_the_entire_batch_in_candidate_order() {
+        let reply = json!({"model":"jev-test","answers":{
+            "C2":{"type":"noul","noul":0.8},
+            "C1":{"type":"noul","noul":0.1}
+        }});
+        assert_eq!(parse(&reply, 2).unwrap(), vec![0.1, 0.8]);
+        assert!(parse(&reply, 1).is_err());
+        assert!(parse(&reply, 3).is_err());
+        for invalid in [json!(null), json!("0.5"), json!(1.01), json!(-0.1)] {
+            let mut changed = reply.clone();
+            changed["answers"]["C1"]["noul"] = invalid;
+            assert!(parse(&changed, 2).is_err());
+        }
+        let mut changed = reply.clone();
+        changed["answers"]["C2"]["type"] = json!("choice");
+        assert!(parse(&changed, 2).is_err());
+        let mut changed = reply;
+        changed["model"] = json!("different");
+        assert!(parse(&changed, 2).is_err());
+    }
+
+    #[test]
+    fn skip_sensitive_inputs() {
+        assert!(secret("TYPESAFE_API_KEY=example"));
+        assert!(secret("const key = 'APIKEY_example'"));
+        assert!(!secret("look up the definition of a function"));
+    }
 }

@@ -36,6 +36,8 @@ jobs:
           cat web/app.js web/models.js web/brief.js web/connect.js web/settings.js web/library.js web/chat.js | node --check
       - run: cargo +stable clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo +stable test --workspace --locked
+      - name: Test optional Jev routing without credentials
+        run: cargo +stable test --locked --features jev --lib --test jev
       - run: cargo +stable test --workspace --locked --no-default-features
       - name: Exercise synthetic projects on loopback
         run: |
