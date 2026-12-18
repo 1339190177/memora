@@ -16,6 +16,7 @@
 MEMORY.md
 
 /desktop/target/
+/liquid-glass/target/
 *.png
 *.webp
 *.har

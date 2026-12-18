@@ -1,0 +1,16 @@
+[package]
+name = "liquid-glass"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "A first Liquid Glass pass: shared blur pyramid, superellipse SDF, Snell refraction."
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+wgpu = "25"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+winit = "0.30"

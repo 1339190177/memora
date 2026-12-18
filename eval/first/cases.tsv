@@ -1,0 +1,33 @@
+path	symbol	query	line
+src/store.rs	explain	存储层在哪里把一条记忆自身和支撑摘要的观察记录的证据一起读出，按来源、路径和位置排序？	337
+desktop/src/update.rs	new	Where does the desktop updater initialize its enabled flag from the presence of a preference file and start with no pending release or download?	255
+tests/scan.rs	sqlite_in_place_edits_refresh_without_changing_the_source	哪个采集测试会构造 OpenCode 的 SQLite 会话库，原地修改消息后再扫描，检查旧内容失效而新内容待审？	104
+src/reflection.rs	rule	Which reflection test helper turns a label and one source ID into a constraint claim with a default comparison?	750
+src/collect.rs	markdown	解析 Codex 索引文档时，哪段采集逻辑按任务组拆分内容，遇到多个工作目录声明就跳过该组？	429
+desktop/src/studio/mod.rs	show_inbox	Which desktop navigation method refuses to open the inbox without a project, exits reading mode and reloads the current selection?	318
+src/reflection/decisions.rs	repeat_decisions_and_explicit_supersession	哪个整理测试用生产环境从 alpha 和 beta 转向 gamma 的样例验证重复决策及显式替换？	101
+desktop/src/studio/data.rs	load_recent	Where does the desktop studio fetch recent project folders and set a fallback message when none can be opened?	741
+desktop/src/studio/format.rs	preview	桌面端哪个文本格式化函数按字符遍历，达到指定长度才追加省略号并停止？	176
+desktop/src/main.rs	short_label	Which desktop label helper leaves labels of up to seventeen characters untouched and otherwise keeps the last sixteen with a leading ellipsis?	265
+desktop/src/studio/theme.rs	icon_button	桌面主题里，哪个按钮封装把图标符号包装成可选值，再连同标签、按钮种类和配色交给通用控件？	201
+src/domain.rs	tokens	Where does the domain text normalizer surround each Han character with spaces, preserve alphanumerics and turn punctuation into blanks?	216
+desktop/src/studio/inbox.rs	lab_result	桌面收件箱的上下文实验室里，哪个预览组件在任务为空或尚无试算结果时解释待审记忆不会改变审核状态？	557
+web/brief.js	noteRow	Which browser renderer builds an individual memory row and chooses between quick approval for today's ranked notes and a replacement action for paired items?	114
+desktop/src/studio/dialog.rs	describe_models	桌面设置对话框在哪里把聊天和向量服务状态拼成文字，聊天需要认证时额外显示启动环境变量提示？	509
+src/web/models.rs	config	Which backend function maps the chat, embedding and reranking roles to default ports and distinct llama-server command-line flags?	26
+src/retrieval.rs	select	向量召回时，哪段代码先按摘要最低分筛选，分数相同按编号倒序，再分别提取高相似项与摘要候选？	122
+web/library.js	pickFolder	Where does the browser avoid opening a second folder dialog, delegate to native IPC on desktop and otherwise offer a project path input?	30
+web/app.js	confirmAction	网页执行采纳、拒绝、撤回或提炼前，哪段代码根据动作选择确认框标题、影响说明和批量条数？	392
+tests/lifecycle.rs	project_boundaries_and_expiry	Which lifecycle test opens two projects against one database to verify isolation and checks that an approved fact expires at its deadline?	44
+src/embedding.rs	normalized_cosine_rejects_malformed_vectors	哪个向量测试会拒绝全零和含 NaN 的输入，检查相反方向的余弦相似度，并验证错误长度的字节串？	169
+scripts/release.py	cli	Which Python release step smoke-tests the terminal binary with a synthetic project and verifies that scanning creates one inbox item?	40
+src/web/sync.rs	set_auto	后端切换自动摘要时，哪里要求先启用后台同步，立即安排下一次执行，并在关闭时删除对应项目的开关记录？	9
+src/mcp.rs	explain	Which MCP handler hides unavailable or inactive memories and returns a deduplicated set of agent names from live evidence only?	113
+desktop/src/studio/memory.rs	model_line	桌面记忆页哪个函数在尚未检测时显示等待提示，拿到结果后把对话和向量服务状态并排压成一行？	252
+src/web/navigation_tests.rs	global_browse_keeps_same_named_projects_distinct_and_writes_scoped	Which navigation test creates identically named demo projects under east and west and checks that global browsing keeps their writes isolated?	27
+src/rerank.rs	select	记忆重排序器在哪里过滤敏感候选、限制候选池，并且只对还没有缓存相关度的条目做推理？	152
+desktop/src/studio/client.rs	post	Where does the desktop use a raw TCP stream for a JSON request to the local workbench, with different read and write timeouts and an origin header?	18
+src/web/chat.rs	configure	会话后端切换模型选项时，哪个方法先要求已连接且空闲，再检查用户选择是否属于允许的选项？	54
+src/web.rs	respond	Which HTTP handler checks the Host header against the workbench origin before routing requests and returns a JSON denial with status 403 on mismatch?	804
+scripts/check_mcp.py	send	Python 的 MCP 自检脚本在哪里把消息写到子进程标准输入，只对带序号的请求读取回复并核对返回编号？	18
+src/store.rs	insert	Which storage helper computes a BLAKE3 fingerprint from the origin and proposal inside a transaction so duplicate memory rows are ignored?	83

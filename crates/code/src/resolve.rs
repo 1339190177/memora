@@ -11,6 +11,9 @@ pub struct Target {
     pub file: i64,
     pub name: String,
     pub owner: String,
+    pub forwarded: Option<i64>,
+    pub imported: bool,
+    pub manifest: Option<i64>,
 }
 #[derive(PartialEq)]
 struct Binding {
@@ -18,8 +21,33 @@ struct Binding {
     original: String,
 }
 type Files = HashMap<PathBuf, i64>;
+// Follow a single Rust library-root import through a local path dependency.
+// Match only conventional src/module.rs or src/module/mod.rs in tracked files.
+#[derive(Default)]
+pub struct PathDeps(HashMap<PathBuf, HashMap<String, PathBuf>>);
+impl PathDeps {
+    pub fn collect(&mut self, manifest: &Path, src: &str) {
+        let Ok(doc) = src.parse::<toml::Table>() else {
+            return;
+        };
+        let Some(deps) = doc.get("dependencies").and_then(toml::Value::as_table) else {
+            return;
+        };
+        let dir = manifest.parent().unwrap();
+        let paths = self.0.entry(dir.join("src/lib.rs")).or_default();
+        for (name, dep) in deps {
+            if let Some(path) = dep.get("path").and_then(toml::Value::as_str)
+                && let Some(base) = normalize(dir, path)
+            {
+                paths.insert(name.replace('-', "_"), base.join("src"));
+            }
+        }
+    }
+}
 pub struct Resolver {
+    modules: HashMap<(i64, String), Option<(i64, i64)>>,
     files: Files,
+    parents: HashMap<i64, i64>,
     bindings: HashMap<i64, HashMap<String, Option<Binding>>>,
 }
 
@@ -163,13 +191,15 @@ fn binding(files: &Files, path: &Path, module: &str, name: &str) -> Option<Bindi
 }
 
 impl Resolver {
-    pub fn load(db: &Connection, project: &str) -> Result<Self> {
+    pub fn load(db: &Connection, project: &str, paths: &PathDeps) -> Result<Self> {
         let files: Files = db
             .prepare("SELECT path,id FROM code_file WHERE project=?")?
             .query_map([project], |r| {
                 Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let mut modules = HashMap::new();
+        let mut parents = HashMap::new();
         let mut bindings: HashMap<i64, HashMap<String, Option<Binding>>> = HashMap::new();
         let mut stmt = db.prepare(
             "SELECT i.rowid,i.file,f.path,i.local,i.module,i.original,i.target
@@ -200,7 +230,24 @@ impl Resolver {
             }
             // A wildcard supplies a file edge, never a binding for a dynamic receiver.
             if row.get_ref(3)?.as_str()? == "*" {
+                if module == "super"
+                    && let Some(parent) = target
+                {
+                    parents.insert(file, parent);
+                }
                 continue;
+            }
+            let path = Path::new(row.get_ref(2)?.as_str()?);
+            if let Some(deps) = paths.0.get(path) {
+                let binding = deps.get(module).and_then(|base| {
+                    let manifest = files.get(&path.parent()?.parent()?.join("Cargo.toml"))?;
+                    let target = rust_file(&files, path, &base.join(original))?;
+                    Some((target, *manifest))
+                });
+                modules
+                    .entry((file, row.get(3)?))
+                    .and_modify(|v| *v = None)
+                    .or_insert(binding);
             }
             bindings
                 .entry(file)
@@ -218,7 +265,12 @@ impl Resolver {
         for (id, target) in updates {
             update.execute(params![target, id])?;
         }
-        Ok(Self { files, bindings })
+        Ok(Self {
+            modules,
+            files,
+            bindings,
+            parents,
+        })
     }
 
     fn imported(&self, file: i64, name: &str) -> Option<&Binding> {
@@ -227,9 +279,24 @@ impl Resolver {
 
     /// Rust permits an impl in a different module from the struct. Require
     /// a matching import in the impl file rather than guessing by type name.
-    pub fn implements(&self, file: i64, target: &Target) -> bool {
-        self.imported(file, &target.owner)
-            .is_some_and(|binding| binding.file == target.file && binding.original == target.owner)
+    pub fn implements(&self, file: i64, target: &Target, caller: i64) -> bool {
+        // A child impl may import the calling module's exact binding.
+        // Never use a glob to resolve a dynamic receiver by name alone.
+        if self.parents.get(&file) == Some(&caller)
+            && self
+                .bindings
+                .get(&file)
+                .is_none_or(|m| !m.contains_key(&target.owner))
+            && self
+                .imported(caller, &target.owner)
+                .is_some_and(|b| b.file == target.file && b.original == target.owner)
+        {
+            return true;
+        }
+        self.imported(file, &target.owner).is_some_and(|b| {
+            (b.file == target.file || Some(b.file) == target.forwarded)
+                && b.original == target.owner
+        })
     }
 
     // No binding permits the existing heuristic. An explicit but unresolved
@@ -242,6 +309,7 @@ impl Resolver {
             };
             // Follow a single named Rust forwarding import, as in a
             // library root exposing a type declared in another module.
+            let first = b.file;
             let b = if path.ends_with(".rs") && b.original != "*" {
                 self.imported(b.file, &b.original).unwrap_or(b)
             } else {
@@ -264,6 +332,9 @@ impl Resolver {
             };
             return Lookup::Bound(Target {
                 file: b.file,
+                forwarded: (first != b.file).then_some(first),
+                imported: true,
+                manifest: None,
                 name: symbol.into(),
                 owner: owner.into(),
             });
@@ -277,6 +348,9 @@ impl Resolver {
                 && !owner.contains("::")
             {
                 return Lookup::Bound(Target {
+                    forwarded: None,
+                    imported: true,
+                    manifest: None,
                     file: binding.file,
                     name: name.into(),
                     owner: owner.into(),
@@ -285,7 +359,25 @@ impl Resolver {
             let path = Path::new(path);
             if let Some(b) = binding(&self.files, path, receiver, "*") {
                 return Lookup::Bound(Target {
+                    forwarded: None,
+                    imported: false,
+                    manifest: None,
                     file: b.file,
+                    name: name.into(),
+                    owner: String::new(),
+                });
+            }
+            if let Some(module) = receiver.strip_prefix("crate::")
+                && !module.contains("::")
+                && !path.ends_with("main.rs")
+                && let Some(&lib) = self.files.get(&rust_root(path).join("lib.rs"))
+                && let Some(&Some((file, manifest))) = self.modules.get(&(lib, module.into()))
+            {
+                return Lookup::Bound(Target {
+                    forwarded: Some(lib),
+                    imported: true,
+                    manifest: Some(manifest),
+                    file,
                     name: name.into(),
                     owner: String::new(),
                 });
@@ -294,6 +386,9 @@ impl Resolver {
                 && let Some(b) = binding(&self.files, path, module, "*")
             {
                 return Lookup::Bound(Target {
+                    forwarded: None,
+                    imported: false,
+                    manifest: None,
                     file: b.file,
                     name: name.into(),
                     owner: owner.into(),

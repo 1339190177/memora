@@ -8,6 +8,12 @@
 
 [按需重排序与跨仓库盲测](cost/README.md)比较三种本机模型，并在 Pero 和 Entrix 的公开快照上对照 Augment。
 
+[首位排序与重排延迟](first/README.md) 沿用 16 条路径检查实际实现是否排在第一，另用 32 道新盲题对比原排序、新排序、两种重排和真实 Auggie。
+
+[Graph P1 评测](p1/README.md) 单独衡量 HTTP / Command 关联和 Rust 类型推断对 16 条路径的收益，另用 32 道全新盲题对比本机重排与真实 Auggie。
+
+[Graph P0 评测](graph/README.md) 对比关图、旧图、新图、本机重排序和 Auggie MCP，并列出 32 道新题的逐题得失。
+
 [候选重排序评测](rerank/README.md)包含第二轮 32 道盲测、16 道补充题和前一轮的回归结果。
 
 第一轮[纯代码盲测](blind/README.md)使用同一公开提交、全新 32 道题和仅含源码的归档。

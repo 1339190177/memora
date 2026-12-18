@@ -172,7 +172,7 @@ impl CodeIndex<'_> {
                 let route = if q == query {
                     &mut c.passage
                 } else {
-                    &mut c.anchor
+                    &mut c.anchor_rank
                 };
                 if route.is_none() {
                     rank += 1;
@@ -223,14 +223,15 @@ impl CodeIndex<'_> {
         // In particular a numeric constant may be common across unrelated APIs.
         // Reserve more weight for selective byte limits and identifier
         // conjunctions. Broad phrases are only supporting evidence.
-        let weight = if precise && scores.values().filter(|c| c.anchor.is_some()).count() <= 32 {
+        let weight = if precise && scores.values().filter(|c| c.anchor_rank.is_some()).count() <= 32
+        {
             2.0
         } else {
             1.0
         };
         let mut anchored = scores
             .iter()
-            .filter_map(|(&id, c)| Some((id, c.anchor?, c.similarity?)))
+            .filter_map(|(&id, c)| Some((id, c.anchor_rank?, c.similarity?)))
             .collect::<Vec<_>>();
         anchored.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.1.cmp(&b.1)));
         let local = anchored
@@ -249,7 +250,7 @@ impl CodeIndex<'_> {
                 c.lexical.map_or(0., rr) * 0.8,
                 c.passage.map_or(0., rr) * 0.20,
                 weight
-                    * (c.anchor.map_or(0., rr) * 0.55
+                    * (c.anchor_rank.map_or(0., rr) * 0.55
                         + local.get(&id).map_or(0., |&r| 0.45 * confidence * rr(r))),
                 ranks.get(&id).map_or(0., |&r| 1.5 * confidence * rr(r)),
             ];
@@ -258,6 +259,7 @@ impl CodeIndex<'_> {
                 + 0.85 * c.literal as f32
                 + c.purpose
                 + c.identifier_score
+                + if c.site { 0.8 } else { 0. }
                 + evidence.iter().sum::<f32>();
             if c.score >= 0.08 || c.named {
                 shortlist.insert(id, evidence);
