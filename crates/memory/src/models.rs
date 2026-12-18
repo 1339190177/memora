@@ -126,6 +126,64 @@ pub fn status(settings: &Settings) -> serde_json::Value {
     })
 }
 
+impl Settings {
+    /// Make a bounded, stateless selection on the configured loopback server.
+    /// The response must contain exactly one valid one-based candidate index.
+    pub fn choose(&self, instruction: &str, query: &str, documents: &[String]) -> Result<usize> {
+        use serde_json::json;
+        ensure!(
+            (2..=16).contains(&documents.len()),
+            "invalid selection size"
+        );
+        let key = key(self.chat)?;
+        let model = catalog(self.chat, key.as_deref(), &self.model)?;
+        let candidates = documents
+            .iter()
+            .enumerate()
+            .map(|(i, text)| json!({"id":i+1,"text":text}))
+            .collect::<Vec<_>>();
+        let body = json!({"model":model,"temperature":0,"seed":42,"max_tokens":32,
+            "chat_template_kwargs":{"enable_thinking":false},
+            "messages":[{"role":"system","content":instruction},
+                        {"role":"user","content":json!({"query":query,"candidates":candidates}).to_string()}],
+            "response_format":{"type":"json_schema","json_schema":{"name":"selection","strict":true,
+                "schema":{"type":"object","additionalProperties":false,"required":["id"],
+                    "properties":{"id":{"type":"integer","enum":(1..=documents.len()).collect::<Vec<_>>()}}}}}});
+        let agent = crate::embedding::client(20);
+        let mut request = agent.post(format!(
+            "http://127.0.0.1:{}/v1/chat/completions",
+            self.chat
+        ));
+        if let Some(key) = key {
+            request = request.header("Authorization", format!("Bearer {key}"));
+        }
+        let mut response = request.send_json(body)?;
+        ensure!(response.status().is_success(), "selection failed");
+        let reply: serde_json::Value = response
+            .body_mut()
+            .with_config()
+            .limit(32 * 1024)
+            .read_json()?;
+        parse_choice(&reply, documents.len())
+    }
+}
+
+fn parse_choice(reply: &serde_json::Value, n: usize) -> Result<usize> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Selection {
+        id: usize,
+    }
+    let choice = &reply["choices"][0];
+    ensure!(choice["finish_reason"] == "stop", "incomplete selection");
+    let body = choice["message"]["content"]
+        .as_str()
+        .context("missing selection")?;
+    let selection: Selection = serde_json::from_str(body)?;
+    ensure!((1..=n).contains(&selection.id), "invalid selection");
+    Ok(selection.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +206,23 @@ mod tests {
             Settings::default()
         );
         Ok(())
+    }
+
+    #[test]
+    fn selection_accepts_only_a_single_valid_id() {
+        let reply = |body: &str, stop: &str| serde_json::json!({"choices":[{"message":{"content":body},"finish_reason":stop}]});
+        assert_eq!(parse_choice(&reply(r#"{"id":2}"#, "stop"), 2).unwrap(), 2);
+        for invalid in [
+            r#"{"id":0}"#,
+            r#"{"id":3}"#,
+            r#"{"id":1,"file":"other"}"#,
+            r#"{"id":"1"}"#,
+            "1",
+            "not JSON",
+        ] {
+            assert!(parse_choice(&reply(invalid, "stop"), 2).is_err());
+        }
+        assert!(parse_choice(&reply(r#"{"id":1}"#, "length"), 2).is_err());
+        assert!(parse_choice(&serde_json::json!({}), 2).is_err());
     }
 }

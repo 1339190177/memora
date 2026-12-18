@@ -10,11 +10,19 @@ pub use memora_code::{Hit, Location, Report};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
+#[cfg(feature = "local-model")]
+mod rank;
+#[cfg(feature = "local-model")]
+pub use rank::Ranking;
+
 #[derive(Serialize)]
 pub struct CodeContext {
     #[serde(flatten)]
     pub results: Results,
     pub history: Vec<SessionHit>,
+    #[cfg(feature = "local-model")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rerank: Option<Ranking>,
 }
 pub struct CodeOptions {
     pub limit: usize,
@@ -114,7 +122,12 @@ impl ContextEngine<'_> {
             .code_index()
             .with_expansion(expand)
             .search(query, limit, semantic, &hints)?;
-        Ok(CodeContext { results, history })
+        Ok(CodeContext {
+            results,
+            history,
+            #[cfg(feature = "local-model")]
+            rerank: None,
+        })
     }
 }
 

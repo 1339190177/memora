@@ -1,0 +1,17 @@
+path	symbol	query	line
+web/brief.js	overview	浏览器端今日变化里的优先审核只展示三条，最近变化只展示六条。两个上限在哪里控制？	377
+desktop/src/studio/mod.rs	call	Where does the native workbench post a project-scoped request off the UI thread and pass its result back to a view callback?	414
+desktop/src/studio/data.rs	watch_sync	桌面端轮询同步设置时，怎么丢弃上次请求或切换项目前的过期响应？	287
+desktop/src/studio/library.rs	welcome	Where does the desktop startup screen render recent folders and let users open a directory or discover recent projects?	122
+src/web/sync.rs	automatic_review_needs_sync_and_waits_for_a_managed_service	哪个测试验证了开启自动整理前必须先开启同步，而且没有托管服务时只会标记待整理？	170
+src/web/agents.rs	launch	Where is the temporary workspace for local OpenCode created and its ACP process restricted to loopback networking?	109
+src/models.rs	status	模型状态检查在哪同时探测聊天和向量服务，并把各自的失败信息返回给界面？	115
+src/embedding.rs	encode	Where do we put returned embedding vectors back in input order and reject missing or duplicate indices?	58
+src/retrieval.rs	cross_language_candidates_survive_literal_matches	哪条回归测试检查了大量字面匹配的英文日志不会挤掉跨语言的中文召回结果？	225
+src/store.rs	suggest	Where do we derive a short title for a chat-generated decision and reject a suggestion that was already reviewed?	197
+web/library.js	startWorkspace	网页工作台启动时，在哪里从会话存储恢复资料库页码和搜索词？	185
+src/web.rs	search_scores	Where does the web server choose a different search label for an offline embedding service versus an empty vector result?	32
+src/domain.rs	trial	试算时用户勾选的待审记忆怎样临时变成已生效，并与原有记忆一起参与预算分配？	171
+src/collect.rs	tree	Which directory walker refuses a symlink root and only includes compressed session logs when archives are enabled?	77
+desktop/src/studio/theme.rs	badge	桌面端哪些状态标签共用警告色，哪些用成功色？配色规则在哪里？	164
+desktop/src/studio/inbox.rs	empty_queue	When the native inbox is empty, where do we decide between clearing search filters and clearing the selected review state?	186

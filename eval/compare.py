@@ -70,7 +70,7 @@ def local(repo, tmp, args):
     print("Imported messages", scan["observations"], file=sys.stderr)
     variants = [("lexical", ["--lexical"])]
     if args.embedding_port:
-        settings = json.dumps(dict(embedding=args.embedding_port, chat=18884, model=""))
+        settings = json.dumps(dict(embedding=args.embedding_port, chat=args.rerank_port or 18884, model=""))
         with sqlite3.connect(db) as conn:
             conn.execute("INSERT INTO local_models VALUES(1,?)", (settings,))
         if args.session:
@@ -81,6 +81,9 @@ def local(repo, tmp, args):
         variants.append(("history", ["--history"]))
     if args.ablation:
         variants = [(f"chunks-{name}", [*flags, "--no-expand"]) for name, flags in variants] + variants
+    if args.rerank_port:
+        variants.append(("rerank", ["--rerank"]))
+    initial = {}
     for variant, flags in variants:
         for i, case in enumerate(CASES):
             start = perf_counter()
@@ -89,11 +92,26 @@ def local(repo, tmp, args):
             if result["offline"] or (args.embedding_port and "--lexical" not in flags and not result["semantic"]):
                 raise RuntimeError("Missing embeddings or offline model")
             hits = result["hits"]
+            picked = "-"
+            if args.rerank_port and variant == "hybrid":
+                initial[i] = hits
+            if variant == "rerank":
+                decision = result.get("rerank", {})
+                if decision.get("status") != "selected" or result["history"]:
+                    raise RuntimeError(f"Missing code-only reranking on question {i+1}")
+                picked = decision["original_rank"]
+                expected = initial[i].copy()
+                expected.insert(0, expected.pop(picked - 1))
+                if hits != expected:
+                    raise RuntimeError(f"Unexpected change in the candidate list on question {i+1}")
             symbol_rank = next((k for k, h in enumerate(hits, 1) if h["path"] == case["path"]
                                 and h["name"].split("::")[-1] == case["symbol"]
                                 and ("line" not in case or h["start"] == int(case["line"]))), 0)
-            yield row(variant, i, [h["path"] for h in hits], ms, symbol_rank,
-                      sum(bool(h["references"]) for h in hits[:5]))
+            record = row(variant, i, [h["path"] for h in hits], ms, symbol_rank,
+                         sum(bool(h["references"]) for h in hits[:5]))
+            if args.rerank_port:
+                record.append(picked)
+            yield record
 
 
 def row(provider, i, paths, ms, symbol="-", references="-"):
@@ -146,7 +164,10 @@ def augment(repo):
 
 def report(rows):
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
-    out.writerow("provider group id file_rank5 symbol_rank12 links5 ms files5".split())
+    columns = "provider group id file_rank5 symbol_rank12 links5 ms files5".split()
+    if len(rows[0]) > len(columns):
+        columns.append("selected_rank")
+    out.writerow(columns)
     out.writerows(rows)
     for name in dict.fromkeys(r[0] for r in rows):
         for group in [*dict.fromkeys(r[1] for r in rows), "all"]:
@@ -164,18 +185,29 @@ if __name__ == "__main__":
     parser.add_argument("--session", type=Path, action="append", default=[])
     parser.add_argument("--ablation", action="store_true", help="also measure chunks without call expansion")
     parser.add_argument("--auggie", action="store_true", help="index public snapshot with Augment instead")
-    parser.add_argument("--blind", action="store_true", help="fixed 32 questions, source-only archive, no history")
+    parser.add_argument("--rerank-port", type=int, help="also run code reranking with a local chat model")
+    rounds = parser.add_mutually_exclusive_group()
+    rounds.add_argument("--specific", action="store_true", help="16 additional source-only behavior questions")
+    rounds.add_argument("--second", action="store_true", help="new code-only questions excluding the earlier sets")
+    rounds.add_argument("--blind", action="store_true", help="fixed 32 questions, source-only archive, no history")
     args = parser.parse_args()
-    if args.blind:
+    if args.rerank_port is not None and (not args.embedding_port or not 1 <= args.rerank_port <= 65535):
+        parser.error("--rerank-port requires --embedding-port and a valid chat port")
+    source_only = args.blind or args.second or args.specific
+    if source_only:
         if args.session:
             parser.error("Blind evaluation excludes session history")
-        with (ROOT / "eval/blind/cases.tsv").open() as fp:
-            CASES = [dict(case, group="blind") for case in csv.DictReader(fp, delimiter="\t")]
-        if len(CASES) != 32 or len({c["path"] for c in CASES}) != 32:
-            parser.error("Expected 32 different blind target files")
+        group = "specific" if args.specific else ("second" if args.second else "blind")
+        folder = "blind" if args.blind else "rerank"
+        filename = "specific.tsv" if args.specific else "cases.tsv"
+        with (ROOT / "eval" / folder / filename).open() as fp:
+            CASES = [dict(case, group=group) for case in csv.DictReader(fp, delimiter="\t")]
+        count = 16 if args.specific else 32
+        if len(CASES) != count or len({c["path"] for c in CASES}) != count:
+            parser.error(f"Expected {count} different target files")
     if args.auggie and (args.session or args.embedding_port or args.ablation):
         parser.error("Auggie cannot be combined with local history or embeddings")
     with TemporaryDirectory() as folder:
         tmp = Path(folder).resolve()
-        repo = snapshot(tmp, source_only=args.blind)
+        repo = snapshot(tmp, source_only=source_only)
         report(list(augment(repo) if args.auggie else local(repo, tmp, args)))

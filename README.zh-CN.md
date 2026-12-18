@@ -230,7 +230,9 @@ memora code "桌面端跨页合并为什么漏掉证据" --history
 
 `code` 分别给出定义和命中片段的起止行，还会标出可能的调用方、被调用方和调用行号。默认沿调用关系扩展一跳。使用 `--no-expand` 可保留调用信息并关闭排序扩展。升级后需重新运行 `code-index`。
 
-`--history` 会显示未审核的本地会话和引用位置，可用 `memora session <occurrence>` 复核。源码索引仅用于本地查询。启用本机模型后，可运行 `memora code-index --embed` 和 `memora embed --history` 分别构建代码与会话向量。查询时可用 `--lexical` 关闭模型调用。详见[纯代码检索盲测](eval/blind/README.md)。
+`--history` 会显示未审核的本地会话和引用位置，可用 `memora session <occurrence>` 复核。源码索引仅用于本地查询。启用本机模型后，可运行 `memora code-index --embed` 和 `memora embed --history` 分别构建代码与会话向量。查询时可用 `--lexical` 关闭模型调用。
+
+需要精确定位实现时，可运行 `memora code "桌面端更新失败时在哪里回滚" --rerank`。此选项将问题和最多 8 个源码片段交给配置的本机聊天模型，选出一个结果移到首位，其余结果保持相对顺序。额外推理会增加延迟，默认关闭，不能与 `--lexical` 同用。模型不可用时保留原排序。详见[纯代码重排序评测](eval/rerank/README.md)。
 
 ### 从源码运行 macOS 桌面端
 

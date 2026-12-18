@@ -217,7 +217,9 @@ The CLI defaults to the current directory for project commands. Use `--db` befor
 
 Run `memora code-index` in a Git project to index tracked Rust, JavaScript, TypeScript, JSX, TSX and Python files. Repeat after edits. Use `memora code "ContextEngine::simulate"` to locate a definition, its best matching chunk and likely callers and callees. Results include line ranges for both the definition and the chunk. Ranking expands one hop along calls by default. Use `--no-expand` to keep the links without changing the ranking. After `memora scan`, try `memora code "why did selection lose items across pages" --history` to include local messages and source references. This can include unreviewed material. Neither command exposes source or conversation search over MCP.
 
-For local semantic search, use `memora code-index --embed` and `memora embed --history`. Use `--lexical` on a code query to skip model calls. After upgrading, rerun `code-index` (with `--embed` for vectors) to rebuild the index. See the [source-only blind evaluation](eval/blind/README.md).
+For local semantic search, use `memora code-index --embed` and `memora embed --history`. Use `--lexical` on a code query to skip model calls. After upgrading, rerun `code-index` (with `--embed` for vectors) to rebuild the index.
+
+For a behavior question, try `memora code "Where does the app recover an interrupted update?" --rerank`. This sends the question and up to eight local code excerpts to the configured loopback chat model. It can promote one existing result and leaves the others in order. It adds a model round trip, so it is off by default and conflicts with `--lexical`. If the model is unavailable, results keep their initial order. See the [code-only reranking evaluation](eval/rerank/README.md).
 
 Run `memora code-deps src/main.rs` with a project-relative file path to inspect resolved local imports and their reverse dependencies. Each binding includes the source line, local alias and target file. Reindex after module moves or changes to imports. Resolution is syntax-based and can miss dynamic imports and package aliases.
 

@@ -66,6 +66,10 @@ Tree-sitter 提取定义、限定名和调用位置。[分块器](../crates/code
 
 设计参考了 [CodeGraph 的导入解析](https://github.com/colbymchenry/codegraph/blob/572d22bfbe82602080e457bec655f72e3314f9ef/src/resolution/import-resolver.ts)和 [GitHub Stack Graphs](https://github.com/github/stack-graphs) 的按文件增量分析思路。Memora 在现有 Tree-sitter 和 SQLite 上实现直接依赖，不需要单独运行图服务。索引解析和检索排名分别验证，见[纯代码盲测](../eval/blind/README.md)。
 
+[候选重排序](../crates/context/src/code/rank.rs)由 `code --rerank` 或 `ContextEngine::code_reranked` 显式启用。先完成原有检索，再从前 8 个符号中选出一个提到首位，最后按调用方的 `limit` 截断。`--limit 1` 仍会比较多个候选。模型只能返回已有编号，其余候选和证据原样保留。
+
+[本机模型客户端](../crates/memory/src/models.rs)向已配置的回环聊天端口提交问题、候选路径、限定名和命中片段，不附加会话正文。启用 `--history` 时历史仍会影响初排。重排序不写入会话或记忆。返回的 `rerank.status` 为 `selected` 时，`original_rank` 是被提到首位的符号原排名，`candidates` 是比较的符号数。命中精确符号、候选不足、检测到敏感内容时分别返回 `exact`、`insufficient`、`sensitive`。服务异常、回复不完整或编号不合法时返回 `unavailable` 并保留原排名。向量服务状态仍由 `semantic` 和 `offline` 表示。
+
 [代码与历史关联](../crates/context/src/code.rs)由 `code --history` 显式开启。仅当消息片段和任务相关，且引用的路径与行号能映射到项目内的定义时，才增加该定义的分数。文件名缩写需要在项目里唯一才能回查子目录。每个引用带有消息位置与行号，可用 `session` 复核。历史行号可能因代码演进而漂移，不能保证仍是同一个符号。代码与会话查询只提供给本地 CLI 和受信任 Rust 宿主，不进入 MCP 的自动召回。
 
 ## 采集契约
