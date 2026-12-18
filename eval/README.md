@@ -1,6 +1,8 @@
 # Memora 与 Augment 的代码定位实测
 
-最新的[候选重排序评测](rerank/README.md)包含第二轮 32 道盲测、16 道补充题和前一轮的回归结果。
+[按需重排序与跨仓库盲测](cost/README.md)比较三种本机模型，并在 Pero 和 Entrix 的公开快照上对照 Augment。
+
+[候选重排序评测](rerank/README.md)包含第二轮 32 道盲测、16 道补充题和前一轮的回归结果。
 
 第一轮[纯代码盲测](blind/README.md)使用同一公开提交、全新 32 道题和仅含源码的归档。
 

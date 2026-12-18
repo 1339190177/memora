@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 #[cfg(feature = "local-model")]
 mod rank;
 #[cfg(feature = "local-model")]
-pub use rank::Ranking;
+pub use rank::{Ranking, RerankPolicy};
 
 #[derive(Serialize)]
 pub struct CodeContext {

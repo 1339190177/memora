@@ -1,0 +1,21 @@
+path	symbol	query	line
+entrix/structure/builtin.py	_callees_of	在什么地方实现了根据qualified_name查找callees_by_source的逻辑？	867
+entrix/analysis/long_file.py	_count_symbol_commits	Where is the behavior of returning 0 when the git command fails implemented, including the relevant feature and an observable condition or side effect?	496
+entrix/structure/impact.py	git_recent_commits	在git_recent_commits函数中，什么地方将unix时间戳转换为datetime对象并格式化为ISO 8601字符串？	96
+entrix/cli.py	_load_runtime_coverage_summary	Where is the behavior implemented that returns an empty dictionary when the file at 'project_root/target/coverage/fitness-summary.json' does not exist or its contents cannot be parsed as JSON?	118
+entrix/runners/graph.py	query	在哪里处理了异常情况（异常信息会被记录到结果中）？	111
+entrix/engine.py	collect_changed_files	Where is the logic implemented to ignore a changed file based on a project preset's configuration, and what observable condition or side effect is used to make this decision?	24
+entrix/review_trigger.py	collect_diff_stats	在收集git diff统计信息时，哪部分代码处理了git命令的输出结果？	133
+entrix/reporters/visual.py	report	Where is the final score and its status printed in the report, given a FitnessReport object as input to the report method of a class, when the report has at least one dimension and a final score, and there are failing metrics in the report?	259
+entrix/runners/shell.py	_run_streaming	当超时时间到达时，哪个行为会被触发？	156
+entrix/scoring.py	score_report	Where is the condition checked to determine if the score is blocked due to being below the minimum score threshold, and what is the observable condition or side effect of this behavior?	39
+entrix/structure/adapter.py	try_create_adapter	在创建 CodeReviewGraphAdapter 时，什么情况下会触发 ImportError 异常？	76
+entrix/server.py	run_fitness	Where is the minimum weighted score threshold applied to determine if the result is considered blocked?	26
+entrix/file_budgets.py	load_config	在什么地方处理了配置文件中 'overrides' 的数据？	44
+entrix/loaders/evidence_loader.py	_parse_waiver	Where is the behavior implemented to handle a waiver with an invalid 'expires_at' date string, resulting in a 'None' value for 'parsed_expires_at'?	51
+entrix/presets/routa.py	metric_domains	在哪个特性中，当命令中包含 'python' 时，会将 'python' 添加到域集合中？	62
+entrix/reporters/terminal.py	print_metric_progress	Where is the duration of a metric printed, given that the result has a positive duration in milliseconds and the event is not 'start'?	27
+entrix/release_trigger.py	to_dict	在序列化数据时，哪个部分负责将触发器信息转换为字典格式？	89
+entrix/runners/sarif.py	_summarize_sarif	Where is the behavior implemented to increment the 'errors' count in the 'counts' dictionary?	140
+entrix/reporters/json_reporter.py	report	在序列化 fitness 报告到 JSON 时，哪个行为是实现的？	14
+entrix/reporting.py	report_to_dict	Where is the 'state' value of a metric result determined, given that it is optional and has a default value of None if the result.state is falsy?	11

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
+from threading import Event, Thread
 
 ROOT = Path(__file__).resolve().parents[1]
 REV = "28c65525a1a5b6b5b3aa36e4d41d48457d60a171"
@@ -132,11 +133,25 @@ def augment_rows(i, result, ms):
     yield row("auggie-source", i, [p for p in paths if Path(p).suffix in SUPPORTED], ms)
 
 
-def augment(repo):
+def augment(repo, *, require_index=False):
     # A separate run only ever sees the public archive. No private history inputs.
     cmd = ["auggie", "--mcp", "--workspace-root", str(repo), "--no-discover-workspaces",
            "--no-session", "--no-extensions", "--no-skills", "--no-rules"]
-    with subprocess.Popen(cmd, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    ready = Event()
+    if require_index:
+        cmd.append("--wait-for-indexing")
+
+    def observe(stream):
+        for line in stream:
+            print(line, end="", file=sys.stderr, flush=True)
+            if "Workspace indexing complete:" in line:
+                ready.set()
+
+    with subprocess.Popen(cmd, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE if require_index else None, text=True) as proc:
+        if require_index:
+            Thread(target=observe, args=(proc.stderr,), daemon=True).start()
+
         def call(seq, method, params):
             msg = dict(jsonrpc="2.0", method=method, params=params)
             if seq:
@@ -153,6 +168,13 @@ def augment(repo):
                                        clientInfo=dict(name="memora-eval", version="1.0")))
             call(None, "notifications/initialized", {})
             call(2, "tools/list", {})
+            if require_index:
+                # A large archive can keep uploading even after a tool call returns.
+                # Use a neutral warmup and exclude it from the scores.
+                call(10000, "tools/call", dict(name="codebase-retrieval",
+                     arguments=dict(information_request="Describe the repository layout.")))
+                if not ready.wait(timeout=600):
+                    raise RuntimeError("Missing Auggie workspace indexing confirmation")
             for i, case in enumerate(CASES):
                 start = perf_counter()
                 result = call(3+i, "tools/call", dict(name="codebase-retrieval",

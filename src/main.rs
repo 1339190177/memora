@@ -7,6 +7,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RerankMode {
+    Always,
+    Auto,
+}
+
 #[derive(Parser)]
 #[command(
     version,
@@ -68,8 +74,9 @@ enum Command {
         #[arg(long)]
         no_expand: bool,
         /// Ask the local chat model to choose the best of up to eight source excerpts.
-        #[arg(long, conflicts_with = "lexical")]
-        rerank: bool,
+        /// Use --rerank=auto to skip the model for a clear semantic winner.
+        #[arg(long, value_enum, num_args=0..=1, require_equals=true, default_missing_value="always", conflicts_with = "lexical")]
+        rerank: Option<RerankMode>,
     },
     /// Local inspection includes historical and pending records.
     Search {
@@ -254,8 +261,12 @@ fn main() -> Result<()> {
                 history,
                 expand: !no_expand,
             };
-            output(if rerank {
-                engine.code_reranked(&query, options, t)?
+            output(if let Some(mode) = rerank {
+                let policy = match mode {
+                    RerankMode::Always => memora::code::RerankPolicy::Always,
+                    RerankMode::Auto => memora::code::RerankPolicy::Auto,
+                };
+                engine.code_with_rerank_policy(&query, options, t, policy)?
             } else {
                 engine.code_with_options(&query, options, t)?
             })

@@ -68,6 +68,8 @@ Tree-sitter 提取定义、限定名和调用位置。[分块器](../crates/code
 
 [候选重排序](../crates/context/src/code/rank.rs)由 `code --rerank` 或 `ContextEngine::code_reranked` 显式启用。先完成原有检索，再从前 8 个符号中选出一个提到首位，最后按调用方的 `limit` 截断。`--limit 1` 仍会比较多个候选。模型只能返回已有编号，其余候选和证据原样保留。
 
+按需模式可通过 `code --rerank=auto` 或 `ContextEngine::code_with_rerank_policy` 的 `RerankPolicy::Auto` 开启。混合初排第一名与前 8 项中其余有向量分的候选比较，领先其中最高分至少 0.03 时才允许跳过模型。缺少可比较分数时继续重排。若其余候选有同名实现，也继续重排。比较短名称时去掉 `::` 前的限定名和下划线，忽略 ASCII 大小写。跳过时返回 `confident`、`candidates` 和 `cosine_lead`，差值只表示向量分差。阈值来自 [Memora 开发集](../eval/cost/README.md)，更换向量模型后需要重新验证。
+
 [本机模型客户端](../crates/memory/src/models.rs)向已配置的回环聊天端口提交问题、候选路径、限定名和命中片段，不附加会话正文。启用 `--history` 时历史仍会影响初排。重排序不写入会话或记忆。返回的 `rerank.status` 为 `selected` 时，`original_rank` 是被提到首位的符号原排名，`candidates` 是比较的符号数。命中精确符号、候选不足、检测到敏感内容时分别返回 `exact`、`insufficient`、`sensitive`。服务异常、回复不完整或编号不合法时返回 `unavailable` 并保留原排名。向量服务状态仍由 `semantic` 和 `offline` 表示。
 
 [代码与历史关联](../crates/context/src/code.rs)由 `code --history` 显式开启。仅当消息片段和任务相关，且引用的路径与行号能映射到项目内的定义时，才增加该定义的分数。文件名缩写需要在项目里唯一才能回查子目录。每个引用带有消息位置与行号，可用 `session` 复核。历史行号可能因代码演进而漂移，不能保证仍是同一个符号。代码与会话查询只提供给本地 CLI 和受信任 Rust 宿主，不进入 MCP 的自动召回。

@@ -221,6 +221,8 @@ For local semantic search, use `memora code-index --embed` and `memora embed --h
 
 For a behavior question, try `memora code "Where does the app recover an interrupted update?" --rerank`. This sends the question and up to eight local code excerpts to the configured loopback chat model. It can promote one existing result and leaves the others in order. It adds a model round trip, so it is off by default and conflicts with `--lexical`. If the model is unavailable, results keep their initial order. See the [code-only reranking evaluation](eval/rerank/README.md).
 
+Use `memora code "Where does the app recover an interrupted update?" --rerank=auto` to skip the chat call when the first hit has a clear embedding lead and no competing implementation with the same name. A skip returns `rerank.status = "confident"` with the cosine gap. Both modes use the same configured local chat model. See the [small-model and cross-repository evaluation](eval/cost/README.md).
+
 Run `memora code-deps src/main.rs` with a project-relative file path to inspect resolved local imports and their reverse dependencies. Each binding includes the source line, local alias and target file. Reindex after module moves or changes to imports. Resolution is syntax-based and can miss dynamic imports and package aliases.
 
 ### Build the macOS app from source
