@@ -1,5 +1,9 @@
 # Memora 与 Augment 的代码定位实测
 
+[Pero 默认索引实测](indexing/README.md)记录冷启动、CPU 与 GPU 对照、跨工作树复用、忽略规则和按需正文的召回率。另保留[旧工作台的全量结果](indexing/legacy.md)。
+
+[模块召回与第三轮跨仓库盲测](modules/README.md)复查 Pero 的 11 道漏题，对比默认检索、模块检索、关闭查询反馈及 Augment。
+
 [多路召回与第二轮跨仓库盲测](recall/README.md)复查 9 道漏题，对比新旧初排、关闭图扩展、按需重排和 Augment。
 
 [按需重排序与跨仓库盲测](cost/README.md)比较三种本机模型，并在 Pero 和 Entrix 的公开快照上对照 Augment。
