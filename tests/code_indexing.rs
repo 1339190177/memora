@@ -828,3 +828,35 @@ fn positional_trigrams_verify_partial_names_and_body_offsets() -> Result<()> {
     assert!(index.search("ppChatSco", 12, false, &[])?.hits.is_empty());
     Ok(())
 }
+
+#[test]
+fn bilingual_search_pins_the_original_and_rechecks_visibility() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("a.rs"), "fn primary() {}")?;
+    fs::write(root.join("b.rs"), "fn translated() {}")?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let pair = || -> Result<_> {
+        Ok((
+            index.search("primary", 12, false, &[])?,
+            index.search("translated", 12, false, &[])?,
+        ))
+    };
+    let (first, english) = pair()?;
+    let result = index.bilingual(first, english, 12)?;
+    assert_eq!(result.hits[0].location.name, "primary");
+    assert_eq!(result.hits[1].location.name, "translated");
+    let (first, english) = pair()?;
+    fs::write(root.join(".gitignore"), "a.rs\n")?;
+    assert!(index.bilingual(first, english, 12).is_err());
+    fs::remove_file(root.join(".gitignore"))?;
+    let (first, english) = pair()?;
+    fs::write(root.join("b.rs"), "fn changed() {}")?;
+    assert!(index.bilingual(first, english, 12).is_err());
+    Ok(())
+}

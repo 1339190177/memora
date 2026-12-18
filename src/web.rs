@@ -120,6 +120,11 @@ enum Command {
         limit: Option<usize>,
         #[serde(default)]
         lexical: bool,
+        #[serde(default)]
+        bilingual: bool,
+    },
+    CodeExpand {
+        ticket: u64,
     },
     Inbox {
         state: Option<State>,
@@ -261,6 +266,7 @@ impl Center {
             | Command::Consolidate
             | Command::CodeStatus { .. }
             | Command::CodeSearch { .. }
+            | Command::CodeExpand { .. }
             | Command::Progress
             | Command::Scan
             | Command::SyncSettings { .. }
@@ -481,6 +487,7 @@ pub struct Workbench {
     chats: HashMap<(i64, String), chat::Chat>,
     jobs: HashMap<i64, Arc<Mutex<Progress>>>,
     indexing: indexing::Indexing,
+    translator: Option<indexing::translate::Translator>,
     library: Library,
     current: Option<Center>,
     server: Server,
@@ -519,6 +526,7 @@ impl Workbench {
         let indexing = indexing::Indexing::new(&mut library, &models)?;
         Ok(Self {
             indexing,
+            translator: indexing::translate::Translator::configured(),
             library,
             current: None,
             models,
@@ -689,6 +697,9 @@ impl Workbench {
             }
             Command::OpenFolder { path } => {
                 let id = self.library.open(&path)?;
+                if let Some(mt) = &mut self.translator {
+                    mt.cancel();
+                }
                 self.indexing.activate(id, self.library.path(id)?)?;
                 return Ok(json!({"id":id}));
             }
@@ -701,10 +712,33 @@ impl Workbench {
         }
         let id = scope.or(self.library.initial).context("请先选择一个项目")?;
         let project = self.library.path(id)?;
+        if let Command::CodeExpand { ticket } = cmd {
+            self.indexing.matrix(id)?;
+            let Some((text, first, limit, until)) = self
+                .translator
+                .as_mut()
+                .and_then(|mt| mt.finish(id, ticket))
+            else {
+                return Ok(json!({"expanded":false}));
+            };
+            let engine = crate::ContextEngine::new(&self.library.db, &project);
+            let index = engine.code_index();
+            let mut timer = crate::code::IndexTimer::start();
+            let english = index.search(&text, limit.max(12), false, &[])?;
+            let result = index.bilingual(first, english, limit)?;
+            timer.lap("query.expand", result.hits.len());
+            if std::time::Instant::now() > until {
+                return Ok(json!({"expanded":false}));
+            }
+            let mut data = serde_json::to_value(result)?;
+            data["expanded"] = json!(true);
+            return Ok(data);
+        }
         if let Command::CodeSearch {
             query,
             limit,
             lexical,
+            bilingual,
         } = cmd
         {
             let _fixed = (!self.indexing.adaptive).then(indexing::foreground);
@@ -715,11 +749,29 @@ impl Workbench {
                 index = index.with_query_encoder(&encode);
             }
             let limit = limit.unwrap_or(8);
+            let ticket = if bilingual && limit > 1 && limit <= 50 {
+                self.translator.as_mut().and_then(|mt| mt.start(&query))
+            } else {
+                None
+            };
             let results = index.search(&query, limit, !lexical, &[])?;
-            return Ok(serde_json::to_value(results)?);
+            let mut data = serde_json::to_value(&results)?;
+            if let (Some(mt), Some(ticket)) = (&mut self.translator, ticket)
+                && !results.literal_only
+                && !results
+                    .hits
+                    .first()
+                    .is_some_and(|h| h.location.name.rsplit("::").next() == Some(query.trim()))
+            {
+                data["ticket"] = json!(mt.save(id, ticket, results, limit));
+            }
+            return Ok(data);
         }
         if let Command::CodeStatus { activate } = cmd {
             if activate {
+                if let Some(mt) = &mut self.translator {
+                    mt.cancel();
+                }
                 self.indexing.activate(id, project)?;
             }
             return self.indexing.status(id);

@@ -2,6 +2,7 @@
 //! independently committed vector batches survive a switch or process exit.
 mod pool;
 mod router;
+pub(super) mod translate;
 use super::{Library, models::Models};
 use crate::{
     Center,
@@ -598,6 +599,7 @@ mod tests {
             query: "item0".into(),
             limit: Some(1),
             lexical: true,
+            bilingual: false,
         };
         assert!(app.dispatch(search(), Some(a), 0).is_err());
         let result = app.dispatch(search(), Some(b), 0)?;

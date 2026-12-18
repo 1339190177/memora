@@ -1,3 +1,4 @@
+mod bilingual;
 mod importers;
 mod literal;
 #[cfg(feature = "local-model")]
@@ -64,6 +65,8 @@ pub struct Results {
     pub semantic: bool,
     pub offline: bool,
     pub stale: Vec<String>,
+    #[serde(skip)]
+    checked: HashMap<String, Option<String>>,
 }
 
 /// A reference found in a local message, not proof the code is unchanged since that message.
@@ -757,6 +760,7 @@ impl CodeIndex<'_> {
             semantic,
             offline,
             stale,
+            checked: verified.checked,
         })
     }
 }

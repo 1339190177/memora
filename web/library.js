@@ -294,13 +294,17 @@ $('findCode').onclick = () => {
         const mode = result.literal_only ? '字面匹配' : result.semantic ? '混合检索' : '词项检索';
         const note = result.offline ? ' · 向量服务离线' : '';
         const stale = result.stale.length ? ' · 已跳过变动文件' : '';
-        feedback.textContent = `${mode} · ${result.hits.length} 条结果${note}${stale}`;
+        feedback.textContent = `${mode}${result.expanded ? ' · 中英双路' : ''} · ${result.hits.length} 条结果${note}${stale}`;
         hits.innerHTML = result.hits.map((hit, i) => `<details ${i ? '' : 'open'}>
           <summary>${esc(hit.name)}<span>${esc(hit.path)}:${esc(hit.snippet_start)}</span></summary>
           <pre>${esc(hit.snippet)}</pre></details>`).join('');
       };
-      const first = await api('code_search', { query, limit: 12 });
+      const first = await api('code_search', { query, limit: 12, bilingual: true });
       show(first);
+      if (first.ticket && generation === request && dialog.open) {
+        const final = await api('code_expand', { ticket: first.ticket });
+        if (final.expanded && !hits.querySelector('details:not(:first-child)[open]')) show(final);
+      }
     } catch (err) {
       if (request === generation) feedback.textContent = err.message;
     }
