@@ -2,13 +2,13 @@
 use super::format;
 use super::theme::{self, Btn, Palette};
 use super::{Page, Studio, StudioEvent};
-use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, linear_color_stop, linear_gradient, px, rgba,
-};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::slider::Slider;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient, px, rgba,
+};
 use serde_json::Value;
 
 const KINDS: &[(&str, &str)] = &[
@@ -30,7 +30,12 @@ const MORE_STATES: &[(&str, &str)] = &[
 ];
 
 impl Studio {
-    pub(crate) fn inbox(&mut self, narrow: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn inbox(
+        &mut self,
+        narrow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.palette();
         let show_list = !narrow || !self.reading;
         let show_detail = !narrow || self.reading;
@@ -38,25 +43,45 @@ impl Studio {
         let multiple = self.multiple;
         let picked = self.picked.len();
         let state = self.inbox_state.clone();
-        let mut list = theme::pane(false, p).w(px(if narrow { 1000. } else { 360. })).min_w(px(0.)).min_h(px(0.)).p(px(12.)).gap(px(8.));
+        let mut list = theme::pane(false, p)
+            .w(px(if narrow { 1000. } else { 360. }))
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .p(px(12.))
+            .gap(px(8.));
         list = list
             .child(
                 theme::h(8.)
                     .child(theme::heading(format!("资料库  {total}"), 22., p).flex_1())
                     .child(
-                        theme::button("multiple", if multiple { "取消" } else { "多选" }, if multiple { Btn::Secondary } else { Btn::Ghost }, p)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.multiple = !this.multiple;
-                                this.picked.clear();
-                                this.load_inbox(this.selected, cx);
-                            })),
+                        theme::button(
+                            "multiple",
+                            if multiple { "取消" } else { "多选" },
+                            if multiple { Btn::Secondary } else { Btn::Ghost },
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.multiple = !this.multiple;
+                            this.picked.clear();
+                            this.load_inbox(this.selected, cx);
+                        })),
                     )
                     .child(
-                        theme::icon_button("filters", "filter", "筛选", if self.filters { Btn::Secondary } else { Btn::Ghost }, p)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.filters = !this.filters;
-                                cx.notify();
-                            })),
+                        theme::icon_button(
+                            "filters",
+                            "filter",
+                            "筛选",
+                            if self.filters {
+                                Btn::Secondary
+                            } else {
+                                Btn::Ghost
+                            },
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.filters = !this.filters;
+                            cx.notify();
+                        })),
                     ),
             )
             .child(theme::search_field(&self.search, "search", p));
@@ -72,7 +97,11 @@ impl Studio {
                 format::agent(&self.source_filter)
             };
             let mut kind_options = vec![(String::new(), "全部类型".to_string())];
-            kind_options.extend(KINDS.iter().map(|(kind, label)| (kind.to_string(), label.to_string())));
+            kind_options.extend(
+                KINDS
+                    .iter()
+                    .map(|(kind, label)| (kind.to_string(), label.to_string())),
+            );
             let mut source_options = vec![(String::new(), "全部来源".to_string())];
             for source in &self.sources {
                 let agent = source[0].as_str().unwrap_or("").to_string();
@@ -90,12 +119,16 @@ impl Studio {
         for (value, label) in [("pending", "未采纳"), ("active", "已采纳")] {
             let selected = state == value;
             let next = value.to_string();
-            states = states.child(theme::chip(format!("state-{value}"), label, selected, p).on_click(cx.listener(move |this, _, _, cx| {
-                this.menu = None;
-                this.inbox_state = next.clone();
-                this.offset = 0;
-                this.load_inbox(None, cx);
-            })));
+            states = states.child(
+                theme::chip(format!("state-{value}"), label, selected, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.menu = None;
+                        this.inbox_state = next.clone();
+                        this.offset = 0;
+                        this.load_inbox(None, cx);
+                    },
+                )),
+            );
         }
         let more_label = MORE_STATES
             .iter()
@@ -107,21 +140,32 @@ impl Studio {
             .iter()
             .map(|(value, label)| (value.to_string(), label.to_string()))
             .collect();
-        states = states.child(self.menu_select("state", more_label.to_string(), more_options, p, cx));
+        states =
+            states.child(self.menu_select("state", more_label.to_string(), more_options, p, cx));
         list = list.child(states);
         if multiple {
             let items = self.items.clone();
             list = list.child(
                 theme::h(8.)
-                    .child(theme::button("clear-picked", "清空", Btn::Ghost, p).on_click(cx.listener(|this, _, _, cx| {
-                        this.picked.clear();
-                        cx.notify();
-                    })))
+                    .child(
+                        theme::button("clear-picked", "清空", Btn::Ghost, p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.picked.clear();
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(
                         theme::button("combine", format!("合并提炼 · {picked}"), Btn::Primary, p)
                             .when(picked == 0, |button| button.opacity(0.45))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                let chosen: Vec<Value> = items.iter().filter(|item| this.picked.contains(&item["id"].as_i64().unwrap_or(0))).cloned().collect();
+                                let chosen: Vec<Value> = items
+                                    .iter()
+                                    .filter(|item| {
+                                        this.picked.contains(&item["id"].as_i64().unwrap_or(0))
+                                    })
+                                    .cloned()
+                                    .collect();
                                 if !chosen.is_empty() {
                                     this.confirm("distill", chosen, window, cx);
                                 }
@@ -142,27 +186,46 @@ impl Studio {
         let page_end = offset + self.items.len() as u32;
         let can_next = page_end < total as u32;
         list = list
-            .child(div().id("inbox-queue").flex_1().min_h(px(0.)).overflow_y_scrollbar().child(rows))
+            .child(
+                div()
+                    .id("inbox-queue")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scrollbar()
+                    .child(rows),
+            )
             .child(
                 theme::h(8.)
                     .child(theme::icon("lock", p.soft_hex(), 14.))
                     .child(theme::muted("仅本机", p).flex_1())
                     .child(theme::muted(
-                        if self.items.is_empty() { String::new() } else { format!("{}–{page_end} / {total}", offset + 1) },
+                        if self.items.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{}–{page_end} / {total}", offset + 1)
+                        },
                         p,
                     ))
-                    .child(theme::button("page-prev", "上一页", Btn::Ghost, p).when(offset == 0, |button| button.opacity(0.4)).on_click(cx.listener(move |this, _, _, cx| {
-                        if offset > 0 {
-                            this.offset = offset.saturating_sub(40);
-                            this.load_inbox(None, cx);
-                        }
-                    })))
-                    .child(theme::button("page-next", "下一页", Btn::Ghost, p).when(!can_next, |button| button.opacity(0.4)).on_click(cx.listener(move |this, _, _, cx| {
-                        if can_next {
-                            this.offset = offset + 40;
-                            this.load_inbox(None, cx);
-                        }
-                    }))),
+                    .child(
+                        theme::button("page-prev", "上一页", Btn::Ghost, p)
+                            .when(offset == 0, |button| button.opacity(0.4))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if offset > 0 {
+                                    this.offset = offset.saturating_sub(40);
+                                    this.load_inbox(None, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        theme::button("page-next", "下一页", Btn::Ghost, p)
+                            .when(!can_next, |button| button.opacity(0.4))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if can_next {
+                                    this.offset = offset + 40;
+                                    this.load_inbox(None, cx);
+                                }
+                            })),
+                    ),
             );
         let detail = self.detail_view(p, window, cx);
         div()
@@ -186,7 +249,7 @@ impl Studio {
         let mut menu = theme::v(2.)
             .mt(px(4.))
             .p(px(6.))
-            .rounded(px(16.))
+            .rounded(px(theme::Radius::CARD))
             .bg(p.sheet())
             .border_1()
             .border_color(p.edge())
@@ -215,43 +278,76 @@ impl Studio {
                     .child(label),
             );
         }
-        theme::v(0.).child(
-            theme::button(format!("menu-{id}"), current, if open { Btn::Secondary } else { Btn::Ghost }, p)
+        theme::v(0.)
+            .child(
+                theme::button(
+                    format!("menu-{id}"),
+                    current,
+                    if open { Btn::Secondary } else { Btn::Ghost },
+                    p,
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = if this.menu == Some(id) { None } else { Some(id) };
+                    this.menu = if this.menu == Some(id) {
+                        None
+                    } else {
+                        Some(id)
+                    };
                     cx.notify();
                 })),
-        )
-        .when(open, |column| column.child(menu))
+            )
+            .when(open, |column| column.child(menu))
     }
 
     fn empty_queue(&mut self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let filtered = !self.search.read(cx).value().trim().is_empty() || !self.kind_filter.is_empty() || !self.source_filter.is_empty();
+        let filtered = !self.search.read(cx).value().trim().is_empty()
+            || !self.kind_filter.is_empty()
+            || !self.source_filter.is_empty();
         if filtered {
             return theme::v(8.)
-                .child(theme::empty("search", "没有匹配的记忆", "试试其他关键词，或清除搜索和筛选。", p))
-                .child(theme::button("clear-filters", "清除筛选", Btn::Secondary, p).on_click(cx.listener(|this, _, _, cx| {
-                    this.kind_filter.clear();
-                    this.source_filter.clear();
-                    this.offset = 0;
-                    this.load_inbox(None, cx);
-                })))
+                .child(theme::empty(
+                    "search",
+                    "没有匹配的记忆",
+                    "试试其他关键词，或清除搜索和筛选。",
+                    p,
+                ))
+                .child(
+                    theme::button("clear-filters", "清除筛选", Btn::Secondary, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.kind_filter.clear();
+                            this.source_filter.clear();
+                            this.offset = 0;
+                            this.load_inbox(None, cx);
+                        }),
+                    ),
+                )
                 .into_any_element();
         }
         if !self.inbox_state.is_empty() {
             let title = format!("暂无{}的记忆", format::state(&self.inbox_state));
             return theme::v(8.)
                 .child(theme::empty("inbox", &title, "", p))
-                .child(theme::button("all-records", "查看全部记录", Btn::Secondary, p).on_click(cx.listener(|this, _, _, cx| {
-                    this.inbox_state.clear();
-                    this.offset = 0;
-                    this.load_inbox(None, cx);
-                })))
+                .child(
+                    theme::button("all-records", "查看全部记录", Btn::Secondary, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.inbox_state.clear();
+                            this.offset = 0;
+                            this.load_inbox(None, cx);
+                        }),
+                    ),
+                )
                 .into_any_element();
         }
         theme::v(8.)
-            .child(theme::empty("folder", "暂无记录", "在项目记忆中导入项目规则和会话。", p))
-            .child(theme::button("go-brief", "前往项目记忆", Btn::Secondary, p).on_click(cx.listener(|this, _, _, cx| this.show_brief(cx))))
+            .child(theme::empty(
+                "folder",
+                "暂无记录",
+                "在项目记忆中导入项目规则和会话。",
+                p,
+            ))
+            .child(
+                theme::button("go-brief", "前往项目记忆", Btn::Secondary, p)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_brief(cx))),
+            )
             .into_any_element()
     }
 
@@ -259,16 +355,33 @@ impl Studio {
         let id = item["id"].as_i64().unwrap_or(0);
         let state = item["state"].as_str().unwrap_or("");
         let content = item["content"].as_str().unwrap_or("").to_string();
-        let agent = item["agents"].as_array().and_then(|items| items.first()).and_then(|item| item.as_str()).unwrap_or("local").to_string();
+        let agent = item["agents"]
+            .as_array()
+            .and_then(|items| items.first())
+            .and_then(|item| item.as_str())
+            .unwrap_or("local")
+            .to_string();
         let current = self.selected == Some(id);
-        let checkable = self.multiple && item["imported"].as_bool().unwrap_or(false) && matches!(state, "pending" | "active");
+        let checkable = self.multiple
+            && item["imported"].as_bool().unwrap_or(false)
+            && matches!(state, "pending" | "active");
         let picked = self.picked.contains(&id);
         theme::h(8.)
             .id(format!("row-{id}"))
             .px(px(8.))
             .py(px(8.))
-            .rounded(px(14.))
-            .bg(if current { p.wash() } else { rgba(0x00000000).into() })
+            .rounded(px(theme::Radius::ROW))
+            .bg(if current {
+                p.glass()
+            } else {
+                rgba(0x00000000).into()
+            })
+            .border_1()
+            .border_color(if current {
+                p.edge()
+            } else {
+                rgba(0x00000000).into()
+            })
             .when(checkable, |row| {
                 row.child(
                     div()
@@ -293,14 +406,28 @@ impl Studio {
                     .min_w(px(0.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.open_detail(id, true, cx)))
-                    .child(theme::h(6.).child(theme::badge(state, format::state(state), p)).child(theme::muted(format!("#{id}"), p)))
+                    .child(
+                        theme::h(6.)
+                            .child(theme::badge(state, format::state(state), p))
+                            .child(theme::muted(format!("#{id}"), p)),
+                    )
                     .child(div().line_clamp(2).child(content)),
             )
     }
 
-    fn detail_view(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn detail_view(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         if self.detail.is_null() || self.detail.get("memory").is_none() {
-            return theme::pane(true, p).flex_1().child(theme::empty("book", "记忆详情", "选择一条记录，查看来源与审核历史。", p));
+            return theme::pane(true, p).flex_1().child(theme::empty(
+                "book",
+                "记忆详情",
+                "选择一条记录，查看来源与审核历史。",
+                p,
+            ));
         }
         let detail = self.detail.clone();
         let memory = detail["memory"].clone();
@@ -310,20 +437,30 @@ impl Studio {
         let content = memory["content"].as_str().unwrap_or("").to_string();
         let pending = state == "pending";
         let active = state == "active";
-        let observations = detail["observations"].as_array().cloned().unwrap_or_default();
+        let observations = detail["observations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         let summary = !observations.is_empty();
         let evidence = detail["evidence"].as_array().cloned().unwrap_or_default();
         let owner = detail["current_topic_owner"].as_i64();
         let replaces = memory["replaces"].as_i64();
         let conflict = pending && owner != replaces;
-        let names: Vec<String> = evidence.iter().filter_map(|item| item["agent"].as_str().map(str::to_owned)).collect();
+        let names: Vec<String> = evidence
+            .iter()
+            .filter_map(|item| item["agent"].as_str().map(str::to_owned))
+            .collect();
         let first = names.first().cloned().unwrap_or_else(|| "local".into());
         let mut related = Vec::new();
-        for value in observations.iter().chain(detail["successors"].as_array().into_iter().flatten()) {
-            if let Some(related_id) = value.as_i64() {
-                if related_id != id && !related.contains(&related_id) {
-                    related.push(related_id);
-                }
+        for value in observations
+            .iter()
+            .chain(detail["successors"].as_array().into_iter().flatten())
+        {
+            if let Some(related_id) = value.as_i64()
+                && related_id != id
+                && !related.contains(&related_id)
+            {
+                related.push(related_id);
             }
         }
         for extra in [replaces, owner].into_iter().flatten() {
@@ -331,7 +468,9 @@ impl Studio {
                 related.push(extra);
             }
         }
-        let can_distill = (pending || active) && !summary && evidence.iter().any(|item| item["path"] != "proposal");
+        let can_distill = (pending || active)
+            && !summary
+            && evidence.iter().any(|item| item["path"] != "proposal");
         let memory_for_confirm = memory.clone();
         let copy = content.clone();
         let mut body = theme::v(12.)
@@ -339,7 +478,7 @@ impl Studio {
                 div()
                     .relative()
                     .overflow_hidden()
-                    .rounded(px(18.))
+                    .rounded(px(theme::Radius::CARD))
                     .p(px(16.))
                     .bg(linear_wash(p))
                     .child(
@@ -357,7 +496,11 @@ impl Studio {
                                 format!(
                                     "{}{} · {} 收录",
                                     format::agent(&first),
-                                    if names.len() > 1 { format!(" 等 {} 个来源", names.len()) } else { String::new() },
+                                    if names.len() > 1 {
+                                        format!(" 等 {} 个来源", names.len())
+                                    } else {
+                                        String::new()
+                                    },
                                     format::when(&memory["observed_at"], false)
                                 ),
                                 p,
@@ -365,45 +508,118 @@ impl Studio {
                     ),
             )
             .when(self.reading, |column| {
-                column.child(theme::button("detail-back", "返回列表", Btn::Ghost, p).on_click(cx.listener(|this, _, _, cx| {
-                    this.reading = false;
-                    cx.notify();
-                })))
+                column.child(
+                    theme::button("detail-back", "返回列表", Btn::Ghost, p).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.reading = false;
+                            cx.notify();
+                        },
+                    )),
+                )
             })
             .child(
                 theme::h(8.)
-                    .child(theme::heading(if summary { "提炼摘要" } else { "记忆内容" }, 16., p).flex_1())
+                    .child(
+                        theme::heading(
+                            if summary {
+                                "提炼摘要"
+                            } else {
+                                "记忆内容"
+                            },
+                            16.,
+                            p,
+                        )
+                        .flex_1(),
+                    )
                     .child(theme::muted(format!("#{id}"), p))
-                    .child(theme::icon_button(format!("ask-{id}"), "star", "追问", Btn::Ghost, p).on_click(cx.listener(move |_, _, _, cx| cx.emit(StudioEvent::Ask(id)))))
-                    .child(theme::icon_button(format!("copy-{id}"), "copy", "复制", Btn::Ghost, p).on_click(cx.listener(move |this, _, _, cx| this.copy_text(&copy, cx)))),
+                    .child(
+                        theme::icon_button(format!("ask-{id}"), "star", "追问", Btn::Ghost, p)
+                            .on_click(
+                                cx.listener(move |_, _, _, cx| cx.emit(StudioEvent::Ask(id))),
+                            ),
+                    )
+                    .child(
+                        theme::icon_button(format!("copy-{id}"), "copy", "复制", Btn::Ghost, p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.copy_text(&copy, cx))),
+                    ),
             )
             .child(div().child(content));
         if let Some(topic) = memory["topic"].as_str() {
             body = body.child(theme::muted(format!("主题 · {topic}"), p));
         }
         if conflict {
-            body = body.child(div().text_color(p.danger()).child("当前版本有冲突，请核对关联记忆后再处理。"));
+            body = body.child(
+                div()
+                    .text_color(p.danger())
+                    .child("当前版本有冲突，请核对关联记忆后再处理。"),
+            );
         }
         if !related.is_empty() {
             let mut links = theme::h(6.).flex_wrap().child(theme::muted("关联记忆", p));
             for related_id in related {
-                links = links.child(theme::button(format!("related-{related_id}"), format!("#{related_id}"), Btn::Quiet, p).on_click(cx.listener(move |this, _, _, cx| this.open_detail(related_id, true, cx))));
+                links = links.child(
+                    theme::button(
+                        format!("related-{related_id}"),
+                        format!("#{related_id}"),
+                        Btn::Quiet,
+                        p,
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_detail(related_id, true, cx)),
+                    ),
+                );
             }
             body = body.child(links);
         }
-        body = body.child(theme::heading(format!("来源追溯 · {}", evidence.len()), 16., p));
+        body = body.child(theme::heading(
+            format!("来源追溯 · {}", evidence.len()),
+            16.,
+            p,
+        ));
         for (index, item) in evidence.iter().enumerate() {
-            let file = item["path"].as_str().unwrap_or("").rsplit('/').next().unwrap_or("");
-            let live = if item["live"].as_bool().unwrap_or(false) { "可用" } else { "已失效" };
+            let file = item["path"]
+                .as_str()
+                .unwrap_or("")
+                .rsplit('/')
+                .next()
+                .unwrap_or("");
+            let live = if item["live"].as_bool().unwrap_or(false) {
+                "可用"
+            } else {
+                "已失效"
+            };
             body = body.child(
                 div()
                     .id(format!("evidence-{id}-{index}"))
                     .p(px(10.))
                     .rounded(px(12.))
                     .bg(p.surface())
-                    .child(theme::heading(format::agent(item["agent"].as_str().unwrap_or("")), 14., p))
-                    .child(theme::muted(format!("{} · {live} · {file} · {}", format::role(item["role"].as_str().unwrap_or("")), item["position"].as_str().unwrap_or("")), p))
-                    .child(theme::muted(format!("{}{}", item["path"].as_str().unwrap_or(""), item["hash"].as_str().map(|hash| format!(" · BLAKE3 · {hash}")).unwrap_or_default()), p)),
+                    .border_1()
+                    .border_color(p.edge())
+                    .child(theme::heading(
+                        format::agent(item["agent"].as_str().unwrap_or("")),
+                        14.,
+                        p,
+                    ))
+                    .child(theme::muted(
+                        format!(
+                            "{} · {live} · {file} · {}",
+                            format::role(item["role"].as_str().unwrap_or("")),
+                            item["position"].as_str().unwrap_or("")
+                        ),
+                        p,
+                    ))
+                    .child(theme::muted(
+                        format!(
+                            "{}{}",
+                            item["path"].as_str().unwrap_or(""),
+                            item["hash"]
+                                .as_str()
+                                .map(|hash| format!(" · BLAKE3 · {hash}"))
+                                .unwrap_or_default()
+                        ),
+                        p,
+                    )),
             );
         }
         body = body.child(theme::heading("审核记录", 16., p));
@@ -420,48 +636,79 @@ impl Studio {
                     "superseded" => "被新版本替代",
                     other => other,
                 };
-                body = body.child(theme::muted(format!("{} · {label} · {}", format::agent(actor), format::when(&at, true)), p));
+                body = body.child(theme::muted(
+                    format!(
+                        "{} · {label} · {}",
+                        format::agent(actor),
+                        format::when(&at, true)
+                    ),
+                    p,
+                ));
             }
         }
-        let actions = theme::h(8.)
-            .when(pending || active, |row| {
-                let action = if pending { "reject" } else { "revoke" };
-                let label = if pending { "拒绝" } else { "撤回" };
-                let item = memory_for_confirm.clone();
-                row.child(theme::button("decline", label, Btn::Danger, p).on_click(cx.listener(move |this, _, window, cx| {
-                    this.confirm(action, vec![item.clone()], window, cx);
-                })))
-            })
-            .when(can_distill, |row| {
-                let item = memory_for_confirm.clone();
-                row.child(theme::button("distill", "提炼", Btn::Secondary, p).on_click(cx.listener(move |this, _, window, cx| {
-                    this.confirm("distill", vec![item.clone()], window, cx);
-                })))
-            })
-            .when(pending, |row| {
-                let item = memory_for_confirm.clone();
-                row.child(
-                    theme::button("approve", "采纳记忆", Btn::Primary, p)
-                        .when(conflict, |button| button.opacity(0.45))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if !conflict {
-                                this.confirm("approve", vec![item.clone()], window, cx);
-                            }
-                        })),
-                )
-            })
-            .when(!pending, |row| {
-                row.child(theme::button("to-lab", "上下文实验室", Btn::Secondary, p).on_click(cx.listener(|this, _, _, cx| this.show_lab(cx))))
-            });
+        let actions =
+            theme::h(8.)
+                .when(pending || active, |row| {
+                    let action = if pending { "reject" } else { "revoke" };
+                    let label = if pending { "拒绝" } else { "撤回" };
+                    let item = memory_for_confirm.clone();
+                    row.child(theme::button("decline", label, Btn::Danger, p).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.confirm(action, vec![item.clone()], window, cx);
+                        }),
+                    ))
+                })
+                .when(can_distill, |row| {
+                    let item = memory_for_confirm.clone();
+                    row.child(
+                        theme::button("distill", "提炼", Btn::Secondary, p).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.confirm("distill", vec![item.clone()], window, cx);
+                            },
+                        )),
+                    )
+                })
+                .when(pending, |row| {
+                    let item = memory_for_confirm.clone();
+                    row.child(
+                        theme::button("approve", "采纳记忆", Btn::Primary, p)
+                            .when(conflict, |button| button.opacity(0.45))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !conflict {
+                                    this.confirm("approve", vec![item.clone()], window, cx);
+                                }
+                            })),
+                    )
+                })
+                .when(!pending, |row| {
+                    row.child(
+                        theme::button("to-lab", "上下文实验室", Btn::Secondary, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.show_lab(cx))),
+                    )
+                });
         let _ = window;
         theme::pane(true, p)
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
-            .child(div().id("inbox-detail").flex_1().min_h(px(0.)).overflow_y_scrollbar().p(px(20.)).child(body).child(div().mt(px(16.)).child(actions)))
+            .child(
+                div()
+                    .id("inbox-detail")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scrollbar()
+                    .p(px(20.))
+                    .child(body)
+                    .child(div().mt(px(16.)).child(actions)),
+            )
     }
 
-    pub(crate) fn lab(&mut self, narrow: bool, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn lab(
+        &mut self,
+        narrow: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.palette();
         let show_matches = !narrow || !self.lab_reading;
         let show_result = !narrow || self.lab_reading;
@@ -472,18 +719,42 @@ impl Studio {
         if lab.is_null() || self.task.read(cx).value().trim().is_empty() {
             matches = matches.child(theme::empty("flask", "哪些记忆会被带入任务？", "输入任务或关键词，查看已采纳的内容。也可以勾选待审记忆进行试算，不会改变审核状态。", p));
         } else if results.is_empty() {
-            matches = matches.child(theme::empty("search", "没有匹配项", "试试更短的关键词，多个关键词用空格分开。", p));
+            matches = matches.child(theme::empty(
+                "search",
+                "没有匹配项",
+                "试试更短的关键词，多个关键词用空格分开。",
+                p,
+            ));
         } else {
             let preview = !self.trial.is_empty();
-            let output = if preview { &lab["preview"] } else { &lab["actual"] };
+            let output = if preview {
+                &lab["preview"]
+            } else {
+                &lab["actual"]
+            };
             matches = matches.child(
                 theme::h(8.)
-                    .child(theme::heading(format!("{} · {}", lab["metric"].as_str().unwrap_or(""), results.len()), 16., p).flex_1())
+                    .child(
+                        theme::heading(
+                            format!(
+                                "{} · {}",
+                                lab["metric"].as_str().unwrap_or(""),
+                                results.len()
+                            ),
+                            16.,
+                            p,
+                        )
+                        .flex_1(),
+                    )
                     .when(preview, |row| {
-                        row.child(theme::button("clear-trial", "清除试算", Btn::Quiet, p).on_click(cx.listener(|this, _, _, cx| {
-                            this.trial.clear();
-                            this.run_lab(false, cx);
-                        })))
+                        row.child(
+                            theme::button("clear-trial", "清除试算", Btn::Quiet, p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.trial.clear();
+                                    this.run_lab(false, cx);
+                                }),
+                            ),
+                        )
                     })
                     .when(!preview, |row| row.child(theme::muted("待审核可试算", p))),
             );
@@ -497,11 +768,15 @@ impl Studio {
             .min_h(px(0.))
             .p(px(16.))
             .gap(px(10.))
-            .child(theme::h(8.).child(theme::heading("上下文实验室", 22., p).flex_1()).child(theme::badge("active", "本地试算", p)))
+            .child(
+                theme::h(8.)
+                    .child(theme::heading("上下文实验室", 22., p).flex_1())
+                    .child(theme::badge("active", "本地试算", p)),
+            )
             .child(theme::muted("当前任务", p))
             .child(
                 div()
-                    .rounded(px(14.))
+                    .rounded(px(theme::Radius::ROW))
                     .border_1()
                     .border_color(p.line())
                     .bg(p.surface())
@@ -511,18 +786,31 @@ impl Studio {
             .child(
                 theme::h(8.)
                     .child(theme::muted("上下文预算", p).flex_1())
-                    .child(div().w(px(96.)).child(theme::search_box(&self.budget_input, "filter", p)))
+                    .child(div().w(px(96.)).child(theme::search_box(
+                        &self.budget_input,
+                        "filter",
+                        p,
+                    )))
                     .child(theme::muted("B", p)),
             )
             .child(Slider::new(&self.budget_slider))
             .child(
-                theme::button("run-lab", "模拟召回", Btn::Primary, p).on_click(cx.listener(|this, _, _, cx| {
-                    if !this.task.read(cx).value().trim().is_empty() {
-                        this.run_lab(true, cx);
-                    }
-                })),
+                theme::button("run-lab", "模拟召回", Btn::Primary, p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if !this.task.read(cx).value().trim().is_empty() {
+                            this.run_lab(true, cx);
+                        }
+                    },
+                )),
             )
-            .child(div().id("lab-matches").flex_1().min_h(px(0.)).overflow_y_scrollbar().child(matches));
+            .child(
+                div()
+                    .id("lab-matches")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scrollbar()
+                    .child(matches),
+            );
         let result = self.lab_result(p, budget, cx);
         div()
             .flex()
@@ -533,12 +821,25 @@ impl Studio {
             .into_any_element()
     }
 
-    fn match_row(&mut self, row: &Value, output: &Value, lab: &Value, p: Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn match_row(
+        &mut self,
+        row: &Value,
+        output: &Value,
+        lab: &Value,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         let id = row["id"].as_i64().unwrap_or(0);
         let state = row["state"].as_str().unwrap_or("");
-        let selected = output["selected"].as_array().is_some_and(|items| items.iter().any(|item| item.as_i64() == Some(id)));
-        let actual = lab["actual"]["selected"].as_array().is_some_and(|items| items.iter().any(|item| item.as_i64() == Some(id)));
-        let over = output["over_budget"].as_array().is_some_and(|items| items.iter().any(|item| item.as_i64() == Some(id)));
+        let selected = output["selected"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item.as_i64() == Some(id)));
+        let actual = lab["actual"]["selected"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item.as_i64() == Some(id)));
+        let over = output["over_budget"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item.as_i64() == Some(id)));
         let status = if selected {
             if actual { "已选入" } else { "试算选入" }
         } else if over {
@@ -548,14 +849,26 @@ impl Studio {
         } else {
             format::state(state)
         };
-        let agents = lab["agents"][id.to_string()].as_array().map(|items| {
-            items.iter().filter_map(|item| item.as_str()).map(format::agent).collect::<Vec<_>>().join(" · ")
-        }).unwrap_or_default();
+        let agents = lab["agents"][id.to_string()]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str())
+                    .map(format::agent)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            })
+            .unwrap_or_default();
         let cost = lab["cost"][id.to_string()].as_i64().unwrap_or(0);
         let relevance = lab["relevance"].get(id.to_string());
         let similarity = lab["similarity"][id.to_string()].as_f64();
         let score = if let Some(value) = relevance.and_then(|item| item.as_f64()) {
-            if value < 0. { " · 弱匹配".into() } else { " · 本机精选".into() }
+            if value < 0. {
+                " · 弱匹配".into()
+            } else {
+                " · 本机精选".into()
+            }
         } else if let Some(value) = similarity {
             format!(" · 余弦 {value:.3}")
         } else {
@@ -564,13 +877,24 @@ impl Studio {
         let trial = self.trial.contains(&id);
         theme::v(4.)
             .p(px(10.))
-            .rounded(px(14.))
+            .rounded(px(theme::Radius::ROW))
             .child(
                 theme::h(8.)
-                    .child(theme::button(format!("inspect-{id}"), format!("#{id} · {}", format::kind(row["kind"].as_str().unwrap_or(""))), Btn::Quiet, p).on_click(cx.listener(move |this, _, _, cx| {
-                        this.page = Page::Inbox;
-                        this.inspect(id, cx);
-                    })))
+                    .child(
+                        theme::button(
+                            format!("inspect-{id}"),
+                            format!(
+                                "#{id} · {}",
+                                format::kind(row["kind"].as_str().unwrap_or(""))
+                            ),
+                            Btn::Quiet,
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.page = Page::Inbox;
+                            this.inspect(id, cx);
+                        })),
+                    )
                     .child(theme::muted(status, p).flex_1())
                     .when(state == "pending", |line| {
                         line.child(
@@ -578,7 +902,9 @@ impl Studio {
                                 .id(format!("trial-{id}"))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(index) = this.trial.iter().position(|item| *item == id) {
+                                    if let Some(index) =
+                                        this.trial.iter().position(|item| *item == id)
+                                    {
                                         this.trial.remove(index);
                                     } else {
                                         this.trial.push(id);
@@ -589,8 +915,15 @@ impl Studio {
                         )
                     }),
             )
-            .child(div().line_clamp(3).child(row["content"].as_str().unwrap_or("").to_string()))
-            .child(theme::muted(format!("{agents} · {} B{score}", format::comma(cost)), p))
+            .child(
+                div()
+                    .line_clamp(3)
+                    .child(row["content"].as_str().unwrap_or("").to_string()),
+            )
+            .child(theme::muted(
+                format!("{agents} · {} B{score}", format::comma(cost)),
+                p,
+            ))
     }
 
     fn lab_result(&mut self, p: Palette, budget: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
@@ -610,16 +943,32 @@ impl Studio {
                 .child(theme::empty("flask", "哪些记忆会被带入任务？", "输入任务或关键词，查看已采纳的内容。也可以勾选待审记忆进行试算，不会改变审核状态。", p));
         }
         let preview = !self.trial.is_empty();
-        let output = if preview { self.lab["preview"].clone() } else { self.lab["actual"].clone() };
+        let output = if preview {
+            self.lab["preview"].clone()
+        } else {
+            self.lab["actual"].clone()
+        };
         let bytes = output["bytes"].as_i64().unwrap_or(0);
         let used = ((bytes as f32 / budget.max(1) as f32) * 48.).ceil() as i32;
         let mut meter = theme::h(2.);
         for index in 0..48 {
-            meter = meter.child(div().w(px(8.)).h(px(14.)).rounded(px(2.)).bg(if index < used { p.accent() } else { p.line() }));
+            meter = meter.child(
+                div()
+                    .w(px(8.))
+                    .h(px(14.))
+                    .rounded(px(2.))
+                    .bg(if index < used { p.accent() } else { p.line() }),
+            );
         }
         let text = output["text"].as_str().unwrap_or("").to_string();
-        let over = output["over_budget"].as_array().map(|items| items.len()).unwrap_or(0);
-        let selected = output["selected"].as_array().map(|items| items.len()).unwrap_or(0);
+        let over = output["over_budget"]
+            .as_array()
+            .map(|items| items.len())
+            .unwrap_or(0);
+        let selected = output["selected"]
+            .as_array()
+            .map(|items| items.len())
+            .unwrap_or(0);
         let copy = text.clone();
         theme::pane(true, p)
             .flex_1()
@@ -660,7 +1009,14 @@ impl Studio {
                             .child(if text.is_empty() {
                                 theme::empty("inbox", "本次没有可注入的记忆", if over > 0 { "请增加预算，系统只会选入完整条目。" } else { "仅当前有效的已采纳内容会进入 MCP。可在匹配列表勾选待审条目进行试算。" }, p).into_any_element()
                             } else {
-                                div().p(px(12.)).rounded(px(12.)).bg(p.surface()).child(text).into_any_element()
+                                div()
+                                    .p(px(12.))
+                                    .rounded(px(12.))
+                                    .bg(p.read())
+                                    .border_1()
+                                    .border_color(p.edge())
+                                    .child(text)
+                                    .into_any_element()
                             })
                             .when(preview, |column| {
                                 let actual = self.lab["actual"]["text"].as_str().unwrap_or("").to_string();

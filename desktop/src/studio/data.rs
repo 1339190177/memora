@@ -27,9 +27,14 @@ impl Studio {
             if state == "pending" && peer.is_some() {
                 let peer_id = peer.unwrap_or(0);
                 let other = self.brief["notes"].as_array().and_then(|notes| {
-                    notes.iter().find(|item| item["memory"]["id"].as_i64() == Some(peer_id)).cloned()
+                    notes
+                        .iter()
+                        .find(|item| item["memory"]["id"].as_i64() == Some(peer_id))
+                        .cloned()
                 });
-                let other_pending = other.as_ref().is_some_and(|item| item["memory"]["state"] == "pending");
+                let other_pending = other
+                    .as_ref()
+                    .is_some_and(|item| item["memory"]["state"] == "pending");
                 if !other_pending || id < peer_id {
                     let mut pair = vec![note];
                     if let Some(other) = other {
@@ -57,8 +62,10 @@ impl Studio {
             let result = executor
                 .spawn(async move {
                     let brief = client::post(&origin, &key, project, &json!({"op": "brief"}))?;
-                    let timeline = client::post(&origin, &key, project, &json!({"op": "timeline"}))?;
-                    let projects = client::post(&origin, &key, project, &json!({"op": "projects"}))?;
+                    let timeline =
+                        client::post(&origin, &key, project, &json!({"op": "timeline"}))?;
+                    let projects =
+                        client::post(&origin, &key, project, &json!({"op": "projects"}))?;
                     Ok::<_, String>((brief, timeline, projects))
                 })
                 .await;
@@ -67,7 +74,9 @@ impl Studio {
                     return;
                 }
                 match result {
-                    Ok((brief, timeline, projects)) => this.apply_brief(brief, timeline, projects, cx),
+                    Ok((brief, timeline, projects)) => {
+                        this.apply_brief(brief, timeline, projects, cx)
+                    }
                     Err(error) => this.fail(error, cx),
                 }
             })
@@ -76,7 +85,13 @@ impl Studio {
         .detach();
     }
 
-    fn apply_brief(&mut self, brief: Value, timeline: Value, projects: Value, cx: &mut Context<Self>) {
+    fn apply_brief(
+        &mut self,
+        brief: Value,
+        timeline: Value,
+        projects: Value,
+        cx: &mut Context<Self>,
+    ) {
         self.projects = projects["projects"].as_array().cloned().unwrap_or_default();
         self.events = timeline["events"].as_array().cloned().unwrap_or_default();
         self.brief = brief;
@@ -91,14 +106,24 @@ impl Studio {
             };
         }
         if self.shelf == "conflict" && groups.conflict.is_empty() {
-            self.shelf = if !groups.pending.is_empty() { "pending" } else { "active" };
+            self.shelf = if !groups.pending.is_empty() {
+                "pending"
+            } else {
+                "active"
+            };
         }
-        let pending: Vec<i64> = groups.pending.iter().filter_map(|note| note["memory"]["id"].as_i64()).collect();
+        let pending: Vec<i64> = groups
+            .pending
+            .iter()
+            .filter_map(|note| note["memory"]["id"].as_i64())
+            .collect();
         self.marked.retain(|id| pending.contains(id));
         self.emit_scope(cx);
         if let Some(id) = self.located.take() {
             let present = self.brief["notes"].as_array().is_some_and(|notes| {
-                notes.iter().any(|note| note["memory"]["id"].as_i64() == Some(id))
+                notes
+                    .iter()
+                    .any(|note| note["memory"]["id"].as_i64() == Some(id))
             });
             if present {
                 self.located = Some(id);
@@ -111,10 +136,14 @@ impl Studio {
     }
 
     pub(crate) fn start_job(&mut self, op: &'static str, cx: &mut Context<Self>) {
-        self.call(json!({"op": op}), cx, move |this, result, cx| match result {
-            Ok(progress) => this.finish_progress(op, false, progress, cx),
-            Err(error) => this.fail(error, cx),
-        });
+        self.call(
+            json!({"op": op}),
+            cx,
+            move |this, result, cx| match result {
+                Ok(progress) => this.finish_progress(op, false, progress, cx),
+                Err(error) => this.fail(error, cx),
+            },
+        );
     }
 
     pub(crate) fn poll_progress(&mut self, follow: bool, cx: &mut Context<Self>) {
@@ -136,8 +165,15 @@ impl Studio {
         let project = self.project;
         let seq = self.progress_seq;
         if !running && progress.get("scanned").is_some() && !follow && op == "progress" {
-            let records = self.current().and_then(|item| item["records"].as_i64()).unwrap_or(0);
-            if records == 0 && self.brief["run"].is_null() && progress["error"].is_null() && self.last_scan != Some(0) {
+            let records = self
+                .current()
+                .and_then(|item| item["records"].as_i64())
+                .unwrap_or(0);
+            if records == 0
+                && self.brief["run"].is_null()
+                && progress["error"].is_null()
+                && self.last_scan != Some(0)
+            {
                 self.last_scan = Some(0);
             }
         }
@@ -145,9 +181,17 @@ impl Studio {
             error.to_string()
         } else if running {
             if progress["translating"].as_bool().unwrap_or(false) {
-                format!("英文摘要索引 · {} / {}", progress["done"].as_u64().unwrap_or(0), progress["total"].as_u64().unwrap_or(0))
+                format!(
+                    "英文摘要索引 · {} / {}",
+                    progress["done"].as_u64().unwrap_or(0),
+                    progress["total"].as_u64().unwrap_or(0)
+                )
             } else if progress["embedding"].as_bool().unwrap_or(false) {
-                format!("正在索引 · {} / {}", progress["done"].as_u64().unwrap_or(0), progress["total"].as_u64().unwrap_or(0))
+                format!(
+                    "正在索引 · {} / {}",
+                    progress["done"].as_u64().unwrap_or(0),
+                    progress["total"].as_u64().unwrap_or(0)
+                )
             } else if progress["scanning"].as_bool().unwrap_or(false) {
                 "正在导入本机记录…".into()
             } else {
@@ -180,11 +224,14 @@ impl Studio {
             if progress["unchanged"].as_bool().unwrap_or(false) {
                 self.toast("原始资料没有变化，已沿用上次的整理与审核结果", cx);
             }
-            if progress["scanning"].as_bool().unwrap_or(false) || progress.get("scanned").is_some() {
+            if progress["scanning"].as_bool().unwrap_or(false) || progress.get("scanned").is_some()
+            {
                 self.call(json!({"op": "projects"}), cx, |this, result, cx| {
                     if let Ok(data) = result {
                         this.projects = data["projects"].as_array().cloned().unwrap_or_default();
-                        if let Some(records) = this.current().and_then(|item| item["records"].as_i64()) {
+                        if let Some(records) =
+                            this.current().and_then(|item| item["records"].as_i64())
+                        {
                             this.last_scan = Some(records);
                         }
                     }
@@ -203,20 +250,24 @@ impl Studio {
         }
         self.checking = true;
         let saving = settings.is_some();
-        self.call(json!({"op": "model_status", "settings": settings}), cx, move |this, result, cx| {
-            this.checking = false;
-            match result {
-                Ok(status) => {
-                    this.model_status = status;
-                    if saving {
-                        this.progress.clear();
+        self.call(
+            json!({"op": "model_status", "settings": settings}),
+            cx,
+            move |this, result, cx| {
+                this.checking = false;
+                match result {
+                    Ok(status) => {
+                        this.model_status = status;
+                        if saving {
+                            this.progress.clear();
+                        }
+                        this.fill_ports(cx);
                     }
-                    this.fill_ports(cx);
+                    Err(error) => this.fail(error, cx),
                 }
-                Err(error) => this.fail(error, cx),
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
     }
 
     pub(crate) fn fill_ports(&mut self, cx: &mut Context<Self>) {
@@ -237,7 +288,12 @@ impl Studio {
         });
     }
 
-    pub(crate) fn refresh_weights(&mut self, action: &'static str, extra: Value, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_weights(
+        &mut self,
+        action: &'static str,
+        extra: Value,
+        cx: &mut Context<Self>,
+    ) {
         self.model_seq += 1;
         let seq = self.model_seq;
         let mut request = extra;
@@ -248,39 +304,46 @@ impl Studio {
         if action == "status" {
             request = json!({"action": "status"});
         }
-        self.call(json!({"op": "models", "request": request}), cx, move |this, result, cx| {
-            if this.model_seq != seq {
-                return;
-            }
-            match result {
-                Ok(data) => {
-                    this.weights = data;
-                    let loading = this.weight().is_some_and(|item| {
-                        item["owned"].as_bool().unwrap_or(false) && item["online"].as_str().is_none()
-                    });
-                    if loading {
-                        this.later(2000, cx, move |this, cx| {
-                            if this.model_seq == seq {
-                                this.refresh_weights("status", json!({}), cx);
-                            }
+        self.call(
+            json!({"op": "models", "request": request}),
+            cx,
+            move |this, result, cx| {
+                if this.model_seq != seq {
+                    return;
+                }
+                match result {
+                    Ok(data) => {
+                        this.weights = data;
+                        let loading = this.weight().is_some_and(|item| {
+                            item["owned"].as_bool().unwrap_or(false)
+                                && item["online"].as_str().is_none()
                         });
+                        if loading {
+                            this.later(2000, cx, move |this, cx| {
+                                if this.model_seq == seq {
+                                    this.refresh_weights("status", json!({}), cx);
+                                }
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(Dialog::Settings { error: slot, .. }) = &mut this.dialog {
+                            *slot = error;
+                        } else {
+                            this.fail(error, cx);
+                        }
                     }
                 }
-                Err(error) => {
-                    if let Some(Dialog::Settings { error: slot, .. }) = &mut this.dialog {
-                        *slot = error;
-                    } else {
-                        this.fail(error, cx);
-                    }
-                }
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
     }
 
     pub(crate) fn weight(&self) -> Option<&Value> {
         self.weights["items"].as_array().and_then(|items| {
-            items.iter().find(|item| item["role"].as_str() == Some(self.model_role))
+            items
+                .iter()
+                .find(|item| item["role"].as_str() == Some(self.model_role))
         })
     }
 
@@ -305,14 +368,25 @@ impl Studio {
             };
             let checked = sync["checked"].as_i64();
             let organized = sync["auto"]["completed"].as_i64();
-            let activity = sync["observations"].as_i64().unwrap_or(0) != 0 || sync["withdrawn"].as_i64().unwrap_or(0) != 0;
-            let changed = activity && this.seen_check.is_some() && checked.is_some() && this.seen_check != checked;
-            let finished = this.seen_organized.is_some() && organized.is_some() && this.seen_organized != organized;
+            let activity = sync["observations"].as_i64().unwrap_or(0) != 0
+                || sync["withdrawn"].as_i64().unwrap_or(0) != 0;
+            let changed = activity
+                && this.seen_check.is_some()
+                && checked.is_some()
+                && this.seen_check != checked;
+            let finished = this.seen_organized.is_some()
+                && organized.is_some()
+                && this.seen_organized != organized;
             this.seen_check = checked;
             this.seen_organized = organized;
             this.sync = sync;
-            if this.sync["minutes"].as_i64().unwrap_or(0) > 0 || this.sync["running"].as_bool().unwrap_or(false) {
-                let delay = if this.sync["running"].as_bool().unwrap_or(false) || this.sync["organizing"].as_bool().unwrap_or(false) || checked.is_none() {
+            if this.sync["minutes"].as_i64().unwrap_or(0) > 0
+                || this.sync["running"].as_bool().unwrap_or(false)
+            {
+                let delay = if this.sync["running"].as_bool().unwrap_or(false)
+                    || this.sync["organizing"].as_bool().unwrap_or(false)
+                    || checked.is_none()
+                {
                     2000
                 } else {
                     10000
@@ -375,10 +449,14 @@ impl Studio {
             this.metric = data["metric"].as_str().unwrap_or("").to_string();
             this.sources = data["agents"].as_array().cloned().unwrap_or_default();
             this.items = items;
-            let chosen = this.items.iter().find_map(|item| {
-                let id = item["id"].as_i64()?;
-                (Some(id) == preferred).then_some(id)
-            }).or_else(|| this.items.first().and_then(|item| item["id"].as_i64()));
+            let chosen = this
+                .items
+                .iter()
+                .find_map(|item| {
+                    let id = item["id"].as_i64()?;
+                    (Some(id) == preferred).then_some(id)
+                })
+                .or_else(|| this.items.first().and_then(|item| item["id"].as_i64()));
             if let Some(id) = chosen {
                 this.open_detail(id, false, cx);
             } else {
@@ -394,34 +472,45 @@ impl Studio {
         self.detail_seq += 1;
         let seq = self.detail_seq;
         self.selected = Some(id);
-        self.call(json!({"op": "detail", "id": id}), cx, move |this, result, cx| {
-            if this.detail_seq != seq {
-                return;
-            }
-            match result {
-                Ok(detail) => {
-                    this.detail = detail;
-                    if focus {
-                        this.reading = true;
-                        this.page = Page::Inbox;
-                        this.emit_page(cx);
-                    }
-                    cx.notify();
+        self.call(
+            json!({"op": "detail", "id": id}),
+            cx,
+            move |this, result, cx| {
+                if this.detail_seq != seq {
+                    return;
                 }
-                Err(error) => this.fail(error, cx),
-            }
-        });
+                match result {
+                    Ok(detail) => {
+                        this.detail = detail;
+                        if focus {
+                            this.reading = true;
+                            this.page = Page::Inbox;
+                            this.emit_page(cx);
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => this.fail(error, cx),
+                }
+            },
+        );
     }
 
     pub(crate) fn move_selection(&mut self, next: bool, cx: &mut Context<Self>) {
         let Some(current) = self.selected else {
             return;
         };
-        let index = self.items.iter().position(|item| item["id"].as_i64() == Some(current));
+        let index = self
+            .items
+            .iter()
+            .position(|item| item["id"].as_i64() == Some(current));
         let Some(index) = index else {
             return;
         };
-        let target = if next { index + 1 } else { index.wrapping_sub(1) };
+        let target = if next {
+            index + 1
+        } else {
+            index.wrapping_sub(1)
+        };
         if let Some(id) = self.items.get(target).and_then(|item| item["id"].as_i64()) {
             self.open_detail(id, false, cx);
         }
@@ -462,12 +551,17 @@ impl Studio {
             match result {
                 Ok(lab) => {
                     let kept = this.trial.clone();
-                    this.trial = lab["results"].as_array().map(|rows| {
-                        rows.iter().filter_map(|row| {
-                            let id = row["id"].as_i64()?;
-                            (row["state"] == "pending" && kept.contains(&id)).then_some(id)
-                        }).collect()
-                    }).unwrap_or_default();
+                    this.trial = lab["results"]
+                        .as_array()
+                        .map(|rows| {
+                            rows.iter()
+                                .filter_map(|row| {
+                                    let id = row["id"].as_i64()?;
+                                    (row["state"] == "pending" && kept.contains(&id)).then_some(id)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     this.lab = lab;
                     if open {
                         this.lab_reading = true;
@@ -479,12 +573,28 @@ impl Studio {
         });
     }
 
-    pub(crate) fn confirm(&mut self, action: &'static str, items: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = items.first().and_then(|item| item["kind"].as_str()).unwrap_or("decision").to_string();
+    pub(crate) fn confirm(
+        &mut self,
+        action: &'static str,
+        items: Vec<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = items
+            .first()
+            .and_then(|item| item["kind"].as_str())
+            .unwrap_or("decision")
+            .to_string();
         if action == "distill" {
-            self.draft.update(cx, |state, cx| state.set_value("", window, cx));
+            self.draft
+                .update(cx, |state, cx| state.set_value("", window, cx));
         }
-        self.dialog = Some(Dialog::Confirm { action, items, kind, error: String::new() });
+        self.dialog = Some(Dialog::Confirm {
+            action,
+            items,
+            kind,
+            error: String::new(),
+        });
         cx.notify();
     }
 
@@ -493,8 +603,16 @@ impl Studio {
             return;
         };
         match dialog {
-            Dialog::Confirm { action, items, kind, .. } => {
-                let ids: Vec<i64> = items.iter().filter_map(|item| item["id"].as_i64()).collect();
+            Dialog::Confirm {
+                action,
+                items,
+                kind,
+                ..
+            } => {
+                let ids: Vec<i64> = items
+                    .iter()
+                    .filter_map(|item| item["id"].as_i64())
+                    .collect();
                 let content = self.draft.read(cx).value().to_string();
                 let body = if action == "distill" {
                     json!({"op": "distill", "ids": ids, "kind": kind, "content": content})
@@ -512,15 +630,22 @@ impl Studio {
                             this.kind_filter.clear();
                             this.source_filter.clear();
                         }
-                        if action == "approve" {
-                            if let Some(id) = ids.first().copied() {
-                                this.toast(format!("#{id} · 已采纳，可在上下文中模拟召回"), cx);
-                                this.inspect(id, cx);
-                                return;
-                            }
+                        if action == "approve"
+                            && let Some(id) = ids.first().copied()
+                        {
+                            this.toast(format!("#{id} · 已采纳，可在上下文中模拟召回"), cx);
+                            this.inspect(id, cx);
+                            return;
                         }
                         let next = value["id"].as_i64();
-                        this.toast(if action == "distill" { "已生成待审摘要" } else { "已更新审核状态" }, cx);
+                        this.toast(
+                            if action == "distill" {
+                                "已生成待审摘要"
+                            } else {
+                                "已更新审核状态"
+                            },
+                            cx,
+                        );
                         this.load_inbox(next, cx);
                         if action == "distill" {
                             this.reading = true;
@@ -540,21 +665,27 @@ impl Studio {
                     self.draft.update(cx, |state, cx| state.focus(window, cx));
                     return;
                 }
-                self.call(json!({"op": "revise", "id": id, "content": content}), cx, |this, result, cx| match result {
-                    Ok(_) => {
-                        this.dialog = None;
-                        this.toast("已采纳修改，原始出处已保留", cx);
-                        this.read_brief(cx);
-                    }
-                    Err(error) => {
-                        if let Some(Dialog::Revise { error: slot, .. }) = &mut this.dialog {
-                            *slot = error;
-                            cx.notify();
+                self.call(
+                    json!({"op": "revise", "id": id, "content": content}),
+                    cx,
+                    |this, result, cx| match result {
+                        Ok(_) => {
+                            this.dialog = None;
+                            this.toast("已采纳修改，原始出处已保留", cx);
+                            this.read_brief(cx);
                         }
-                    }
-                });
+                        Err(error) => {
+                            if let Some(Dialog::Revise { error: slot, .. }) = &mut this.dialog {
+                                *slot = error;
+                                cx.notify();
+                            }
+                        }
+                    },
+                );
             }
-            Dialog::Suggest { picked, replace, .. } => {
+            Dialog::Suggest {
+                picked, replace, ..
+            } => {
                 let content = self.draft.read(cx).value().trim().to_string();
                 if picked.is_empty() || content.is_empty() {
                     if let Some(Dialog::Suggest { error, .. }) = &mut self.dialog {
@@ -588,7 +719,10 @@ impl Studio {
                 let chat = self.chat_port.read(cx).value().parse::<u16>().unwrap_or(0);
                 let embedding = self.embed_port.read(cx).value().parse::<u16>().unwrap_or(0);
                 let model = self.model_id.read(cx).value().trim().to_string();
-                self.check_models(Some(json!({"chat": chat, "embedding": embedding, "model": model})), cx);
+                self.check_models(
+                    Some(json!({"chat": chat, "embedding": embedding, "model": model})),
+                    cx,
+                );
             }
             Dialog::Connect { .. } => self.dialog = None,
         }
@@ -600,7 +734,10 @@ impl Studio {
             self.dialog = None;
         }
         self.update_confirm = false;
-        self.dialog = Some(Dialog::Settings { error: String::new(), endpoints: false });
+        self.dialog = Some(Dialog::Settings {
+            error: String::new(),
+            endpoints: false,
+        });
         self.fill_ports(cx);
         self.refresh_weights("status", json!({}), cx);
         cx.emit(super::StudioEvent::Updates("state"));
@@ -628,31 +765,39 @@ impl Studio {
             *client = client_name.clone();
             error.clear();
         }
-        self.call(json!({"op": "connection", "client": client_name, "install": install}), cx, |this, result, cx| {
-            match result {
-                Ok(info) => {
-                    if let Some(Dialog::Connect { info: slot, .. }) = &mut this.dialog {
-                        *slot = Some(info);
+        self.call(
+            json!({"op": "connection", "client": client_name, "install": install}),
+            cx,
+            |this, result, cx| {
+                match result {
+                    Ok(info) => {
+                        if let Some(Dialog::Connect { info: slot, .. }) = &mut this.dialog {
+                            *slot = Some(info);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(Dialog::Connect { error: slot, .. }) = &mut this.dialog {
+                            *slot = error;
+                        }
                     }
                 }
-                Err(error) => {
-                    if let Some(Dialog::Connect { error: slot, .. }) = &mut this.dialog {
-                        *slot = error;
-                    }
-                }
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
     }
 
     pub(crate) fn edit_note(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(note) = self.brief["notes"].as_array().and_then(|notes| {
-            notes.iter().find(|note| note["memory"]["id"].as_i64() == Some(id)).cloned()
+            notes
+                .iter()
+                .find(|note| note["memory"]["id"].as_i64() == Some(id))
+                .cloned()
         }) else {
             return;
         };
         let content = note["memory"]["content"].as_str().unwrap_or("").to_string();
-        self.draft.update(cx, |state, cx| state.set_value(content, window, cx));
+        self.draft
+            .update(cx, |state, cx| state.set_value(content, window, cx));
         self.dialog = Some(Dialog::Revise {
             id,
             title: note["title"].as_str().unwrap_or("修改建议").to_string(),
@@ -671,91 +816,134 @@ impl Studio {
             cx.notify();
             return;
         }
-        let sources = self.brief["notes"].as_array().and_then(|notes| {
-            notes.iter().find(|note| note["memory"]["id"].as_i64() == Some(id))
-        }).and_then(|note| note["sources"].as_array()).cloned().unwrap_or_default();
+        let sources = self.brief["notes"]
+            .as_array()
+            .and_then(|notes| {
+                notes
+                    .iter()
+                    .find(|note| note["memory"]["id"].as_i64() == Some(id))
+            })
+            .and_then(|note| note["sources"].as_array())
+            .cloned()
+            .unwrap_or_default();
         let ids: Vec<i64> = sources.iter().filter_map(|item| item.as_i64()).collect();
         let origin = self.origin.clone();
         let key = self.key.clone();
         let project = self.project;
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
-            let result = executor.spawn(async move {
-                let mut rows = Vec::new();
-                for id in ids {
-                    rows.push(client::post(&origin, &key, project, &json!({"op": "detail", "id": id}))?);
-                }
-                Ok::<_, String>(rows)
-            }).await;
+            let result = executor
+                .spawn(async move {
+                    let mut rows = Vec::new();
+                    for id in ids {
+                        rows.push(client::post(
+                            &origin,
+                            &key,
+                            project,
+                            &json!({"op": "detail", "id": id}),
+                        )?);
+                    }
+                    Ok::<_, String>(rows)
+                })
+                .await;
             this.update(cx, |this, cx| {
                 if let Ok(rows) = result {
                     this.quotes.insert(id, rows);
                 }
                 cx.notify();
-            }).ok();
-        }).detach();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(crate) fn review_one(&mut self, id: i64, action: &'static str, cx: &mut Context<Self>) {
-        self.call(json!({"op": "review", "id": id, "action": action}), cx, move |this, result, cx| match result {
-            Ok(_) => {
-                let message = match action {
-                    "revoke" => "已撤回，后续检索不再使用",
-                    "reject" => "已移到归档",
-                    "reopen" => "已移回待确认的建议",
-                    _ => "已采纳，另一条已归档",
-                };
-                this.toast(message, cx);
-                this.read_brief(cx);
-            }
-            Err(error) => this.fail(error, cx),
-        });
+        self.call(
+            json!({"op": "review", "id": id, "action": action}),
+            cx,
+            move |this, result, cx| match result {
+                Ok(_) => {
+                    let message = match action {
+                        "revoke" => "已撤回，后续检索不再使用",
+                        "reject" => "已移到归档",
+                        "reopen" => "已移回待确认的建议",
+                        _ => "已采纳，另一条已归档",
+                    };
+                    this.toast(message, cx);
+                    this.read_brief(cx);
+                }
+                Err(error) => this.fail(error, cx),
+            },
+        );
     }
 
     pub(crate) fn adopt(&mut self, ids: Vec<i64>, cx: &mut Context<Self>) {
         let count = ids.len();
-        self.call(json!({"op": "adopt", "ids": ids}), cx, move |this, result, cx| match result {
-            Ok(_) => {
-                this.marked.clear();
-                this.toast(if count == 1 { "已采纳，可在上下文中模拟召回".into() } else { format!("已采纳 {count} 条项目记忆") }, cx);
-                this.read_brief(cx);
-            }
-            Err(error) => this.fail(error, cx),
-        });
+        self.call(
+            json!({"op": "adopt", "ids": ids}),
+            cx,
+            move |this, result, cx| match result {
+                Ok(_) => {
+                    this.marked.clear();
+                    this.toast(
+                        if count == 1 {
+                            "已采纳，可在上下文中模拟召回".into()
+                        } else {
+                            format!("已采纳 {count} 条项目记忆")
+                        },
+                        cx,
+                    );
+                    this.read_brief(cx);
+                }
+                Err(error) => this.fail(error, cx),
+            },
+        );
     }
 
     pub(crate) fn set_pin(&mut self, id: i64, pinned: bool, cx: &mut Context<Self>) {
-        self.call(json!({"op": "pin", "id": id, "pinned": pinned}), cx, |this, result, cx| match result {
-            Ok(_) => this.read_brief(cx),
-            Err(error) => this.fail(error, cx),
-        });
+        self.call(
+            json!({"op": "pin", "id": id, "pinned": pinned}),
+            cx,
+            |this, result, cx| match result {
+                Ok(_) => this.read_brief(cx),
+                Err(error) => this.fail(error, cx),
+            },
+        );
     }
 
     pub(crate) fn set_feedback(&mut self, id: i64, value: i32, cx: &mut Context<Self>) {
-        self.call(json!({"op": "feedback", "id": id, "value": value}), cx, |this, result, cx| match result {
-            Ok(_) => this.read_brief(cx),
-            Err(error) => this.fail(error, cx),
-        });
+        self.call(
+            json!({"op": "feedback", "id": id, "value": value}),
+            cx,
+            |this, result, cx| match result {
+                Ok(_) => this.read_brief(cx),
+                Err(error) => this.fail(error, cx),
+            },
+        );
     }
 
     pub(crate) fn load_recent(&mut self, cx: &mut Context<Self>) {
         self.recent_note = "正在查找最近使用的项目…".into();
         cx.notify();
-        self.call(json!({"op": "recent_projects"}), cx, |this, result, cx| match result {
-            Ok(data) => {
-                this.recent = data["folders"].as_array().cloned().unwrap_or_default();
-                this.recent_note = if this.recent.is_empty() {
-                    "没有找到可打开的最近项目。可以直接选择项目文件夹。".into()
-                } else {
-                    String::new()
-                };
-                cx.notify();
-            }
-            Err(error) => {
-                this.recent_note = error;
-                cx.notify();
-            }
-        });
+        self.call(
+            json!({"op": "recent_projects"}),
+            cx,
+            |this, result, cx| match result {
+                Ok(data) => {
+                    this.recent = data["folders"].as_array().cloned().unwrap_or_default();
+                    this.recent_note = if this.recent.is_empty() {
+                        "没有找到可打开的最近项目。可以直接选择项目文件夹。".into()
+                    } else {
+                        String::new()
+                    };
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.recent_note = error;
+                    cx.notify();
+                }
+            },
+        );
     }
 
     pub(crate) fn propose(&mut self, value: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -769,16 +957,24 @@ impl Studio {
         let origin = self.origin.clone();
         let key = self.key.clone();
         let project = self.project;
-        self.draft.update(cx, |state, cx| state.set_value(answer, window, cx));
+        self.draft
+            .update(cx, |state, cx| state.set_value(answer, window, cx));
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
-            let result = executor.spawn(async move {
-                let mut details = Vec::new();
-                for id in &ids {
-                    details.push(client::post(&origin, &key, project, &json!({"op": "detail", "id": id}))?);
-                }
-                Ok::<_, String>(details)
-            }).await;
+            let result = executor
+                .spawn(async move {
+                    let mut details = Vec::new();
+                    for id in &ids {
+                        details.push(client::post(
+                            &origin,
+                            &key,
+                            project,
+                            &json!({"op": "detail", "id": id}),
+                        )?);
+                    }
+                    Ok::<_, String>(details)
+                })
+                .await;
             this.update(cx, |this, cx| {
                 let details = match result {
                     Ok(details) => details,
@@ -794,7 +990,10 @@ impl Studio {
                     if state != "active" && state != "pending" {
                         continue;
                     }
-                    let observations = detail["observations"].as_array().cloned().unwrap_or_default();
+                    let observations = detail["observations"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
                     if !observations.is_empty() {
                         for id in observations.iter().filter_map(|item| item.as_i64()) {
                             if !source_ids.contains(&id) {
@@ -805,13 +1004,13 @@ impl Studio {
                             targets.push(detail["memory"].clone());
                         }
                     } else if detail["evidence"].as_array().is_some_and(|rows| {
-                        rows.iter().any(|row| row["live"].as_bool().unwrap_or(false) && row["path"] != "proposal")
-                    }) {
-                        if let Some(id) = detail["memory"]["id"].as_i64() {
-                            if !source_ids.contains(&id) {
-                                source_ids.push(id);
-                            }
-                        }
+                        rows.iter().any(|row| {
+                            row["live"].as_bool().unwrap_or(false) && row["path"] != "proposal"
+                        })
+                    }) && let Some(id) = detail["memory"]["id"].as_i64()
+                        && !source_ids.contains(&id)
+                    {
+                        source_ids.push(id);
                     }
                 }
                 if source_ids.is_empty() {
@@ -831,25 +1030,36 @@ impl Studio {
                 let project = this.project;
                 cx.spawn(async move |this, cx| {
                     let executor = cx.background_executor().clone();
-                    let loaded = executor.spawn(async move {
-                        let mut rows = Vec::new();
-                        for id in source_ids {
-                            rows.push(client::post(&origin, &key, project, &json!({"op": "detail", "id": id}))?);
-                        }
-                        Ok::<_, String>(rows)
-                    }).await;
-                    this.update(cx, |this, cx| {
-                        if let Ok(rows) = loaded {
-                            if let Some(Dialog::Suggest { sources, .. }) = &mut this.dialog {
-                                *sources = rows.into_iter().map(|row| row["memory"].clone()).collect();
+                    let loaded = executor
+                        .spawn(async move {
+                            let mut rows = Vec::new();
+                            for id in source_ids {
+                                rows.push(client::post(
+                                    &origin,
+                                    &key,
+                                    project,
+                                    &json!({"op": "detail", "id": id}),
+                                )?);
                             }
+                            Ok::<_, String>(rows)
+                        })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        if let Ok(rows) = loaded
+                            && let Some(Dialog::Suggest { sources, .. }) = &mut this.dialog
+                        {
+                            *sources = rows.into_iter().map(|row| row["memory"].clone()).collect();
                         }
                         cx.notify();
-                    }).ok();
-                }).detach();
+                    })
+                    .ok();
+                })
+                .detach();
                 cx.notify();
-            }).ok();
-        }).detach();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(crate) fn choose_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -871,9 +1081,11 @@ impl Studio {
                     } else {
                         this.toast("请选择 llama-server 可执行文件", cx);
                     }
-                }).ok();
+                })
+                .ok();
             }
-        }).detach();
+        })
+        .detach();
         let _ = window;
     }
 
@@ -890,30 +1102,44 @@ impl Studio {
                 && let Some(path) = paths.into_iter().next()
             {
                 this.update(cx, |this, cx| {
-                    this.refresh_weights("save", json!({"role": role, "path": path.display().to_string()}), cx);
-                }).ok();
+                    this.refresh_weights(
+                        "save",
+                        json!({"role": role, "path": path.display().to_string()}),
+                        cx,
+                    );
+                })
+                .ok();
             }
-        }).detach();
+        })
+        .detach();
     }
 
     pub(crate) fn set_auto(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.call(json!({"op": "auto_settings", "enabled": enabled}), cx, |this, result, cx| {
-            if let Err(error) = result {
-                if let Some(Dialog::Connect { error: slot, .. }) = &mut this.dialog {
-                    *slot = error;
-                    cx.notify();
+        self.call(
+            json!({"op": "auto_settings", "enabled": enabled}),
+            cx,
+            |this, result, cx| {
+                if let Err(error) = result {
+                    if let Some(Dialog::Connect { error: slot, .. }) = &mut this.dialog {
+                        *slot = error;
+                        cx.notify();
+                        return;
+                    }
+                    this.fail(error, cx);
                     return;
                 }
-                this.fail(error, cx);
-                return;
-            }
-            this.watch_sync(None, cx);
-        });
+                this.watch_sync(None, cx);
+            },
+        );
     }
 }
 
 fn optional_text(value: &str) -> Value {
-    if value.is_empty() { Value::Null } else { json!(value) }
+    if value.is_empty() {
+        Value::Null
+    } else {
+        json!(value)
+    }
 }
 
 fn self_reload_after_sync(studio: &mut Studio, organized: bool, cx: &mut Context<Studio>) {
@@ -925,7 +1151,14 @@ fn self_reload_after_sync(studio: &mut Studio, organized: bool, cx: &mut Context
             this.read_brief(cx);
         }
         if this.dialog.is_none() {
-            this.toast(if organized { "后台整理完成，请查看项目记忆" } else { "项目记录已变化，打开资料库查看" }, cx);
+            this.toast(
+                if organized {
+                    "后台整理完成，请查看项目记忆"
+                } else {
+                    "项目记录已变化，打开资料库查看"
+                },
+                cx,
+            );
         }
         cx.notify();
     });
