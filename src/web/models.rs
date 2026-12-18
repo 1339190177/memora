@@ -342,7 +342,7 @@ fn weights_are_role_checked_and_external_services_cannot_be_stopped() -> Result<
     assert!(weight(&path, Role::Embed).is_err());
     assert!(weight(&path, Role::Rerank).is_err());
     let mut m = Models::default();
-    let db = crate::Center::database(Path::new(":memory:"))?;
+    let db = crate::MemoryStore::database(Path::new(":memory:"))?;
     assert!(m.handle(&db, Action::Stop { role: Role::Chat }).is_err());
     assert!(m.select_server(&path).is_err());
     let part = temp.path().join("sample-00002-of-00002.gguf");

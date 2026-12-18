@@ -1,0 +1,27 @@
+[package]
+name = "memora-code"
+version = "0.0.2"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+local-model = ["memora-memory/local-model"]
+
+[dependencies]
+memora-memory = { path = "../memory" }
+anyhow = "1"
+blake3 = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["parse", "std", "serde"] }
+tree-sitter = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-javascript = "0.25"
+tree-sitter-typescript = "0.23"
+tree-sitter-python = "0.25"
+
+[dev-dependencies]
+tempfile = "3"

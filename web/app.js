@@ -167,6 +167,7 @@ let state = 'pending',
   items = [],
   total = 0,
   selected = null,
+  occurrence = null,
   loading = 0,
   detailSeq = 0;
 const picked = new Map();
@@ -204,6 +205,13 @@ $('filters').onclick = () => {
   $('filters').setAttribute('aria-expanded', !$('filterBar').hidden);
 };
 function row(m) {
+  if (m.occurrence) {
+    return `<div class="choice"><button class="row" aria-current="${m.occurrence === occurrence}" data-id="${m.id}" data-occurrence="${m.occurrence}">
+      <span class="rowtop"><span class="meta">${agentIcon(m.agent)}<strong>${actor(m.agent)}</strong> · ${roles[m.role]}</span>
+      <time>${m.event_time ? time(m.event_time) : '#' + m.id}</time></span>
+      <span class="snippet">${esc(m.content)}</span>
+      <small class="sessionName">${esc(m.session)}</small></button></div>`;
+  }
   const a = m.agents[0] || 'local';
   const checkable = multiple && m.imported && ['pending', 'active'].includes(m.state);
   return `<div class="choice">${checkable ? `<input aria-label="选择记忆 #${m.id}" type="checkbox" value="${m.id}" ${picked.has(m.id) ? 'checked' : ''}>` : ''}<button class="row" aria-current="${m.id === selected}" data-id="${m.id}">
@@ -214,8 +222,12 @@ function row(m) {
 async function load(preferred, keep = false) {
   const seq = ++loading;
   detailSeq++;
-  const data = await api('inbox', {
-    state: state || null,
+  const sessions = state === 'sessions';
+  $('multiple').hidden = sessions;
+  $('search').placeholder = sessions ? '搜索历史会话…' : '搜索记忆…';
+  $('search').setAttribute('aria-label', sessions ? '搜索历史会话' : '搜索记忆');
+  const data = await api(sessions ? 'sessions' : 'inbox', {
+    ...(sessions ? {} : { state: state || null }),
     offset,
     search: $('search').value,
     kind: $('kind').value || null,
@@ -238,7 +250,7 @@ async function load(preferred, keep = false) {
   $('states')
     .querySelectorAll('button')
     .forEach((b) => b.setAttribute('aria-pressed', b.dataset.state === state));
-  const other = !['pending', 'active'].includes(state);
+  const other = !['pending', 'active', 'sessions'].includes(state);
   $('reviewState').setAttribute('aria-pressed', other);
   $('reviewState').value = other ? state : '_';
   const pos = queue.scrollTop;
@@ -258,8 +270,8 @@ async function load(preferred, keep = false) {
           load().catch(showError);
         }),
     );
-  const id = items.some((m) => m.id === preferred) ? preferred : items[0]?.id;
-  if (id) return openDetail(id, false);
+  const first = items.find(m => m.id === preferred && (!sessions || m.occurrence === occurrence)) || items[0];
+  if (first) return openDetail(first.id, false, first.occurrence);
   selected = null;
   detailSeq++;
   detail.innerHTML = empty('book', '记忆详情', '选择一条记录，查看来源与审核历史。');
@@ -278,6 +290,8 @@ function openRecords(next = '') {
 }
 function emptyQueue() {
   const filtered = $('search').value.trim() || $('kind').value || $('source').value;
+  if (state === 'sessions')
+    return empty('search', filtered ? '没有匹配的会话消息' : '尚未导入会话', filtered ? '试试其他关键词或清除来源筛选。' : '导入项目记录后，可在这里搜索用户与助手的对话。');
   if (filtered)
     return empty('search', '没有匹配的记忆', '试试其他关键词，或清除搜索和筛选。<button id="clearFilters" class="secondary">清除筛选</button>');
   if (state)
@@ -285,6 +299,11 @@ function emptyQueue() {
   return empty('folder', '暂无记录', '在项目记忆中导入项目规则和会话。<button id="goBrief" class="secondary">前往项目记忆</button>');
 }
 function filter(next) {
+  if (next === 'sessions' && multiple) {
+    multiple = false;
+    picked.clear();
+    selection();
+  }
   state = next;
   offset = 0;
   load().catch(showError);
@@ -314,7 +333,7 @@ queue.onclick = (e) => {
   if (e.target.id === 'allRecords') return openRecords();
   if (e.target.id === 'goBrief') return showBrief();
   const b = e.target.closest('[data-id]');
-  if (b) openDetail(+b.dataset.id, true).catch(showError);
+  if (b) openDetail(+b.dataset.id, true, Number(b.dataset.occurrence) || undefined).catch(showError);
 };
 function evidence(e) {
   const file = e.path.split('/').pop();
@@ -322,12 +341,24 @@ function evidence(e) {
   <small>${esc(file)} · ${esc(e.position)}</small></span>${icon('right')}</summary>
   <div class="facts">${esc(e.path)}<br>${e.event_time ? '记录时间 ' + time(e.event_time) + '<br>' : ''}BLAKE3 · ${esc(e.hash)}</div></details>`;
 }
-async function openDetail(id, focus) {
+function sessionView(session) {
+  const message = (m, current) => `<div class="sessionMessage ${current ? 'current' : ''}">
+    <div class="line"><span>${roles[m.role]} · 第 ${m.number} 条${current ? ' · 当前命中' : ''}</span>
+    ${current ? '<span class="id">#' + m.id + '</span>' : `<button class="link" data-turn="${m.occurrence}" data-memory="${m.id}">定位此处</button>`}</div>
+    <div class="bodyText">${esc(m.content)}</div></div>`;
+  return `<section class="sessionWindow"><h3>会话上下文 · ${actor(session.agent)} · ${session.total} 条</h3>
+    <small class="sessionName">${esc(session.session)} · 历史消息，仅供核对</small>
+    ${session.messages.map((m, i) => message(m, i === session.matched)).join('')}
+    ${session.closing.length ? '<h3>会话末尾</h3>' + session.closing.map(m => message(m, false)).join('') : ''}
+    </section>`;
+}
+async function openDetail(id, focus, turn) {
   const seq = ++detailSeq;
-  const d = await api('detail', { id });
+  const d = await api('detail', { id, occurrence: turn });
   if (seq !== detailSeq) return;
   selected = id;
-  queue.querySelectorAll('.row').forEach((b) => b.setAttribute('aria-current', +b.dataset.id === id));
+  occurrence = turn;
+  queue.querySelectorAll('.row').forEach((b) => b.setAttribute('aria-current', turn ? +b.dataset.occurrence === turn : +b.dataset.id === id));
   if (focus) $('inbox').classList.add('reading');
   const m = d.memory,
     pending = m.state === 'pending',
@@ -344,7 +375,7 @@ async function openDetail(id, focus) {
     revoked: '撤回记忆',
     superseded: '被新版本替代',
   };
-  const names = [...new Set(d.evidence.map((e) => e.agent))];
+  const names = d.session ? [d.session.agent] : [...new Set(d.evidence.map((e) => e.agent))];
   detail.innerHTML = `<div class="hero">${orbit(m.id)}
    <div class="meta"><button class="mobile iconBtn" id="back" aria-label="返回列表">${icon('left')}</button>${badge(m.state)}<span class="id">#${id}</span></div>
    <h2>${kinds[m.kind]}</h2>
@@ -352,7 +383,7 @@ async function openDetail(id, focus) {
  </div>
  <section class="articleBody scroll">
   <div class="line"><h3>${summary ? '提炼摘要' : '记忆内容'}</h3><button class="askNote" data-ask="${m.id}">${icon('star')}追问</button><button class="iconBtn" id="copyBody" aria-label="复制记忆" title="复制记忆">${icon('copy')}</button></div>
-  <div class="bodyText">${esc(m.content).replace(/\x60([^\x60\n]+)\x60/g, '<code>$1</code>')}</div>
+  ${d.session ? sessionView(d.session) : `<div class="bodyText">${esc(m.content).replace(/\x60([^\x60\n]+)\x60/g, '<code>$1</code>')}</div>`}
   ${m.topic ? `<p>主题 · ${esc(m.topic)}</p>` : ''}
   ${m.valid_until ? `<p>有效期至 ${time(m.valid_until)}</p>` : ''}
   ${conflict ? '<p class="error">当前版本有冲突，请核对关联记忆后再处理。</p>' : ''}
@@ -371,11 +402,20 @@ async function openDetail(id, focus) {
        : `<button class="secondary" id="toLab">${icon('flask')}上下文实验室</button>`
    }
  </div>`;
+  if (d.session) {
+    const body = detail.querySelector('.articleBody');
+    const hit = detail.querySelector('.sessionMessage.current');
+    const top = hit.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    if (top > body.clientHeight * 0.6) body.scrollTop = top - body.clientHeight * 0.2;
+  }
   $('copyBody').onclick = () => copy(m.content);
   if ($('back')) $('back').onclick = () => $('inbox').classList.remove('reading');
   if ($('approve')) $('approve').onclick = () => confirmAction('approve', m);
   if ($('decline')) $('decline').onclick = () => confirmAction(pending ? 'reject' : 'revoke', m);
   if ($('distill')) $('distill').onclick = () => confirmAction('distill', m);
+  detail.querySelectorAll('[data-turn]').forEach(b => {
+    b.onclick = () => openDetail(+b.dataset.memory, true, +b.dataset.turn).catch(showError);
+  });
   if ($('toLab')) $('toLab').onclick = () => switchPage(true);
   detail
     .querySelectorAll('[data-related]')
@@ -514,6 +554,9 @@ async function runLab() {
   $('matches').innerHTML =
     r.results
       .map((m) => {
+        const signals = r.trace.find(c => c.id === m.id)?.signals;
+        const why = signals?.lexical_rank ? ' · 全文 #' + signals.lexical_rank
+          : signals?.overlap ? ' · ' + signals.overlap + ' 个词项' : '';
         const status = output.selected.includes(m.id)
           ? r.actual.selected.includes(m.id)
             ? '已选入'
@@ -527,7 +570,7 @@ async function runLab() {
      <button class="link" data-inspect="${m.id}">#${m.id} · ${kinds[m.kind]}</button>
      <span>${status}</span>
      ${m.state === 'pending' ? `<label><input type="checkbox" value="${m.id}" ${trial.has(m.id) ? 'checked' : ''}>试算</label>` : ''}
-   </div><p class="snippet">${esc(m.content)}</p><div class="matchMeta">${esc(r.agents[m.id]?.map((a) => (Object.hasOwn(agents, a) ? agents[a] : a)).join(' · '))} · ${fmt(r.cost[m.id])} B${r.relevance?.[m.id] != null ? (r.relevance[m.id] < 0 ? " · 弱匹配" : " · 本机精选") : r.similarity[m.id] != null ? " · 余弦 " + r.similarity[m.id].toFixed(3) : ""}</div></div>`;
+   </div><p class="snippet">${esc(m.content)}</p><div class="matchMeta">${esc(r.agents[m.id]?.map((a) => (Object.hasOwn(agents, a) ? agents[a] : a)).join(' · '))} · ${fmt(r.cost[m.id])} B${why}${r.relevance?.[m.id] != null ? (r.relevance[m.id] < 0 ? " · 弱匹配" : " · 本机精选") : r.similarity[m.id] != null ? " · 余弦 " + r.similarity[m.id].toFixed(3) : ""}</div></div>`;
       })
       .join('') || empty('search', '没有匹配项', '试试更短的关键词，多个关键词用空格分开。');
   $('matches').scrollTop = pos;
@@ -601,11 +644,11 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape') document.querySelectorAll('main').forEach((m) => m.classList.remove('reading'));
   if (!$('inbox').hidden && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
-    const i = items.findIndex((m) => m.id === selected) + (e.key === 'ArrowUp' ? -1 : 1);
+    const i = items.findIndex((m) => occurrence ? m.occurrence === occurrence : m.id === selected) + (e.key === 'ArrowUp' ? -1 : 1);
     if (items[i]) {
       e.preventDefault();
       queue.children[i].scrollIntoView({ block: 'nearest' });
-      openDetail(items[i].id, false).catch(showError);
+      openDetail(items[i].id, false, items[i].occurrence).catch(showError);
     }
   }
 });

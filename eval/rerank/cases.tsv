@@ -1,0 +1,33 @@
+path	symbol	query	line
+src/rerank.rs	infer	在这个函数中，哪部分代码负责处理短英文关键字搜索？	41
+desktop/src/studio/data.rs	groups	Where is the logic for handling notes with the same peer ID implemented?	15
+web/brief.js	showBrief	showBrief函数中哪部分处理了异常情况？	56
+desktop/src/update.rs	newer	Where is the logic for stripping the 'v' prefix from the version number implemented?	33
+src/web/chat.rs	local_agent	在这个函数中，如何处理用户输入的文本内容？	361
+src/web.rs	listen	Where is the key generated for the Self instance, and what is its purpose?	488
+desktop/src/studio/theme.rs	chip	在这个函数中，背景色和文本颜色的条件判断逻辑在哪里实现的？	369
+src/reflection.rs	clean_inputs_and_reject_unrelated_evidence	Where is the logic for resolving invalid selections implemented?	761
+web/app.js	openDetail	哪个逻辑块负责处理冲突记忆?	325
+web/models.js	setupEndpoints	Where is the logic for dynamically updating the model report text implemented?	34
+src/web/sync.rs	opt_in_survives_restart_and_only_collects_pending_changes	在这个测试函数中，哪个行为或边界条件是唯一的？	130
+src/web/models.rs	select_server	Where is the logic for handling the 'llama-server' executable file name case implemented?	193
+src/web/library.rs	recent_folders_ignore_message_bodies_duplicates_and_missing_paths	哪个逻辑处理了 missing.jsonl 文件的写入?	195
+src/retrieval.rs	ranked	Where is the logic for returning hits when the local model is enabled but scores are empty implemented?	70
+src/models.rs	read	在项目中哪个地方实现了从数据库读取设置的逻辑?	25
+src/collect.rs	observe	Where is the logic for determining if a record's text is sensitive implemented?	507
+desktop/src/studio/mod.rs	load_projects	在项目加载逻辑中，哪一部分实现了重试连接本地工作台的功能？	443
+src/domain.rs	transition	Where is the logic for handling topic conflicts or obsolete replacements implemented?	123
+web/library.js	openFolder	在项目中，显示错误信息的逻辑在哪里实现的？	20
+desktop/src/studio/memory.rs	shelf_pages	Where is the logic for handling an empty 'conflict' group implemented in the code?	583
+desktop/src/studio/dialog.rs	sync_label	哪个逻辑决定了同步标签显示“上次同步 · 时间”？	493
+web/connect.js	configure	Where is the logic for handling the 'checkClient' button click implemented?	78
+src/web/agents.rs	executable	在哪个地方实现了文件权限检查?	27
+desktop/src/studio/format.rs	organize_progress	Where is the logic for handling the edge case when done + 2 equals total implemented?	162
+src/web/chat_dock.rs	apply	在处理ChatDockEvent::Resources时，什么地方决定了资源是否打开?	115
+web/chat.js	initChat	Where is the logic for determining whether to call 'chatAction('read')' implemented?	35
+src/store.rs	reindex	哪个部分负责处理memory表的内容?	368
+desktop/src/studio/client.rs	endpoint	Where is the logic to handle the 'http://' prefix being removed implemented?	7
+web/settings.js	openSettings	在打开设置时，哪部分代码负责检测并关闭已经打开的对话框？	7
+src/mcp.rs	serve	Where is the logic for handling the 'await?' call on the 'waiting()' method implemented?	180
+src/embedding.rs	embed	哪个部分负责处理pending chunk的vector编码?	86
+desktop/src/studio/library.rs	library	Where is the logic for handling the 'available' status of a project implemented in the code, and what triggers this logic to be executed?	21

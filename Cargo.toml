@@ -1,3 +1,8 @@
+[workspace]
+members = ["crates/memory", "crates/context", "crates/code"]
+exclude = ["desktop"]
+resolver = "3"
+
 [package]
 name = "memora"
 version = "0.0.2"
@@ -8,18 +13,20 @@ publish = false
 [features]
 default = ["cli","web"]
 web = ["dep:tempfile","dep:agent-client-protocol","dep:tokio","dep:tiny_http","dep:getrandom","local-model"]
-local-model = ["dep:ureq"]
-cli = ["local-model","dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
+local-model = ["memora-context/local-model"]
+code = ["memora-context/code"]
+cli = ["code","memora-memory/cli","local-model","dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
 
 [[bin]]
 name = "memora"
 required-features = ["cli"]
 
 [dependencies]
+memora-memory = { path = "crates/memory" }
+memora-context = { path = "crates/context" }
 tempfile = {version="3", optional=true}
 agent-client-protocol = {version="=3.5.0",features=["process"],optional=true}
 anyhow = "1"
-ureq = { version="3.5", default-features=false, features=["json"], optional=true }
 tiny_http = {version="0.12", optional=true}
 getrandom = {version="0.4", optional=true}
 blake3 = "1"
@@ -27,11 +34,11 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir = "2"
-zstd = "0.13"
 clap = {version = "4", features = ["derive"], optional = true}
 rmcp = {version = "3.2", features = ["transport-io"], optional = true}
 schemars = {version = "1", optional = true}
 tokio = {version = "1", features = ["rt-multi-thread", "macros","time","sync","signal"], optional = true}
 
 [dev-dependencies]
+zstd = "0.13"
 tempfile = "3"

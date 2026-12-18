@@ -165,6 +165,8 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 }
 ```
 
+Rust 宿主可以单独使用 [memora-memory](crates/memory) 做采集和审核，或用 [memora-context](crates/context) 的 `ContextEngine::for_store(&store)` 做任务召回与历史查询。两个 crate 默认都不依赖 UI 或模型服务。见[架构说明](docs/architecture.md)和[上下文测试](tests/context.rs)。
+
 Rust 消费方可用 `cargo add memora --path ../memora --no-default-features` 跳过 CLI 与 MCP 依赖。`Center::open(db_path, project_dir)` 绑定项目。调用时传入 Unix 秒，示例见 [生命周期测试](tests/lifecycle.rs)。
 
 ## 隐私
@@ -200,13 +202,41 @@ memora --project . discover
 memora --project . scan
 memora --project . sources
 memora --project . search "构建"
+memora --project . sessions "人工审核" --agent codex
+memora --project . session 42 --before 3 --after 4
+memora --project . recall "修改审核逻辑" --file src/mcp.rs --symbol Recall --trace
 memora --project . inbox --limit 5
 ```
 
 - `discover` 列出来源，可能读取首行确认归属。`scan --archives` 额外读取 Codex 归档与压缩文件。`watch --seconds 60` 在前台轮询，退出即停止。
 - `search` 是个人历史检索，包含待审和历史版本。`search --active` 与 `recall` 只取当前已批准项。`explain ID` 在本地展示原始路径、位置、审计及版本关系。
+- 在 **资料库 → 历史会话** 或 `sessions` 查看本项目已导入的消息。把示例中的 42 换成搜索结果的 `occurrence`，即可核对相邻消息和会话末尾。重复文本可以分别定位。`embed --history` 可启用本机语义检索。历史搜索仅在本地开放。
+- `recall` 可重复传入 `--file` 和 `--symbol` 匹配记忆正文中的完整路径与标识符。命令不会读取指定文件。`--trace` 解释命中原因、排名及字节预算。
 - `distill "结论" ID1 ID2` 从导入记录创建摘要。`store "结论" --kind decision --topic storage.engine` 提交独立候选，`--replaces ID` 指明替代目标。`--valid-until` 使用 Unix 秒。
 - `review ID approve` 批准整条正文，`reject` 拒绝候选，`revoke` 撤回已批准项。优先审核简短摘要。`reindex` 由全库的正文重建检索索引。
+
+### 查找代码和历史决策
+
+在 Git 项目根目录执行。先用 `memora scan` 导入本项目的会话。代码索引只读取已跟踪文件，文件改动后重新运行会复用未变的索引。
+
+```sh
+memora code-index
+memora code-deps crates/code/src/lib.rs
+memora code "ContextEngine::simulate"
+memora code "桌面端跨页合并为什么漏掉证据" --history
+```
+
+`code-deps` 接受项目相对路径，列出已解析的本地导入与反向依赖，包含导入行、别名和目标文件。移动模块或修改导入后需要重新索引。动态导入、包路径别名等写法可能无法识别。
+
+`code` 分别给出定义和命中片段的起止行，还会标出可能的调用方、被调用方和调用行号。默认沿调用关系扩展一跳。调用位置和 `expanded_from` 中的 `resolution`、`confidence` 分别说明解析依据和排序权重。同名或动态方法推测可能指向错误的实现。查找实现时优先考虑被调用方，查找调用者、影响范围或测试时偏向调用方。使用 `--no-expand` 可保留调用信息并关闭图排序。升级后在每个项目重新运行 `code-index`，需要向量时加 `--embed`。
+
+Rust 方法会参考局部类型标注、构造调用、参数和字段推断接收者。对通过 JSON POST 封装发送的固定操作名，若能匹配 Rust 命令枚举，`dispatches` 会给出一条候选路径，包含浏览器入口、请求封装、命令分支及实现。在本仓库可试 `memora code model_status --lexical`。索引读取 Git 跟踪的 Cargo 清单以识别本地路径依赖，只保留清单摘要，清单正文不参与检索或向量编码。推断范围和实测结果见 [P1 评测](eval/p1/README.md)。
+
+`--history` 会显示未审核的本地会话和引用位置，可用 `memora session <occurrence>` 复核。源码索引仅用于本地查询。启用本机模型后，可运行 `memora code-index --embed` 和 `memora embed --history` 分别构建代码与会话向量。查询时可用 `--lexical` 关闭模型调用。
+
+查找实际实现时，`implementation_basis` 会标出首位选择所依据的命令路径、测试调用的方法或与问题动作匹配的被调用方。语义查询可以分别编码测试描述和目标行为。可用 `--no-expand` 关闭这些图排序规则。
+
+可运行 `memora code "桌面端更新失败时在哪里回滚" --rerank`。命令路径或测试调用已支持首位结果时，`rerank.status` 可返回 `graph`，省去聊天模型调用。其余符合条件的查询将最多八段压缩后的代码交给配置的本机聊天模型，从中选择一项移到首位。展示的源码片段保留原文。也可以改用 `--rerank-full` 比较完整候选片段，即使命令或测试已有匹配也会交给聊天模型。两者默认关闭，彼此互斥，不能与 `--lexical` 同用，模型调用失败时保留初排。详见[实现首位和延迟评测](eval/first/README.md)。
 
 ### 从源码运行 macOS 桌面端
 
@@ -223,15 +253,17 @@ node desktop/cargo.mjs run --locked
 提交问题或修复时请附上最小复现步骤和合成数据。请勿附带真实会话、数据库、访问链接、模型文件或含私人路径的日志。
 
 ```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-cargo test --locked --no-default-features
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo test --workspace --locked --no-default-features
 cargo build --locked
 python3 scripts/check_consolidation.py
 python3 scripts/check_acp.py
 python3 scripts/check_mcp.py
 ```
+
+构建后运行 `python3 scripts/bench_context.py` 可在临时目录中导入 2 万条合成消息，测量历史搜索和会话定位的耗时。每项预热一次，统计 5 次本地 CLI 调用的中位数，包含进程启动时间。
 
 安装 Playwright 1.57.0 和对应的 Chromium 后，可运行 `node scripts/check_workbench.cjs` 验证浏览器流程。CI 会将依赖安装在临时目录。
 

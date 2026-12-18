@@ -63,6 +63,18 @@ def run(binary, root, server=None):
         read("explain", True, id=first)
         cli("review", current, "revoke")
         assert read("list") == []
+        rule = write("store", kind="decision", content="src/store.rs owns MemoryStore")
+        hints = dict(task="lookup", files=["src/store.rs"])
+        assert read("recall", **hints)["selected"] == []
+        cli("review", rule, "approve")
+        result = read("recall", **hints)
+        assert set(result) == {"text", "selected", "over_budget", "bytes"}
+        assert result["selected"] == [rule]
+        assert read("recall", task="lookup", symbols=["MemoryStore"])["selected"] == [rule]
+        assert read("recall", task="lookup", files=["src/other.rs"], symbols=["Store"])["selected"] == []
+        read("recall", True, include_pending=True, **hints)
+        cli("review", rule, "revoke")
+        assert read("recall", **hints)["selected"] == []
     finally:
         for proc in (writer, reader):
             proc.stdin.close()

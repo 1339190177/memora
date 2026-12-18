@@ -1,0 +1,208 @@
+mod http;
+mod types;
+use crate::graph::Site;
+use anyhow::{Context, Result};
+use std::{collections::BTreeSet, path::Path};
+use tree_sitter::{Language, Node, Parser};
+
+pub fn grammar(path: &Path) -> Option<Language> {
+    Some(match path.extension()?.to_str()? {
+        "rs" => tree_sitter_rust::LANGUAGE.into(),
+        "js" | "jsx" | "cjs" | "mjs" => tree_sitter_javascript::LANGUAGE.into(),
+        "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        "py" => tree_sitter_python::LANGUAGE.into(),
+        _ => return None,
+    })
+}
+
+pub struct Symbol {
+    pub name: String,
+    pub qualified: String,
+    pub kind: &'static str,
+    pub start: usize,
+    pub end: usize,
+    pub chunks: Vec<crate::chunk::Chunk>,
+    pub is_test: bool,
+    pub http: http::Http,
+    pub calls: BTreeSet<Site>,
+}
+
+fn text<'a>(node: Node, src: &'a str) -> &'a str {
+    &src[node.byte_range()]
+}
+fn definition(node: Node) -> Option<&'static str> {
+    Some(match node.kind() {
+        "function_item"
+        | "function_signature_item"
+        | "function_definition"
+        | "function_declaration"
+        | "generator_function_declaration"
+        | "method_definition"
+        | "method_signature" => "function",
+        "variable_declarator"
+            if matches!(
+                node.child_by_field_name("value")?.kind(),
+                "arrow_function" | "function_expression"
+            ) =>
+        {
+            "function"
+        }
+        "struct_item" | "class_definition" | "class_declaration" | "abstract_class_declaration" => {
+            "type"
+        }
+        "trait_item" | "interface_declaration" => "interface",
+        "enum_item" | "enum_declaration" => "enum",
+        "type_item" | "type_alias_declaration" => "alias",
+        "macro_definition" => "macro",
+        "const_item" | "static_item" => "constant",
+        _ => return None,
+    })
+}
+fn called(
+    node: Node,
+    src: &str,
+    types: &types::Types,
+    server: &http::Server,
+    owner: &str,
+) -> Option<Site> {
+    let mut function = match node.kind() {
+        "call_expression" | "call" => node.child_by_field_name("function")?,
+        "macro_invocation" => node.child_by_field_name("macro")?,
+        "new_expression" => node.child_by_field_name("constructor")?,
+        _ => return None,
+    };
+    while function.kind() == "generic_function" {
+        function = function.child_by_field_name("function")?;
+    }
+    let mut inference = None;
+    let (name, receiver) = match function.kind() {
+        "identifier" | "type_identifier" => (function, ""),
+        kind => {
+            let (method, object) = match kind {
+                "field_expression" => ("field", "value"),
+                "member_expression" => ("property", "object"),
+                "scoped_identifier" => ("name", "path"),
+                "attribute" => ("attribute", "object"),
+                _ => return None,
+            };
+            let receiver = text(function.child_by_field_name(object)?, src);
+            // Chained calls may contain literals or entire closures. Only
+            // persist a receiver when the expression is a plain name.
+            let separator = if kind == "attribute" { "." } else { "::" };
+            let simple = receiver.split(separator).all(|part| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            });
+            let scope = if simple && (kind != "field_expression" || receiver == "self") {
+                receiver
+            } else {
+                "*"
+            };
+            (function.child_by_field_name(method)?, scope)
+        }
+    };
+    let ident = text(name, src);
+    if ident.len() > 180 || receiver.len() > 180 {
+        return None;
+    }
+    if function.kind() == "field_expression" && receiver == "*" {
+        inference = types.receiver(function.child_by_field_name("value")?, src, owner, server);
+    }
+    Some(Site {
+        inference: inference.as_ref().map(|i| i.1),
+        name: ident.into(),
+        receiver: inference.map_or_else(|| receiver.into(), |i| i.0),
+        line: name.start_position().row + 1,
+    })
+}
+pub fn extract(
+    language: Language,
+    src: &str,
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>)> {
+    let mut parser = Parser::new();
+    parser.set_language(&language)?;
+    let tree = parser.parse(src, None).context("incomplete code parse")?;
+    let server = http::Server::collect(tree.root_node(), src);
+    let types = types::Types::collect(tree.root_node(), src);
+    let mut symbols: Vec<Symbol> = vec![];
+    // An explicit stack also handles very deeply nested generated expressions.
+    let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
+    while let Some((node, mut owner, mut parent)) = stack.pop() {
+        if let Some(i) = parent
+            && let Some(call) = called(node, src, &types, &server, &symbols[i].qualified)
+            && symbols[i].calls.len() < 1024
+        {
+            let symbol = &mut symbols[i];
+            if node.kind() == "macro_invocation"
+                && call.name == "json"
+                && let Some(value) = http::json_value(node, src, &types, &symbol.qualified)
+            {
+                server.record(&mut symbol.http, node, src, &symbol.qualified, &value);
+                symbol.calls.insert(value);
+            }
+            server.record(&mut symbol.http, node, src, &symbol.qualified, &call);
+            symbol.calls.insert(call);
+        }
+        if node.kind() == "impl_item"
+            && let Some(ty) = node.child_by_field_name("type")
+        {
+            owner = text(ty, src).to_owned();
+        }
+        if let Some(kind) = definition(node)
+            && let Some(id) = node.child_by_field_name("name")
+        {
+            let name = text(id, src);
+            if name.is_empty() || name.len() > 180 {
+                continue;
+            }
+            owner = if owner.is_empty() {
+                name.into()
+            } else {
+                format!("{owner}::{name}")
+            };
+            if owner.len() > 512 {
+                continue;
+            }
+            parent = Some(symbols.len());
+            let mut start = node;
+            while let Some(prev) = start.prev_named_sibling() {
+                if !matches!(prev.kind(), "comment" | "line_comment" | "block_comment")
+                    || prev.end_position().row + 1 < start.start_position().row
+                {
+                    break;
+                }
+                start = prev;
+            }
+            let docs = src[start.start_byte()..node.start_byte()].trim();
+            let mut attr = node.prev_named_sibling();
+            let mut is_test = name.starts_with("test_") || name.ends_with("_test");
+            while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
+                let label = text(a, src).split(['(', ']']).next().unwrap_or("");
+                is_test |= label == "#[test" || label.ends_with("::test");
+                attr = a.prev_named_sibling();
+            }
+            symbols.push(Symbol {
+                http: Default::default(),
+                is_test,
+                name: name.into(),
+                qualified: owner.clone(),
+                kind,
+                start: node.start_position().row + 1,
+                end: node.end_position().row + 1,
+                chunks: crate::chunk::split(node, src, docs),
+                calls: BTreeSet::new(),
+            });
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            if child.named_child_count() > 0 {
+                stack.push((child, owner.clone(), parent));
+            }
+        }
+    }
+    symbols.sort_by_key(|s| s.start);
+    Ok((symbols, crate::imports::extract(tree.root_node(), src)))
+}

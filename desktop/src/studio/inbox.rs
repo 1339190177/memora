@@ -53,19 +53,21 @@ impl Studio {
             .child(
                 theme::h(8.)
                     .child(theme::heading(format!("资料库  {total}"), 22., p).flex_1())
-                    .child(
-                        theme::button(
-                            "multiple",
-                            if multiple { "取消" } else { "多选" },
-                            if multiple { Btn::Secondary } else { Btn::Ghost },
-                            p,
+                    .when(state != "sessions", |row| {
+                        row.child(
+                            theme::button(
+                                "multiple",
+                                if multiple { "取消" } else { "多选" },
+                                if multiple { Btn::Secondary } else { Btn::Ghost },
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.multiple = !this.multiple;
+                                this.picked.clear();
+                                this.load_inbox(this.selected, cx);
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.multiple = !this.multiple;
-                            this.picked.clear();
-                            this.load_inbox(this.selected, cx);
-                        })),
-                    )
+                    })
                     .child(
                         theme::icon_button(
                             "filters",
@@ -116,13 +118,21 @@ impl Studio {
             );
         }
         let mut states = theme::h(4.).flex_wrap();
-        for (value, label) in [("pending", "未采纳"), ("active", "已采纳")] {
+        for (value, label) in [
+            ("pending", "未采纳"),
+            ("active", "已采纳"),
+            ("sessions", "历史会话"),
+        ] {
             let selected = state == value;
             let next = value.to_string();
             states = states.child(
                 theme::chip(format!("state-{value}"), label, selected, p).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.menu = None;
+                        if next == "sessions" {
+                            this.multiple = false;
+                            this.picked.clear();
+                        }
                         this.inbox_state = next.clone();
                         this.offset = 0;
                         this.load_inbox(None, cx);
@@ -134,7 +144,7 @@ impl Studio {
             .iter()
             .find(|(value, _)| *value == self.inbox_state)
             .map(|(_, label)| *label)
-            .filter(|_| !matches!(self.inbox_state.as_str(), "pending" | "active"))
+            .filter(|_| !matches!(self.inbox_state.as_str(), "pending" | "active" | "sessions"))
             .unwrap_or("更多状态");
         let more_options = MORE_STATES
             .iter()
@@ -302,6 +312,16 @@ impl Studio {
         let filtered = !self.search.read(cx).value().trim().is_empty()
             || !self.kind_filter.is_empty()
             || !self.source_filter.is_empty();
+        if self.inbox_state == "sessions" {
+            return theme::v(8.)
+                .child(theme::empty(
+                    "search",
+                    "没有匹配的会话消息",
+                    "请先导入项目会话，或换一个关键词。",
+                    p,
+                ))
+                .into_any_element();
+        }
         if filtered {
             return theme::v(8.)
                 .child(theme::empty(
@@ -355,19 +375,25 @@ impl Studio {
         let id = item["id"].as_i64().unwrap_or(0);
         let state = item["state"].as_str().unwrap_or("");
         let content = item["content"].as_str().unwrap_or("").to_string();
+        let occurrence = item["occurrence"].as_i64();
+        let key = occurrence.unwrap_or(id);
         let agent = item["agents"]
             .as_array()
             .and_then(|items| items.first())
             .and_then(|item| item.as_str())
+            .or_else(|| item["agent"].as_str())
             .unwrap_or("local")
             .to_string();
-        let current = self.selected == Some(id);
+        let selected_turn = self.detail["session"]["matched"]
+            .as_u64()
+            .and_then(|i| self.detail["session"]["messages"][i as usize]["occurrence"].as_i64());
+        let current = self.selected == Some(id) && occurrence == selected_turn;
         let checkable = self.multiple
             && item["imported"].as_bool().unwrap_or(false)
             && matches!(state, "pending" | "active");
         let picked = self.picked.contains(&id);
         theme::h(8.)
-            .id(format!("row-{id}"))
+            .id(format!("row-{key}"))
             .px(px(8.))
             .py(px(8.))
             .rounded(px(theme::Radius::ROW))
@@ -401,16 +427,31 @@ impl Studio {
             .child(theme::agent_mark(&agent, 28.))
             .child(
                 div()
-                    .id(format!("open-{id}"))
+                    .id(format!("open-{key}"))
                     .flex_1()
                     .min_w(px(0.))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_detail(id, true, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_occurrence(id, occurrence, true, cx)
+                    }))
                     .child(
                         theme::h(6.)
                             .child(theme::badge(state, format::state(state), p))
                             .child(theme::muted(format!("#{id}"), p)),
                     )
+                    .when(occurrence.is_some(), |row| {
+                        row.child(
+                            theme::muted(
+                                format!(
+                                    "{} · {}",
+                                    format::role(item["role"].as_str().unwrap_or("")),
+                                    item["session"].as_str().unwrap_or("")
+                                ),
+                                p,
+                            )
+                            .line_clamp(1),
+                        )
+                    })
                     .child(div().line_clamp(2).child(content)),
             )
     }
@@ -450,7 +491,10 @@ impl Studio {
             .iter()
             .filter_map(|item| item["agent"].as_str().map(str::to_owned))
             .collect();
-        let first = names.first().cloned().unwrap_or_else(|| "local".into());
+        let first = detail["session"]["agent"]
+            .as_str()
+            .or_else(|| names.first().map(String::as_str))
+            .unwrap_or("local");
         let mut related = Vec::new();
         for value in observations
             .iter()
@@ -495,8 +539,8 @@ impl Studio {
                             .child(theme::muted(
                                 format!(
                                     "{}{} · {} 收录",
-                                    format::agent(&first),
-                                    if names.len() > 1 {
+                                    format::agent(first),
+                                    if detail["session"].is_null() && names.len() > 1 {
                                         format!(" 等 {} 个来源", names.len())
                                     } else {
                                         String::new()
@@ -543,7 +587,71 @@ impl Studio {
                             .on_click(cx.listener(move |this, _, _, cx| this.copy_text(&copy, cx))),
                     ),
             )
-            .child(div().child(content));
+            .when(detail["session"].is_null(), |col| {
+                col.child(div().child(content))
+            });
+        if let Some(messages) = detail["session"]["messages"].as_array() {
+            let session = &detail["session"];
+            body = body
+                .child(theme::heading(
+                    format!("会话上下文 · {} 条", session["total"]),
+                    16.,
+                    p,
+                ))
+                .child(theme::muted(
+                    format!(
+                        "{} · 历史消息，仅供核对",
+                        session["session"].as_str().unwrap_or("")
+                    ),
+                    p,
+                ));
+            for (i, message) in messages
+                .iter()
+                .chain(session["closing"].as_array().into_iter().flatten())
+                .enumerate()
+            {
+                let mid = message["id"].as_i64().unwrap_or_default();
+                let turn = message["occurrence"].as_i64();
+                let current = session["matched"].as_u64() == Some(i as u64);
+                if i == messages.len() {
+                    body = body.child(theme::heading("会话末尾", 16., p));
+                }
+                body = body.child(
+                    theme::v(6.)
+                        .p(px(10.))
+                        .rounded(px(10.))
+                        .bg(if current { p.wash() } else { p.surface() })
+                        .child(
+                            theme::h(6.)
+                                .child(theme::muted(
+                                    format!(
+                                        "{} · 第 {} 条",
+                                        format::role(message["role"].as_str().unwrap_or("")),
+                                        message["number"]
+                                    ),
+                                    p,
+                                ))
+                                .when(current, |row| row.child(theme::heading("当前命中", 13., p)))
+                                .when(!current, |row| {
+                                    row.child(
+                                        theme::button(
+                                            format!("turn-{i}"),
+                                            "定位此处",
+                                            Btn::Quiet,
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.open_occurrence(mid, turn, true, cx)
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        )
+                        .child(message["content"].as_str().unwrap_or("").to_string()),
+                );
+            }
+        }
         if let Some(topic) = memory["topic"].as_str() {
             body = body.child(theme::muted(format!("主题 · {topic}"), p));
         }
@@ -861,6 +969,20 @@ impl Studio {
             })
             .unwrap_or_default();
         let cost = lab["cost"][id.to_string()].as_i64().unwrap_or(0);
+        let why = lab["trace"]
+            .as_array()
+            .and_then(|hits| hits.iter().find(|hit| hit["id"] == id))
+            .map(|hit| &hit["signals"])
+            .map(|signals| {
+                if let Some(rank) = signals["lexical_rank"].as_u64() {
+                    format!(" · 全文 #{rank}")
+                } else if let Some(n) = signals["overlap"].as_u64().filter(|&n| n > 0) {
+                    format!(" · {n} 个词项")
+                } else {
+                    String::new()
+                }
+            })
+            .unwrap_or_default();
         let relevance = lab["relevance"].get(id.to_string());
         let similarity = lab["similarity"][id.to_string()].as_f64();
         let score = if let Some(value) = relevance.and_then(|item| item.as_f64()) {
@@ -921,7 +1043,7 @@ impl Studio {
                     .child(row["content"].as_str().unwrap_or("").to_string()),
             )
             .child(theme::muted(
-                format!("{agents} · {} B{score}", format::comma(cost)),
+                format!("{agents} · {} B{why}{score}", format::comma(cost)),
                 p,
             ))
     }

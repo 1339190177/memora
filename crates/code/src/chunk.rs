@@ -1,0 +1,104 @@
+//! Pack complete statements first. Fall back to lines, then Unicode characters
+//! for individual statements or generated lines larger than the model input.
+use std::collections::BTreeSet;
+use tree_sitter::Node;
+
+const SIZE: usize = 1100;
+pub struct Chunk {
+    pub first: usize,
+    pub last: usize,
+    pub body: String,
+    pub prefix: String,
+}
+
+pub fn split(node: Node, src: &str, docs: &str) -> Vec<Chunk> {
+    let mut boundaries = BTreeSet::new();
+    let mut pending = vec![node];
+    while let Some(n) = pending.pop() {
+        if n.end_byte() - n.start_byte() < SIZE / 2 {
+            continue;
+        }
+        let mut cursor = n.walk();
+        for child in n.named_children(&mut cursor) {
+            if child.start_position().row != child.end_position().row
+                || matches!(
+                    n.kind(),
+                    "block" | "statement_block" | "class_body" | "match_block" | "declaration_list"
+                )
+            {
+                boundaries.insert(child.end_position().row + 1);
+            }
+            pending.push(child);
+        }
+    }
+    let first = node.start_position().row + 1;
+    let mut lines = Vec::new();
+    for (offset, line) in src[node.byte_range()].lines().enumerate() {
+        let line = if memora_memory::sensitive(line) {
+            "[redacted]"
+        } else {
+            line
+        };
+        let mut rest = line;
+        while let Some((end, _)) = rest.char_indices().nth(SIZE) {
+            lines.push((first + offset, &rest[..end], SIZE));
+            rest = &rest[end..];
+        }
+        lines.push((first + offset, rest, rest.chars().count()));
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < lines.len() {
+        let mut end = start;
+        let mut cut = None;
+        let mut used = 0;
+        while end < lines.len() {
+            let (number, _, len) = lines[end];
+            if used + len > SIZE {
+                break;
+            }
+            used += len + 1;
+            end += 1;
+            if used >= SIZE / 2 && boundaries.contains(&number) {
+                cut = Some(end);
+            }
+        }
+        if end < lines.len() {
+            end = cut.unwrap_or(end);
+        }
+        let body = lines[start..end]
+            .iter()
+            .map(|line| line.1)
+            .collect::<Vec<_>>()
+            .join("\n");
+        chunks.push(Chunk {
+            first: lines[start].0,
+            last: lines[end - 1].0,
+            body,
+            prefix: String::new(),
+        });
+        start = end;
+    }
+    // Keep documentation for retrieval but not in the displayed source range.
+    if let Some((first, tail)) = chunks.split_first_mut() {
+        let signature = first
+            .body
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect::<String>();
+        for c in tail {
+            c.prefix = signature.clone();
+        }
+        let comment = docs
+            .lines()
+            .filter(|s| !memora_memory::sensitive(s))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let start = comment.char_indices().rev().nth(319).map_or(0, |(i, _)| i);
+        first.prefix = comment[start..].to_string();
+    }
+    chunks
+}

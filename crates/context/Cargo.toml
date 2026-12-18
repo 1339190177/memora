@@ -1,0 +1,24 @@
+[package]
+name = "memora-context"
+version = "0.0.2"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+code = ["dep:memora-code"]
+local-model = ["memora-code?/local-model", "memora-memory/local-model", "dep:ureq"]
+
+[dependencies]
+memora-code = { path = "../code", optional = true }
+memora-memory = { path = "../memory" }
+anyhow = "1"
+ureq = { version="3.5", default-features=false, features=["json"], optional=true }
+blake3 = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

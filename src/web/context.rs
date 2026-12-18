@@ -56,9 +56,11 @@ impl Library {
                 if !question.chars().any(char::is_alphanumeric) {
                     return Ok(a);
                 }
-                for m in crate::retrieval::ranked(&self.db, &path, question, now, false)? {
-                    add(m.id, m.context_line())
-                }
+                let mut query = crate::ContextRequest::new(question, 6000);
+                query.limit = Some(8);
+                let context = crate::ContextEngine::new(&self.db, &path).recall(&query, now)?;
+                a.ids = context.selected;
+                a.text = context.text;
             }
             Scope::Personal => {
                 ensure!(project == 0, "请先进入全局视图");
@@ -126,7 +128,7 @@ mod tests {
                 },
                 1,
             )?;
-            db.db.execute(
+            db.connection().execute(
                 "INSERT INTO recall_hint(memory_id,aliases) VALUES(?,'rollback')",
                 [id],
             )?;
@@ -161,7 +163,8 @@ mod tests {
             )
             .is_err()
         );
-        let lib = Library::new(db.db, dir.path().into(), Some(&db.project))?;
+        let (db, path) = db.0.into_parts();
+        let lib = Library::new(db, dir.path().into(), Some(&path))?;
         let id = lib.initial.unwrap();
         assert_eq!(
             lib.context(id, Scope::Recall, "rollback", None, 3)?.ids,

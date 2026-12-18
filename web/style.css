@@ -82,6 +82,7 @@ select {
   padding: 6px;
 }
 #states {
+  flex-wrap: wrap;
   justify-content: flex-start;
   margin: 0 -4px;
   padding-bottom: 12px;
@@ -89,7 +90,7 @@ select {
   color: var(--muted);
 }
 #states > * {
-  padding: 6px 10px;
+  padding: 6px 7px;
   border-radius: 10px;
   font-size: 13px;
 }
@@ -834,4 +835,33 @@ dialog {
   .hero .meta {
     font-size: 12px;
   }
+}
+
+.sessionName {
+  display: block;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 4px;
+}
+.sessionMessage {
+  border-left: 2px solid var(--edge);
+  padding: 10px 14px;
+  margin: 12px 0;
+}
+.sessionMessage.current {
+  background: var(--wash);
+  border-color: var(--accent);
+  border-radius: 0 12px 12px 0;
+}
+.sessionMessage .line {
+  font-size: 13px;
+  color: var(--muted);
+}
+.sessionMessage .bodyText {
+  margin: 6px 0 0;
+  max-height: 18rem;
+  overflow: auto;
+  font-size: 14px;
 }

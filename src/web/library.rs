@@ -1,5 +1,5 @@
 //! Human-only navigation across projects already present in this database.
-use crate::{Center, domain::query, store::GLOBAL};
+use crate::{domain::query, store::GLOBAL};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -57,7 +57,8 @@ impl Library {
             "请输入文件夹的绝对路径或以 ~/ 开头的路径"
         );
         self.remember(
-            &Center::directory(&path).context("无法打开这个文件夹，请检查路径和访问权限")?,
+            &crate::MemoryStore::directory(&path)
+                .context("无法打开这个文件夹，请检查路径和访问权限")?,
         )
     }
     pub fn path(&self, id: i64) -> Result<String> {
@@ -181,7 +182,7 @@ pub(super) fn recent_projects(home: &Path) -> Vec<Value> {
         {
             continue;
         }
-        if let Ok(path) = Center::directory(dir) {
+        if let Ok(path) = crate::MemoryStore::directory(dir) {
             found.push(json!({"path":path,"agent":agent,"name":dir.file_name().unwrap_or_default().to_string_lossy()}));
             if found.len() == 5 {
                 break;

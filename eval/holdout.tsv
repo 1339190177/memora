@@ -1,0 +1,9 @@
+path	symbol	query
+src/web/context.rs	context	项目问答手动引用一条记录时，在哪里检查项目归属和引用长度？
+src/web/models.rs	weight	选择本地模型权重时，怎么判断 GGUF 文件能不能用？
+src/collect.rs	opencode	从 OpenCode 数据库读取对话时，哪些消息分片会被排除？
+src/web/chat_dock.rs	effective	视口太窄时聊天侧栏如何退回浮窗而保留原来的选择？
+src/models.rs	key	How do we prevent sending the local API credential to an arbitrary user-selected port?
+src/reflection.rs	grounded	Which check rejects a model claim citing observations outside the current batch?
+src/store.rs	decide	Where is the previous active version closed when approving a replacement?
+src/web/chat.rs	restore	How do we restore saved chat state without leaving it stuck in a running state?

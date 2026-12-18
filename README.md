@@ -105,6 +105,8 @@ The server starts without scanning. Import and review records separately.
 - `memory.recall` assembles task context within a byte budget. `memory.explain` returns contributing agent labels without source paths or transcripts.
 - `memory.store`, `memory.update`, and `memory.supersede` submit proposals. Approval stays with the human reviewer.
 
+Rust hosts can use [memora-memory](crates/memory) for ingestion and review, then attach [memora-context](crates/context) with `ContextEngine::for_store(&store)` for retrieval. Both crates work without a UI or a model service by default. See the [context tests](tests/context.rs).
+
 To embed the core in Rust, run `cargo add memora --path ../memora --no-default-features` from a sibling crate. `Center::open(db_path, project_dir)` binds a project. See the [lifecycle tests](tests/lifecycle.rs) for a complete example.
 
 ## Optional local models
@@ -200,11 +202,30 @@ Memora is an early prototype. It supports selected local formats from Codex, Cla
 | Include archived Codex sessions | `memora scan --archives` |
 | Poll for changes in the foreground | `memora watch --seconds 60` |
 | Search local history, including pending records | `memora search "release"` |
+| Find messages in imported conversations | `memora sessions "release" --agent codex` |
+| Inspect nearby and closing messages using a result’s `occurrence` | `memora session 42 --before 3 --after 4` |
+| Explain matches for a task, file and symbol | `memora recall "adjust review" --file src/mcp.rs --symbol Recall --trace` |
 | Inspect a record and its evidence | `memora explain 42` |
 | Combine two observations into a proposal | `memora distill "Run tests before release" 42 57` |
 | Preview approved context within a UTF-8 byte budget | `memora recall "prepare release" --budget 4096` |
 
+**Library → Session history (资料库 → 历史会话)** searches imported messages in the current project, including pending records. Repeated text has a separate occurrence in each conversation. Run `memora embed --history` to add local semantic matches. History search is local only. MCP recall accepts optional `files` and `symbols` to match approved memory text without opening those files.
+
 The CLI defaults to the current directory for project commands. Use `--db` before the subcommand to select another private database.
+
+### Look up code and past decisions
+
+Run `memora code-index` in a Git project to index tracked Rust, JavaScript, TypeScript, JSX, TSX and Python files. Repeat after edits. Use `memora code "ContextEngine::simulate"` to locate a definition, its best matching chunk and likely callers and callees. Results include line ranges for both the definition and the chunk. Ranking expands one hop along calls by default, favoring callees for implementation queries and callers for usage, impact and test queries. Adjacent locations and `expanded_from` report the resolution basis (`resolution`) and a heuristic weight (`confidence`). Treat inferred calls as navigation hints, especially dynamic receivers and name-only matches. Use `--no-expand` to keep the links without changing the ranking. After `memora scan`, try `memora code "why did selection lose items across pages" --history` to include local messages and source references. This can include unreviewed material. Neither command exposes source or conversation search over MCP.
+
+For Rust methods, the index uses local annotations, constructor calls, parameters and fields to infer receiver types. For a literal operation sent through a JSON POST wrapper to a tagged Rust command, `dispatches` can show the browser entry, wrapper, match arm and implementation. Try `memora code model_status --lexical` in this repository. The index reads tracked Cargo manifests for local path dependencies and stores their digests. Manifest text stays out of search results and embeddings. These links are heuristic. See the [P1 evaluation](eval/p1/README.md).
+
+For local semantic search, use `memora code-index --embed` and `memora embed --history`. Use `--lexical` on a code query to skip model calls. After upgrading, rerun `code-index` (with `--embed` for vectors) to rebuild the index.
+
+For questions about an implementation, `implementation_basis` explains when a verified command path, a method called by a test or a callee matching the requested action changed the initial ranking. Semantic queries can encode a test description and the action separately. Use `--no-expand` to disable these graph preferences.
+
+Try `memora code "Where does the app recover an interrupted update?" --rerank`. When a matching command or test already supports the first result, `rerank.status` can be `graph` and no chat call is needed. Other eligible questions send up to eight compact code excerpts to the configured loopback chat model. The model can move one result to first place. Displayed snippets are unchanged. Use `--rerank-full` instead to compare the original excerpts even when the graph already suggests an implementation. Both modes are opt-in, conflict with `--lexical` and keep the original order on model failure. See the [first-hit and latency evaluation](eval/first/README.md).
+
+Run `memora code-deps src/main.rs` with a project-relative file path to inspect resolved local imports and their reverse dependencies. Each binding includes the source line, local alias and target file. Reindex after module moves or changes to imports. Resolution is syntax-based and can miss dynamic imports and package aliases.
 
 ### Build the macOS app from source
 
@@ -227,15 +248,17 @@ Use synthetic fixtures for issues, tests, and screenshots. Include the command y
 Run these checks from the repository root with Rust and Python 3 installed.
 
 ```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-cargo test --locked --no-default-features
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo test --workspace --locked --no-default-features
 cargo build --locked
 python3 scripts/check_consolidation.py
 python3 scripts/check_acp.py
 python3 scripts/check_mcp.py
 ```
+
+After building, run `python3 scripts/bench_context.py` to import 20,000 synthetic messages in a temporary directory and time history search and navigation. The script reports the median of five warmed CLI runs, including process startup.
 
 For browser regression tests, install Playwright 1.57.0 and its Chromium browser, then run `node scripts/check_workbench.cjs`. The CI workflow installs both in a temporary directory.
 

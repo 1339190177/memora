@@ -1,6 +1,6 @@
 //! Project-local MCP setup. Never expose existing config contents to the WebView.
 use super::Library;
-use crate::Center;
+
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -50,7 +50,10 @@ impl Client {
     pub(super) fn setup(self, library: &Library, project: &str, install: bool) -> Result<Value> {
         let (agent, relative) = self.target();
         let root = Path::new(project);
-        ensure!(Center::directory(root)? == project, "项目目录已变更");
+        ensure!(
+            crate::MemoryStore::directory(root)? == project,
+            "项目目录已变更"
+        );
         ensure!(
             root != library.home && std::env::home_dir().as_deref() != Some(root),
             "请先打开具体项目，不能在用户主目录安装"
@@ -101,8 +104,8 @@ fn configuration_is_project_scoped_and_preserves_existing_files() -> Result<()> 
     let home = tmp.path().canonicalize()?;
     let root = home.join("Demo 项目");
     fs::create_dir(&root)?;
-    let project = Center::directory(&root)?;
-    let lib = Library::new(Center::database(home.join("db"))?, home, None)?;
+    let project = crate::MemoryStore::directory(&root)?;
+    let lib = Library::new(crate::MemoryStore::database(home.join("db"))?, home, None)?;
     for client in [Client::Codex, Client::Claude, Client::Cursor] {
         let (name, relative) = client.target();
         let preview = client.setup(&lib, &project, false)?;

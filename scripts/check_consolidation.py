@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler
 from socketserver import TCPServer
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -25,9 +26,17 @@ class Fixture(BaseHTTPRequestHandler):
         self.reply(dict(data=[dict(id="fixture")]))
 
     def do_POST(self):
-        assert self.path == "/v1/chat/completions"
         self.server.requests += 1
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/embeddings":
+            if self.server.offline:
+                return self.send_error(503)
+            def vector(text):
+                relevant = "人工审核" in text or "human review" in text
+                return ([1, 0] if relevant else [0, 1]) + [0] * 1022
+            return self.reply(dict(model=payload["model"], data=[
+                dict(index=i, embedding=vector(text)) for i, text in enumerate(payload["input"])]))
+        assert self.path == "/v1/chat/completions"
         data = json.loads(payload["messages"][1]["content"])
         properties = payload["response_format"]["json_schema"]["schema"]["properties"]
         if "claims" in properties:
@@ -61,6 +70,38 @@ def check(root, server):
     assert not run("inbox")
 
 
+def check_sessions(root, server):
+    db = root / "history.db"
+
+    def run(*args):
+        return json.loads(subprocess.check_output([
+            "target/debug/memora", "--home", root, "--project", root, "--db", db, *args], timeout=15))
+
+    sessions = root / ".codex/sessions"
+    sessions.mkdir(parents=True)
+    rows = [dict(type="session_meta", payload=dict(cwd=str(root.resolve())))]
+    for text in ["保留人工审核", "生成清单"]:
+        rows.append(dict(type="response_item", payload=dict(type="message", role="user", content=text)))
+    (sessions / "review.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    run("scan")
+    with sqlite3.connect(db) as conn:
+        settings = dict(embedding=server.server_address[1], chat=18884, model="")
+        conn.execute("INSERT INTO local_models VALUES(1,?)", (json.dumps(settings),))
+    server.offline = False
+    assert run("sessions", "human review")["total"] == 0
+    assert run("embed", "--history")["indexed"] == 2
+    matches = run("sessions", "human review", "--agent", "codex")
+    assert matches["mode"] == "hybrid" and matches["total"] == 1
+    hit = matches["items"][0]
+    assert hit["content"] == "保留人工审核" and hit["state"] == "pending"
+    window = run("session", str(hit["occurrence"]), "--after", "0")
+    assert window["closing"][0]["content"] == "生成清单"
+    assert not run("recall", "人工审核", "--trace")["context"]["selected"]
+    server.offline = True
+    matches = run("sessions", "人工审核")
+    assert matches["mode"] == "embedding_offline" and matches["total"] == 1
+
+
 if __name__ == "__main__":
     with TCPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory() as root:
         server.requests = 0
@@ -68,7 +109,8 @@ if __name__ == "__main__":
         thread.start()
         try:
             check(Path(root), server)
+            check_sessions(Path(root) / "project", server)
         finally:
             server.shutdown()
             thread.join()
-    print("Repeated review and new evidence checks passed")
+    print("Repeated review, evidence, hybrid session search and offline fallback passed")

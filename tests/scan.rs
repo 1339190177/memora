@@ -93,6 +93,14 @@ fn mixed_sources_keep_independent_provenance() -> Result<()> {
     let hits = db.search(Some("Shared"), None, 10, 2)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].sources, 5);
+    let sessions = db
+        .engine()
+        .search_sessions(&memora::session::SessionQuery::new("Shared"), 2)?;
+    assert_eq!(sessions.total, 5);
+    for item in sessions.items {
+        let window = db.engine().session_window(item.occurrence, 5, 5)?;
+        assert_eq!(window.messages[window.matched].content, text);
+    }
     assert!(db.search(Some("excluded"), None, 10, 2)?.is_empty());
     fs::remove_file(cursor)?;
     db.scan(&home, false, 3)?;

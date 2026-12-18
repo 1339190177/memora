@@ -1,0 +1,17 @@
+entry	operation	target	query
+web/models.js:6	model_status	src/models.rs:115	模型状态检查在哪同时探测聊天和向量服务，并把各自的失败信息返回给界面？
+web/library.js:20	open_folder	src/web/library.rs:51	从网页打开文件夹后，哪个后端逻辑展开主目录并校验项目路径？
+web/library.js:79	recent_projects	src/web/library.rs:129	欢迎页查找最近项目时，服务端在哪里从会话首行找出可用目录？
+web/library.js:112	browse	src/web/library.rs:97	浏览器资料库切换分类后，哪条请求进入后端的跨项目分页查询？
+web/library.js:52	projects	src/web/library.rs:68	网页刷新项目目录时，哪里读出已有项目、记录数和目录可用性？
+web/connect.js:2	sync_settings	src/web/sync.rs:27	网页修改后台同步间隔后，服务端在哪里处理并返回上次检查状态？
+web/connect.js:78	connection	src/web/connect.rs:50	网页为 Agent 配置接入时，后端在哪里判断现有配置并执行安装？
+web/settings.js:45	models	src/web/models.rs:259	网页本地模型管理面板请求启动或停止服务，后端在哪里处理这些操作？
+web/chat.js:11	dock	src/web/chat_dock.rs:115	浏览器聊天面板发出切换事件后，后端在哪里计算新的停靠状态？
+web/chat.js:170	chat	src/web/context.rs:21	网页向本机 Agent 提问时，后端在哪里根据引用和范围组装问题附件？
+src/reflection.rs:640	-	src/reflection.rs:133	本机流式对话连接模型后，在哪里构造发送聊天补全的 HTTP 请求？
+src/web/navigation_tests.rs:4	-	src/web.rs:548	空目录首次导入测试把扫描整理命令交给哪个工作台方法分发？
+src/web.rs:900	-	src/store.rs:178	试算不发布候选的测试调用哪段审核逻辑将样例采纳或拒绝？
+src/reflection.rs:805	-	src/store.rs:301	验证互斥审核和来源保留的测试在哪里按关键字查询刚导入的记忆？
+src/retrieval.rs:225	-	src/store.rs:134	跨语言召回测试在闭包里调用哪个方法写入大量候选？
+src/web.rs:945	-	src/collect.rs:212	验证收件箱筛选和摘要来源的测试依靠哪个方法扫描会话？

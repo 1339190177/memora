@@ -1,0 +1,17 @@
+path	symbol	query
+desktop/src/studio/inbox.rs	inbox	桌面端跨页多选后合并提炼，为什么提交时只剩当前页的证据？
+desktop/src/studio/mod.rs	open_project	原生工作台切换项目时，在哪里重置上一个项目的页面和选中状态？
+desktop/src/studio/data.rs	load_inbox	从时间线定位到资料库，找不到目标记录时为什么会打开第一条？
+src/web/connect.rs	setup	Codex 的项目级 MCP 配置在哪里写入，如何避免覆盖已有文件？
+src/mcp.rs	recall	MCP 客户端请求召回时，服务端在哪里限制上下文大小？
+src/web/sync.rs	tick	后台同步到期后，在哪里决定是否启动自动整理？
+src/collect.rs	message	导入 Codex 会话时，如何处理同一段对话中工作目录发生变化？
+web/chat.js	historyDialog	浏览器里查看并恢复以前的聊天是在哪个对话框实现的？
+src/web/agents.rs	discover	How does the workbench discover installed agent executables on PATH?
+src/domain.rs	assemble	Where do oversized memory entries get skipped to stay within a byte budget?
+src/embedding.rs	similarity	How is cosine similarity computed from a stored vector blob?
+src/rerank.rs	shortlist	Where does the reranker discard weak candidates relative to the best score?
+desktop/src/update.rs	replace	How does the desktop updater roll back when launching the new application fails?
+src/web/chat.rs	run	Where are streaming ACP text chunks appended to the assistant answer?
+scripts/release.py	assemble	How are the platform binaries assembled into an offline npm package?
+src/web/library.rs	recent_projects	How are recent project folders inferred from local agent logs?

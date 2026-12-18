@@ -43,6 +43,37 @@ enum Command {
     },
     /// Show live source and distinct memory counts by agent.
     Sources,
+    /// Index tracked source files in the current Git working tree.
+    CodeIndex {
+        /// Also compute vectors with the configured local embedding model.
+        #[arg(long)]
+        embed: bool,
+    },
+    /// Inspect incoming and outgoing imports for a project-relative file.
+    CodeDeps {
+        path: String,
+    },
+    /// Find definitions, call sites and optional local conversation evidence.
+    Code {
+        query: String,
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+        /// Search local conversations as well, including unreviewed messages.
+        #[arg(long)]
+        history: bool,
+        /// Disable code vector search.
+        #[arg(long)]
+        lexical: bool,
+        /// Keep caller and callee links but disable their contribution to ranking.
+        #[arg(long)]
+        no_expand: bool,
+        /// Keep supported graph answers or ask the local model to compare compact excerpts.
+        #[arg(long, conflicts_with = "lexical")]
+        rerank: bool,
+        /// Compare full excerpts with the local model even when the graph suggests an answer.
+        #[arg(long, conflicts_with_all = ["lexical", "rerank"])]
+        rerank_full: bool,
+    },
     /// Local inspection includes historical and pending records.
     Search {
         query: String,
@@ -50,6 +81,25 @@ enum Command {
         limit: usize,
         #[arg(long)]
         active: bool,
+    },
+    /// Search imported conversation messages locally, including unapproved history.
+    Sessions {
+        #[arg(default_value = "")]
+        query: String,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
+    /// Inspect a local session search occurrence, with nearby and closing messages.
+    Session {
+        occurrence: i64,
+        #[arg(long, default_value_t = 3)]
+        before: usize,
+        #[arg(long, default_value_t = 4)]
+        after: usize,
     },
     Inbox {
         #[arg(long, default_value_t = 20)]
@@ -59,6 +109,13 @@ enum Command {
         task: String,
         #[arg(long, default_value_t = 4096)]
         budget: usize,
+        #[arg(long = "file")]
+        files: Vec<String>,
+        #[arg(long = "symbol")]
+        symbols: Vec<String>,
+        /// Include ranking signals and reasons for exclusions (local only).
+        #[arg(long)]
+        trace: bool,
     },
     Explain {
         id: i64,
@@ -175,6 +232,40 @@ fn main() -> Result<()> {
             output(center.scan(&home, archives, now())?)?;
             std::thread::sleep(Duration::from_secs(seconds));
         },
+        Command::CodeDeps { path } => output(center.engine().code_index().dependencies(&path)?),
+        Command::CodeIndex { embed } => {
+            let engine = center.engine();
+            let index = engine.code_index();
+            let mut report = index.refresh()?;
+            if embed {
+                report.embedded = index.embed()?;
+            }
+            output(report)
+        }
+        Command::Code {
+            query,
+            limit,
+            history,
+            lexical,
+            no_expand,
+            rerank,
+            rerank_full,
+        } => {
+            let engine = center.engine();
+            let options = memora::code::CodeOptions {
+                limit,
+                semantic: !lexical,
+                history,
+                expand: !no_expand,
+            };
+            output(if rerank_full {
+                engine.code_reranked_full(&query, options, t)?
+            } else if rerank {
+                engine.code_reranked(&query, options, t)?
+            } else {
+                engine.code_with_options(&query, options, t)?
+            })
+        }
         Command::Search {
             query,
             limit,
@@ -193,7 +284,46 @@ fn main() -> Result<()> {
         }
         Command::Sources => output(center.counts()?),
         Command::Inbox { limit } => output(center.inbox(limit, t)?),
-        Command::Recall { task, budget } => output(center.recall(&task, budget, t)?),
+        Command::Recall {
+            task,
+            budget,
+            files,
+            symbols,
+            trace,
+        } => {
+            let request = memora::ContextRequest {
+                task,
+                files,
+                symbols,
+                budget,
+                limit: None,
+            };
+            if trace {
+                output(center.engine().inspect(&request, t)?)
+            } else {
+                output(center.context(&request, t)?)
+            }
+        }
+        Command::Sessions {
+            query,
+            agent,
+            limit,
+            offset,
+        } => output(center.engine().search_sessions(
+            &memora::session::SessionQuery {
+                query: &query,
+                agent: agent.as_deref(),
+                kind: None,
+                limit,
+                offset,
+            },
+            t,
+        )?),
+        Command::Session {
+            occurrence,
+            before,
+            after,
+        } => output(center.engine().session_window(occurrence, before, after)?),
         Command::Explain { id } => output(center.explain(id, t)?),
         Command::Store {
             content,
