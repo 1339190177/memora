@@ -71,7 +71,10 @@ impl Session {
                 )?;
                 let library = Library::new(read, Default::default(), None)?;
                 let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-                let attachment = library.context(project, scope, &question, reference, now)?;
+                let attachment = {
+                    let _foreground = super::indexing::foreground();
+                    library.context(project, scope, &question, reference, now)?
+                };
                 update(Ok(Some(Update::Sources(attachment.ids.clone()))));
                 self.chat.ask(
                     std::env::temp_dir(),

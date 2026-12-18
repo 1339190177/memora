@@ -5,6 +5,7 @@ mod chat;
 mod chat_dock;
 mod connect;
 mod context;
+mod indexing;
 mod library;
 pub mod models;
 pub mod native;
@@ -110,6 +111,16 @@ enum Command {
     Embed,
     Consolidate,
     Progress,
+    CodeStatus {
+        #[serde(default)]
+        activate: bool,
+    },
+    CodeSearch {
+        query: String,
+        limit: Option<usize>,
+        #[serde(default)]
+        lexical: bool,
+    },
     Inbox {
         state: Option<State>,
         kind: Option<Kind>,
@@ -248,6 +259,8 @@ impl Center {
             }
             Command::Embed
             | Command::Consolidate
+            | Command::CodeStatus { .. }
+            | Command::CodeSearch { .. }
             | Command::Progress
             | Command::Scan
             | Command::SyncSettings { .. }
@@ -467,6 +480,7 @@ pub struct Workbench {
     providers: Vec<agents::Provider>,
     chats: HashMap<(i64, String), chat::Chat>,
     jobs: HashMap<i64, Arc<Mutex<Progress>>>,
+    indexing: indexing::Indexing,
     library: Library,
     current: Option<Center>,
     server: Server,
@@ -489,7 +503,7 @@ impl Workbench {
             port,
         )
     }
-    fn listen(library: Library, port: u16) -> Result<Self> {
+    fn listen(mut library: Library, port: u16) -> Result<Self> {
         let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow::anyhow!("{e}"))?;
         let origin = format!("http://{}", server.server_addr());
         let mut bytes = [0u8; 24];
@@ -499,7 +513,12 @@ impl Workbench {
             &library.home,
             &library.db,
         )?));
+        // Source writes can be large. Keep the project list and other readers
+        // available on the previous committed snapshot while indexing.
+        library.db.pragma_update(None, "journal_mode", "WAL")?;
+        let indexing = indexing::Indexing::new(&mut library, &models)?;
         Ok(Self {
+            indexing,
             library,
             current: None,
             models,
@@ -550,6 +569,17 @@ impl Workbench {
         }
     }
     fn dispatch(&mut self, cmd: Command, scope: Option<i64>, now: i64) -> Result<Value> {
+        let _foreground = matches!(
+            cmd,
+            Command::Inbox { .. }
+                | Command::Sessions { .. }
+                | Command::Lab { .. }
+                | Command::Chat {
+                    action: chat::Action::Ask { .. },
+                    ..
+                }
+        )
+        .then(indexing::foreground);
         match cmd {
             Command::Dock { dock, event, wide } => {
                 let mut next = dock.unwrap_or_else(|| chat_dock::ChatDock::new(false));
@@ -657,7 +687,11 @@ impl Workbench {
                 catalog["initial"] = json!(self.library.initial);
                 return Ok(catalog);
             }
-            Command::OpenFolder { path } => return Ok(json!({"id":self.library.open(&path)?})),
+            Command::OpenFolder { path } => {
+                let id = self.library.open(&path)?;
+                self.indexing.activate(id, self.library.path(id)?)?;
+                return Ok(json!({"id":id}));
+            }
             Command::Browse {
                 filter,
                 search,
@@ -667,6 +701,29 @@ impl Workbench {
         }
         let id = scope.or(self.library.initial).context("请先选择一个项目")?;
         let project = self.library.path(id)?;
+        if let Command::CodeSearch {
+            query,
+            limit,
+            lexical,
+        } = cmd
+        {
+            let _fixed = (!self.indexing.adaptive).then(indexing::foreground);
+            let encode = |port, text: &str| self.indexing.encode(&self.models, port, text);
+            let engine = crate::ContextEngine::new(&self.library.db, &project);
+            let mut index = engine.code_index().with_cache(self.indexing.matrix(id)?);
+            if self.indexing.adaptive {
+                index = index.with_query_encoder(&encode);
+            }
+            let limit = limit.unwrap_or(8);
+            let results = index.search(&query, limit, !lexical, &[])?;
+            return Ok(serde_json::to_value(results)?);
+        }
+        if let Command::CodeStatus { activate } = cmd {
+            if activate {
+                self.indexing.activate(id, project)?;
+            }
+            return self.indexing.status(id);
+        }
         let progress = self.jobs.entry(id).or_default().clone();
         match cmd {
             Command::AutoSettings { enabled } => self.set_auto(id, enabled, now),
@@ -702,10 +759,16 @@ impl Workbench {
                         ..Progress::default()
                     };
                     let progress = progress.clone();
+                    let writes = self.indexing.writes.clone();
+                    let inference = (!matches!(cmd, Command::Scan)).then(indexing::foreground);
                     std::thread::spawn(move || {
+                        let _foreground = inference;
                         let result =
-                            Center::open(path, &project).and_then(|mut c| {
-                                ensure!(c.project() == project, "项目目录已变更");
+                            writes.open(&path, project).and_then(|mut c| {
+                                ensure!(
+                                    crate::MemoryStore::directory(Path::new(c.project()))? == c.project(),
+                                    "项目目录已变更"
+                                );
                                 if embedding {
                                     c.embed(false, now, |done, total| {
                                         let mut state = progress.lock().unwrap();
@@ -796,10 +859,7 @@ impl Workbench {
                         .path()
                         .filter(|p| !p.is_empty())
                         .context("需要本地数据库")?;
-                    self.current = Some(Center(crate::MemoryStore::registered(
-                        crate::MemoryStore::database(path)?,
-                        project,
-                    )));
+                    self.current = Some(self.indexing.writes.open(path, project)?);
                 }
                 self.current.as_mut().unwrap().handle(cmd, now)
             }

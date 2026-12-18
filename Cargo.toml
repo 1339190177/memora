@@ -12,7 +12,7 @@ publish = false
 
 [features]
 default = ["cli","web"]
-web = ["dep:tempfile","dep:agent-client-protocol","dep:tokio","dep:tiny_http","dep:getrandom","local-model"]
+web = ["code","dep:tempfile","dep:agent-client-protocol","dep:tokio","dep:tiny_http","dep:getrandom","local-model"]
 local-model = ["memora-context/local-model"]
 code = ["memora-context/code"]
 cli = ["code","memora-memory/cli","local-model","dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]

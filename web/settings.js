@@ -61,6 +61,7 @@ async function refreshModels(action='status', path, enabled) {
     target.innerHTML = `<div class="setupHead"><code>127.0.0.1:${item.port}</code>
       <span class="badge">${status}</span></div>
       <p>${esc(modelRoles[role][1])}</p>
+      ${role === 'embed' ? '<small>由 Memora 启动后，会自动为最近打开的 Git 项目补齐代码向量。外部服务仅供手动使用。</small>' : ''}
       ${item.online ? `<b class="localFile">${esc(item.online)}</b>` : ''}
       ${item.path ? `<small class="localFile">${esc(item.path)}</small>` : ''}
       ${!window.memoraDesktop && !item.owned ? '<input id="weightPath" placeholder="GGUF 文件的绝对路径" aria-label="GGUF 文件路径">' : ''}

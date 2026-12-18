@@ -82,6 +82,13 @@ impl Studio {
             )
             .child(shelves)
             .child(div().flex_1())
+            .when(!self.code_status.is_empty(), |column| {
+                column.child(
+                    theme::muted(self.code_status.clone(), p)
+                        .px(px(8.))
+                        .text_size(px(12.)),
+                )
+            })
             .child(self.stats_line(&run, p))
             .child(
                 theme::icon_button("connections", "clock", "同步与接入", Btn::Ghost, p)

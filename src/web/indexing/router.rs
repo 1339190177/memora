@@ -1,0 +1,164 @@
+//! Only the workbench that owns the two processes may route between them.
+//! No query starts a helper or waits for its current bulk batch to finish.
+use super::{IndexTimer, Models, embedding, foreground};
+use anyhow::Result;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub(super) struct Router(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    primary_busy: bool,
+    helper: Option<(u32, u32, u16)>,
+    cpu_busy: bool,
+    last_query: Option<Instant>,
+    querying: bool,
+}
+
+impl State {
+    fn reserved(&self, now: Instant) -> bool {
+        self.querying
+            || self
+                .last_query
+                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(650))
+    }
+
+    fn choose(&mut self, now: Instant) -> Option<(u32, u32, u16)> {
+        self.last_query = Some(now);
+        if !self.primary_busy || self.cpu_busy || self.querying {
+            return None;
+        }
+        let endpoint = self.helper?;
+        self.querying = true;
+        Some(endpoint)
+    }
+}
+
+impl Router {
+    pub fn primary(&self, active: bool) {
+        self.0.lock().unwrap().primary_busy = active;
+    }
+
+    // Publish only an already verified process. Claim the CPU under the same
+    // short lock as a query, then release it before SQLite or model I/O.
+    pub fn claim_bulk(&self, primary: u32, child: u32, port: u16) -> bool {
+        let mut state = self.0.lock().unwrap();
+        state.helper = Some((primary, child, port));
+        if state.reserved(Instant::now()) {
+            return false;
+        }
+        state.cpu_busy = true;
+        true
+    }
+
+    pub fn complete(&self) {
+        self.0.lock().unwrap().cpu_busy = false;
+    }
+
+    pub fn retire(&self) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if state.querying {
+            return false;
+        }
+        state.helper = None;
+        true
+    }
+
+    pub fn reset(&self) {
+        *self.0.lock().unwrap() = State::default();
+    }
+
+    pub fn encode(
+        &self,
+        models: &Mutex<Models>,
+        primary: u16,
+        text: &str,
+    ) -> Result<embedding::Unit> {
+        let mut timer = IndexTimer::start();
+        let endpoint = if primary == Models::embedding_port() {
+            self.0.lock().unwrap().choose(Instant::now())
+        } else {
+            None
+        };
+        let mut lane = "primary";
+        if let Some((pid, child, port)) = endpoint {
+            let valid = models
+                .try_lock()
+                .is_ok_and(|mut m| m.helper_matches(pid, child, port));
+            if valid {
+                timer.record("query.route", "cpu", 1, 0);
+                let result = embedding::encode(
+                    &embedding::client_with_timeout(Duration::from_millis(180)),
+                    port,
+                    &[text],
+                );
+                self.0.lock().unwrap().querying = false;
+                if let Ok(mut values) = result {
+                    timer.record("query.encode", "cpu", 1, 0);
+                    return Ok(values.remove(0));
+                }
+                timer.record("query.failed", "cpu", 1, 0);
+            } else {
+                self.0.lock().unwrap().querying = false;
+            }
+            lane = "fallback";
+        }
+        let _guard = foreground();
+        timer.record("query.route", lane, 1, 0);
+        let mut values = embedding::encode(&embedding::client(5), primary, &[text])?;
+        timer.record("query.encode", lane, 1, 0);
+        Ok(values.remove(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefer_an_idle_validated_helper_only_during_primary_work() {
+        let now = Instant::now();
+        let mut state = State::default();
+        assert!(state.choose(now).is_none());
+        state.primary_busy = true;
+        assert!(state.choose(now).is_none());
+        state.helper = Some((1, 2, 3));
+        state.cpu_busy = true;
+        assert!(state.choose(now).is_none());
+        state.cpu_busy = false;
+        assert_eq!(state.choose(now), Some((1, 2, 3)));
+        assert!(state.choose(now).is_none());
+        assert!(state.reserved(now + Duration::from_secs(2)));
+        state.querying = false;
+        assert!(state.reserved(now + Duration::from_millis(260)));
+        assert!(!state.reserved(now + Duration::from_secs(1)));
+        state.primary_busy = false;
+        assert!(state.choose(now).is_none());
+    }
+}
+
+#[cfg(test)]
+mod ownership {
+    use super::*;
+    #[test]
+    fn no_stale_endpoint_after_shutdown_or_project_switch() {
+        let router = Router::default();
+        router.primary(true);
+        assert!(router.claim_bulk(1, 2, 3));
+        router.complete();
+        assert_eq!(
+            router.0.lock().unwrap().choose(Instant::now()),
+            Some((1, 2, 3))
+        );
+        assert!(!router.retire());
+        assert!(!router.claim_bulk(1, 2, 3));
+        router.reset();
+        assert!(router.retire());
+        router.primary(true);
+        assert!(router.0.lock().unwrap().choose(Instant::now()).is_none());
+    }
+}

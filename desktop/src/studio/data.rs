@@ -117,6 +117,48 @@ impl Studio {
         });
     }
 
+    pub(crate) fn watch_code(&mut self, activate: bool, cx: &mut Context<Self>) {
+        if activate {
+            self.code_seq += 1;
+            self.code_status.clear();
+        }
+        let seq = self.code_seq;
+        self.call(
+            json!({"op": "code_status", "activate": activate}),
+            cx,
+            move |this, result, cx| {
+                if this.code_seq != seq {
+                    return;
+                }
+                let state = result.unwrap_or_default();
+                let label = state["label"].as_str().unwrap_or_default();
+                if this.code_status != label {
+                    this.code_status = label.to_owned();
+                    if matches!(state["phase"].as_str(), Some("embedding" | "ready"))
+                        && (state["covered_symbols"].as_u64().unwrap_or(0) > 0
+                            || state["module_vectors"].as_u64().unwrap_or(0) > 0)
+                        && this.model_status["embedding"]["error"].is_string()
+                        && this.dialog.is_none()
+                    {
+                        this.check_models(None, cx);
+                    }
+                    cx.notify();
+                }
+                let delay = match state["phase"].as_str() {
+                    Some("inactive" | "unavailable") => return,
+                    Some("scanning" | "preparing" | "loading_model") => 400,
+                    Some("embedding") => 1000,
+                    _ => 3000,
+                };
+                this.later(delay, cx, move |this, cx| {
+                    if this.code_seq == seq {
+                        this.watch_code(false, cx);
+                    }
+                });
+            },
+        );
+    }
+
     pub(crate) fn poll_progress(&mut self, follow: bool, cx: &mut Context<Self>) {
         self.progress_seq += 1;
         let seq = self.progress_seq;

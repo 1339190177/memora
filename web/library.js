@@ -31,7 +31,7 @@ function pickFolder() {
   if ($('dialog').open) return;
   if (window.memoraDesktop) return window.ipc.postMessage('pick');
   const dialog = $('dialog');
-  dialog.innerHTML = `<h2>打开文件夹</h2><p>输入运行 Memora 的电脑上的项目目录。打开后可选择导入该项目的本机记录。</p>
+  dialog.innerHTML = `<h2>打开文件夹</h2><p>打开 Git 项目后会在本机索引已跟踪的源码。项目记录可另行导入。</p>
  <label class="search">${icon('folder')}<input id="folderPath" aria-label="项目文件夹" placeholder="~/Projects/my-app" spellcheck="false" autocomplete="off"></label>
  <div class="error" role="alert"></div><div class="buttons"><button id="cancel">取消</button><button class="primary" id="selectFolder">打开</button></div>`;
   $('cancel').onclick = () => dialog.close();
@@ -86,7 +86,7 @@ function welcome() {
       <button class="secondary" id="recentFolders">${icon('clock')}查找最近项目</button>
     </div>
     <div id="recentList" aria-live="polite"></div>
-    <small>${icon('lock')}查找时只读取本机会话首行。打开项目不会自动导入。</small>
+    <small>${icon('lock')}查找仅读取本机会话首行。打开 Git 项目会索引已跟踪源码，会话需另行导入。</small>
   </section>`;
   $('chooseFirst').onclick = pickFolder;
   $('recentFolders').onclick = async (e) => {
@@ -182,6 +182,35 @@ $('prevRows').onclick = () => {
   pageOffset = Math.max(0, pageOffset - 30);
   browse().catch(showError);
 };
+// A status poll never reactivates a previous tab's project.
+async function watchCode(activate = false) {
+  const box = $('codeIndex'), bar = $('codeProgress'), label = $('codeStatus');
+  let delay = 3000;
+  try {
+    const s = await api('code_status', { activate });
+    box.hidden = !s.label;
+    if (label.textContent !== s.label) {
+      label.textContent = s.label;
+      // Model startup and the initial catalog check can race on launch.
+      if ((s.phase === 'embedding' || s.phase === 'ready') && (s.covered_symbols || s.module_vectors) &&
+          modelStatus?.embedding?.error && !$('dialog').open) checkModels();
+    }
+    if (s.phase === 'inactive' || s.phase === 'unavailable') return;
+    if (s.phase === 'loading_model' || s.phase === 'preparing') delay = 400;
+    const scanning = s.phase === 'scanning';
+    bar.hidden = !scanning && s.phase !== 'embedding';
+    if (!bar.hidden) {
+      delay = scanning ? 400 : 1000;
+      bar.max = scanning ? s.total || 1 : s.symbols + s.modules;
+      if (scanning && (!s.total || s.scanned === s.total)) bar.removeAttribute('value');
+      else bar.value = scanning ? s.scanned : s.covered_symbols + s.module_vectors;
+    }
+  } catch {
+    box.hidden = true;
+  }
+  setTimeout(watchCode, delay);
+}
+
 async function startWorkspace() {
   const { projects: known, initial } = await api('projects');
   projects = known;
@@ -209,6 +238,7 @@ async function startWorkspace() {
     if (saved) $('feed').scrollTop = saved.scroll;
     return;
   }
+  watchCode(true);
   $('backHome').title = current.path;
   $('home').title = current.path + ' · 全部项目';
   $('project').textContent = projectLabel(current);
@@ -235,4 +265,51 @@ startWorkspace().then(initChat).catch(showError);
 $('filterFolders').oninput = () => {
   const term = $('filterFolders').value.trim().toLowerCase();
   for (const b of $('folders').children) b.hidden = !b.title.toLowerCase().includes(term);
+};
+
+$('findCode').onclick = () => {
+  const dialog = $('dialog');
+  if (dialog.open) return;
+  dialog.innerHTML = `<h2>查找代码</h2>
+    <p>搜索本项目已跟踪的源码，可输入符号名或描述行为。</p>
+    <form id="codeForm" class="line">
+      <label class="search">${icon('search')}<input type="search" aria-label="代码查询" id="codeQuery"
+        required maxlength="4096" spellcheck="false" autocomplete="off" placeholder="符号名、文件名或问题"></label>
+      <button type="submit" class="primary">查找</button>
+    </form>
+    <p id="codeFeedback" role="status"></p><div id="codeHits"></div>
+    <div class="buttons"><button id="closeCode">关闭</button></div>`;
+  const feedback = $('codeFeedback'), hits = $('codeHits'), input = $('codeQuery');
+  let generation = 0;
+  $('codeForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const query = input.value.trim();
+    if (!query) return;
+    const request = ++generation;
+    hits.replaceChildren();
+    feedback.textContent = '正在查找…';
+    try {
+      const show = (result) => {
+        if (generation !== request || !dialog.open || !hits.isConnected) return;
+        const mode = result.literal_only ? '字面匹配' : result.semantic ? '混合检索' : '词项检索';
+        const note = result.offline ? ' · 向量服务离线' : '';
+        const stale = result.stale.length ? ' · 已跳过变动文件' : '';
+        feedback.textContent = `${mode} · ${result.hits.length} 条结果${note}${stale}`;
+        hits.innerHTML = result.hits.map((hit, i) => `<details ${i ? '' : 'open'}>
+          <summary>${esc(hit.name)}<span>${esc(hit.path)}:${esc(hit.snippet_start)}</span></summary>
+          <pre>${esc(hit.snippet)}</pre></details>`).join('');
+      };
+      const first = await api('code_search', { query, limit: 12 });
+      show(first);
+    } catch (err) {
+      if (request === generation) feedback.textContent = err.message;
+    }
+  };
+  $('closeCode').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => {
+    generation++;
+    if (hits.isConnected) dialog.replaceChildren();
+  }, { once: true });
+  dialog.showModal();
+  input.focus();
 };

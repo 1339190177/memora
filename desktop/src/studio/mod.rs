@@ -83,6 +83,8 @@ pub struct Studio {
     inbox_seq: u64,
     lab_seq: u64,
     detail_seq: u64,
+    code_seq: u64,
+    code_status: String,
     progress_seq: u64,
     sync_seq: u64,
     model_seq: u64,
@@ -217,6 +219,8 @@ impl Studio {
             inbox_seq: 0,
             lab_seq: 0,
             detail_seq: 0,
+            code_seq: 0,
+            code_status: String::new(),
             progress_seq: 0,
             sync_seq: 0,
             model_seq: 0,
@@ -343,6 +347,8 @@ impl Studio {
             return;
         }
         self.project = 0;
+        self.code_seq += 1;
+        self.code_status.clear();
         self.page = Page::Library;
         self.emit_scope(cx);
         self.load_projects(false, cx);
@@ -458,6 +464,7 @@ impl Studio {
                 let id = data["initial"].as_i64().unwrap_or(0);
                 if this.projects.iter().any(|item| item["id"].as_i64() == Some(id)) && id != 0 {
                     this.project = id;
+                    this.watch_code(true, cx);
                     this.page = Page::Brief;
                     this.emit_scope(cx);
                     this.show_brief(cx);
@@ -520,6 +527,7 @@ impl Studio {
             return;
         }
         self.project = id;
+        self.watch_code(true, cx);
         self.page = Page::Brief;
         self.shelf = "today";
         self.marked.clear();

@@ -79,6 +79,11 @@
           </button>
           <div id="shelves"></div>
           <div id="model">
+            <div id="codeIndex" hidden>
+              <button id="findCode"><i data-icon="search"></i>查找代码</button>
+              <div id="codeStatus" role="status"></div>
+              <progress id="codeProgress" aria-label="代码索引进度" hidden></progress>
+            </div>
             <div id="stats"></div>
             <button id="connections" title="后台同步与 Agent 接入" aria-label="同步与接入"><i data-icon="clock"></i>同步与接入<span id="syncDot" hidden></span></button>
             <button id="modelSettings" title="配置和检测本机模型">

@@ -1,4 +1,7 @@
 //! Only the desktop file picker or the launching environment can supply executable paths.
+mod gguf;
+mod workers;
+
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -92,6 +95,8 @@ pub struct Models {
     preference: Option<PathBuf>,
     owned: HashMap<Role, Child>,
     failed: HashMap<Role, String>,
+    embedding: Option<std::sync::Arc<workers::Embedding>>,
+    cpu: Option<(Child, u16)>,
 }
 
 fn weight(path: &Path, role: Role) -> Result<PathBuf> {
@@ -111,7 +116,8 @@ fn weight(path: &Path, role: Role) -> Result<PathBuf> {
     }
     match role {
         Role::Embed => ensure!(
-            name.contains("qwen3-embedding-0.6b") && name.contains("q8_0"),
+            (name.contains("qwen3-embedding-0.6b") && name.contains("q8_0"))
+                || gguf::qwen_embedding(&path)?,
             "请选择 Qwen3-Embedding-0.6B Q8_0"
         ),
         Role::Rerank => ensure!(
@@ -161,7 +167,8 @@ impl Models {
                 && TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).is_err(),
             "端口正在使用，请勿重复启动"
         );
-        let mut cmd = Command::new(self.executable().context("请先选择 llama-server")?);
+        let server = self.executable().context("请先选择 llama-server")?;
+        let mut cmd = Command::new(&server);
         cmd.env_clear()
             .args([
                 "--offline",
@@ -170,12 +177,20 @@ impl Models {
                 "127.0.0.1",
                 "--port",
                 &port.to_string(),
-                "-np",
-                "1",
                 "-m",
             ])
             .arg(&model)
             .args(args);
+        let embedding = if role == Role::Embed {
+            let config = workers::Embedding::new(server, model.clone())?;
+            config.configure(&mut cmd);
+            #[cfg(target_os = "macos")]
+            cmd.args(["-ngl", "99"]);
+            Some(std::sync::Arc::new(config))
+        } else {
+            cmd.args(["-np", "1"]);
+            None
+        };
         if role == Role::Chat {
             cmd.arg("--alias").arg(model.file_stem().unwrap());
         }
@@ -185,6 +200,9 @@ impl Models {
             .stderr(Stdio::null())
             .spawn()
             .context("无法启动 llama-server，请检查执行权限")?;
+        if role == Role::Embed {
+            self.embedding = embedding;
+        }
         self.owned.insert(role, child);
         self.failed.remove(&role);
 
@@ -245,12 +263,21 @@ impl Models {
                 true
             }
         });
+        if !self.owned.contains_key(&Role::Embed) {
+            self.stop_helper();
+            self.embedding = None;
+        }
     }
     pub fn stop_all(&mut self) {
+        self.stop_helper();
+        self.embedding = None;
         for (_, mut child) in self.owned.drain() {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+    pub(super) fn embedding_port() -> u16 {
+        Role::Embed.config().1
     }
     pub(super) fn managed_chat(&mut self) -> bool {
         self.reap();
@@ -308,6 +335,10 @@ impl Models {
                     .owned
                     .remove(&role)
                     .context("只能停止 Memora 启动的服务")?;
+                if role == Role::Embed {
+                    self.stop_helper();
+                    self.embedding = None;
+                }
                 child.kill()?;
                 child.wait()?;
             }

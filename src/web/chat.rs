@@ -36,7 +36,7 @@ pub(super) struct Turn {
 }
 type Shared = Arc<Mutex<Conversation>>;
 enum Command {
-    Ask(String),
+    Ask(String, Option<super::indexing::Foreground>),
     SetMode(SessionModeId),
     SetModel(SessionConfigId, SessionConfigValueId),
     Stop,
@@ -135,6 +135,7 @@ impl Chat {
         );
         let mut state = self.state.lock().unwrap();
         ensure!(!state.running && !state.configuring, "正在回答上一个问题");
+        let foreground = (!provider.external).then(super::indexing::foreground);
         let mut prompt = question.clone();
         if !attachment.text.is_empty() {
             prompt = format!(
@@ -219,7 +220,7 @@ impl Chat {
         self.sender
             .as_ref()
             .unwrap()
-            .send(Command::Ask(prompt))
+            .send(Command::Ask(prompt, foreground))
             .map_err(|_| anyhow::anyhow!("会话已断开"))?;
         state.messages.push(Turn {
             question,
@@ -315,8 +316,8 @@ async fn run(
             Ok::<_,acp::Error>(session)
         }).await.map_err(acp::Error::into_internal_error)??.session_id;
         while let Some(cmd)=rx.recv().await{
-            let prompt=match cmd{
-                Command::Ask(prompt)=>prompt,
+            let (prompt, _foreground)=match cmd{
+                Command::Ask(prompt, guard)=>(prompt, guard),
                 Command::Stop=>continue,
                 Command::SetMode(mode)=>{
                     let result=conn.send_request(SetSessionModeRequest::new(session.clone(),mode.clone())).block_task().await;

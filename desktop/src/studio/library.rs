@@ -184,7 +184,7 @@ impl Studio {
                 theme::h(6.)
                     .mt(px(16.))
                     .child(theme::icon("lock", p.soft_hex(), 14.))
-                    .child(theme::muted("查找时只读取本机会话首行。打开项目不会自动导入。", p)),
+                    .child(theme::muted("查找仅读取本机会话首行。打开 Git 项目会索引已跟踪源码，会话需另行导入。", p)),
             )
     }
 

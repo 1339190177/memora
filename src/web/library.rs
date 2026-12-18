@@ -68,10 +68,18 @@ impl Library {
     }
     pub fn projects(&self) -> Result<Value> {
         // Existing CLI databases predate folder navigation. Include later CLI imports as well.
-        self.db.execute(
-            "INSERT OR IGNORE INTO workspace(path) SELECT DISTINCT project FROM memory",
+        // INSERT OR IGNORE still takes the writer lock, even on an empty result.
+        if self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memory m WHERE NOT EXISTS
+             (SELECT 1 FROM workspace w WHERE w.path=m.project))",
             [],
-        )?;
+            |r| r.get::<_, bool>(0),
+        )? {
+            self.db.execute(
+                "INSERT OR IGNORE INTO workspace(path) SELECT DISTINCT project FROM memory",
+                [],
+            )?;
+        }
         let mut stmt=self.db.prepare("SELECT id,path,(SELECT count(*) FROM memory m WHERE m.project=w.path AND EXISTS(SELECT 1 FROM evidence e WHERE e.memory_id=m.id AND e.live AND e.path!='proposal')),s.minutes FROM workspace w LEFT JOIN project_sync s ON s.workspace_id=w.id ORDER BY opened DESC,path")?;
         let projects = stmt
             .query_map([], |r| {
