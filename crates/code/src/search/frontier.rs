@@ -84,7 +84,13 @@ impl CodeIndex<'_> {
             let id = row.get(0)?;
             let mut callers = vec![];
             let mut callees = vec![];
-            for (_, other, incoming) in self.neighbors(id, &mut verified)? {
+            for link in self.neighbors(
+                id,
+                &mut verified,
+                &super::Scores::new(),
+                super::Intent::General,
+            )? {
+                let (other, incoming) = (link.loc, link.incoming);
                 if incoming {
                     callers.push(other);
                 } else {
@@ -95,7 +101,13 @@ impl CodeIndex<'_> {
             let Some(call_line) = location.call_line.take() else {
                 continue;
             };
+            let (Some(resolution), Some(confidence)) =
+                (location.resolution.take(), location.confidence.take())
+            else {
+                continue;
+            };
             hits.push(Hit {
+                implementation_basis: None,
                 location,
                 purpose: if self.modules {
                     self.synopsis(id)?
@@ -112,6 +124,8 @@ impl CodeIndex<'_> {
                     path: seed.location.path.clone(),
                     name: seed.location.name.clone(),
                     call_line,
+                    resolution,
+                    confidence,
                     direction,
                 }),
                 imported_from: None,

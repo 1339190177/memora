@@ -22,7 +22,9 @@ pub use automatic::{AutoQueue, Batch};
 use rusqlite::{Connection, params};
 #[cfg(feature = "local-model")]
 pub use search::VectorCache;
-pub use search::{Dependencies, Dependency, Expansion, Hint, Hit, Location, Reference, Results};
+pub use search::{
+    Dependencies, Dependency, Dispatch, Expansion, Hint, Hit, Location, Reference, Results,
+};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -87,7 +89,37 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
         .filter(|s| !s.contains('\0')))
 }
 fn digest(src: &str) -> String {
-    format!("v3:{}", blake3::hash(src.as_bytes()).to_hex())
+    // v5 stores receiver inference, call confidence and HTTP command evidence.
+    format!("v5:{}", blake3::hash(src.as_bytes()).to_hex())
+}
+
+fn migrate(db: &Connection) -> Result<()> {
+    // CREATE TABLE IF NOT EXISTS cannot add columns to an index written by an
+    // earlier parser. Other projects stay readable until their own refresh.
+    for (table, column, ty) in [
+        ("code_symbol", "is_test", "INTEGER NOT NULL DEFAULT 0"),
+        ("code_call", "inference", "TEXT"),
+        ("code_call", "resolution", "TEXT"),
+        ("code_call", "confidence", "REAL"),
+        (
+            "code_call",
+            "forwarded",
+            "INTEGER REFERENCES code_file ON DELETE SET NULL",
+        ),
+        (
+            "code_call",
+            "declared",
+            "INTEGER REFERENCES code_file ON DELETE SET NULL",
+        ),
+    ] {
+        if !db
+            .prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?")?
+            .exists([table, column])?
+        {
+            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"))?;
+        }
+    }
+    Ok(())
 }
 
 impl<'a> CodeIndex<'a> {
@@ -154,11 +186,12 @@ impl<'a> CodeIndex<'a> {
             self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        migrate(&tx)?;
         let cache = blob::Cache::open(&tx, &tree.repository)?;
         // A legacy row or changed parser is re-extracted and re-bound.
         let previous = tx
             .prepare(
-                "SELECT f.path,CASE WHEN b.version=?2 AND b.repository=?3 THEN f.digest ELSE '' END
+                "SELECT f.path,CASE WHEN r.file IS NULL OR (b.version=?2 AND b.repository=?3) THEN f.digest ELSE '' END
               FROM code_file f LEFT JOIN code_blob_ref r ON r.file=f.id
               LEFT JOIN code_blob b ON b.id=r.blob WHERE f.project=?1",
             )?
@@ -215,6 +248,30 @@ impl<'a> CodeIndex<'a> {
             Ok(())
         })?;
         progress(total, total)?;
+        // Manifests are digest-only rows. They are not parsed or embedded, but
+        // path-dependency edges must be able to prove the tracked file is current.
+        for (manifest, src) in tree::cargo_manifests(root)? {
+            let Some(path) = manifest.to_str() else {
+                continue;
+            };
+            let hash = digest(&src);
+            let known = remaining.remove(path);
+            if previous.get(path) == Some(&hash) {
+                report.reused += 1;
+                continue;
+            }
+            if known {
+                tx.execute(
+                    "DELETE FROM code_file WHERE project=? AND path=?",
+                    params![self.project, path],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO code_file(project,path,digest) VALUES(?,?,?)",
+                params![self.project, path, hash],
+            )?;
+            report.updated += 1;
+        }
         for path in remaining {
             report.removed += tx.execute(
                 "DELETE FROM code_file WHERE project=? AND path=?",
@@ -224,7 +281,11 @@ impl<'a> CodeIndex<'a> {
         timer.lap("refresh.files", total);
         if report.updated > 0 || report.removed > 0 {
             tx.execute("DELETE FROM code_blob WHERE NOT EXISTS (SELECT 1 FROM code_blob_ref WHERE blob=code_blob.id)",[])?;
-            graph::link(&tx, self.project)?;
+            let mut paths = resolve::PathDeps::default();
+            for (manifest, src) in tree::cargo_manifests(root)? {
+                paths.collect(&manifest, &src);
+            }
+            graph::link(&tx, self.project, &paths)?;
         }
         timer.lap("refresh.graph", report.updated);
         progress(total, total)?;
@@ -320,13 +381,43 @@ impl<'a> CodeIndex<'a> {
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls)
-                 VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test)
+                 VALUES(?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
                 file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
-                snippet, serde_json::to_string(&calls)?
+                snippet, serde_json::to_string(&calls)?, sym.is_test
             ])?;
             let id = self.db.last_insert_rowid();
+            if let [(route, tag)] = sym.http.endpoints.as_slice() {
+                self.db
+                    .prepare_cached("INSERT INTO code_endpoint VALUES(?,?,?)")?
+                    .execute(params![id, route, tag])?;
+            }
+            for (name, line, op) in &sym.http.requests {
+                self.db
+                    .prepare_cached("INSERT OR IGNORE INTO code_request VALUES(?,?,?,?)")?
+                    .execute(params![
+                        id,
+                        name,
+                        *line as i64,
+                        blake3::hash(op.as_bytes()).as_bytes()
+                    ])?;
+            }
+            for arm in &sym.http.branches {
+                self.db
+                    .prepare_cached("INSERT OR IGNORE INTO code_arm VALUES(?,?,?,?,?,?,?,?,?)")?
+                    .execute(params![
+                        id,
+                        arm.route,
+                        arm.tag,
+                        arm.operation,
+                        blake3::hash(arm.operation.as_bytes()).as_bytes(),
+                        arm.line as i64,
+                        arm.site as i64,
+                        arm.name,
+                        arm.receiver
+                    ])?;
+            }
             // Keep FTS writes out of nested trigger savepoints.
             self.db
                 .prepare_cached("INSERT INTO code_names3(rowid,qualified) VALUES(?,?)")?
@@ -334,9 +425,15 @@ impl<'a> CodeIndex<'a> {
             for site in sym.calls {
                 self.db
                     .prepare_cached(
-                        "INSERT INTO code_call(caller,name,receiver,line) VALUES(?,?,?,?)",
+                        "INSERT INTO code_call(caller,name,receiver,line,inference) VALUES(?,?,?,?,?)",
                     )?
-                    .execute(params![id, site.name, site.receiver, site.line as i64])?;
+                    .execute(params![
+                        id,
+                        site.name,
+                        site.receiver,
+                        site.line as i64,
+                        site.inference
+                    ])?;
             }
             let mut body = String::new();
             if let Some(c) = sym.chunks.first() {

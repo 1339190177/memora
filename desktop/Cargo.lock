@@ -5036,6 +5036,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1_smol",
+ "toml 1.2.3+spec-1.1.0",
  "tree-sitter",
  "tree-sitter-javascript",
  "tree-sitter-python",

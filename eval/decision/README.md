@@ -1,5 +1,7 @@
 # Pero 中英文代码重排实测
 
+本页数字来自合入新版调用图之前的 fe386e2，复现原始基线请使用该提交。
+
 在 M4 Max 上用同一个 [Pero 公开提交](https://github.com/phodal/pero/tree/bab5d83356144475b18861f72b718d992dbc7770) 对比初排、Laya Code R2、带调用图扩展的 R2 和 Jev。**建议维持本地混合检索默认值。** R2 加剧了首位误排，Jev 在已召回的符号中更善于选出目标，但需要额外网络请求和代码外发。
 
 [完整汇总](summary.tsv) · [本地正序](results.tsv) · [本地逆序](repeat.tsv) · [Jev 逐题记录](jev.tsv) · [本地运行方法](../../tools/laya/README.md)

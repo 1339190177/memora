@@ -29,7 +29,7 @@ impl CodeIndex<'_> {
     /// file. The direct winner goes first. This changes rank only, preserving
     /// the raw cosine used for confidence, thresholding and snippet selection.
     #[cfg(feature = "local-model")]
-    pub(super) fn diversify(
+    pub(super) fn diversify_by_module(
         &self,
         query: &memora_memory::embedding::Unit,
         dense: &mut Vec<(i64, f32)>,

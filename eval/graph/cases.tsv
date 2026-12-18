@@ -1,0 +1,33 @@
+path	symbol	query	line
+src/rerank.rs	ordered	重排服务返回的候选顺序被打乱时，哪里按原序号还原分数，并拒绝重复序号和非有限值？	22
+desktop/src/studio/format.rs	comma	Where does the desktop app group integer digits in threes while preserving a leading minus sign?	4
+src/collect.rs	scan	采集会话时，哪里会对照旧检查点撤回消失的来源，同时保留本次跳过的归档文件？	212
+desktop/src/studio/data.rs	choose_weight	Which desktop handler opens a single-file GGUF picker and keeps the selected model role across the asynchronous prompt?	880
+desktop/src/update.rs	download	桌面更新器从 GitHub 获取版本压缩包时，哪里负责创建临时目录并在返回前调用校验？	147
+src/domain.rs	sensitive	Where does the core flag possible secrets by checking lowercased text for private key markers and token prefixes?	69
+desktop/src/studio/dialog.rs	confirm_body	桌面端批量审核记忆时，哪里根据采纳、拒绝或撤回切换说明文字，并在标题里加上条数？	51
+src/reflection.rs	chat	Where does the local streaming conversation code reject incomplete answers and drop the oldest message pairs when serialized history exceeds 24 KB?	640
+desktop/src/studio/theme.rs	empty	桌面端哪个通用组件把无内容时的图标、标题和提示文字竖向排列并居中？	266
+src/web/native.rs	open	Where does the native session constructor look up the requested agent and exclude external providers?	41
+src/store.rs	inbox	数据库读取待审列表时，哪里在项目还没生成过摘要时直接返回待审记忆，生成后只显示有排名的条目？	282
+desktop/src/studio/mod.rs	set_update	Which desktop handler suppresses the new-version toast while a dialog is visible or an update is busy, and avoids announcing the same version twice?	294
+src/retrieval.rs	blend	记忆检索中，哪里把 BM25 名次、余弦相似度、词项重叠和用户反馈合成分数，再截取至多一百条？	153
+tests/scan.rs	checkpoint_is_atomic_and_rewrites_invalidate_only_missing_evidence	Which integration test rewrites a Codex session to check evidence invalidation and then deletes it to verify withdrawal?	11
+src/models.rs	save	本地模型配置写进 SQLite 前，哪里拒绝零端口和带控制字符的模型标识？	38
+src/reflection/decisions.rs	active	When consolidating notes, where do we match a current decision against either side of an alternative and synthesize a topic if it has none?	76
+desktop/src/studio/memory.rs	service_word	桌面端把模型服务状态显示成简短文字时，哪里会区分未连接、未检测和具体错误？	796
+src/web/library.rs	browse	Where does the workbench backend paginate library items in batches of thirty and signal whether another page exists?	97
+tests/lifecycle.rs	competing_revisions_and_history	哪个生命周期测试验证两个修订竞争时旧记忆仍保留后继记录，撤回获胜版本后召回为空？	15
+web/app.js	api	Where does the browser attach a project header only for integer project IDs and translate a 403 into a prompt to reopen the local link?	125
+web/brief.js	paintBook	网页版渲染记忆分组时，哪里隐藏没有内容的冲突栏，并决定待审页是否显示全选建议？	143
+src/web/models.rs	weights_are_role_checked_and_external_services_cannot_be_stopped	Which backend test checks GGUF role mismatches, rejection of a second shard and refusal to stop an externally managed service?	335
+web/chat.js	draftRule	浏览器里从聊天引用起草规则时，哪里会并行获取详情、跳过失效记忆并对原始证据去重？	311
+desktop/src/studio/inbox.rs	lab	Which desktop view switches between matches and results on narrow screens and builds the 48-step context budget control?	407
+src/web.rs	trial_is_ranked_bounded_and_never_published	哪个后端测试对照实际召回与试算预览，检查超预算列表，并确认试算后候选依旧待审？	900
+scripts/check_consolidation.py	do_POST	In the Python consolidation check, which fake model handler inspects the requested JSON schema to choose between claims, groups and quote IDs?	27
+web/connect.js	syncStatus	浏览器后台同步完成后，哪里会刷新项目列表，并在没有勾选条目或展开引用时重新读取摘要？	2
+src/lib.rs	default_database	Where does the Rust library create the per-user data directory recursively with owner-only permissions on Unix and return the SQLite location?	20
+scripts/check_acp.py	agent	哪个 Python 模拟端在 ACP 权限请求取消后，仍用两条消息分片回复收到的轮次？	12
+src/web/navigation_tests.rs	empty_first_import_finishes_without_calling_a_model	Which navigation test checks that importing an empty project finishes within five seconds without creating a summary job result?	4
+src/mcp.rs	search	MCP 的关键词查询在哪里限制只返回已生效记忆，并将默认数量设为十条、上限设为五十条？	78
+scripts/check_mcp.py	run	Where does the Python MCP integration check start separate writer and reader processes and verify visibility across approval, replacement and revocation?	9

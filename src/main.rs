@@ -75,7 +75,7 @@ enum Command {
         #[arg(long)]
         lexical: bool,
         /// Experimental. Wait up to 600 ms for up to 16 body vectors from the active workbench.
-        #[arg(long,conflicts_with_all=["lexical","rerank"])]
+        #[arg(long, conflicts_with_all = ["lexical", "rerank", "rerank_full"])]
         refine: bool,
         /// Disable call and reverse import expansion while keeping caller and callee links.
         #[arg(long)]
@@ -84,9 +84,13 @@ enum Command {
         #[arg(long)]
         modules: bool,
         /// Rerank with local chat (default), Laya Code R2 or graph-assisted R2.
-        /// Use --rerank=auto to skip the model for a clear semantic winner.
-        #[arg(long, value_enum, num_args=0..=1, require_equals=true, default_missing_value="always", conflicts_with = "lexical")]
+        /// `--rerank=auto` skips the model for a clear semantic winner. A graph-supported
+        /// first result can still be kept without a chat call.
+        #[arg(long, value_enum, num_args=0..=1, require_equals=true, default_missing_value="always", conflicts_with_all=["lexical", "rerank_full", "refine"])]
         rerank: Option<RerankMode>,
+        /// Compare full excerpts even when the graph suggests an answer.
+        #[arg(long, conflicts_with_all = ["lexical", "rerank", "refine"])]
+        rerank_full: bool,
     },
     /// Local inspection includes historical and pending records.
     Search {
@@ -268,6 +272,7 @@ fn main() -> Result<()> {
             no_expand,
             modules,
             rerank,
+            rerank_full,
         } => {
             let engine = center.engine();
             let options = memora::code::CodeOptions {
@@ -279,6 +284,8 @@ fn main() -> Result<()> {
             };
             output(if refine {
                 engine.code_refined(&query, options, t)?
+            } else if rerank_full {
+                engine.code_reranked_full(&query, options, t)?
             } else if let Some(mode) = rerank {
                 let policy = match mode {
                     RerankMode::Always => memora::code::RerankPolicy::Always,
