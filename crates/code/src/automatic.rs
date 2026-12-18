@@ -2,6 +2,7 @@
 //! workers. Bulk work is recoverable from empty vector slots. Search requests
 //! are durable flags on exact, project-owned body bindings.
 mod cache;
+mod pagerank;
 
 use crate::{CodeIndex, IndexTimer, Priority, VectorProgress};
 use anyhow::{Result, ensure};
@@ -58,6 +59,7 @@ impl CodeIndex<'_> {
         let mut progress = VectorProgress::default();
         let changed = changed.iter().map(String::as_str).collect::<HashSet<_>>();
         let mut work = Vec::new();
+        let mut round = 0usize;
         let mut last = None;
         for (kind, query) in [
             (
@@ -65,7 +67,7 @@ impl CodeIndex<'_> {
                 "SELECT s.id,f.path,r.id,r.input,length(v.vector)=?3,
               NOT EXISTS (SELECT 1 FROM code_chunk c WHERE c.symbol=s.id
                 AND (c.model IS NOT ?2 OR length(c.vector) IS NOT ?3))
-              FROM code_file f JOIN code_symbol s ON s.file=f.id
+              ,s.file FROM code_file f JOIN code_symbol s ON s.file=f.id
               LEFT JOIN code_ref r ON r.symbol=s.id LEFT JOIN code_vector v ON v.id=r.input
               WHERE f.project=?1 ORDER BY f.id,s.id",
             ),
@@ -86,6 +88,7 @@ impl CodeIndex<'_> {
                 let first = last.as_deref() != Some(path);
                 if first {
                     last = Some(path.to_owned());
+                    round = 0;
                 }
                 let ready = r.get::<_, Option<bool>>(4)? == Some(true);
                 let full = r.get::<_, Option<bool>>(5)? == Some(true);
@@ -113,14 +116,20 @@ impl CodeIndex<'_> {
                     Priority::Brief
                 };
                 // Before a model is started these rows are for reporting only.
-                work.push(Work {
-                    priority,
-                    kind,
-                    row: r.get(0)?,
-                    reference: reference.unwrap_or_default(),
-                    input: input.unwrap_or_default(),
-                    copies: 1,
-                });
+                let file = if brief { r.get::<_, i64>(6)? } else { 0 };
+                work.push((
+                    file,
+                    round,
+                    Work {
+                        priority,
+                        kind,
+                        row: r.get(0)?,
+                        reference: reference.unwrap_or_default(),
+                        input: input.unwrap_or_default(),
+                        copies: 1,
+                    },
+                ));
+                round += 1;
             }
         }
         (progress.chunks, progress.chunk_vectors) = self.db.query_row(
@@ -132,11 +141,21 @@ impl CodeIndex<'_> {
             args,
             |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize)),
         )?;
-        work.sort_by_key(|w| w.priority);
+        if work.len() > 1 {
+            let ranks = pagerank::rank(self.db, self.project)?;
+            work.sort_by_key(|(file, round, w)| match w.priority {
+                Priority::Overview | Priority::Brief => (
+                    w.priority,
+                    *round,
+                    ranks.get(file).copied().unwrap_or(usize::MAX),
+                ),
+                _ => (w.priority, 0, 0),
+            });
+        }
         // Identical representations within a worktree share one request too.
         let mut unique = HashMap::<i64, usize>::new();
         let mut bulk = VecDeque::<Work>::new();
-        for w in work {
+        for (_, _, w) in work {
             if let Some(&i) = unique.get(&w.input) {
                 bulk[i].copies += 1;
             } else {
