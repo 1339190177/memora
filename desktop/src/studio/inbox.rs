@@ -186,11 +186,11 @@ impl Studio {
         let mut menu = theme::v(2.)
             .mt(px(4.))
             .p(px(6.))
-            .rounded(px(12.))
+            .rounded(px(16.))
             .bg(p.sheet())
             .border_1()
             .border_color(p.edge())
-            .shadow_md();
+            .shadow(theme::frost(p));
         for (index, (value, label)) in options.into_iter().enumerate() {
             let menu_id = id;
             let chosen = value.clone();

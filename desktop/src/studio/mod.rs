@@ -716,14 +716,14 @@ impl Studio {
             .right(px(0.))
             .bottom(px(0.))
             .overflow_hidden()
-            .child(orb(if p.dark { 0x115f6855 } else { 0x8ee9df66 }, 560.).top(px(-120.)).left(px(-80.)))
-            .child(orb(if p.dark { 0x423f8750 } else { 0xb4bcff55 }, 460.).top(px(-40.)).right(px(-120.)))
-            .child(orb(if p.dark { 0x115f6844 } else { 0x8ee9df44 }, 520.).bottom(px(-160.)).left(px(280.)))
-            .child(orb(if p.dark { 0x16416455 } else { 0xb4e3ff66 }, 420.).bottom(px(-100.)).left(px(-80.)))
-            .child(orb(if p.dark { 0x543e5044 } else { 0xffe3c555 }, 480.).top(px(220.)).left(px(180.)))
+            .child(orb(if p.dark { 0x115f6838 } else { 0x8ee9df38 }, 820.).top(px(-220.)).left(px(-180.)))
+            .child(orb(if p.dark { 0x423f8730 } else { 0xb4bcff30 }, 700.).top(px(-120.)).right(px(-200.)))
+            .child(orb(if p.dark { 0x115f6828 } else { 0x8ee9df24 }, 760.).bottom(px(-240.)).left(px(220.)))
+            .child(orb(if p.dark { 0x16416438 } else { 0xb4e3ff38 }, 640.).bottom(px(-160.)).left(px(-140.)))
+            .child(orb(if p.dark { 0x543e5028 } else { 0xffe3c530 }, 720.).top(px(180.)).left(px(120.)))
     }
 
-    fn toast_view(&self, text: String, _p: Palette) -> impl IntoElement {
+    fn toast_view(&self, text: String, p: Palette) -> impl IntoElement {
         div()
             .absolute()
             .bottom(px(28.))
@@ -735,10 +735,12 @@ impl Studio {
                 div()
                     .px(px(22.))
                     .py(px(12.))
-                    .rounded(px(17.))
-                    .bg(rgba(0x132d43ef))
+                    .rounded_full()
+                    .bg(rgba(0x132d43cc))
+                    .border_1()
+                    .border_color(rgba(0xffffff40))
                     .text_color(rgba(0xffffffff))
-                    .shadow_md()
+                    .shadow(theme::frost(p))
                     .child(text),
             )
     }
