@@ -1,0 +1,13 @@
+tag	queries	file1	file5	symbol12	p50_ms	p95_ms	added	after	refined	requests
+previous_default_first	60	26	39	38	156.1	199.9	472	472	0	0
+previous_default_repeat	60	32	39	38	130.15	154.8	10	482	0	0
+previous_refine_first	60	26	40	38	481.25	710.0	909	910	59	909
+previous_refine_repeat	60	26	40	39	153.3	175.8	0	910	60	0
+holdout_default_first	40	24	28	29	160.15	203.5	316	316	0	0
+holdout_default_repeat	40	24	28	29	132.0	152.7	10	326	0	0
+holdout_refine_first	40	24	29	29	433.05	543.5	627	627	40	627
+holdout_refine_repeat	40	24	29	29	157.95	180.6	0	627	40	0
+previous_full_first	60	28	39	38	138.85	169.1	0	58663	0	0
+previous_full_repeat	60	28	39	38	132.05	154.9	0	58663	0	0
+holdout_full_first	40	23	31	31	137.35	159.5	0	58663	0	0
+holdout_full_repeat	40	23	31	31	132.2	161.4	0	58663	0	0
