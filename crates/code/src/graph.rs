@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-#[derive(Debug, Ord, PartialOrd, Eq, PartialEq)]
+#[derive(Debug, Ord, PartialOrd, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Site {
     pub name: String,
     pub receiver: String,
@@ -71,42 +71,41 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
     let mut rows = calls.query([project])?;
     while let Some(r) = rows.next()? {
         let file: i64 = r.get(1)?;
-        let caller: String = r.get(2)?;
-        let receiver: String = r.get(5)?;
+        let caller = r.get_ref(2)?.as_str()?;
+        let receiver = r.get_ref(5)?.as_str()?;
         let path = r.get_ref(3)?.as_str()?;
         let name = r.get_ref(4)?.as_str()?;
-        let lookup = resolver.lookup(file, path, &receiver, name);
+        let lookup = resolver.lookup(file, path, receiver, name);
         let candidates = match &lookup {
             Lookup::Missing => None,
             Lookup::Bound(target) => definitions.get(&(language(path), target.name.clone())),
             Lookup::Unbound => definitions.get(&(language(path), name.to_string())),
         };
-        let receiver = if !path.ends_with(".rs")
+        let rust = path.ends_with(".rs");
+        let root = (rust && candidates.is_some() && matches!(lookup, Lookup::Unbound))
+            .then(|| crate::resolve::rust_root(Path::new(path)));
+        let receiver = if !rust
             && receiver.starts_with(char::is_lowercase)
-            && !matches!(receiver.as_str(), "self" | "this")
+            && !matches!(receiver, "self" | "this")
         {
             "*"
         } else {
-            receiver.as_str()
+            receiver
         };
         let mut best = 0;
         let mut target = None;
         for d in candidates.into_iter().flatten() {
             let strength = match receiver {
                 _ if matches!(&lookup,Lookup::Bound(t) if d.file==t.file && d.owner==t.owner) => 8,
-                _ if path.ends_with(".rs")
+                _ if rust
                     && matches!(&lookup,Lookup::Bound(t)
                     if !t.owner.is_empty() && d.owner==t.owner && resolver.implements(d.file,t)) =>
                 {
                     7
                 }
                 _ if matches!(lookup, Lookup::Bound(_)) => continue,
-                _ if path.ends_with(".rs")
-                    && crate::resolve::rust_root(Path::new(path)) != d.root =>
-                {
-                    continue;
-                }
-                "self" | "Self" | "this" if !d.owner.is_empty() && d.owner == owner(&caller) => 5,
+                _ if root.is_some_and(|root| root != d.root) => continue,
+                "self" | "Self" | "this" if !d.owner.is_empty() && d.owner == owner(caller) => 5,
                 "self" | "Self" | "this" => continue,
                 "" if d.owner.is_empty() || d.owner == caller => 1,
                 // A local function inside another function isn't a method.

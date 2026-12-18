@@ -110,3 +110,14 @@ CREATE TRIGGER IF NOT EXISTS release_code_input AFTER DELETE ON code_ref
  WHEN old.input IS NOT NULL BEGIN
  INSERT OR IGNORE INTO code_released VALUES(old.input);
 END;
+
+-- One path-free extraction per repository, grammar, extractor and Git blob.
+-- The working-copy digest is also checked independently of the Git OID.
+CREATE TABLE IF NOT EXISTS code_blob(
+ id INTEGER PRIMARY KEY, repository BLOB NOT NULL, version BLOB NOT NULL,
+ oid BLOB NOT NULL, grammar TEXT NOT NULL, digest TEXT NOT NULL, payload BLOB NOT NULL,
+ UNIQUE(repository,version,oid,grammar,digest));
+CREATE TABLE IF NOT EXISTS code_blob_ref(
+ file INTEGER PRIMARY KEY REFERENCES code_file ON DELETE CASCADE,
+ blob INTEGER NOT NULL REFERENCES code_blob);
+CREATE INDEX IF NOT EXISTS code_blob_users ON code_blob_ref(blob);

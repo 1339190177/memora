@@ -12,6 +12,7 @@ local-model = ["memora-memory/local-model"]
 [dependencies]
 memora-memory = { path = "../memory" }
 anyhow = "1"
+sha1_smol = "1"
 blake3 = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

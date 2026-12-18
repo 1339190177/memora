@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 const SIZE: usize = 1100;
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Chunk {
     pub first: usize,
     pub last: usize,

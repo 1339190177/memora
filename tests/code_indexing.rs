@@ -640,3 +640,36 @@ fn only_successful_hybrid_hits_enqueue_the_first_eight_passages() -> Result<()> 
     assert_eq!(pending()?, 0);
     Ok(())
 }
+
+#[test]
+fn blob_reuse_tracks_language_working_bytes_and_extractor_version() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let source = "function oldName() { return 42; }";
+    fs::write(root.join("a.js"), source)?;
+    git(&root, &["add", "a.js"]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    assert_eq!(index.refresh()?.parsed, 1);
+    git(&root, &["mv", "a.js", "b.js"]);
+    fs::write(root.join("c.ts"), source)?;
+    git(&root, &["add", "c.ts"]);
+    let report = index.refresh()?;
+    assert_eq!((report.blob_hits, report.parsed, report.removed), (1, 1, 1));
+    fs::write(root.join("b.js"), "function dirtyName() {}")?;
+    assert_eq!(index.refresh()?.parsed, 1);
+    let result = index.search("dirtyName", 1, false, &[])?;
+    assert_eq!(result.hits[0].location.path, "b.js");
+    db.connection()
+        .execute("UPDATE code_blob SET version=zeroblob(32)", [])?;
+    assert_eq!(index.refresh()?.parsed, 2);
+    fs::write(root.join(".gitignore"), "*.js\n*.ts\n")?;
+    assert_eq!(index.refresh()?.removed, 2);
+    let n: i64 = db
+        .connection()
+        .query_row("SELECT count(*) FROM code_blob", [], |r| r.get(0))?;
+    assert_eq!(n, 0);
+    Ok(())
+}

@@ -1,16 +1,18 @@
 //! Project-bound Git working tree index. Independent of memory imports.
 #[cfg(feature = "local-model")]
 mod automatic;
+mod blob;
 mod chunk;
 mod graph;
 mod imports;
 mod modules;
 mod parse;
 mod profile;
-pub use profile::IndexTimer;
 mod resolve;
 mod search;
 mod tree;
+
+pub use profile::IndexTimer;
 pub use tree::TrackedTree;
 #[cfg(feature = "local-model")]
 mod vectors;
@@ -31,6 +33,8 @@ pub use vectors::{Priority, VectorProgress, VectorQueue};
 pub struct Report {
     pub updated: usize,
     pub reused: usize,
+    pub parsed: usize,
+    pub blob_hits: usize,
     pub removed: usize,
     pub skipped: usize,
     pub symbols: usize,
@@ -103,6 +107,7 @@ impl<'a> CodeIndex<'a> {
         tree: &TrackedTree,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<Report> {
+        let mut timer = IndexTimer::start();
         let root = Path::new(self.project);
         ensure!(
             root == tree.root && root.canonicalize()? == root,
@@ -115,11 +120,18 @@ impl<'a> CodeIndex<'a> {
             self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        let cache = blob::Cache::open(&tx, &tree.repository)?;
+        // A legacy row or changed parser is re-extracted and re-bound.
         let previous = tx
-            .prepare("SELECT path,digest FROM code_file WHERE project=?")?
-            .query_map([self.project], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?
+            .prepare(
+                "SELECT f.path,CASE WHEN b.version=?2 AND b.repository=?3 THEN f.digest ELSE '' END
+              FROM code_file f LEFT JOIN code_blob_ref r ON r.file=f.id
+              LEFT JOIN code_blob b ON b.id=r.blob WHERE f.project=?1",
+            )?
+            .query_map(
+                params![self.project, blob::version(), tree.repository],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         let incremental = !previous.is_empty();
         let mut report = Report {
@@ -131,7 +143,8 @@ impl<'a> CodeIndex<'a> {
             .map(String::as_str)
             .collect::<std::collections::BTreeSet<_>>();
         let mut done = 0;
-        tree.parse_files(&previous, |path, change| {
+        timer.lap("refresh.setup", previous.len());
+        tree.parse_files(&cache, &previous, |path, change| {
             progress(done, total)?;
             done += 1;
             match change {
@@ -140,9 +153,25 @@ impl<'a> CodeIndex<'a> {
                     remaining.remove(path);
                     report.reused += 1;
                 }
-                tree::Change::Updated(parsed) => {
+                entry => {
+                    let (blob, parsed) = match entry {
+                        tree::Change::Cached(id) => {
+                            report.blob_hits += 1;
+                            (id, blob::Cache::load(&tx, id)?)
+                        }
+                        tree::Change::Updated(key, parsed) => {
+                            report.parsed += 1;
+                            (
+                                blob::Cache::store(&tx, &tree.repository, key, &parsed)?,
+                                parsed,
+                            )
+                        }
+                        _ => unreachable!(),
+                    };
                     let replace = remaining.remove(path);
-                    report.reused_vectors += self.replace_file(path, parsed, replace)?;
+                    let mut write = IndexTimer::start();
+                    report.reused_vectors += self.replace_file(path, parsed, replace, blob)?;
+                    write.lap("file.insert", 1);
                     if incremental {
                         report.changed_paths.push(path.to_owned());
                     }
@@ -158,11 +187,15 @@ impl<'a> CodeIndex<'a> {
                 params![self.project, path],
             )?;
         }
+        timer.lap("refresh.files", total);
         if report.updated > 0 || report.removed > 0 {
+            tx.execute("DELETE FROM code_blob WHERE NOT EXISTS (SELECT 1 FROM code_blob_ref WHERE blob=code_blob.id)",[])?;
             graph::link(&tx, self.project)?;
         }
+        timer.lap("refresh.graph", report.updated);
         progress(total, total)?;
         report.modules = self.refresh_modules(report.updated > 0 || report.removed > 0)?;
+        timer.lap("refresh.modules", report.modules);
         #[cfg(feature = "local-model")]
         {
             report.cache_hits =
@@ -170,6 +203,7 @@ impl<'a> CodeIndex<'a> {
                     progress(total, total)
                 })?;
         }
+        timer.lap("refresh.rebind", report.cache_hits);
         report.linked_imports = tx.query_row(
             "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
              WHERE f.project=? AND i.target IS NOT NULL",
@@ -194,11 +228,19 @@ impl<'a> CodeIndex<'a> {
             |r| r.get::<_, i64>(0),
         )? as usize;
         progress(total, total)?;
+        timer.lap("refresh.count", report.symbols);
         tx.commit()?;
+        timer.lap("refresh.commit", report.updated);
         Ok(report)
     }
 
-    fn replace_file(&self, path: &str, parsed: tree::ParsedFile, replace: bool) -> Result<usize> {
+    fn replace_file(
+        &self,
+        path: &str,
+        parsed: tree::ParsedFile,
+        replace: bool,
+        blob: i64,
+    ) -> Result<usize> {
         let mut reused = 0;
         let tree::ParsedFile {
             digest,
@@ -221,6 +263,9 @@ impl<'a> CodeIndex<'a> {
             .prepare_cached("INSERT INTO code_file(project,path,digest) VALUES(?,?,?)")?
             .execute(params![self.project, path, digest])?;
         let file = self.db.last_insert_rowid();
+        self.db
+            .prepare_cached("INSERT INTO code_blob_ref(file,blob) VALUES(?,?)")?
+            .execute(params![file, blob])?;
         for binding in imports {
             self.db.prepare_cached(
                 "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",

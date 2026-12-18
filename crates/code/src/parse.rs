@@ -14,10 +14,11 @@ pub fn grammar(path: &Path) -> Option<Language> {
     })
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Symbol {
     pub name: String,
     pub qualified: String,
-    pub kind: &'static str,
+    pub kind: String,
     pub start: usize,
     pub end: usize,
     pub chunks: Vec<crate::chunk::Chunk>,
@@ -154,7 +155,7 @@ pub fn extract(
             symbols.push(Symbol {
                 name: name.into(),
                 qualified: owner.clone(),
-                kind,
+                kind: kind.into(),
                 start: node.start_position().row + 1,
                 end: node.end_position().row + 1,
                 chunks: crate::chunk::split(node, src, docs),

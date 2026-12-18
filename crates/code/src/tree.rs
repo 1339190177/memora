@@ -37,11 +37,18 @@ pub(super) fn visible(root: &Path) -> Result<Option<(Vec<String>, usize)>> {
             .output()
             .context("git ls-files")
     };
-    let tracked = list(&[])?;
+    // Recheck both lists on each query. Overlap the two independent Git
+    // walks instead of caching visibility across .gitignore changes.
+    let (tracked, ignored) = std::thread::scope(|scope| {
+        let tracked = scope.spawn(|| list(&[]));
+        let ignored = list(&["--ignored", "--exclude-standard"]);
+        (tracked.join(), ignored)
+    });
+    let tracked = tracked.map_err(|_| anyhow::anyhow!("git file listing failed"))??;
     if !tracked.status.success() {
         return Ok(None);
     }
-    let ignored = list(&["--ignored", "--exclude-standard"])?;
+    let ignored = ignored?;
     ensure!(
         ignored.status.success(),
         "could not check ignored Git files"
@@ -100,6 +107,7 @@ impl TrackedTree {
 
     /// A folder may be opened for memory only, outside any Git project.
     pub fn discover(project: &str) -> Result<Option<Self>> {
+        let mut timer = crate::IndexTimer::start();
         let root = Path::new(project);
         ensure!(
             root.is_absolute() && root.canonicalize()? == root,
@@ -109,6 +117,7 @@ impl TrackedTree {
             return Ok(None);
         };
         let repository = repository_key(root)?;
+        timer.lap("tree.git", paths.len());
         let mut files = Vec::with_capacity(paths.len());
         for path in paths {
             let stamp = match root.join(&path).symlink_metadata() {
@@ -119,6 +128,7 @@ impl TrackedTree {
             };
             files.push((path, stamp));
         }
+        timer.lap("tree.stat", files.len());
         Ok(Some(Self {
             root: root.into(),
             repository,
@@ -149,6 +159,7 @@ impl TrackedTree {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct ParsedFile {
     pub digest: String,
     pub symbols: Vec<parse::Symbol>,
@@ -158,7 +169,8 @@ pub(super) struct ParsedFile {
 pub(super) enum Change {
     Skipped,
     Unchanged,
-    Updated(ParsedFile),
+    Updated(crate::blob::Key, ParsedFile),
+    Cached(i64),
 }
 
 impl TrackedTree {
@@ -166,24 +178,36 @@ impl TrackedTree {
     // caller writes SQLite, always in Git order (including after cancellation).
     pub(super) fn parse_files(
         &self,
+        cache: &crate::blob::Cache,
         previous: &std::collections::BTreeMap<String, String>,
         mut accept: impl FnMut(&str, Change) -> Result<()>,
     ) -> Result<()> {
         let parse_one = |path: &str| -> Result<Change> {
+            let mut timer = crate::IndexTimer::start();
             let Some(src) = crate::read(&self.root, path)? else {
                 return Ok(Change::Skipped);
             };
             let digest = crate::digest(&src);
+            timer.lap("file.read_hash", 1);
             if previous.get(path) == Some(&digest) {
                 return Ok(Change::Unchanged);
             }
+            let key = crate::blob::Key::new(path, &src, digest.clone());
+            if let Some(id) = cache.lookup(&key) {
+                timer.lap("file.blob_hit", 1);
+                return Ok(Change::Cached(id));
+            }
             let language = parse::grammar(Path::new(path)).context("unsupported tracked source")?;
             let (symbols, imports) = parse::extract(language, &src)?;
-            Ok(Change::Updated(ParsedFile {
-                digest,
-                symbols,
-                imports,
-            }))
+            timer.lap("file.parse", 1);
+            Ok(Change::Updated(
+                key,
+                ParsedFile {
+                    digest,
+                    symbols,
+                    imports,
+                },
+            ))
         };
         let lanes = std::thread::available_parallelism()
             .map_or(1, usize::from)
