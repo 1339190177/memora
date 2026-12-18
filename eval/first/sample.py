@@ -17,7 +17,7 @@ def sample(db):
     for rel in ["blind/cases.tsv", "rerank/cases.tsv", "rerank/specific.tsv", "graph/cases.tsv", "p1/cases.tsv"]:
         with (HERE.parent / rel).open() as src:
             seen.update((r["path"], r["symbol"]) for r in csv.DictReader(src, delimiter="\t"))
-    with (HERE / "p1/paths.tsv").open() as src:
+    with (HERE.parent / "p1/paths.tsv").open() as src:
         coords = {"src/web.rs:548"}
         for r in csv.DictReader(src, delimiter="\t"):
             coords.update((r["entry"], r["target"]))
