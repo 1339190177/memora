@@ -309,6 +309,13 @@ $('findCode').onclick = () => {
       if (request === generation) feedback.textContent = err.message;
     }
   };
+  // Escape in a non-empty search input otherwise clears the query first.
+  input.onkeydown = (e) => {
+    if (e.key === 'Escape' && !e.isComposing) {
+      e.preventDefault();
+      dialog.close();
+    }
+  };
   $('closeCode').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
     generation++;
