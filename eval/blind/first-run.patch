@@ -1,0 +1,61 @@
+--- a/crates/code/src/graph.rs
++++ b/crates/code/src/graph.rs
+@@ -97,6 +96,0 @@
+-                _ if path.ends_with(".rs")
+-                    && matches!(&lookup,Lookup::Bound(t)
+-                    if !t.owner.is_empty() && d.owner==t.owner && resolver.implements(d.file,t)) =>
+-                {
+-                    7
+-                }
+--- a/crates/code/src/imports.rs
++++ b/crates/code/src/imports.rs
+@@ -163 +162,0 @@
+-    let mut modules = std::collections::HashSet::new();
+@@ -174 +172,0 @@
+-                    modules.insert(name);
+@@ -197,9 +194,0 @@
+-    // "mod child; use child::T;" is relative to the declaring module,
+-    // even in a non-root file. Declarations may follow the use statement.
+-    for item in &mut out {
+-        if let Some(first) = item.module.split("::").next()
+-            && modules.contains(first)
+-        {
+-            item.module.insert_str(0, "self::");
+-        }
+-    }
+--- a/crates/code/src/resolve.rs
++++ b/crates/code/src/resolve.rs
+@@ -9,0 +10 @@
++#[derive(Clone, PartialEq)]
+@@ -224,11 +224,0 @@
+-    fn imported(&self, file: i64, name: &str) -> Option<&Binding> {
+-        self.bindings.get(&file)?.get(name)?.as_ref()
+-    }
+-
+-    /// Rust permits an impl in a different module from the struct. Require
+-    /// a matching import in the impl file rather than guessing by type name.
+-    pub fn implements(&self, file: i64, target: &Target) -> bool {
+-        self.imported(file, &target.owner)
+-            .is_some_and(|binding| binding.file == target.file && binding.original == target.owner)
+-    }
+-
+@@ -243,7 +232,0 @@
+-            // Follow a single named Rust forwarding import, as in a
+-            // library root exposing a type declared in another module.
+-            let b = if path.ends_with(".rs") && b.original != "*" {
+-                self.imported(b.file, &b.original).unwrap_or(b)
+-            } else {
+-                b
+-            };
+@@ -274,11 +256,0 @@
+-            if let Some((alias, owner)) = receiver.split_once("::")
+-                && let Some(binding) = self.imported(file, alias)
+-                && binding.original == "*"
+-                && !owner.contains("::")
+-            {
+-                return Lookup::Bound(Target {
+-                    file: binding.file,
+-                    name: name.into(),
+-                    owner: owner.into(),
+-                });
+-            }

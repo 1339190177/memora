@@ -75,19 +75,17 @@ fn called(node: Node, src: &str) -> Option<Site> {
                 "attribute" => ("attribute", "object"),
                 _ => return None,
             };
-            let receiver = text(function.child_by_field_name(object)?, src)
-                .rsplit("::")
-                .next()?;
+            let receiver = text(function.child_by_field_name(object)?, src);
             // Chained calls may contain literals or entire closures. Only
             // persist a receiver when the expression is a plain name.
-            let simple = receiver
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'));
-            let scope = if simple
-                && (kind == "scoped_identifier"
-                    || matches!(receiver, "self" | "this" | "Self")
-                    || receiver.starts_with(char::is_uppercase))
-            {
+            let separator = if kind == "attribute" { "." } else { "::" };
+            let simple = receiver.split(separator).all(|part| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            });
+            let scope = if simple && (kind != "field_expression" || receiver == "self") {
                 receiver
             } else {
                 "*"
@@ -105,7 +103,10 @@ fn called(node: Node, src: &str) -> Option<Site> {
         line: name.start_position().row + 1,
     })
 }
-pub fn extract(language: Language, src: &str) -> Result<Vec<Symbol>> {
+pub fn extract(
+    language: Language,
+    src: &str,
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>)> {
     let mut parser = Parser::new();
     parser.set_language(&language)?;
     let tree = parser.parse(src, None).context("incomplete code parse")?;
@@ -168,5 +169,5 @@ pub fn extract(language: Language, src: &str) -> Result<Vec<Symbol>> {
         }
     }
     symbols.sort_by_key(|s| s.start);
-    Ok(symbols)
+    Ok((symbols, crate::imports::extract(tree.root_node(), src)))
 }

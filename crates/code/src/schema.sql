@@ -28,3 +28,10 @@ CREATE TABLE IF NOT EXISTS code_call(
  target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
  PRIMARY KEY(caller,name,receiver,line));
 CREATE INDEX IF NOT EXISTS code_incoming ON code_call(target);
+CREATE TABLE IF NOT EXISTS code_import(
+ file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
+ local TEXT NOT NULL, module TEXT NOT NULL, original TEXT NOT NULL, line INTEGER NOT NULL,
+ target INTEGER REFERENCES code_file ON DELETE SET NULL,
+ PRIMARY KEY(file,local,module,original,line));
+CREATE INDEX IF NOT EXISTS imports_by_target ON code_import(target);
+CREATE INDEX IF NOT EXISTS imports_by_name ON code_import(local,file);

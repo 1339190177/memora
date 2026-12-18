@@ -19,11 +19,18 @@ for group in ("memora", "holdout"):
         CASES.extend(dict(case, group=group) for case in csv.DictReader(src, delimiter="\t"))
 
 
-def snapshot(tmp):
+SUPPORTED = {".rs", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts", ".py"}
+
+
+def snapshot(tmp, source_only=False):
     repo = tmp / "public"
     repo.mkdir()
     data = subprocess.check_output(["git", "archive", REV], cwd=ROOT)
     subprocess.run(["tar", "-x"], input=data, cwd=repo, check=True)
+    if source_only:
+        for path in repo.rglob("*"):
+            if path.is_symlink() or (path.is_file() and path.suffix not in SUPPORTED):
+                path.unlink()
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "add", "-f", "."], cwd=repo, check=True)
     return repo
@@ -83,7 +90,8 @@ def local(repo, tmp, args):
                 raise RuntimeError("Missing embeddings or offline model")
             hits = result["hits"]
             symbol_rank = next((k for k, h in enumerate(hits, 1) if h["path"] == case["path"]
-                                and h["name"].split("::")[-1] == case["symbol"]), 0)
+                                and h["name"].split("::")[-1] == case["symbol"]
+                                and ("line" not in case or h["start"] == int(case["line"]))), 0)
             yield row(variant, i, [h["path"] for h in hits], ms, symbol_rank,
                       sum(bool(h["references"]) for h in hits[:5]))
 
@@ -103,8 +111,7 @@ def augment_rows(i, result, ms):
     if not paths:
         raise ValueError(f"Missing Augment paths on question {i+1}")
     yield row("auggie", i, paths, ms)
-    supported = {".rs", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts", ".py"}
-    yield row("auggie-source", i, [p for p in paths if Path(p).suffix in supported], ms)
+    yield row("auggie-source", i, [p for p in paths if Path(p).suffix in SUPPORTED], ms)
 
 
 def augment(repo):
@@ -142,7 +149,7 @@ def report(rows):
     out.writerow("provider group id file_rank5 symbol_rank12 links5 ms files5".split())
     out.writerows(rows)
     for name in dict.fromkeys(r[0] for r in rows):
-        for group in ("memora", "holdout", "all"):
+        for group in [*dict.fromkeys(r[1] for r in rows), "all"]:
             subset = [r for r in rows if r[0] == name and group in (r[1], "all")]
             ranks = [r[3] for r in subset]
             hits = [sum(0 < rank <= k for rank in ranks) for k in (1, 3, 5)]
@@ -157,10 +164,18 @@ if __name__ == "__main__":
     parser.add_argument("--session", type=Path, action="append", default=[])
     parser.add_argument("--ablation", action="store_true", help="also measure chunks without call expansion")
     parser.add_argument("--auggie", action="store_true", help="index public snapshot with Augment instead")
+    parser.add_argument("--blind", action="store_true", help="fixed 32 questions, source-only archive, no history")
     args = parser.parse_args()
+    if args.blind:
+        if args.session:
+            parser.error("Blind evaluation excludes session history")
+        with (ROOT / "eval/blind/cases.tsv").open() as fp:
+            CASES = [dict(case, group="blind") for case in csv.DictReader(fp, delimiter="\t")]
+        if len(CASES) != 32 or len({c["path"] for c in CASES}) != 32:
+            parser.error("Expected 32 different blind target files")
     if args.auggie and (args.session or args.embedding_port or args.ablation):
         parser.error("Auggie cannot be combined with local history or embeddings")
     with TemporaryDirectory() as folder:
         tmp = Path(folder).resolve()
-        repo = snapshot(tmp)
+        repo = snapshot(tmp, source_only=args.blind)
         report(list(augment(repo) if args.auggie else local(repo, tmp, args)))

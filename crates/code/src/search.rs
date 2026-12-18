@@ -237,22 +237,34 @@ impl CodeIndex<'_> {
             !task.is_empty() && task.len() <= 4096 && (1..=50).contains(&limit),
             "expected a query (1..4096 bytes) and limit 1..50"
         );
-        ensure!(
-            self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='code_chunk')",
-                [],
-                |r| r.get::<_, bool>(0)
-            )? && self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v2:%')",
-                [self.project],
-                |r| r.get::<_, bool>(0)
-            )?,
-            "run code-index in this Git project first"
-        );
+        self.ensure_index()?;
         let mut scores = Scores::new();
         let mut exact=self.db.prepare("SELECT s.id FROM code_symbol s JOIN code_file f ON s.file=f.id WHERE f.project=? AND (s.name=?2 OR s.qualified=?2)")?;
         for id in exact.query_map(params![self.project, task], |r| r.get::<_, i64>(0))? {
             scores.entry(id?).or_default().exact = true;
+        }
+        let mut verified = HashMap::new();
+        // Locate the original definition through an explicitly imported alias.
+        // Changed importers must not transfer a match to an unrelated file.
+        let mut aliases = self.db.prepare(
+            "SELECT DISTINCT c.target,f.path,f.digest FROM code_import i
+             JOIN code_file f ON f.id=i.file JOIN code_symbol s ON s.file=i.file
+             JOIN code_call c ON c.caller=s.id AND c.name=i.local AND c.receiver=''
+             JOIN code_symbol t ON t.id=c.target AND t.file=i.target
+             WHERE f.project=? AND i.local=? AND i.original!=i.local",
+        )?;
+        let mut rows = aliases.query(params![self.project, task])?;
+        while let Some(r) = rows.next()? {
+            if verify(
+                &mut verified,
+                Path::new(self.project),
+                r.get_ref(1)?.as_str()?,
+                r.get(2)?,
+            )? {
+                let candidate = scores.entry(r.get(0)?).or_default();
+                candidate.identifier = Some(task.into());
+                candidate.identifier_score = 2.5;
+            }
         }
         let q = query(task);
         if !q.is_empty() {
@@ -341,7 +353,6 @@ impl CodeIndex<'_> {
                 + c.boost * 2.5
                 + c.identifier_score;
         }
-        let mut verified = HashMap::new();
         if self.expand {
             self.expand_calls(&mut scores, &mut verified)?;
         }
@@ -531,5 +542,96 @@ impl CodeIndex<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[derive(Serialize, Debug)]
+pub struct Dependency {
+    pub source: String,
+    pub line: usize,
+    pub local: String,
+    pub original: String,
+    pub target: String,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Dependencies {
+    pub imports: Vec<Dependency>,
+    pub imported_by: Vec<Dependency>,
+    pub stale: Vec<String>,
+}
+
+impl CodeIndex<'_> {
+    fn ensure_index(&self) -> Result<()> {
+        ensure!(
+            self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='code_chunk')",
+                [],
+                |r| r.get::<_, bool>(0)
+            )? && self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v3:%')",
+                [self.project],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "run code-index in this Git project first"
+        );
+        Ok(())
+    }
+
+    /// Only resolved local bindings. Check both endpoints before exposing
+    /// line numbers, including unchanged files with obsolete dependencies.
+    pub fn dependencies(&self, path: &str) -> Result<Dependencies> {
+        self.ensure_index()?;
+        let mut cache = HashMap::new();
+        let root = Path::new(self.project);
+        let mut result = Dependencies {
+            imports: vec![],
+            imported_by: vec![],
+            stale: vec![],
+        };
+        let mut current = self
+            .db
+            .prepare("SELECT id,digest FROM code_file WHERE project=? AND path=?")?;
+        let mut rows = current.query(params![self.project, path])?;
+        let Some(row) = rows.next()? else {
+            anyhow::bail!("file not indexed in this project")
+        };
+        let file: i64 = row.get(0)?;
+        if !verify(&mut cache, root, path, row.get(1)?)? {
+            result.stale.push(path.into());
+            return Ok(result);
+        }
+        let mut stmt = self.db.prepare(
+            "SELECT f.path,f.digest,i.line,i.local,i.original,t.path,t.digest
+            FROM code_import i JOIN code_file f ON f.id=i.file JOIN code_file t ON t.id=i.target
+            WHERE f.project=?1 AND t.project=?1 AND (i.file=?2 OR i.target=?2)
+            ORDER BY f.path,i.line,i.local,t.path",
+        )?;
+        let mut rows = stmt.query(params![self.project, file])?;
+        while let Some(r) = rows.next()? {
+            let edge = Dependency {
+                source: r.get(0)?,
+                line: r.get::<_, i64>(2)? as usize,
+                local: r.get(3)?,
+                original: r.get(4)?,
+                target: r.get(5)?,
+            };
+            if !verify(&mut cache, root, &edge.source, r.get(1)?)?
+                || !verify(&mut cache, root, &edge.target, r.get(6)?)?
+            {
+                continue;
+            }
+            if edge.source == path {
+                result.imports.push(edge)
+            } else {
+                result.imported_by.push(edge)
+            }
+        }
+        result.stale = cache
+            .into_iter()
+            .filter_map(|(path, valid)| (!valid).then_some(path))
+            .collect();
+        result.stale.sort();
+        Ok(result)
     }
 }

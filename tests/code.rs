@@ -315,3 +315,221 @@ fn identifier_spelling_and_nested_scopes_are_preserved() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn rust_modules_aliases_and_qualified_calls_respect_crate_roots() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir_all(root.join("a/src/io"))?;
+    fs::create_dir_all(root.join("b/src"))?;
+    fs::write(root.join("a/src/lib.rs"), "mod io; mod pool;")?;
+    fs::write(
+        root.join("a/src/pool.rs"),
+        "pub fn send(){} pub fn close(){} pub struct Job; impl Job {pub fn start(){}}",
+    )?;
+    fs::write(root.join("a/src/io/mod.rs"), "mod worker;")?;
+    fs::write(
+        root.join("a/src/io/worker.rs"),
+        "use crate::{pool::{send as deliver, Job as Task}};\nuse super::super::pool as p;\nfn submit(){deliver(); Task::start(); p::close();}\nfn direct(){crate::pool::send();}\nfn local(){elsewhere();}",
+    )?;
+    fs::write(
+        root.join("b/src/pool.rs"),
+        "pub fn send(){} pub fn close(){} pub fn elsewhere(){}",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let report = index.refresh()?;
+    let deps = index.dependencies("a/src/io/worker.rs")?;
+    assert_eq!(deps.imports.len(), 3, "{deps:?}");
+    assert_eq!(report.linked_imports, 6);
+    assert_eq!(
+        index.search("deliver", 5, false, &[])?.hits[0]
+            .location
+            .name,
+        "send"
+    );
+    let matches = index.search("submit", 5, false, &[])?;
+    let calls = &matches.hits[0].callees;
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(calls.iter().all(|c| c.path == "a/src/pool.rs"));
+    assert!(calls.iter().any(|c| c.name == "Job::start"));
+    assert_eq!(
+        index.search("direct", 5, false, &[])?.hits[0].callees[0].path,
+        "a/src/pool.rs"
+    );
+    assert!(
+        index.search("local", 5, false, &[])?.hits[0]
+            .callees
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn js_imports_relink_without_falling_back_to_namesakes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir_all(root.join("api"))?;
+    fs::create_dir_all(root.join("ui"))?;
+    fs::write(
+        root.join("ui/view.tsx"),
+        "import init, { load as fetchData } from '../api';\nimport * as core from '../api';\nimport { remote } from 'third-party';\nfunction render(){init();fetchData();core.load();remote();}",
+    )?;
+    let module = "export default function prepare(){} export function load(){}";
+    fs::write(root.join("api/index.ts"), module)?;
+    fs::write(
+        root.join("wrong.ts"),
+        "function load(){} function fetchData(){} function remote(){}",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let report = index.refresh()?;
+    assert_eq!(report.linked_calls, 3);
+    let deps = index.dependencies("api/index.ts")?;
+    assert_eq!(deps.imported_by.len(), 3, "{deps:?}");
+    let result = index.search("render", 5, false, &[])?;
+    let calls = &result.hits[0].callees;
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|c| c.path == "api/index.ts"));
+    fs::remove_file(root.join("api/index.ts"))?;
+    assert_eq!(index.dependencies("ui/view.tsx")?.stale, ["api/index.ts"]);
+    assert_eq!(index.refresh()?.linked_calls, 0);
+    assert!(
+        index.search("render", 5, false, &[])?.hits[0]
+            .callees
+            .is_empty()
+    );
+    fs::write(root.join("api.ts"), module)?;
+    git(&root, &["add", "api.ts"]);
+    let r = index.refresh()?;
+    assert_eq!((r.updated, r.reused, r.linked_calls), (1, 2, 3));
+    assert_eq!(
+        index.dependencies("ui/view.tsx")?.imports[0].target,
+        "api.ts"
+    );
+    Ok(())
+}
+
+#[test]
+fn python_relative_and_absolute_dependencies_do_not_escape_project() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir_all(root.join("pkg/views"))?;
+    fs::write(
+        root.join("pkg/views/main.py"),
+        "from ..helpers import dump as emit\nimport pkg.helpers as h\nimport pkg.helpers\nfrom ....outside import missing\ndef show():\n    emit()\n    h.dump()\n    pkg.helpers.dump()\n    missing()\n",
+    )?;
+    fs::write(root.join("pkg/helpers.py"), "def dump(): pass\n")?;
+    fs::write(
+        root.join("outside.py"),
+        "def dump(): pass\ndef missing(): pass\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let r = index.refresh()?;
+    assert_eq!((r.linked_calls, r.linked_imports), (3, 3));
+    let deps = index.dependencies("pkg/helpers.py")?;
+    assert_eq!(deps.imported_by[0].local, "emit");
+    assert_eq!(deps.imported_by[1].line, 2);
+    let result = index.search("show", 5, false, &[])?;
+    assert_eq!(result.hits[0].callees.len(), 1);
+    assert_eq!(result.hits[0].callees[0].path, "pkg/helpers.py");
+    Ok(())
+}
+
+#[test]
+fn rust_scoped_imports_distinguish_external_and_project_symbols() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("lib.rs"), "mod worker; mod jobs;")?;
+    fs::write(
+        root.join("worker.rs"),
+        "use serde; use anyhow::Result; use crate::jobs::execute; fn process(){execute();}",
+    )?;
+    fs::write(root.join("jobs.rs"), "pub fn execute(){}")?;
+    fs::write(root.join("another.rs"), "pub fn execute(){}")?;
+    fs::write(root.join("serde.rs"), "pub fn local(){}")?;
+    git(
+        &root,
+        &["add", "lib.rs", "worker.rs", "jobs.rs", "another.rs"],
+    );
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let deps = index.dependencies("worker.rs")?;
+    assert_eq!(deps.imports.len(), 1, "{deps:?}");
+    assert_eq!(deps.imports[0].local, "execute");
+    assert_eq!(deps.imports[0].target, "jobs.rs");
+    let result = index.search("process", 5, false, &[])?;
+    assert_eq!(result.hits[0].callees[0].path, "jobs.rs");
+    Ok(())
+}
+
+#[test]
+fn rust_forwards_types_through_library_and_finds_separate_impls() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir_all(root.join("src/ui"))?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "mod ui; mod types; mod actions; pub use types::Client;",
+    )?;
+    fs::write(
+        root.join("src/types.rs"),
+        "pub struct Client; impl Client {pub fn open(){}}",
+    )?;
+    fs::write(
+        root.join("src/actions.rs"),
+        "use crate::types::Client; impl Client {pub fn submit(){}}",
+    )?;
+    fs::write(
+        root.join("src/ui.rs"),
+        "use crate::Client; use panel::View; mod panel; fn render(){Client::open(); Client::submit(); View::draw(); panel::View::close();}",
+    )?;
+    fs::write(
+        root.join("src/ui/panel.rs"),
+        "pub struct View; impl View {pub fn draw(){} pub fn close(){}}",
+    )?;
+    fs::write(
+        root.join("src/panel.rs"),
+        "pub struct View; impl View {pub fn draw(){} pub fn close(){}}",
+    )?;
+    fs::write(
+        root.join("src/decoy.rs"),
+        "pub struct Client; impl Client {pub fn open(){} pub fn submit(){}}",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let hits = index.search("render", 5, false, &[])?.hits;
+    let mut paths = hits[0]
+        .callees
+        .iter()
+        .map(|l| l.path.as_str())
+        .collect::<Vec<_>>();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "src/actions.rs",
+            "src/types.rs",
+            "src/ui/panel.rs",
+            "src/ui/panel.rs"
+        ]
+    );
+    Ok(())
+}

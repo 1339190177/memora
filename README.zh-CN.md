@@ -221,13 +221,16 @@ memora --project . inbox --limit 5
 
 ```sh
 memora code-index
+memora code-deps crates/code/src/lib.rs
 memora code "ContextEngine::simulate"
 memora code "桌面端跨页合并为什么漏掉证据" --history
 ```
 
-结果分别给出定义和命中片段的起止行，还会标出可能的调用方、被调用方和调用行号。默认沿调用关系扩展一跳。使用 `--no-expand` 可保留调用信息并关闭排序扩展。升级后需重新运行 `code-index`。
+`code-deps` 接受项目相对路径，列出已解析的本地导入与反向依赖，包含导入行、别名和目标文件。移动模块或修改导入后需要重新索引。动态导入、包路径别名等写法可能无法识别。
 
-`--history` 会显示未审核的本地会话和引用位置，可用 `memora session <occurrence>` 复核。源码索引仅用于本地查询。启用本机模型后，可运行 `memora code-index --embed` 和 `memora embed --history` 分别构建代码与会话向量。查询时可用 `--lexical` 关闭模型调用。详见[检索评测](eval/chunks/README.md)。
+`code` 分别给出定义和命中片段的起止行，还会标出可能的调用方、被调用方和调用行号。默认沿调用关系扩展一跳。使用 `--no-expand` 可保留调用信息并关闭排序扩展。升级后需重新运行 `code-index`。
+
+`--history` 会显示未审核的本地会话和引用位置，可用 `memora session <occurrence>` 复核。源码索引仅用于本地查询。启用本机模型后，可运行 `memora code-index --embed` 和 `memora embed --history` 分别构建代码与会话向量。查询时可用 `--lexical` 关闭模型调用。详见[纯代码检索盲测](eval/blind/README.md)。
 
 ### 从源码运行 macOS 桌面端
 

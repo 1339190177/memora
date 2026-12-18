@@ -1,11 +1,13 @@
 //! Project-bound Git working tree index. Indexing is explicit and independent of memory imports.
 mod chunk;
 mod graph;
+mod imports;
 mod parse;
+mod resolve;
 mod search;
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, params};
-pub use search::{Expansion, Hint, Hit, Location, Reference, Results};
+pub use search::{Dependencies, Dependency, Expansion, Hint, Hit, Location, Reference, Results};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -23,6 +25,7 @@ pub struct Report {
     pub embedded: usize,
     pub chunks: usize,
     pub linked_calls: usize,
+    pub linked_imports: usize,
 }
 pub struct CodeIndex<'a> {
     db: &'a Connection,
@@ -50,7 +53,7 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
         .filter(|s| !s.contains('\0')))
 }
 fn digest(src: &str) -> String {
-    format!("v2:{}", blake3::hash(src.as_bytes()).to_hex())
+    format!("v3:{}", blake3::hash(src.as_bytes()).to_hex())
 }
 
 impl<'a> CodeIndex<'a> {
@@ -107,7 +110,7 @@ impl<'a> CodeIndex<'a> {
                 report.reused += 1;
                 continue;
             }
-            let symbols = parse::extract(lang, &src)?;
+            let (symbols, imports) = parse::extract(lang, &src)?;
             if old.is_some() {
                 tx.execute(
                     "DELETE FROM code_file WHERE project=? AND path=?",
@@ -119,6 +122,10 @@ impl<'a> CodeIndex<'a> {
                 params![self.project, path, hash],
             )?;
             let file = tx.last_insert_rowid();
+            for binding in imports {
+                tx.execute("INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
+                    params![file,binding.local,binding.module,binding.original,binding.line as i64])?;
+            }
             for sym in symbols {
                 let snippet = sym
                     .chunks
@@ -177,6 +184,9 @@ impl<'a> CodeIndex<'a> {
         if report.updated > 0 || report.removed > 0 {
             graph::link(&tx, self.project)?;
         }
+        report.linked_imports=tx.query_row(
+            "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file WHERE f.project=? AND i.target IS NOT NULL",
+            [self.project],|r|r.get::<_,i64>(0))? as usize;
         report.linked_calls=tx.query_row("SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=? AND c.target IS NOT NULL",[self.project],|r|r.get::<_,i64>(0))? as usize;
         report.symbols = tx.query_row(
             "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?",

@@ -1,0 +1,312 @@
+//! Resolve only against the current project's tracked file set. No filesystem
+//! probes, package installation, or execution of project configuration.
+use anyhow::Result;
+use rusqlite::{Connection, params};
+use std::{
+    collections::HashMap,
+    path::{Component, Path, PathBuf},
+};
+
+pub struct Target {
+    pub file: i64,
+    pub name: String,
+    pub owner: String,
+}
+#[derive(PartialEq)]
+struct Binding {
+    file: i64,
+    original: String,
+}
+type Files = HashMap<PathBuf, i64>;
+pub struct Resolver {
+    files: Files,
+    bindings: HashMap<i64, HashMap<String, Option<Binding>>>,
+}
+
+fn normalize(base: &Path, relative: &str) -> Option<PathBuf> {
+    let mut buf = base.to_owned();
+    for part in Path::new(relative).components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(s) => buf.push(s),
+            Component::ParentDir if buf.pop() => {}
+            _ => return None,
+        }
+    }
+    Some(buf)
+}
+
+fn one(files: &Files, paths: impl IntoIterator<Item = PathBuf>) -> Option<i64> {
+    let mut matches = paths.into_iter().filter_map(|p| files.get(&p));
+    let first = *matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+pub(crate) fn rust_root(path: &Path) -> &Path {
+    path.ancestors()
+        .find(|p| p.ends_with("src"))
+        .unwrap_or(Path::new(""))
+}
+
+fn rust_path(path: &Path, module: &str) -> Option<PathBuf> {
+    let root = rust_root(path);
+    let mut parts = module.split("::").peekable();
+    let mut base = root.to_owned();
+    if matches!(parts.peek(), Some(&"super" | &"self")) {
+        base = path.parent()?.to_owned();
+        if !matches!(path.file_name()?.to_str()?, "lib.rs" | "main.rs" | "mod.rs") {
+            base.push(path.file_stem()?);
+        }
+    }
+    for part in parts {
+        match part {
+            "crate" | "self" => {}
+            "super" if base != root && base.pop() => {}
+            "super" | "" => return None,
+            name => base.push(name),
+        }
+    }
+    Some(base)
+}
+fn rust_file(files: &Files, path: &Path, base: &Path) -> Option<i64> {
+    if base == rust_root(path) {
+        let name = if path.ends_with("main.rs") {
+            "main.rs"
+        } else {
+            "lib.rs"
+        };
+        return files
+            .get(&base.join(name))
+            .copied()
+            .or_else(|| files.get(&base.join("main.rs")).copied());
+    }
+    one(files, [base.with_extension("rs"), base.join("mod.rs")])
+}
+
+fn javascript(files: &Files, path: &Path, module: &str) -> Option<i64> {
+    if !module.starts_with("./") && !module.starts_with("../") {
+        return None;
+    }
+    let base = normalize(path.parent()?, module)?;
+    if let Some(id) = files.get(&base) {
+        return matches!(
+            base.extension()?.to_str()?,
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
+        )
+        .then_some(*id);
+    }
+    let extensions: &[&str] = match base.extension().and_then(|s| s.to_str()) {
+        Some("js" | "jsx") => &["ts", "tsx"],
+        Some("mjs") => &["mts"],
+        Some("cjs") => &["cts"],
+        _ => &[],
+    };
+    if !extensions.is_empty() {
+        return one(files, extensions.iter().map(|e| base.with_extension(e)));
+    }
+    let extensions = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
+    let mut candidates = Vec::new();
+    for ext in extensions {
+        let mut filename = base.clone().into_os_string();
+        filename.push(format!(".{ext}"));
+        candidates.push(PathBuf::from(filename));
+        candidates.push(base.join(format!("index.{ext}")));
+    }
+    one(files, candidates)
+}
+
+fn binding(files: &Files, path: &Path, module: &str, name: &str) -> Option<Binding> {
+    let module_binding = |file| Binding {
+        file,
+        original: "*".into(),
+    };
+    let file = match path.extension()?.to_str()? {
+        "rs" => {
+            let base = rust_path(path, module)?;
+            if name != "*"
+                && let Some(child) = rust_file(files, path, &base.join(name))
+            {
+                return Some(module_binding(child));
+            }
+            rust_file(files, path, &base)?
+        }
+        "py" => {
+            let rest = module.trim_start_matches('.');
+            let dots = module.len() - rest.len();
+            let mut base = if dots == 0 {
+                PathBuf::new()
+            } else {
+                path.parent()?.to_owned()
+            };
+            for _ in 1..dots {
+                if !base.pop() {
+                    return None;
+                }
+            }
+            if !rest.is_empty() {
+                base.push(rest.replace('.', "/"));
+            }
+            let py = |p: &Path| one(files, [p.with_extension("py"), p.join("__init__.py")]);
+            if name != "*"
+                && let Some(child) = py(&base.join(name))
+            {
+                return Some(module_binding(child));
+            }
+            py(&base)?
+        }
+        _ => javascript(files, path, module)?,
+    };
+    Some(Binding {
+        file,
+        original: name.into(),
+    })
+}
+
+impl Resolver {
+    pub fn load(db: &Connection, project: &str) -> Result<Self> {
+        let files: Files = db
+            .prepare("SELECT path,id FROM code_file WHERE project=?")?
+            .query_map([project], |r| {
+                Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut bindings: HashMap<i64, HashMap<String, Option<Binding>>> = HashMap::new();
+        let mut stmt = db.prepare(
+            "SELECT i.rowid,i.file,f.path,i.local,i.module,i.original,i.target
+            FROM code_import i JOIN code_file f ON f.id=i.file WHERE f.project=?",
+        )?;
+        let mut rows = stmt.query([project])?;
+        let mut updates = vec![];
+        while let Some(row) = rows.next()? {
+            let file = row.get(1)?;
+            let module = row.get_ref(4)?.as_str()?;
+            let original = row.get_ref(5)?.as_str()?;
+            let value = if module.is_empty() {
+                Some(Binding {
+                    file,
+                    original: original.into(),
+                })
+            } else {
+                binding(
+                    &files,
+                    Path::new(row.get_ref(2)?.as_str()?),
+                    module,
+                    original,
+                )
+            };
+            let target = value.as_ref().map(|b| b.file).filter(|id| *id != file);
+            if target != row.get(6)? {
+                updates.push((row.get::<_, i64>(0)?, target));
+            }
+            // A wildcard supplies a file edge, never a binding for a dynamic receiver.
+            if row.get_ref(3)?.as_str()? == "*" {
+                continue;
+            }
+            bindings
+                .entry(file)
+                .or_default()
+                .entry(row.get(3)?)
+                .and_modify(|old| {
+                    if old != &value {
+                        *old = None
+                    }
+                })
+                .or_insert(value);
+        }
+        drop(rows);
+        let mut update = db.prepare("UPDATE code_import SET target=? WHERE rowid=?")?;
+        for (id, target) in updates {
+            update.execute(params![target, id])?;
+        }
+        Ok(Self { files, bindings })
+    }
+
+    fn imported(&self, file: i64, name: &str) -> Option<&Binding> {
+        self.bindings.get(&file)?.get(name)?.as_ref()
+    }
+
+    /// Rust permits an impl in a different module from the struct. Require
+    /// a matching import in the impl file rather than guessing by type name.
+    pub fn implements(&self, file: i64, target: &Target) -> bool {
+        self.imported(file, &target.owner)
+            .is_some_and(|binding| binding.file == target.file && binding.original == target.owner)
+    }
+
+    // No binding permits the existing heuristic. An explicit but unresolved
+    // import blocks fallback, including after its target is removed.
+    pub fn lookup(&self, file: i64, path: &str, receiver: &str, name: &str) -> Lookup {
+        let local = if receiver.is_empty() { name } else { receiver };
+        if let Some(slot) = self.bindings.get(&file).and_then(|m| m.get(local)) {
+            let Some(b) = slot else {
+                return Lookup::Missing;
+            };
+            // Follow a single named Rust forwarding import, as in a
+            // library root exposing a type declared in another module.
+            let b = if path.ends_with(".rs") && b.original != "*" {
+                self.imported(b.file, &b.original).unwrap_or(b)
+            } else {
+                b
+            };
+            let mut original = b.original.as_str();
+            if original == "default" {
+                let Some(Some(default)) = self.bindings.get(&b.file).and_then(|m| m.get("default"))
+                else {
+                    return Lookup::Missing;
+                };
+                original = &default.original;
+            }
+            let (symbol, owner) = if receiver.is_empty() {
+                (original, "")
+            } else if original == "*" {
+                (name, "")
+            } else {
+                (name, original)
+            };
+            return Lookup::Bound(Target {
+                file: b.file,
+                name: symbol.into(),
+                owner: owner.into(),
+            });
+        }
+        if path.ends_with(".rs")
+            && (receiver.contains("::") || matches!(receiver, "super" | "crate"))
+        {
+            if let Some((alias, owner)) = receiver.split_once("::")
+                && let Some(binding) = self.imported(file, alias)
+                && binding.original == "*"
+                && !owner.contains("::")
+            {
+                return Lookup::Bound(Target {
+                    file: binding.file,
+                    name: name.into(),
+                    owner: owner.into(),
+                });
+            }
+            let path = Path::new(path);
+            if let Some(b) = binding(&self.files, path, receiver, "*") {
+                return Lookup::Bound(Target {
+                    file: b.file,
+                    name: name.into(),
+                    owner: String::new(),
+                });
+            }
+            if let Some((module, owner)) = receiver.rsplit_once("::")
+                && let Some(b) = binding(&self.files, path, module, "*")
+            {
+                return Lookup::Bound(Target {
+                    file: b.file,
+                    name: name.into(),
+                    owner: owner.into(),
+                });
+            }
+            return Lookup::Missing;
+        }
+        Lookup::Unbound
+    }
+}
+
+pub enum Lookup {
+    Unbound,
+    Missing,
+    Bound(Target),
+}

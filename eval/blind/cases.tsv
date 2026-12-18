@@ -1,0 +1,33 @@
+path	symbol	query	line
+desktop/src/studio/data.rs	open_connect	在打开连接对话框时，如果对话框已经存在会直接返回不做任何操作，这个防止重复打开的守卫逻辑是在哪里实现的？	610
+src/models.rs	catalog	Where is the logic that selects a default model from the catalog when no specific model name is requested, and how does it handle the case where the model list is empty?	85
+desktop/src/studio/theme.rs	search_box	命令面板中搜索框的圆角半径和高度是在哪里定义的，以及如何修改这些尺寸？	396
+desktop/src/studio/format.rs	project_label	Where is the logic that shortens a project's display label by progressively trimming leading path segments until the remaining suffix no longer collides with another project's path?	134
+web/app.js	labStart	在上下文实验室功能中，当用户进入该页面时，检索结果区域是如何被初始化为空状态的，而不是显示之前的历史搜索结果？	476
+src/web.rs	inbox_filters_and_summary_provenance_share_project_scope	What test verifies that inbox filters, summaries, and briefs are scoped to the project directory, such that opening the same database from a different working directory yields empty results and errors on detail lookups?	945
+src/domain.rs	infer	当一段文本同时包含多种类型的关键词时，这个分类函数会返回哪个类别，判断的优先级是按什么顺序决定的？	17
+src/store.rs	search	Where is the logic that transforms a user-provided search string into a format suitable for full-text matching before it gets passed as a query parameter?	301
+web/library.js	refreshLibrary	刷新项目库时，当项目处于离线状态或设置了同步间隔，界面上会分别显示什么样的提示文字？	52
+web/chat.js	formatAnswer	Where is the logic that splits text on fenced code block delimiters and wraps the odd-indexed segments in preformatted tags while applying inline markup transformations only to the non-code segments?	86
+src/web/chat_dock.rs	new	聊天面板的初始状态是如何根据一个布尔参数来决定是弹出还是最小化的？	88
+desktop/src/main.rs	set_panel	Where is the logic that handles a deferred request to open a specific item in the dock panel when the panel is first created, ensuring the request is consumed so it doesn't re-trigger on subsequent panel openings?	61
+src/embedding.rs	new	在创建嵌入向量时，如果传入的向量所有元素都为零，会发生什么情况？	23
+desktop/src/studio/memory.rs	stats_line	Where is the code that renders a summary line showing scan, filter, and deduplication counts from a run report, and how does it handle the case when the run data is not an object?	263
+desktop/src/studio/mod.rs	show_lab	当切换到实验页面时，如果任务输入框中已有内容会自动触发运行，这个逻辑是在哪个函数里实现的？	328
+src/reflection/decisions.rs	retained	Where is the logic that checks whether a note's claim and its alternative have completely disjoint sources, and how does that distinctness condition affect which peer pairs are considered valid matches?	46
+src/web/models.rs	reap	在管理多个子进程的服务编排器中，当某个子进程意外退出时，系统是如何检测并将其从活跃进程列表中移除，同时记录失败原因的？	236
+desktop/src/studio/dialog.rs	suggest_body	Where is the logic that toggles a source item between selected and deselected state when the user clicks on it in the suggestion dialog?	418
+scripts/check_mcp.py	client	在通过子进程与MCP服务器通信时，当发送不需要返回结果的请求和需要返回结果的请求时，代码是如何区分处理这两种情况的？	14
+src/retrieval.rs	load	Where is the logic that filters brief items to only include those that are either ranked or in an active state when loading summaries for a specific project?	106
+scripts/check_consolidation.py	check	当规则文件内容被修改后再次执行扫描，系统如何判断规则发生了变更并触发新的通知，而不是将其标记为未变更？	43
+src/reflection.rs	excerpt	"What is the logic that filters out short text excerpts differently depending on whether the role is ""assistant"" or ""user"", requiring certain keyword matches for assistant messages but using a longer minimum length threshold for user messages?"	58
+web/brief.js	startProject	当项目没有已导入记录且上次扫描结果为空时，界面上会显示什么标题和提示文案？	27
+web/settings.js	showUpdate	Where is the logic that shows a toast notification instead of rendering the full update dialog when the settings dialog is not open?	90
+desktop/src/native.rs	new	当项目标识为零时，聊天面板的工作区名称和记忆作用域分别会被设置成什么值？	46
+src/rerank.rs	english_documents	Where is the logic that verifies a cached translation hasn't become stale by comparing a stored hash against the current content, and also truncates the translation to a fixed character limit?	88
+desktop/src/studio/client.rs	decode	当本地工作台返回的JSON中包含特定的错误提示时，系统会将该错误信息替换为更友好的中文提示，这个转换逻辑是在哪个环节处理的？	48
+src/web/connect.rs	configuration_is_project_scoped_and_preserves_existing_files	Where is the logic that ensures a setup operation fails with an error when the target configuration file already exists with user-modified content, rather than overwriting it?	99
+desktop/src/studio/inbox.rs	match_row	在渲染搜索结果行时，当条目处于待处理状态且用户点击试算按钮后，系统如何处理已试算和未试算条目之间的切换逻辑？	497
+src/mcp.rs	update	Where is the logic that creates a replacement proposal while preserving the original proposal's kind, topic, and validity deadline from the existing memory entry?	143
+desktop/src/update.rs	version	版本号解析时，为什么在已经对每个部分做了数字解析之后，还需要额外检查整个字符串只包含ASCII数字和点号字符？	21
+src/web/context.rs	recall_and_personal_pins_follow_current_visibility	What happens when you try to pin a memory that has not been approved, and how does the system enforce visibility rules across recall, personal, and cross-project scopes including expiration of time-limited proposals?	109

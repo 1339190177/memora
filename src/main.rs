@@ -49,6 +49,10 @@ enum Command {
         #[arg(long)]
         embed: bool,
     },
+    /// Inspect incoming and outgoing imports for a project-relative file.
+    CodeDeps {
+        path: String,
+    },
     /// Find definitions, call sites and optional local conversation evidence.
     Code {
         query: String,
@@ -222,6 +226,7 @@ fn main() -> Result<()> {
             output(center.scan(&home, archives, now())?)?;
             std::thread::sleep(Duration::from_secs(seconds));
         },
+        Command::CodeDeps { path } => output(center.engine().code_index().dependencies(&path)?),
         Command::CodeIndex { embed } => {
             let engine = center.engine();
             let index = engine.code_index();
