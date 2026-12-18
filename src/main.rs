@@ -15,6 +15,12 @@ enum RerankMode {
     Laya,
     /// R2 with one adaptive graph expansion.
     Gar,
+    /// Fuse Chinese and local English retrieval without a hosted model.
+    #[cfg(feature = "jev")]
+    Bilingual,
+    /// Send uncertain queries and code excerpts to TypeSafe for Noul scoring.
+    #[cfg(feature = "jev")]
+    Jev,
 }
 
 #[derive(Parser)]
@@ -280,7 +286,19 @@ fn main() -> Result<()> {
             output(if refine {
                 engine.code_refined(&query, options, t)?
             } else if let Some(mode) = rerank {
+                #[cfg(feature = "jev")]
+                if matches!(mode, RerankMode::Bilingual | RerankMode::Jev) {
+                    return output(memora::jev::search(
+                        &engine,
+                        &query,
+                        options,
+                        t,
+                        matches!(mode, RerankMode::Jev),
+                    )?);
+                }
                 let policy = match mode {
+                    #[cfg(feature = "jev")]
+                    RerankMode::Bilingual | RerankMode::Jev => unreachable!(),
                     RerankMode::Always => memora::code::RerankPolicy::Always,
                     RerankMode::Laya => memora::code::RerankPolicy::Laya,
                     RerankMode::Gar => memora::code::RerankPolicy::Gar,

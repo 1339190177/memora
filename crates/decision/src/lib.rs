@@ -15,6 +15,7 @@ pub enum Decision {
 pub struct DecisionLoop {
     head: Vec<f32>,
     expand: bool,
+    wide: bool,
     done: bool,
 }
 
@@ -23,7 +24,16 @@ impl DecisionLoop {
         Self {
             head: Vec::new(),
             expand,
+            wide: false,
             done: false,
+        }
+    }
+
+    /// For Noul, consult the next window only when all head scores are weak.
+    pub fn noul() -> Self {
+        Self {
+            wide: true,
+            ..Self::new(true)
         }
     }
 
@@ -34,7 +44,7 @@ impl DecisionLoop {
         }
         self.done = true;
         let first = self.head.is_empty();
-        let limit = if first { WINDOW } else { FRONTIER };
+        let limit = if first || self.wide { WINDOW } else { FRONTIER };
         if scores.is_empty()
             || scores.len() > limit
             || scores.iter().any(|p| !(0.0..=1.0).contains(p))
@@ -47,7 +57,12 @@ impl DecisionLoop {
             seeds.sort_by(|&i, &j| scores[j].total_cmp(&scores[i]));
             let best = scores[seeds[0]];
             let margin = best - seeds.get(1).map_or(0., |&i| scores[i]);
-            if self.expand && !(best >= 0.75 && margin >= 0.25) {
+            let uncertain = if self.wide {
+                best < 0.35
+            } else {
+                !(best >= 0.75 && margin >= 0.25)
+            };
+            if self.expand && uncertain {
                 self.done = false;
                 seeds.truncate(3);
                 return Decision::Expand(seeds);

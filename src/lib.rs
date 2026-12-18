@@ -40,6 +40,8 @@ impl Center {
     }
 }
 
+#[cfg(feature = "jev")]
+pub mod jev;
 #[cfg(feature = "web")]
 pub mod web;
 

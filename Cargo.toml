@@ -11,6 +11,7 @@ license = "MIT"
 publish = false
 
 [features]
+jev = ["cli","web","dep:ureq","dep:memora-decision"]
 default = ["cli","web"]
 web = ["code","dep:tempfile","dep:agent-client-protocol","dep:tokio","dep:tiny_http","dep:getrandom","local-model"]
 local-model = ["memora-context/local-model"]
@@ -22,6 +23,8 @@ name = "memora"
 required-features = ["cli"]
 
 [dependencies]
+ureq = { version="3.5", default-features=false, features=["json","rustls"], optional=true }
+memora-decision = { path = "crates/decision", optional=true }
 memora-memory = { path = "crates/memory" }
 memora-context = { path = "crates/context" }
 tempfile = {version="3", optional=true}

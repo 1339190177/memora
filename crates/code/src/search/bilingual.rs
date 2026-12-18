@@ -76,6 +76,8 @@ impl CodeIndex<'_> {
             ))
         });
         hits.truncate(limit);
+        // Subsequent decisions must recheck files from BOTH retrieval passes.
+        original.checked.extend(translated.checked);
         original.hits = hits;
         original.stale.extend(translated.stale);
         original.stale.sort();

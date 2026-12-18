@@ -6,6 +6,8 @@ mod chat_dock;
 mod connect;
 mod context;
 mod indexing;
+#[cfg(feature = "jev")]
+pub(crate) use indexing::translate::Translator;
 mod library;
 pub mod models;
 pub mod native;

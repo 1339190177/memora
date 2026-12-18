@@ -1,5 +1,4 @@
-//! Optional, local CPU translation. Only an explicit pair of absolute paths
-//! enables it. Never send paths, source, or memory to the translation worker.
+//! Local CPU translation of the query only. The workbench requires explicit paths.
 use crate::code::CodeResults;
 use std::{
     io::{BufRead, BufReader, Write},
@@ -37,6 +36,31 @@ impl Translator {
     pub fn configured() -> Option<Self> {
         let exe = PathBuf::from(std::env::var_os("MEMORA_MT_PYTHON")?);
         let model = PathBuf::from(std::env::var_os("MEMORA_MT_ZH_EN")?);
+        Self::open(exe, model)
+    }
+
+    #[cfg(feature = "jev")]
+    pub(crate) fn cli(text: &str) -> Option<(Self, Ticket)> {
+        if !text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+            || text.len() > 1024
+            || memora_memory::sensitive(text)
+        {
+            return None;
+        }
+        let mut worker = if std::env::var_os("MEMORA_MT_PYTHON").is_some()
+            || std::env::var_os("MEMORA_MT_ZH_EN").is_some()
+        {
+            Self::configured()?
+        } else {
+            let cache = PathBuf::from(std::env::var_os("HOME")?).join(".cache/memora");
+            Self::open(cache.join("mt-venv/bin/python"), cache.join("mt"))?
+        };
+        // A one-shot process pays interpreter and model startup.
+        let ticket = worker.submit(text, Duration::from_millis(1200))?;
+        Some((worker, ticket))
+    }
+
+    fn open(exe: PathBuf, model: PathBuf) -> Option<Self> {
         if !exe.is_absolute()
             || !exe.is_file()
             || !model.is_absolute()
@@ -92,6 +116,9 @@ impl Translator {
         self.pending = None;
     }
     pub fn start(&mut self, text: &str) -> Option<Ticket> {
+        self.submit(text, BUDGET)
+    }
+    fn submit(&mut self, text: &str, budget: Duration) -> Option<Ticket> {
         self.cancel();
         if text.len() > 1024
             || !text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
@@ -101,7 +128,7 @@ impl Translator {
             return None;
         }
         let (reply, message) = mpsc::channel();
-        let until = Instant::now() + BUDGET;
+        let until = Instant::now() + budget;
         self.tx
             .try_send(Task {
                 text: text.into(),
@@ -125,6 +152,10 @@ impl Translator {
             return None;
         }
         let (_, _, ticket, first, limit) = self.pending.take()?;
+        let until = ticket.until;
+        Some((Self::receive(ticket)?, first, limit, until))
+    }
+    pub(crate) fn receive(ticket: Ticket) -> Option<String> {
         let left = ticket.until.checked_duration_since(Instant::now())?;
         // Leave room for the independent lexical pass and visibility check.
         let text = ticket
@@ -134,6 +165,6 @@ impl Translator {
         if text.trim().is_empty() || text.len() > 1024 || memora_memory::sensitive(&text) {
             return None;
         }
-        Some((text, first, limit, ticket.until))
+        Some(text)
     }
 }
