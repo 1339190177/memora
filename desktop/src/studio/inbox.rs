@@ -4,10 +4,11 @@ use super::theme::{self, Btn, Palette};
 use super::{Page, Studio, StudioEvent};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, px, rgba,
+    Styled, Window, div, linear_color_stop, linear_gradient, px, rgba,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::slider::Slider;
 use serde_json::Value;
 
 const KINDS: &[(&str, &str)] = &[
@@ -51,7 +52,7 @@ impl Studio {
                             })),
                     )
                     .child(
-                        theme::button("filters", "筛选", if self.filters { Btn::Secondary } else { Btn::Ghost }, p)
+                        theme::icon_button("filters", "filter", "筛选", if self.filters { Btn::Secondary } else { Btn::Ghost }, p)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.filters = !this.filters;
                                 cx.notify();
@@ -60,63 +61,53 @@ impl Studio {
             )
             .child(theme::search_field(&self.search, "search", p));
         if self.filters {
-            let mut kinds = theme::h(4.).flex_wrap().child(
-                theme::chip("kind-all", "全部类型", self.kind_filter.is_empty(), p).on_click(cx.listener(|this, _, _, cx| {
-                    this.kind_filter.clear();
-                    this.offset = 0;
-                    this.load_inbox(None, cx);
-                })),
-            );
-            for (kind, label) in KINDS {
-                let selected = self.kind_filter == *kind;
-                let value = (*kind).to_string();
-                kinds = kinds.child(theme::chip(format!("kind-{kind}"), *label, selected, p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.kind_filter = value.clone();
-                    this.offset = 0;
-                    this.load_inbox(None, cx);
-                })));
-            }
-            let mut sources = theme::h(4.).flex_wrap().child(
-                theme::chip("source-all", "全部来源", self.source_filter.is_empty(), p).on_click(cx.listener(|this, _, _, cx| {
-                    this.source_filter.clear();
-                    this.offset = 0;
-                    this.load_inbox(None, cx);
-                })),
-            );
-            for source in self.sources.clone() {
+            let kind_label = KINDS
+                .iter()
+                .find(|(kind, _)| *kind == self.kind_filter)
+                .map(|(_, label)| *label)
+                .unwrap_or("全部类型");
+            let source_label = if self.source_filter.is_empty() {
+                "全部来源".to_string()
+            } else {
+                format::agent(&self.source_filter)
+            };
+            let mut kind_options = vec![(String::new(), "全部类型".to_string())];
+            kind_options.extend(KINDS.iter().map(|(kind, label)| (kind.to_string(), label.to_string())));
+            let mut source_options = vec![(String::new(), "全部来源".to_string())];
+            for source in &self.sources {
                 let agent = source[0].as_str().unwrap_or("").to_string();
-                if agent.is_empty() {
-                    continue;
+                if !agent.is_empty() {
+                    source_options.push((agent.clone(), format::agent(&agent)));
                 }
-                let selected = self.source_filter == agent;
-                let value = agent.clone();
-                sources = sources.child(theme::chip(format!("source-{agent}"), format::agent(&agent), selected, p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.source_filter = value.clone();
-                    this.offset = 0;
-                    this.load_inbox(None, cx);
-                })));
             }
-            list = list.child(kinds).child(sources);
+            list = list.child(
+                theme::h(8.)
+                    .child(self.menu_select("source", source_label, source_options, p, cx))
+                    .child(self.menu_select("kind", kind_label.to_string(), kind_options, p, cx)),
+            );
         }
         let mut states = theme::h(4.).flex_wrap();
         for (value, label) in [("pending", "未采纳"), ("active", "已采纳")] {
             let selected = state == value;
             let next = value.to_string();
             states = states.child(theme::chip(format!("state-{value}"), label, selected, p).on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
                 this.inbox_state = next.clone();
                 this.offset = 0;
                 this.load_inbox(None, cx);
             })));
         }
-        for (value, label) in MORE_STATES {
-            let selected = self.inbox_state == *value && !value.is_empty() || (*value).is_empty() && !matches!(self.inbox_state.as_str(), "pending" | "active");
-            let next = (*value).to_string();
-            states = states.child(theme::chip(format!("more-{label}"), *label, selected, p).on_click(cx.listener(move |this, _, _, cx| {
-                this.inbox_state = next.clone();
-                this.offset = 0;
-                this.load_inbox(None, cx);
-            })));
-        }
+        let more_label = MORE_STATES
+            .iter()
+            .find(|(value, _)| *value == self.inbox_state)
+            .map(|(_, label)| *label)
+            .filter(|_| !matches!(self.inbox_state.as_str(), "pending" | "active"))
+            .unwrap_or("更多状态");
+        let more_options = MORE_STATES
+            .iter()
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+            .collect();
+        states = states.child(self.menu_select("state", more_label.to_string(), more_options, p, cx));
         list = list.child(states);
         if multiple {
             let items = self.items.clone();
@@ -181,6 +172,57 @@ impl Studio {
             .when(show_list, |row| row.child(list))
             .when(show_detail, |row| row.child(detail))
             .into_any_element()
+    }
+
+    fn menu_select(
+        &mut self,
+        id: &'static str,
+        current: String,
+        options: Vec<(String, String)>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let open = self.menu == Some(id);
+        let mut menu = theme::v(2.)
+            .mt(px(4.))
+            .p(px(6.))
+            .rounded(px(12.))
+            .bg(p.sheet())
+            .border_1()
+            .border_color(p.edge())
+            .shadow_md();
+        for (index, (value, label)) in options.into_iter().enumerate() {
+            let menu_id = id;
+            let chosen = value.clone();
+            menu = menu.child(
+                div()
+                    .id(format!("{id}-{index}"))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        match menu_id {
+                            "kind" => this.kind_filter = chosen.clone(),
+                            "source" => this.source_filter = chosen.clone(),
+                            _ => this.inbox_state = chosen.clone(),
+                        }
+                        this.offset = 0;
+                        this.load_inbox(None, cx);
+                    }))
+                    .child(label),
+            );
+        }
+        theme::v(0.).child(
+            theme::button(format!("menu-{id}"), current, if open { Btn::Secondary } else { Btn::Ghost }, p)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = if this.menu == Some(id) { None } else { Some(id) };
+                    cx.notify();
+                })),
+        )
+        .when(open, |column| column.child(menu))
     }
 
     fn empty_queue(&mut self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -294,31 +336,46 @@ impl Studio {
         let copy = content.clone();
         let mut body = theme::v(12.)
             .child(
-                theme::h(8.)
-                    .when(self.reading, |row| {
-                        row.child(theme::button("detail-back", "返回列表", Btn::Ghost, p).on_click(cx.listener(|this, _, _, cx| {
-                            this.reading = false;
-                            cx.notify();
-                        })))
-                    })
-                    .child(theme::badge(&state, format::state(&state), p))
-                    .child(theme::muted(format!("#{id}"), p)),
+                div()
+                    .relative()
+                    .overflow_hidden()
+                    .rounded(px(18.))
+                    .p(px(16.))
+                    .bg(linear_wash(p))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(0.))
+                            .right(px(0.))
+                            .child(theme::orbit(id)),
+                    )
+                    .child(
+                        theme::v(8.)
+                            .child(theme::badge(&state, format::state(&state), p))
+                            .child(theme::heading(format::kind(kind), 28., p))
+                            .child(theme::muted(
+                                format!(
+                                    "{}{} · {} 收录",
+                                    format::agent(&first),
+                                    if names.len() > 1 { format!(" 等 {} 个来源", names.len()) } else { String::new() },
+                                    format::when(&memory["observed_at"], false)
+                                ),
+                                p,
+                            )),
+                    ),
             )
-            .child(theme::heading(format::kind(kind), 26., p))
-            .child(theme::muted(
-                format!(
-                    "{}{} · {} 收录",
-                    format::agent(&first),
-                    if names.len() > 1 { format!(" 等 {} 个来源", names.len()) } else { String::new() },
-                    format::when(&memory["observed_at"], false)
-                ),
-                p,
-            ))
+            .when(self.reading, |column| {
+                column.child(theme::button("detail-back", "返回列表", Btn::Ghost, p).on_click(cx.listener(|this, _, _, cx| {
+                    this.reading = false;
+                    cx.notify();
+                })))
+            })
             .child(
                 theme::h(8.)
                     .child(theme::heading(if summary { "提炼摘要" } else { "记忆内容" }, 16., p).flex_1())
-                    .child(theme::button(format!("ask-{id}"), "追问", Btn::Ghost, p).on_click(cx.listener(move |_, _, _, cx| cx.emit(StudioEvent::Ask(id)))))
-                    .child(theme::button(format!("copy-{id}"), "复制", Btn::Ghost, p).on_click(cx.listener(move |this, _, _, cx| this.copy_text(&copy, cx)))),
+                    .child(theme::muted(format!("#{id}"), p))
+                    .child(theme::icon_button(format!("ask-{id}"), "star", "追问", Btn::Ghost, p).on_click(cx.listener(move |_, _, _, cx| cx.emit(StudioEvent::Ask(id)))))
+                    .child(theme::icon_button(format!("copy-{id}"), "copy", "复制", Btn::Ghost, p).on_click(cx.listener(move |this, _, _, cx| this.copy_text(&copy, cx)))),
             )
             .child(div().child(content));
         if let Some(topic) = memory["topic"].as_str() {
@@ -409,24 +466,6 @@ impl Studio {
         let show_matches = !narrow || !self.lab_reading;
         let show_result = !narrow || self.lab_reading;
         let budget = self.budget(cx);
-        let mut bars = theme::h(2.).flex_wrap();
-        for index in 0..48 {
-            let value = ((index + 1) * 32768 / 48).max(1);
-            let used = budget as f32 / 32768. * 48. > index as f32;
-            bars = bars.child(
-                div()
-                    .id(format!("budget-{index}"))
-                    .w(px(8.))
-                    .h(px(18.))
-                    .rounded(px(3.))
-                    .cursor_pointer()
-                    .bg(if used { p.accent() } else { p.line() })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.budget_input.update(cx, |state, cx| state.set_value(value.to_string(), window, cx));
-                        this.queue_lab(false, cx);
-                    })),
-            );
-        }
         let lab = self.lab.clone();
         let mut matches = theme::v(8.);
         let results = lab["results"].as_array().cloned().unwrap_or_default();
@@ -475,7 +514,7 @@ impl Studio {
                     .child(div().w(px(96.)).child(theme::search_box(&self.budget_input, "filter", p)))
                     .child(theme::muted("B", p)),
             )
-            .child(bars)
+            .child(Slider::new(&self.budget_slider))
             .child(
                 theme::button("run-lab", "模拟召回", Btn::Primary, p).on_click(cx.listener(|this, _, _, cx| {
                     if !this.task.read(cx).value().trim().is_empty() {
@@ -560,7 +599,13 @@ impl Studio {
                 .flex_1()
                 .p(px(20.))
                 .child(theme::badge("active", "上下文实验室", p))
-                .child(theme::heading("上下文预览", 26., p))
+                .child(
+                    div()
+                        .relative()
+                        .overflow_hidden()
+                        .child(div().absolute().top(px(0.)).right(px(0.)).child(theme::orbit(3)))
+                        .child(theme::heading("上下文预览", 26., p)),
+                )
                 .child(theme::muted("与 MCP 共用召回规则", p))
                 .child(theme::empty("flask", "哪些记忆会被带入任务？", "输入任务或关键词，查看已采纳的内容。也可以勾选待审记忆进行试算，不会改变审核状态。", p));
         }
@@ -595,7 +640,13 @@ impl Studio {
                                     cx.notify();
                                 })))
                             }).child(theme::badge(if preview { "pending" } else { "active" }, if preview { "假设采纳 · 仅本次预览" } else { "当前 MCP 结果" }, p)))
-                            .child(theme::heading("上下文预览", 26., p))
+                            .child(
+                                div()
+                                    .relative()
+                                    .overflow_hidden()
+                                    .child(div().absolute().top(px(0.)).right(px(0.)).child(theme::orbit(10)))
+                                    .child(theme::heading("上下文预览", 26., p)),
+                            )
                             .child(theme::muted(format!("选入 {selected} 条 · 超出预算 {over} 条"), p))
                             .child(theme::h(8.).child(theme::heading("预算使用", 16., p).flex_1()).child(theme::muted(format!("{} / {} B", format::comma(bytes), format::comma(budget as i64)), p)))
                             .child(meter)
@@ -620,4 +671,12 @@ impl Studio {
                     ),
             )
     }
+}
+
+fn linear_wash(p: Palette) -> gpui_kit::Background {
+    linear_gradient(
+        115.,
+        linear_color_stop(rgba(0x00000000), 0.1),
+        linear_color_stop(rgba(if p.dark { 0x115f6844 } else { 0x6ce6cd40 }), 1.),
+    )
 }

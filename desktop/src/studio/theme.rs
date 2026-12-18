@@ -1,7 +1,7 @@
 //! Colors, icons and controls taken from the browser workbench stylesheet.
 use gpui_kit::{
-    AnyElement, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Stateful, Styled, div, px,
-    rgba, svg, FontWeight,
+    AnyElement, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Stateful, Styled, div,
+    linear_color_stop, linear_gradient, px, rgba, svg, FontWeight,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::InteractiveElement;
@@ -78,6 +78,7 @@ impl Palette {
     pub fn danger(self) -> Hsla {
         self.c(0xab424eff, 0xff999fff)
     }
+    #[allow(dead_code)]
     pub fn action(self) -> Hsla {
         self.c(0x007383ff, 0x0c8f96ff)
     }
@@ -95,6 +96,31 @@ impl Palette {
     pub fn soft_hex(self) -> &'static str {
         if self.dark { "#a2b6cd" } else { "#687c90" }
     }
+}
+
+pub fn orbit(seed: i64) -> AnyElement {
+    let shift = seed.rem_euclid(5) as f32 * 18.;
+    let mut lines = String::new();
+    for index in 0..48 {
+        let t = index as f32 / 47.;
+        let turn = t * 6.28;
+        lines.push_str(&format!(
+            r#"<ellipse rx="{:.1}" ry="{:.1}" transform="translate({:.1} {:.1}) rotate({:.1})"/>"#,
+            85. + 18. * turn.sin(),
+            28. + 16. * turn.cos(),
+            260. + 22. * turn.cos(),
+            88. + 19. * turn.sin(),
+            index as f32 * 2.7 + shift,
+        ));
+    }
+    let data = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="50 0 350 180"><defs><linearGradient id="prism" gradientUnits="userSpaceOnUse" x1="-80" y1="-40" x2="94" y2="36"><stop stop-color="#009997"/><stop offset=".35" stop-color="#00cacf"/><stop offset=".65" stop-color="#6596ef"/><stop offset="1" stop-color="#945eea"/></linearGradient></defs><g fill="none" stroke="url(#prism)" stroke-width="1.24" opacity=".74" transform="translate(50 17) scale(.80)">{lines}</g></svg>"##
+    );
+    svg()
+        .data(data.as_bytes())
+        .w(px(280.))
+        .h(px(150.))
+        .into_any_element()
 }
 
 pub fn icon(name: &str, color: &str, size: f32) -> AnyElement {
@@ -228,7 +254,14 @@ fn control(
         .text_size(px(14.))
         .cursor_pointer();
     el = match kind {
-        Btn::Primary => el.bg(p.action()).text_color(rgba(0xffffffff)),
+        Btn::Primary => el
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(rgba(0x009d9eff), 0.),
+                linear_color_stop(rgba(0x00687bff), 1.),
+            ))
+            .text_color(rgba(0xffffffff))
+            .shadow_md(),
         Btn::Secondary => el.bg(p.surface()).border(px(1.)).border_color(p.line()).text_color(p.strong()),
         Btn::Danger => el.text_color(p.danger()),
         Btn::Quiet => el.text_color(p.strong()),

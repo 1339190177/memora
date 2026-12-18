@@ -1,7 +1,7 @@
 //! Project memory. Copy follows `web/brief.js`.
 use super::format;
 use super::theme::{self, Btn, Palette};
-use super::Studio;
+use super::{Studio, StudioEvent};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, Window, div, px, rgba,
@@ -147,6 +147,17 @@ impl Studio {
             self.shelf_pages(&groups, p, window, cx)
         };
         let (head, accent, caption) = self.book_head(&groups, &run, records);
+        let batch: Vec<i64> = if self.shelf == "pending" {
+            groups
+                .pending
+                .iter()
+                .filter(|note| note["ranked"].as_bool().unwrap_or(false))
+                .filter_map(|note| note["memory"]["id"].as_i64())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let marked = self.marked.len();
         let progress = self.progress.clone();
         div()
             .flex()
@@ -198,7 +209,42 @@ impl Studio {
                             .px(px(14.))
                             .py(px(8.))
                             .child(pages),
-                    ),
+                    )
+                    .when(!batch.is_empty(), |pane| {
+                        let ids = batch.clone();
+                        pane.child(
+                            div()
+                                .px(px(20.))
+                                .py(px(14.))
+                                .border_t(px(1.))
+                                .border_color(p.line())
+                                .bg(p.hover())
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    theme::button("pick-all", "全选建议", Btn::Ghost, p).on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.marked.len() == ids.len() {
+                                            this.marked.clear();
+                                        } else {
+                                            this.marked = ids.clone();
+                                        }
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    theme::icon_button("adopt-selected", "check", format!("采纳所选{}", if marked == 0 { String::new() } else { format!(" · {marked}") }), Btn::Primary, p)
+                                        .when(marked == 0, |button| button.opacity(0.45))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if !this.marked.is_empty() {
+                                                let ids = this.marked.clone();
+                                                this.adopt(ids, cx);
+                                            }
+                                        })),
+                                ),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -620,33 +666,6 @@ impl Studio {
             for note in notes {
                 page = page.child(self.note_card(note, false, p, window, cx));
             }
-            if self.shelf == "pending" && notes.iter().any(|note| note["ranked"].as_bool().unwrap_or(false)) {
-                let marked = self.marked.len();
-                let ids: Vec<i64> = notes.iter().filter(|note| note["ranked"].as_bool().unwrap_or(false)).filter_map(|note| note["memory"]["id"].as_i64()).collect();
-                page = page.child(
-                    theme::h(8.)
-                        .child(
-                            theme::button("pick-all", "全选建议", Btn::Ghost, p).on_click(cx.listener(move |this, _, _, cx| {
-                                if this.marked.len() == ids.len() {
-                                    this.marked.clear();
-                                } else {
-                                    this.marked = ids.clone();
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            theme::button("adopt-selected", format!("采纳所选{}", if marked == 0 { String::new() } else { format!(" · {marked}") }), Btn::Primary, p)
-                                .when(marked == 0, |button| button.opacity(0.45))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.marked.is_empty() {
-                                        let ids = this.marked.clone();
-                                        this.adopt(ids, cx);
-                                    }
-                                })),
-                        ),
-                );
-            }
         }
         page
     }
@@ -708,14 +727,18 @@ impl Studio {
             )
             .child(div().text_color(p.text()).child(content));
         let mut tools = theme::h(6.).flex_wrap();
+        tools = tools.child(
+            theme::icon_button(format!("ask-note-{id}"), "star", "追问", Btn::Ghost, p)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(StudioEvent::Ask(id)))),
+        );
         if !sources.is_empty() {
             tools = tools.child(
-                theme::button(format!("cite-{id}"), format!("{} 条出处", sources.len()), Btn::Ghost, p)
+                theme::icon_button(format!("cite-{id}"), "right", format!("{} 条出处", sources.len()), Btn::Ghost, p)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_quotes(id, cx))),
             );
         } else {
             tools = tools.child(
-                theme::button(format!("jump-{id}"), "查看来源", Btn::Ghost, p)
+                theme::icon_button(format!("jump-{id}"), "right", "查看来源", Btn::Ghost, p)
                     .on_click(cx.listener(move |this, _, _, cx| this.inspect(id, cx))),
             );
         }
@@ -723,7 +746,7 @@ impl Studio {
             tools = tools
                 .child(theme::button(format!("reject-{id}"), "忽略", Btn::Ghost, p).on_click(cx.listener(move |this, _, _, cx| this.review_one(id, "reject", cx))))
                 .child(theme::button(format!("edit-{id}"), "修改后采纳", Btn::Ghost, p).on_click(cx.listener(move |this, _, window, cx| this.edit_note(id, window, cx))))
-                .child(theme::button(format!("approve-{id}"), "采纳", Btn::Primary, p).on_click(cx.listener(move |this, _, _, cx| this.adopt(vec![id], cx))));
+                .child(theme::icon_button(format!("approve-{id}"), "check", "采纳", Btn::Primary, p).on_click(cx.listener(move |this, _, _, cx| this.adopt(vec![id], cx))));
         } else if pair && state == "pending" {
             let label = if replaces.is_some() { "替换现行规则" } else { "采纳这一条" };
             tools = tools.child(

@@ -13,6 +13,7 @@ use gpui_kit::{
     ImageFormat, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px, rgba,
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use memora::web::models::Models;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -118,6 +119,9 @@ pub struct Studio {
     multiple: bool,
     picked: Vec<i64>,
     filters: bool,
+    menu: Option<&'static str>,
+    pending_budget: Option<usize>,
+    pending_slider: Option<f32>,
     kind_filter: String,
     source_filter: String,
     reading: bool,
@@ -134,6 +138,7 @@ pub struct Studio {
     search: Entity<InputState>,
     task: Entity<TextareaState>,
     budget_input: Entity<InputState>,
+    budget_slider: Entity<SliderState>,
     draft: Entity<TextareaState>,
     chat_port: Entity<InputState>,
     model_id: Entity<InputState>,
@@ -157,6 +162,13 @@ impl Studio {
         let folder_filter = cx.new(|cx| InputState::new(window, cx).placeholder("查找项目…"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索记忆…"));
         let budget_input = cx.new(|cx| InputState::new(window, cx));
+        let budget_slider = cx.new(|_| {
+            SliderState::new()
+                .min(1.)
+                .max(32768.)
+                .step(1.)
+                .default_value(4096.)
+        });
         let chat_port = cx.new(|cx| InputState::new(window, cx));
         let model_id = cx.new(|cx| InputState::new(window, cx).placeholder("留空使用目录中的首个模型"));
         let embed_port = cx.new(|cx| InputState::new(window, cx));
@@ -197,7 +209,21 @@ impl Studio {
         .detach();
         cx.subscribe(&budget_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                let next = this.budget(cx) as f32;
+                if (this.budget_slider.read(cx).value().start() - next).abs() > 0.5 {
+                    this.pending_slider = Some(next);
+                }
                 this.queue_lab(false, cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&budget_slider, |this, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(SliderValue::Single(value)) = event {
+                let next = value.round().clamp(1., 32768.) as usize;
+                if this.budget(cx) != next {
+                    this.pending_budget = Some(next);
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -252,6 +278,9 @@ impl Studio {
             multiple: false,
             picked: Vec::new(),
             filters: false,
+            menu: None,
+            pending_budget: None,
+            pending_slider: None,
             kind_filter: String::new(),
             source_filter: String::new(),
             reading: false,
@@ -268,6 +297,7 @@ impl Studio {
             search,
             task,
             budget_input,
+            budget_slider,
             draft,
             chat_port,
             model_id,
@@ -622,6 +652,26 @@ impl Render for Studio {
                 _ => self.memory(narrow, window, cx),
             }
         };
+        let pending_budget = self.pending_budget.take();
+        let pending_slider = self.pending_slider.take();
+        if pending_budget.is_some() || pending_slider.is_some() {
+            let studio = cx.entity();
+            window.defer(cx, move |window, cx| {
+                let _ = studio.update(cx, |this, cx| {
+                    if let Some(value) = pending_budget {
+                        let text = value.to_string();
+                        if this.budget_input.read(cx).value().as_ref() != text {
+                            this.budget_input.update(cx, |state, cx| state.set_value(text, window, cx));
+                        }
+                    }
+                    if let Some(value) = pending_slider {
+                        if (this.budget_slider.read(cx).value().start() - value).abs() > 0.5 {
+                            this.budget_slider.update(cx, |state, cx| state.set_value(value, window, cx));
+                        }
+                    }
+                });
+            });
+        }
         let toast = self.toast_text.clone();
         let dialog = self.dialog.clone();
         div()
@@ -652,13 +702,25 @@ impl Render for Studio {
 
 impl Studio {
     fn backdrop(&self, p: Palette) -> impl IntoElement {
+        let orb = |color: u32, size: f32| {
+            div()
+                .absolute()
+                .size(px(size))
+                .rounded_full()
+                .bg(rgba(color))
+        };
         div()
             .absolute()
-            .top(px(-80.))
-            .left(px(-60.))
-            .size(px(520.))
-            .rounded_full()
-            .bg(rgba(if p.dark { 0x115f6844 } else { 0x8ee9df55 }))
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
+            .overflow_hidden()
+            .child(orb(if p.dark { 0x115f6855 } else { 0x8ee9df66 }, 560.).top(px(-120.)).left(px(-80.)))
+            .child(orb(if p.dark { 0x423f8750 } else { 0xb4bcff55 }, 460.).top(px(-40.)).right(px(-120.)))
+            .child(orb(if p.dark { 0x115f6844 } else { 0x8ee9df44 }, 520.).bottom(px(-160.)).left(px(280.)))
+            .child(orb(if p.dark { 0x16416455 } else { 0xb4e3ff66 }, 420.).bottom(px(-100.)).left(px(-80.)))
+            .child(orb(if p.dark { 0x543e5044 } else { 0xffe3c555 }, 480.).top(px(220.)).left(px(180.)))
     }
 
     fn toast_view(&self, text: String, _p: Palette) -> impl IntoElement {
