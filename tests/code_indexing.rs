@@ -896,3 +896,28 @@ fn gar_uses_verified_edges_and_rejects_a_changed_snapshot() -> Result<()> {
     assert!(index.frontier(&mut hits, &[0], 6).is_err());
     Ok(())
 }
+
+#[test]
+fn repeated_calls_on_one_line_share_a_single_graph_site() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("calls.rs"),
+        "fn start() { run(); run(); }\nfn run() {}\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    assert_eq!(
+        db.connection().query_row(
+            "SELECT count(*) FROM code_call WHERE name='run' AND line=1",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    Ok(())
+}
