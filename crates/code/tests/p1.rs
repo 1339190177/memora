@@ -7,6 +7,7 @@ fn project(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Connection)> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     for (name, src) in files {
+        fs::create_dir_all(root.join(name).parent().unwrap())?;
         fs::write(root.join(name), src)?;
     }
     for args in [vec!["init", "-q"], vec!["add", "."]] {
@@ -187,5 +188,53 @@ fn conflicting_servers_are_not_guessed() -> Result<()> {
     fs::remove_file(root.join("other.rs"))?;
     index.refresh()?;
     assert_eq!(index.search("preview", 8, false, &[])?.dispatches.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn dispatch_follows_only_tracked_local_path_dependencies() -> Result<()> {
+    let manifest = "[dependencies]\nnotes-core = { path = 'crates/core' }";
+    let lib = "use notes_core::storage as db; mod api;";
+    let api = RUST.replace("=> read()", "=> crate::db::read()");
+    let (tmp, db) = project(&[
+        ("bridge.js", BRIDGE),
+        ("view.js", "function preview(){post('read_note');}"),
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", lib),
+        ("src/api.rs", &api),
+        ("crates/core/src/lib.rs", "pub mod storage;"),
+        ("crates/core/src/storage.rs", "pub fn read(){}"),
+        ("crates/other/src/storage.rs", "pub fn read(){}"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let lookup = || index.search("preview", 8, false, &[]);
+    let hits = lookup()?;
+    let route = &hits.dispatches[0];
+    assert_eq!(route.implementation.path, "crates/core/src/storage.rs");
+    assert_eq!(
+        route.implementation.resolution.as_deref(),
+        Some("path_dependency")
+    );
+    for (path, changed, original) in [
+        ("Cargo.toml", "[dependencies]\nnotes-core='1'", manifest),
+        (
+            "Cargo.toml",
+            "[dependencies]\nnotes-core={path='../outside'}",
+            manifest,
+        ),
+        ("src/lib.rs", "mod api;", lib),
+    ] {
+        fs::write(root.join(path), changed)?;
+        let stale = lookup()?;
+        assert!(stale.dispatches.is_empty());
+        assert!(stale.stale.contains(&path.to_owned()));
+        assert_eq!(index.refresh()?.updated, 1);
+        assert!(lookup()?.dispatches.is_empty());
+        fs::write(root.join(path), original)?;
+        index.refresh()?;
+        assert_eq!(lookup()?.dispatches.len(), 1);
+    }
     Ok(())
 }

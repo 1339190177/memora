@@ -35,8 +35,8 @@ fn owner(name: &str) -> &str {
         .map_or("", |(scope, _)| scope.split('<').next().unwrap_or_default())
 }
 
-pub fn link(db: &Connection, project: &str) -> Result<()> {
-    let resolver = Resolver::load(db, project)?;
+pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) -> Result<()> {
+    let resolver = Resolver::load(db, project, paths)?;
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
     let mut stmt=db.prepare("SELECT s.id,s.file,s.name,s.qualified,f.path,s.kind FROM code_symbol s JOIN code_file f ON s.file=f.id
@@ -101,7 +101,9 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
             // Priority breaks resolution ties. Confidence only controls retrieval.
             let (strength, basis, confidence) = match receiver {
                 _ if matches!(&lookup,Lookup::Bound(t) if d.file==t.file && d.owner==t.owner) => {
-                    if bound.unwrap().imported {
+                    if bound.unwrap().manifest.is_some() {
+                        (8, "path_dependency", 0.85)
+                    } else if bound.unwrap().imported {
                         (8, "explicit_import", 1.0)
                     } else {
                         (8, "qualified_name", 0.95)
@@ -166,7 +168,8 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         let forwarded = link.and_then(|_| bound?.forwarded);
         let declared = bound
             .filter(|_| link.is_some_and(|l| l.1 == "imported_impl"))
-            .map(|t| t.file);
+            .map(|t| t.file)
+            .or_else(|| link.and_then(|_| bound?.manifest));
         if target != r.get(6)?
             || basis != r.get_ref(7)?.as_str_or_null()?
             || confidence != r.get(8)?

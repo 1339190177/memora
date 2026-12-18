@@ -119,25 +119,35 @@ impl<'a> CodeIndex<'a> {
             })?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         let mut report = Report::default();
+        let mut paths = resolve::PathDeps::default();
         for path in files.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             let Ok(path) = std::str::from_utf8(path) else {
                 report.skipped += 1;
                 continue;
             };
-            let Some(lang) = parse::grammar(Path::new(path)) else {
+            let lang = parse::grammar(Path::new(path));
+            if lang.is_none() && !Path::new(path).ends_with("Cargo.toml") {
                 continue;
             };
             let Some(src) = read(root, path)? else {
                 report.skipped += 1;
                 continue;
             };
+            // Only keep the digest of tracked manifests. Never index the
+            // contents in FTS or vectors, or run Cargo on the project.
+            if lang.is_none() {
+                paths.collect(Path::new(path), &src);
+            }
             let hash = digest(&src);
             let old = previous.remove(path);
             if old.as_ref() == Some(&hash) {
                 report.reused += 1;
                 continue;
             }
-            let (symbols, imports) = parse::extract(lang, &src)?;
+            let (symbols, imports) = match lang {
+                Some(lang) => parse::extract(lang, &src)?,
+                None => Default::default(),
+            };
             if old.is_some() {
                 tx.execute(
                     "DELETE FROM code_file WHERE project=? AND path=?",
@@ -242,7 +252,7 @@ impl<'a> CodeIndex<'a> {
             )?;
         }
         if report.updated > 0 || report.removed > 0 {
-            graph::link(&tx, self.project)?;
+            graph::link(&tx, self.project, &paths)?;
         }
         report.linked_imports=tx.query_row(
             "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file WHERE f.project=? AND i.target IS NOT NULL",
