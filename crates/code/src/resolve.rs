@@ -11,6 +11,8 @@ pub struct Target {
     pub file: i64,
     pub name: String,
     pub owner: String,
+    pub forwarded: Option<i64>,
+    pub imported: bool,
 }
 #[derive(PartialEq)]
 struct Binding {
@@ -242,6 +244,7 @@ impl Resolver {
             };
             // Follow a single named Rust forwarding import, as in a
             // library root exposing a type declared in another module.
+            let first = b.file;
             let b = if path.ends_with(".rs") && b.original != "*" {
                 self.imported(b.file, &b.original).unwrap_or(b)
             } else {
@@ -264,6 +267,8 @@ impl Resolver {
             };
             return Lookup::Bound(Target {
                 file: b.file,
+                forwarded: (first != b.file).then_some(first),
+                imported: true,
                 name: symbol.into(),
                 owner: owner.into(),
             });
@@ -277,6 +282,8 @@ impl Resolver {
                 && !owner.contains("::")
             {
                 return Lookup::Bound(Target {
+                    forwarded: None,
+                    imported: true,
                     file: binding.file,
                     name: name.into(),
                     owner: owner.into(),
@@ -285,6 +292,8 @@ impl Resolver {
             let path = Path::new(path);
             if let Some(b) = binding(&self.files, path, receiver, "*") {
                 return Lookup::Bound(Target {
+                    forwarded: None,
+                    imported: false,
                     file: b.file,
                     name: name.into(),
                     owner: String::new(),
@@ -294,6 +303,8 @@ impl Resolver {
                 && let Some(b) = binding(&self.files, path, module, "*")
             {
                 return Lookup::Bound(Target {
+                    forwarded: None,
+                    imported: false,
                     file: b.file,
                     name: name.into(),
                     owner: owner.into(),

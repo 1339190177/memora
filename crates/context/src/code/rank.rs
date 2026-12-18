@@ -102,6 +102,8 @@ mod tests {
                     start: id,
                     end: id,
                     call_line: None,
+                    resolution: None,
+                    confidence: None,
                 },
                 snippet: format!("  fn entry{id}() {{}}"),
                 snippet_start: id,

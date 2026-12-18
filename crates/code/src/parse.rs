@@ -21,6 +21,7 @@ pub struct Symbol {
     pub start: usize,
     pub end: usize,
     pub chunks: Vec<crate::chunk::Chunk>,
+    pub is_test: bool,
     pub calls: BTreeSet<Site>,
 }
 
@@ -151,7 +152,15 @@ pub fn extract(
                 start = prev;
             }
             let docs = src[start.start_byte()..node.start_byte()].trim();
+            let mut attr = node.prev_named_sibling();
+            let mut is_test = name.starts_with("test_") || name.ends_with("_test");
+            while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
+                let label = text(a, src).split(['(', ']']).next().unwrap_or("");
+                is_test |= label == "#[test" || label.ends_with("::test");
+                attr = a.prev_named_sibling();
+            }
             symbols.push(Symbol {
+                is_test,
                 name: name.into(),
                 qualified: owner.clone(),
                 kind,

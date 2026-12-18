@@ -1,0 +1,294 @@
+//! Score one hop from a frozen shortlist. All relevance signals come from
+//! the original search, never from previously propagated scores.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Intent {
+    Implementation,
+    Callers,
+    Impact,
+    Tests,
+    General,
+}
+
+impl Intent {
+    pub(super) fn detect(task: &str) -> Self {
+        let text = format!(
+            " {} ",
+            task.to_lowercase()
+                .replace(|c: char| c.is_ascii_punctuation(), " ")
+        );
+        let has = |words: &[&str]| words.iter().any(|s| text.contains(s));
+        if has(&[
+            "测试",
+            "用例",
+            " test ",
+            " tests ",
+            " testing ",
+            " regression ",
+        ]) {
+            Self::Tests
+        } else if has(&[
+            "影响",
+            "改动",
+            "波及",
+            " impact",
+            " affected",
+            " break ",
+            " depends on ",
+        ]) {
+            Self::Impact
+        } else if has(&[
+            "谁调用",
+            "调用方",
+            "哪些地方调用",
+            "哪里调用",
+            "调用者",
+            " caller",
+            " calls ",
+            " invokes ",
+            " used by ",
+            " uses ",
+            " called from ",
+        ]) {
+            Self::Callers
+        } else if has(&[
+            "实现",
+            "定义",
+            "逻辑",
+            "负责",
+            " implement",
+            " definition",
+            " defined",
+            " logic ",
+            " how ",
+        ]) {
+            Self::Implementation
+        } else {
+            Self::General
+        }
+    }
+
+    fn weight(self, incoming: bool, test: bool) -> f32 {
+        let (caller, callee) = match self {
+            Self::Tests if test => (2.0, 0.6),
+            Self::Tests => (0.45, 0.2),
+            Self::Callers => (1.6, 0.1),
+            Self::Impact => (1.4, 0.35),
+            Self::Implementation if test => (0.1, 0.2),
+            Self::Implementation => (0.5, 1.2),
+            Self::General => (0.85, 1.0),
+        };
+        if incoming { caller } else { callee }
+    }
+}
+
+pub(super) struct Neighbor {
+    id: i64,
+    pub loc: Location,
+    pub incoming: bool,
+    relevance: f32,
+}
+
+impl CodeIndex<'_> {
+    // Literal call syntax is direct evidence even for external methods
+    // without a local definition. Never invent a target for such sites.
+    pub(super) fn call_sites(&self, task: &str, scores: &mut Scores) -> Result<()> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT DISTINCT c.caller FROM code_call c JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file WHERE f.project=? AND c.name=?",
+        )?;
+        for (end, _) in task.match_indices('(').take(8) {
+            let name = task[..end]
+                .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or("");
+            if name.len() < 3 {
+                continue;
+            }
+            for row in stmt.query_map(params![self.project, name], |r| r.get::<_, i64>(0))? {
+                scores.entry(row?).or_default().site = true;
+            }
+        }
+        Ok(())
+    }
+
+    // Soft penalties only within the shortlist. A file with several
+    // highly relevant definitions can still occupy multiple positions.
+    pub(super) fn diversify(
+        &self,
+        ranked: &mut [(f32, i64)],
+        scores: &Scores,
+        verified: &mut HashMap<String, bool>,
+    ) -> Result<()> {
+        let mut stmt = self.db.prepare(
+            "SELECT f.path,f.digest,s.name FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=? AND s.id=?",
+        )?;
+        let mut files = HashMap::new();
+        let mut names = HashMap::new();
+        let mut valid = 0;
+        let mut end = 0;
+        for (score, id) in ranked.iter_mut() {
+            end += 1;
+            let (path, hash, name): (String, String, String) = stmt
+                .query_row(params![self.project, *id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+            if !verify(verified, Path::new(self.project), &path, hash)? {
+                continue;
+            }
+            let file_count = files.entry(path).or_insert(0usize);
+            let name_count = names.entry(name).or_insert(0usize);
+            if !scores[id].exact && scores[id].boost == 0. {
+                *score /= 1.
+                    + 0.16 * file_count.saturating_sub(1).min(3) as f32
+                    + 0.15 * *name_count as f32;
+            }
+            *file_count += 1;
+            *name_count += 1;
+            valid += 1;
+            if valid == 24 {
+                break;
+            }
+        }
+        ranked[..end].sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        Ok(())
+    }
+
+    pub(super) fn neighbors(
+        &self,
+        id: i64,
+        verified: &mut HashMap<String, bool>,
+        scores: &Scores,
+        intent: Intent,
+    ) -> Result<Vec<Neighbor>> {
+        // Pick the strongest valid site per endpoint and direction. A stale
+        // forwarding module also invalidates an otherwise unchanged call.
+        let mut stmt=self.db.prepare_cached("WITH adjacent AS (
+            SELECT caller AS endpoint,1 AS incoming,line,resolution,confidence,forwarded,declared FROM code_call WHERE target=?1
+            UNION ALL
+            SELECT target,0,line,resolution,confidence,forwarded,declared FROM code_call WHERE caller=?1 AND target IS NOT NULL
+        )
+        SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.id,a.line,a.incoming,
+           a.resolution,a.confidence,s.is_test,b.path,b.digest,d.path,d.digest
+        FROM adjacent a JOIN code_symbol s ON s.id=a.endpoint JOIN code_file f ON f.id=s.file
+        LEFT JOIN code_file b ON b.id=a.forwarded LEFT JOIN code_file d ON d.id=a.declared
+        WHERE f.project=?2 AND s.id!=?1 ORDER BY a.confidence DESC,a.line,a.resolution")?;
+        let mut rows = stmt.query(params![id, self.project])?;
+        let mut links = Vec::new();
+        let mut seen = BTreeSet::new();
+        let root = Path::new(self.project);
+        'site: while let Some(r) = rows.next()? {
+            let next = r.get(6)?;
+            let incoming: bool = r.get(8)?;
+            if seen.contains(&(next, incoming)) {
+                continue;
+            }
+            for (i, hash) in [(0, 5), (12, 13), (14, 15)] {
+                if let Some(path) = r.get_ref(i)?.as_str_or_null()?
+                    && !verify(verified, root, path, r.get(hash)?)?
+                {
+                    continue 'site;
+                }
+            }
+            seen.insert((next, incoming));
+            let mut loc = location(r)?;
+            loc.call_line = Some(r.get::<_, i64>(7)? as usize);
+            let confidence: f32 = r.get(10)?;
+            loc.resolution = Some(r.get(9)?);
+            loc.confidence = Some(confidence);
+            let test = r.get::<_, bool>(11)?
+                || loc.path.split('/').any(|part| {
+                    matches!(part, "tests" | "test" | "__tests__")
+                        || part.contains(".test.")
+                        || part.contains(".spec.")
+                });
+            let score = scores.get(&next).map_or(0., |c| c.score.min(2.));
+            let relevance = intent.weight(incoming, test) * confidence * (0.5 + 0.5 * score);
+            links.push(Neighbor {
+                id: next,
+                loc,
+                incoming,
+                relevance,
+            });
+        }
+        links.sort_by(|a, b| {
+            b.relevance
+                .total_cmp(&a.relevance)
+                .then(a.id.cmp(&b.id))
+                .then(a.incoming.cmp(&b.incoming))
+        });
+        Ok(links)
+    }
+
+    pub(super) fn expand_calls(
+        &self,
+        scores: &mut Scores,
+        verified: &mut HashMap<String, bool>,
+        intent: Intent,
+    ) -> Result<()> {
+        let mut seeds = scores
+            .iter()
+            .map(|(&id, c)| (c.score, id))
+            .collect::<Vec<_>>();
+        seeds.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut stmt = self.db.prepare(
+            "SELECT f.path,s.qualified,f.digest,s.is_test FROM code_symbol s
+            JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND s.id=?2",
+        )?;
+        let mut count = 0;
+        for (score, id) in seeds {
+            let (path, name, hash, test): (String, String, String, bool) = stmt
+                .query_row(params![self.project, id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?;
+            if !verify(verified, Path::new(self.project), &path, hash)? {
+                continue;
+            }
+            if test && intent == Intent::Implementation {
+                continue;
+            }
+            let links = self.neighbors(id, verified, scores, intent)?;
+            let seed = &scores[&id];
+            let strength = if seed.exact || seed.identifier.is_some() {
+                0.65
+            } else if seed.similarity.is_some() {
+                0.32
+            } else {
+                0.15
+            };
+            let mut degree = [0usize; 2];
+            for link in &links {
+                degree[link.incoming as usize] += 1;
+            }
+            let mut used = [0; 2];
+            for link in links {
+                let side = link.incoming as usize;
+                if used[side] >= 8 {
+                    continue;
+                }
+                used[side] += 1;
+                let bonus =
+                    strength * score.min(4.) * link.relevance / (degree[side] as f32).sqrt();
+                let c = scores.entry(link.id).or_default();
+                if !c.exact && c.link_score < bonus {
+                    c.link_score = bonus;
+                    c.via = Some(Expansion {
+                        path: path.clone(),
+                        name: name.clone(),
+                        call_line: link.loc.call_line.unwrap(),
+                        direction: if link.incoming { "caller" } else { "callee" },
+                        resolution: link.loc.resolution.unwrap(),
+                        confidence: link.loc.confidence.unwrap(),
+                    });
+                }
+            }
+            count += 1;
+            if count == 24 {
+                break;
+            }
+        }
+        Ok(())
+    }
+}

@@ -64,7 +64,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
             });
     }
     let mut calls = db.prepare(
-        "SELECT c.rowid,s.file,s.qualified,f.path,c.name,c.receiver,c.target FROM code_call c
+        "SELECT c.rowid,s.file,s.qualified,f.path,c.name,c.receiver,c.target,c.resolution,c.confidence,c.forwarded,c.declared FROM code_call c
         JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=?",
     )?;
     let mut updates = Vec::new();
@@ -90,15 +90,26 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
             receiver.as_str()
         };
         let mut best = 0;
-        let mut target = None;
+        let mut link = None;
+        let bound = match &lookup {
+            Lookup::Bound(t) => Some(t),
+            _ => None,
+        };
         for d in candidates.into_iter().flatten() {
-            let strength = match receiver {
-                _ if matches!(&lookup,Lookup::Bound(t) if d.file==t.file && d.owner==t.owner) => 8,
+            // Priority breaks resolution ties. Confidence only controls retrieval.
+            let (strength, basis, confidence) = match receiver {
+                _ if matches!(&lookup,Lookup::Bound(t) if d.file==t.file && d.owner==t.owner) => {
+                    if bound.unwrap().imported {
+                        (8, "explicit_import", 1.0)
+                    } else {
+                        (8, "qualified_name", 0.95)
+                    }
+                }
                 _ if path.ends_with(".rs")
                     && matches!(&lookup,Lookup::Bound(t)
                     if !t.owner.is_empty() && d.owner==t.owner && resolver.implements(d.file,t)) =>
                 {
-                    7
+                    (7, "imported_impl", 0.9)
                 }
                 _ if matches!(lookup, Lookup::Bound(_)) => continue,
                 _ if path.ends_with(".rs")
@@ -106,19 +117,24 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
                 {
                     continue;
                 }
-                "self" | "Self" | "this" if !d.owner.is_empty() && d.owner == owner(&caller) => 5,
+                "self" | "Self" | "this" if !d.owner.is_empty() && d.owner == owner(&caller) => {
+                    (5, "receiver_type", 0.9)
+                }
                 "self" | "Self" | "this" => continue,
-                "" if d.owner.is_empty() || d.owner == caller => 1,
+                "" if d.owner == caller && d.file == file => (3, "local_scope", 0.95),
+                "" if d.owner.is_empty() && d.file == file => (2, "local_scope", 0.9),
+                "" if d.owner.is_empty() => (1, "unique_name", 0.35),
                 // A local function inside another function isn't a method.
                 "*" if !d.owner.is_empty()
                     && !functions
                         .get(&d.file)
                         .is_some_and(|scopes| scopes.contains(&d.owner)) =>
                 {
-                    1
+                    (1, "heuristic", 0.12)
                 }
                 "" | "*" => continue,
-                s if s == d.owner || (d.owner.is_empty() && s == d.module) => 4,
+                s if s == d.owner => (4, "receiver_type", 0.75),
+                s if d.owner.is_empty() && s == d.module => (4, "qualified_name", 0.7),
                 _ => continue,
             };
             let priority = strength
@@ -129,19 +145,40 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
                 };
             if priority > best {
                 best = priority;
-                target = Some(d.id);
+                link = Some((d.id, basis, confidence));
             } else if priority == best {
-                target = None;
+                link = None;
             }
         }
-        if target != r.get::<_, Option<i64>>(6)? {
-            updates.push((r.get::<_, i64>(0)?, target));
+        let target = link.map(|l| l.0);
+        let basis = link.map(|l| l.1);
+        let confidence: Option<f64> = link.map(|l| l.2);
+        // A forwarded import and a separate impl can both depend on files
+        // other than the two endpoints. Verify those files at query time too.
+        let forwarded = link.and_then(|_| bound?.forwarded);
+        let declared = bound
+            .filter(|_| basis == Some("imported_impl"))
+            .map(|t| t.file);
+        if target != r.get(6)?
+            || basis != r.get_ref(7)?.as_str_or_null()?
+            || confidence != r.get(8)?
+            || forwarded != r.get(9)?
+            || declared != r.get(10)?
+        {
+            updates.push((
+                r.get::<_, i64>(0)?,
+                target,
+                basis,
+                confidence,
+                forwarded,
+                declared,
+            ));
         }
     }
     drop(rows);
-    let mut write = db.prepare("UPDATE code_call SET target=? WHERE rowid=?")?;
-    for (id, target) in updates {
-        write.execute(params![target, id])?;
+    let mut write = db.prepare("UPDATE code_call SET target=?,resolution=?,confidence=?,forwarded=?,declared=? WHERE rowid=?")?;
+    for (id, target, basis, confidence, forwarded, declared) in updates {
+        write.execute(params![target, basis, confidence, forwarded, declared, id])?;
     }
     Ok(())
 }

@@ -53,7 +53,7 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
         .filter(|s| !s.contains('\0')))
 }
 fn digest(src: &str) -> String {
-    format!("v3:{}", blake3::hash(src.as_bytes()).to_hex())
+    format!("v4:{}", blake3::hash(src.as_bytes()).to_hex())
 }
 
 impl<'a> CodeIndex<'a> {
@@ -85,6 +85,30 @@ impl<'a> CodeIndex<'a> {
         );
         self.db.execute_batch(include_str!("schema.sql"))?;
         let tx = self.db.unchecked_transaction()?;
+        // v4 reparses the current project for test attributes. Leave other
+        // projects intact and require their own refresh before searching.
+        for (table, column, ty) in [
+            ("code_symbol", "is_test", "INTEGER NOT NULL DEFAULT 0"),
+            ("code_call", "resolution", "TEXT"),
+            ("code_call", "confidence", "REAL"),
+            (
+                "code_call",
+                "forwarded",
+                "INTEGER REFERENCES code_file ON DELETE SET NULL",
+            ),
+            (
+                "code_call",
+                "declared",
+                "INTEGER REFERENCES code_file ON DELETE SET NULL",
+            ),
+        ] {
+            if !tx
+                .prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?")?
+                .exists([table, column])?
+            {
+                tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"))?;
+            }
+        }
         let mut previous = tx
             .prepare("SELECT path,digest FROM code_file WHERE project=?")?
             .query_map([self.project], |r| {
@@ -135,8 +159,8 @@ impl<'a> CodeIndex<'a> {
                     .chars()
                     .take(160)
                     .collect::<String>();
-                tx.execute("INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls) VALUES(?,?,?,?,?,?,?,?)",
-                    params![file,sym.name,sym.qualified,sym.kind,sym.start as i64,sym.end as i64,snippet,serde_json::to_string(&sym.calls.iter().map(|c|&c.name).collect::<std::collections::BTreeSet<_>>())?])?;
+                tx.execute("INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test) VALUES(?,?,?,?,?,?,?,?,?)",
+                    params![file,sym.name,sym.qualified,sym.kind,sym.start as i64,sym.end as i64,snippet,serde_json::to_string(&sym.calls.iter().map(|c|&c.name).collect::<std::collections::BTreeSet<_>>())?,sym.is_test])?;
                 let id = tx.last_insert_rowid();
                 for site in sym.calls {
                     tx.execute(
