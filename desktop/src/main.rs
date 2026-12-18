@@ -199,7 +199,7 @@ impl Render for Desktop {
                     .tooltip("在浏览器打开")
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             );
-        let color = if self.dark { 0x15293be8 } else { 0xf6fdffce };
+        let color = if self.dark { 0x0b1828a6 } else { 0xffffff73 };
         let label = self.project_label.clone();
         v_flex().size_full().child(
             TitleBar::new()
@@ -207,6 +207,8 @@ impl Render for Desktop {
                 .pl(px(if win.is_fullscreen() { 12. } else { 88. }))
                 .pr_4()
                 .bg(rgba(color))
+                .border_b(px(1.))
+                .border_color(rgba(if self.dark { 0xffffff24 } else { 0xffffffcc }))
                 .child(
                     h_flex()
                         .flex_1()

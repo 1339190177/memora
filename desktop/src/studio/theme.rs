@@ -1,7 +1,7 @@
 //! Colors, icons and controls taken from the browser workbench stylesheet.
 use gpui_kit::{
-    AnyElement, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Stateful, Styled, div,
-    linear_color_stop, linear_gradient, px, rgba, svg, FontWeight,
+    AnyElement, BoxShadow, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Stateful,
+    Styled, div, linear_color_stop, linear_gradient, px, rgba, svg, FontWeight,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::InteractiveElement;
@@ -45,23 +45,22 @@ impl Palette {
         self.c(0xffffff79, 0xbddeff14)
     }
     pub fn surface(self) -> Hsla {
-        self.c(0xffffffa8, 0x263952cf)
+        self.c(0xffffffd6, 0x1b3148d4)
     }
     pub fn edge(self) -> Hsla {
-        self.c(0xffffffed, 0xc9e8ff36)
+        self.c(0xfffffffa, 0xffffff3d)
     }
     pub fn glass(self) -> Hsla {
-        self.c(0xf9fbff83, 0x12253aa6)
+        self.c(0xffffff8f, 0x0b1828c4)
     }
     pub fn read(self) -> Hsla {
-        self.c(0xffffffbf, 0x122338db)
+        self.c(0xffffffeb, 0x101c2cf0)
     }
-    #[allow(dead_code)]
     pub fn sheet(self) -> Hsla {
-        self.c(0xf5fafcff, 0x14263bff)
+        self.c(0xf7fbfdf2, 0x101c2cf2)
     }
     pub fn canvas(self) -> Hsla {
-        self.c(0xe8f2fabf, 0x0c1727bf)
+        self.c(0xe8f2fa24, 0x0c172730)
     }
     pub fn warn(self) -> Hsla {
         self.c(0x895412ff, 0xffce86ff)
@@ -250,7 +249,7 @@ fn control(
         .gap(px(6.))
         .px(px(14.))
         .py(px(8.))
-        .rounded(px(13.))
+        .rounded_full()
         .text_size(px(14.))
         .cursor_pointer();
     el = match kind {
@@ -261,8 +260,15 @@ fn control(
                 linear_color_stop(rgba(0x00687bff), 1.),
             ))
             .text_color(rgba(0xffffffff))
-            .shadow_md(),
-        Btn::Secondary => el.bg(p.surface()).border(px(1.)).border_color(p.line()).text_color(p.strong()),
+            .border(px(1.))
+            .border_color(rgba(0xffffff55))
+            .shadow(capsule(p)),
+        Btn::Secondary => el
+            .bg(p.glass())
+            .border(px(1.))
+            .border_color(p.edge())
+            .text_color(p.strong())
+            .shadow(capsule(p)),
         Btn::Danger => el.text_color(p.danger()),
         Btn::Quiet => el.text_color(p.strong()),
         Btn::Ghost => el.text_color(p.muted()),
@@ -284,16 +290,17 @@ fn control(
 
 pub fn pane(read: bool, p: Palette) -> Div {
     div()
+        .relative()
         .flex()
         .flex_col()
         .min_h(px(0.))
         .min_w(px(0.))
         .overflow_hidden()
-        .rounded(px(26.))
-        .bg(if read { p.read() } else { p.glass() })
+        .rounded(px(28.))
+        .bg(material(read, p))
         .border(px(1.))
         .border_color(p.edge())
-        .shadow_md()
+        .shadow(frost(p))
 }
 
 pub fn empty(symbol: &str, title: &str, hint: &str, p: Palette) -> Div {
@@ -404,7 +411,7 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<String>, on: bool, p: Pal
         .id(id)
         .px(px(12.))
         .py(px(7.))
-        .rounded(px(12.))
+        .rounded_full()
         .cursor_pointer()
         .text_size(px(13.))
         .bg(if on { p.wash() } else { rgba(0x00000000).into() })
@@ -431,12 +438,13 @@ pub fn search_box(state: &Entity<InputState>, symbol: &str, p: Palette) -> Div {
         .flex()
         .items_center()
         .gap(px(8.))
-        .px(px(12.))
+        .px(px(14.))
         .h(px(42.))
-        .rounded(px(14.))
-        .bg(p.surface())
+        .rounded_full()
+        .bg(p.glass())
         .border_1()
-        .border_color(p.line())
+        .border_color(p.edge())
+        .shadow(capsule(p))
         .child(icon(symbol, p.soft_hex(), 16.))
         .child(Input::new(state).appearance(false).bordered(false).w_full())
 }
@@ -446,6 +454,49 @@ pub fn text_box(state: &Entity<TextareaState>, height: f32) -> Textarea {
         .appearance(false)
         .bordered(false)
         .h(px(height))
+}
+
+/// Specular rim and a soft drop. GPUI cannot blur pixels behind an element,
+/// so this is the stand-in for a liquid-glass material.
+pub fn frost(p: Palette) -> Vec<BoxShadow> {
+    let highlight = rgba(if p.dark { 0xffffff38 } else { 0xffffffd0 }).into();
+    let shade = rgba(if p.dark { 0x00000066 } else { 0x3d7ea018 }).into();
+    let near = rgba(if p.dark { 0x00000073 } else { 0x1d416128 }).into();
+    let far = rgba(if p.dark { 0x00000055 } else { 0x20457922 }).into();
+    vec![
+        BoxShadow::new(px(0.), px(1.), near).blur_radius(px(2.)),
+        BoxShadow::new(px(0.), px(14.), far)
+            .blur_radius(px(34.))
+            .spread_radius(px(-16.)),
+        BoxShadow::new(px(0.), px(1.), highlight).inset(),
+        BoxShadow::new(px(0.), px(-1.), shade).blur_radius(px(2.)).inset(),
+    ]
+}
+
+fn capsule(p: Palette) -> Vec<BoxShadow> {
+    let highlight = rgba(if p.dark { 0xffffff2a } else { 0xffffffc8 }).into();
+    let drop = rgba(if p.dark { 0x00000040 } else { 0x057f8d2e }).into();
+    vec![
+        BoxShadow::new(px(0.), px(5.), drop)
+            .blur_radius(px(12.))
+            .spread_radius(px(-5.)),
+        BoxShadow::new(px(0.), px(1.), highlight).inset(),
+    ]
+}
+
+pub fn material(thick: bool, p: Palette) -> gpui_kit::Background {
+    let (top, bottom) = if p.dark {
+        if thick { (0x1a3148f2, 0x101c2ce8) } else { (0x163044dc, 0x0b1828b0) }
+    } else if thick {
+        (0xfffffffa, 0xf4f8fcea)
+    } else {
+        (0xffffffee, 0xffffff78)
+    };
+    linear_gradient(
+        180.,
+        linear_color_stop(rgba(top), 0.),
+        linear_color_stop(rgba(bottom), 1.),
+    )
 }
 
 pub fn kind_color(kind: &str, p: Palette) -> Hsla {
