@@ -25,6 +25,32 @@ fn git(root: &Path) -> Command {
     git
 }
 
+/// Tracked Cargo manifests are not source files. Their path dependencies are
+/// resolved during linking and their text is never indexed.
+pub(super) fn cargo_manifests(root: &Path) -> Result<Vec<(PathBuf, String)>> {
+    let out = git(root)
+        .args(["ls-files", "--cached", "-z", "--deduplicate", "--", "."])
+        .output()
+        .context("git ls-files")?;
+    ensure!(
+        out.status.success(),
+        "code-index requires a Git working tree"
+    );
+    let mut found = Vec::new();
+    for bytes in out.stdout.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+        let Ok(path) = std::str::from_utf8(bytes) else {
+            continue;
+        };
+        if !Path::new(path).ends_with("Cargo.toml") {
+            continue;
+        }
+        if let Some(src) = crate::read(root, path)? {
+            found.push((PathBuf::from(path), src));
+        }
+    }
+    Ok(found)
+}
+
 /// Use the same allowlist for opening, watching, literal search and validating
 /// hits. Git normally keeps tracked files even if an ignore rule now matches.
 /// Explicitly subtract those, including force-added files. No untracked reads.

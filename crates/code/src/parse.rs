@@ -1,3 +1,5 @@
+mod http;
+mod types;
 use crate::graph::Site;
 use anyhow::{Context, Result};
 use std::{collections::BTreeSet, path::Path};
@@ -22,6 +24,8 @@ pub struct Symbol {
     pub start: usize,
     pub end: usize,
     pub chunks: Vec<crate::chunk::Chunk>,
+    pub is_test: bool,
+    pub http: http::Http,
     pub calls: BTreeSet<Site>,
 }
 
@@ -56,7 +60,13 @@ fn definition(node: Node) -> Option<&'static str> {
         _ => return None,
     })
 }
-fn called(node: Node, src: &str) -> Option<Site> {
+fn called(
+    node: Node,
+    src: &str,
+    types: &types::Types,
+    server: &http::Server,
+    owner: &str,
+) -> Option<Site> {
     let mut function = match node.kind() {
         "call_expression" | "call" => node.child_by_field_name("function")?,
         "macro_invocation" => node.child_by_field_name("macro")?,
@@ -66,6 +76,7 @@ fn called(node: Node, src: &str) -> Option<Site> {
     while function.kind() == "generic_function" {
         function = function.child_by_field_name("function")?;
     }
+    let mut inference = None;
     let (name, receiver) = match function.kind() {
         "identifier" | "type_identifier" => (function, ""),
         kind => {
@@ -98,9 +109,13 @@ fn called(node: Node, src: &str) -> Option<Site> {
     if ident.len() > 180 || receiver.len() > 180 {
         return None;
     }
+    if function.kind() == "field_expression" && receiver == "*" {
+        inference = types.receiver(function.child_by_field_name("value")?, src, owner, server);
+    }
     Some(Site {
+        inference: inference.as_ref().map(|i| i.1.to_owned()),
         name: ident.into(),
-        receiver: receiver.into(),
+        receiver: inference.map_or_else(|| receiver.into(), |i| i.0),
         line: name.start_position().row + 1,
     })
 }
@@ -111,15 +126,26 @@ pub fn extract(
     let mut parser = Parser::new();
     parser.set_language(&language)?;
     let tree = parser.parse(src, None).context("incomplete code parse")?;
+    let server = http::Server::collect(tree.root_node(), src);
+    let types = types::Types::collect(tree.root_node(), src);
     let mut symbols: Vec<Symbol> = vec![];
     // An explicit stack also handles very deeply nested generated expressions.
     let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
         if let Some(i) = parent
-            && let Some(call) = called(node, src)
+            && let Some(call) = called(node, src, &types, &server, &symbols[i].qualified)
             && symbols[i].calls.len() < 1024
         {
-            symbols[i].calls.insert(call);
+            let symbol = &mut symbols[i];
+            if node.kind() == "macro_invocation"
+                && call.name == "json"
+                && let Some(value) = http::json_value(node, src, &types, &symbol.qualified)
+            {
+                server.record(&mut symbol.http, node, src, &symbol.qualified, &value);
+                symbol.calls.insert(value);
+            }
+            server.record(&mut symbol.http, node, src, &symbol.qualified, &call);
+            symbol.calls.insert(call);
         }
         if node.kind() == "impl_item"
             && let Some(ty) = node.child_by_field_name("type")
@@ -152,7 +178,16 @@ pub fn extract(
                 start = prev;
             }
             let docs = src[start.start_byte()..node.start_byte()].trim();
+            let mut attr = node.prev_named_sibling();
+            let mut is_test = name.starts_with("test_") || name.ends_with("_test");
+            while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
+                let label = text(a, src).split(['(', ']']).next().unwrap_or("");
+                is_test |= label == "#[test" || label.ends_with("::test");
+                attr = a.prev_named_sibling();
+            }
             symbols.push(Symbol {
+                http: Default::default(),
+                is_test,
                 name: name.into(),
                 qualified: owner.clone(),
                 kind: kind.into(),

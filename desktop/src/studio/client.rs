@@ -6,9 +6,7 @@ use std::time::Duration;
 
 fn endpoint(origin: &str) -> Result<(String, String), String> {
     let origin = origin.trim().trim_end_matches('/');
-    let host = origin
-        .strip_prefix("http://")
-        .ok_or("本地工作台地址无效")?;
+    let host = origin.strip_prefix("http://").ok_or("本地工作台地址无效")?;
     if host.is_empty() || host.contains('/') {
         return Err("本地工作台地址无效".into());
     }
@@ -33,9 +31,7 @@ pub fn post(origin: &str, key: &str, project: i64, body: &Value) -> Result<Value
         .read_to_end(&mut raw)
         .map_err(|error| error.to_string())?;
     let raw = String::from_utf8_lossy(&raw);
-    let (head, body) = raw
-        .split_once("\r\n\r\n")
-        .ok_or("工作台没有返回内容")?;
+    let (head, body) = raw.split_once("\r\n\r\n").ok_or("工作台没有返回内容")?;
     let status = head
         .split_whitespace()
         .nth(1)
@@ -72,7 +68,11 @@ mod tests {
         assert!(denied.contains("本地链接"));
         let words = decode(422, r#"{"error":"no searchable words"}"#).unwrap_err();
         assert!(words.contains("关键词"));
-        assert!(decode(200, r#"{"ok":true}"#).unwrap()["ok"].as_bool().unwrap());
+        assert!(
+            decode(200, r#"{"ok":true}"#).unwrap()["ok"]
+                .as_bool()
+                .unwrap()
+        );
     }
 
     #[test]

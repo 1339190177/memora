@@ -1,0 +1,33 @@
+path	symbol	query	line
+src/models.rs	settings_are_database_scoped_and_validate_before_writing	哪个模型设置测试验证写入零端口失败后仍保留旧值，并确认另一份内存数据库使用默认配置？	135
+src/store.rs	directory	Where does the storage layer canonicalize a project path and reject both regular files and paths that cannot be converted to UTF-8?	115
+src/web/connect.rs	config	接入外部 Agent 时，哪里为 Codex 生成 TOML、给其他客户端生成 JSON，并把项目和数据库参数传给 MCP？	27
+src/web/models.rs	executable	Where does the backend look for llama-server in a manually selected location, an environment override and then the system path?	211
+web/app.js	copy	浏览器里写剪贴板失败时，哪段代码会提示用户改为手动选择文字？	384
+src/web/native.rs	serve	Where does the native chat session consume requests from a channel and reject a second question while a response is in progress?	51
+desktop/src/studio/mod.rs	show_brief	桌面端切到项目摘要页时，哪里会跳过未选择项目的情况，随后检查模型并轮询进度？	306
+tests/lifecycle.rs	fact	Which lifecycle test helper builds a storage-engine decision proposal with an optional predecessor and no expiration date?	4
+desktop/src/studio/format.rs	state	桌面端在哪里把已替代、来源失效等记忆状态翻译成中文，并给未知值提供默认名称？	33
+desktop/src/studio/data.rs	edit_note	Where does the desktop app find a note by its memory ID and prefill a draft before showing the revision dialog?	648
+src/domain.rs	query	生成全文检索表达式时，哪里丢弃空词、最多保留三十二组，并用逻辑或连接加引号的词组？	229
+src/web/chat_dock.rs	the_viewport_paints_the_nearest_form_without_forgetting_the_request	Which chat dock test exercises fallback layouts when a narrow viewport cannot show the requested side panel or overlay?	422
+desktop/src/studio/theme.rs	search_field	桌面端哪里给搜索框加了一个带边框的斜杠快捷键提示？	382
+web/library.js	goToProject	When navigating from the browser library to a project, where are the filter, page offset, scroll position and optional focused note preserved before reloading?	6
+src/reflection/decisions.rs	load	整理历史决策时，哪段数据库查询排除来源失效的摘要，并为每条旧决策读取支持它的观察记录？	24
+desktop/src/update.rs	verify	Which desktop updater step compares the archive SHA-256 digest and checks that the extracted app matches the machine architecture?	71
+src/reflection.rs	related_claims_combine_unique_support	哪条整理测试验证合并三个相关结论后来源去重，并且合并计数增加两次？	785
+desktop/src/studio/dialog.rs	dialog_view	Which desktop renderer chooses the body for confirmation, revision, settings or connection dialogs and places it inside a scrollable container?	23
+desktop/src/studio/memory.rs	book_head	桌面记忆页切换分组时，哪里根据今日事件或归档数量生成分组标题、计数和说明？	206
+web/brief.js	updateActions	Where does the browser disable vector indexing and organization buttons according to the relevant model service and put failures in button tooltips?	328
+src/web.rs	run	本地工作台的 HTTP 服务循环在哪里定期触发后台同步，并给响应添加内容安全策略头？	513
+src/rerank.rs	label	Where does the retrieval UI wording switch between the original metric, local reranking and a top-three offline fallback?	143
+desktop/src/native.rs	emit	原生聊天面板在哪里给宿主事件填入会话标识和数据，再交给面板接收并触发刷新？	105
+src/embedding.rs	client	Where does the Rust embedding transport disable proxies and redirects and set a global timeout in seconds?	50
+src/collect.rs	ingest	导入单个会话来源时，哪里读取旧检查点的摘要和偏移量，并更新保留与跳过的观察记录数量？	259
+web/chat.js	paintChat	Where does the browser redraw the conversation transcript and switch the send button to a stop control while a reply is running?	100
+scripts/release.py	desktop	发布脚本中哪段代码组装 macOS 应用包，并只把二进制、图标、许可、属性文件和签名资源写进 ZIP？	62
+src/web/library.rs	new	Where does the backend initialize the project library and remember an optional initial folder as the starting workspace?	36
+src/web/chat.rs	saved	本机对话保存前，哪里拒绝仍在生成或没有消息的会话，并用首个问题的前四十二个字符作标题？	98
+src/mcp.rs	list	Which MCP handler returns only approved memories without a keyword filter, defaulting to ten results and capping the request at fifty?	92
+scripts/check_acp.py	check	哪个 Python 端到端测试启动模拟 ACP 服务，验证外部 Agent 不能接收记忆引用，并检查连续两轮回答和模式切换？	55
+tests/scan.rs	reviewed_summary_requires_all_supporting_observations	Which import test verifies that an approved summary becomes stale and disappears from recall after one of its supporting sources is lost?	144

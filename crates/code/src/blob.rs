@@ -12,6 +12,9 @@ pub(crate) fn version() -> [u8; 32] {
         h.update(b"memora-git-blob-v2");
         for src in [
             include_str!("parse.rs"),
+            include_str!("parse/http.rs"),
+            include_str!("parse/types.rs"),
+            include_str!("graph.rs"),
             include_str!("trigram.rs"),
             include_str!("chunk.rs"),
             include_str!("imports.rs"),

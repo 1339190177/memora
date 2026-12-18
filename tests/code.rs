@@ -516,6 +516,22 @@ fn rust_forwards_types_through_library_and_finds_separate_impls() -> Result<()> 
     let index = engine.code_index();
     index.refresh()?;
     let hits = index.search("render", 5, false, &[])?.hits;
+    let submit = hits[0]
+        .callees
+        .iter()
+        .find(|l| l.name == "Client::submit")
+        .unwrap();
+    assert_eq!(submit.resolution.as_deref(), Some("imported_impl"));
+    fs::write(root.join("src/lib.rs"), "mod ui;")?;
+    let stale = index.search("render", 5, false, &[])?;
+    assert_eq!(stale.stale, ["src/lib.rs"]);
+    assert_eq!(stale.hits[0].callees.len(), 2);
+    assert!(
+        stale.hits[0]
+            .callees
+            .iter()
+            .all(|l| l.path == "src/ui/panel.rs")
+    );
     let mut paths = hits[0]
         .callees
         .iter()
@@ -742,5 +758,119 @@ fn purpose_and_ancestor_summaries_follow_refresh() -> Result<()> {
     );
     fs::remove_file(path)?;
     assert_eq!(index.refresh()?.modules, 0);
+    Ok(())
+}
+
+#[test]
+fn late_neighbors_and_test_callers_compete_before_truncation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let mut src = String::from("fn engine_core(){worker();}\nfn worker(){}\n");
+    for i in 0..12 {
+        src.push_str(&format!("fn ordinary_{i}(){{engine_core();}}\n"));
+    }
+    src.push_str(
+        "#[test]\nfn scenario(){engine_core();engine_core();}\nfn special_route(){engine_core();}",
+    );
+    fs::write(root.join("code.rs"), src)?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let query = |q| index.search(q, 30, false, &[]);
+    let tests = query("哪些测试覆盖 engine_core？")?;
+    let anchor = tests
+        .hits
+        .iter()
+        .find(|h| h.location.name == "engine_core")
+        .unwrap();
+    assert_eq!(anchor.callers.len(), 8);
+    assert_eq!(anchor.callers[0].name, "scenario");
+    assert_eq!(
+        anchor
+            .callers
+            .iter()
+            .filter(|h| h.name == "scenario")
+            .count(),
+        1
+    );
+    let routes = query("Which special_route calls engine_core?")?;
+    let anchor = routes
+        .hits
+        .iter()
+        .find(|h| h.location.name == "engine_core")
+        .unwrap();
+    assert_eq!(anchor.callers[0].name, "special_route");
+    let via = |q| {
+        query(q)
+            .unwrap()
+            .hits
+            .into_iter()
+            .find(|h| h.location.name == "worker")
+            .unwrap()
+            .expanded_from
+            .unwrap()
+    };
+    assert_eq!(via("在哪里实现 engine_core").resolution, "local_scope");
+    let rank = |q| {
+        query(q)
+            .unwrap()
+            .hits
+            .iter()
+            .position(|h| h.location.name == "worker")
+            .unwrap()
+    };
+    assert!(rank("在哪里实现 engine_core") < rank("谁调用 engine_core"));
+    assert!(rank("在哪里实现 engine_core") < rank("修改 engine_core 会影响哪些函数"));
+    Ok(())
+}
+
+#[test]
+fn confidence_controls_expansion_and_duplicate_sites_do_not_vote() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("entry.ts"),
+        "import { direct } from './api';
+function origin(obj) {
+    obj.guess();
+    local();
+    local();
+    direct();
+    externalOnly();
+}
+function local(){}",
+    )?;
+    fs::write(
+        root.join("api.ts"),
+        "export function direct(){} class Service { guess(){} }",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let result = index.search("origin", 8, false, &[])?;
+    let calls = &result.hits[0].callees;
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].resolution.as_deref(), Some("explicit_import"));
+    assert_eq!(calls[1].call_line, Some(4));
+    assert_eq!(calls[2].resolution.as_deref(), Some("heuristic"));
+    let via = result.hits[1..]
+        .iter()
+        .map(|h| h.expanded_from.as_ref().unwrap().confidence)
+        .collect::<Vec<_>>();
+    assert_eq!(via, [1., 0.9, 0.12]);
+    let result = index.search("Who calls externalOnly()?", 8, false, &[])?;
+    assert_eq!(result.hits[0].location.name, "origin");
+    assert!(
+        result.hits[0]
+            .callees
+            .iter()
+            .all(|c| c.name != "externalOnly")
+    );
     Ok(())
 }

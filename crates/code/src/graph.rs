@@ -13,6 +13,10 @@ pub struct Site {
     pub name: String,
     pub receiver: String,
     pub line: usize,
+    /// Parser label such as `constructor` or `field_type`. Owned so blob caches
+    /// can round-trip it.
+    #[serde(default)]
+    pub inference: Option<String>,
 }
 
 struct Definition {
@@ -34,8 +38,8 @@ fn owner(name: &str) -> &str {
         .map_or("", |(scope, _)| scope.split('<').next().unwrap_or_default())
 }
 
-pub fn link(db: &Connection, project: &str) -> Result<()> {
-    let resolver = Resolver::load(db, project)?;
+pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) -> Result<()> {
+    let resolver = Resolver::load(db, project, paths)?;
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
     let mut stmt=db.prepare("SELECT s.id,s.file,s.name,s.qualified,f.path,s.kind FROM code_symbol s JOIN code_file f ON s.file=f.id
@@ -64,60 +68,82 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
             });
     }
     let mut calls = db.prepare(
-        "SELECT c.rowid,s.file,s.qualified,f.path,c.name,c.receiver,c.target FROM code_call c
+        "SELECT c.rowid,s.file,s.qualified,f.path,c.name,c.receiver,c.target,c.resolution,c.confidence,c.forwarded,c.declared,c.inference FROM code_call c
         JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=?",
     )?;
     let mut updates = Vec::new();
     let mut rows = calls.query([project])?;
     while let Some(r) = rows.next()? {
         let file: i64 = r.get(1)?;
-        let caller = r.get_ref(2)?.as_str()?;
-        let receiver = r.get_ref(5)?.as_str()?;
+        let caller: String = r.get(2)?;
+        let receiver: String = r.get(5)?;
         let path = r.get_ref(3)?.as_str()?;
         let name = r.get_ref(4)?.as_str()?;
-        let lookup = resolver.lookup(file, path, receiver, name);
+        let inference = r.get_ref(11)?.as_str_or_null()?;
+        let lookup = resolver.lookup(file, path, &receiver, name);
         let candidates = match &lookup {
             Lookup::Missing => None,
             Lookup::Bound(target) => definitions.get(&(language(path), target.name.clone())),
             Lookup::Unbound => definitions.get(&(language(path), name.to_string())),
         };
-        let rust = path.ends_with(".rs");
-        let root = (rust && candidates.is_some() && matches!(lookup, Lookup::Unbound))
-            .then(|| crate::resolve::rust_root(Path::new(path)));
-        let receiver = if !rust
+        let receiver = if !path.ends_with(".rs")
             && receiver.starts_with(char::is_lowercase)
-            && !matches!(receiver, "self" | "this")
+            && !matches!(receiver.as_str(), "self" | "this")
         {
             "*"
         } else {
-            receiver
+            receiver.as_str()
         };
         let mut best = 0;
-        let mut target = None;
+        let mut link = None;
+        let bound = match &lookup {
+            Lookup::Bound(t) => Some(t),
+            _ => None,
+        };
         for d in candidates.into_iter().flatten() {
-            let strength = match receiver {
-                _ if matches!(&lookup,Lookup::Bound(t) if d.file==t.file && d.owner==t.owner) => 8,
-                _ if rust
+            // Priority breaks resolution ties. Confidence only controls retrieval.
+            let (strength, basis, confidence) = match receiver {
+                _ if matches!(&lookup,Lookup::Bound(t) if d.file==t.file && d.owner==t.owner) => {
+                    if bound.unwrap().manifest.is_some() {
+                        (8, "path_dependency", 0.85)
+                    } else if bound.unwrap().imported {
+                        (8, "explicit_import", 1.0)
+                    } else {
+                        (8, "qualified_name", 0.95)
+                    }
+                }
+                _ if path.ends_with(".rs")
                     && matches!(&lookup,Lookup::Bound(t)
-                    if !t.owner.is_empty() && d.owner==t.owner && resolver.implements(d.file,t)) =>
+                    if !t.owner.is_empty() && d.owner==t.owner && resolver.implements(d.file,t,file)) =>
                 {
-                    7
+                    (7, "imported_impl", 0.9)
                 }
                 _ if matches!(lookup, Lookup::Bound(_)) => continue,
-                _ if root.is_some_and(|root| root != d.root) => continue,
-                "self" | "Self" | "this" if !d.owner.is_empty() && d.owner == owner(caller) => 5,
+                _ if path.ends_with(".rs")
+                    && crate::resolve::rust_root(Path::new(path)) != d.root =>
+                {
+                    continue;
+                }
+                "self" | "Self" | "this" if !d.owner.is_empty() && d.owner == owner(&caller) => {
+                    (5, "receiver_type", 0.9)
+                }
                 "self" | "Self" | "this" => continue,
-                "" if d.owner.is_empty() || d.owner == caller => 1,
+                "" if d.owner == caller && d.file == file => (3, "local_scope", 0.95),
+                "" if d.owner.is_empty() && d.file == file => (2, "local_scope", 0.9),
+                "" if d.owner.is_empty() => (1, "unique_name", 0.35),
                 // A local function inside another function isn't a method.
                 "*" if !d.owner.is_empty()
                     && !functions
                         .get(&d.file)
                         .is_some_and(|scopes| scopes.contains(&d.owner)) =>
                 {
-                    1
+                    (1, "heuristic", 0.12)
                 }
                 "" | "*" => continue,
-                s if s == d.owner || (d.owner.is_empty() && s == d.module) => 4,
+                s if s == d.owner => (4, "receiver_type", 0.75),
+                s if inference.is_none() && d.owner.is_empty() && s == d.module => {
+                    (4, "qualified_name", 0.7)
+                }
                 _ => continue,
             };
             let priority = strength
@@ -128,19 +154,45 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
                 };
             if priority > best {
                 best = priority;
-                target = Some(d.id);
+                link = Some((d.id, basis, confidence));
             } else if priority == best {
-                target = None;
+                link = None;
             }
         }
-        if target != r.get::<_, Option<i64>>(6)? {
-            updates.push((r.get::<_, i64>(0)?, target));
+        let target = link.map(|l| l.0);
+        let basis = link.map(|l| inference.unwrap_or(l.1));
+        let confidence: Option<f64> = link.map(|l| match inference {
+            Some("constructor") => 0.68,
+            Some(_) => 0.88,
+            None => l.2,
+        });
+        // A forwarded import and a separate impl can both depend on files
+        // other than the two endpoints. Verify those files at query time too.
+        let forwarded = link.and_then(|_| bound?.forwarded);
+        let declared = bound
+            .filter(|_| link.is_some_and(|l| l.1 == "imported_impl"))
+            .map(|t| t.file)
+            .or_else(|| link.and_then(|_| bound?.manifest));
+        if target != r.get(6)?
+            || basis != r.get_ref(7)?.as_str_or_null()?
+            || confidence != r.get(8)?
+            || forwarded != r.get(9)?
+            || declared != r.get(10)?
+        {
+            updates.push((
+                r.get::<_, i64>(0)?,
+                target,
+                basis.map(str::to_owned),
+                confidence,
+                forwarded,
+                declared,
+            ));
         }
     }
     drop(rows);
-    let mut write = db.prepare("UPDATE code_call SET target=? WHERE rowid=?")?;
-    for (id, target) in updates {
-        write.execute(params![target, id])?;
+    let mut write = db.prepare("UPDATE code_call SET target=?,resolution=?,confidence=?,forwarded=?,declared=? WHERE rowid=?")?;
+    for (id, target, basis, confidence, forwarded, declared) in updates {
+        write.execute(params![target, basis, confidence, forwarded, declared, id])?;
     }
     Ok(())
 }

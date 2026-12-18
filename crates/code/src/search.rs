@@ -1,4 +1,7 @@
 mod bilingual;
+mod dispatch;
+mod expand;
+mod first;
 mod importers;
 mod literal;
 #[cfg(feature = "local-model")]
@@ -12,6 +15,9 @@ mod routing;
 mod substring;
 use super::{CodeIndex, digest, read};
 use anyhow::{Result, ensure};
+pub use dispatch::Dispatch;
+use expand::Intent;
+use first::Goal;
 use rusqlite::params;
 use serde::Serialize;
 use std::{
@@ -29,12 +35,18 @@ pub struct Location {
     /// Line in the caller, for adjacent definitions only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
 }
 #[derive(Serialize, Debug)]
 pub struct Expansion {
     pub path: String,
     pub name: String,
     pub call_line: usize,
+    pub resolution: String,
+    pub confidence: f32,
     pub direction: &'static str,
 }
 
@@ -53,6 +65,9 @@ pub struct Hit {
     pub expanded_from: Option<Expansion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<Dependency>,
+    /// Reason this implementation was preferred before optional model ranking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implementation_basis: Option<&'static str>,
     pub identifier: Option<String>,
     pub lexical_rank: Option<usize>,
     pub similarity: Option<f32>,
@@ -62,6 +77,8 @@ pub struct Hit {
 pub struct Results {
     pub hits: Vec<Hit>,
     pub literal_only: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dispatches: Vec<Dispatch>,
     pub semantic: bool,
     pub offline: bool,
     pub stale: Vec<String>,
@@ -155,11 +172,17 @@ fn query(task: &str) -> String {
 struct Candidate {
     score: f32,
     link_score: f32,
+    route_score: f32,
+    endpoint: bool,
+    action: Option<f32>,
+    /// Semantic similarity of the described test or starting point.
+    anchor: Option<f32>,
     via: Option<Expansion>,
     lexical: Option<usize>,
     passage: Option<usize>,
     purpose: f32,
-    anchor: Option<usize>,
+    /// Passage rank of a more specific phrase inside the query.
+    anchor_rank: Option<usize>,
     literal: usize,
     named: bool,
     imported_from: Option<Dependency>,
@@ -167,6 +190,7 @@ struct Candidate {
     semantic_chunk: Option<i64>,
     similarity: Option<f32>,
     exact: bool,
+    site: bool,
     identifier: Option<String>,
     identifier_score: f32,
     boost: f32,
@@ -244,6 +268,7 @@ impl CodeIndex<'_> {
     fn semantic(
         &self,
         task: &str,
+        goal: &Goal,
         scores: &mut Scores,
         automatic: bool,
         pending: Option<Pending<'_>>,
@@ -306,6 +331,46 @@ impl CodeIndex<'_> {
                 && s >= 0.3
             {
                 merge_score(scores, r.get(0)?, r.get(2)?, s);
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        let has_action = goal.action.is_some();
+        let has_anchor = goal.anchor.is_some();
+        if has_action || has_anchor {
+            let port = models::Settings::read(self.db)?.embedding;
+            let mut prompts = Vec::new();
+            if let Some(action) = goal.action {
+                prompts.push(prompt(action));
+            }
+            if let Some(anchor) = goal.anchor {
+                prompts.push(prompt(anchor));
+            }
+            let texts = prompts.iter().map(String::as_str).collect::<Vec<_>>();
+            let extras = match self.encoder {
+                Some(encode) => texts
+                    .iter()
+                    .map(|text| encode(port, text))
+                    .collect::<Result<Vec<_>>>()?,
+                None => embedding::encode(&embedding::client(5), port, &texts)?,
+            };
+            // Action and anchor similarities stay on the full vector set, including
+            // rows served from the resident matrix for the primary query.
+            let mut extra_stmt = self.db.prepare(&sql)?;
+            let mut extra_rows = extra_stmt.query(args)?;
+            while let Some(r) = extra_rows.next()? {
+                let blob = r.get_ref(1)?.as_blob()?;
+                let candidate = scores.entry(r.get(0)?).or_default();
+                let mut index = 0;
+                if has_action {
+                    if let Some(score) = extras[index].similarity(blob) {
+                        candidate.action = Some(candidate.action.unwrap_or(-1.).max(score));
+                    }
+                    index += 1;
+                }
+                if has_anchor && let Some(score) = extras[index].similarity(blob) {
+                    candidate.anchor = Some(candidate.anchor.unwrap_or(-1.).max(score));
+                }
             }
         }
         timer.lap("dense.scan", scores.len());
@@ -524,6 +589,12 @@ impl CodeIndex<'_> {
             timer.lap("search.visibility_wait", paths.len());
             Ok((paths, q, precise))
         })?;
+        let mut paths = paths;
+        for (manifest, _) in crate::tree::cargo_manifests(Path::new(self.project))? {
+            if let Some(path) = manifest.to_str() {
+                paths.push(path.to_owned());
+            }
+        }
         let mut verified = Verified::new(paths);
         // Locate the original definition through an explicitly imported alias.
         // Changed importers must not transfer a match to an unrelated file.
@@ -572,10 +643,16 @@ impl CodeIndex<'_> {
             }
         }
         timer.lap("search.hints", hints.len());
+        let intent = Intent::detect(task);
+        let goal = if self.expand && hints.is_empty() && !scores.values().any(|c| c.exact) {
+            Goal::parse(task, intent)
+        } else {
+            Goal::default()
+        };
         let automatic = semantic && self.automatic()?;
         #[cfg(feature = "local-model")]
         let (vector, confidence, offline) = if semantic {
-            match self.semantic(task, &mut scores, automatic, pending) {
+            match self.semantic(task, &goal, &mut scores, automatic, pending) {
                 Ok(Some((q, w))) => (Some(q), w, false),
                 Ok(None) => (None, 0., false),
                 Err(_) => (None, 0., true),
@@ -593,6 +670,9 @@ impl CodeIndex<'_> {
         timer.lap("search.semantic", scores.len());
         self.identifiers(task, &mut scores)?;
         timer.lap("search.identifiers", scores.len());
+        if self.expand {
+            self.call_sites(task, &mut scores)?;
+        }
         let mut dense = scores
             .iter()
             .filter_map(|(&id, c)| Some((id, c.similarity?)))
@@ -603,7 +683,7 @@ impl CodeIndex<'_> {
             && !self.modules
             && let Some(q) = vector.as_ref()
         {
-            self.diversify(q, &mut dense, &verified)?;
+            self.diversify_by_module(q, &mut dense, &verified)?;
         }
         let ranks = dense
             .into_iter()
@@ -625,21 +705,64 @@ impl CodeIndex<'_> {
         self.fuse(task, &mut scores, &ranks, precise, confidence)?;
         timer.lap("search.fusion", scores.len());
         if self.expand {
-            self.expand_calls(&mut scores, &mut verified)?;
+            self.expand_calls(&mut scores, &mut verified, intent)?;
         }
         timer.lap("search.expand", scores.len());
+        let dispatches = if self.expand {
+            self.dispatches(task, &mut scores, &mut verified)?
+        } else {
+            vec![]
+        };
         let mut ranked = scores
-            .into_iter()
-            .map(|(id, c)| (c.score + c.link_score, id, c))
+            .iter()
+            .map(|(&id, c)| (c.score + c.link_score.max(c.route_score), id))
             .collect::<Vec<_>>();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut preferred = None;
+        if self.expand {
+            self.diversify_shortlist(&mut ranked, &scores, &mut verified)?;
+            if goal.anchor.is_some() {
+                if let Some((seed, target)) = self.test_callee(&mut scores, &mut verified)? {
+                    preferred = Some((target, "test_callee"));
+                    first::promote(&mut ranked, seed);
+                    first::promote(&mut ranked, target);
+                }
+            } else if goal.backend || goal.action.is_some() {
+                // Reorder the shortlist only. A server request can override
+                // the UI entry, but generic questions need endpoint support.
+                let shortlist = ranked.iter().take(8).map(|(_, id)| (*id, &scores[id]));
+                let route = shortlist.clone().find(|(_, c)| {
+                    c.endpoint
+                        && (c.similarity.is_some_and(|s| s >= 0.5) || (!semantic && goal.backend))
+                });
+                let focused = shortlist
+                    .filter(|(_, c)| {
+                        c.via
+                            .as_ref()
+                            .is_some_and(|v| v.direction == "callee" && v.confidence >= 0.6)
+                    })
+                    .filter(|(_, c)| c.action.unwrap_or(0.) >= 0.55)
+                    .max_by(|(_, a), (_, b)| a.action.unwrap().total_cmp(&b.action.unwrap()));
+                if let Some((target, _)) = route.or(focused) {
+                    preferred = Some((
+                        target,
+                        if route.is_some() {
+                            "dispatch"
+                        } else {
+                            "action_callee"
+                        },
+                    ));
+                    first::promote(&mut ranked, target);
+                }
+            }
+        }
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
             FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=? AND s.id=?",
         )?;
         #[cfg(feature = "local-model")]
         let refine =
-            automatic && semantic && self.refine && !ranked.iter().any(|(_, _, c)| c.exact);
+            automatic && semantic && self.refine && !ranked.iter().any(|(_, id)| scores[id].exact);
         #[cfg(not(feature = "local-model"))]
         let refine = false;
         let width = if refine { limit.max(48) } else { limit };
@@ -659,7 +782,7 @@ impl CodeIndex<'_> {
         let mut refs = Vec::new();
         let root = Path::new(self.project);
         let mut hits = Vec::new();
-        for (_, id, c) in ranked {
+        for (_, id) in ranked {
             let mut rows = stmt.query(params![self.project, id])?;
             let Some(row) = rows.next()? else { continue };
             let location = location(row)?;
@@ -668,22 +791,42 @@ impl CodeIndex<'_> {
             }
             let mut incoming = Vec::new();
             let mut outgoing = Vec::new();
-            for (_, loc, is_caller) in self.neighbors(id, &mut verified)? {
-                if is_caller {
-                    incoming.push(loc)
+            for link in self.neighbors(id, &mut verified, &scores, intent)? {
+                let group = if link.incoming {
+                    &mut incoming
                 } else {
-                    outgoing.push(loc)
+                    &mut outgoing
+                };
+                if group.len() < 8 {
+                    group.push(link.loc);
                 }
             }
-            let focus = c.references.first().map(|r| r.line as i64).or_else(|| {
-                c.via
-                    .as_ref()
-                    .filter(|via| via.direction == "caller" && (c.exact || c.lexical.is_none()))
-                    .map(|via| via.call_line as i64)
-            });
+            let branch_line = dispatches
+                .iter()
+                .find(|p| {
+                    p.dispatcher.path == location.path
+                        && p.dispatcher.start == location.start
+                        && p.dispatcher.name == location.name
+                })
+                .map(|p| p.branch_line as i64);
+            let c = scores.get_mut(&id).unwrap();
+            let focus = c
+                .references
+                .first()
+                .map(|r| r.line as i64)
+                .or(branch_line)
+                .or_else(|| {
+                    c.via
+                        .as_ref()
+                        .filter(|via| via.direction == "caller" && (c.exact || c.lexical.is_none()))
+                        .map(|via| via.call_line as i64)
+                });
             let best = if c.exact {
                 None
-            } else if c.literal > 0 || c.anchor.is_some() || c.lexical <= ranks.get(&id).copied() {
+            } else if c.literal > 0
+                || c.anchor_rank.is_some()
+                || c.lexical <= ranks.get(&id).copied()
+            {
                 c.lexical_chunk.or(c.semantic_chunk)
             } else {
                 c.semantic_chunk.or(c.lexical_chunk)
@@ -713,12 +856,15 @@ impl CodeIndex<'_> {
                 calls: serde_json::from_str(&row.get::<_, String>(6)?)?,
                 callers: incoming,
                 callees: outgoing,
-                expanded_from: c.via,
-                imported_from: c.imported_from,
-                identifier: c.identifier,
+                expanded_from: c.via.take(),
+                imported_from: c.imported_from.take(),
+                implementation_basis: preferred
+                    .filter(|(target, _)| *target == id)
+                    .map(|(_, basis)| basis),
+                identifier: c.identifier.take(),
                 lexical_rank: c.lexical,
                 similarity: c.similarity,
-                references: c.references,
+                references: std::mem::take(&mut c.references),
             });
             if hits.len() == width {
                 break;
@@ -757,6 +903,7 @@ impl CodeIndex<'_> {
         Ok(Results {
             hits,
             literal_only: false,
+            dispatches,
             semantic,
             offline,
             stale,
@@ -773,6 +920,8 @@ fn location(r: &rusqlite::Row) -> rusqlite::Result<Location> {
         start: r.get::<_, i64>(3)? as usize,
         end: r.get::<_, i64>(4)? as usize,
         call_line: None,
+        resolution: None,
+        confidence: None,
     })
 }
 
@@ -821,85 +970,6 @@ fn verify(cache: &mut Verified, root: &Path, path: &str, hash: String) -> Result
     Ok(valid)
 }
 
-impl CodeIndex<'_> {
-    fn neighbors(&self, id: i64, verified: &mut Verified) -> Result<Vec<(i64, Location, bool)>> {
-        // Keep the small edge set on the outside of the nested loops. The
-        // project guard still applies to every endpoint before verification.
-        let mut stmt=self.db.prepare_cached("WITH adjacent AS (
-            SELECT caller AS endpoint,min(line) AS site,1 AS incoming FROM code_call WHERE target=?1 GROUP BY caller
-            UNION ALL
-            SELECT target,min(line),0 FROM code_call WHERE caller=?1 AND target IS NOT NULL GROUP BY target
-        )
-        SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.id,a.site,a.incoming
-        FROM adjacent a CROSS JOIN code_symbol s ON s.id=a.endpoint
-        CROSS JOIN code_file f ON f.id=s.file
-        WHERE f.project=?2 AND s.id!=?1 ORDER BY a.incoming,a.site,f.path,s.first_line")?;
-        let mut rows = stmt.query(params![id, self.project])?;
-        let mut links = Vec::new();
-        let mut counts = [0, 0];
-        while let Some(r) = rows.next()? {
-            let incoming: bool = r.get(8)?;
-            let n = &mut counts[incoming as usize];
-            if *n >= 8 {
-                continue;
-            }
-            let mut loc = location(r)?;
-            if verify(verified, Path::new(self.project), &loc.path, r.get(5)?)? {
-                loc.call_line = Some(r.get::<_, i64>(7)? as usize);
-                links.push((r.get(6)?, loc, incoming));
-                *n += 1;
-            }
-        }
-        Ok(links)
-    }
-
-    // One hop from a frozen shortlist. Never propagate a propagated score.
-    // Take the strongest link only, so popular utility functions cannot
-    // accumulate support by appearing in many unrelated callers.
-    fn expand_calls(&self, scores: &mut Scores, verified: &mut Verified) -> Result<()> {
-        let mut seeds = scores
-            .iter()
-            .map(|(&id, c)| (c.score, id))
-            .collect::<Vec<_>>();
-        seeds.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let mut stmt = self.db.prepare(
-            "SELECT f.path,s.qualified,f.digest FROM code_symbol s
-            JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND s.id=?2",
-        )?;
-        for (score, id) in seeds.into_iter().take(12) {
-            let (path, name, hash): (String, String, String) = stmt
-                .query_row(params![self.project, id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?;
-            if !verify(verified, Path::new(self.project), &path, hash)? {
-                continue;
-            }
-            self.expand_importers(id, &path, score, scores, verified)?;
-            let links = self.neighbors(id, verified)?;
-            let strength = if scores[&id].exact || scores[&id].similarity.is_some() {
-                0.38
-            } else {
-                0.12
-            };
-            let scale = strength * score.min(4.) / (links.len().max(1) as f32).sqrt();
-            for (next, loc, incoming) in links {
-                let c = scores.entry(next).or_default();
-                if c.link_score < scale && !c.exact {
-                    c.link_score = scale;
-                    c.imported_from = None;
-                    c.via = Some(Expansion {
-                        path: path.clone(),
-                        name: name.clone(),
-                        call_line: loc.call_line.unwrap(),
-                        direction: if incoming { "caller" } else { "callee" },
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 #[derive(Serialize, Debug)]
 pub struct Dependency {
     pub source: String,
@@ -918,15 +988,33 @@ pub struct Dependencies {
 
 impl CodeIndex<'_> {
     fn has_index(&self) -> Result<bool> {
-        Ok(self.db.query_row(
+        let table = self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='code_chunk')",
             [],
             |r| r.get::<_, bool>(0),
-        )? && self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v3:%')",
+        )?;
+        if !table {
+            return Ok(false);
+        }
+        let current = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v5:%')",
             [self.project],
             |r| r.get::<_, bool>(0),
-        )?)
+        )?;
+        if current {
+            return Ok(true);
+        }
+        // A previous parser generation must be refreshed before its rows are
+        // searched. An empty project still falls through to literal search.
+        let legacy = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=?)",
+            [self.project],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if legacy {
+            anyhow::bail!("run code-index in this Git project first");
+        }
+        Ok(false)
     }
 
     /// Only resolved local bindings. Check both endpoints before exposing
