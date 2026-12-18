@@ -15,6 +15,8 @@ pub enum Ranking {
         original_rank: usize,
         candidates: usize,
     },
+    /// The graph already selected an implementation with supporting evidence.
+    Graph,
     Exact,
     Insufficient,
     Sensitive,
@@ -58,17 +60,39 @@ fn promote(
     if sensitive(query) {
         return Ranking::Sensitive;
     }
-    // Keep line boundaries, omitting indentation and blank lines for inference.
+    // Check the entire original pool before selection or compression.
+    if hits[..n].iter().any(|h| {
+        sensitive(&h.snippet) || sensitive(&h.location.path) || sensitive(&h.location.name)
+    }) {
+        return Ranking::Sensitive;
+    }
+    // A verified test-to-method pair or a matching request + command
+    // already disambiguates the endpoint. Weaker one-hop matches still go
+    // through the model. Never skip when the graph evidence is absent.
+    let first = &hits[0];
+    let supported = match first.implementation_basis {
+        Some("dispatch") => first.similarity.is_some_and(|s| s >= 0.5),
+        Some("test_callee") => first.expanded_from.as_ref().is_some_and(|via| {
+            via.direction == "callee"
+                && via.confidence >= 0.6
+                && via.path == hits[1].location.path
+                && via.name == hits[1].location.name
+        }),
+        _ => false,
+    };
+    if supported {
+        return Ranking::Graph;
+    }
+    let terms = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.chars().count() >= 4)
+        .map(str::to_lowercase)
+        .take(24)
+        .collect::<Vec<_>>();
     let documents = hits[..n]
         .iter()
         .map(|h| {
-            let excerpt = h
-                .snippet
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
+            let excerpt = compact(&h.snippet, &terms);
             format!("{} {}\n{}", h.location.path, h.location.name, excerpt)
         })
         .collect::<Vec<_>>();
@@ -85,6 +109,55 @@ fn promote(
         }
         _ => Ranking::Unavailable,
     }
+}
+
+// Keep the opening, the most relevant body lines and an ending, in
+// source order. Bound by Unicode characters even on generated one-liners.
+fn compact(src: &str, terms: &[String]) -> String {
+    const LIMIT: usize = 280;
+    let lines = src
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    let body = lines.join("\n");
+    if body.chars().count() <= LIMIT {
+        return body;
+    }
+    let mut ranked = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let lower = line.to_lowercase();
+            let overlap = terms.iter().filter(|s| lower.contains(*s)).count();
+            let priority = if i == 0 {
+                100
+            } else {
+                5 * overlap
+                    + usize::from(line.contains('('))
+                    + usize::from(i < 4 || i + 4 >= lines.len())
+            };
+            (std::cmp::Reverse(priority), i)
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_unstable();
+    let mut kept = Vec::new();
+    let mut budget = LIMIT;
+    for (_, i) in ranked {
+        if budget < 16 {
+            break;
+        }
+        let line = lines[i];
+        let take = budget.saturating_sub(1).min(120);
+        let text = line.chars().take(take).collect::<String>();
+        budget -= text.chars().count() + 1;
+        kept.push((i, text));
+    }
+    kept.sort_unstable();
+    kept.into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -119,6 +192,39 @@ mod tests {
                 references: vec![],
             })
             .collect()
+    }
+
+    #[test]
+    fn compact_preserves_order_and_limits_long_unicode_inputs() {
+        let src = format!(
+            "fn run() {{\n{}\nwrite_invoice();\n}}",
+            "noop();\n".repeat(80)
+        );
+        let text = compact(&src, &["invoice".into()]);
+        assert!(text.starts_with("fn run()"));
+        assert!(text.contains("write_invoice"));
+        assert!(text.chars().count() <= 280);
+        assert!(compact(&"测试".repeat(600), &[]).chars().count() <= 280);
+    }
+
+    #[test]
+    fn graph_shortcut_needs_support_and_scans_the_full_original_pool() {
+        let mut hits = candidates(9);
+        hits[0].implementation_basis = Some("dispatch");
+        assert!(matches!(
+            promote("where?", &mut hits, |_| Ok(1)),
+            Ranking::Selected { .. }
+        ));
+        hits[0].similarity = Some(0.7);
+        assert!(matches!(
+            promote("where?", &mut hits, |_| panic!()),
+            Ranking::Graph
+        ));
+        hits[7].snippet = format!("{}password=secret", "safe();\n".repeat(90));
+        assert!(matches!(
+            promote("where?", &mut hits, |_| panic!()),
+            Ranking::Sensitive
+        ));
     }
 
     #[test]
