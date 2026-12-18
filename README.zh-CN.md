@@ -258,6 +258,8 @@ Rust 方法会参考局部类型标注、构造调用、参数和字段推断接
 
 实验性 `--rerank=laya` 通过本机 R2 服务对前 12 个符号打分，`--rerank=gar` 还可以再查一轮调用图邻居。在 Pero 上两者的首位命中都低于初排，默认关闭。见[启动方法](tools/laya/README.md)和[中英文实测](eval/decision/README.md)。
 
+加 `--features jev` 构建后，CLI 可选 `--rerank=bilingual` 在本地融合原文和中译英结果，或 `--rerank=jev` 在低置信度时将问题、译文、文件路径和代码片段发送给 TypeSafe。见[配置和 Pero 实测](eval/decision/routing.md)。
+
 ### 从源码运行 macOS 桌面端
 
 若从源码启动桌面端，请在仓库根目录运行以下命令。

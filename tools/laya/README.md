@@ -24,4 +24,4 @@ memora code "Where does an interrupted update roll back?" --limit 12 --rerank=ga
 - 推理使用 [laya-codex 的 laya-model](https://github.com/pilotspace/laya-codex/tree/39e9739baa3e699a3ddb9f374fff227cdfe4d624/crates/laya-model)，模型与引擎均采用 Apache-2.0。服务使用上游 Noul 问题模板，按路径、行号、代码拼接，每条截取前 128 个状态 token。
 - [决策策略](../../crates/decision/src/lib.rs)以初排前 12 个候选为窗口。原排名分为 1 减去从零开始的名次除以窗口长度，与 R2 分数等权融合。最高分不足 0.1 时放弃改序。
 - GAR 模式下，如果最高相关概率达到 0.75 且领先至少 0.25，就结束推理。否则在概率最高的三个种子之间轮流抽取调用和被调用符号，最多追加六条去重候选，再评分一次。新候选使用原窗口末位的排名分。没有新邻居时采用首轮结果。`--no-expand` 同时禁止这次扩展。这些条件属于实验配置，未做概率校准。
-- 检查输出 `rerank` 中的 `steps`、`graph`、`outcome` 和 `model_ms`。Jev 仅出现在[独立的公开样本对照](../../eval/decision/README.md)，CLI 没有云端回退。
+- 检查输出 `rerank` 中的 `steps`、`graph`、`outcome` 和 `model_ms`。本地模式不会自动回退到云端。可选的 [Jev 模式](../../eval/decision/routing.md)需要单独编译并显式启用。
