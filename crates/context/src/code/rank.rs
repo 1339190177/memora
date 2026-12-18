@@ -195,6 +195,30 @@ mod tests {
     }
 
     #[test]
+    fn only_skip_for_the_matching_test_and_callee() {
+        let mut hits = candidates(8);
+        hits[0].implementation_basis = Some("test_callee");
+        hits[0].expanded_from = Some(memora_code::Expansion {
+            path: "2.rs".into(),
+            name: "Widget::entry2".into(),
+            call_line: 2,
+            resolution: "constructor".into(),
+            confidence: 0.68,
+            direction: "callee",
+        });
+        assert!(matches!(
+            promote("where?", &mut hits, |_| panic!()),
+            Ranking::Graph
+        ));
+        hits.swap(1, 2);
+        assert!(matches!(
+            promote("where?", &mut hits, |_| Ok(2)),
+            Ranking::Selected { .. }
+        ));
+        assert_eq!(hits[0].location.start, 3);
+    }
+
+    #[test]
     fn compact_preserves_order_and_limits_long_unicode_inputs() {
         let src = format!(
             "fn run() {{\n{}\nwrite_invoice();\n}}",

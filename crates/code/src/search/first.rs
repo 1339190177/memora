@@ -184,6 +184,57 @@ pub(super) fn promote(ranked: &mut [(f32, i64)], id: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Exercise the graph decision without requiring a model service.
+    #[test]
+    fn action_must_reach_a_fresh_production_callee() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let files = [
+            ("suite.rs", "#[test] fn test_flow(){ helper(); }"),
+            ("logic.rs", "fn save(){}"),
+        ];
+        for (path, src) in files {
+            std::fs::write(root.join(path), src)?;
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        for (i, (path, src)) in files.iter().enumerate() {
+            db.execute(
+                "INSERT INTO code_file(id,project,path,digest) VALUES(?,?,?,?)",
+                params![i as i64 + 1, root.to_str().unwrap(), path, digest(src)],
+            )?;
+        }
+        db.execute_batch("
+            INSERT INTO code_symbol(id,file,name,qualified,kind,first_line,last_line,snippet,calls,is_test)
+            VALUES (1,1,'test_flow','test_flow','function',1,1,'','[]',1),
+                   (2,1,'other','other','function',1,1,'','[]',1),
+                   (3,2,'save','save','function',1,1,'','[]',0),
+                   (4,1,'helper','helper','function',1,1,'','[]',0);
+            INSERT INTO code_call(caller,name,receiver,line,target,resolution,confidence)
+            VALUES (1,'other','',1,2,'local_scope',0.95),
+                   (1,'save','',1,3,'explicit_import',1.0),
+                   (1,'helper','*',1,4,'heuristic',0.12);")?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut scores = Scores::new();
+        scores.entry(1).or_default().anchor = Some(0.8);
+        for (id, action) in [(2, 0.94), (3, 0.61), (4, 0.92)] {
+            scores.entry(id).or_default().action = Some(action);
+        }
+        assert_eq!(
+            index.test_callee(&mut scores, &mut HashMap::new())?,
+            Some((1, 3))
+        );
+        assert_eq!(scores[&3].via.as_ref().unwrap().name, "test_flow");
+        for (path, src) in files {
+            std::fs::write(root.join(path), "// changed")?;
+            let mut verified = HashMap::new();
+            assert!(index.test_callee(&mut scores, &mut verified)?.is_none());
+            assert_eq!(verified.get(path), Some(&false));
+            std::fs::write(root.join(path), src)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn distinguish_anchor_and_destination() {
         let parse = |s| Goal::parse(s, Intent::detect(s));
