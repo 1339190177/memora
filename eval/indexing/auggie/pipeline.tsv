@@ -1,0 +1,6 @@
+scenario	scan_s	scan_cpu_s	lexical_s	done_s	rows	modules	gpu_tokens	cpu_tokens	tokens_per_s	agx_samples	agx_median	driver_cores	gpu_worker_cores	cpu_worker_cores	gpu_samples	gpu_p50_ms	gpu_p95_ms	cpu_samples	cpu_p50_ms	cpu_p95_ms	priority_samples	priority_p50_ms	priority_p95_ms	rust_rank
+brief_gpu	3.288	6.98	3.385	104.1935	40675	3340	853653	0	8468.2	98	90.0	0.11	0.48	NA	1679	58.94	70.06	NA	NA	NA	33	28.77	57.92	NA
+brief_both	3.1985	7.2	3.2993	97.0623	40675	3340	703635	150018	9104.5	90	88.0	0.12	1.45	5.76	1386	66.39	81.0	293	319.19	392.22	31	36.22	85.04	2
+brief_both_repeat	2.9766	6.75	3.0707	96.6	40675	3340	704754	148899	9127.2	90	88.0	0.12	1.42	5.75	1386	66.39	80.45	293	313.15	389.47	31	35.95	78.4	2
+brief_gpu_repeat	2.9705	6.56	3.0651	103.2842	40675	3340	853653	0	8518.0	97	90	0.1	0.47	NA	1679	58.82	69.32	NA	NA	NA	33	38.27	61.78	2
+full_gpu	3.0821	6.79	3.1741	917.3891	58663	3340	9156766	0	10016.0	883	94	0.03	0.37	NA	14580	58.83	88.89	NA	NA	NA	304	39.11	88.39	2

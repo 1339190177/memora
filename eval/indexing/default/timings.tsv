@@ -1,0 +1,5 @@
+run	brief_s	literal_s	structure_ready_s	lexical_s	first_batch_s	hybrid_s	first_demand_s	ready_s	primary_vectors	cpu_vectors	cpu_threads	agx_samples	agx_p50_pct
+bothA	0.0228	0.1118	3.4875	3.6377	4.3837	4.6027	4.7556	99.8522	36011	7659	6	89	88
+gpuA	0.0234	0.1124	3.6426	3.7891	4.5644	4.8186	4.9398	99.5027	43670	0	0	89	91
+gpuB	0.0205	0.0997	3.5747	3.7251	4.52	4.7539	4.8518	99.4717	43670	0	0	89	91
+bothB	0.0219	0.105	3.4559	3.6079	4.4011	4.6579	4.7746	96.9348	36281	7389	6	86	88.0

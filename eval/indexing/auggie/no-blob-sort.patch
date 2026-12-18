@@ -1,0 +1,33 @@
+--- a/crates/code/src/search.rs
++++ b/crates/code/src/search.rs
+@@ -170,7 +170,13 @@
+         scores: &mut Scores,
+     ) -> Result<Option<memora_memory::embedding::Unit>> {
+         use memora_memory::{embedding, models};
+-        let mut stmt=self.db.prepare("SELECT s.id,c.vector,c.id FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON s.file=f.id WHERE f.project=? AND c.model=? ORDER BY c.id")?;
++        // Sorting here also sorts the vector BLOBs during the existence probe.
++        // Resolve equal scores explicitly so a different query plan is harmless.
++        let mut stmt = self.db.prepare(
++            "SELECT s.id,c.vector,c.id FROM code_chunk c
++             JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON s.file=f.id
++             WHERE f.project=? AND c.model=?",
++        )?;
+         let args = params![self.project, embedding::MODEL];
+         if memora_memory::sensitive(task) || !stmt.exists(args)? {
+             return Ok(None);
+@@ -190,9 +196,13 @@
+                 && s >= 0.3
+             {
+                 let candidate = scores.entry(r.get(0)?).or_default();
+-                if candidate.similarity.is_none_or(|best| s > best) {
++                let chunk = r.get::<_, i64>(2)?;
++                if candidate.similarity.is_none_or(|best| {
++                    s > best
++                        || (s == best && candidate.semantic_chunk.is_some_and(|old| chunk < old))
++                }) {
+                     candidate.similarity = Some(s);
+-                    candidate.semantic_chunk = Some(r.get(2)?);
++                    candidate.semantic_chunk = Some(chunk);
+                 }
+             }
+         }

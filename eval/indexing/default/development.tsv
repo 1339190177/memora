@@ -1,0 +1,9 @@
+condition	n	file1	file3	file5	symbol8	symbol12
+blend0	60	26	35	36	34	37
+blend.25	60	23	35	37	35	36
+blend.5	60	21	34	39	34	38
+blendalternate	60	26	35	38	34	38
+blendpreserve	60	26	34	38	36	38
+hierarchy	60	21	33	36	34	37
+hierarchypreserve	60	21	35	38	35	37
+hierarchyalternate	60	24	37	39	35	38

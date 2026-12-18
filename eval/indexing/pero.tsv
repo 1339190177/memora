@@ -1,0 +1,41 @@
+path	symbol	query	line
+apps/scientific-viewer/ui-src/artifact-source.ts	readArtifactSnapshot	在读取 Artifact Snapshot 时，什么地方会校验 Artifact 的 SHA-256 值是否与计算出的值匹配？	22
+crates/pero-agent-ui/src/parallel_attempts.rs	money	Where is the rounding of a value to the nearest integer implemented, given that the value is greater than or equal to 100.0 and the relevant feature is formatting monetary values as strings?	212
+packages/notebook/src/myst-numbering.ts	measure	在计算Myst文本内容的成本时，哪个逻辑负责处理文本中出现的'{name}'占位符？	175
+agent/harness/tools/session_report/recovery.py	build_recovery	Where is the behavior implemented that a delayed process fact remains owned by its original turn and cannot consume another turn's responses or interrupt an active recovery in that turn, when a turn is closed and a failure has occurred?	79
+apps/notebook/ui-src/review-bulk.tsx	apply	在什么地方实现了当bulkResults有内容时，更新selected的逻辑？	31
+crates/pero-ui/src/native_app_panels.rs	native_panel_elements	Where is the error handling behavior implemented for native panel elements when the page view has an error?	92
+crates/pero-agent-ui/src/agent_overlap_map_model.rs	agent_score	在计算代理评分时，哪个部分负责计算每个冲突的分数？	341
+apps/research-ontology/ui-src/shared-motion.ts	stepFlight	Where is the behavior implemented when the flight's landing status is 'fly' and the target is landable, causing the flight to transition to a new target and update its landing status to 'fade' after launching from its current position?	52
+clients/electron/src/main/harness-settings.ts	initialize	在什么地方，根据 settingsPath 文件内容，决定了 key 的值？	20
+apps/scientific-viewer/backend/molecules.py	preview	Where is the behavior implemented that limits the number of atoms in a molecule to 512 and the number of bonds to 1024?	43
+packages/connectors/src/connectors/channels/bot-definition.mjs	validateBotChannel	在验证 Bot 通道时，哪个特性会检查 appId 和 tenantId 是否符合 UUID 格式？	7
+crates/pero-ui/src/native_mcp_view.rs	sync_inline_mcp	Where is the behavior implemented that updates the page with a new context when the theme or locale changes, or when the MCP is expanded or collapsed?	103
+crates/pero-agent-ui/src/fallback_chain_card.rs	blocks	在块状UI中，当任务状态为Trying且块状UI中块的数量大于0时，哪个块会有特殊的背景颜色和动画效果？	232
+agent/use/connectors/worker/src/session.rs	line	Where is the error handling for the case when the number of bytes read exceeds the specified limit implemented, given that the observable condition is that the returned vector's length is greater than the limit and the relevant feature is error handling for buffer overflow?	144
+agent/use/computer/crates/computer-windows/src/desktop.rs	status	在什么地方实现了根据Windows UIA会话是否可用来动态调整状态信息的逻辑？	48
+crates/pero-contracts/src/mcp_source.rs	from_update	Where is the behavior implemented that returns None if the 'tool_call' field does not match the 'toolCallId' field in the update, or if the 'server' field is empty, or if the 'generation' field is 0, or if the 'resource_uri' field does not start with 'ui://'?	66
+packages/app-sdk/src/ui/color-picker.tsx	normalizeHexColor	在处理颜色值时，什么地方将原始颜色值转换为小写形式？	36
+apps/data/backend/datasets.py	parse	Where is the behavior implemented that raises a ValueError when the 'analyzeNewVersions' field is not a boolean and its value is not False or None, but also present in the input value?	39
+crates/pero-agent-ui/convert/src/preview_intl.js	constructor	在构造函数中，什么地方决定了当值数量为 2 时，如何组合这些值的逻辑？	53
+apps/research-ontology/ui-src/object-catalog.tsx	catalogEntries	Where is the sorting of catalog entries by label implemented, given that the knowledge object contains assertions with a subject and an object, and the catalog entries are sorted by label and then by kind of key (object or subject)?	5
+scripts/ci/run-acceptance.mjs	discover	在业务背景下，发现进程的子进程时，哪个逻辑负责处理子进程的遍历和存储？	67
+crates/pero-host/src/skill_market.rs	resolve_market_context	Where is the observable side effect of locking the market store implemented, given that the market store is accessed concurrently by multiple threads or processes and the lock is necessary to prevent data corruption or inconsistencies in the market data?	277
+scripts/build/agent-adapters.mjs	stageAgentAdapters	在以下场景中，何时创建 Unix 启动器（launchers）？	6
+clients/web/src/chat-surface.ts	receive	Where is the behavior implemented that catches and handles errors from the options.command(command) call in the 'pero:chat:command' branch?	53
+apps/notebook/ui-src/template-origin.ts	addGlobalAttributes	在哪里处理了超过2兆字节的data-notebook-template-origin属性值？	8
+crates/pero-ui/src/icon_themes.rs	controls	Where is the behavior implemented that a dropdown menu is shown when clicking on the 'icon-theme' selection button, and the menu items are populated dynamically based on the installed icon themes and the currently selected theme, if any?	66
+clients/native-shell/PaperReader.tsx	message	在什么地方，当用户点击PDF页面时，会触发请求操作？	51
+crates/pero-chat-ui/src/web_platform.rs	initialize	Where is the behavior implemented that binds keys to actions when running on a Mac platform, and what is the observable condition or side effect of this behavior?	5
+clients/electron/src/main/browser-use/native-use.ts	constructor	在什么地方实现了根据用户授权的Web标签的操作和观察功能？当用户在会话中打开一个新标签页时会触发什么样的行为？	84
+crates/pero-ui/src/documents.rs	discard_document	Where is the observable condition or side effect of notifying the context implemented?	252
+crates/pero-agent-ui/src/previews/running_now.rs	new	在创建新状态时，什么行为会在当前时间点触发一次？	258
+crates/pero-agent-ui/src/lanes/draw.rs	window_badge	Where is the behavior of changing the text color based on a condition implemented, including the relevant feature and an observable condition or side effect, in the given code snippet related to UI component rendering?	112
+apps/scientific-viewer/ui-src/artifact-provenance.ts	admitArtifactProvenance	在验证 ArtifactProvenance 时，哪个条件会导致抛出错误 'The execution outcome conflicts with its process observation'？	25
+packages/chrome-extension/src/protocol.ts	parseRelayPairing	Where is the observable condition that checks if the pairing.expiresAt is within the PAIR_LIFETIME_MS range implemented, including the relevant feature and the observable condition or side effect that indicates this behavior is occurring?	16
+apps/notebook/ui-src/entry-identity.tsx	EntryIdentity	在什么地方，当点击 Button 时，会更新 identity 的状态为 'completed' 或 'in_progress'，并触发 onChange 回调函数？	11
+crates/pero-agent-ui/src/cost_waterfall_view.rs	detail_el	Where is the opacity of a container element dynamically adjusted based on a given value `k` in the range [0, 1] when a specific condition is met, and what is the relevant feature or observable condition that triggers this behavior?	576
+packages/app-sdk/src/pages/components/cards.tsx	ProductCard	在产品卡片组件中，什么行为或条件会导致图片的尺寸发生变化？	116
+packages/app-sdk/src/tokens/themes.ts	applyTheme	Where is the color scheme of the theme set on the root element, given that it is not null or system theme, and the theme exists?	43
+crates/pero-agent-ui/src/handoff_relay_card.rs	card	在业务背景下，什么地方决定了卡片的弹出动画效果？	177
+crates/pero-runtime/src/environments/record.rs	apply	Where is the behavior implemented that adds a command to the commands list when the state remains unchanged and no effects are produced after applying a UseCommand?	38
