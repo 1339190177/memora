@@ -1,9 +1,11 @@
 mod dispatch;
 mod expand;
+mod first;
 use super::{CodeIndex, digest, read};
 use anyhow::{Result, ensure};
 pub use dispatch::Dispatch;
 use expand::Intent;
+use first::Goal;
 use rusqlite::params;
 use serde::Serialize;
 use std::{
@@ -47,6 +49,9 @@ pub struct Hit {
     pub callers: Vec<Location>,
     pub callees: Vec<Location>,
     pub expanded_from: Option<Expansion>,
+    /// Reason this implementation was preferred before optional model ranking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implementation_basis: Option<&'static str>,
     pub identifier: Option<String>,
     pub lexical_rank: Option<usize>,
     pub similarity: Option<f32>,
@@ -149,6 +154,9 @@ struct Candidate {
     score: f32,
     link_score: f32,
     route_score: f32,
+    endpoint: bool,
+    action: Option<f32>,
+    anchor: Option<f32>,
     via: Option<Expansion>,
     lexical: Option<usize>,
     lexical_chunk: Option<i64>,
@@ -165,28 +173,46 @@ struct Candidate {
 type Scores = HashMap<i64, Candidate>;
 impl CodeIndex<'_> {
     #[cfg(feature = "local-model")]
-    fn semantic(&self, task: &str, scores: &mut Scores) -> Result<Option<()>> {
+    fn semantic(&self, task: &str, goal: &Goal, scores: &mut Scores) -> Result<Option<()>> {
         use memora_memory::{embedding, models};
         let mut stmt=self.db.prepare("SELECT s.id,c.vector,c.id FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON s.file=f.id WHERE f.project=? AND c.model=? ORDER BY c.id")?;
         let args = params![self.project, embedding::MODEL];
         if memora_memory::sensitive(task) || !stmt.exists(args)? {
             return Ok(None);
         }
-        let text = format!(
-            "Instruct: Given a programming question, retrieve the source code that implements the requested behavior.\nQuery: {task}"
-        );
-        let q = embedding::encode(
+        let prompt = |part: &str| {
+            format!(
+                "Instruct: Given a programming question, retrieve the source code that implements the requested behavior.\nQuery: {part}"
+            )
+        };
+        let mut prompts = vec![prompt(task)];
+        if let Some(action) = goal.action {
+            prompts.push(prompt(action));
+        }
+        if let Some(anchor) = goal.anchor {
+            prompts.push(prompt(anchor));
+        }
+        let vectors = embedding::encode(
             &embedding::client(5),
             models::Settings::read(self.db)?.embedding,
-            &[&text],
-        )?
-        .remove(0);
+            &prompts.iter().map(String::as_str).collect::<Vec<_>>(),
+        )?;
+        let q = &vectors[0];
         let mut rows = stmt.query(args)?;
         while let Some(r) = rows.next()? {
-            if let Some(s) = q.similarity(r.get_ref(1)?.as_blob()?)
+            let blob = r.get_ref(1)?.as_blob()?;
+            if let Some(s) = q.similarity(blob)
                 && s >= 0.3
             {
                 let candidate = scores.entry(r.get(0)?).or_default();
+                for (slot, v) in [&mut candidate.action, &mut candidate.anchor]
+                    .into_iter()
+                    .zip(&vectors[1..])
+                {
+                    if let Some(score) = v.similarity(blob) {
+                        *slot = Some(slot.unwrap_or(-1.).max(score));
+                    }
+                }
                 if candidate.similarity.is_none_or(|best| s > best) {
                     candidate.similarity = Some(s);
                     candidate.semantic_chunk = Some(r.get(2)?);
@@ -333,9 +359,15 @@ impl CodeIndex<'_> {
                 }
             }
         }
+        let intent = Intent::detect(task);
+        let goal = if self.expand && hints.is_empty() && !scores.values().any(|c| c.exact) {
+            Goal::parse(task, intent)
+        } else {
+            Goal::default()
+        };
         #[cfg(feature = "local-model")]
         let (semantic, offline) = if semantic {
-            match self.semantic(task, &mut scores) {
+            match self.semantic(task, &goal, &mut scores) {
                 Ok(ok) => (ok.is_some(), false),
                 Err(_) => (false, true),
             }
@@ -371,7 +403,6 @@ impl CodeIndex<'_> {
                 + c.identifier_score
                 + if c.site { 0.8 } else { 0. };
         }
-        let intent = Intent::detect(task);
         if self.expand {
             self.expand_calls(&mut scores, &mut verified, intent)?;
         }
@@ -385,8 +416,43 @@ impl CodeIndex<'_> {
             .map(|(&id, c)| (c.score + c.link_score.max(c.route_score), id))
             .collect::<Vec<_>>();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut preferred = None;
         if self.expand {
             self.diversify(&mut ranked, &scores, &mut verified)?;
+            if goal.anchor.is_some() {
+                if let Some((seed, target)) = self.test_callee(&mut scores, &mut verified)? {
+                    preferred = Some((target, "test_callee"));
+                    first::promote(&mut ranked, seed);
+                    first::promote(&mut ranked, target);
+                }
+            } else if goal.backend || goal.action.is_some() {
+                // Reorder the shortlist only. A server request can override
+                // the UI entry, but generic questions need endpoint support.
+                let shortlist = ranked.iter().take(8).map(|(_, id)| (*id, &scores[id]));
+                let route = shortlist.clone().find(|(_, c)| {
+                    c.endpoint
+                        && (c.similarity.is_some_and(|s| s >= 0.5) || (!semantic && goal.backend))
+                });
+                let focused = shortlist
+                    .filter(|(_, c)| {
+                        c.via
+                            .as_ref()
+                            .is_some_and(|v| v.direction == "callee" && v.confidence >= 0.6)
+                    })
+                    .filter(|(_, c)| c.action.unwrap_or(0.) >= 0.55)
+                    .max_by(|(_, a), (_, b)| a.action.unwrap().total_cmp(&b.action.unwrap()));
+                if let Some((target, _)) = route.or(focused) {
+                    preferred = Some((
+                        target,
+                        if route.is_some() {
+                            "dispatch"
+                        } else {
+                            "action_callee"
+                        },
+                    ));
+                    first::promote(&mut ranked, target);
+                }
+            }
         }
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
@@ -453,6 +519,9 @@ impl CodeIndex<'_> {
                 callers: incoming,
                 callees: outgoing,
                 expanded_from: c.via.take(),
+                implementation_basis: preferred
+                    .filter(|(target, _)| *target == id)
+                    .map(|(_, basis)| basis),
                 identifier: c.identifier.take(),
                 lexical_rank: c.lexical,
                 similarity: c.similarity,

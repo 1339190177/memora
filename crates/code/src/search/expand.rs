@@ -84,9 +84,10 @@ impl Intent {
 }
 
 pub(super) struct Neighbor {
-    id: i64,
+    pub(super) id: i64,
     pub loc: Location,
     pub incoming: bool,
+    pub test: bool,
     relevance: f32,
 }
 
@@ -222,6 +223,7 @@ impl CodeIndex<'_> {
                 id: next,
                 loc,
                 incoming,
+                test,
                 relevance,
             });
         }

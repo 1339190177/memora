@@ -126,6 +126,23 @@ fn route_requires_matching_transport_tag_operation_and_branch() -> Result<()> {
     index.refresh()?;
     let lookup = |q| index.search(q, 8, false, &[]);
     let hits = lookup("preview")?;
+    assert_eq!(hits.hits[0].location.name, "preview");
+    assert!(hits.hits[0].implementation_basis.is_none());
+    let target = lookup("Which backend implements preview?")?;
+    assert_eq!(target.hits[0].location.name, "read");
+    assert_eq!(target.hits[0].implementation_basis, Some("dispatch"));
+    for q in [
+        "Who calls preview?",
+        "Which test covers preview?",
+        "Impact of changing preview?",
+    ] {
+        assert!(
+            lookup(q)?
+                .hits
+                .iter()
+                .all(|h| h.implementation_basis.is_none())
+        );
+    }
     let path = &hits.dispatches[0];
     assert_eq!(path.implementation.name, "read");
     assert_eq!(path.operation, "read_note");

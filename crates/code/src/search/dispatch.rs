@@ -117,6 +117,7 @@ impl CodeIndex<'_> {
         let Some((support, ids, path)) = paths.into_iter().next() else {
             return Ok(vec![]);
         };
+        scores.entry(ids[2]).or_default().endpoint = true;
         for (id, factor) in ids.into_iter().zip([0.79, 0.79, 0.86]) {
             let c = scores.entry(id).or_default();
             if !c.exact {

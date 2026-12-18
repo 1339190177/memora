@@ -112,6 +112,7 @@ mod tests {
                 callers: vec![],
                 callees: vec![],
                 expanded_from: None,
+                implementation_basis: None,
                 identifier: None,
                 lexical_rank: Some(id),
                 similarity: None,
