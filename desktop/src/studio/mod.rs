@@ -8,18 +8,20 @@ mod library;
 mod memory;
 mod theme;
 
-use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Image,
-    ImageFormat, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px, rgba,
-};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
+use gpui_kit::{
+    App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Image,
+    ImageFormat, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px,
+    rgba,
+};
 use memora::web::models::Models;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use theme::Palette;
+pub use theme::{Palette as Glass, Radius, frost, lights, stroke_icon, toolbar_button};
 
 pub enum StudioEvent {
     Scope { id: i64, label: String },
@@ -170,7 +172,8 @@ impl Studio {
                 .default_value(4096.)
         });
         let chat_port = cx.new(|cx| InputState::new(window, cx));
-        let model_id = cx.new(|cx| InputState::new(window, cx).placeholder("留空使用目录中的首个模型"));
+        let model_id =
+            cx.new(|cx| InputState::new(window, cx).placeholder("留空使用目录中的首个模型"));
         let embed_port = cx.new(|cx| InputState::new(window, cx));
         let task = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("输入要交给 Agent 的任务或关键词…")
@@ -229,7 +232,7 @@ impl Studio {
         .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let studio = Self {
+        Self {
             origin,
             key,
             models,
@@ -307,8 +310,7 @@ impl Studio {
                 ImageFormat::Svg,
                 include_bytes!("../../../web/memora.svg").to_vec(),
             )),
-        };
-        studio
+        }
     }
 
     pub fn boot(&mut self, cx: &mut Context<Self>) {
@@ -379,25 +381,32 @@ impl Studio {
     }
 
     pub fn inspect(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.call(json!({"op": "detail", "id": id}), cx, move |this, result, cx| {
-            let detail = match result {
-                Ok(detail) => detail,
-                Err(error) => {
-                    this.fail(error, cx);
-                    return;
-                }
-            };
-            this.page = Page::Inbox;
-            this.inbox_state = detail["memory"]["state"].as_str().unwrap_or("pending").to_string();
-            this.offset = 0;
-            this.kind_filter.clear();
-            this.source_filter.clear();
-            this.selected = Some(id);
-            this.detail = detail;
-            this.reading = true;
-            this.emit_page(cx);
-            this.load_inbox(Some(id), cx);
-        });
+        self.call(
+            json!({"op": "detail", "id": id}),
+            cx,
+            move |this, result, cx| {
+                let detail = match result {
+                    Ok(detail) => detail,
+                    Err(error) => {
+                        this.fail(error, cx);
+                        return;
+                    }
+                };
+                this.page = Page::Inbox;
+                this.inbox_state = detail["memory"]["state"]
+                    .as_str()
+                    .unwrap_or("pending")
+                    .to_string();
+                this.offset = 0;
+                this.kind_filter.clear();
+                this.source_filter.clear();
+                this.selected = Some(id);
+                this.detail = detail;
+                this.reading = true;
+                this.emit_page(cx);
+                this.load_inbox(Some(id), cx);
+            },
+        );
     }
 
     fn emit_scope(&self, cx: &mut Context<Self>) {
@@ -486,7 +495,12 @@ impl Studio {
             this.projects = data["projects"].as_array().cloned().unwrap_or_default();
             if initial {
                 let id = data["initial"].as_i64().unwrap_or(0);
-                if this.projects.iter().any(|item| item["id"].as_i64() == Some(id)) && id != 0 {
+                if this
+                    .projects
+                    .iter()
+                    .any(|item| item["id"].as_i64() == Some(id))
+                    && id != 0
+                {
                     this.project = id;
                     this.page = Page::Brief;
                     this.emit_scope(cx);
@@ -574,8 +588,10 @@ impl Studio {
     }
 
     fn open_path(&mut self, path: String, cx: &mut Context<Self>) {
-        self.call(json!({"op": "open_folder", "path": path}), cx, |this, result, cx| {
-            match result {
+        self.call(
+            json!({"op": "open_folder", "path": path}),
+            cx,
+            |this, result, cx| match result {
                 Ok(data) => {
                     this.dialog = None;
                     if let Some(id) = data["id"].as_i64() {
@@ -589,8 +605,8 @@ impl Studio {
                         this.fail(error, cx);
                     }
                 }
-            }
-        });
+            },
+        );
     }
 
     pub fn pick_folder(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -607,8 +623,10 @@ impl Studio {
             if let Ok(Ok(Some(paths))) = task.await
                 && let Some(path) = paths.into_iter().next()
             {
-                this.update(cx, |this, cx| this.open_path(path.display().to_string(), cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    this.open_path(path.display().to_string(), cx)
+                })
+                .ok();
             }
         })
         .detach();
@@ -657,17 +675,19 @@ impl Render for Studio {
         if pending_budget.is_some() || pending_slider.is_some() {
             let studio = cx.entity();
             window.defer(cx, move |window, cx| {
-                let _ = studio.update(cx, |this, cx| {
+                studio.update(cx, |this, cx| {
                     if let Some(value) = pending_budget {
                         let text = value.to_string();
                         if this.budget_input.read(cx).value().as_ref() != text {
-                            this.budget_input.update(cx, |state, cx| state.set_value(text, window, cx));
+                            this.budget_input
+                                .update(cx, |state, cx| state.set_value(text, window, cx));
                         }
                     }
-                    if let Some(value) = pending_slider {
-                        if (this.budget_slider.read(cx).value().start() - value).abs() > 0.5 {
-                            this.budget_slider.update(cx, |state, cx| state.set_value(value, window, cx));
-                        }
+                    if let Some(value) = pending_slider
+                        && (this.budget_slider.read(cx).value().start() - value).abs() > 0.5
+                    {
+                        this.budget_slider
+                            .update(cx, |state, cx| state.set_value(value, window, cx));
                     }
                 });
             });
@@ -678,15 +698,15 @@ impl Render for Studio {
             .id("memora-studio")
             .relative()
             .size_full()
-            .bg(p.canvas())
             .text_size(px(14.))
             .text_color(p.text())
             .overflow_hidden()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                this.key(event, window, cx);
-            }))
-            .child(self.backdrop(p))
+            .on_key_down(
+                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    this.key(event, window, cx);
+                }),
+            )
             .child(
                 div()
                     .size_full()
@@ -701,28 +721,6 @@ impl Render for Studio {
 }
 
 impl Studio {
-    fn backdrop(&self, p: Palette) -> impl IntoElement {
-        let orb = |color: u32, size: f32| {
-            div()
-                .absolute()
-                .size(px(size))
-                .rounded_full()
-                .bg(rgba(color))
-        };
-        div()
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .right(px(0.))
-            .bottom(px(0.))
-            .overflow_hidden()
-            .child(orb(if p.dark { 0x115f6838 } else { 0x8ee9df38 }, 820.).top(px(-220.)).left(px(-180.)))
-            .child(orb(if p.dark { 0x423f8730 } else { 0xb4bcff30 }, 700.).top(px(-120.)).right(px(-200.)))
-            .child(orb(if p.dark { 0x115f6828 } else { 0x8ee9df24 }, 760.).bottom(px(-240.)).left(px(220.)))
-            .child(orb(if p.dark { 0x16416438 } else { 0xb4e3ff38 }, 640.).bottom(px(-160.)).left(px(-140.)))
-            .child(orb(if p.dark { 0x543e5028 } else { 0xffe3c530 }, 720.).top(px(180.)).left(px(120.)))
-    }
-
     fn toast_view(&self, text: String, p: Palette) -> impl IntoElement {
         div()
             .absolute()
@@ -771,14 +769,16 @@ impl Studio {
         }
         if key == "/" {
             self.focus_find(window, cx);
-        } else if self.page == Page::Inbox && matches!(key, "up" | "down" | "arrowup" | "arrowdown") {
+        } else if self.page == Page::Inbox && matches!(key, "up" | "down" | "arrowup" | "arrowdown")
+        {
             self.move_selection(key == "down" || key == "arrowdown", cx);
         }
     }
 
     fn typing(&self, window: &Window, cx: &App) -> bool {
         let input = |field: &Entity<InputState>| field.read(cx).focus_handle(cx).is_focused(window);
-        let area = |field: &Entity<TextareaState>| field.read(cx).focus_handle(cx).is_focused(window);
+        let area =
+            |field: &Entity<TextareaState>| field.read(cx).focus_handle(cx).is_focused(window);
         input(&self.find_all)
             || input(&self.folder_filter)
             || input(&self.search)
@@ -792,7 +792,8 @@ impl Studio {
 
     fn focus_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project == 0 {
-            self.find_all.update(cx, |state, cx| state.focus(window, cx));
+            self.find_all
+                .update(cx, |state, cx| state.focus(window, cx));
         } else if self.page == Page::Lab {
             self.task.update(cx, |state, cx| state.focus(window, cx));
         } else if self.page == Page::Inbox {

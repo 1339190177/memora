@@ -6,7 +6,7 @@ use clap::Parser;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     component::{
-        IconName, Selectable, Sizable, TitleBar,
+        Selectable, TitleBar,
         button::{Button, ButtonVariants},
         h_flex, v_flex,
     },
@@ -62,23 +62,26 @@ impl Desktop {
         let dock = cx.new(|cx| {
             native::Dock::new(self.db.clone(), self.scope, &self.project_label, window, cx)
         });
-        cx.subscribe(&dock, |this, _, action: &native::Navigation, cx| match action {
-            native::Navigation::Close => {
-                this.dock_open = false;
-                cx.notify()
-            }
-            native::Navigation::Inspect(id) => {
-                this.studio.update(cx, |studio, cx| studio.inspect(*id, cx));
-            }
-            native::Navigation::Folder => {
-                this.pending_folder = true;
-                cx.notify();
-            }
-            native::Navigation::Propose(value) => {
-                this.pending_propose = Some(value.clone());
-                cx.notify();
-            }
-        })
+        cx.subscribe(
+            &dock,
+            |this, _, action: &native::Navigation, cx| match action {
+                native::Navigation::Close => {
+                    this.dock_open = false;
+                    cx.notify()
+                }
+                native::Navigation::Inspect(id) => {
+                    this.studio.update(cx, |studio, cx| studio.inspect(*id, cx));
+                }
+                native::Navigation::Folder => {
+                    this.pending_folder = true;
+                    cx.notify();
+                }
+                native::Navigation::Propose(value) => {
+                    this.pending_propose = Some(value.clone());
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         self.dock = Some(dock);
         self.panel_scope = self.scope;
@@ -107,7 +110,8 @@ impl Render for Desktop {
         if self.pending_folder {
             self.pending_folder = false;
             cx.defer_in(win, |this, window, cx| {
-                this.studio.update(cx, |studio, cx| studio.pick_folder(window, cx));
+                this.studio
+                    .update(cx, |studio, cx| studio.pick_folder(window, cx));
             });
         }
         if self.pending_propose.is_some() && !self.propose_queued {
@@ -115,53 +119,50 @@ impl Render for Desktop {
             cx.defer_in(win, |this, window, cx| {
                 this.propose_queued = false;
                 if let Some(value) = this.pending_propose.take() {
-                    this.studio.update(cx, |studio, cx| studio.propose(value, window, cx));
+                    this.studio
+                        .update(cx, |studio, cx| studio.propose(value, window, cx));
                 }
             });
         }
         let url = self.url.clone();
         let global = self.scope == 0;
-        let tabs = ["项目记忆", "资料库", "上下文"].into_iter().enumerate().map(|(index, label)| {
-            Button::new(("tab", index))
-                .ghost()
-                .rounded(px(18.))
-                .selected(index == self.tab)
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.studio.update(cx, |studio, cx| match index {
-                        1 => studio.show_inbox(cx),
-                        2 => studio.show_lab(cx),
-                        _ => studio.show_brief(cx),
-                    });
-                }))
-        });
+        let tabs = ["项目记忆", "资料库", "上下文"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, label)| {
+                Button::new(("tab", index))
+                    .ghost()
+                    .rounded(px(studio::Radius::CAPSULE))
+                    .selected(index == self.tab)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.studio.update(cx, |studio, cx| match index {
+                            1 => studio.show_inbox(cx),
+                            2 => studio.show_lab(cx),
+                            _ => studio.show_brief(cx),
+                        });
+                    }))
+            });
+        let dark = self.dark;
+        let glass = studio::Glass { dark };
         let tools = h_flex()
             .gap_1()
             .justify_end()
             .flex_1()
             .child(
-                Button::new("open-folder")
-                    .small()
-                    .ghost()
-                    .rounded(px(16.))
-                    .icon(IconName::Folder)
+                studio::toolbar_button("open-folder", glass, cx)
+                    .icon(studio::stroke_icon("folder"))
                     .label("打开文件夹")
                     .tooltip("打开文件夹  ⌘O")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.studio.update(cx, |studio, cx| studio.pick_folder(window, cx));
+                        this.studio
+                            .update(cx, |studio, cx| studio.pick_folder(window, cx));
                     })),
             )
             .child(
-                Button::new("dock")
-                    .small()
-                    .ghost()
-                    .rounded(px(16.))
+                studio::toolbar_button("dock", glass, cx)
                     .selected(self.dock_open)
-                    .icon(if self.dock_open {
-                        IconName::PanelRightClose
-                    } else {
-                        IconName::PanelRightOpen
-                    })
+                    .icon(studio::stroke_icon("panel"))
                     .tooltip("对话侧栏")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dock_open = !this.dock_open;
@@ -169,98 +170,112 @@ impl Render for Desktop {
                     })),
             )
             .child(
-                Button::new("settings")
-                    .small()
-                    .ghost()
-                    .rounded(px(18.))
-                    .icon(IconName::Settings)
+                studio::toolbar_button("settings", glass, cx)
+                    .icon(studio::stroke_icon("settings"))
                     .tooltip("本地模型与更新")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.studio.update(cx, |studio, cx| studio.open_settings(cx));
+                        this.studio
+                            .update(cx, |studio, cx| studio.open_settings(cx));
                     })),
             )
             .child(
-                Button::new("theme")
-                    .small()
-                    .ghost()
-                    .rounded(px(18.))
-                    .icon(if self.dark { IconName::Sun } else { IconName::Moon })
+                studio::toolbar_button("theme", glass, cx)
+                    .icon(studio::stroke_icon(if dark { "sun" } else { "moon" }))
                     .tooltip("切换明暗外观")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.studio.update(cx, |studio, cx| studio.toggle_theme(cx));
                     })),
             )
             .child(
-                Button::new("browser")
-                    .small()
-                    .ghost()
-                    .rounded(px(18.))
-                    .icon(IconName::ExternalLink)
+                studio::toolbar_button("browser", glass, cx)
+                    .icon(studio::stroke_icon("external"))
                     .tooltip("在浏览器打开")
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             );
-        let color = if self.dark { 0x0b1828a6 } else { 0xffffff73 };
         let label = self.project_label.clone();
-        v_flex().size_full().child(
-            TitleBar::new()
-                .h(px(60.))
-                .pl(px(if win.is_fullscreen() { 12. } else { 88. }))
-                .pr_4()
-                .bg(rgba(color))
-                .border_b(px(1.))
-                .border_color(rgba(if self.dark { 0xffffff24 } else { 0xffffffcc }))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .gap_2()
-                        .child(img(self.logo.clone()).size(px(34.)))
-                        .when(global, |row| {
-                            row.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Memora"))
-                        })
-                        .when(!global, |row| {
-                            row.child(
-                                Button::new("home")
-                                    .small()
-                                    .ghost()
-                                    .rounded(px(12.))
-                                    .label(format!("‹  {}", short_label(&label)))
-                                    .tooltip("返回全部项目")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.studio.update(cx, |studio, cx| studio.go_home(cx));
-                                    })),
-                            )
-                        }),
-                )
-                .when(!global, |bar| {
-                    bar.child(
+        v_flex()
+            .relative()
+            .size_full()
+            .bg(glass.canvas())
+            .child(studio::lights(dark))
+            .child(
+                TitleBar::new()
+                    .h(px(60.))
+                    .pl(px(if win.is_fullscreen() { 12. } else { 88. }))
+                    .pr_4()
+                    .bg(glass.bar())
+                    .border_b(px(1.))
+                    .border_color(glass.bar_line())
+                    .child(
                         h_flex()
-                            .p_1()
-                            .rounded_full()
-                            .gap_1()
-                            .bg(rgba(if self.dark { 0x06152366 } else { 0x60849214 }))
-                            .children(tabs),
+                            .flex_1()
+                            .gap_2()
+                            .child(img(self.logo.clone()).size(px(34.)))
+                            .when(global, |row| {
+                                row.child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Memora"),
+                                )
+                            })
+                            .when(!global, |row| {
+                                row.child(
+                                    studio::toolbar_button("home", glass, cx)
+                                        .label(format!("‹  {}", short_label(&label)))
+                                        .tooltip("返回全部项目")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.studio.update(cx, |studio, cx| studio.go_home(cx));
+                                        })),
+                                )
+                            }),
                     )
-                })
-                .child(tools),
-        ).child(
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(div().flex_1().min_w_0().h_full().child(self.studio.clone()))
-                .when(self.dock_open, |row| {
-                    row.when_some(self.dock.clone(), |row, dock| {
-                        row.child(
-                            div()
-                                .w(px((f32::from(win.bounds().size.width) * 0.36).clamp(380., 590.)))
-                                .h_full()
-                                .min_h_0()
-                                .p_2()
-                                .child(div().size_full().rounded_xl().overflow_hidden().child(dock)),
+                    .when(!global, |bar| {
+                        bar.child(
+                            h_flex()
+                                .p_1()
+                                .rounded_full()
+                                .gap_1()
+                                .border_1()
+                                .border_color(glass.track_line())
+                                .bg(glass.track())
+                                .children(tabs),
                         )
                     })
-                }),
-        )
+                    .child(tools),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(div().flex_1().min_w_0().h_full().child(self.studio.clone()))
+                    .when(self.dock_open, |row| {
+                        row.when_some(self.dock.clone(), |row, dock| {
+                            row.child(
+                                div()
+                                    .w(px((f32::from(win.bounds().size.width) * 0.36)
+                                        .clamp(380., 590.)))
+                                    .h_full()
+                                    .min_h_0()
+                                    .pt(px(16.))
+                                    .pr(px(16.))
+                                    .pb(px(24.))
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .rounded(px(studio::Radius::PANE))
+                                            .overflow_hidden()
+                                            .bg(glass.dock())
+                                            .border_1()
+                                            .border_color(glass.edge())
+                                            .shadow(studio::frost(glass))
+                                            .child(dock),
+                                    ),
+                            )
+                        })
+                    }),
+            )
     }
 }
 
@@ -275,13 +290,18 @@ fn short_label(label: &str) -> String {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let home = args.home.or_else(std::env::home_dir).ok_or_else(|| anyhow::anyhow!("no home"))?;
+    let home = args
+        .home
+        .or_else(std::env::home_dir)
+        .ok_or_else(|| anyhow::anyhow!("no home"))?;
     let db = match args.db {
         Some(path) => path,
         None => memora::default_database(&home)?,
     };
     if let Some(Mode::Mcp { agent }) = args.command {
-        let project = args.project.ok_or_else(|| anyhow::anyhow!("MCP requires --project"))?;
+        let project = args
+            .project
+            .ok_or_else(|| anyhow::anyhow!("MCP requires --project"))?;
         return memora::mcp::serve(memora::Center::open(db, project)?, agent);
     }
     let updater = std::sync::Arc::new(std::sync::Mutex::new(update::Updater::new(&home)));
@@ -289,121 +309,140 @@ fn main() -> Result<()> {
     let models = app.models.clone();
     let url = app.url();
     std::thread::spawn(move || app.run());
-    gpui_kit::application().with_assets(pero_chat_ui::assets::UiAssets).run(move |cx| {
-        gpui_kit::init(cx);
-        let system_dark = matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
-        native::appearance(system_dark, cx);
-        gpui_kit::component::set_locale("zh-CN");
-        let cleanup = models.clone();
-        cx.on_app_quit(move |_| {
-            cleanup.lock().unwrap().stop_all();
-            async {}
-        })
-        .detach();
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let opts = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                traffic_light_position: Some(point(px(14.), px(23.))),
-                ..TitleBar::title_bar_options()
-            }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1240.), px(820.)), cx))),
-            window_min_size: Some(size(px(720.), px(540.))),
-            window_background: WindowBackgroundAppearance::Blurred,
-            ..TitleBar::window_options()
-        };
-        let updater = updater.clone();
-        let models = models.clone();
-        gpui_kit::open_window(opts, cx, move |win, cx| {
-            win.set_window_title("Memora");
-            let dark = matches!(win.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
-            native::appearance(dark, cx);
-            let origin = url.split('#').next().unwrap_or(&url).to_owned();
-            let key = url.split('#').nth(1).unwrap_or("").to_owned();
-            let (sender, events) = async_channel::unbounded::<String>();
-            let notify = sender.clone();
-            update::Updater::request(&updater, "auto", &notify);
-            let updates = sender.clone();
-            let updater = updater.clone();
-            cx.new(|cx| {
-                let studio = cx.new(|cx| Studio::new(origin, key, models, dark, win, cx));
-                cx.subscribe(&studio, move |this: &mut Desktop, _, event: &StudioEvent, cx| {
-                    match event {
-                        StudioEvent::Scope { id, label } => {
-                            this.scope = *id;
-                            this.project_label = label.clone();
-                            this.dock_open = false;
-                            if *id == 0 {
-                                this.tab = 0;
-                            }
-                        }
-                        StudioEvent::Page(index) => this.tab = *index,
-                        StudioEvent::Theme(dark) => {
-                            this.dark = *dark;
-                            native::appearance(*dark, cx);
-                        }
-                        StudioEvent::Ask(id) => {
-                            this.dock_open = true;
-                            if let Some(dock) = &this.dock {
-                                let id = *id;
-                                dock.update(cx, |dock, cx| dock.attach(id, cx));
-                            } else {
-                                this.pending_ask = Some(*id);
-                            }
-                        }
-                        StudioEvent::ToggleDock => this.dock_open = !this.dock_open,
-                        StudioEvent::Updates(action) => {
-                            let _ = updates.try_send(format!("updates:{action}"));
-                        }
-                    }
-                    cx.notify();
-                })
-                .detach();
-                cx.spawn_in(win, async move |this, cx| {
-                    while let Ok(msg) = events.recv().await {
-                        let Some(action) = msg.strip_prefix("updates:") else {
-                            continue;
-                        };
-                        update::Updater::request(&updater, action, &notify);
-                        let state = updater.lock().unwrap();
-                        if state.restart {
-                            let _ = cx.update(|_, cx| cx.quit());
-                            break;
-                        }
-                        let value = state.state();
-                        drop(state);
-                        let _ = this.update(cx, |this: &mut Desktop, cx| {
-                            this.studio.update(cx, |studio, cx| studio.set_update(value, cx));
-                        });
-                    }
-                })
-                .detach();
-                studio.update(cx, |studio, cx| studio.boot(cx));
-                Desktop {
-                    studio,
-                    url,
-                    tab: 0,
-                    scope: 0,
-                    panel_scope: i64::MIN,
-                    project_label: String::new(),
-                    dark,
-                    dock_open: false,
-                    dock: None,
-                    pending_ask: None,
-                    pending_folder: false,
-                    pending_propose: None,
-                    propose_queued: false,
-                    db,
-                    logo: std::sync::Arc::new(Image::from_bytes(ImageFormat::Svg, include_bytes!("../../web/memora.svg").to_vec())),
+    gpui_kit::application()
+        .with_assets(pero_chat_ui::assets::UiAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            let system_dark = matches!(
+                cx.window_appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            );
+            native::appearance(system_dark, cx);
+            gpui_kit::component::set_locale("zh-CN");
+            let cleanup = models.clone();
+            cx.on_app_quit(move |_| {
+                cleanup.lock().unwrap().stop_all();
+                async {}
+            })
+            .detach();
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
                 }
             })
-        })
-        .expect("Memora window");
-        cx.activate(true);
-    });
+            .detach();
+            let opts = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    traffic_light_position: Some(point(px(14.), px(23.))),
+                    ..TitleBar::title_bar_options()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1240.), px(820.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(720.), px(540.))),
+                window_background: WindowBackgroundAppearance::Blurred,
+                ..TitleBar::window_options()
+            };
+            let updater = updater.clone();
+            let models = models.clone();
+            gpui_kit::open_window(opts, cx, move |win, cx| {
+                win.set_window_title("Memora");
+                let dark = matches!(
+                    win.appearance(),
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                );
+                native::appearance(dark, cx);
+                let origin = url.split('#').next().unwrap_or(&url).to_owned();
+                let key = url.split('#').nth(1).unwrap_or("").to_owned();
+                let (sender, events) = async_channel::unbounded::<String>();
+                let notify = sender.clone();
+                update::Updater::request(&updater, "auto", &notify);
+                let updates = sender.clone();
+                let updater = updater.clone();
+                cx.new(|cx| {
+                    let studio = cx.new(|cx| Studio::new(origin, key, models, dark, win, cx));
+                    cx.subscribe(
+                        &studio,
+                        move |this: &mut Desktop, _, event: &StudioEvent, cx| {
+                            match event {
+                                StudioEvent::Scope { id, label } => {
+                                    this.scope = *id;
+                                    this.project_label = label.clone();
+                                    this.dock_open = false;
+                                    if *id == 0 {
+                                        this.tab = 0;
+                                    }
+                                }
+                                StudioEvent::Page(index) => this.tab = *index,
+                                StudioEvent::Theme(dark) => {
+                                    this.dark = *dark;
+                                    native::appearance(*dark, cx);
+                                }
+                                StudioEvent::Ask(id) => {
+                                    this.dock_open = true;
+                                    if let Some(dock) = &this.dock {
+                                        let id = *id;
+                                        dock.update(cx, |dock, cx| dock.attach(id, cx));
+                                    } else {
+                                        this.pending_ask = Some(*id);
+                                    }
+                                }
+                                StudioEvent::ToggleDock => this.dock_open = !this.dock_open,
+                                StudioEvent::Updates(action) => {
+                                    let _ = updates.try_send(format!("updates:{action}"));
+                                }
+                            }
+                            cx.notify();
+                        },
+                    )
+                    .detach();
+                    cx.spawn_in(win, async move |this, cx| {
+                        while let Ok(msg) = events.recv().await {
+                            let Some(action) = msg.strip_prefix("updates:") else {
+                                continue;
+                            };
+                            update::Updater::request(&updater, action, &notify);
+                            let state = updater.lock().unwrap();
+                            if state.restart {
+                                let _ = cx.update(|_, cx| cx.quit());
+                                break;
+                            }
+                            let value = state.state();
+                            drop(state);
+                            let _ = this.update(cx, |this: &mut Desktop, cx| {
+                                this.studio
+                                    .update(cx, |studio, cx| studio.set_update(value, cx));
+                            });
+                        }
+                    })
+                    .detach();
+                    studio.update(cx, |studio, cx| studio.boot(cx));
+                    Desktop {
+                        studio,
+                        url,
+                        tab: 0,
+                        scope: 0,
+                        panel_scope: i64::MIN,
+                        project_label: String::new(),
+                        dark,
+                        dock_open: false,
+                        dock: None,
+                        pending_ask: None,
+                        pending_folder: false,
+                        pending_propose: None,
+                        propose_queued: false,
+                        db,
+                        logo: std::sync::Arc::new(Image::from_bytes(
+                            ImageFormat::Svg,
+                            include_bytes!("../../web/memora.svg").to_vec(),
+                        )),
+                    }
+                })
+            })
+            .expect("Memora window");
+            cx.activate(true);
+        });
     Ok(())
 }

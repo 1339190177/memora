@@ -1,11 +1,34 @@
 //! Colors, icons and controls taken from the browser workbench stylesheet.
-use gpui_kit::{
-    AnyElement, BoxShadow, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Stateful,
-    Styled, div, linear_color_stop, linear_gradient, px, rgba, svg, FontWeight,
-};
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::App;
 use gpui_kit::InteractiveElement;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, BoxShadow, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, ParentElement,
+    Stateful, Styled, div, linear_color_stop, linear_gradient, px, rgba, svg,
+};
+
+/// Corner radii. Panes and sheets share one step, inner cards another.
+/// Controls are capsules: `rounded_full` on divs, [`Radius::CAPSULE`] on kit buttons.
+pub struct Radius;
+
+impl Radius {
+    pub const PANE: f32 = 28.;
+    pub const CARD: f32 = 16.;
+    pub const ROW: f32 = 14.;
+    /// Larger than a medium control, so the kit button reads as a pill.
+    pub const CAPSULE: f32 = 999.;
+}
+
+/// In-pane controls. Title-bar kit buttons use `Size::Medium`, which paints the same 14px text and 16px icon.
+pub struct Metric;
+
+impl Metric {
+    pub const TEXT: f32 = 14.;
+    pub const ICON: f32 = 16.;
+}
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -45,13 +68,13 @@ impl Palette {
         self.c(0xffffff79, 0xbddeff14)
     }
     pub fn surface(self) -> Hsla {
-        self.c(0xffffffd6, 0x1b3148d4)
+        self.c(0xffffffc2, 0xffffff1c)
     }
     pub fn edge(self) -> Hsla {
         self.c(0xfffffffa, 0xffffff3d)
     }
     pub fn glass(self) -> Hsla {
-        self.c(0xffffff8f, 0x0b1828c4)
+        self.c(0xffffff8f, 0x0b182899)
     }
     pub fn read(self) -> Hsla {
         self.c(0xffffffeb, 0x101c2cf0)
@@ -60,7 +83,31 @@ impl Palette {
         self.c(0xf7fbfdf2, 0x101c2cf2)
     }
     pub fn canvas(self) -> Hsla {
-        self.c(0xe8f2fa24, 0x0c172730)
+        self.c(0xf4f8fc18, 0x070f1880)
+    }
+    pub fn bar(self) -> Hsla {
+        self.c(0xffffff2e, 0x00000028)
+    }
+    pub fn bar_line(self) -> Hsla {
+        self.c(0xffffff66, 0xffffff18)
+    }
+    pub fn track(self) -> Hsla {
+        self.c(0xffffff55, 0xffffff14)
+    }
+    pub fn track_line(self) -> Hsla {
+        self.c(0xffffffaa, 0xffffff28)
+    }
+    pub fn dock(self) -> Hsla {
+        self.c(0xffffffcc, 0x101c2ccc)
+    }
+    pub fn toolbar(self) -> Hsla {
+        self.c(0xffffffff, 0xffffffaa)
+    }
+    pub fn toolbar_hover(self) -> Hsla {
+        self.c(0xffffffd0, 0xffffff33)
+    }
+    pub fn toolbar_active(self) -> Hsla {
+        self.c(0xffffffee, 0xffffff44)
     }
     pub fn warn(self) -> Hsla {
         self.c(0x895412ff, 0xffce86ff)
@@ -102,7 +149,7 @@ pub fn orbit(seed: i64) -> AnyElement {
     let mut lines = String::new();
     for index in 0..48 {
         let t = index as f32 / 47.;
-        let turn = t * 6.28;
+        let turn = t * std::f32::consts::TAU;
         lines.push_str(&format!(
             r#"<ellipse rx="{:.1}" ry="{:.1}" transform="translate({:.1} {:.1}) rotate({:.1})"/>"#,
             85. + 18. * turn.sin(),
@@ -122,9 +169,11 @@ pub fn orbit(seed: i64) -> AnyElement {
         .into_any_element()
 }
 
-pub fn icon(name: &str, color: &str, size: f32) -> AnyElement {
+pub fn icon_svg(name: &str, color: &str) -> String {
     let path = match name {
-        "settings" => "M3 6h9m4 0h5M3 12h3m4 0h11M3 18h10m4 0h4M12 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+        "settings" => {
+            "M3 6h9m4 0h5M3 12h3m4 0h11M3 18h10m4 0h4M12 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0"
+        }
         "clock" => "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 6v6l4 2",
         "book" => "M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14",
         "up" => "M12 20V4m-7 7 7-7 7 7",
@@ -132,10 +181,16 @@ pub fn icon(name: &str, color: &str, size: f32) -> AnyElement {
         "inbox" => "M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6",
         "flask" => "M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10",
         "folder" => "M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+        "panel" => "M4 4h16v16H4zM15 4v16",
+        "external" => "M14 5h5v5M19 5l-9 9M9 5H5v14h14v-4",
         "refresh" => "M21 10A9 9 0 1 0 19 18M21 4v6h-6",
         "moon" => "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z",
-        "sun" => "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19",
-        "filter" => "M3 7h3M10 7h11M3 17h11M18 17h3M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0",
+        "sun" => {
+            "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"
+        }
+        "filter" => {
+            "M3 7h3M10 7h11M3 17h11M18 17h3M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"
+        }
         "search" => "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5",
         "lock" => "M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3",
         "play" => "M6 4l14 8-14 8z",
@@ -155,11 +210,18 @@ pub fn icon(name: &str, color: &str, size: f32) -> AnyElement {
         "project" => "M4 4h16v16H4zM8 8h8M8 12h8M8 16h4",
         _ => "M5 8h14l2 3v7H3v-7zM9 12v2M15 12v2M12 5v3",
     };
-    let data = format!(
+    format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"#
-    );
+    )
+}
+
+pub fn stroke_icon(name: &str) -> Icon {
+    Icon::default().data(icon_svg(name, "currentColor").as_bytes())
+}
+
+pub fn icon(name: &str, color: &str, size: f32) -> AnyElement {
     svg()
-        .data(data.as_bytes())
+        .data(icon_svg(name, color).as_bytes())
         .size(px(size))
         .into_any_element()
 }
@@ -197,16 +259,11 @@ pub fn badge(state: &str, label: &str, p: Palette) -> Div {
         .items_center()
         .gap(px(6.))
         .px(px(10.))
-        .rounded(px(15.))
+        .rounded_full()
         .bg(bg)
         .text_color(fg)
         .text_size(px(12.))
-        .child(
-            div()
-                .size(px(6.))
-                .rounded_full()
-                .bg(fg),
-        )
+        .child(div().size(px(6.)).rounded_full().bg(fg))
         .child(label.to_string())
 }
 
@@ -219,7 +276,12 @@ pub enum Btn {
     Quiet,
 }
 
-pub fn button(id: impl Into<ElementId>, label: impl Into<String>, kind: Btn, p: Palette) -> Stateful<Div> {
+pub fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    kind: Btn,
+    p: Palette,
+) -> Stateful<Div> {
     control(id, None, label, kind, p)
 }
 
@@ -250,7 +312,7 @@ fn control(
         .px(px(14.))
         .py(px(8.))
         .rounded_full()
-        .text_size(px(14.))
+        .text_size(px(Metric::TEXT))
         .cursor_pointer();
     el = match kind {
         Btn::Primary => el
@@ -275,14 +337,24 @@ fn control(
     };
     let el = el.hover(move |style| {
         if matches!(kind, Btn::Ghost | Btn::Danger | Btn::Quiet) {
-            style.bg(p.hover()).text_color(if matches!(kind, Btn::Danger) { p.danger() } else { p.ink() })
+            style
+                .bg(p.hover())
+                .text_color(if matches!(kind, Btn::Danger) {
+                    p.danger()
+                } else {
+                    p.ink()
+                })
         } else {
             style
         }
     });
-    let color = if matches!(kind, Btn::Primary) { "#ffffff" } else { p.strong_hex() };
+    let color = if matches!(kind, Btn::Primary) {
+        "#ffffff"
+    } else {
+        p.strong_hex()
+    };
     if let Some(symbol) = symbol {
-        el.child(icon(symbol, color, 16.)).child(label)
+        el.child(icon(symbol, color, Metric::ICON)).child(label)
     } else {
         el.child(label)
     }
@@ -296,7 +368,7 @@ pub fn pane(read: bool, p: Palette) -> Div {
         .min_h(px(0.))
         .min_w(px(0.))
         .overflow_hidden()
-        .rounded(px(28.))
+        .rounded(px(Radius::PANE))
         .bg(material(read, p))
         .border(px(1.))
         .border_color(p.edge())
@@ -339,7 +411,10 @@ pub fn heading(text: impl Into<String>, size: f32, p: Palette) -> Div {
 }
 
 pub fn muted(text: impl Into<String>, p: Palette) -> Div {
-    div().text_size(px(13.)).text_color(p.muted()).child(text.into())
+    div()
+        .text_size(px(13.))
+        .text_color(p.muted())
+        .child(text.into())
 }
 
 pub fn h(gap: f32) -> Div {
@@ -362,17 +437,36 @@ pub fn check(on: bool, p: Palette) -> Div {
         })
 }
 
-pub fn view_tab(id: impl Into<ElementId>, label: impl Into<String>, on: bool, p: Palette) -> Stateful<Div> {
+pub fn view_tab(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    on: bool,
+    p: Palette,
+) -> Stateful<Div> {
     div()
         .id(id)
-        .pt(px(8.))
-        .pb(px(12.))
+        .px(px(14.))
+        .py(px(7.))
+        .rounded_full()
         .cursor_pointer()
         .text_size(px(14.))
         .text_color(if on { p.strong() } else { p.muted() })
-        .font_weight(if on { FontWeight::BOLD } else { FontWeight::NORMAL })
-        .border_b(px(2.))
-        .border_color(if on { p.accent() } else { rgba(0x00000000).into() })
+        .font_weight(if on {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .bg(if on {
+            p.glass()
+        } else {
+            rgba(0x00000000).into()
+        })
+        .border_1()
+        .border_color(if on {
+            p.edge()
+        } else {
+            rgba(0x00000000).into()
+        })
         .child(label.into())
 }
 
@@ -391,22 +485,39 @@ pub fn shelf_row(
         .gap(px(12.))
         .px(px(14.))
         .py(px(12.))
-        .rounded(px(15.))
+        .rounded(px(Radius::CARD))
         .cursor_pointer()
         .text_size(px(15.))
         .text_color(if on { p.strong() } else { p.muted() })
-        .font_weight(if on { FontWeight::BOLD } else { FontWeight::NORMAL });
+        .font_weight(if on {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        });
     if on {
-        row = row.bg(p.surface()).border_1().border_color(p.edge());
+        row = row
+            .bg(p.glass())
+            .border_1()
+            .border_color(p.edge())
+            .shadow(capsule(p));
     }
-    row = row.child(icon(symbol, p.accent_hex(), 18.)).child(title.into());
+    row = row
+        .child(icon(symbol, p.accent_hex(), 18.))
+        .child(title.into());
     if let Some(count) = count {
-        row = row.child(div().flex_1()).child(div().text_size(px(13.)).child(count));
+        row = row
+            .child(div().flex_1())
+            .child(div().text_size(px(13.)).child(count));
     }
     row
 }
 
-pub fn chip(id: impl Into<ElementId>, label: impl Into<String>, on: bool, p: Palette) -> Stateful<Div> {
+pub fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    on: bool,
+    p: Palette,
+) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(12.))
@@ -414,7 +525,17 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<String>, on: bool, p: Pal
         .rounded_full()
         .cursor_pointer()
         .text_size(px(13.))
-        .bg(if on { p.wash() } else { rgba(0x00000000).into() })
+        .bg(if on {
+            p.glass()
+        } else {
+            rgba(0x00000000).into()
+        })
+        .border_1()
+        .border_color(if on {
+            p.edge()
+        } else {
+            rgba(0x00000000).into()
+        })
         .text_color(if on { p.strong() } else { p.text() })
         .child(label.into())
 }
@@ -469,7 +590,9 @@ pub fn frost(p: Palette) -> Vec<BoxShadow> {
             .blur_radius(px(34.))
             .spread_radius(px(-16.)),
         BoxShadow::new(px(0.), px(1.), highlight).inset(),
-        BoxShadow::new(px(0.), px(-1.), shade).blur_radius(px(2.)).inset(),
+        BoxShadow::new(px(0.), px(-1.), shade)
+            .blur_radius(px(2.))
+            .inset(),
     ]
 }
 
@@ -486,7 +609,11 @@ fn capsule(p: Palette) -> Vec<BoxShadow> {
 
 pub fn material(thick: bool, p: Palette) -> gpui_kit::Background {
     let (top, bottom) = if p.dark {
-        if thick { (0x1a3148f2, 0x101c2ce8) } else { (0x163044dc, 0x0b1828b0) }
+        if thick {
+            (0x1a3148e6, 0x101c2cc4)
+        } else {
+            (0x1c3a52b8, 0x0b182878)
+        }
     } else if thick {
         (0xfffffffa, 0xf4f8fcea)
     } else {
@@ -499,11 +626,80 @@ pub fn material(thick: bool, p: Palette) -> gpui_kit::Background {
     )
 }
 
+pub fn lights(dark: bool) -> Div {
+    let glow = |rgb: u32, size: f32| {
+        let ring = |alpha: u32, scale: f32| {
+            let diameter = size * scale;
+            div()
+                .absolute()
+                .size(px(diameter))
+                .top(px((size - diameter) / 2.))
+                .left(px((size - diameter) / 2.))
+                .rounded_full()
+                .bg(rgba((rgb << 8) | alpha))
+        };
+        div()
+            .absolute()
+            .size(px(size))
+            .child(ring(if dark { 0x16 } else { 0x0e }, 1.))
+            .child(ring(if dark { 0x2a } else { 0x1c }, 0.74))
+            .child(ring(if dark { 0x44 } else { 0x30 }, 0.5))
+            .child(ring(if dark { 0x22 } else { 0x16 }, 0.3))
+    };
+    div()
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .right(px(0.))
+        .bottom(px(0.))
+        .overflow_hidden()
+        .child(
+            glow(if dark { 0x115f68 } else { 0x8ee9df }, 920.)
+                .top(px(-260.))
+                .left(px(-220.)),
+        )
+        .child(
+            glow(if dark { 0x423f87 } else { 0xb4bcff }, 780.)
+                .top(px(-160.))
+                .right(px(-220.)),
+        )
+        .child(
+            glow(if dark { 0x115f68 } else { 0x8ee9df }, 840.)
+                .bottom(px(-280.))
+                .left(px(180.)),
+        )
+        .child(
+            glow(if dark { 0x164164 } else { 0xb4e3ff }, 720.)
+                .bottom(px(-180.))
+                .left(px(-160.)),
+        )
+        .child(
+            glow(if dark { 0x543e50 } else { 0xffe3c5 }, 800.)
+                .top(px(160.))
+                .left(px(80.)),
+        )
+}
+
+/// Title-bar capsule. Same size step as in-pane buttons: medium text, 16px stroke icon.
+pub fn toolbar_button(id: impl Into<ElementId>, p: Palette, cx: &App) -> Button {
+    Button::new(id)
+        .with_size(Size::Medium)
+        .outline()
+        .rounded(px(Radius::CAPSULE))
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(p.toolbar())
+                .hover(p.toolbar_hover())
+                .active(p.toolbar_active())
+                .foreground(p.ink()),
+        )
+}
+
 pub fn kind_color(kind: &str, p: Palette) -> Hsla {
     match kind {
-        "preference" => rgba(if p.dark { 0xcfacfa_ff } else { 0x7950ae_ff }).into(),
-        "decision" => rgba(if p.dark { 0xf7af78_ff } else { 0xb1642c_ff }).into(),
-        "semantic" => rgba(if p.dark { 0x9bc1ff_ff } else { 0x3262a6_ff }).into(),
+        "preference" => rgba(if p.dark { 0xcfac_faff } else { 0x7950_aeff }).into(),
+        "decision" => rgba(if p.dark { 0xf7af_78ff } else { 0xb164_2cff }).into(),
+        "semantic" => rgba(if p.dark { 0x9bc1_ffff } else { 0x3262_a6ff }).into(),
         _ => p.accent(),
     }
 }
