@@ -6,10 +6,25 @@ CREATE TABLE IF NOT EXISTS code_symbol(
  id INTEGER PRIMARY KEY, file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
  name TEXT NOT NULL, qualified TEXT NOT NULL, kind TEXT NOT NULL,
  first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, snippet TEXT NOT NULL,
- calls TEXT NOT NULL, vector BLOB, model TEXT);
+ calls TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS code_by_file ON code_symbol(file);
 CREATE INDEX IF NOT EXISTS code_by_name ON code_symbol(name);
+CREATE TABLE IF NOT EXISTS code_chunk(
+ id INTEGER PRIMARY KEY, symbol INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
+ first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, body TEXT NOT NULL, prefix TEXT NOT NULL,
+ vector BLOB, model TEXT);
+CREATE INDEX IF NOT EXISTS chunks_by_symbol ON code_chunk(symbol,first_line);
+CREATE VIRTUAL TABLE IF NOT EXISTS code_passages USING fts5(symbol,path,body, tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS remove_passage AFTER DELETE ON code_chunk BEGIN
+ DELETE FROM code_passages WHERE rowid=old.id;
+END;
 CREATE VIRTUAL TABLE IF NOT EXISTS code_terms USING fts5(symbol,path,body, tokenize='porter unicode61');
 CREATE TRIGGER IF NOT EXISTS code_terms_remove AFTER DELETE ON code_symbol BEGIN
  DELETE FROM code_terms WHERE rowid=old.id;
 END;
+CREATE TABLE IF NOT EXISTS code_call(
+ caller INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
+ name TEXT NOT NULL, receiver TEXT NOT NULL, line INTEGER NOT NULL,
+ target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
+ PRIMARY KEY(caller,name,receiver,line));
+CREATE INDEX IF NOT EXISTS code_incoming ON code_call(target);

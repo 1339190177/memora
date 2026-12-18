@@ -72,12 +72,14 @@ def local(repo, tmp, args):
     print(run("code-index", *(["--embed"] if args.embedding_port else [])), file=sys.stderr)
     if args.session:
         variants.append(("history", ["--history"]))
+    if args.ablation:
+        variants = [(f"chunks-{name}", [*flags, "--no-expand"]) for name, flags in variants] + variants
     for variant, flags in variants:
         for i, case in enumerate(CASES):
             start = perf_counter()
             result = run("code", case["query"], "--limit", "12", *flags)
             ms = 1000 * (perf_counter() - start)
-            if result["offline"] or (args.embedding_port and variant != "lexical" and not result["semantic"]):
+            if result["offline"] or (args.embedding_port and "--lexical" not in flags and not result["semantic"]):
                 raise RuntimeError("Missing embeddings or offline model")
             hits = result["hits"]
             symbol_rank = next((k for k, h in enumerate(hits, 1) if h["path"] == case["path"]
@@ -153,9 +155,10 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/memora")
     parser.add_argument("--embedding-port", type=int)
     parser.add_argument("--session", type=Path, action="append", default=[])
+    parser.add_argument("--ablation", action="store_true", help="also measure chunks without call expansion")
     parser.add_argument("--auggie", action="store_true", help="index public snapshot with Augment instead")
     args = parser.parse_args()
-    if args.auggie and (args.session or args.embedding_port):
+    if args.auggie and (args.session or args.embedding_port or args.ablation):
         parser.error("Auggie cannot be combined with local history or embeddings")
     with TemporaryDirectory() as folder:
         tmp = Path(folder).resolve()

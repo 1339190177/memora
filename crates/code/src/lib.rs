@@ -1,9 +1,11 @@
 //! Project-bound Git working tree index. Indexing is explicit and independent of memory imports.
+mod chunk;
+mod graph;
 mod parse;
 mod search;
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, params};
-pub use search::{Hint, Hit, Location, Reference, Results};
+pub use search::{Expansion, Hint, Hit, Location, Reference, Results};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -19,10 +21,13 @@ pub struct Report {
     pub skipped: usize,
     pub symbols: usize,
     pub embedded: usize,
+    pub chunks: usize,
+    pub linked_calls: usize,
 }
 pub struct CodeIndex<'a> {
     db: &'a Connection,
     project: &'a str,
+    expand: bool,
 }
 
 fn read(root: &Path, path: &str) -> Result<Option<String>> {
@@ -45,12 +50,20 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
         .filter(|s| !s.contains('\0')))
 }
 fn digest(src: &str) -> String {
-    blake3::hash(src.as_bytes()).to_hex().to_string()
+    format!("v2:{}", blake3::hash(src.as_bytes()).to_hex())
 }
 
 impl<'a> CodeIndex<'a> {
     pub fn new(db: &'a Connection, project: &'a str) -> Self {
-        Self { db, project }
+        Self {
+            db,
+            project,
+            expand: true,
+        }
+    }
+    pub fn with_expansion(mut self, enabled: bool) -> Self {
+        self.expand = enabled;
+        self
     }
     pub fn refresh(&self) -> Result<Report> {
         let root = Path::new(self.project);
@@ -107,17 +120,49 @@ impl<'a> CodeIndex<'a> {
             )?;
             let file = tx.last_insert_rowid();
             for sym in symbols {
-                let snippet = sym.text.chars().take(1100).collect::<String>();
+                let snippet = sym
+                    .chunks
+                    .first()
+                    .and_then(|c| c.body.lines().find(|line| !line.trim().is_empty()))
+                    .unwrap_or("")
+                    .chars()
+                    .take(160)
+                    .collect::<String>();
                 tx.execute("INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls) VALUES(?,?,?,?,?,?,?,?)",
-                    params![file,sym.name,sym.qualified,sym.kind,sym.start as i64,sym.end as i64,snippet,serde_json::to_string(&sym.calls)?])?;
+                    params![file,sym.name,sym.qualified,sym.kind,sym.start as i64,sym.end as i64,snippet,serde_json::to_string(&sym.calls.iter().map(|c|&c.name).collect::<std::collections::BTreeSet<_>>())?])?;
                 let id = tx.last_insert_rowid();
+                for site in sym.calls {
+                    tx.execute(
+                        "INSERT INTO code_call(caller,name,receiver,line) VALUES(?,?,?,?)",
+                        params![id, site.name, site.receiver, site.line as i64],
+                    )?;
+                }
+                let mut body = String::new();
+                if let Some(c) = sym.chunks.first() {
+                    body.push_str(&c.prefix);
+                }
+                for chunk in sym.chunks {
+                    body.push(' ');
+                    body.push_str(&chunk.body);
+                    tx.execute("INSERT INTO code_chunk(symbol,first_line,last_line,body,prefix) VALUES(?,?,?,?,?)",
+                    params![id,chunk.first as i64,chunk.last as i64,chunk.body,chunk.prefix])?;
+                    tx.execute(
+                        "INSERT INTO code_passages(rowid,symbol,path,body) VALUES(?,?,?,?)",
+                        params![
+                            tx.last_insert_rowid(),
+                            search::terms(&sym.qualified),
+                            search::terms(path),
+                            search::terms(&format!("{} {}", chunk.prefix, chunk.body))
+                        ],
+                    )?;
+                }
                 tx.execute(
                     "INSERT INTO code_terms(rowid,symbol,path,body) VALUES(?,?,?,?)",
                     params![
                         id,
                         search::terms(&sym.qualified),
                         search::terms(path),
-                        search::terms(&sym.text)
+                        search::terms(&body)
                     ],
                 )?;
             }
@@ -129,11 +174,16 @@ impl<'a> CodeIndex<'a> {
                 params![self.project, path],
             )?;
         }
+        if report.updated > 0 || report.removed > 0 {
+            graph::link(&tx, self.project)?;
+        }
+        report.linked_calls=tx.query_row("SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=? AND c.target IS NOT NULL",[self.project],|r|r.get::<_,i64>(0))? as usize;
         report.symbols = tx.query_row(
             "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?",
             [self.project],
             |r| r.get::<_, i64>(0),
         )? as usize;
+        report.chunks=tx.query_row("SELECT count(*) FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON f.id=s.file WHERE f.project=?",[self.project],|r|r.get::<_,i64>(0))? as usize;
         tx.commit()?;
         Ok(report)
     }
@@ -146,17 +196,20 @@ impl<'a> CodeIndex<'a> {
         let mut count = 0;
         let mut after = 0i64;
         loop {
-            let mut stmt=self.db.prepare("SELECT s.id,f.digest,f.path,s.qualified,s.snippet FROM code_symbol s JOIN code_file f ON f.id=s.file
-                WHERE f.project=? AND s.model IS NOT ? AND s.id>? ORDER BY s.id LIMIT 8")?;
+            let mut stmt=self.db.prepare("SELECT c.id,f.digest,f.path,s.qualified,c.body,c.prefix
+                FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON f.id=s.file
+                WHERE f.project=? AND c.model IS NOT ? AND c.id>? ORDER BY c.id LIMIT 8")?;
             let mut batch = Vec::new();
             let mut rows = stmt.query(params![self.project, embedding::MODEL, after])?;
             while let Some(row) = rows.next()? {
                 after = row.get(0)?;
                 let path: String = row.get(2)?;
+                let header: String = row.get(5)?;
                 let text = format!(
-                    "{} {}\n{}",
+                    "{} {}\n{}\n{}",
                     path,
                     row.get::<_, String>(3)?,
+                    header,
                     row.get::<_, String>(4)?
                 );
                 if !memora_memory::sensitive(&text) {
@@ -175,8 +228,8 @@ impl<'a> CodeIndex<'a> {
             let tx = self.db.unchecked_transaction()?;
             for ((id, hash, path, _), v) in batch.iter().zip(vectors) {
                 count += tx.execute(
-                    "UPDATE code_symbol SET vector=?,model=? WHERE id=? AND file IN
-                    (SELECT id FROM code_file WHERE project=? AND path=? AND digest=?)",
+                    "UPDATE code_chunk SET vector=?,model=? WHERE id=? AND symbol IN
+                    (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=? AND f.path=? AND f.digest=?)",
                     params![v.bytes(), embedding::MODEL, id, self.project, path, hash],
                 )?;
             }

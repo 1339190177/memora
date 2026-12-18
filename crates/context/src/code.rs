@@ -16,6 +16,12 @@ pub struct CodeContext {
     pub results: Results,
     pub history: Vec<SessionHit>,
 }
+pub struct CodeOptions {
+    pub limit: usize,
+    pub semantic: bool,
+    pub history: bool,
+    pub expand: bool,
+}
 impl ContextEngine<'_> {
     pub fn code_index(&self) -> CodeIndex<'_> {
         CodeIndex::new(self.db, self.project)
@@ -28,6 +34,30 @@ impl ContextEngine<'_> {
         history: bool,
         now: i64,
     ) -> Result<CodeContext> {
+        self.code_with_options(
+            query,
+            CodeOptions {
+                limit,
+                semantic,
+                history,
+                expand: true,
+            },
+            now,
+        )
+    }
+
+    pub fn code_with_options(
+        &self,
+        query: &str,
+        options: CodeOptions,
+        now: i64,
+    ) -> Result<CodeContext> {
+        let CodeOptions {
+            limit,
+            semantic,
+            history,
+            expand,
+        } = options;
         ensure!(
             !query.trim().is_empty() && query.len() <= 4096 && (1..=50).contains(&limit),
             "invalid code search"
@@ -80,7 +110,10 @@ impl ContextEngine<'_> {
                 hit
             })
             .collect();
-        let results = self.code_index().search(query, limit, semantic, &hints)?;
+        let results = self
+            .code_index()
+            .with_expansion(expand)
+            .search(query, limit, semantic, &hints)?;
         Ok(CodeContext { results, history })
     }
 }

@@ -1,3 +1,4 @@
+use crate::graph::Site;
 use anyhow::{Context, Result};
 use std::{collections::BTreeSet, path::Path};
 use tree_sitter::{Language, Node, Parser};
@@ -19,8 +20,8 @@ pub struct Symbol {
     pub kind: &'static str,
     pub start: usize,
     pub end: usize,
-    pub text: String,
-    pub calls: BTreeSet<String>,
+    pub chunks: Vec<crate::chunk::Chunk>,
+    pub calls: BTreeSet<Site>,
 }
 
 fn text<'a>(node: Node, src: &'a str) -> &'a str {
@@ -54,24 +55,55 @@ fn definition(node: Node) -> Option<&'static str> {
         _ => return None,
     })
 }
-fn called(mut node: Node) -> Option<Node> {
-    node = match node.kind() {
+fn called(node: Node, src: &str) -> Option<Site> {
+    let mut function = match node.kind() {
         "call_expression" | "call" => node.child_by_field_name("function")?,
         "macro_invocation" => node.child_by_field_name("macro")?,
         "new_expression" => node.child_by_field_name("constructor")?,
         _ => return None,
     };
-    loop {
-        node = match node.kind() {
-            "field_expression" => node.child_by_field_name("field")?,
-            "scoped_identifier" => node.child_by_field_name("name")?,
-            "member_expression" => node.child_by_field_name("property")?,
-            "attribute" => node.child_by_field_name("attribute")?,
-            "generic_function" => node.child_by_field_name("function")?,
-            "identifier" | "field_identifier" | "type_identifier" => return Some(node),
-            _ => return None,
-        }
+    while function.kind() == "generic_function" {
+        function = function.child_by_field_name("function")?;
     }
+    let (name, receiver) = match function.kind() {
+        "identifier" | "type_identifier" => (function, ""),
+        kind => {
+            let (method, object) = match kind {
+                "field_expression" => ("field", "value"),
+                "member_expression" => ("property", "object"),
+                "scoped_identifier" => ("name", "path"),
+                "attribute" => ("attribute", "object"),
+                _ => return None,
+            };
+            let receiver = text(function.child_by_field_name(object)?, src)
+                .rsplit("::")
+                .next()?;
+            // Chained calls may contain literals or entire closures. Only
+            // persist a receiver when the expression is a plain name.
+            let simple = receiver
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'));
+            let scope = if simple
+                && (kind == "scoped_identifier"
+                    || matches!(receiver, "self" | "this" | "Self")
+                    || receiver.starts_with(char::is_uppercase))
+            {
+                receiver
+            } else {
+                "*"
+            };
+            (function.child_by_field_name(method)?, scope)
+        }
+    };
+    let ident = text(name, src);
+    if ident.len() > 180 || receiver.len() > 180 {
+        return None;
+    }
+    Some(Site {
+        name: ident.into(),
+        receiver: receiver.into(),
+        line: name.start_position().row + 1,
+    })
 }
 pub fn extract(language: Language, src: &str) -> Result<Vec<Symbol>> {
     let mut parser = Parser::new();
@@ -82,10 +114,10 @@ pub fn extract(language: Language, src: &str) -> Result<Vec<Symbol>> {
     let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
         if let Some(i) = parent
-            && let Some(call) = called(node)
-            && symbols[i].calls.len() < 128
+            && let Some(call) = called(node, src)
+            && symbols[i].calls.len() < 1024
         {
-            symbols[i].calls.insert(text(call, src).to_owned());
+            symbols[i].calls.insert(call);
         }
         if node.kind() == "impl_item"
             && let Some(ty) = node.child_by_field_name("type")
@@ -117,21 +149,14 @@ pub fn extract(language: Language, src: &str) -> Result<Vec<Symbol>> {
                 }
                 start = prev;
             }
-            let body = &src[start.start_byte()..node.end_byte()];
+            let docs = src[start.start_byte()..node.start_byte()].trim();
             symbols.push(Symbol {
                 name: name.into(),
                 qualified: owner.clone(),
                 kind,
                 start: node.start_position().row + 1,
                 end: node.end_position().row + 1,
-                text: body
-                    .lines()
-                    .filter(|line| !memora_memory::sensitive(line))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .chars()
-                    .take(16000)
-                    .collect(),
+                chunks: crate::chunk::split(node, src, docs),
                 calls: BTreeSet::new(),
             });
         }

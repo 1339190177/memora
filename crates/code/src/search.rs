@@ -14,15 +14,30 @@ pub struct Location {
     pub kind: String,
     pub start: usize,
     pub end: usize,
+    /// Line in the caller, for adjacent definitions only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_line: Option<usize>,
 }
+#[derive(Serialize, Debug)]
+pub struct Expansion {
+    pub path: String,
+    pub name: String,
+    pub call_line: usize,
+    pub direction: &'static str,
+}
+
 #[derive(Serialize, Debug)]
 pub struct Hit {
     #[serde(flatten)]
     pub location: Location,
     pub snippet: String,
     pub snippet_start: usize,
+    pub snippet_end: usize,
     pub calls: Vec<String>,
     pub callers: Vec<Location>,
+    pub callees: Vec<Location>,
+    pub expanded_from: Option<Expansion>,
+    pub identifier: Option<String>,
     pub lexical_rank: Option<usize>,
     pub similarity: Option<f32>,
     pub references: Vec<Reference>,
@@ -119,9 +134,16 @@ fn query(task: &str) -> String {
 
 #[derive(Default)]
 struct Candidate {
+    score: f32,
+    link_score: f32,
+    via: Option<Expansion>,
     lexical: Option<usize>,
+    lexical_chunk: Option<i64>,
+    semantic_chunk: Option<i64>,
     similarity: Option<f32>,
     exact: bool,
+    identifier: Option<String>,
+    identifier_score: f32,
     boost: f32,
     references: Vec<Reference>,
 }
@@ -131,7 +153,7 @@ impl CodeIndex<'_> {
     #[cfg(feature = "local-model")]
     fn semantic(&self, task: &str, scores: &mut Scores) -> Result<Option<()>> {
         use memora_memory::{embedding, models};
-        let mut stmt=self.db.prepare("SELECT s.id,s.vector FROM code_symbol s JOIN code_file f ON s.file=f.id WHERE f.project=? AND s.model=?")?;
+        let mut stmt=self.db.prepare("SELECT s.id,c.vector,c.id FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON s.file=f.id WHERE f.project=? AND c.model=? ORDER BY c.id")?;
         let args = params![self.project, embedding::MODEL];
         if memora_memory::sensitive(task) || !stmt.exists(args)? {
             return Ok(None);
@@ -150,10 +172,57 @@ impl CodeIndex<'_> {
             if let Some(s) = q.similarity(r.get_ref(1)?.as_blob()?)
                 && s >= 0.3
             {
-                scores.entry(r.get(0)?).or_default().similarity = Some(s);
+                let candidate = scores.entry(r.get(0)?).or_default();
+                if candidate.similarity.is_none_or(|best| s > best) {
+                    candidate.similarity = Some(s);
+                    candidate.semantic_chunk = Some(r.get(2)?);
+                }
             }
         }
         Ok(Some(()))
+    }
+
+    // Preserve identifier spelling before camel-case segmentation. A module
+    // or definition named in a question is stronger evidence than a body mention.
+    fn identifiers(&self, task: &str, scores: &mut Scores) -> Result<()> {
+        let mixed = task.chars().any(han);
+        let tokens = task
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|w| {
+                w.len() >= 3
+                    && (mixed
+                        || w.contains('_')
+                        || w.chars().skip(1).any(|c| c.is_ascii_uppercase()))
+            })
+            .take(12)
+            .map(|s| s.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>();
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let mut stmt = self.db.prepare(
+            "SELECT s.id,s.name,f.path FROM code_file f JOIN code_symbol s ON s.file=f.id
+            WHERE f.project=? AND s.kind IN ('function','type','enum','interface','macro')",
+        )?;
+        let mut rows = stmt.query([self.project])?;
+        while let Some(r) = rows.next()? {
+            let id = r.get(0)?;
+            let name = r.get_ref(1)?.as_str()?.to_ascii_lowercase();
+            if tokens.contains(&name) {
+                let c = scores.entry(id).or_default();
+                c.identifier = Some(name);
+                c.identifier_score = 1.25;
+            } else if let Some(c) = scores.get_mut(&id)
+                && let Some(stem) = Path::new(r.get_ref(2)?.as_str()?)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                && tokens.contains(&stem.to_ascii_lowercase())
+            {
+                c.identifier = Some(stem.to_string());
+                c.identifier_score = 0.55;
+            }
+        }
+        Ok(())
     }
 
     pub fn search(
@@ -170,11 +239,11 @@ impl CodeIndex<'_> {
         );
         ensure!(
             self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='code_file')",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='code_chunk')",
                 [],
                 |r| r.get::<_, bool>(0)
             )? && self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=?)",
+                "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v2:%')",
                 [self.project],
                 |r| r.get::<_, bool>(0)
             )?,
@@ -187,16 +256,32 @@ impl CodeIndex<'_> {
         }
         let q = query(task);
         if !q.is_empty() {
-            let mut stmt = self.db.prepare(
+            // Score the complete symbol once. Separate chunk matches choose
+            // the preview without letting long functions vote repeatedly.
+            let mut symbols = self.db.prepare(
                 "SELECT s.id FROM code_terms JOIN code_symbol s ON s.id=code_terms.rowid
                 JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150",
             )?;
-            for (rank, id) in stmt
+            for (i, id) in symbols
                 .query_map(params![self.project, q], |r| r.get::<_, i64>(0))?
                 .enumerate()
             {
-                scores.entry(id?).or_default().lexical = Some(rank + 1);
+                scores.entry(id?).or_default().lexical = Some(i + 1);
+            }
+            let mut stmt = self.db.prepare(
+                "SELECT s.id,c.id FROM code_passages JOIN code_chunk c ON c.id=code_passages.rowid
+                JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON f.id=s.file
+                WHERE f.project=? AND code_passages MATCH ?
+                ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600",
+            )?;
+            for pair in stmt.query_map(params![self.project, q], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })? {
+                let (id, chunk) = pair?;
+                if let Some(c) = scores.get_mut(&id) {
+                    c.lexical_chunk.get_or_insert(chunk);
+                }
             }
         }
         let mut locate = self.db.prepare(
@@ -236,6 +321,7 @@ impl CodeIndex<'_> {
             let _ = semantic;
             (false, false)
         };
+        self.identifiers(task, &mut scores)?;
         let mut dense = scores
             .iter()
             .filter_map(|(&id, c)| Some((id, c.similarity?)))
@@ -248,25 +334,30 @@ impl CodeIndex<'_> {
             .collect::<HashMap<_, _>>();
         // Reciprocal ranks are comparable across BM25 and cosine scales.
         let rr = |rank: usize| 10. / (9. + rank as f32);
+        for (id, c) in &mut scores {
+            c.score = if c.exact { 10. } else { 0. }
+                + c.lexical.map_or(0., rr)
+                + ranks.get(id).map_or(0., |&r| 1.5 * rr(r))
+                + c.boost * 2.5
+                + c.identifier_score;
+        }
+        let mut verified = HashMap::new();
+        if self.expand {
+            self.expand_calls(&mut scores, &mut verified)?;
+        }
         let mut ranked = scores
             .into_iter()
-            .map(|(id, c)| {
-                let score = if c.exact { 10. } else { 0. }
-                    + c.lexical.map_or(0., rr)
-                    + ranks.get(&id).map_or(0., |&r| 1.5 * rr(r))
-                    + c.boost * 2.5;
-                (score, id, c)
-            })
+            .map(|(id, c)| (c.score + c.link_score, id, c))
             .collect::<Vec<_>>();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let mut stmt=self.db.prepare("SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.snippet,s.calls,s.name
-            FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=? AND s.id=?")?;
-        let mut callers = self.db.prepare(
-            "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest
-            FROM code_file f JOIN code_symbol s ON f.id=s.file JOIN json_each(s.calls) c
-            WHERE f.project=? AND c.value=? AND s.id!=? ORDER BY f.path,s.first_line LIMIT 8",
+        let mut stmt = self.db.prepare(
+            "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
+            FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=? AND s.id=?",
         )?;
-        let mut verified = HashMap::new();
+        let mut passage = self.db.prepare(
+            "SELECT first_line,last_line,body FROM code_chunk WHERE symbol=?1
+            ORDER BY (?2 BETWEEN first_line AND last_line) DESC,(id=?3) DESC, id LIMIT 1",
+        )?;
         let root = Path::new(self.project);
         let mut hits = Vec::new();
         for (_, id, c) in ranked {
@@ -276,41 +367,41 @@ impl CodeIndex<'_> {
             if !verify(&mut verified, root, &location.path, row.get(5)?)? {
                 continue;
             }
-            let name: String = row.get(8)?;
             let mut incoming = Vec::new();
-            let mut refs = callers.query(params![self.project, name, id])?;
-            while let Some(r) = refs.next()? {
-                let loc = self::location(r)?;
-                if verify(&mut verified, root, &loc.path, r.get(5)?)? {
-                    incoming.push(loc);
+            let mut outgoing = Vec::new();
+            for (_, loc, is_caller) in self.neighbors(id, &mut verified)? {
+                if is_caller {
+                    incoming.push(loc)
+                } else {
+                    outgoing.push(loc)
                 }
             }
-            let source = verified[&location.path].as_ref().unwrap();
-            let focus = c.references.first().map_or(location.start, |r| r.line);
-            let snippet_start = focus.saturating_sub(3).max(location.start);
-            let snippet = source
-                .lines()
-                .skip(snippet_start - 1)
-                .take(location.end - snippet_start + 1)
-                .map(|line| {
-                    if memora_memory::sensitive(line) {
-                        "[redacted]"
-                    } else {
-                        line
-                    }
-                })
-                .take(24)
-                .collect::<Vec<_>>()
-                .join("\n")
-                .chars()
-                .take(1400)
-                .collect();
+            let focus = c.references.first().map(|r| r.line as i64).or_else(|| {
+                c.via
+                    .as_ref()
+                    .filter(|via| via.direction == "caller" && (c.exact || c.lexical.is_none()))
+                    .map(|via| via.call_line as i64)
+            });
+            let best = if c.exact {
+                None
+            } else if c.lexical <= ranks.get(&id).copied() {
+                c.lexical_chunk.or(c.semantic_chunk)
+            } else {
+                c.semantic_chunk.or(c.lexical_chunk)
+            };
+            let (start, end, snippet) = passage.query_row(params![id, focus, best], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get(2)?))
+            })?;
             hits.push(Hit {
                 location,
                 snippet,
-                snippet_start,
-                calls: serde_json::from_str(&row.get::<_, String>(7)?)?,
+                snippet_start: start as usize,
+                snippet_end: end as usize,
+                calls: serde_json::from_str(&row.get::<_, String>(6)?)?,
                 callers: incoming,
+                callees: outgoing,
+                expanded_from: c.via,
+                identifier: c.identifier,
                 lexical_rank: c.lexical,
                 similarity: c.similarity,
                 references: c.references,
@@ -321,7 +412,7 @@ impl CodeIndex<'_> {
         }
         let mut stale = verified
             .into_iter()
-            .filter_map(|(path, valid)| valid.is_none().then_some(path))
+            .filter_map(|(path, valid)| (!valid).then_some(path))
             .collect::<Vec<_>>();
         stale.sort();
         Ok(Results {
@@ -340,22 +431,105 @@ fn location(r: &rusqlite::Row) -> rusqlite::Result<Location> {
         kind: r.get(2)?,
         start: r.get::<_, i64>(3)? as usize,
         end: r.get::<_, i64>(4)? as usize,
+        call_line: None,
     })
 }
 
 // Check the working tree once per file. Stale rows must not supply coordinates,
 // previews or incoming calls. The index itself is refreshed explicitly.
 fn verify(
-    cache: &mut HashMap<String, Option<String>>,
+    cache: &mut HashMap<String, bool>,
     root: &Path,
     path: &str,
     hash: String,
 ) -> Result<bool> {
     if let Some(src) = cache.get(path) {
-        return Ok(src.is_some());
+        return Ok(*src);
     }
     let src = read(root, path)?.filter(|s| digest(s) == hash);
     let valid = src.is_some();
-    cache.insert(path.into(), src);
+    cache.insert(path.into(), valid);
     Ok(valid)
+}
+
+impl CodeIndex<'_> {
+    fn neighbors(
+        &self,
+        id: i64,
+        verified: &mut HashMap<String, bool>,
+    ) -> Result<Vec<(i64, Location, bool)>> {
+        let mut stmt=self.db.prepare_cached("WITH adjacent AS (
+            SELECT caller AS endpoint,min(line) AS site,1 AS incoming FROM code_call WHERE target=?1 GROUP BY caller
+            UNION ALL
+            SELECT target,min(line),0 FROM code_call WHERE caller=?1 AND target IS NOT NULL GROUP BY target
+        )
+        SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.id,a.site,a.incoming
+        FROM adjacent a JOIN code_symbol s ON s.id=a.endpoint JOIN code_file f ON f.id=s.file
+        WHERE f.project=?2 AND s.id!=?1 ORDER BY a.incoming,a.site,f.path,s.first_line")?;
+        let mut rows = stmt.query(params![id, self.project])?;
+        let mut links = Vec::new();
+        let mut counts = [0, 0];
+        while let Some(r) = rows.next()? {
+            let incoming: bool = r.get(8)?;
+            let n = &mut counts[incoming as usize];
+            if *n >= 8 {
+                continue;
+            }
+            let mut loc = location(r)?;
+            if verify(verified, Path::new(self.project), &loc.path, r.get(5)?)? {
+                loc.call_line = Some(r.get::<_, i64>(7)? as usize);
+                links.push((r.get(6)?, loc, incoming));
+                *n += 1;
+            }
+        }
+        Ok(links)
+    }
+
+    // One hop from a frozen shortlist. Never propagate a propagated score.
+    // Take the strongest link only, so popular utility functions cannot
+    // accumulate support by appearing in many unrelated callers.
+    fn expand_calls(
+        &self,
+        scores: &mut Scores,
+        verified: &mut HashMap<String, bool>,
+    ) -> Result<()> {
+        let mut seeds = scores
+            .iter()
+            .map(|(&id, c)| (c.score, id))
+            .collect::<Vec<_>>();
+        seeds.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut stmt = self.db.prepare(
+            "SELECT f.path,s.qualified,f.digest FROM code_symbol s
+            JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND s.id=?2",
+        )?;
+        for (score, id) in seeds.into_iter().take(12) {
+            let (path, name, hash): (String, String, String) = stmt
+                .query_row(params![self.project, id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+            if !verify(verified, Path::new(self.project), &path, hash)? {
+                continue;
+            }
+            let links = self.neighbors(id, verified)?;
+            let strength = if scores[&id].exact || scores[&id].similarity.is_some() {
+                0.38
+            } else {
+                0.12
+            };
+            let scale = strength * score.min(4.) / (links.len().max(1) as f32).sqrt();
+            for (next, loc, incoming) in links {
+                let c = scores.entry(next).or_default();
+                if c.link_score < scale && !c.exact {
+                    c.link_score = scale;
+                    c.via = Some(Expansion {
+                        path: path.clone(),
+                        name: name.clone(),
+                        call_line: loc.call_line.unwrap(),
+                        direction: if incoming { "caller" } else { "callee" },
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
 }

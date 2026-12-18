@@ -60,6 +60,9 @@ enum Command {
         /// Disable code vector search.
         #[arg(long)]
         lexical: bool,
+        /// Keep caller and callee links but disable their contribution to ranking.
+        #[arg(long)]
+        no_expand: bool,
     },
     /// Local inspection includes historical and pending records.
     Search {
@@ -233,7 +236,17 @@ fn main() -> Result<()> {
             limit,
             history,
             lexical,
-        } => output(center.engine().code(&query, limit, !lexical, history, t)?),
+            no_expand,
+        } => output(center.engine().code_with_options(
+            &query,
+            memora::code::CodeOptions {
+                limit,
+                semantic: !lexical,
+                history,
+                expand: !no_expand,
+            },
+            t,
+        )?),
         Command::Search {
             query,
             limit,

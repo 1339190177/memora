@@ -153,3 +153,165 @@ fn history_can_locate_a_symbol_without_granting_recall() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn late_matches_keep_definition_and_chunk_coordinates() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let mut body = String::from("// doc above the definition\nfn large() {\n");
+    for n in 0..800 {
+        body.push_str(&format!("    update_buffer({n});\n"));
+    }
+    body.push_str("    finish_payload();\n}\n");
+    body.push_str(&format!(
+        "fn wide() {{ let s = \"{}最后线索\"; }}\n",
+        "字".repeat(2420)
+    ));
+    fs::write(root.join("large.rs"), body)?;
+    git(&root, &["add", "large.rs"]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let report = index.refresh()?;
+    assert!(report.chunks > report.symbols);
+    assert_eq!(report.symbols, 2);
+    let hits = index.search("finish_payload", 5, false, &[])?.hits;
+    assert_eq!(hits.len(), 1);
+    let h = &hits[0];
+    assert_eq!((h.location.start, h.location.end), (2, 804));
+    assert!(h.snippet.contains("finish_payload"));
+    assert!(h.snippet_start > 760 && h.snippet_start <= 803 && h.snippet_end >= 803);
+    let wide = &index.search("最后线索", 5, false, &[])?.hits[0];
+    assert!(wide.snippet.contains("最后线索"));
+    assert_eq!((wide.snippet_start, wide.snippet_end), (805, 805));
+    assert_eq!(index.refresh()?.chunks, report.chunks);
+    Ok(())
+}
+
+#[test]
+fn expansion_is_one_hop_and_relinks_unchanged_callers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("source.rs"),
+        "fn entry(){ orchid(); }\nfn orchid(){\n    next();\n}\n",
+    )?;
+    fs::write(
+        root.join("worker.rs"),
+        "fn next(){ finish(); }\nfn finish(){ next(); }",
+    )?;
+    git(&root, &["add", "source.rs", "worker.rs"]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let direct = engine.code_index().with_expansion(false);
+    assert_eq!(index.refresh()?.linked_calls, 4);
+    let initial = direct.search("orchid", 8, false, &[])?;
+    assert!(initial.hits.iter().all(|h| h.location.name != "next"));
+    let expanded = index.search("orchid", 8, false, &[])?;
+    let first = &expanded.hits[0];
+    assert_eq!(first.location.name, "orchid");
+    assert_eq!(first.callers[0].name, "entry");
+    assert_eq!(first.callees[0].name, "next");
+    assert_eq!(first.callees[0].call_line, Some(3));
+    let via = expanded
+        .hits
+        .iter()
+        .find(|h| h.location.name == "next")
+        .unwrap()
+        .expanded_from
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        (via.name.as_str(), via.direction, via.call_line),
+        ("orchid", "callee", 3)
+    );
+    assert!(expanded.hits.iter().all(|h| h.location.name != "finish"));
+    fs::write(root.join("worker.rs"), "fn other(){}")?;
+    let stale = index.search("orchid", 8, false, &[])?;
+    assert_eq!(stale.stale, ["worker.rs"]);
+    assert!(stale.hits[0].callees.is_empty());
+    assert_eq!(index.refresh()?.linked_calls, 1);
+    fs::write(root.join("worker.rs"), "fn next(){}")?;
+    let refreshed = index.refresh()?;
+    assert_eq!(
+        (refreshed.updated, refreshed.reused, refreshed.linked_calls),
+        (1, 1, 2)
+    );
+    assert_eq!(
+        index.search("orchid", 8, false, &[])?.hits[0].callees[0].name,
+        "next"
+    );
+    Ok(())
+}
+
+#[test]
+fn ambiguous_receivers_do_not_connect_unrelated_definitions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("service.rs"),
+        "impl Left {fn visit(&self){self.save();} fn save(&self){}}\nimpl Right {fn save(&self){}}\nfn guess(x: T){x.save();}",
+    )?;
+    fs::write(
+        root.join("entry.py"),
+        "def visit():\n    save()\ndef save():\n    pass\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let matches = index.search("Left::visit", 5, false, &[])?;
+    let left = &matches.hits[0];
+    assert_eq!(left.callees.len(), 1);
+    assert_eq!(left.callees[0].name, "Left::save");
+    assert!(
+        index.search("guess", 5, false, &[])?.hits[0]
+            .callees
+            .is_empty()
+    );
+    assert!(
+        index.search("Right::save", 5, false, &[])?.hits[0]
+            .callers
+            .is_empty()
+    );
+    // The Python definition in the same project must never resolve a Rust call.
+    assert_eq!(
+        index.search("Left::save", 5, false, &[])?.hits[0]
+            .callers
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn identifier_spelling_and_nested_scopes_are_preserved() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("entry.py"),
+        "def zipstream():\n    def run():\n        pass\n    run()\ndef other():\n    subprocess.run()\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    assert_eq!(index.refresh()?.linked_calls, 1);
+    let result = index.search("如何解析 ZipStream 数据？", 5, false, &[])?;
+    let first = &result.hits[0];
+    assert_eq!(first.identifier.as_deref(), Some("zipstream"));
+    assert_eq!(first.callees[0].name, "zipstream::run");
+    assert_eq!(first.callees[0].call_line, Some(4));
+    assert!(
+        index.search("other", 5, false, &[])?.hits[0]
+            .callees
+            .is_empty()
+    );
+    Ok(())
+}
