@@ -132,7 +132,7 @@ def augment_rows(i, result, ms):
     yield row("auggie-source", i, [p for p in paths if Path(p).suffix in SUPPORTED], ms)
 
 
-def augment(repo):
+def augment(repo, parse=augment_rows):
     # A separate run only ever sees the public archive. No private history inputs.
     cmd = ["auggie", "--mcp", "--workspace-root", str(repo), "--no-discover-workspaces",
            "--no-session", "--no-extensions", "--no-skills", "--no-rules"]
@@ -157,7 +157,7 @@ def augment(repo):
                 start = perf_counter()
                 result = call(3+i, "tools/call", dict(name="codebase-retrieval",
                               arguments=dict(information_request=case["query"])))
-                yield from augment_rows(i, result, (perf_counter()-start)*1000)
+                yield from parse(i, result, (perf_counter()-start)*1000)
         finally:
             proc.terminate()
 

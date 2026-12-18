@@ -1,6 +1,8 @@
 # Memora 与 Augment 的代码定位实测
 
-最新的[候选重排序评测](rerank/README.md)包含第二轮 32 道盲测、16 道补充题和前一轮的回归结果。
+最新的 [Graph P0 评测](graph/README.md) 对比关图、旧图、新图、本机重排序和 Auggie MCP，并列出 32 道新题的逐题得失。
+
+[候选重排序评测](rerank/README.md)包含第二轮 32 道盲测、16 道补充题和前一轮的回归结果。
 
 第一轮[纯代码盲测](blind/README.md)使用同一公开提交、全新 32 道题和仅含源码的归档。
 
