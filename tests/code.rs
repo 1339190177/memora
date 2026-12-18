@@ -697,3 +697,50 @@ fn import_expansion_requires_an_unambiguous_binding_and_qualified_namespace() ->
     assert!(stale.hits.iter().all(|h| h.imported_from.is_none()));
     Ok(())
 }
+
+#[test]
+fn purpose_and_ancestor_summaries_follow_refresh() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let dir = root.join("src/mail");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("queue.rs");
+    fs::write(
+        &path,
+        "/// Dispatch queued mail.\nfn deliver_now() { flush_queue(); }\n",
+    )?;
+    git(&root, &["add", "src"]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    assert_eq!(index.refresh()?.modules, 3);
+    let report = index.refresh()?;
+    assert_eq!((report.modules, report.reused), (3, 1));
+    assert!(
+        index.search("deliver_now", 5, false, &[])?.hits[0]
+            .purpose
+            .is_none()
+    );
+    let modules = engine.code_index().with_modules(true);
+    let search = |q| modules.search(q, 5, false, &[]);
+    let hits = search("deliver_now")?.hits;
+    let purpose = hits[0].purpose.as_deref().unwrap();
+    assert!(purpose.contains("Dispatch queued mail"));
+    assert!(purpose.contains("flush"));
+    assert!(!hits[0].snippet.contains("Dispatch"));
+    fs::write(&path, "fn replace() { retry(); }")?;
+    assert!(search("deliver_now")?.hits.is_empty());
+    assert_eq!(index.refresh()?.modules, 3);
+    assert!(search("flush")?.hits.is_empty());
+    assert!(
+        search("replace")?.hits[0]
+            .purpose
+            .as_deref()
+            .unwrap()
+            .contains("retry")
+    );
+    fs::remove_file(path)?;
+    assert_eq!(index.refresh()?.modules, 0);
+    Ok(())
+}

@@ -35,3 +35,13 @@ CREATE TABLE IF NOT EXISTS code_import(
  PRIMARY KEY(file,local,module,original,line));
 CREATE INDEX IF NOT EXISTS imports_by_target ON code_import(target);
 CREATE INDEX IF NOT EXISTS imports_by_name ON code_import(local,file);
+
+-- Extractive symbol summaries use the same row ids as whole definitions.
+CREATE VIRTUAL TABLE IF NOT EXISTS code_purpose USING fts5(
+    name, actions, topics, tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS remove_purpose AFTER DELETE ON code_symbol BEGIN
+ DELETE FROM code_purpose WHERE rowid=old.id;
+END;
+CREATE TABLE IF NOT EXISTS code_module(
+ id INTEGER PRIMARY KEY, project TEXT NOT NULL, path TEXT NOT NULL,
+ summary TEXT NOT NULL, vector BLOB, model TEXT, UNIQUE(project,path));

@@ -1,0 +1,21 @@
+path	symbol	query	line
+crates/pero-ui/src/paper_workspace/reader_session.rs	note_place_saved	在哪个地方实现了当PDF文件未保存时，显示PDF操作按钮的逻辑？	92
+apps/paper-agent/ui-src/saved-source-evidence-report.tsx	read	Where is the 'setBusy' function called with the argument 'true' in the context of a specific observable condition or side effect, and what is the relevant feature or action that triggers this behavior?	23
+crates/pero-host/src/project_sources.rs	dispatch	在处理 `Operation::Save` 请求时，项目源数据被保存到磁盘的位置是哪里？	42
+apps/notebook/ui-src/sample-catalog.tsx	SampleCatalogBrowser	Where is the behavior implemented to update the 'available' records when the 'field' or 'box' state changes?	21
+crates/pero-agent-ui/convert/src/js/read.rs	quasi_text	在模板渲染过程中，如何将模板元素的值转换为字符串？	255
+crates/pero-agent-ui/src/guardrail_funnel_draw.rs	check_icon	Where is the color of the icon determined and set in the UI component tree, given that the icon's color is specified as a hexadecimal value (0x5fc88aff)?	127
+packages/app-sdk/src/pages/chart-model.ts	fitCategoryLabel	在什么地方实现了当文本长度超过限制时，使用省略号（…）来表示剩余文本的功能？	92
+scripts/lib/content-icons.mjs	contentIconData	Where is the logic implemented to throw an error when a duplicate icon name is found in the catalog?	2
+apps/notebook/backend/store.py	_read	在处理存储的文档时，哪个行为会引发异常并将异常信息写入日志？	94
+crates/pero-ui/src/paper_workspace/research_state.rs	apply_matrix_write	Where is the 'matrix_write_generation' counter incremented when a report with a specific ID already exists in the primary report or an answer report, and what is the observable condition for this incrementation to occur?	16
+crates/pero-chat-ui/src/content_reader/preview.rs	refresh_projection	在特定条件下，分析预览数据的行为在哪里被实现？该行为出现在特定业务场景中，涉及到预览数据的分析和更新。该行为的触发条件包括：预览数据的大小超过64KB，且预览数据的格式为JSON或JSON Lines格式。	7
+apps/paper-agent/ui-src/reading-matrix.tsx	ReadingMatrix	Where is the retry functionality implemented, given that the user sees a 'retry' button when an error occurs while loading the matrix data?	8
+crates/pero-agent-ui/src/agent_trail_mark.rs	paint_branch	在绘制树枝时，什么地方决定了是否绘制热色调的树枝？	590
+packages/app-sdk/src/host-client/agent-capability.ts	createAppAgent	Where is the behavior implemented to generate a random request ID when one is not provided in the input to the 'start' method or the 'retry' method, and what is the relevant feature or condition that triggers this behavior?	5
+crates/pero-ui/src/paper_workspace/html_article.rs	image_refs	在处理图片引用时，什么地方会限制图片的数量为4个？	271
+scripts/research-skills/verify.py	verify	Where is the behavior implemented to assert that the length of ids is equal to the length of skills?	7
+packages/app-sdk/src/environments/project-proposal.tsx	ProjectProposal	在什么地方实现了当用户点击生成审核提案按钮时，页面跳转到展示审核提案的区域？	10
+apps/data/ui-src/dataset-details.tsx	DatasetDetails	Where is the 'Details saved.' message displayed when the dataset details are saved successfully, and what is the relevant observable condition or side effect that triggers this behavior?	7
+crates/pero-agent-ui/src/token_flow_view.rs	opt	在Gallery业务背景下，何时触发鼠标悬停事件，改变按钮文本颜色？	106
+apps/notebook/ui-src/reference-import.tsx	SnapshotDetails	Where is the behavior implemented that adds a warning message when a paper quote is repeated more than once in a snapshot, and what is the observable condition or side effect of this behavior?	117

@@ -1,5 +1,6 @@
 mod importers;
 mod recall;
+mod routing;
 use super::{CodeIndex, digest, read};
 use anyhow::{Result, ensure};
 use rusqlite::params;
@@ -32,6 +33,8 @@ pub struct Expansion {
 pub struct Hit {
     #[serde(flatten)]
     pub location: Location,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     pub snippet: String,
     pub snippet_start: usize,
     pub snippet_end: usize,
@@ -143,6 +146,7 @@ struct Candidate {
     via: Option<Expansion>,
     lexical: Option<usize>,
     passage: Option<usize>,
+    purpose: f32,
     anchor: Option<usize>,
     literal: usize,
     named: bool,
@@ -160,7 +164,11 @@ struct Candidate {
 type Scores = HashMap<i64, Candidate>;
 impl CodeIndex<'_> {
     #[cfg(feature = "local-model")]
-    fn semantic(&self, task: &str, scores: &mut Scores) -> Result<Option<()>> {
+    fn semantic(
+        &self,
+        task: &str,
+        scores: &mut Scores,
+    ) -> Result<Option<memora_memory::embedding::Unit>> {
         use memora_memory::{embedding, models};
         let mut stmt=self.db.prepare("SELECT s.id,c.vector,c.id FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON s.file=f.id WHERE f.project=? AND c.model=? ORDER BY c.id")?;
         let args = params![self.project, embedding::MODEL];
@@ -188,7 +196,7 @@ impl CodeIndex<'_> {
                 }
             }
         }
-        Ok(Some(()))
+        Ok(Some(q))
     }
 
     // Preserve identifier spelling before camel-case segmentation. A module
@@ -214,11 +222,15 @@ impl CodeIndex<'_> {
             WHERE f.project=? AND s.kind IN ('function','type','enum','interface','macro')",
         )?;
         let mut rows = stmt.query([self.project])?;
+        let mut counts = HashMap::new();
         while let Some(r) = rows.next()? {
             let id = r.get(0)?;
             let name = r.get_ref(1)?.as_str()?.to_ascii_lowercase();
             if tokens.contains(&name) {
                 let c = scores.entry(id).or_default();
+                if self.modules {
+                    *counts.entry(name.clone()).or_insert(0usize) += 1;
+                }
                 c.identifier = Some(name);
                 c.identifier_score = 1.25;
             } else if let Some(c) = scores.get_mut(&id)
@@ -229,6 +241,17 @@ impl CodeIndex<'_> {
             {
                 c.identifier = Some(stem.to_string());
                 c.identifier_score = 0.55;
+            }
+        }
+        // Repeated names provide weaker module clues than unique identifiers.
+        if counts.is_empty() {
+            return Ok(());
+        }
+        for c in scores.values_mut() {
+            if c.identifier_score == 1.25
+                && let Some(n) = c.identifier.as_ref().and_then(|s| counts.get(s))
+            {
+                c.identifier_score /= (*n as f32).sqrt();
             }
         }
         Ok(())
@@ -315,14 +338,16 @@ impl CodeIndex<'_> {
             }
         }
         #[cfg(feature = "local-model")]
-        let (semantic, offline) = if semantic {
+        let (vector, offline) = if semantic {
             match self.semantic(task, &mut scores) {
-                Ok(ok) => (ok.is_some(), false),
-                Err(_) => (false, true),
+                Ok(q) => (q, false),
+                Err(_) => (None, true),
             }
         } else {
-            (false, false)
+            (None, false)
         };
+        #[cfg(feature = "local-model")]
+        let semantic = vector.is_some();
         #[cfg(not(feature = "local-model"))]
         let (semantic, offline) = {
             let _ = semantic;
@@ -339,6 +364,17 @@ impl CodeIndex<'_> {
             .enumerate()
             .map(|(i, (id, _))| (id, i + 1))
             .collect::<HashMap<_, _>>();
+        let summaries = self.modules && self.has_modules()?;
+        if summaries {
+            #[cfg(feature = "local-model")]
+            let routes = match vector {
+                Some(q) => self.routes(&q, &ranks, &mut verified)?,
+                None => routing::Routes::default(),
+            };
+            #[cfg(not(feature = "local-model"))]
+            let routes = routing::Routes::default();
+            self.purposes(&q, &routes, &ranks, &mut scores)?;
+        }
         self.fuse(task, &mut scores, &ranks, precise)?;
         if self.expand {
             self.expand_calls(&mut scores, &mut verified)?;
@@ -392,6 +428,7 @@ impl CodeIndex<'_> {
             })?;
             hits.push(Hit {
                 location,
+                purpose: if summaries { self.synopsis(id)? } else { None },
                 snippet,
                 snippet_start: start as usize,
                 snippet_end: end as usize,

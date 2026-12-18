@@ -104,13 +104,13 @@ def metrics(records):
     return [*stats[:5], *[sum(0 < r <= k for r in ranks) for k in (8, 12)], *stats[5:]]
 
 
-def main():
+def main(folder=HERE, cases=cases, configurations=configurations, collect=collect):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--collect", type=Path, help="replace results.tsv after validating the raw runs"
     )
     args = parser.parse_args()
-    records = collect(args.collect) if args.collect else rows(HERE / "results.tsv")
+    records = collect(args.collect) if args.collect else rows(folder / "results.tsv")
     arms = defaultdict(list)
     for r in records:
         arms[r["split"], r["engine"], r["model"], r["group"]].append(r)
@@ -162,7 +162,7 @@ def main():
     ):
         raise ValueError("Unexpected number of records")
     if args.collect:
-        save(HERE / "results.tsv", records)
+        save(folder / "results.tsv", records)
 
 
 if __name__ == "__main__":

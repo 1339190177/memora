@@ -13,7 +13,7 @@ sys.path.insert(0, str(HERE.parent))
 from cost.generate import ask
 
 
-def targets(root, seen):
+def targets(root, seen, *, version="cross-v2"):
     with (HERE.parent / "cost" / (root.name + ".tsv")).open() as previous:
         used = {
             (r["path"], r["symbol"]) for r in csv.DictReader(previous, delimiter="\t")
@@ -35,7 +35,9 @@ def targets(root, seen):
                 path.lower(),
             ):
                 continue
-            key = hashlib.sha256(f"cross-v2/{path}:{name}:{start}".encode()).hexdigest()
+            key = hashlib.sha256(
+                f"{version}/{path}:{name}:{start}".encode()
+            ).hexdigest()
             pool.append((key, path, name, start, end))
     for _, path, name, start, end in sorted(pool):
         if path in seen:

@@ -161,6 +161,7 @@ mod tests {
                     end: id,
                     call_line: None,
                 },
+                purpose: None,
                 snippet: format!("  fn entry{id}() {{}}"),
                 snippet_start: id,
                 snippet_end: id,

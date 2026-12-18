@@ -73,6 +73,9 @@ enum Command {
         /// Disable call and reverse import expansion while keeping caller and callee links.
         #[arg(long)]
         no_expand: bool,
+        /// Include extractive purpose summaries and experimental module-based query expansion.
+        #[arg(long)]
+        modules: bool,
         /// Ask the local chat model to choose the best of up to eight source excerpts.
         /// Use --rerank=auto to skip the model for a clear semantic winner.
         #[arg(long, value_enum, num_args=0..=1, require_equals=true, default_missing_value="always", conflicts_with = "lexical")]
@@ -252,6 +255,7 @@ fn main() -> Result<()> {
             history,
             lexical,
             no_expand,
+            modules,
             rerank,
         } => {
             let engine = center.engine();
@@ -260,6 +264,7 @@ fn main() -> Result<()> {
                 semantic: !lexical,
                 history,
                 expand: !no_expand,
+                modules,
             };
             output(if let Some(mode) = rerank {
                 let policy = match mode {

@@ -1,19 +1,25 @@
-//! Project-bound Git working tree index. Indexing is explicit and independent of memory imports.
+//! Project-bound Git working tree index. Independent of memory imports.
 mod chunk;
 mod graph;
 mod imports;
+mod modules;
 mod parse;
 mod resolve;
 mod search;
-use anyhow::{Context as _, Result, ensure};
+mod tree;
+pub use tree::TrackedTree;
+#[cfg(feature = "local-model")]
+mod vectors;
+use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 pub use search::{Dependencies, Dependency, Expansion, Hint, Hit, Location, Reference, Results};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
     path::{Component, Path},
-    process::Command,
 };
+#[cfg(feature = "local-model")]
+pub use vectors::{Priority, VectorProgress, VectorQueue};
 
 #[derive(Serialize, Default)]
 pub struct Report {
@@ -23,6 +29,11 @@ pub struct Report {
     pub skipped: usize,
     pub symbols: usize,
     pub embedded: usize,
+    /// Vectors retained when replacing changed files (excludes unchanged files).
+    pub reused_vectors: usize,
+    #[serde(skip)]
+    pub changed_paths: Vec<String>,
+    pub modules: usize,
     pub chunks: usize,
     pub linked_calls: usize,
     pub linked_imports: usize,
@@ -31,6 +42,7 @@ pub struct CodeIndex<'a> {
     db: &'a Connection,
     project: &'a str,
     expand: bool,
+    modules: bool,
 }
 
 fn read(root: &Path, path: &str) -> Result<Option<String>> {
@@ -62,120 +74,78 @@ impl<'a> CodeIndex<'a> {
             db,
             project,
             expand: true,
+            modules: false,
         }
     }
     pub fn with_expansion(mut self, enabled: bool) -> Self {
         self.expand = enabled;
         self
     }
+    /// Opt into purpose retrieval and module vocabulary feedback.
+    pub fn with_modules(mut self, enabled: bool) -> Self {
+        self.modules = enabled;
+        self
+    }
     pub fn refresh(&self) -> Result<Report> {
+        self.refresh_tree(&TrackedTree::read(self.project)?, |_, _| Ok(()))
+    }
+
+    /// A failing progress callback cancels this refresh and rolls it back.
+    pub fn refresh_tree(
+        &self,
+        tree: &TrackedTree,
+        mut progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<Report> {
         let root = Path::new(self.project);
         ensure!(
-            root.is_absolute() && root.canonicalize()? == root,
-            "expected canonical project"
+            root == tree.root && root.canonicalize()? == root,
+            "project directory changed"
         );
-        let files = Command::new("git")
-            .args(["ls-files", "--cached", "-z", "--deduplicate", "--", "."])
-            .current_dir(root)
-            .output()
-            .context("git ls-files")?;
-        ensure!(
-            files.status.success(),
-            "code-index requires a Git working tree"
-        );
+        let total = tree.file_count();
+        progress(0, total)?;
         self.db.execute_batch(include_str!("schema.sql"))?;
-        let tx = self.db.unchecked_transaction()?;
-        let mut previous = tx
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let previous = tx
             .prepare("SELECT path,digest FROM code_file WHERE project=?")?
             .query_map([self.project], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-        let mut report = Report::default();
-        for path in files.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            let Ok(path) = std::str::from_utf8(path) else {
-                report.skipped += 1;
-                continue;
-            };
-            let Some(lang) = parse::grammar(Path::new(path)) else {
-                continue;
-            };
-            let Some(src) = read(root, path)? else {
-                report.skipped += 1;
-                continue;
-            };
-            let hash = digest(&src);
-            let old = previous.remove(path);
-            if old.as_ref() == Some(&hash) {
-                report.reused += 1;
-                continue;
-            }
-            let (symbols, imports) = parse::extract(lang, &src)?;
-            if old.is_some() {
-                tx.execute(
-                    "DELETE FROM code_file WHERE project=? AND path=?",
-                    params![self.project, path],
-                )?;
-            }
-            tx.execute(
-                "INSERT INTO code_file(project,path,digest) VALUES(?,?,?)",
-                params![self.project, path, hash],
-            )?;
-            let file = tx.last_insert_rowid();
-            for binding in imports {
-                tx.execute("INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
-                    params![file,binding.local,binding.module,binding.original,binding.line as i64])?;
-            }
-            for sym in symbols {
-                let snippet = sym
-                    .chunks
-                    .first()
-                    .and_then(|c| c.body.lines().find(|line| !line.trim().is_empty()))
-                    .unwrap_or("")
-                    .chars()
-                    .take(160)
-                    .collect::<String>();
-                tx.execute("INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls) VALUES(?,?,?,?,?,?,?,?)",
-                    params![file,sym.name,sym.qualified,sym.kind,sym.start as i64,sym.end as i64,snippet,serde_json::to_string(&sym.calls.iter().map(|c|&c.name).collect::<std::collections::BTreeSet<_>>())?])?;
-                let id = tx.last_insert_rowid();
-                for site in sym.calls {
-                    tx.execute(
-                        "INSERT INTO code_call(caller,name,receiver,line) VALUES(?,?,?,?)",
-                        params![id, site.name, site.receiver, site.line as i64],
-                    )?;
+        let incremental = !previous.is_empty();
+        let mut report = Report {
+            skipped: tree.skipped,
+            ..Report::default()
+        };
+        let mut remaining = previous
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut done = 0;
+        tree.parse_files(&previous, |path, change| {
+            progress(done, total)?;
+            done += 1;
+            match change {
+                tree::Change::Skipped => report.skipped += 1,
+                tree::Change::Unchanged => {
+                    remaining.remove(path);
+                    report.reused += 1;
                 }
-                let mut body = String::new();
-                if let Some(c) = sym.chunks.first() {
-                    body.push_str(&c.prefix);
+                tree::Change::Updated(parsed) => {
+                    let replace = remaining.remove(path);
+                    report.reused_vectors += self.replace_file(path, parsed, replace)?;
+                    if incremental {
+                        report.changed_paths.push(path.to_owned());
+                    }
+                    report.updated += 1;
                 }
-                for chunk in sym.chunks {
-                    body.push(' ');
-                    body.push_str(&chunk.body);
-                    tx.execute("INSERT INTO code_chunk(symbol,first_line,last_line,body,prefix) VALUES(?,?,?,?,?)",
-                    params![id,chunk.first as i64,chunk.last as i64,chunk.body,chunk.prefix])?;
-                    tx.execute(
-                        "INSERT INTO code_passages(rowid,symbol,path,body) VALUES(?,?,?,?)",
-                        params![
-                            tx.last_insert_rowid(),
-                            search::terms(&sym.qualified),
-                            search::terms(path),
-                            search::terms(&format!("{} {}", chunk.prefix, chunk.body))
-                        ],
-                    )?;
-                }
-                tx.execute(
-                    "INSERT INTO code_terms(rowid,symbol,path,body) VALUES(?,?,?,?)",
-                    params![
-                        id,
-                        search::terms(&sym.qualified),
-                        search::terms(path),
-                        search::terms(&body)
-                    ],
-                )?;
             }
-            report.updated += 1;
-        }
-        for path in previous.keys() {
+            Ok(())
+        })?;
+        progress(total, total)?;
+        for path in remaining {
             report.removed += tx.execute(
                 "DELETE FROM code_file WHERE project=? AND path=?",
                 params![self.project, path],
@@ -184,67 +154,132 @@ impl<'a> CodeIndex<'a> {
         if report.updated > 0 || report.removed > 0 {
             graph::link(&tx, self.project)?;
         }
-        report.linked_imports=tx.query_row(
-            "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file WHERE f.project=? AND i.target IS NOT NULL",
-            [self.project],|r|r.get::<_,i64>(0))? as usize;
-        report.linked_calls=tx.query_row("SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=? AND c.target IS NOT NULL",[self.project],|r|r.get::<_,i64>(0))? as usize;
+        progress(total, total)?;
+        report.modules = self.refresh_modules(report.updated > 0 || report.removed > 0)?;
+        report.linked_imports = tx.query_row(
+            "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
+             WHERE f.project=? AND i.target IS NOT NULL",
+            [self.project],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        report.linked_calls = tx.query_row(
+            "SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file WHERE f.project=? AND c.target IS NOT NULL",
+            [self.project],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
         report.symbols = tx.query_row(
             "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?",
             [self.project],
             |r| r.get::<_, i64>(0),
         )? as usize;
-        report.chunks=tx.query_row("SELECT count(*) FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON f.id=s.file WHERE f.project=?",[self.project],|r|r.get::<_,i64>(0))? as usize;
+        report.chunks = tx.query_row(
+            "SELECT count(*) FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol
+             JOIN code_file f ON f.id=s.file WHERE f.project=?",
+            [self.project],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        progress(total, total)?;
         tx.commit()?;
         Ok(report)
     }
 
-    #[cfg(feature = "local-model")]
-    pub fn embed(&self) -> Result<usize> {
-        use memora_memory::{embedding, models};
-        let port = models::Settings::read(self.db)?.embedding;
-        let client = embedding::client(90);
-        let mut count = 0;
-        let mut after = 0i64;
-        loop {
-            let mut stmt=self.db.prepare("SELECT c.id,f.digest,f.path,s.qualified,c.body,c.prefix
-                FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON f.id=s.file
-                WHERE f.project=? AND c.model IS NOT ? AND c.id>? ORDER BY c.id LIMIT 8")?;
-            let mut batch = Vec::new();
-            let mut rows = stmt.query(params![self.project, embedding::MODEL, after])?;
-            while let Some(row) = rows.next()? {
-                after = row.get(0)?;
-                let path: String = row.get(2)?;
-                let header: String = row.get(5)?;
-                let text = format!(
-                    "{} {}\n{}\n{}",
-                    path,
-                    row.get::<_, String>(3)?,
-                    header,
-                    row.get::<_, String>(4)?
-                );
-                if !memora_memory::sensitive(&text) {
-                    batch.push((after, row.get::<_, String>(1)?, path, text));
-                }
-            }
-            drop(rows);
-            if batch.is_empty() {
-                if !stmt.exists(params![self.project, embedding::MODEL, after])? {
-                    break;
-                }
-                continue;
-            }
-            let texts = batch.iter().map(|b| b.3.as_str()).collect::<Vec<_>>();
-            let vectors = embedding::encode(&client, port, &texts)?;
-            let tx = self.db.unchecked_transaction()?;
-            for ((id, hash, path, _), v) in batch.iter().zip(vectors) {
-                count += tx.execute(
-                    "UPDATE code_chunk SET vector=?,model=? WHERE id=? AND symbol IN
-                    (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=? AND f.path=? AND f.digest=?)",
-                    params![v.bytes(), embedding::MODEL, id, self.project, path, hash],
-                )?;
-            }
-            tx.commit()?;
+    fn replace_file(&self, path: &str, parsed: tree::ParsedFile, replace: bool) -> Result<usize> {
+        let mut reused = 0;
+        let tree::ParsedFile {
+            digest,
+            symbols,
+            imports,
+        } = parsed;
+        #[cfg(feature = "local-model")]
+        let retained = if replace {
+            self.file_vectors(path)?
+        } else {
+            Default::default()
+        };
+        if replace {
+            self.db.execute(
+                "DELETE FROM code_file WHERE project=? AND path=?",
+                params![self.project, path],
+            )?;
         }
-        Ok(count)
+        self.db
+            .prepare_cached("INSERT INTO code_file(project,path,digest) VALUES(?,?,?)")?
+            .execute(params![self.project, path, digest])?;
+        let file = self.db.last_insert_rowid();
+        for binding in imports {
+            self.db.prepare_cached(
+                "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
+            )?.execute(params![file, binding.local, binding.module, binding.original, binding.line as i64])?;
+        }
+        for sym in symbols {
+            let snippet = sym
+                .chunks
+                .first()
+                .and_then(|c| c.body.lines().find(|line| !line.trim().is_empty()))
+                .unwrap_or("")
+                .chars()
+                .take(160)
+                .collect::<String>();
+            let calls = sym
+                .calls
+                .iter()
+                .map(|c| &c.name)
+                .collect::<std::collections::BTreeSet<_>>();
+            self.db.prepare_cached(
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls)
+                 VALUES(?,?,?,?,?,?,?,?)",
+            )?.execute(params![
+                file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
+                snippet, serde_json::to_string(&calls)?
+            ])?;
+            let id = self.db.last_insert_rowid();
+            for site in sym.calls {
+                self.db
+                    .prepare_cached(
+                        "INSERT INTO code_call(caller,name,receiver,line) VALUES(?,?,?,?)",
+                    )?
+                    .execute(params![id, site.name, site.receiver, site.line as i64])?;
+            }
+            let mut body = String::new();
+            if let Some(c) = sym.chunks.first() {
+                body.push_str(&c.prefix);
+            }
+            for chunk in sym.chunks {
+                body.push(' ');
+                body.push_str(&chunk.body);
+                #[cfg(feature = "local-model")]
+                let (vector, model) = retained.lookup(path, &sym.qualified, &chunk);
+                #[cfg(not(feature = "local-model"))]
+                let (vector, model): (Option<&[u8]>, Option<&str>) = (None, None);
+                reused += usize::from(vector.is_some());
+                self.db.prepare_cached(
+                    "INSERT INTO code_chunk(symbol,first_line,last_line,body,prefix,vector,model)
+                     VALUES(?,?,?,?,?,?,?)",
+                )?.execute(params![
+                    id, chunk.first as i64, chunk.last as i64, chunk.body, chunk.prefix, vector, model
+                ])?;
+                self.db
+                    .prepare_cached(
+                        "INSERT INTO code_passages(rowid,symbol,path,body) VALUES(?,?,?,?)",
+                    )?
+                    .execute(params![
+                        self.db.last_insert_rowid(),
+                        search::terms(&sym.qualified),
+                        search::terms(path),
+                        search::terms(&format!("{} {}", chunk.prefix, chunk.body))
+                    ])?;
+            }
+            self.db
+                .prepare_cached("INSERT INTO code_terms(rowid,symbol,path,body) VALUES(?,?,?,?)")?
+                .execute(params![
+                    id,
+                    search::terms(&sym.qualified),
+                    search::terms(path),
+                    search::terms(&body)
+                ])?;
+        }
+
+        Ok(reused)
     }
 }

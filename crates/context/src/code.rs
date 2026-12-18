@@ -6,7 +6,9 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use memora_code::{CodeIndex, Hint, Results};
-pub use memora_code::{Hit, Location, Report};
+pub use memora_code::{Hit, Location, Report, TrackedTree};
+#[cfg(feature = "local-model")]
+pub use memora_code::{Priority, VectorProgress};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -29,6 +31,7 @@ pub struct CodeOptions {
     pub semantic: bool,
     pub history: bool,
     pub expand: bool,
+    pub modules: bool,
 }
 impl ContextEngine<'_> {
     pub fn code_index(&self) -> CodeIndex<'_> {
@@ -49,6 +52,7 @@ impl ContextEngine<'_> {
                 semantic,
                 history,
                 expand: true,
+                modules: false,
             },
             now,
         )
@@ -65,6 +69,7 @@ impl ContextEngine<'_> {
             semantic,
             history,
             expand,
+            modules,
         } = options;
         ensure!(
             !query.trim().is_empty() && query.len() <= 4096 && (1..=50).contains(&limit),
@@ -121,6 +126,7 @@ impl ContextEngine<'_> {
         let results = self
             .code_index()
             .with_expansion(expand)
+            .with_modules(modules)
             .search(query, limit, semantic, &hints)?;
         Ok(CodeContext {
             results,

@@ -11,7 +11,7 @@ fn rr(rank: usize) -> f32 {
 
 // Count different code clues in the same passage, ignoring repetitions.
 // A quoted key and a qualified access are stronger together than either alone.
-fn clues(task: &str) -> BTreeSet<&str> {
+fn clues(task: &str, modules: bool) -> BTreeSet<&str> {
     task.split(|c: char| {
         han(c) || !c.is_alphanumeric() && !matches!(c, '_' | '.' | '\'' | '"' | '`')
     })
@@ -19,6 +19,7 @@ fn clues(task: &str) -> BTreeSet<&str> {
     .filter(|s| {
         s.len() >= 3
             && (s.contains('.')
+                || (modules && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
                 || matches!(s.as_bytes()[0], b'\'' | b'"' | b'`')
                     && s.as_bytes().first() == s.as_bytes().last())
     })
@@ -39,6 +40,11 @@ fn matches_clue(body: &str, clue: &str) -> bool {
                     && matches!(body.as_bytes()[i - 1], b'\'' | b'"' | b'`')
                     && body.as_bytes().get(i + key.len()) == body.as_bytes().get(i - 1)
             });
+    }
+    if !clue.contains('.') {
+        return body
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| word == clue);
     }
     body.contains(clue)
 }
@@ -139,7 +145,7 @@ impl CodeIndex<'_> {
              ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600",
         )?;
         let (anchor, precise) = anchors(task);
-        let literals = clues(task);
+        let literals = clues(task, self.modules);
         for q in [query, anchor.as_str()] {
             if q.is_empty() {
                 continue;
@@ -249,6 +255,7 @@ impl CodeIndex<'_> {
             c.score = if c.exact { 10. } else { 0. }
                 + c.boost * 2.5
                 + 0.85 * c.literal as f32
+                + c.purpose
                 + c.identifier_score
                 + evidence.iter().sum::<f32>();
             if c.score >= 0.08 || c.named {

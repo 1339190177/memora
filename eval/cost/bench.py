@@ -118,7 +118,9 @@ def augment(name, source, cases=None):
         compare.report(list(compare.augment(repo, require_index=True)))
 
 
-def score(binary, folder, name, mode, model, *, cases=None, no_expand=False):
+def score(
+    binary, folder, name, mode, model, *, cases=None, no_expand=False, modules=False
+):
     with sqlite3.connect(folder / "db") as conn:
         chunks, vectors = conn.execute(
             "SELECT count(*),count(vector) FROM code_chunk"
@@ -142,6 +144,8 @@ def score(binary, folder, name, mode, model, *, cases=None, no_expand=False):
         ]
     )
     flags = {"base": [], "always": ["--rerank"], "auto": ["--rerank=auto"]}[mode]
+    if modules:
+        flags.append("--modules")
     if no_expand:
         flags.append("--no-expand")
     for i, case in enumerate(cases, 1):
@@ -206,6 +210,7 @@ if __name__ == "__main__":
     parser.add_argument("--embedding", type=int, default=19385)
     parser.add_argument("--chat", type=int)
     parser.add_argument("--label")
+    parser.add_argument("--modules", action="store_true", help="enable module recall")
     parser.add_argument(
         "--cases", type=Path, help="override the question TSV for this repository"
     )
@@ -241,4 +246,5 @@ if __name__ == "__main__":
             "none" if args.action == "base" else args.label,
             cases=args.cases,
             no_expand=args.no_expand,
+            modules=args.modules,
         )
