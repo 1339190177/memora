@@ -425,7 +425,7 @@ impl<'a> CodeIndex<'a> {
             for site in sym.calls {
                 self.db
                     .prepare_cached(
-                        "INSERT INTO code_call(caller,name,receiver,line,inference) VALUES(?,?,?,?,?)",
+                        "INSERT INTO code_call(caller,name,receiver,line,inference) VALUES(?,?,?,?,?) ON CONFLICT(caller,name,receiver,line) DO NOTHING",
                     )?
                     .execute(params![
                         id,
