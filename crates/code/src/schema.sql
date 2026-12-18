@@ -121,3 +121,13 @@ CREATE TABLE IF NOT EXISTS code_blob_ref(
  file INTEGER PRIMARY KEY REFERENCES code_file ON DELETE CASCADE,
  blob INTEGER NOT NULL REFERENCES code_blob);
 CREATE INDEX IF NOT EXISTS code_blob_users ON code_blob_ref(blob);
+
+-- Positional three-character postings. Contentless storage avoids duplicating
+-- text and allows an exact substring check against the original row.
+CREATE VIRTUAL TABLE IF NOT EXISTS code_names3 USING fts5(
+ qualified,content='',contentless_delete=1,tokenize='trigram',detail=full);
+CREATE TRIGGER IF NOT EXISTS drop_code_name BEFORE DELETE ON code_symbol BEGIN
+ DELETE FROM code_names3 WHERE rowid=old.id;
+END;
+CREATE TABLE IF NOT EXISTS code_positions(
+ blob INTEGER PRIMARY KEY REFERENCES code_blob ON DELETE CASCADE, postings BLOB NOT NULL);

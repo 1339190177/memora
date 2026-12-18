@@ -673,3 +673,32 @@ fn blob_reuse_tracks_language_working_bytes_and_extractor_version() -> Result<()
     assert_eq!(n, 0);
     Ok(())
 }
+
+#[test]
+fn positional_trigrams_verify_partial_names_and_body_offsets() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("a.rs"),
+        "fn AppChatScope() { let x = \"你好abcdefghijklmnop\"; }",
+    )?;
+    fs::write(
+        root.join("b.rs"),
+        "fn other() { let x = \"abcde--fgh--ijk--lmnop\"; }",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    for query in ["ppChatSco", "\"bcdefghijklmn\""] {
+        let result = index.search(query, 12, false, &[])?;
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].location.name, "AppChatScope");
+    }
+    fs::remove_file(root.join("a.rs"))?;
+    index.refresh()?;
+    assert!(index.search("ppChatSco", 12, false, &[])?.hits.is_empty());
+    Ok(())
+}

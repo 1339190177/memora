@@ -12,6 +12,7 @@ pub(crate) fn version() -> [u8; 32] {
         h.update(b"memora-git-blob-v2");
         for src in [
             include_str!("parse.rs"),
+            include_str!("trigram.rs"),
             include_str!("chunk.rs"),
             include_str!("imports.rs"),
             include_str!("../../memory/src/domain.rs"),
@@ -109,6 +110,8 @@ impl Cache {
         ])? == 1
         {
             let row = db.last_insert_rowid();
+            db.prepare_cached("INSERT INTO code_positions(blob,postings) VALUES(?,?)")?
+                .execute(params![row, crate::trigram::build(parsed)])?;
             return Ok(row);
         }
         Ok(db.query_row("SELECT id FROM code_blob WHERE repository=? AND version=? AND oid=? AND grammar=? AND digest=?",params![repository,version(),key.oid,key.grammar,key.digest],|r|r.get(0))?)

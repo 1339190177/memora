@@ -11,6 +11,7 @@ mod profile;
 mod resolve;
 mod search;
 mod tree;
+mod trigram;
 
 pub use profile::IndexTimer;
 pub use tree::TrackedTree;
@@ -293,6 +294,10 @@ impl<'a> CodeIndex<'a> {
                 snippet, serde_json::to_string(&calls)?
             ])?;
             let id = self.db.last_insert_rowid();
+            // Keep FTS writes out of nested trigger savepoints.
+            self.db
+                .prepare_cached("INSERT INTO code_names3(rowid,qualified) VALUES(?,?)")?
+                .execute(params![id, sym.qualified])?;
             for site in sym.calls {
                 self.db
                     .prepare_cached(

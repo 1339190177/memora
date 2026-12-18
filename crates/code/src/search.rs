@@ -2,6 +2,7 @@ mod importers;
 mod literal;
 mod recall;
 mod routing;
+mod substring;
 use super::{CodeIndex, digest, read};
 use anyhow::{Result, ensure};
 use rusqlite::params;
@@ -358,6 +359,7 @@ impl CodeIndex<'_> {
             }
         }
         let precise = self.passages(task, &q, &mut scores)?;
+        self.substrings(task, &mut scores)?;
         let mut locate = self.db.prepare(
             "SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file
             WHERE f.project=?1 AND (f.path=?2 OR (instr(?2,'/')=0 AND f.path=(
