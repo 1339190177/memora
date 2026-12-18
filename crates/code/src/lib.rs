@@ -7,7 +7,9 @@ mod resolve;
 mod search;
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, params};
-pub use search::{Dependencies, Dependency, Expansion, Hint, Hit, Location, Reference, Results};
+pub use search::{
+    Dependencies, Dependency, Dispatch, Expansion, Hint, Hit, Location, Reference, Results,
+};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -53,7 +55,7 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
         .filter(|s| !s.contains('\0')))
 }
 fn digest(src: &str) -> String {
-    format!("v4:{}", blake3::hash(src.as_bytes()).to_hex())
+    format!("v5:{}", blake3::hash(src.as_bytes()).to_hex())
 }
 
 impl<'a> CodeIndex<'a> {
@@ -85,10 +87,11 @@ impl<'a> CodeIndex<'a> {
         );
         self.db.execute_batch(include_str!("schema.sql"))?;
         let tx = self.db.unchecked_transaction()?;
-        // v4 reparses the current project for test attributes. Leave other
+        // v5 reparses the current project for receiver and HTTP evidence. Leave other
         // projects intact and require their own refresh before searching.
         for (table, column, ty) in [
             ("code_symbol", "is_test", "INTEGER NOT NULL DEFAULT 0"),
+            ("code_call", "inference", "TEXT"),
             ("code_call", "resolution", "TEXT"),
             ("code_call", "confidence", "REAL"),
             (
@@ -162,10 +165,43 @@ impl<'a> CodeIndex<'a> {
                 tx.execute("INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test) VALUES(?,?,?,?,?,?,?,?,?)",
                     params![file,sym.name,sym.qualified,sym.kind,sym.start as i64,sym.end as i64,snippet,serde_json::to_string(&sym.calls.iter().map(|c|&c.name).collect::<std::collections::BTreeSet<_>>())?,sym.is_test])?;
                 let id = tx.last_insert_rowid();
+                if let [(route, tag)] = sym.http.endpoints.as_slice() {
+                    tx.execute(
+                        "INSERT INTO code_endpoint VALUES(?,?,?)",
+                        params![id, route, tag],
+                    )?;
+                }
+                for (name, line, op) in sym.http.requests {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO code_request VALUES(?,?,?,?)",
+                        params![
+                            id,
+                            name,
+                            line as i64,
+                            blake3::hash(op.as_bytes()).as_bytes()
+                        ],
+                    )?;
+                }
+                for arm in sym.http.branches {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO code_arm VALUES(?,?,?,?,?,?,?,?,?)",
+                        params![
+                            id,
+                            arm.route,
+                            arm.tag,
+                            arm.operation,
+                            blake3::hash(arm.operation.as_bytes()).as_bytes(),
+                            arm.line as i64,
+                            arm.site as i64,
+                            arm.name,
+                            arm.receiver
+                        ],
+                    )?;
+                }
                 for site in sym.calls {
                     tx.execute(
-                        "INSERT INTO code_call(caller,name,receiver,line) VALUES(?,?,?,?)",
-                        params![id, site.name, site.receiver, site.line as i64],
+                        "INSERT OR IGNORE INTO code_call(caller,name,receiver,line,inference) VALUES(?,?,?,?,?)",
+                        params![id, site.name, site.receiver, site.line as i64,site.inference],
                     )?;
                 }
                 let mut body = String::new();

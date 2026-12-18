@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS code_call(
  caller INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
  name TEXT NOT NULL, receiver TEXT NOT NULL, line INTEGER NOT NULL,
  target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
- resolution TEXT, confidence REAL,
+ inference TEXT, resolution TEXT, confidence REAL,
  forwarded INTEGER REFERENCES code_file ON DELETE SET NULL,
  declared INTEGER REFERENCES code_file ON DELETE SET NULL,
  PRIMARY KEY(caller,name,receiver,line));
@@ -39,3 +39,16 @@ CREATE TABLE IF NOT EXISTS code_import(
  PRIMARY KEY(file,local,module,original,line));
 CREATE INDEX IF NOT EXISTS imports_by_target ON code_import(target);
 CREATE INDEX IF NOT EXISTS imports_by_name ON code_import(local,file);
+CREATE TABLE IF NOT EXISTS code_endpoint(
+ wrapper INTEGER PRIMARY KEY REFERENCES code_symbol ON DELETE CASCADE,
+ route TEXT NOT NULL, tag TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS code_request(
+ caller INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
+ name TEXT NOT NULL, line INTEGER NOT NULL, op_hash BLOB NOT NULL,
+ PRIMARY KEY(caller,name,line,op_hash));
+CREATE TABLE IF NOT EXISTS code_arm(
+ dispatcher INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
+ route TEXT NOT NULL, tag TEXT NOT NULL, operation TEXT NOT NULL, op_hash BLOB NOT NULL, branch INTEGER NOT NULL,
+ site INTEGER NOT NULL, name TEXT NOT NULL, receiver TEXT NOT NULL,
+ PRIMARY KEY(dispatcher,branch,site,name,receiver));
+CREATE INDEX IF NOT EXISTS code_arm_by_route ON code_arm(route,tag,op_hash);

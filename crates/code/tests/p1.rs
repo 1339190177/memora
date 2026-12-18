@@ -1,0 +1,191 @@
+use anyhow::Result;
+use memora_code::CodeIndex;
+use rusqlite::Connection;
+use std::{fs, path::Path, process::Command};
+
+fn project(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Connection)> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    for (name, src) in files {
+        fs::write(root.join(name), src)?;
+    }
+    for args in [vec!["init", "-q"], vec!["add", "."]] {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    Ok((tmp, Connection::open_in_memory()?))
+}
+
+#[test]
+fn receiver_scopes_factories_and_fields() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        r#"
+struct One;
+struct Two;
+struct Factory;
+impl Factory { fn build() -> Result<Two> {todo!()} }
+impl One { fn open() -> Result<Self>{todo!()} fn commit(&self){} }
+impl Two { fn commit(&self){} }
+struct Owner { inner: Two }
+impl Owner {
+ fn via_field(&self) {self.inner.commit();}
+}
+fn exercise(arg:&Two) {
+  let data = One::open()?;
+  data.commit();
+  {let data:Two=todo!(); data.commit();}
+  {let data=unknown(); data.commit();}
+  list.map(|data| data.commit());
+  data.commit();
+  let result=Factory::build()?;
+  result.commit();
+  arg.commit();
+}
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let edges=db.prepare("SELECT c.line,t.qualified,c.resolution FROM code_call c LEFT JOIN code_symbol t ON t.id=c.target WHERE c.name='commit' ORDER BY c.line")?
+        .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let names = edges
+        .iter()
+        .map(|r| r.1.as_deref().unwrap_or("?"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "Two::commit",
+            "One::commit",
+            "Two::commit",
+            "?",
+            "?",
+            "One::commit",
+            "Two::commit",
+            "Two::commit"
+        ],
+        "{edges:?}"
+    );
+    assert_eq!(edges[0].2.as_deref(), Some("field_type"));
+    assert_eq!(edges[2].2.as_deref(), Some("local_type"));
+    assert_eq!(edges[7].2.as_deref(), Some("parameter_type"));
+    Ok(())
+}
+
+const BRIDGE: &str = "async function post(op,data){ return fetch('/rpc',{method:'POST',body:JSON.stringify({op,...data})}); }";
+const RUST: &str = r#"
+#[derive(Deserialize)]
+#[serde(tag="op",rename_all="snake_case")]
+enum Action { ReadNote, #[serde(rename="do_save")] Save, #[serde(skip)] Hidden }
+struct Host;
+impl Host {
+ fn route(&self, request: Request){
+  match (request.method(),request.url()) {
+    (&Method::Post,"/rpc")=>{
+      let Ok(msg)=serde_json::from_reader(request) else{return;};
+      self.execute(msg);
+    },
+    _=>{}
+  }
+ }
+ fn execute(&self, cmd:Action) {
+    match cmd {
+      Action::ReadNote=> read(), Action::Save=>save(), Action::Hidden=>hide(),
+    }
+ }
+}
+fn read(){}
+fn save(){}
+fn hide(){}
+"#;
+
+fn bridge() -> Result<(tempfile::TempDir, Connection)> {
+    project(&[
+        ("bridge.js", BRIDGE),
+        (
+            "view.js",
+            "function preview(){post('read_note');} function persist(){post('do_save');} function secret(){post('hidden');} function dynamic(op){post(op);}",
+        ),
+        ("lib.rs", RUST),
+    ])
+}
+
+#[test]
+fn route_requires_matching_transport_tag_operation_and_branch() -> Result<()> {
+    let (tmp, db) = bridge()?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let lookup = |q| index.search(q, 8, false, &[]);
+    let hits = lookup("preview")?;
+    let path = &hits.dispatches[0];
+    assert_eq!(path.implementation.name, "read");
+    assert_eq!(path.operation, "read_note");
+    assert_eq!(path.wrapper.path, "bridge.js");
+    assert_eq!(path.dispatcher.name, "Host::execute");
+    assert!(hits.hits.iter().all(|h| h.location.name != "save"));
+    assert_eq!(lookup("do_save")?.dispatches[0].implementation.name, "save");
+    for q in ["dynamic", "secret", "hidden"] {
+        assert!(lookup(q)?.dispatches.is_empty());
+    }
+    for source in [
+        BRIDGE.replace("POST", "GET"),
+        BRIDGE.replace("/rpc", "/different"),
+        BRIDGE.replace("{op,", "{action:op,"),
+    ] {
+        fs::write(root.join("bridge.js"), source)?;
+        let stale = lookup("preview")?;
+        assert!(stale.dispatches.is_empty());
+        assert!(stale.stale.contains(&"bridge.js".to_owned()));
+        assert_eq!(index.refresh()?.reused, 2);
+        assert!(lookup("preview")?.dispatches.is_empty());
+        fs::write(root.join("bridge.js"), BRIDGE)?;
+        index.refresh()?;
+        assert_eq!(lookup("preview")?.dispatches.len(), 1);
+    }
+    assert!(
+        index
+            .with_expansion(false)
+            .search("preview", 8, false, &[])?
+            .dispatches
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn conflicting_servers_are_not_guessed() -> Result<()> {
+    let (tmp, db) = bridge()?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(
+        root.join(Path::new("other.rs")),
+        RUST.replace("Host", "Other")
+            .replace("read()", "alternate()"),
+    )?;
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["add", "other.rs"])
+            .status()?
+            .success()
+    );
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert!(
+        index
+            .search("preview", 8, false, &[])?
+            .dispatches
+            .is_empty()
+    );
+    fs::remove_file(root.join("other.rs"))?;
+    index.refresh()?;
+    assert_eq!(index.search("preview", 8, false, &[])?.dispatches.len(), 1);
+    Ok(())
+}

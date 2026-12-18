@@ -22,6 +22,7 @@ struct Binding {
 type Files = HashMap<PathBuf, i64>;
 pub struct Resolver {
     files: Files,
+    parents: HashMap<i64, i64>,
     bindings: HashMap<i64, HashMap<String, Option<Binding>>>,
 }
 
@@ -172,6 +173,7 @@ impl Resolver {
                 Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let mut parents = HashMap::new();
         let mut bindings: HashMap<i64, HashMap<String, Option<Binding>>> = HashMap::new();
         let mut stmt = db.prepare(
             "SELECT i.rowid,i.file,f.path,i.local,i.module,i.original,i.target
@@ -202,6 +204,11 @@ impl Resolver {
             }
             // A wildcard supplies a file edge, never a binding for a dynamic receiver.
             if row.get_ref(3)?.as_str()? == "*" {
+                if module == "super"
+                    && let Some(parent) = target
+                {
+                    parents.insert(file, parent);
+                }
                 continue;
             }
             bindings
@@ -220,7 +227,11 @@ impl Resolver {
         for (id, target) in updates {
             update.execute(params![target, id])?;
         }
-        Ok(Self { files, bindings })
+        Ok(Self {
+            files,
+            bindings,
+            parents,
+        })
     }
 
     fn imported(&self, file: i64, name: &str) -> Option<&Binding> {
@@ -229,9 +240,24 @@ impl Resolver {
 
     /// Rust permits an impl in a different module from the struct. Require
     /// a matching import in the impl file rather than guessing by type name.
-    pub fn implements(&self, file: i64, target: &Target) -> bool {
-        self.imported(file, &target.owner)
-            .is_some_and(|binding| binding.file == target.file && binding.original == target.owner)
+    pub fn implements(&self, file: i64, target: &Target, caller: i64) -> bool {
+        // A child impl may import the calling module's exact binding.
+        // Never use a glob to resolve a dynamic receiver by name alone.
+        if self.parents.get(&file) == Some(&caller)
+            && self
+                .bindings
+                .get(&file)
+                .is_none_or(|m| !m.contains_key(&target.owner))
+            && self
+                .imported(caller, &target.owner)
+                .is_some_and(|b| b.file == target.file && b.original == target.owner)
+        {
+            return true;
+        }
+        self.imported(file, &target.owner).is_some_and(|b| {
+            (b.file == target.file || Some(b.file) == target.forwarded)
+                && b.original == target.owner
+        })
     }
 
     // No binding permits the existing heuristic. An explicit but unresolved

@@ -1,6 +1,8 @@
+mod dispatch;
 mod expand;
 use super::{CodeIndex, digest, read};
 use anyhow::{Result, ensure};
+pub use dispatch::Dispatch;
 use expand::Intent;
 use rusqlite::params;
 use serde::Serialize;
@@ -53,6 +55,8 @@ pub struct Hit {
 #[derive(Serialize, Debug)]
 pub struct Results {
     pub hits: Vec<Hit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dispatches: Vec<Dispatch>,
     pub semantic: bool,
     pub offline: bool,
     pub stale: Vec<String>,
@@ -144,6 +148,7 @@ fn query(task: &str) -> String {
 struct Candidate {
     score: f32,
     link_score: f32,
+    route_score: f32,
     via: Option<Expansion>,
     lexical: Option<usize>,
     lexical_chunk: Option<i64>,
@@ -370,9 +375,14 @@ impl CodeIndex<'_> {
         if self.expand {
             self.expand_calls(&mut scores, &mut verified, intent)?;
         }
+        let dispatches = if self.expand {
+            self.dispatches(task, &mut scores, &mut verified)?
+        } else {
+            vec![]
+        };
         let mut ranked = scores
             .iter()
-            .map(|(&id, c)| (c.score + c.link_score, id))
+            .map(|(&id, c)| (c.score + c.link_score.max(c.route_score), id))
             .collect::<Vec<_>>();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         if self.expand {
@@ -408,12 +418,22 @@ impl CodeIndex<'_> {
                 }
             }
             let c = scores.get_mut(&id).unwrap();
-            let focus = c.references.first().map(|r| r.line as i64).or_else(|| {
-                c.via
-                    .as_ref()
-                    .filter(|via| via.direction == "caller" && (c.exact || c.lexical.is_none()))
-                    .map(|via| via.call_line as i64)
+            let branch = dispatches.iter().find(|p| {
+                p.dispatcher.path == location.path
+                    && p.dispatcher.start == location.start
+                    && p.dispatcher.name == location.name
             });
+            let focus = c
+                .references
+                .first()
+                .map(|r| r.line as i64)
+                .or_else(|| branch.map(|p| p.branch_line as i64))
+                .or_else(|| {
+                    c.via
+                        .as_ref()
+                        .filter(|via| via.direction == "caller" && (c.exact || c.lexical.is_none()))
+                        .map(|via| via.call_line as i64)
+                });
             let best = if c.exact {
                 None
             } else if c.lexical <= ranks.get(&id).copied() {
@@ -449,6 +469,7 @@ impl CodeIndex<'_> {
         stale.sort();
         Ok(Results {
             hits,
+            dispatches,
             semantic,
             offline,
             stale,
@@ -510,7 +531,7 @@ impl CodeIndex<'_> {
                 [],
                 |r| r.get::<_, bool>(0)
             )? && self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v4:%')",
+                "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v5:%')",
                 [self.project],
                 |r| r.get::<_, bool>(0)
             )?,

@@ -205,7 +205,19 @@ impl CodeIndex<'_> {
                         || part.contains(".spec.")
                 });
             let score = scores.get(&next).map_or(0., |c| c.score.min(2.));
-            let relevance = intent.weight(incoming, test) * confidence * (0.5 + 0.5 * score);
+            let mut weight = intent.weight(incoming, test);
+            // For questions about tests, also expose the implementation
+            // exercised by a statically typed receiver in a test.
+            if !incoming
+                && intent == Intent::Tests
+                && matches!(
+                    loc.resolution.as_deref(),
+                    Some("constructor" | "local_type" | "parameter_type" | "field_type")
+                )
+            {
+                weight = 1.6;
+            }
+            let relevance = weight * confidence * (0.5 + 0.5 * score);
             links.push(Neighbor {
                 id: next,
                 loc,
@@ -269,8 +281,15 @@ impl CodeIndex<'_> {
                     continue;
                 }
                 used[side] += 1;
-                let bonus =
+                let mut bonus =
                     strength * score.min(4.) * link.relevance / (degree[side] as f32).sqrt();
+                if link.loc.resolution.as_deref() == Some("constructor") && (link.incoming || test)
+                {
+                    // An instance created in this function is more specific
+                    // than arbitrary method calls. Keep the fan-out bounded.
+                    bonus = bonus
+                        .max(0.85 * score.min(2.) * link.relevance / (degree[side] as f32).sqrt());
+                }
                 let c = scores.entry(link.id).or_default();
                 if !c.exact && c.link_score < bonus {
                     c.link_score = bonus;
