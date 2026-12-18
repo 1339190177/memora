@@ -1,0 +1,16 @@
+query
+在读取 Artifact Snapshot 时，什么地方会校验 Artifact 的 SHA-256 值是否与计算出的值匹配？
+Where is the rounding of a value to the nearest integer implemented, given that the value is greater than or equal to 100.0 and the relevant feature is formatting monetary values as strings?
+在计算Myst文本内容的成本时，哪个逻辑负责处理文本中出现的'{name}'占位符？
+Where is the behavior implemented that a delayed process fact remains owned by its original turn and cannot consume another turn's responses or interrupt an active recovery in that turn, when a turn is closed and a failure has occurred?
+在什么地方实现了当bulkResults有内容时，更新selected的逻辑？
+Where is the error handling behavior implemented for native panel elements when the page view has an error?
+在计算代理评分时，哪个部分负责计算每个冲突的分数？
+Where is the behavior implemented when the flight's landing status is 'fly' and the target is landable, causing the flight to transition to a new target and update its landing status to 'fade' after launching from its current position?
+在什么地方，根据 settingsPath 文件内容，决定了 key 的值？
+Where is the behavior implemented that limits the number of atoms in a molecule to 512 and the number of bonds to 1024?
+在验证 Bot 通道时，哪个特性会检查 appId 和 tenantId 是否符合 UUID 格式？
+Where is the behavior implemented that updates the page with a new context when the theme or locale changes, or when the MCP is expanded or collapsed?
+在块状UI中，当任务状态为Trying且块状UI中块的数量大于0时，哪个块会有特殊的背景颜色和动画效果？
+Where is the error handling for the case when the number of bytes read exceeds the specified limit implemented, given that the observable condition is that the returned vector's length is greater than the limit and the relevant feature is error handling for buffer overflow?
+在什么地方实现了根据Windows UIA会话是否可用来动态调整状态信息的逻辑？
