@@ -117,8 +117,15 @@ enum Command {
         search: String,
         offset: u32,
     },
+    Sessions {
+        search: String,
+        agent: Option<String>,
+        kind: Option<Kind>,
+        offset: u32,
+    },
     Detail {
         id: i64,
+        occurrence: Option<i64>,
     },
     Review {
         id: i64,
@@ -160,13 +167,13 @@ impl Center {
                         && self.explain(id, now)?.memory.state == State::Active,
                     "只可评价已采纳的记忆"
                 );
-                self.db.execute("INSERT INTO recall_hint(memory_id,feedback) VALUES(?,?) ON CONFLICT(memory_id) DO UPDATE SET feedback=excluded.feedback",params![id,value])?;
+                self.connection().execute("INSERT INTO recall_hint(memory_id,feedback) VALUES(?,?) ON CONFLICT(memory_id) DO UPDATE SET feedback=excluded.feedback",params![id,value])?;
                 json!({})
             }
             Command::Pin { id, pinned } => {
                 let m = self.explain(id, now)?.memory;
                 ensure!(!pinned || m.state == State::Active, "只可收藏已采纳的记忆");
-                self.db.execute(
+                self.connection().execute(
                     if pinned {
                         "INSERT OR IGNORE INTO personal_pin VALUES(?)"
                     } else {
@@ -177,16 +184,16 @@ impl Center {
                 json!({})
             }
             Command::Timeline => {
-                let mut stmt=self.db.prepare("SELECT a.memory_id,a.at,a.action,b.title,substr(m.content,1,160),m.replaces FROM audit a JOIN memory m ON m.id=a.memory_id LEFT JOIN brief_item b ON b.id=m.id WHERE m.project=? AND (a.action!='proposed' OR b.id IS NOT NULL OR EXISTS(SELECT 1 FROM support WHERE summary=m.id)) ORDER BY a.at DESC,a.rowid DESC LIMIT 120")?;
-                let events=stmt.query_map([&self.project],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,i64>(1)?,"action":r.get::<_,String>(2)?,"title":r.get::<_,Option<String>>(3)?,"content":r.get::<_,String>(4)?,"replaces":r.get::<_,Option<i64>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut stmt=self.connection().prepare("SELECT a.memory_id,a.at,a.action,b.title,substr(m.content,1,160),m.replaces FROM audit a JOIN memory m ON m.id=a.memory_id LEFT JOIN brief_item b ON b.id=m.id WHERE m.project=? AND (a.action!='proposed' OR b.id IS NOT NULL OR EXISTS(SELECT 1 FROM support WHERE summary=m.id)) ORDER BY a.at DESC,a.rowid DESC LIMIT 120")?;
+                let events=stmt.query_map([self.project()],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,i64>(1)?,"action":r.get::<_,String>(2)?,"title":r.get::<_,Option<String>>(3)?,"content":r.get::<_,String>(4)?,"replaces":r.get::<_,Option<i64>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 json!({"events":events})
             }
             Command::Brief => {
                 let run = self
-                    .db
+                    .connection()
                     .query_row(
                         "SELECT model,at,report FROM brief_run WHERE project=?",
-                        [&self.project],
+                        [self.project()],
                         |r| {
                             Ok((
                                 r.get::<_, String>(0)?,
@@ -199,7 +206,7 @@ impl Center {
                 let mut notes = vec![];
                 // Direct approvals and manually distilled summaries have no brief_item.
                 // Keep model-only actions restricted to ranked suggestions.
-                let mut stmt = self.db.prepare(&format!(
+                let mut stmt = self.connection().prepare(&format!(
                     "{SCOPED}
                     SELECT s.id,s.kind,s.content,s.topic,s.status,s.observed_at,s.valid_from,
                            s.valid_until,s.replaces,s.sources,b.title,b.peer,b.reason,
@@ -211,10 +218,10 @@ impl Center {
                        OR (b.id IS NULL AND EXISTS(SELECT 1 FROM support WHERE summary=s.id))
                     ORDER BY b.rank IS NULL,b.rank,s.id DESC"
                 ))?;
-                let mut sources = self.db.prepare(
+                let mut sources = self.connection().prepare(
                     "SELECT observation FROM support WHERE summary=? ORDER BY observation",
                 )?;
-                let mut rows = stmt.query(params![self.project, now])?;
+                let mut rows = stmt.query(params![self.project(), now])?;
                 while let Some(r) = rows.next()? {
                     let m = memory(r)?;
                     let ids = sources
@@ -232,7 +239,7 @@ impl Center {
                 } else {
                     Value::Null
                 };
-                json!({"notes":notes,"run":stats,"project":Path::new(&self.project).file_name().unwrap_or_default().to_string_lossy()})
+                json!({"notes":notes,"run":stats,"project":Path::new(self.project()).file_name().unwrap_or_default().to_string_lossy()})
             }
             Command::Revise { id, content } => json!({"id":self.revise(id,content,now)?}),
             Command::Adopt { ids } => {
@@ -264,8 +271,8 @@ impl Center {
                 offset,
             } => {
                 let (metric, scores) = search_scores(
-                    &self.db,
-                    &self.project,
+                    self.connection(),
+                    self.project(),
                     &search,
                     now,
                     state != Some(State::Active),
@@ -273,7 +280,8 @@ impl Center {
                 let embedding_offline = scores.is_none();
                 let scores = scores.unwrap_or_default();
                 let neighbors = serde_json::to_string(
-                    &crate::retrieval::Neighbors::load(&self.db, &self.project, &scores)?.ids,
+                    &crate::retrieval::Neighbors::load(self.connection(), self.project(), &scores)?
+                        .ids,
                 )?;
                 let terms = (!search.trim().is_empty())
                     .then(|| query(&search))
@@ -284,7 +292,7 @@ impl Center {
                         (e.memory_id=scoped.id OR e.memory_id IN (SELECT observation FROM support WHERE summary=scoped.id))))
                     AND (?6 IS NULL OR id IN (SELECT rowid FROM terms WHERE terms MATCH ?6) OR id IN (SELECT value FROM json_each(?7)))";
                 let args = params![
-                    self.project,
+                    self.project(),
                     now,
                     state.map(name),
                     kind.map(name),
@@ -292,7 +300,7 @@ impl Center {
                     terms,
                     neighbors
                 ];
-                let mut total: i64 = self.db.query_row(
+                let mut total: i64 = self.connection().query_row(
                     &format!("{SCOPED} SELECT count(*) FROM scoped {filter}"),
                     args,
                     |r| r.get(0),
@@ -310,7 +318,7 @@ impl Center {
                      CASE kind WHEN 'preference' THEN 0 WHEN 'decision' THEN 1 WHEN 'semantic' THEN 2
                      WHEN 'procedural' THEN 3 WHEN 'constraint' THEN 4 ELSE 5 END, id DESC LIMIT 40 OFFSET {offset}");
                 let mut items = self
-                    .db
+                    .connection()
                     .prepare(&sql)?
                     .query_map(args, |r| {
                         Ok(Entry {
@@ -336,7 +344,7 @@ impl Center {
                         .filter(|e| matches!(e.item.state, State::Pending | State::Active))
                         .map(|e| e.item.clone())
                         .collect();
-                    let selected = rerank.select(&self.db, &search, candidates);
+                    let selected = rerank.select(self.connection(), &search, candidates);
                     items = selected
                         .into_iter()
                         .filter_map(|m| {
@@ -349,11 +357,51 @@ impl Center {
                 for entry in &mut items {
                     entry.item.content = entry.item.content.chars().take(240).collect();
                 }
-                let metric = rerank.label(metric);
-                json!({"project":Path::new(&self.project).file_name().unwrap_or_default().to_string_lossy(),
+                let metric = if rerank.offline() {
+                    "重排离线 · 前三条"
+                } else if rerank.relevance.is_empty() {
+                    metric
+                } else {
+                    "本机重排"
+                };
+                json!({"project":Path::new(self.project()).file_name().unwrap_or_default().to_string_lossy(),
                        "metric":metric,"items":items,"total":total,"agents":self.counts()?})
             }
-            Command::Detail { id } => serde_json::to_value(self.explain(id, now)?)?,
+            Command::Sessions {
+                search,
+                agent,
+                kind,
+                offset,
+            } => {
+                let page = self.engine().search_sessions(
+                    &crate::session::SessionQuery {
+                        query: &search,
+                        agent: agent.as_deref(),
+                        kind,
+                        offset,
+                        limit: 40,
+                    },
+                    now,
+                )?;
+                let metric = match page.mode {
+                    memora_context::RetrievalMode::Hybrid => "会话 · 混合检索",
+                    memora_context::RetrievalMode::EmbeddingOffline => "会话 · 词项回退",
+                    _ => "历史会话",
+                };
+                json!({"items":page.items,"total":page.total,"metric":metric,"agents":self.counts()?})
+            }
+            Command::Detail { id, occurrence } => {
+                let mut detail = serde_json::to_value(self.explain(id, now)?)?;
+                if let Some(key) = occurrence {
+                    let window = self.engine().session_window(key, 3, 4)?;
+                    ensure!(
+                        window.messages[window.matched].id == id,
+                        "会话记录已更新，请重新搜索"
+                    );
+                    detail["session"] = serde_json::to_value(window)?;
+                }
+                detail
+            }
             Command::Review { id, action } => json!({"state":self.review(id,action,"local",now)?}),
             Command::Suggest {
                 ids,
@@ -369,63 +417,17 @@ impl Center {
                 trial,
             } => {
                 ensure!(budget <= 32768, "budget exceeds MCP limit");
-                let (metric, scores) = search_scores(&self.db, &self.project, &task, now, true);
-                let embedding_offline = scores.is_none();
-                let scores = scores.unwrap_or_default();
-                // Pending records must not occupy active-only semantic slots.
-                let mut active_scores = HashMap::new();
-                if !scores.is_empty() {
-                    let mut stmt = self.db.prepare(&format!(
-                        "{SCOPED} SELECT id FROM scoped WHERE status='active'"
-                    ))?;
-                    for id in stmt.query_map(params![self.project, now], |r| r.get::<_, i64>(0))? {
-                        let id = id?;
-                        if let Some(score) = scores.get(&id) {
-                            active_scores.insert(id, *score);
-                        }
-                    }
-                }
-                let mut eligible = crate::retrieval::blend(
-                    &self.db,
-                    &self.project,
-                    &task,
-                    now,
-                    false,
-                    &active_scores,
-                )?;
-
-                let mut matches =
-                    crate::retrieval::blend(&self.db, &self.project, &task, now, true, &scores)?;
-                let mut rerank = crate::rerank::Rerank::default();
-                if !active_scores.is_empty() {
-                    eligible = rerank.select(&self.db, &task, eligible);
-                }
-                if !scores.is_empty() {
-                    matches.retain(|m| {
-                        m.state == State::Pending || eligible.iter().any(|e| e.id == m.id)
-                    });
-                    matches = rerank.select(&self.db, &task, matches);
-                }
-                if embedding_offline {
-                    eligible.truncate(crate::rerank::LIMIT);
-                }
-                let metric = rerank.label(metric);
-                let actual = crate::Context::assemble(&eligible, budget);
-                let mut results = eligible.clone();
-                results.extend(matches.iter().filter(|m| m.state != State::Active).cloned());
-                if embedding_offline || !scores.is_empty() {
-                    results.truncate(crate::rerank::LIMIT);
-                    matches.retain(|m| results.iter().any(|r| r.id == m.id));
-                }
-                let projected = if trial.is_empty() {
-                    actual.clone()
-                } else {
-                    crate::Context::trial(&eligible, &matches, &trial, budget)
+                let request = crate::ContextRequest::new(task, budget);
+                let inspection = self.engine().simulate(&request, &trial, now)?;
+                use memora_context::RetrievalMode;
+                let metric = match inspection.actual.mode {
+                    RetrievalMode::Lexical => "词项检索",
+                    RetrievalMode::Hybrid => "本机重排",
+                    RetrievalMode::EmbeddingOffline => "向量服务离线 · 词项检索",
+                    RetrievalMode::RerankOffline => "重排离线 · 前三条",
                 };
-                rerank
-                    .relevance
-                    .retain(|id, _| results.iter().any(|r| r.id == *id));
-                let mut sources = self.db.prepare(
+                let mut results = inspection.results;
+                let mut sources = self.connection().prepare(
                     "SELECT DISTINCT agent FROM evidence WHERE memory_id=?1
                      OR memory_id IN (SELECT observation FROM support WHERE summary=?1) ORDER BY agent"
                 )?;
@@ -439,11 +441,9 @@ impl Center {
                     cost.insert(m.id, m.context_line().len());
                     m.content = m.content.chars().take(200).collect()
                 }
-                let similarity = results
-                    .iter()
-                    .filter_map(|m| scores.get(&m.id).map(|s| (m.id, *s)))
-                    .collect::<HashMap<_, _>>();
-                json!({"metric":metric,"relevance":rerank.relevance,"similarity":similarity,"actual":actual,"preview":projected,"results":results,"agents":agents,"cost":cost})
+                json!({"metric":metric,"relevance":inspection.relevance,"similarity":inspection.similarity,
+                   "actual":inspection.actual.context,"preview":inspection.preview,"trace":inspection.actual.candidates,
+                   "results":results,"agents":agents,"cost":cost})
             }
         })
     }
@@ -476,12 +476,16 @@ pub struct Workbench {
 impl Workbench {
     pub fn bind(center: Center, port: u16) -> Result<Self> {
         let home = std::env::home_dir().context("no home")?;
-        Self::listen(Library::new(center.db, home, Some(&center.project))?, port)
+        let (db, project) = center.0.into_parts();
+        Self::listen(Library::new(db, home, Some(&project))?, port)
     }
     pub fn open(db: PathBuf, home: PathBuf, project: Option<PathBuf>, port: u16) -> Result<Self> {
-        let initial = project.as_deref().map(Center::directory).transpose()?;
+        let initial = project
+            .as_deref()
+            .map(crate::MemoryStore::directory)
+            .transpose()?;
         Self::listen(
-            Library::new(Center::database(db)?, home, initial.as_deref())?,
+            Library::new(crate::MemoryStore::database(db)?, home, initial.as_deref())?,
             port,
         )
     }
@@ -701,7 +705,7 @@ impl Workbench {
                     std::thread::spawn(move || {
                         let result =
                             Center::open(path, &project).and_then(|mut c| {
-                                ensure!(c.project == project, "项目目录已变更");
+                                ensure!(c.project() == project, "项目目录已变更");
                                 if embedding {
                                     c.embed(false, now, |done, total| {
                                         let mut state = progress.lock().unwrap();
@@ -709,10 +713,10 @@ impl Workbench {
                                         state.total = total;
                                     })?;
                                     // A CLI-built English index opts this project into incremental refresh.
-                                    let bilingual:bool=c.db.query_row(
+                                    let bilingual:bool=c.connection().query_row(
                                     "SELECT EXISTS(SELECT 1 FROM english_summary e JOIN memory m
                                      ON m.id=e.memory_id WHERE m.project=?)",
-                                    [&c.project],|r|r.get(0))?;
+                                    [c.project()],|r|r.get(0))?;
                                     if bilingual {
                                         c.index_english(now, |done, total| {
                                             let mut state = progress.lock().unwrap();
@@ -726,21 +730,21 @@ impl Workbench {
                                 if scanning {
                                     let report = c.scan(&home, false, now)?;
                                     progress.lock().unwrap().scanned = Some(report.observations);
-                                    c.db.execute(
+                                    c.connection().execute(
                                         "UPDATE project_sync SET checked_at=?, observations=?, withdrawn=?, failures=? WHERE workspace_id=?",
                                         params![now, report.observations as i64, report.withdrawn as i64, report.errors.len() as i64, id],
                                     )?;
                                     let changed = report.snapshots + report.appended + report.withdrawn + report.observations > 0;
-                                    c.db.execute("UPDATE auto_brief SET dirty=dirty OR ?1, failure=?2 WHERE workspace_id=?3",
+                                    c.connection().execute("UPDATE auto_brief SET dirty=dirty OR ?1, failure=?2 WHERE workspace_id=?3",
                                         params![changed,(!report.errors.is_empty()).then_some("导入未完成，暂缓整理"),id])?;
                                     ensure!(
                                         report.errors.is_empty(),
                                         "有 {} 个来源未能导入，请检查文件权限",
                                         report.errors.len()
                                     );
-                                    if !combined || (report.observations == 0 && !c.db.query_row(
+                                    if !combined || (report.observations == 0 && !c.connection().query_row(
                                         "SELECT EXISTS(SELECT 1 FROM memory m JOIN evidence e ON e.memory_id=m.id WHERE m.project=? AND e.live AND e.path!='proposal')",
-                                        [&c.project], |r| r.get::<_, bool>(0))?) {
+                                        [c.project()], |r| r.get::<_, bool>(0))?) {
                                         return Ok(());
                                     }
                                     progress.lock().unwrap().scanning = false;
@@ -753,9 +757,9 @@ impl Workbench {
                                     state.total = total;
                                 });
                                 if organized.is_ok() {
-                                    c.db.execute("UPDATE auto_brief SET dirty=0,completed=?,failure=NULL WHERE workspace_id=?",params![now,id])?;
+                                    c.connection().execute("UPDATE auto_brief SET dirty=0,completed=?,failure=NULL WHERE workspace_id=?",params![now,id])?;
                                 } else if automatic {
-                                    c.db.execute("UPDATE auto_brief SET failure='整理失败，下一轮同步后重试' WHERE workspace_id=?",[id])?;
+                                    c.connection().execute("UPDATE auto_brief SET failure='整理失败，下一轮同步后重试' WHERE workspace_id=?",[id])?;
                                 }
                                 organized.map(|report| progress.lock().unwrap().unchanged = report.unchanged)
                             });
@@ -785,17 +789,17 @@ impl Workbench {
                 Ok(serde_json::to_value(state.clone())?)
             }
             _ => {
-                if self.current.as_ref().is_none_or(|c| c.project != project) {
+                if self.current.as_ref().is_none_or(|c| c.project() != project) {
                     let path = self
                         .library
                         .db
                         .path()
                         .filter(|p| !p.is_empty())
                         .context("需要本地数据库")?;
-                    self.current = Some(Center {
-                        db: Center::database(path)?,
+                    self.current = Some(Center(crate::MemoryStore::registered(
+                        crate::MemoryStore::database(path)?,
                         project,
-                    });
+                    )));
                 }
                 self.current.as_mut().unwrap().handle(cmd, now)
             }
@@ -916,13 +920,6 @@ mod tests {
         }
         db.review(ids[0], Review::Approve, "owner", 2)?;
         db.review(ids[2], Review::Reject, "owner", 2)?;
-        let scores = HashMap::from([(ids[0], 0.61), (ids[1], 0.85), (ids[2], 0.98)]);
-        let recalled =
-            crate::retrieval::blend(&db.db, &db.project, "unrelated", 3, false, &scores)?;
-        assert_eq!(
-            recalled.iter().map(|m| m.id).collect::<Vec<_>>(),
-            vec![ids[0]]
-        );
         let experiment = |budget| Command::Lab {
             task: "engine".into(),
             budget,
@@ -988,7 +985,17 @@ mod tests {
         let mut second = Center::open(path, other.path())?;
         assert_eq!(second.handle(Command::Brief, 6)?["notes"], json!([]));
         assert_eq!(second.handle(inbox(), 4)?["total"], 0);
-        assert!(second.handle(Command::Detail { id: summary }, 4).is_err());
+        assert!(
+            second
+                .handle(
+                    Command::Detail {
+                        id: summary,
+                        occurrence: None
+                    },
+                    4
+                )
+                .is_err()
+        );
         Ok(())
     }
 }

@@ -58,8 +58,15 @@ fn global_browse_keeps_same_named_projects_distinct_and_writes_scoped() -> Resul
     assert_eq!(all["items"].as_array().unwrap().len(), 2);
     assert_ne!(all["items"][0]["project"], all["items"][1]["project"]);
     assert!(
-        app.dispatch(Command::Detail { id: ids[0] }, west, 3)
-            .is_err()
+        app.dispatch(
+            Command::Detail {
+                id: ids[0],
+                occurrence: None
+            },
+            west,
+            3
+        )
+        .is_err()
     );
     let adopt = || Command::Review {
         id: ids[0],

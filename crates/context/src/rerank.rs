@@ -1,12 +1,12 @@
 //! BGE cross-encoder logits from the offline llama.cpp server.
-use crate::{Memory, domain::sensitive};
 use anyhow::{Result, ensure};
+use memora_memory::{Memory, domain::sensitive};
 use serde::Deserialize;
 use std::collections::HashMap;
 
-pub(crate) const MODEL: &str = "bge-reranker-v2-m3";
-pub(crate) const LIMIT: usize = 3;
-pub(crate) const POOL: usize = 16;
+pub const MODEL: &str = "bge-reranker-v2-m3";
+pub const LIMIT: usize = 3;
+pub const POOL: usize = 16;
 #[derive(Deserialize)]
 struct Response {
     model: String,
@@ -59,7 +59,7 @@ fn infer(db: &rusqlite::Connection, task: &str, hits: &mut [Memory]) -> Result<V
             }
         }
     }
-    let agent = crate::embedding::client(3);
+    let agent = memora_memory::embedding::client(3);
     let query = task.chars().take(256).collect::<String>();
     let documents = hits
         .iter()
@@ -122,7 +122,7 @@ fn score(agent: &ureq::Agent, query: &str, documents: &[String]) -> Result<Vec<f
 // Keep the first-stage ordering for ties.
 fn shortlist(scores: &[f32]) -> Vec<usize> {
     let mut indices = (0..scores.len())
-        .filter(|&i| scores[i] >= -2.)
+        .filter(|&i| scores[i] >= crate::MIN_RELEVANCE)
         .collect::<Vec<_>>();
     indices.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
     if let Some(&first) = indices.first() {
@@ -134,20 +134,13 @@ fn shortlist(scores: &[f32]) -> Vec<usize> {
 }
 
 #[derive(Default)]
-pub(crate) struct Rerank {
+pub struct Rerank {
     pub relevance: HashMap<i64, f32>,
     offline: bool,
 }
 impl Rerank {
-    #[cfg(feature = "web")]
-    pub fn label(&self, base: &str) -> String {
-        if self.offline {
-            "重排离线 · 前三条".into()
-        } else if self.relevance.is_empty() {
-            base.into()
-        } else {
-            "本机重排".into()
-        }
+    pub fn offline(&self) -> bool {
+        self.offline
     }
     pub fn select(
         &mut self,
@@ -192,9 +185,9 @@ mod tests {
     use super::*;
     #[test]
     fn translations_follow_source_content_and_candidate_position() -> Result<()> {
-        use crate::{Center, Kind, Proposal};
+        use memora_memory::{Kind, MemoryStore, Proposal};
         let dir = tempfile::tempdir()?;
-        let mut center = Center::open(":memory:", dir.path())?;
+        let mut center = MemoryStore::open(":memory:", dir.path())?;
         let mut hits = Vec::new();
         for text in ["缺少索引", "内容已修改", "发布前核对版本"] {
             let id = center.propose(
@@ -213,8 +206,8 @@ mod tests {
         let digest = blake3::hash(hits[2].content.as_bytes())
             .to_hex()
             .to_string();
-        center.db.execute("INSERT INTO english_summary VALUES (?1,'obsolete','old'),(?2,?3,'verify release version')",rusqlite::params![hits[1].id,hits[2].id,digest])?;
-        let (positions, text) = english_documents(&center.db, &hits)?;
+        center.connection().execute("INSERT INTO english_summary VALUES (?1,'obsolete','old'),(?2,?3,'verify release version')",rusqlite::params![hits[1].id,hits[2].id,digest])?;
+        let (positions, text) = english_documents(center.connection(), &hits)?;
         assert_eq!(positions, [2]);
         assert_eq!(text, ["verify release version"]);
         assert_eq!(hits[2].content, "发布前核对版本");

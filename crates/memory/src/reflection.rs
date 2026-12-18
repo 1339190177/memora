@@ -1,7 +1,7 @@
 //! Offline consolidation. The model cannot execute commands, approve proposals,
 //! or reference observations outside the current batch.
 mod decisions;
-use crate::{Center, Kind, domain::sensitive};
+use crate::{Kind, MemoryStore, domain::sensitive};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -140,7 +140,7 @@ impl Engine {
     }
     fn infer<T: serde::de::DeserializeOwned>(
         &self,
-        center: &Center,
+        center: &MemoryStore,
         prompt: &str,
         input: impl Serialize,
         schema: serde_json::Value,
@@ -195,7 +195,7 @@ fn extraction_schema() -> serde_json::Value {
         },"required":["title","kind","content","sources"],"additionalProperties":false
     }}},"required":["claims"],"additionalProperties":false})
 }
-impl Center {
+impl MemoryStore {
     pub fn consolidate(&mut self, port: u16, progress: impl FnMut(usize, usize)) -> Result<Report> {
         self.consolidate_with_port(Some(port), progress)
     }
@@ -636,8 +636,7 @@ impl Claim {
     }
 }
 
-#[cfg(feature = "web")]
-pub(crate) fn chat(
+pub fn chat(
     settings: &crate::models::Settings,
     history: &mut Vec<serde_json::Value>,
     question: String,
@@ -685,7 +684,7 @@ pub(crate) fn chat(
 }
 
 // A scoring aid only. Never replace the original memory or its provenance.
-impl Center {
+impl MemoryStore {
     pub fn index_english(&self, now: i64, mut progress: impl FnMut(usize, usize)) -> Result<usize> {
         #[derive(Deserialize)]
         struct Translation {
@@ -741,6 +740,15 @@ impl Center {
         }
         Ok(count)
     }
+}
+
+#[cfg(test)]
+fn active_ids(db: &MemoryStore, query: &str, now: i64) -> Result<Vec<i64>> {
+    Ok(db
+        .search(Some(query), Some(crate::State::Active), 100, now)?
+        .into_iter()
+        .map(|m| m.id)
+        .collect())
 }
 
 #[cfg(test)]
@@ -800,7 +808,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "web")]
     #[test]
     fn review_is_atomic_exclusive_reversible_and_preserves_provenance() -> Result<()> {
         use crate::{Review, State};
@@ -809,7 +816,7 @@ mod tests {
             home.path().join("AGENTS.md"),
             "production uses alpha\nproduction uses beta\nrun all tests before release",
         )?;
-        let mut center = Center::open(":memory:", home.path())?;
+        let mut center = MemoryStore::open(":memory:", home.path())?;
         center.scan(home.path(), false, 1)?;
         let a = center.search(Some("alpha"), None, 1, 1)?[0].id;
         let b = center.search(Some("beta"), None, 1, 1)?[0].id;
@@ -831,7 +838,7 @@ mod tests {
         assert_eq!(pending.len(), 3);
         let (left, right, simple) = (pending[0].id, pending[1].id, pending[2].id);
         assert!(center.adopt(vec![simple, left], 3).is_err());
-        assert!(center.recall("tests", 200, 3)?.selected.is_empty());
+        assert!(active_ids(&center, "tests", 3)?.is_empty());
         center.review(left, Review::Approve, "local", 4)?;
         assert_eq!(center.explain(right, 4)?.memory.state, State::Rejected);
         assert!(center.review(right, Review::Reopen, "local", 5).is_err());
@@ -842,8 +849,8 @@ mod tests {
         assert_eq!(center.explain(revised, 9)?.observations, [t]);
         center.publish_brief("demo", notes(), 10, &mut Report::default())?;
         assert!(center.inbox(20, 10)?.is_empty());
-        assert_eq!(center.recall("beta", 200, 10)?.selected, [right]);
-        assert_eq!(center.recall("release", 200, 10)?.selected, [revised]);
+        assert_eq!(active_ids(&center, "beta", 10)?, [right]);
+        assert_eq!(active_ids(&center, "release", 10)?, [revised]);
         assert_eq!(center.explain(t, 10)?.memory.state, State::Pending);
         Ok(())
     }

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Settings {
+pub struct Settings {
     pub chat: u16,
     pub embedding: u16,
     pub model: String,
@@ -34,7 +34,6 @@ impl Settings {
             .unwrap_or_default())
     }
 
-    #[cfg(feature = "web")]
     pub fn save(&self, db: &Connection) -> Result<()> {
         ensure!(
             self.chat != 0 && self.embedding != 0,
@@ -82,7 +81,7 @@ struct Model {
     id: String,
 }
 
-pub(crate) fn catalog(port: u16, key: Option<&str>, requested: &str) -> Result<String> {
+pub fn catalog(port: u16, key: Option<&str>, requested: &str) -> Result<String> {
     let agent = crate::embedding::client(2);
     let mut request = agent.get(format!("http://127.0.0.1:{port}/v1/models"));
     if let Some(key) = key {
@@ -111,8 +110,7 @@ pub(crate) fn catalog(port: u16, key: Option<&str>, requested: &str) -> Result<S
     }
 }
 
-#[cfg(feature = "web")]
-pub(crate) fn status(settings: &Settings) -> serde_json::Value {
+pub fn status(settings: &Settings) -> serde_json::Value {
     use serde_json::json;
     fn describe(result: Result<String>) -> serde_json::Value {
         match result {
@@ -128,12 +126,12 @@ pub(crate) fn status(settings: &Settings) -> serde_json::Value {
     })
 }
 
-#[cfg(all(test, feature = "web"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn settings_are_database_scoped_and_validate_before_writing() -> Result<()> {
-        let db = crate::Center::database(":memory:")?;
+        let db = crate::MemoryStore::database(":memory:")?;
         assert_eq!(Settings::read(&db)?, Settings::default());
         let mut config = Settings {
             chat: 8000,
@@ -146,7 +144,7 @@ mod tests {
         assert!(config.save(&db).is_err());
         assert_eq!(Settings::read(&db)?.chat, 8000);
         assert_eq!(
-            Settings::read(&crate::Center::database(":memory:")?)?,
+            Settings::read(&crate::MemoryStore::database(":memory:")?)?,
             Settings::default()
         );
         Ok(())

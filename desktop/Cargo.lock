@@ -5012,6 +5012,8 @@ dependencies = [
  "blake3",
  "clap",
  "getrandom 0.4.4",
+ "memora-context",
+ "memora-memory",
  "rmcp",
  "rusqlite",
  "schemars 1.2.3",
@@ -5020,9 +5022,20 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "tokio",
- "ureq",
  "walkdir",
- "zstd",
+]
+
+[[package]]
+name = "memora-context"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "memora-memory",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -5041,6 +5054,22 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+]
+
+[[package]]
+name = "memora-memory"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "rusqlite",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "ureq",
+ "walkdir",
+ "zstd",
 ]
 
 [[package]]

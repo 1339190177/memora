@@ -105,6 +105,8 @@ The server starts without scanning. Import and review records separately.
 - `memory.recall` assembles task context within a byte budget. `memory.explain` returns contributing agent labels without source paths or transcripts.
 - `memory.store`, `memory.update`, and `memory.supersede` submit proposals. Approval stays with the human reviewer.
 
+Rust hosts can use [memora-memory](crates/memory) for ingestion and review, then attach [memora-context](crates/context) with `ContextEngine::for_store(&store)` for retrieval. Both crates work without a UI or a model service by default. See the [context tests](tests/context.rs).
+
 To embed the core in Rust, run `cargo add memora --path ../memora --no-default-features` from a sibling crate. `Center::open(db_path, project_dir)` binds a project. See the [lifecycle tests](tests/lifecycle.rs) for a complete example.
 
 ## Optional local models
@@ -200,9 +202,14 @@ Memora is an early prototype. It supports selected local formats from Codex, Cla
 | Include archived Codex sessions | `memora scan --archives` |
 | Poll for changes in the foreground | `memora watch --seconds 60` |
 | Search local history, including pending records | `memora search "release"` |
+| Find messages in imported conversations | `memora sessions "release" --agent codex` |
+| Inspect nearby and closing messages using a result’s `occurrence` | `memora session 42 --before 3 --after 4` |
+| Explain matches for a task, file and symbol | `memora recall "adjust review" --file src/mcp.rs --symbol Recall --trace` |
 | Inspect a record and its evidence | `memora explain 42` |
 | Combine two observations into a proposal | `memora distill "Run tests before release" 42 57` |
 | Preview approved context within a UTF-8 byte budget | `memora recall "prepare release" --budget 4096` |
+
+**Library → Session history (资料库 → 历史会话)** searches imported messages in the current project, including pending records. Repeated text has a separate occurrence in each conversation. Run `memora embed --history` to add local semantic matches. History search is local only. MCP recall accepts optional `files` and `symbols` to match approved memory text without opening those files.
 
 The CLI defaults to the current directory for project commands. Use `--db` before the subcommand to select another private database.
 
@@ -227,15 +234,17 @@ Use synthetic fixtures for issues, tests, and screenshots. Include the command y
 Run these checks from the repository root with Rust and Python 3 installed.
 
 ```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-cargo test --locked --no-default-features
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo test --workspace --locked --no-default-features
 cargo build --locked
 python3 scripts/check_consolidation.py
 python3 scripts/check_acp.py
 python3 scripts/check_mcp.py
 ```
+
+After building, run `python3 scripts/bench_context.py` to import 20,000 synthetic messages in a temporary directory and time history search and navigation. The script reports the median of five warmed CLI runs, including process startup.
 
 For browser regression tests, install Playwright 1.57.0 and its Chromium browser, then run `node scripts/check_workbench.cjs`. The CI workflow installs both in a temporary directory.
 

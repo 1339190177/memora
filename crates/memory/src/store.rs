@@ -1,16 +1,15 @@
 use crate::domain::*;
-#[cfg(feature = "web")]
 use anyhow::Context as _;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
-pub struct Center {
+pub struct MemoryStore {
     pub(crate) db: Connection,
     pub(crate) project: String,
 }
-pub(crate) fn name<T: Serialize>(v: T) -> String {
+pub fn name<T: Serialize>(v: T) -> String {
     serde_json::to_string(&v)
         .unwrap()
         .trim_matches('"')
@@ -36,11 +35,10 @@ macro_rules! scope {
         )
     };
 }
-pub(crate) const SCOPED: &str = scope!("WHERE project=?1");
-#[cfg(feature = "web")]
-pub(crate) const GLOBAL: &str = scope!("");
-pub(crate) const READ: &str = "SELECT id,kind,content,topic,status,observed_at,valid_from,valid_until,replaces,sources FROM scoped ";
-pub(crate) fn memory(r: &Row) -> rusqlite::Result<Memory> {
+pub const SCOPED: &str = scope!("WHERE project=?1");
+pub const GLOBAL: &str = scope!("");
+pub const READ: &str = "SELECT id,kind,content,topic,status,observed_at,valid_from,valid_until,replaces,sources FROM scoped ";
+pub fn memory(r: &Row) -> rusqlite::Result<Memory> {
     Ok(Memory {
         id: r.get(0)?,
         kind: decode(r, 1)?,
@@ -111,8 +109,22 @@ pub(crate) fn insert(
     )?;
     Ok(id)
 }
-impl Center {
-    pub(crate) fn directory(project: &Path) -> Result<String> {
+impl MemoryStore {
+    /// Borrow this project's database for trusted local queries.
+    pub fn connection(&self) -> &Connection {
+        &self.db
+    }
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+    pub fn into_parts(self) -> (Connection, String) {
+        (self.db, self.project)
+    }
+    /// Reopen a registered project even if its directory is temporarily offline.
+    pub fn registered(db: Connection, project: String) -> Self {
+        Self { db, project }
+    }
+    pub fn directory(project: &Path) -> Result<String> {
         let project = project.canonicalize()?;
         ensure!(project.is_dir(), "project must be a directory");
         project
@@ -120,7 +132,7 @@ impl Center {
             .into_string()
             .map_err(|_| anyhow::anyhow!("expected UTF-8 path"))
     }
-    pub(crate) fn database(path: impl AsRef<Path>) -> Result<Connection> {
+    pub fn database(path: impl AsRef<Path>) -> Result<Connection> {
         let db = Connection::open(path)?;
         db.execute_batch(include_str!("schema.sql"))?;
         Ok(db)
@@ -181,8 +193,7 @@ impl Center {
         tx.commit()?;
         Ok(next)
     }
-    #[cfg(feature = "web")]
-    pub(crate) fn adopt(&mut self, ids: Vec<i64>, now: i64) -> Result<()> {
+    pub fn adopt(&mut self, ids: Vec<i64>, now: i64) -> Result<()> {
         ensure!(!ids.is_empty(), "empty selection");
         let tx = self.db.transaction()?;
         for id in ids {
@@ -193,8 +204,7 @@ impl Center {
         tx.commit()?;
         Ok(())
     }
-    #[cfg(feature = "web")]
-    pub(crate) fn suggest(
+    pub fn suggest(
         &mut self,
         ids: Vec<i64>,
         content: String,
@@ -248,8 +258,7 @@ impl Center {
         tx.commit()?;
         Ok(id)
     }
-    #[cfg(feature = "web")]
-    pub(crate) fn revise(&mut self, id: i64, content: String, now: i64) -> Result<i64> {
+    pub fn revise(&mut self, id: i64, content: String, now: i64) -> Result<i64> {
         let original = self.explain(id, now)?;
         let tx = self.db.transaction()?;
         let (title, rank): (String, i64) = tx.query_row(
@@ -327,12 +336,6 @@ impl Center {
                 memory,
             )?
             .collect::<rusqlite::Result<_>>()?)
-    }
-    pub fn recall(&self, task: &str, budget: usize, now: i64) -> Result<Context> {
-        Ok(Context::assemble(
-            &crate::retrieval::ranked(&self.db, &self.project, task, now, false)?,
-            budget,
-        ))
     }
     pub fn explain(&self, id: i64, now: i64) -> Result<Explanation> {
         let m = get(&self.db, &self.project, id, now)?;

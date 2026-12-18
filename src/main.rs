@@ -51,6 +51,25 @@ enum Command {
         #[arg(long)]
         active: bool,
     },
+    /// Search imported conversation messages locally, including unapproved history.
+    Sessions {
+        #[arg(default_value = "")]
+        query: String,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
+    /// Inspect a local session search occurrence, with nearby and closing messages.
+    Session {
+        occurrence: i64,
+        #[arg(long, default_value_t = 3)]
+        before: usize,
+        #[arg(long, default_value_t = 4)]
+        after: usize,
+    },
     Inbox {
         #[arg(long, default_value_t = 20)]
         limit: usize,
@@ -59,6 +78,13 @@ enum Command {
         task: String,
         #[arg(long, default_value_t = 4096)]
         budget: usize,
+        #[arg(long = "file")]
+        files: Vec<String>,
+        #[arg(long = "symbol")]
+        symbols: Vec<String>,
+        /// Include ranking signals and reasons for exclusions (local only).
+        #[arg(long)]
+        trace: bool,
     },
     Explain {
         id: i64,
@@ -193,7 +219,46 @@ fn main() -> Result<()> {
         }
         Command::Sources => output(center.counts()?),
         Command::Inbox { limit } => output(center.inbox(limit, t)?),
-        Command::Recall { task, budget } => output(center.recall(&task, budget, t)?),
+        Command::Recall {
+            task,
+            budget,
+            files,
+            symbols,
+            trace,
+        } => {
+            let request = memora::ContextRequest {
+                task,
+                files,
+                symbols,
+                budget,
+                limit: None,
+            };
+            if trace {
+                output(center.engine().inspect(&request, t)?)
+            } else {
+                output(center.context(&request, t)?)
+            }
+        }
+        Command::Sessions {
+            query,
+            agent,
+            limit,
+            offset,
+        } => output(center.engine().search_sessions(
+            &memora::session::SessionQuery {
+                query: &query,
+                agent: agent.as_deref(),
+                kind: None,
+                limit,
+                offset,
+            },
+            t,
+        )?),
+        Command::Session {
+            occurrence,
+            before,
+            after,
+        } => output(center.engine().session_window(occurrence, before, after)?),
         Command::Explain { id } => output(center.explain(id, t)?),
         Command::Store {
             content,

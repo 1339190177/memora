@@ -165,6 +165,8 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 }
 ```
 
+Rust 宿主可以单独使用 [memora-memory](crates/memory) 做采集和审核，或用 [memora-context](crates/context) 的 `ContextEngine::for_store(&store)` 做任务召回与历史查询。两个 crate 默认都不依赖 UI 或模型服务。见[架构说明](docs/architecture.md)和[上下文测试](tests/context.rs)。
+
 Rust 消费方可用 `cargo add memora --path ../memora --no-default-features` 跳过 CLI 与 MCP 依赖。`Center::open(db_path, project_dir)` 绑定项目。调用时传入 Unix 秒，示例见 [生命周期测试](tests/lifecycle.rs)。
 
 ## 隐私
@@ -200,11 +202,16 @@ memora --project . discover
 memora --project . scan
 memora --project . sources
 memora --project . search "构建"
+memora --project . sessions "人工审核" --agent codex
+memora --project . session 42 --before 3 --after 4
+memora --project . recall "修改审核逻辑" --file src/mcp.rs --symbol Recall --trace
 memora --project . inbox --limit 5
 ```
 
 - `discover` 列出来源，可能读取首行确认归属。`scan --archives` 额外读取 Codex 归档与压缩文件。`watch --seconds 60` 在前台轮询，退出即停止。
 - `search` 是个人历史检索，包含待审和历史版本。`search --active` 与 `recall` 只取当前已批准项。`explain ID` 在本地展示原始路径、位置、审计及版本关系。
+- 在 **资料库 → 历史会话** 或 `sessions` 查看本项目已导入的消息。把示例中的 42 换成搜索结果的 `occurrence`，即可核对相邻消息和会话末尾。重复文本可以分别定位。`embed --history` 可启用本机语义检索。历史搜索仅在本地开放。
+- `recall` 可重复传入 `--file` 和 `--symbol` 匹配记忆正文中的完整路径与标识符。命令不会读取指定文件。`--trace` 解释命中原因、排名及字节预算。
 - `distill "结论" ID1 ID2` 从导入记录创建摘要。`store "结论" --kind decision --topic storage.engine` 提交独立候选，`--replaces ID` 指明替代目标。`--valid-until` 使用 Unix 秒。
 - `review ID approve` 批准整条正文，`reject` 拒绝候选，`revoke` 撤回已批准项。优先审核简短摘要。`reindex` 由全库的正文重建检索索引。
 
@@ -223,15 +230,17 @@ node desktop/cargo.mjs run --locked
 提交问题或修复时请附上最小复现步骤和合成数据。请勿附带真实会话、数据库、访问链接、模型文件或含私人路径的日志。
 
 ```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-cargo test --locked --no-default-features
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo test --workspace --locked --no-default-features
 cargo build --locked
 python3 scripts/check_consolidation.py
 python3 scripts/check_acp.py
 python3 scripts/check_mcp.py
 ```
+
+构建后运行 `python3 scripts/bench_context.py` 可在临时目录中导入 2 万条合成消息，测量历史搜索和会话定位的耗时。每项预热一次，统计 5 次本地 CLI 调用的中位数，包含进程启动时间。
 
 安装 Playwright 1.57.0 和对应的 Chromium 后，可运行 `node scripts/check_workbench.cjs` 验证浏览器流程。CI 会将依赖安装在临时目录。
 

@@ -66,7 +66,7 @@ async function check() {
   let browser;
   try {
     const [url] = await once(createInterface({ input: server.stdout }), 'line');
-    browser = await chromium.launch({ channel: 'chromium' });
+    browser = await chromium.launch({ channel: process.env.MEMORA_BROWSER_CHANNEL || 'chromium' });
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     page.setDefaultTimeout(8000);
     const errors = [];
@@ -181,6 +181,33 @@ async function check() {
     await click('导入并整理');
     await page.locator('.shortlist [data-approve]').click();
     await visible('.moment .active');
+    // Search an imported message, then jump to a later correction in that conversation.
+    const third = join(home, 'History');
+    const sessions = join(home, '.codex', 'sessions');
+    fs.mkdirSync(third);
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(join(sessions, 'review.jsonl'), [
+      {type: 'session_meta', payload: {cwd: fs.realpathSync(third)}},
+      ...['自动生效的建议', '初步讨论', '第三条', '第四条', '第五条', '第六条', '最终保留人工审核'].map(
+        (content, index) => ({type: 'response_item', payload: {type: 'message', role: index % 2 ? 'assistant' : 'user', content}})),
+    ].map(row => JSON.stringify(row)).join('\n') + '\n');
+    await page.locator('#home').click();
+    await page.locator('#openFolder').click();
+    await page.getByLabel('项目文件夹').fill(third);
+    await click('打开');
+    await page.locator('#import').click();
+    await click('浏览资料库');
+    await click('历史会话');
+    await page.getByLabel('搜索历史会话').fill('自动生效');
+    await page.locator('.sessionMessage.current').filter({hasText:'自动生效的建议'}).waitFor();
+    assert.equal(await page.locator('[data-occurrence]').count(), 1);
+    await page.locator('.sessionMessage').filter({hasText:'最终保留人工审核'}).getByRole('button').click();
+    await page.locator('.sessionMessage.current').filter({hasText:'最终保留人工审核'}).waitFor();
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('#back').click();
+    assert(await page.locator('#states').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await page.locator('[data-occurrence]').click();
+    await page.locator('.sessionMessage.current').filter({hasText:'自动生效的建议'}).waitFor();
     assert.deepEqual(errors, []);
     console.log('Workbench review, history, model settings and mobile recall passed');
   } finally {

@@ -66,7 +66,7 @@ impl Proposal {
         Ok(())
     }
 }
-pub(crate) fn sensitive(s: &str) -> bool {
+pub fn sensitive(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
     [
         "private key-----",
@@ -117,7 +117,7 @@ pub struct Memory {
     pub sources: usize,
 }
 impl Memory {
-    pub(crate) fn context_line(&self) -> String {
+    pub fn context_line(&self) -> String {
         format!("[#{}] {}\n", self.id, self.content)
     }
     pub(crate) fn transition(&self, action: Review, current: Option<i64>) -> Result<State> {
@@ -157,60 +157,6 @@ pub struct Explanation {
     pub observations: Vec<i64>,
     pub current_topic_owner: Option<i64>,
 }
-#[derive(Debug, Clone, Serialize)]
-pub struct Context {
-    pub text: String,
-    pub selected: Vec<i64>,
-    pub over_budget: Vec<i64>,
-    pub bytes: usize,
-}
-impl Context {
-    /// Project what would fit if the named pending hits were also eligible.
-    /// Only the local reviewer can supply a trial set. This is not a review operation.
-    #[cfg(feature = "web")]
-    pub(crate) fn trial(active: &[Memory], mixed: &[Memory], ids: &[i64], budget: usize) -> Self {
-        let mut simulation = Vec::new();
-        for hit in mixed {
-            if hit.state == State::Active || (hit.state == State::Pending && ids.contains(&hit.id))
-            {
-                let mut candidate = hit.clone();
-                candidate.state = State::Active;
-                simulation.push(candidate);
-            }
-        }
-        // Active hits beyond the first mixed page still compete for the budget.
-        simulation.extend(
-            active
-                .iter()
-                .filter(|hit| !mixed.iter().any(|m| m.id == hit.id))
-                .cloned(),
-        );
-        simulation.truncate(100);
-        Self::assemble(&simulation, budget)
-    }
-
-    pub fn assemble(hits: &[Memory], budget: usize) -> Self {
-        let mut text = String::new();
-        let mut selected = vec![];
-        let mut over_budget = vec![];
-        for m in hits.iter().filter(|m| m.state == State::Active) {
-            let line = m.context_line();
-            if text.len() + line.len() > budget {
-                over_budget.push(m.id);
-                continue;
-            }
-            text.push_str(&line);
-            selected.push(m.id);
-        }
-        Self {
-            bytes: text.len(),
-            text,
-            selected,
-            over_budget,
-        }
-    }
-}
-
 // FTS unicode61 treats unspaced Chinese as one token. Index each Han character
 // separately and use a phrase on lookup so adjacent characters stay adjacent.
 pub(crate) fn tokens(s: &str) -> String {
@@ -226,7 +172,7 @@ pub(crate) fn tokens(s: &str) -> String {
     }
     t
 }
-pub(crate) fn query(s: &str) -> Result<String> {
+pub fn query(s: &str) -> Result<String> {
     let parts: Vec<_> = s
         .split_whitespace()
         .map(tokens)

@@ -1,10 +1,10 @@
 //! Lexical matches plus local model vocabulary, filtered before ranking.
-use crate::{
+use anyhow::Result;
+use memora_memory::{
     Memory,
     domain::query,
     store::{READ, SCOPED, memory},
 };
-use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::collections::{BTreeSet, HashMap};
 
@@ -67,38 +67,12 @@ fn terms(s: &str) -> BTreeSet<String> {
     words
 }
 
-pub(crate) fn ranked(
-    db: &Connection,
-    project: &str,
-    task: &str,
-    now: i64,
-    mixed: bool,
-) -> Result<Vec<Memory>> {
-    #[cfg(feature = "local-model")]
-    let scores = match crate::embedding::scores(db, project, task, now, mixed) {
-        Ok(scores) => scores,
-        Err(_) => {
-            let mut hits = blend(db, project, task, now, mixed, &Default::default())?;
-            hits.truncate(crate::rerank::LIMIT);
-            return Ok(hits);
-        }
-    };
-    #[cfg(not(feature = "local-model"))]
-    let scores = Default::default();
-    let hits = blend(db, project, task, now, mixed, &scores)?;
-    #[cfg(feature = "local-model")]
-    if !scores.is_empty() {
-        return Ok(crate::rerank::Rerank::default().select(db, task, hits));
-    }
-    Ok(hits)
-}
-
-const MIN_SIMILARITY: f32 = 0.44;
+pub(crate) const MIN_SIMILARITY: f32 = 0.44;
 // Cross-language queries often have no literal overlap with the right summary.
 // Protect both semantic routes before the bounded cross-encoder pass.
 const SUMMARY_FLOOR: f32 = 0.40;
 const PER_ROUTE: usize = 4;
-pub(crate) struct Neighbors {
+pub struct Neighbors {
     pub ids: Vec<i64>,
     protected: BTreeSet<i64>,
 }
@@ -150,23 +124,74 @@ impl Neighbors {
     }
 }
 
+#[derive(Default, Clone, serde::Serialize)]
+pub struct Signals {
+    pub lexical_rank: Option<usize>,
+    pub overlap: usize,
+    pub file: bool,
+    pub symbol: bool,
+    pub similarity: Option<f32>,
+}
+
+fn anchors(text: &str, request: &crate::ContextRequest) -> (bool, bool) {
+    let mut file = false;
+    let mut symbol = false;
+    if !request.files.is_empty() {
+        for term in text.split(|c: char| !(c.is_alphanumeric() || "_-./\\@".contains(c))) {
+            let path = term.trim_end_matches('.').trim_start_matches("./");
+            file |= request
+                .files
+                .iter()
+                .any(|f| !path.is_empty() && path == f.trim_start_matches("./"));
+            if file {
+                break;
+            }
+        }
+    }
+    if !request.symbols.is_empty() {
+        symbol = text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| !word.is_empty() && request.symbols.iter().any(|s| s == word));
+    }
+    (file, symbol)
+}
+
+pub(crate) struct Ranked {
+    pub memory: Memory,
+    pub signals: Signals,
+}
+
 pub(crate) fn blend(
     db: &Connection,
     project: &str,
-    task: &str,
+    request: &crate::ContextRequest,
     now: i64,
     mixed: bool,
     scores: &HashMap<i64, f32>,
-) -> Result<Vec<Memory>> {
+) -> Result<Vec<Ranked>> {
+    let task = request.task.as_str();
     let q = query(task)?;
     let top = Neighbors::load(db, project, scores)?;
-    let keys = terms(task);
-    let sql=format!("{SCOPED}{READ} WHERE (?3 OR status='active') AND (id IN
-    (SELECT rowid FROM terms WHERE terms MATCH ?4) OR status='active' OR id IN(SELECT id FROM brief_item) OR id IN(SELECT value FROM json_each(?5)))");
+    // A path in a natural-language task is already an FTS phrase. Do not
+    // let common directories or extensions like "src" and "rs" vote separately.
+    let keys = terms(
+        &task
+            .split_whitespace()
+            .filter(|word| !(word.contains(['/', '\\']) && word.contains('.')))
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    // Check the stored state before computing support for a large history.
+    let sql = format!(
+        "{SCOPED}{READ}
+        WHERE (?3 OR state='active') AND (status='active' OR (?3 AND status='pending'))
+        AND (?6 OR id IN (SELECT rowid FROM terms WHERE terms MATCH ?4) OR status='active'
+            OR id IN (SELECT id FROM brief_item) OR id IN (SELECT value FROM json_each(?5)))"
+    );
     let mut exact =
-        db.prepare("SELECT terms.rowid FROM terms JOIN memory m ON m.id=terms.rowid WHERE terms MATCH ? AND m.project=? ORDER BY bm25(terms),terms.rowid DESC")?;
+        db.prepare(&format!("{SCOPED} SELECT terms.rowid FROM terms JOIN scoped m ON m.id=terms.rowid WHERE terms MATCH ?3 AND (m.status='active' OR (?4 AND m.status='pending')) ORDER BY bm25(terms),terms.rowid DESC"))?;
     let order = exact
-        .query_map([q.as_str(), project], |r| r.get::<_, i64>(0))?
+        .query_map(params![project, now, q, mixed], |r| r.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
         .enumerate()
@@ -176,7 +201,14 @@ pub(crate) fn blend(
     let mut rows = db.prepare(&sql)?;
     let mut hits = Vec::new();
     for r in rows.query_map(
-        params![project, now, mixed, q, serde_json::to_string(&top.ids)?],
+        params![
+            project,
+            now,
+            mixed,
+            q,
+            serde_json::to_string(&top.ids)?,
+            !request.files.is_empty() || !request.symbols.is_empty()
+        ],
         memory,
     )? {
         let m = r?;
@@ -186,7 +218,10 @@ pub(crate) fn blend(
         let text = terms(&format!("{title} {aliases} {}", m.content));
         let overlap = keys.intersection(&text).count();
         let cosine = scores.get(&m.id).copied().unwrap_or_default();
-        if !top.protected.contains(&m.id)
+        let (file, symbol) = anchors(&m.content, request);
+        if !file
+            && !symbol
+            && !top.protected.contains(&m.id)
             && cosine < MIN_SIMILARITY
             && lexical.is_none()
             && (overlap == 0
@@ -200,18 +235,32 @@ pub(crate) fn blend(
             0
         };
         let score = dense
+            + i32::from(file) * 2200
+            + i32::from(symbol) * 1500
             + lexical.map_or(0, |i| 1000 + 500 / (1 + *i as i32))
             + 250 * overlap.min(6) as i32
             + feedback * 300;
-        hits.push((score, m))
+        hits.push((
+            score,
+            Ranked {
+                signals: Signals {
+                    lexical_rank: lexical.map(|n| n + 1),
+                    overlap,
+                    file,
+                    symbol,
+                    similarity: scores.get(&m.id).copied(),
+                },
+                memory: m,
+            },
+        ))
     }
-    hits.sort_by_key(|(score, m)| std::cmp::Reverse((*score, m.id)));
+    hits.sort_by_key(|(score, m)| std::cmp::Reverse((*score, m.memory.id)));
     // Preserve offline fallback order. Promote each semantic hit only once.
     #[cfg(feature = "local-model")]
     if let Some(tail) = hits.get_mut(crate::rerank::LIMIT..)
         && !top.protected.is_empty()
     {
-        tail.sort_by_key(|(_, m)| !top.protected.contains(&m.id));
+        tail.sort_by_key(|(_, m)| !top.protected.contains(&m.memory.id));
     }
     Ok(hits.into_iter().take(100).map(|(_, m)| m).collect())
 }
@@ -219,12 +268,41 @@ pub(crate) fn blend(
 #[cfg(all(test, feature = "local-model"))]
 mod tests {
     use super::*;
-    use crate::{Center, Kind, Proposal};
+    use memora_memory::{Kind, MemoryStore, Proposal};
+
+    #[test]
+    fn dense_scores_cannot_override_review() -> Result<()> {
+        use memora_memory::Review;
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("AGENTS.md"),
+            "approved\ncandidate\nrefused\n",
+        )?;
+        let mut db = MemoryStore::open(":memory:", dir.path())?;
+        db.scan(dir.path(), false, 1)?;
+        let id = |q| db.search(Some(q), None, 1, 1).map(|hits| hits[0].id);
+        let (approved, pending, rejected) = (id("approved")?, id("candidate")?, id("refused")?);
+        db.review(approved, Review::Approve, "owner", 2)?;
+        db.review(rejected, Review::Reject, "owner", 2)?;
+        let scores = HashMap::from([(approved, 0.61), (pending, 0.85), (rejected, 0.98)]);
+        let task = crate::ContextRequest::new("unrelated", 4096);
+        let ids = |mixed| -> Result<Vec<_>> {
+            Ok(
+                blend(db.connection(), db.project(), &task, 3, mixed, &scores)?
+                    .into_iter()
+                    .map(|hit| hit.memory.id)
+                    .collect(),
+            )
+        };
+        assert_eq!(ids(false)?, [approved]);
+        assert_eq!(ids(true)?, [pending, approved]);
+        Ok(())
+    }
 
     #[test]
     fn cross_language_candidates_survive_literal_matches() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut db = Center::open(":memory:", dir.path())?;
+        let mut db = MemoryStore::open(":memory:", dir.path())?;
         let mut add = |content: String| {
             db.propose(
                 "demo",
@@ -245,11 +323,23 @@ mod tests {
         for i in 0..110 {
             scores.insert(add(format!("migration rollback unrelated log {i}"))?, 0.48);
         }
-        db.db.execute(
+        db.connection().execute(
             "INSERT INTO brief_item(id,title,rank) VALUES(?1,'决策',1),(?2,'清单',2)",
             params![brief, weak],
         )?;
-        let run = |scores| blend(&db.db, &db.project, "migration rollback", 2, true, scores);
+        let run = |scores| -> Result<Vec<Memory>> {
+            Ok(blend(
+                db.connection(),
+                db.project(),
+                &crate::ContextRequest::new("migration rollback", 4096),
+                2,
+                true,
+                scores,
+            )?
+            .into_iter()
+            .map(|r| r.memory)
+            .collect())
+        };
         let empty = Default::default();
         let plain = run(&empty)?;
         let results = run(&scores)?;

@@ -1,4 +1,4 @@
-use crate::{Center, Kind, Proposal, domain::sensitive, store::insert};
+use crate::{Kind, MemoryStore, Proposal, domain::sensitive, store::insert};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::Serialize;
@@ -131,7 +131,7 @@ impl Inventory {
         }
     }
 }
-impl Center {
+impl MemoryStore {
     pub fn discover(&self, home: &Path, archives: bool) -> Inventory {
         let project = &self.project;
         let slug = project.replace('/', "-");

@@ -93,7 +93,7 @@ impl Decisions {
     }
 }
 
-#[cfg(all(test, feature = "web"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Review, State};
@@ -104,7 +104,7 @@ mod tests {
             dir.path().join("AGENTS.md"),
             "production uses alpha\nproduction uses beta\nproduction now moves to gamma\n",
         )?;
-        let mut db = Center::open(":memory:", dir.path())?;
+        let mut db = MemoryStore::open(":memory:", dir.path())?;
         db.scan(dir.path(), false, 1)?;
         let rule = |s: &str, id| Claim {
             title: s.into(),
@@ -116,7 +116,7 @@ mod tests {
         let a = db.search(Some("alpha"), None, 1, 1)?[0].id;
         let b = db.search(Some("beta"), None, 1, 1)?[0].id;
         let c = db.search(Some("gamma"), None, 1, 1)?[0].id;
-        let publish = |db: &mut Center, x, y, at| {
+        let publish = |db: &mut MemoryStore, x, y, at| {
             db.publish_brief(
                 "test",
                 vec![Note {
@@ -137,7 +137,7 @@ mod tests {
             4,
         )?;
         assert!(db.inbox(5, 4)?.is_empty());
-        assert_eq!(db.recall("alpha beta", 1000, 4)?.selected, [old]);
+        assert_eq!(active_ids(&db, "alpha beta", 4)?, [old]);
         let mut change = rule("use gamma", c);
         change.comparison.opposite = old;
         db.publish_brief(
@@ -153,13 +153,13 @@ mod tests {
         assert_eq!(next.replaces, Some(old));
         assert_eq!(next.topic, db.explain(old, 5)?.memory.topic);
         assert!(db.adopt(vec![next.id], 5).is_err());
-        assert_eq!(db.recall("alpha gamma", 1000, 5)?.selected, [old]);
+        assert_eq!(active_ids(&db, "alpha gamma", 5)?, [old]);
         db.review(next.id, Review::Approve, "human", 6)?;
         let previous = db.explain(old, 6)?;
         assert_eq!(previous.memory.state, State::Superseded);
         assert_eq!(previous.memory.valid_until, Some(6));
         assert_eq!(previous.successors, [next.id]);
-        assert_eq!(db.recall("alpha beta gamma", 1000, 6)?.selected, [next.id]);
+        assert_eq!(active_ids(&db, "alpha beta gamma", 6)?, [next.id]);
         Ok(())
     }
 }

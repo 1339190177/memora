@@ -22,6 +22,12 @@ struct Search {
 struct Recall {
     task: String,
     budget: Option<usize>,
+    /// Project-relative paths mentioned in applicable rules. Files are never opened.
+    #[serde(default)]
+    files: Vec<String>,
+    /// Exact identifiers, e.g. a class or function name.
+    #[serde(default)]
+    symbols: Vec<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -59,9 +65,9 @@ impl Server {
         let result = f(&mut center);
         if result.is_ok() && matches!(self.actor.as_str(), "codex" | "cursor" | "claude") {
             // Activity is informational. Never fail a successful proposal over telemetry.
-            let _ = center.db.execute(
+            let _ = center.connection().execute(
                 "INSERT OR REPLACE INTO mcp_activity(project,client,last_call) VALUES(?,?,?)",
-                rusqlite::params![center.project, self.actor, now()],
+                rusqlite::params![center.project(), self.actor, now()],
             );
         }
         result
@@ -101,10 +107,13 @@ impl Server {
     }
     #[tool(
         name = "memory.recall",
-        description = "Assemble reviewed context for a task within a UTF-8 byte budget."
+        description = "Before changing behavior, describe the goal and constraints to recall current approved project decisions. Optionally provide relative files and exact symbols separately. Use memory.search for known words and memory.explain for a selected ID. An empty result is not proof that no rule exists. No transcripts are returned. Budget is in UTF-8 bytes."
     )]
     fn recall(&self, Parameters(p): Parameters<Recall>) -> Reply {
-        self.call(|db| db.recall(&p.task, p.budget.unwrap_or(4096).min(32768), now()))
+        let mut request = crate::ContextRequest::new(p.task, p.budget.unwrap_or(4096).min(32768));
+        request.files = p.files;
+        request.symbols = p.symbols;
+        self.call(|db| db.context(&request, now()))
     }
     #[tool(
         name = "memory.explain",

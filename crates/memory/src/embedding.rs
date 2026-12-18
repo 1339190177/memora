@@ -1,11 +1,11 @@
 //! Local Qwen3 retrieval. Only explicit indexing sends record text to loopback.
-use crate::{Center, domain::sensitive, store::SCOPED};
+use crate::{MemoryStore, domain::sensitive, store::SCOPED};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
 
-pub(crate) const MODEL: &str = "Qwen3-Embedding-0.6B-Q8_0";
+pub const MODEL: &str = "Qwen3-Embedding-0.6B-Q8_0";
 const DIM: usize = 1024;
 
 #[derive(Deserialize)]
@@ -47,7 +47,7 @@ impl Unit {
         score.is_finite().then(|| score.clamp(-1., 1.))
     }
 }
-pub(crate) fn client(timeout: u64) -> ureq::Agent {
+pub fn client(timeout: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -82,7 +82,7 @@ pub struct Coverage {
     pub reused: usize,
     pub skipped: usize,
 }
-impl Center {
+impl MemoryStore {
     pub fn embed(
         &mut self,
         history: bool,
@@ -126,25 +126,23 @@ impl Center {
         Ok(report)
     }
 }
-pub(crate) fn scores(
+pub fn scores(
     db: &Connection,
     project: &str,
     task: &str,
     now: i64,
     mixed: bool,
 ) -> Result<HashMap<i64, f32>> {
+    // Start with the optional index so an empty index never triggers a
+    // support check for every message. Release the cursor during inference.
     let filter = format!(
-        "{SCOPED} SELECT s.id,e.vector FROM scoped s JOIN embedding e ON s.id=e.memory_id WHERE e.model=?3 AND (s.status='active' OR (?4 AND s.status='pending'))"
+        "{SCOPED} SELECT s.id,e.vector FROM embedding e CROSS JOIN scoped s ON s.id=e.memory_id
+         WHERE e.model=?3 AND (s.state='active' OR ?4)
+           AND (s.status='active' OR (?4 AND s.status='pending'))"
     );
     let mut stmt = db.prepare(&filter)?;
-    let mut rows = stmt.query(params![project, now, MODEL, mixed])?;
-    let mut vectors = Vec::new();
-    while let Some(r) = rows.next()? {
-        vectors.push((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-    }
-    drop(rows);
-    drop(stmt);
-    if vectors.is_empty() || sensitive(task) {
+    let args = params![project, now, MODEL, mixed];
+    if sensitive(task) || !stmt.exists(args)? {
         return Ok(HashMap::new());
     }
     let prompt = format!(
@@ -157,10 +155,16 @@ pub(crate) fn scores(
         &[&prompt],
     )?
     .remove(0);
-    Ok(vectors
-        .into_iter()
-        .filter_map(|(id, v)| q.similarity(&v).map(|score| (id, score)))
-        .collect())
+    // A history index can contain many thousands of 4 KiB vectors. Borrow
+    // one row at a time and keep only the scores.
+    let mut scores = HashMap::new();
+    let mut rows = stmt.query(args)?;
+    while let Some(row) = rows.next()? {
+        if let Some(score) = q.similarity(row.get_ref(1)?.as_blob()?) {
+            scores.insert(row.get(0)?, score);
+        }
+    }
+    Ok(scores)
 }
 #[cfg(test)]
 mod tests {

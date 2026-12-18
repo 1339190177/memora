@@ -30,13 +30,13 @@ jobs:
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: Check formatting and browser scripts
         run: |
-          cargo +stable fmt --check
+          cargo +stable fmt --all --check
           cargo +stable fmt --manifest-path desktop/Cargo.toml --check
           node --check desktop/cargo.mjs
           cat web/app.js web/models.js web/brief.js web/connect.js web/settings.js web/library.js web/chat.js | node --check
-      - run: cargo +stable clippy --locked --all-targets -- -D warnings
-      - run: cargo +stable test --locked
-      - run: cargo +stable test --locked --no-default-features
+      - run: cargo +stable clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo +stable test --workspace --locked
+      - run: cargo +stable test --workspace --locked --no-default-features
       - name: Exercise synthetic projects on loopback
         run: |
           cargo +stable build --locked

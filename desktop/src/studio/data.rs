@@ -346,14 +346,18 @@ impl Studio {
     pub(crate) fn load_inbox(&mut self, preferred: Option<i64>, cx: &mut Context<Self>) {
         self.inbox_seq += 1;
         let seq = self.inbox_seq;
-        let body = json!({
-            "op": "inbox",
-            "state": optional_text(&self.inbox_state),
+        self.detail_seq += 1;
+        let sessions = self.inbox_state == "sessions";
+        let mut body = json!({
+            "op": if sessions { "sessions" } else { "inbox" },
             "kind": optional_text(&self.kind_filter),
             "agent": optional_text(&self.source_filter),
             "search": self.search.read(cx).value().to_string(),
             "offset": self.offset,
         });
+        if !sessions {
+            body["state"] = json!(optional_text(&self.inbox_state));
+        }
         self.call(body, cx, move |this, result, cx| {
             if this.inbox_seq != seq {
                 return;
@@ -380,7 +384,8 @@ impl Studio {
                 (Some(id) == preferred).then_some(id)
             }).or_else(|| this.items.first().and_then(|item| item["id"].as_i64()));
             if let Some(id) = chosen {
-                this.open_detail(id, false, cx);
+                let turn = this.items.iter().find(|item| item["id"] == id).and_then(|item| item["occurrence"].as_i64());
+                this.open_occurrence(id, turn, false, cx);
             } else {
                 this.selected = None;
                 this.detail = Value::Null;
@@ -391,10 +396,14 @@ impl Studio {
     }
 
     pub(crate) fn open_detail(&mut self, id: i64, focus: bool, cx: &mut Context<Self>) {
+        self.open_occurrence(id, None, focus, cx);
+    }
+
+    pub(crate) fn open_occurrence(&mut self, id: i64, occurrence: Option<i64>, focus: bool, cx: &mut Context<Self>) {
         self.detail_seq += 1;
         let seq = self.detail_seq;
         self.selected = Some(id);
-        self.call(json!({"op": "detail", "id": id}), cx, move |this, result, cx| {
+        self.call(json!({"op": "detail", "id": id, "occurrence": occurrence}), cx, move |this, result, cx| {
             if this.detail_seq != seq {
                 return;
             }
