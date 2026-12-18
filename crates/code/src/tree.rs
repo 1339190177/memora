@@ -3,14 +3,92 @@
 use crate::parse;
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     process::Command,
     time::SystemTime,
 };
 
+// A subprocess inherited from a hook must still inspect the selected worktree.
+fn git(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        git.env_remove(name);
+    }
+    git.current_dir(root)
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"]);
+    git
+}
+
+/// Use the same allowlist for opening, watching, literal search and validating
+/// hits. Git normally keeps tracked files even if an ignore rule now matches.
+/// Explicitly subtract those, including force-added files. No untracked reads.
+pub(super) fn visible(root: &Path) -> Result<Option<(Vec<String>, usize)>> {
+    let list = |extra: &[&str]| {
+        git(root)
+            .args(["ls-files", "--cached", "-z", "--deduplicate"])
+            .args(extra)
+            .args(["--", "."])
+            .output()
+            .context("git ls-files")
+    };
+    let tracked = list(&[])?;
+    if !tracked.status.success() {
+        return Ok(None);
+    }
+    let ignored = list(&["--ignored", "--exclude-standard"])?;
+    ensure!(
+        ignored.status.success(),
+        "could not check ignored Git files"
+    );
+    let ignored = ignored.stdout.split(|&b| b == 0).collect::<HashSet<_>>();
+    let mut paths = Vec::new();
+    let mut skipped = 0;
+    for bytes in tracked.stdout.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+        let Ok(path) = std::str::from_utf8(bytes) else {
+            skipped += 1;
+            continue;
+        };
+        if parse::grammar(Path::new(path)).is_none() {
+            continue;
+        }
+        if ignored.contains(bytes) {
+            skipped += 1;
+            continue;
+        }
+        paths.push(path.to_owned());
+    }
+    Ok(Some((paths, skipped)))
+}
+
+// Linked worktrees share this directory. A matching remote or commit does not
+// confer membership. Include filesystem identity on Unix to handle reclones.
+fn repository_key(root: &Path) -> Result<[u8; 32]> {
+    let out = git(root).args(["rev-parse", "--git-common-dir"]).output()?;
+    ensure!(out.status.success(), "could not identify Git repository");
+    let path = std::str::from_utf8(&out.stdout)?.trim_end_matches(['\r', '\n']);
+    let common = root.join(path).canonicalize()?;
+    let mut hash = blake3::Hasher::new();
+    hash.update(common.as_os_str().as_encoded_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = common.metadata()?;
+        hash.update(&meta.dev().to_le_bytes());
+        hash.update(&meta.ino().to_le_bytes());
+    }
+    Ok(*hash.finalize().as_bytes())
+}
+
 #[derive(PartialEq, Eq)]
 pub struct TrackedTree {
     pub(super) root: PathBuf,
+    pub(super) repository: [u8; 32],
     pub(super) files: Vec<(String, Option<(SystemTime, u64)>)>,
     pub(super) skipped: usize,
 }
@@ -27,44 +105,23 @@ impl TrackedTree {
             root.is_absolute() && root.canonicalize()? == root,
             "expected canonical project"
         );
-        let output = Command::new("git")
-            .args([
-                "--no-optional-locks",
-                "-c",
-                "core.fsmonitor=false",
-                "ls-files",
-                "--cached",
-                "-z",
-                "--deduplicate",
-                "--",
-                ".",
-            ])
-            .current_dir(root)
-            .output()
-            .context("git ls-files")?;
-        if !output.status.success() {
+        let Some((paths, skipped)) = visible(root)? else {
             return Ok(None);
-        }
-        let mut files = Vec::new();
-        let mut skipped = 0;
-        for path in output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            let Ok(path) = std::str::from_utf8(path) else {
-                skipped += 1;
-                continue;
-            };
-            if parse::grammar(Path::new(path)).is_none() {
-                continue;
-            }
-            let stamp = match root.join(path).symlink_metadata() {
+        };
+        let repository = repository_key(root)?;
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let stamp = match root.join(&path).symlink_metadata() {
                 Ok(m) if m.is_file() => Some((m.modified()?, m.len())),
                 Ok(_) => None,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),
             };
-            files.push((path.to_owned(), stamp));
+            files.push((path, stamp));
         }
         Ok(Some(Self {
             root: root.into(),
+            repository,
             files,
             skipped,
         }))

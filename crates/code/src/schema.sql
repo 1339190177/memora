@@ -9,11 +9,15 @@ CREATE TABLE IF NOT EXISTS code_symbol(
  calls TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS code_by_file ON code_symbol(file);
 CREATE INDEX IF NOT EXISTS code_by_name ON code_symbol(name);
+CREATE INDEX IF NOT EXISTS code_by_qualified ON code_symbol(qualified);
 CREATE TABLE IF NOT EXISTS code_chunk(
  id INTEGER PRIMARY KEY, symbol INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
  first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, body TEXT NOT NULL, prefix TEXT NOT NULL,
  vector BLOB, model TEXT);
 CREATE INDEX IF NOT EXISTS chunks_by_symbol ON code_chunk(symbol,first_line);
+-- Empty on a fresh automatic index. Avoid visiting every passage just to
+-- discover that the user never requested a manual full embedding.
+CREATE INDEX IF NOT EXISTS code_chunk_vectors ON code_chunk(model,symbol) WHERE vector IS NOT NULL;
 CREATE VIRTUAL TABLE IF NOT EXISTS code_passages USING fts5(symbol,path,body, tokenize='porter unicode61');
 CREATE TRIGGER IF NOT EXISTS remove_passage AFTER DELETE ON code_chunk BEGIN
  DELETE FROM code_passages WHERE rowid=old.id;
@@ -45,3 +49,64 @@ END;
 CREATE TABLE IF NOT EXISTS code_module(
  id INTEGER PRIMARY KEY, project TEXT NOT NULL, path TEXT NOT NULL,
  summary TEXT NOT NULL, vector BLOB, model TEXT, UNIQUE(project,path));
+
+-- Automatic indexing is separate from manually supplied full vectors. Each
+-- project owns its bindings. Only exact inputs share a physical vector.
+CREATE TABLE IF NOT EXISTS code_scope(
+ id INTEGER PRIMARY KEY, project TEXT NOT NULL UNIQUE,
+ repository BLOB NOT NULL, namespace BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS code_vector(
+ id INTEGER PRIMARY KEY, key BLOB NOT NULL UNIQUE, vector BLOB);
+CREATE TABLE IF NOT EXISTS code_ref(
+ -- Never recycle an identity that a worker might still be encoding.
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ scope INTEGER NOT NULL REFERENCES code_scope ON DELETE CASCADE,
+ input INTEGER REFERENCES code_vector,
+ symbol INTEGER REFERENCES code_symbol ON DELETE CASCADE,
+ module INTEGER REFERENCES code_module ON DELETE CASCADE,
+ chunk INTEGER REFERENCES code_chunk ON DELETE CASCADE,
+ wanted INTEGER NOT NULL DEFAULT 0,
+ CHECK((symbol IS NOT NULL)+(module IS NOT NULL)+(chunk IS NOT NULL)=1));
+CREATE UNIQUE INDEX IF NOT EXISTS brief_ref ON code_ref(symbol) WHERE symbol IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS module_ref ON code_ref(module) WHERE module IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS body_ref ON code_ref(chunk) WHERE chunk IS NOT NULL;
+CREATE INDEX IF NOT EXISTS code_ref_scope ON code_ref(scope,input,symbol,chunk);
+CREATE INDEX IF NOT EXISTS code_ref_input ON code_ref(input);
+CREATE INDEX IF NOT EXISTS code_requests ON code_ref(scope) WHERE wanted=1;
+
+-- Changes for long-lived readers. There is at most one cursor per live
+-- vector. Rebinding replaces the project token, while filling empty slots
+-- only advances the cursor. A wanted flag alone changes neither.
+CREATE TABLE IF NOT EXISTS code_revision(
+ scope INTEGER PRIMARY KEY REFERENCES code_scope ON DELETE CASCADE,
+ token BLOB NOT NULL DEFAULT (randomblob(16)));
+CREATE TABLE IF NOT EXISTS code_filled(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ input INTEGER NOT NULL UNIQUE REFERENCES code_vector ON DELETE CASCADE);
+CREATE TRIGGER IF NOT EXISTS reset_on_unbind AFTER DELETE ON code_ref BEGIN
+ DELETE FROM code_revision WHERE scope=old.scope;
+END;
+CREATE TRIGGER IF NOT EXISTS reset_on_bind AFTER INSERT ON code_ref BEGIN
+ DELETE FROM code_revision WHERE scope=new.scope;
+END;
+CREATE TRIGGER IF NOT EXISTS record_vector_fill AFTER UPDATE OF vector ON code_vector
+ WHEN new.vector IS NOT NULL BEGIN
+ INSERT OR REPLACE INTO code_filled(input) VALUES(new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS reset_on_rewrite AFTER UPDATE OF vector ON code_vector
+ WHEN old.vector IS NOT NULL BEGIN
+ UPDATE code_revision SET token=randomblob(16)
+ WHERE scope IN (SELECT scope FROM code_ref WHERE input=new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS invalidate_module_ref AFTER UPDATE OF summary ON code_module
+ WHEN old.summary IS NOT new.summary BEGIN
+ DELETE FROM code_ref WHERE module=old.id;
+END;
+
+-- Defer GC until a changed file has reacquired its unchanged inputs. Only
+-- inspect released keys, never the entire vector store on every save.
+CREATE TABLE IF NOT EXISTS code_released(input INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS release_code_input AFTER DELETE ON code_ref
+ WHEN old.input IS NOT NULL BEGIN
+ INSERT OR IGNORE INTO code_released VALUES(old.input);
+END;

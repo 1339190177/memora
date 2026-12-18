@@ -5,10 +5,10 @@ use crate::{
     session::{SessionHit, SessionQuery},
 };
 use anyhow::{Result, ensure};
+#[cfg(feature = "local-model")]
+pub use memora_code::{AutoQueue, Batch, Priority, VectorProgress};
 use memora_code::{CodeIndex, Hint, Results};
 pub use memora_code::{Hit, Location, Report, TrackedTree};
-#[cfg(feature = "local-model")]
-pub use memora_code::{Priority, VectorProgress};
 use serde::Serialize;
 use std::collections::BTreeSet;
 

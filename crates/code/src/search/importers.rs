@@ -3,7 +3,7 @@
 use super::{CodeIndex, Dependency, Scores, verify};
 use anyhow::Result;
 use rusqlite::params;
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
 fn mentions(body: &str, binding: &str) -> bool {
     let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
@@ -20,7 +20,7 @@ impl CodeIndex<'_> {
         target: &str,
         score: f32,
         scores: &mut Scores,
-        verified: &mut HashMap<String, bool>,
+        verified: &mut super::Verified,
     ) -> Result<()> {
         // An ambiguous binding or wildcard cannot attribute a use to this
         // definition. Do not traverse re-exports or general file neighbours.

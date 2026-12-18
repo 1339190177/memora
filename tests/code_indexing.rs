@@ -234,26 +234,6 @@ fn priority_queue_retries_without_sending_unrelated_or_sensitive_chunks() -> Res
 #[cfg(feature = "web")]
 #[test]
 fn an_edit_during_inference_cannot_attach_a_vector_to_a_recycled_row_id() -> Result<()> {
-    use memora::embedding::{self, DIM, MODEL};
-    use std::time::Duration;
-
-    fn encode(texts: &[&str]) -> Result<Vec<embedding::Unit>> {
-        let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
-        let port = server.server_addr().to_ip().unwrap().port();
-        let data = (0..texts.len())
-            .map(|i| serde_json::json!({"index": i, "embedding": vec![1; DIM]}))
-            .collect::<Vec<_>>();
-        let body = serde_json::json!({"model": MODEL, "data": data}).to_string();
-        let responder = std::thread::spawn(move || -> Result<()> {
-            let req = server.recv_timeout(Duration::from_secs(3))?.unwrap();
-            req.respond(tiny_http::Response::from_string(body))?;
-            Ok(())
-        });
-        let result = embedding::encode(&embedding::client(3), port, texts);
-        responder.join().unwrap()?;
-        result
-    }
-
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
     git(&root, &["init", "-q"]);
@@ -296,5 +276,367 @@ fn an_edit_during_inference_cannot_attach_a_vector_to_a_recycled_row_id() -> Res
     }
     let progress = fresh.progress();
     assert_eq!((progress.chunk_vectors, progress.module_vectors), (2, 2));
+    Ok(())
+}
+
+#[test]
+fn ignore_rules_hide_force_added_sources_before_and_after_refresh() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir(root.join("src"))?;
+    fs::write(root.join("src/private.rs"), "fn restricted_token() {}\n")?;
+    fs::write(root.join("src/public.rs"), "fn exposed_name() {}\n")?;
+    fs::write(root.join("src/untracked.rs"), "fn invisible() {}\n")?;
+    fs::write(root.join("build.rs"), "fn important_build_step() {}\n")?;
+    fs::write(root.join("ignored.rs"), "fn excluded_by_info() {}\n")?;
+    fs::write(root.join(".git/info/exclude"), "ignored.rs\n")?;
+    fs::write(
+        root.join("src/.gitignore"),
+        "*.rs\n!public.rs\n!untracked.rs\n",
+    )?;
+    git(
+        &root,
+        &[
+            "add",
+            "-f",
+            "src/private.rs",
+            "src/public.rs",
+            "build.rs",
+            "ignored.rs",
+        ],
+    );
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let find = |q| index.search(q, 8, false, &[]);
+    let hit = find("exposed_name")?;
+    assert!(hit.literal_only);
+    assert_eq!(hit.hits[0].location.kind, "text");
+    for query in ["invisible", "restricted_token", "excluded_by_info"] {
+        assert!(find(query)?.hits.is_empty());
+    }
+    assert_eq!(index.refresh()?.updated, 2);
+    assert!(!find("important_build_step")?.literal_only);
+    assert!(find("restricted_token")?.hits.is_empty());
+    fs::write(root.join("src/.gitignore"), "public.rs\n")?;
+    assert!(find("exposed_name")?.hits.is_empty());
+    let updated = index.refresh()?;
+    assert_eq!(
+        (updated.updated, updated.removed, updated.reused),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        find("restricted_token")?.hits[0].location.path,
+        "src/private.rs"
+    );
+    assert!(find("invisible")?.hits.is_empty());
+    Ok(())
+}
+
+#[cfg(feature = "web")]
+fn serve_once(count: usize) -> Result<(u16, std::thread::JoinHandle<Result<()>>)> {
+    use memora::embedding::{DIM, MODEL};
+    use std::time::Duration;
+    let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
+    let port = server.server_addr().to_ip().unwrap().port();
+    let data = (0..count)
+        .map(|i| serde_json::json!({"index": i, "embedding": vec![1; DIM]}))
+        .collect::<Vec<_>>();
+    let body = serde_json::json!({"model": MODEL, "data": data}).to_string();
+    let responder = std::thread::spawn(move || -> Result<()> {
+        let req = server.recv_timeout(Duration::from_secs(3))?.unwrap();
+        req.respond(tiny_http::Response::from_string(body))?;
+        Ok(())
+    });
+    Ok((port, responder))
+}
+
+#[cfg(feature = "web")]
+fn encode(texts: &[&str]) -> Result<Vec<memora::embedding::Unit>> {
+    use memora::embedding;
+    let (port, responder) = serve_once(texts.len())?;
+    let result = embedding::encode(&embedding::client(3), port, texts);
+    responder.join().unwrap()?;
+    result
+}
+
+#[cfg(feature = "web")]
+#[test]
+fn automatic_cache_is_scoped_to_git_weights_and_representation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let root = home.join("main");
+    let linked = home.join("linked");
+    let other = home.join("other");
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("a.rs"),
+        "fn first() { compute(); }\nfn second() {}\n",
+    )?;
+    git(&root, &["add", "a.rs"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "example",
+        ],
+    );
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    git(&home, &["clone", "-q", "main", "other"]);
+    let db = home.join("index.sqlite");
+    let bind = |project: &Path, weights: u8| -> Result<(Center, usize)> {
+        let center = Center::open(&db, project)?;
+        let engine = center.engine();
+        let index = engine.code_index();
+        let tree = TrackedTree::read(center.project())?;
+        index.refresh_tree(&tree, |_, _| Ok(()))?;
+        let count = index.bind_worktree(&tree, &[weights; 32], || Ok(()))?;
+        Ok((center, count))
+    };
+    let (a, hits) = bind(&root, 1)?;
+    assert_eq!(hits, 0);
+    let engine = a.engine();
+    let index = engine.code_index();
+    let mut queue = index.automatic_queue(&[], &[])?;
+    while let Some(batch) = queue.take(false, 32, 3000)? {
+        let texts = batch.texts();
+        assert!(!texts.iter().any(|s| s.contains("compute();")));
+        let vectors = encode(&texts)?;
+        queue.commit(batch, vectors)?;
+    }
+    let progress = queue.progress();
+    assert_eq!(
+        (
+            progress.symbol_vectors,
+            progress.module_vectors,
+            progress.chunk_vectors
+        ),
+        (2, 1, 0)
+    );
+    let (b, hits) = bind(&linked, 1)?;
+    assert_eq!(hits, 3);
+    assert!(
+        b.engine()
+            .code_index()
+            .automatic_queue(&[], &[])?
+            .priority()
+            .is_none()
+    );
+    assert_eq!(bind(&other, 1)?.1, 0);
+    assert_eq!(bind(&linked, 2)?.1, 0);
+    assert_eq!(bind(&linked, 1)?.1, 3);
+    fs::write(
+        linked.join("a.rs"),
+        "\nfn first() { different(); }\nfn second() {}\n",
+    )?;
+    let report = b.engine().code_index().refresh()?;
+    assert_eq!(report.cache_hits, 1);
+    assert_eq!(
+        b.engine()
+            .code_index()
+            .search("second", 1, false, &[])?
+            .hits[0]
+            .location
+            .start,
+        3
+    );
+    assert_eq!(
+        index.search("second", 1, false, &[])?.hits[0]
+            .location
+            .start,
+        2
+    );
+    fs::write(linked.join(".gitignore"), "a.rs\n")?;
+    assert_eq!(b.engine().code_index().refresh()?.removed, 1);
+    assert!(
+        b.engine()
+            .code_index()
+            .automatic_queue(&[], &[])?
+            .priority()
+            .is_none()
+    );
+    assert_eq!(
+        index.automatic_queue(&[], &[])?.progress().symbol_vectors,
+        2
+    );
+    assert_eq!(
+        a.connection().query_row(
+            "SELECT count(*) FROM code_vector WHERE vector IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        3
+    );
+    Ok(())
+}
+
+#[cfg(feature = "web")]
+#[test]
+fn demand_is_durable_bounded_and_cannot_overwrite_a_new_binding() -> Result<()> {
+    use memora::code::Priority;
+    let home = tempfile::tempdir()?;
+    let root = home.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let file = root.join("code.rs");
+    fs::write(&file, "fn choose() { old_call(); }\nfn stable() {}\n")?;
+    fs::write(root.join("ghp_private.rs"), "fn filtered(){}")?;
+    git(&root, &["add", "code.rs", "ghp_private.rs"]);
+    let db = root.join("index.sqlite");
+    let center = Center::open(&db, &root)?;
+    let other = Center::open(&db, &root)?;
+    let engine = center.engine();
+    let index = engine.code_index();
+    let tree = TrackedTree::read(center.project())?;
+    index.refresh()?;
+    index.bind_worktree(&tree, &[4; 32], || Ok(()))?;
+    let mut bulk = index.automatic_queue(&[], &[])?;
+    let work = bulk.take(false, 32, 3000)?.unwrap();
+    let input = work.texts();
+    assert_eq!(input.len(), 1);
+    assert!(!input[0].contains("old_call();"));
+    let vectors = encode(&input)?;
+    bulk.commit(work, vectors)?;
+    assert_eq!(bulk.progress().skipped, 2);
+    let sql = center.connection();
+    let ask = || {
+        sql.execute(
+            "UPDATE code_ref SET wanted=1 WHERE chunk IN
+        (SELECT id FROM code_chunk WHERE body LIKE 'fn choose%')",
+            [],
+        )
+    };
+    assert_eq!(ask()?, 1);
+    bulk.poll_requests()?;
+    assert_eq!(bulk.priority(), Some(Priority::Demand));
+    assert!(bulk.take(true, 32, 3000)?.is_none());
+    let mut queue = index.automatic_queue(&[], &[])?;
+    let body = queue.take(false, 32, 3000)?.unwrap();
+    assert_eq!(body.priority(), Priority::Demand);
+    assert!(body.texts()[0].contains("old_call();"));
+    queue.retry(body);
+    queue.poll_requests()?;
+    assert_eq!(queue.progress().pending_chunks, 1);
+    let batch = queue.take(false, 32, 3000)?.unwrap();
+    let vectors = encode(&batch.texts())?;
+    fs::write(&file, "fn choose() { new_call(); }\nfn stable() {}\n")?;
+    other.engine().code_index().refresh()?;
+    assert!(queue.commit(batch, vectors).is_err());
+    let mut fresh = index.automatic_queue(&[], &[])?;
+    assert_eq!(fresh.progress().pending_chunks, 0);
+    ask()?;
+    fresh.poll_requests()?;
+    let batch = fresh.take(false, 32, 3000)?.unwrap();
+    assert!(batch.texts()[0].contains("new_call();"));
+    let vectors = encode(&batch.texts())?;
+    fresh.commit(batch, vectors)?;
+    assert_eq!(
+        (
+            fresh.progress().chunk_vectors,
+            fresh.progress().pending_chunks
+        ),
+        (1, 0)
+    );
+    assert_eq!(
+        sql.query_row(
+            "SELECT count(*) FROM code_vector v WHERE NOT EXISTS
+        (SELECT 1 FROM code_ref WHERE input=v.id)",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    Ok(())
+}
+
+#[cfg(feature = "web")]
+#[test]
+fn only_successful_hybrid_hits_enqueue_the_first_eight_passages() -> Result<()> {
+    use memora::{ContextEngine, code::Priority};
+    use memora_memory::models::Settings;
+    let home = tempfile::tempdir()?;
+    let root = home.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("code.rs"),
+        (0..12)
+            .map(|i| format!("fn compute_{i}() {{ run(); }}\n"))
+            .collect::<String>(),
+    )?;
+    git(&root, &["add", "code.rs"]);
+    let db = root.join("index.sqlite");
+    let center = Center::open(&db, &root)?;
+    let engine = center.engine();
+    let index = engine.code_index();
+    let tree = TrackedTree::read(center.project())?;
+    index.refresh()?;
+    index.bind_worktree(&tree, &[3; 32], || Ok(()))?;
+    let mut bulk = index.automatic_queue(&[], &[])?;
+    while let Some(batch) = bulk.take(false, 32, 3000)? {
+        let vectors = encode(&batch.texts())?;
+        bulk.commit(batch, vectors)?;
+    }
+    let pending =
+        || -> Result<usize> { Ok(index.automatic_queue(&[], &[])?.progress().pending_chunks) };
+    assert!(!index.search("compute", 12, false, &[])?.semantic);
+    assert_eq!(pending()?, 0);
+    let run = |conn: &rusqlite::Connection| -> Result<()> {
+        let engine = ContextEngine::new(conn, center.project());
+        let idx = engine.code_index();
+        let (embedding, server) = serve_once(1)?;
+        Settings {
+            embedding,
+            ..Settings::default()
+        }
+        .save(center.connection())?;
+        let result = idx.search("compute", 12, true, &[])?;
+        server.join().unwrap()?;
+        assert!(result.semantic);
+        assert_eq!(result.hits.len(), 12);
+        Ok(())
+    };
+    let ro =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    run(&ro)?;
+    assert_eq!(pending()?, 0);
+    run(center.connection())?;
+    assert_eq!(pending()?, 8);
+    run(center.connection())?;
+    assert_eq!(pending()?, 8);
+    let resumed = Center::open(&db, &root)?;
+    let engine = resumed.engine();
+    let other = engine.code_index();
+    let mut queue = other.automatic_queue(&[], &[])?;
+    assert_eq!(queue.priority(), Some(Priority::Demand));
+    assert!(queue.take(true, 32, 3000)?.is_none());
+    let first = queue.take(false, 32, 3000)?.unwrap();
+    assert_eq!(first.texts().len(), 8);
+    queue.retry(first);
+    let retry = queue.take(false, 32, 3000)?.unwrap();
+    assert_eq!(retry.texts().len(), 8);
+    let vectors = encode(&retry.texts())?;
+    queue.commit(retry, vectors)?;
+    assert_eq!(pending()?, 0);
+    assert_eq!(queue.progress().chunk_vectors, 8);
+    run(center.connection())?;
+    assert_eq!(pending()?, 0);
     Ok(())
 }

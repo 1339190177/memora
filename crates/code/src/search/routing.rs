@@ -30,15 +30,20 @@ impl CodeIndex<'_> {
         &self,
         q: &memora_memory::embedding::Unit,
         ranks: &HashMap<i64, usize>,
-        verified: &mut HashMap<String, bool>,
+        verified: &mut super::Verified,
     ) -> Result<Routes> {
         use crate::modules::meaningful;
         use std::{collections::BTreeMap, path::Path};
         let mut modules = Vec::new();
         let mut df = HashMap::<String, usize>::new();
-        let mut stmt = self.db.prepare(
-            "SELECT path,summary,vector FROM code_module WHERE project=? AND model=? ORDER BY path",
-        )?;
+        let mut stmt = self.db.prepare(if self.automatic()? {
+            "SELECT m.path,m.summary,coalesce(v.vector,CASE WHEN m.model=?2 THEN m.vector END)
+             FROM code_module m LEFT JOIN code_ref r ON r.module=m.id
+             LEFT JOIN code_vector v ON v.id=r.input WHERE m.project=?1
+             AND (v.vector IS NOT NULL OR m.model=?2) ORDER BY m.path"
+        } else {
+            "SELECT path,summary,vector FROM code_module WHERE project=? AND model=? ORDER BY path"
+        })?;
         let mut rows = stmt.query(params![self.project, memora_memory::embedding::MODEL])?;
         while let Some(row) = rows.next()? {
             if let Some(s) = q.similarity(row.get_ref(2)?.as_blob()?) {

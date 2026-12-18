@@ -12,17 +12,19 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 const MAX_BATCH: usize = 8;
 
-fn chunk_input(path: &str, name: &str, prefix: &str, body: &str) -> String {
+pub(super) fn chunk_input(path: &str, name: &str, prefix: &str, body: &str) -> String {
     format!("{path} {name}\n{prefix}\n{body}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
+    Demand,
     Changed,
     Recent,
     Overview,
     Modules,
+    Brief,
     Remaining,
 }
 
@@ -33,6 +35,9 @@ pub struct VectorProgress {
     pub chunk_vectors: usize,
     pub module_vectors: usize,
     pub skipped: usize,
+    pub symbol_vectors: usize,
+    pub covered_symbols: usize,
+    pub pending_chunks: usize,
 }
 
 #[derive(Clone, Copy, Debug)]

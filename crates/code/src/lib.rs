@@ -1,9 +1,13 @@
 //! Project-bound Git working tree index. Independent of memory imports.
+#[cfg(feature = "local-model")]
+mod automatic;
 mod chunk;
 mod graph;
 mod imports;
 mod modules;
 mod parse;
+mod profile;
+pub use profile::IndexTimer;
 mod resolve;
 mod search;
 mod tree;
@@ -11,6 +15,8 @@ pub use tree::TrackedTree;
 #[cfg(feature = "local-model")]
 mod vectors;
 use anyhow::{Result, ensure};
+#[cfg(feature = "local-model")]
+pub use automatic::{AutoQueue, Batch};
 use rusqlite::{Connection, params};
 pub use search::{Dependencies, Dependency, Expansion, Hint, Hit, Location, Reference, Results};
 use serde::Serialize;
@@ -31,6 +37,7 @@ pub struct Report {
     pub embedded: usize,
     /// Vectors retained when replacing changed files (excludes unchanged files).
     pub reused_vectors: usize,
+    pub cache_hits: usize,
     #[serde(skip)]
     pub changed_paths: Vec<String>,
     pub modules: usize,
@@ -156,6 +163,13 @@ impl<'a> CodeIndex<'a> {
         }
         progress(total, total)?;
         report.modules = self.refresh_modules(report.updated > 0 || report.removed > 0)?;
+        #[cfg(feature = "local-model")]
+        {
+            report.cache_hits =
+                self.refresh_bindings(tree, report.updated > 0 || report.removed > 0, || {
+                    progress(total, total)
+                })?;
+        }
         report.linked_imports = tx.query_row(
             "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
              WHERE f.project=? AND i.target IS NOT NULL",
