@@ -65,7 +65,7 @@ impl VectorCache {
         let dots = multiply(&matrix.vectors, q.values());
         timer.lap("matrix.dot", dots.len());
         for (&(symbol, chunk), sim) in matrix.rows.iter().zip(dots) {
-            if sim.is_finite() && sim >= 0.3 {
+            if sim.is_finite() && sim >= 0.3 && (!index.refine || chunk.is_none()) {
                 merge_score(scores, symbol, chunk, sim.min(1.0));
             }
         }

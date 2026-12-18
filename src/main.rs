@@ -70,6 +70,9 @@ enum Command {
         /// Disable code vector search.
         #[arg(long)]
         lexical: bool,
+        /// Experimental. Wait up to 600 ms for up to 16 body vectors from the active workbench.
+        #[arg(long,conflicts_with_all=["lexical","rerank"])]
+        refine: bool,
         /// Disable call and reverse import expansion while keeping caller and callee links.
         #[arg(long)]
         no_expand: bool,
@@ -257,6 +260,7 @@ fn main() -> Result<()> {
             limit,
             history,
             lexical,
+            refine,
             no_expand,
             modules,
             rerank,
@@ -269,7 +273,9 @@ fn main() -> Result<()> {
                 expand: !no_expand,
                 modules,
             };
-            output(if let Some(mode) = rerank {
+            output(if refine {
+                engine.code_refined(&query, options, t)?
+            } else if let Some(mode) = rerank {
                 let policy = match mode {
                     RerankMode::Always => memora::code::RerankPolicy::Always,
                     RerankMode::Auto => memora::code::RerankPolicy::Auto,

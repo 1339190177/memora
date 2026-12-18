@@ -62,6 +62,8 @@ pub struct CodeIndex<'a> {
     #[cfg(feature = "local-model")]
     cache: Option<&'a VectorCache>,
     #[cfg(feature = "local-model")]
+    refine: bool,
+    #[cfg(feature = "local-model")]
     encoder: Option<&'a QueryEncoder<'a>>,
 }
 
@@ -98,6 +100,8 @@ impl<'a> CodeIndex<'a> {
             #[cfg(feature = "local-model")]
             cache: None,
             #[cfg(feature = "local-model")]
+            refine: false,
+            #[cfg(feature = "local-model")]
             encoder: None,
         }
     }
@@ -111,6 +115,11 @@ impl<'a> CodeIndex<'a> {
     #[cfg(feature = "local-model")]
     pub fn with_query_encoder(mut self, encoder: &'a QueryEncoder<'a>) -> Self {
         self.encoder = Some(encoder);
+        self
+    }
+    #[cfg(feature = "local-model")]
+    pub fn with_refinement(mut self, enabled: bool) -> Self {
+        self.refine = enabled;
         self
     }
     pub fn with_expansion(mut self, enabled: bool) -> Self {

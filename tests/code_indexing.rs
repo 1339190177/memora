@@ -704,6 +704,69 @@ fn cached_matrix_applies_new_bodies_and_forgets_rebound_projects() -> Result<()>
     Ok(())
 }
 
+#[cfg(feature = "web")]
+#[test]
+fn refinement_goes_past_eight_and_shares_the_completed_body_set() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    for i in 0..20 {
+        fs::write(
+            root.join(format!("area{i}.rs")),
+            format!("fn compute_{i}() {{ run(); }}"),
+        )?;
+    }
+    git(&root, &["add", "."]);
+    let db = root.join("index.sqlite");
+    let center = Center::open(&db, &root)?;
+    let engine = center.engine();
+    let encoder = |_: u16, text: &str| Ok(encode(&[text])?.remove(0));
+    let index = engine
+        .code_index()
+        .with_query_encoder(&encoder)
+        .with_refinement(true);
+    index.refresh()?;
+    index.bind_worktree(&TrackedTree::read(center.project())?, &[9; 32], || Ok(()))?;
+    let mut queue = index.automatic_queue(&[], &[])?;
+    while let Some(batch) = queue.take(false, 32, 3000)? {
+        let values = encode(&batch.texts())?;
+        queue.commit(batch, values)?;
+    }
+    let reader = || index.search("compute", 3, true, &[]);
+    let worker = std::thread::spawn(move || -> Result<usize> {
+        let other = Center::open(db, &root)?;
+        let engine = other.engine();
+        let index = engine.code_index();
+        let mut work = index.automatic_queue(&[], &[])?;
+        let start = std::time::Instant::now();
+        while work.priority().is_none() {
+            ensure!(
+                start.elapsed() < std::time::Duration::from_secs(3),
+                "missing body request"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            work.poll_requests()?;
+        }
+        while let Some(batch) = work.take(false, 32, 3000)? {
+            let values = encode(&batch.texts())?;
+            work.commit(batch, values)?;
+        }
+        Ok(work.progress().chunk_vectors)
+    });
+    let result = reader()?;
+    assert_eq!(worker.join().unwrap()?, 16);
+    assert_eq!(result.hits.len(), 3);
+    assert_eq!(
+        serde_json::to_string(&result)?,
+        serde_json::to_string(&reader()?)?
+    );
+    assert_eq!(
+        index.automatic_queue(&[], &[])?.progress().pending_chunks,
+        0
+    );
+    Ok(())
+}
+
 #[test]
 fn blob_reuse_tracks_language_working_bytes_and_extractor_version() -> Result<()> {
     let tmp = tempfile::tempdir()?;

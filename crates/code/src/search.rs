@@ -5,6 +5,8 @@ mod matrix;
 #[cfg(feature = "local-model")]
 pub use matrix::VectorCache;
 mod recall;
+#[cfg(feature = "local-model")]
+mod refine;
 mod routing;
 mod substring;
 use super::{CodeIndex, digest, read};
@@ -258,7 +260,9 @@ impl CodeIndex<'_> {
              CROSS JOIN code_vector v ON v.id=r.input CROSS JOIN code_chunk c ON c.id=r.chunk
              WHERE r.scope=(SELECT id FROM code_scope WHERE project=?1)
                AND r.chunk IS NOT NULL AND v.vector IS NOT NULL";
-        let sql = if automatic {
+        let sql = if automatic && self.refine {
+            format!("{brief} UNION ALL {manual}")
+        } else if automatic {
             format!("{brief} UNION ALL {body} UNION ALL {manual}")
         } else {
             manual.into()
@@ -630,7 +634,15 @@ impl CodeIndex<'_> {
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
             FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=? AND s.id=?",
         )?;
-        let demand = if automatic && semantic {
+        #[cfg(feature = "local-model")]
+        let refine =
+            automatic && semantic && self.refine && !ranked.iter().any(|(_, _, c)| c.exact);
+        #[cfg(not(feature = "local-model"))]
+        let refine = false;
+        let width = if refine { limit.max(48) } else { limit };
+        let demand = if refine {
+            "(SELECT r.id FROM code_ref r WHERE r.chunk=c.id AND r.input IS NOT NULL AND c.vector IS NULL)"
+        } else if automatic && semantic {
             "(SELECT r.id FROM code_ref r JOIN code_vector v ON v.id=r.input
                WHERE r.chunk=c.id AND r.wanted=0 AND v.vector IS NULL AND c.vector IS NULL)"
         } else {
@@ -641,6 +653,7 @@ impl CodeIndex<'_> {
             ORDER BY (?2 BETWEEN first_line AND last_line) DESC,(id=?3) DESC, id LIMIT 1"
         ))?;
         let mut requests = Vec::new();
+        let mut refs = Vec::new();
         let root = Path::new(self.project);
         let mut hits = Vec::new();
         for (_, id, c) in ranked {
@@ -681,7 +694,9 @@ impl CodeIndex<'_> {
                         r.get::<_, Option<i64>>(3)?,
                     ))
                 })?;
-            if hits.len() < 8
+            if refine {
+                refs.push(request);
+            } else if hits.len() < 8
                 && let Some(id) = request
             {
                 requests.push(id);
@@ -702,11 +717,28 @@ impl CodeIndex<'_> {
                 similarity: c.similarity,
                 references: c.references,
             });
-            if hits.len() == limit {
+            if hits.len() == width {
                 break;
             }
         }
         timer.lap("search.results", hits.len());
+        #[cfg(feature = "local-model")]
+        if refine && let Some(q) = &vector {
+            let _ = self.refine_hits(&mut hits, &refs, q);
+            hits.truncate(limit);
+            let allowed = visible(self.project)?
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>();
+            for (path, hash) in &verified.checked {
+                if let Some(hash) = hash {
+                    ensure!(
+                        allowed.contains(path)
+                            && read(root, path)?.is_some_and(|src| digest(&src) == *hash),
+                        "source changed during refinement"
+                    );
+                }
+            }
+        }
         if !requests.is_empty() {
             // Inference and its scheduling must never block the foreground.
             let _ = self.request_bodies(&requests);

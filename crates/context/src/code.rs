@@ -64,6 +64,21 @@ impl ContextEngine<'_> {
         options: CodeOptions,
         now: i64,
     ) -> Result<CodeContext> {
+        self.code_internal(query, options, now, false)
+    }
+
+    #[cfg(feature = "local-model")]
+    pub fn code_refined(&self, query: &str, options: CodeOptions, now: i64) -> Result<CodeContext> {
+        self.code_internal(query, options, now, true)
+    }
+
+    fn code_internal(
+        &self,
+        query: &str,
+        options: CodeOptions,
+        now: i64,
+        _refine: bool,
+    ) -> Result<CodeContext> {
         let CodeOptions {
             limit,
             semantic,
@@ -123,11 +138,13 @@ impl ContextEngine<'_> {
                 hit
             })
             .collect();
-        let results = self
+        let index = self
             .code_index()
             .with_expansion(expand)
-            .with_modules(modules)
-            .search(query, limit, semantic, &hints)?;
+            .with_modules(modules);
+        #[cfg(feature = "local-model")]
+        let index = index.with_refinement(_refine);
+        let results = index.search(query, limit, semantic, &hints)?;
         Ok(CodeContext {
             results,
             history,
