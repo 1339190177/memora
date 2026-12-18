@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "memora-laya"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[features]
+metal = ["laya-model/metal"]
+
+[dependencies]
+anyhow = "1"
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+tiny_http = "0.12"
+laya-model = {git = "https://github.com/pilotspace/laya-codex", rev = "39e9739baa3e699a3ddb9f374fff227cdfe4d624"}

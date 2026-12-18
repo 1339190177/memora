@@ -860,3 +860,39 @@ fn bilingual_search_pins_the_original_and_rechecks_visibility() -> Result<()> {
     assert!(index.bilingual(first, english, 12).is_err());
     Ok(())
 }
+
+#[cfg(feature = "local-model")]
+#[test]
+fn gar_uses_verified_edges_and_rejects_a_changed_snapshot() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let file = root.join("src.rs");
+    fs::write(
+        &file,
+        "fn entry() { leaf(); other(); }\nfn leaf() {}\nfn other() {}\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let mut hits = index.search("entry", 1, false, &[])?;
+    assert_eq!(hits.hits.len(), 1);
+    let next = index.frontier(&mut hits, &[0, 0], 1)?;
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].expanded_from.as_ref().unwrap().direction, "callee");
+    assert_eq!(next[0].expanded_from.as_ref().unwrap().call_line, 1);
+    assert!(next[0].location.call_line.is_none());
+    assert!(next[0].callers.iter().any(|h| h.name == "entry"));
+    let both = index.frontier(&mut hits, &[0, 0], 6)?;
+    assert_eq!(both.len(), 2);
+    hits.hits.extend(both);
+    assert!(index.frontier(&mut hits, &[0], 6)?.is_empty());
+    index.recheck_results(&hits)?;
+    fs::write(file, "fn entry() {}")?;
+    assert!(index.recheck_results(&hits).is_err());
+    hits.hits.truncate(1);
+    assert!(index.frontier(&mut hits, &[0], 6).is_err());
+    Ok(())
+}

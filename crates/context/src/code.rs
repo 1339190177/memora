@@ -13,6 +13,8 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 #[cfg(feature = "local-model")]
+mod decision;
+#[cfg(feature = "local-model")]
 mod rank;
 #[cfg(feature = "local-model")]
 pub use rank::{Ranking, RerankPolicy};

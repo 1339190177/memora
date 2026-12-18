@@ -1,0 +1,40 @@
+When reading an Artifact Snapshot, where is the Artifact's SHA-256 checked against the computed value?
+将金额格式化为字符串时，如果数值大于或等于 100.0，在哪里将它四舍五入到最接近的整数？
+When computing the cost of Myst text content, which logic handles '{name}' placeholders in the text?
+当一个回合已关闭并发生失败时，哪里确保延迟到达的进程事实仍归原回合所有，不能消耗另一个回合的响应，也不能打断该回合中正在进行的恢复？
+Where is selected updated when bulkResults contains items?
+当页面视图出现错误时，在哪里处理原生面板元素的错误？
+When calculating the agent score, which part computes the score for each conflict?
+当飞行的着陆状态为 'fly' 且目标可着陆时，在哪里实现从当前位置起飞后切换到新目标并将着陆状态更新为 'fade' 的行为？
+Where is the value of key determined from the contents of the settingsPath file?
+在哪里将分子中的原子数限制为 512，将化学键数限制为 1024？
+When validating the Bot channel, which feature checks that appId and tenantId conform to UUID format?
+当主题或语言环境变化，或者 MCP 展开或折叠时，在哪里用新的上下文更新页面？
+In the block UI, when the task status is Trying and there are more than zero blocks, which block gets a special background color and animation?
+当读取的字节数超过指定限制，表现为返回的向量长度大于限制时，在哪里实现了缓冲区溢出的错误处理？
+Where is the logic that dynamically adjusts the status information depending on whether a Windows UIA session is available?
+如果 'tool_call' 字段与更新中的 'toolCallId' 不匹配，或者 'server' 为空，或者 'generation' 为 0，或者 'resource_uri' 不以 'ui://' 开头，在哪里实现返回 None 的行为？
+When processing color values, where is the original color value converted to lowercase?
+如果输入中存在 'analyzeNewVersions' 字段，它不是布尔值且其值不是 False 或 None，在哪里抛出 ValueError？
+In the constructor, where is it decided how to combine the values when there are two of them?
+知识对象包含有主语和宾语的断言，在哪里实现了目录条目先按标签排序，再按键的种类（宾语或主语）排序？
+In the business context of discovering a process's children, which logic handles traversing and storing the child processes?
+当多个线程或进程并发访问市场存储，需要加锁以防止市场数据损坏或不一致时，在哪里实现了对市场存储加锁的可观察副作用？
+In the following scenario, when are Unix launchers created?
+在哪里捕获并处理 'pero:chat:command' 分支中 options.command(command) 调用的错误？
+Where are data-notebook-template-origin attribute values exceeding 2 megabytes handled?
+在哪里实现点击 'icon-theme' 选择按钮时显示下拉菜单，并根据已安装的图标主题和当前选中的主题（如果有）动态填充菜单项？
+Where does clicking a PDF page trigger a request?
+在 Mac 平台运行时，在哪里将按键绑定到操作，这一行为有哪些可观察的条件或副作用？
+Where are actions and observations on user-authorized Web tabs implemented? What happens when a user opens a new tab in a session?
+在哪里实现通知上下文这一行为的可观察条件或副作用？
+When creating a new state, what behavior is triggered once at the current time?
+在给出的与 UI 组件渲染相关的代码片段中，在哪里根据条件改变文字颜色，涉及什么功能，有哪些可观察的条件或副作用？
+When validating ArtifactProvenance, which condition throws the error 'The execution outcome conflicts with its process observation'?
+在哪里检查 pairing.expiresAt 是否位于 PAIR_LIFETIME_MS 范围内，涉及什么功能，什么可观察条件或副作用表明发生了这一行为？
+Where does clicking a Button update the identity state to 'completed' or 'in_progress' and trigger the onChange callback?
+满足特定条件时，在哪里根据 [0, 1] 范围内的给定值 k 动态调整容器元素的不透明度，触发这一行为的相关功能或可观察条件是什么？
+In the product card component, what behavior or condition causes the image size to change?
+主题存在且不为 null 或系统主题时，在哪里为根元素设置主题的配色方案？
+In the business context, where is the pop-up animation for the card determined?
+应用 UseCommand 后，如果状态保持不变且没有产生任何效果，在哪里实现了向命令列表添加命令的行为？

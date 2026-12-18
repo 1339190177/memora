@@ -1,4 +1,6 @@
 mod bilingual;
+#[cfg(feature = "local-model")]
+mod frontier;
 mod importers;
 mod literal;
 #[cfg(feature = "local-model")]

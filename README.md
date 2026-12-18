@@ -237,6 +237,8 @@ For a behavior question, try `memora code "Where does the app recover an interru
 
 Use `memora code "Where does the app recover an interrupted update?" --rerank=auto` to skip the chat call when the first hit has a clear embedding lead and no competing implementation with the same name. A skip returns `rerank.status = "confident"` with the cosine gap. Both modes use the same configured local chat model. See the [small-model and cross-repository evaluation](eval/cost/README.md).
 
+Experimental `--rerank=laya` scores the first 12 symbols with a local R2 server. `--rerank=gar` can score one more batch of call graph neighbors. Both reduced top-1 accuracy on Pero and remain opt-in. See [setup](tools/laya/README.md) and [bilingual results](eval/decision/README.md).
+
 Run `memora code-deps src/main.rs` with a project-relative file path to inspect resolved local imports and their reverse dependencies. Each binding includes the source line, local alias and target file. Reindex after module moves or changes to imports. Resolution is syntax-based and can miss dynamic imports and package aliases.
 
 ### Build the macOS app from source
