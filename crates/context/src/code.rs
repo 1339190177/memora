@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 #[cfg(feature = "local-model")]
-pub use memora_code::{AutoQueue, Batch, Priority, VectorProgress};
+pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
 use memora_code::{CodeIndex, Hint, Results};
 pub use memora_code::{Hit, Location, Report, TrackedTree};
 use serde::Serialize;

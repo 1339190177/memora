@@ -175,6 +175,9 @@ enum Command {
     Mcp {
         #[arg(long, default_value = "mcp")]
         agent: String,
+        /// Allow this client to search source excerpts in the selected Git project.
+        #[arg(long)]
+        code: bool,
     },
 }
 fn now() -> i64 {
@@ -364,6 +367,6 @@ fn main() -> Result<()> {
             output(center.consolidate_with_port(port, |i, n| eprintln!("Local inference {i}/{n}"))?)
         }
         Command::Reindex => center.reindex(),
-        Command::Mcp { agent } => mcp::serve(center, agent),
+        Command::Mcp { agent, code } => mcp::serve_with_code(center, agent, code),
     }
 }

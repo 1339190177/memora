@@ -641,6 +641,69 @@ fn only_successful_hybrid_hits_enqueue_the_first_eight_passages() -> Result<()> 
     Ok(())
 }
 
+#[cfg(feature = "web")]
+#[test]
+fn cached_matrix_applies_new_bodies_and_forgets_rebound_projects() -> Result<()> {
+    use memora::{code::VectorCache, embedding::Unit};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("main.rs"), "fn calculate() { run(); }")?;
+    git(&root, &["add", "main.rs"]);
+    let center = Center::open(root.join("test.sqlite"), &root)?;
+    let engine = center.engine();
+    let cache = VectorCache::default();
+    let encoder = |_: u16, text: &str| -> Result<Unit> {
+        assert!(!text.contains("ghp_"));
+        Ok(encode(&[text])?.remove(0))
+    };
+    let index = engine
+        .code_index()
+        .with_cache(&cache)
+        .with_query_encoder(&encoder);
+    index.refresh()?;
+    let tree = TrackedTree::read(center.project())?;
+    index.bind_worktree(&tree, &[1; 32], || Ok(()))?;
+    let mut queue = index.automatic_queue(&[], &[])?;
+    while let Some(batch) = queue.take(false, 32, 3000)? {
+        let values = encode(&batch.texts())?;
+        queue.commit(batch, values)?;
+    }
+    let sql = center.connection();
+    // The test query is a unit vector with all coordinates equal to 1/32.
+    let weak = (0..1024)
+        .flat_map(|n| {
+            if n < 768 {
+                (1.0f32 / 32.).to_le_bytes()
+            } else {
+                (-1.0f32 / 32.).to_le_bytes()
+            }
+        })
+        .collect::<Vec<u8>>();
+    sql.execute("UPDATE code_vector SET vector=? WHERE id IN (SELECT input FROM code_ref WHERE symbol IS NOT NULL)",[weak])?;
+    let lookup = || index.search("calculate", 1, true, &[]);
+    assert!(!index.search("ghp_probe", 1, true, &[])?.semantic);
+    assert_eq!(lookup()?.hits[0].similarity, Some(0.5));
+    queue.poll_requests()?;
+    let batch = queue.take(false, 32, 3000)?.unwrap();
+    let values = encode(&batch.texts())?;
+    queue.commit(batch, values)?;
+    assert_eq!(lookup()?.hits[0].similarity, Some(1.));
+    fs::write(root.join(".gitignore"), "main.rs\n")?;
+    assert!(lookup()?.hits.is_empty());
+    fs::write(root.join(".gitignore"), "")?;
+    fs::write(root.join("main.rs"), "fn other_symbol() {}")?;
+    assert!(lookup()?.hits.is_empty());
+    index.refresh()?;
+    index.bind_worktree(&TrackedTree::read(center.project())?, &[2; 32], || Ok(()))?;
+    assert!(!lookup()?.semantic);
+    assert_eq!(
+        sql.query_row("SELECT count(*) FROM memory", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
 #[test]
 fn blob_reuse_tracks_language_working_bytes_and_extractor_version() -> Result<()> {
     let tmp = tempfile::tempdir()?;

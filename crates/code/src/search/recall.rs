@@ -216,6 +216,7 @@ impl CodeIndex<'_> {
         scores: &mut Scores,
         ranks: &HashMap<i64, usize>,
         precise: bool,
+        confidence: f32,
     ) -> Result<()> {
         self.named_files(task, scores)?;
         // Re-rank the phrase shortlist by semantic relevance within that set.
@@ -249,8 +250,8 @@ impl CodeIndex<'_> {
                 c.passage.map_or(0., rr) * 0.20,
                 weight
                     * (c.anchor.map_or(0., rr) * 0.55
-                        + local.get(&id).map_or(0., |&r| 0.45 * rr(r))),
-                ranks.get(&id).map_or(0., |&r| 1.5 * rr(r)),
+                        + local.get(&id).map_or(0., |&r| 0.45 * confidence * rr(r))),
+                ranks.get(&id).map_or(0., |&r| 1.5 * confidence * rr(r)),
             ];
             c.score = if c.exact { 10. } else { 0. }
                 + c.boost * 2.5
@@ -262,11 +263,13 @@ impl CodeIndex<'_> {
                 shortlist.insert(id, evidence);
             }
         }
-        // Fetch metadata in one project-scoped batch, outside the vector scan.
+        // Visit the unique shortlist first. A project-first plan can probe
+        // every (file, candidate) pair even for a tiny list of identifiers.
         let ids = serde_json::to_string(&shortlist.keys().collect::<Vec<_>>())?;
         let mut stmt = self.db.prepare(
-            "SELECT s.id,f.id,f.path FROM code_symbol s JOIN code_file f ON f.id=s.file
-             WHERE s.id IN (SELECT value FROM json_each(?1)) AND f.project=?2",
+            "SELECT s.id,f.id,f.path FROM json_each(?1) a
+             CROSS JOIN code_symbol s ON s.id=a.value
+             CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2",
         )?;
         let mut files = HashMap::<i64, [f32; 4]>::new();
         let mut members = Vec::new();
@@ -275,6 +278,11 @@ impl CodeIndex<'_> {
             let id: i64 = row.get(0)?;
             let file: i64 = row.get(1)?;
             let path = row.get_ref(2)?.as_str()?;
+            // Keep hand-written declarations above generated bindings for a
+            // bare, exact identifier. A named path still wins explicitly.
+            if super::generated(path) && scores[&id].exact && !scores[&id].named {
+                scores.get_mut(&id).unwrap().score -= 2.;
+            }
             let evidence = shortlist[&id];
             let pool = files.entry(file).or_default();
             for (best, value) in pool.iter_mut().zip(evidence) {

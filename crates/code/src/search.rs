@@ -1,5 +1,9 @@
 mod importers;
 mod literal;
+#[cfg(feature = "local-model")]
+mod matrix;
+#[cfg(feature = "local-model")]
+pub use matrix::VectorCache;
 mod recall;
 mod routing;
 mod substring;
@@ -165,6 +169,29 @@ struct Candidate {
 }
 
 type Scores = HashMap<i64, Candidate>;
+#[cfg(feature = "local-model")]
+fn merge_score(scores: &mut Scores, symbol: i64, chunk: Option<i64>, sim: f32) {
+    let candidate = scores.entry(symbol).or_default();
+    if candidate.similarity.is_none_or(|best| {
+        sim > best
+            || (sim == best
+                && chunk.is_some_and(|id| candidate.semantic_chunk.is_none_or(|old| id < old)))
+    }) {
+        candidate.similarity = Some(sim);
+        candidate.semantic_chunk = chunk;
+    }
+}
+
+#[cfg(feature = "local-model")]
+type Pending<'a> = std::thread::ScopedJoinHandle<'a, Result<memora_memory::embedding::Unit>>;
+
+#[cfg(feature = "local-model")]
+fn prompt(task: &str) -> String {
+    format!(
+        "Instruct: Given a programming question, retrieve the source code that implements the requested behavior.\nQuery: {task}"
+    )
+}
+
 impl CodeIndex<'_> {
     // Pre-migration databases remain searchable until the first refresh.
     fn automatic(&self) -> Result<bool> {
@@ -179,29 +206,60 @@ impl CodeIndex<'_> {
         )?)
     }
 
+    fn request_bodies(&self, requests: &[i64]) -> Result<()> {
+        if !self.db.is_autocommit() || self.db.is_readonly(rusqlite::MAIN_DB)? {
+            return Ok(());
+        }
+        // Use a very short busy timeout without replacing the host connection's
+        // foreground busy handler. Never create a database or record the query.
+        let writer;
+        let db = if let Some(path) = self.db.path().filter(|p| !p.is_empty()) {
+            writer = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            )?;
+            writer.busy_timeout(std::time::Duration::from_millis(15))?;
+            &writer
+        } else {
+            self.db
+        };
+        db.execute(
+            "WITH current AS (SELECT id FROM code_scope WHERE project=?2)
+             UPDATE code_ref SET wanted=1
+             WHERE id IN (SELECT value FROM json_each(?1)
+                LIMIT max(0,256-(SELECT count(*) FROM code_ref
+                    WHERE scope=(SELECT id FROM current) AND wanted=1)))
+               AND scope=(SELECT id FROM current) AND wanted=0
+               AND EXISTS (SELECT 1 FROM code_vector v WHERE v.id=code_ref.input AND v.vector IS NULL)",
+            params![serde_json::to_string(requests)?, self.project])?;
+        Ok(())
+    }
+
     #[cfg(feature = "local-model")]
     fn semantic(
         &self,
         task: &str,
         scores: &mut Scores,
         automatic: bool,
-    ) -> Result<Option<memora_memory::embedding::Unit>> {
+        pending: Option<Pending<'_>>,
+    ) -> Result<Option<(memora_memory::embedding::Unit, f32)>> {
         use memora_memory::{embedding, models};
+        let mut timer = crate::IndexTimer::start();
         // Sorting here also sorts the vector BLOBs during the existence probe.
         // Resolve equal scores explicitly so a different query plan is harmless.
         let manual = "SELECT s.id,c.vector,c.id FROM code_chunk c
              JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON s.file=f.id
              WHERE f.project=?1 AND c.model=?2 AND c.vector IS NOT NULL";
-        let managed = "SELECT r.symbol,v.vector,NULL FROM code_ref r
+        let brief = "SELECT r.symbol,v.vector,NULL FROM code_ref r
              JOIN code_vector v ON v.id=r.input
              WHERE r.scope=(SELECT id FROM code_scope WHERE project=?1)
-               AND r.symbol IS NOT NULL AND v.vector IS NOT NULL
-             UNION ALL SELECT c.symbol,v.vector,c.id FROM code_ref r
-             JOIN code_chunk c ON c.id=r.chunk JOIN code_vector v ON v.id=r.input
+               AND r.symbol IS NOT NULL AND v.vector IS NOT NULL";
+        let body = "SELECT c.symbol,v.vector,c.id FROM code_ref r
+             CROSS JOIN code_vector v ON v.id=r.input CROSS JOIN code_chunk c ON c.id=r.chunk
              WHERE r.scope=(SELECT id FROM code_scope WHERE project=?1)
                AND r.chunk IS NOT NULL AND v.vector IS NOT NULL";
         let sql = if automatic {
-            format!("{managed} UNION ALL {manual}")
+            format!("{brief} UNION ALL {body} UNION ALL {manual}")
         } else {
             manual.into()
         };
@@ -210,35 +268,61 @@ impl CodeIndex<'_> {
         if memora_memory::sensitive(task) || !stmt.exists(args)? {
             return Ok(None);
         }
-        let text = format!(
-            "Instruct: Given a programming question, retrieve the source code that implements the requested behavior.\nQuery: {task}"
-        );
-        let q = embedding::encode(
-            &embedding::client(5),
-            models::Settings::read(self.db)?.embedding,
-            &[&text],
-        )?
-        .remove(0);
+        timer.lap("dense.probe", 1);
+        let q = if let Some(worker) = pending {
+            let unit = worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("query encoder stopped"))??;
+            timer.lap("dense.wait", 1);
+            unit
+        } else {
+            let port = models::Settings::read(self.db)?.embedding;
+            let text = prompt(task);
+            let unit = match self.encoder {
+                Some(encode) => encode(port, &text)?,
+                None => embedding::encode(&embedding::client(5), port, &[&text])?.remove(0),
+            };
+            timer.lap("dense.encode", 1);
+            unit
+        };
+        let mut briefs = 0;
+        if automatic && let Some(n) = self.cache.and_then(|cache| cache.scan(self, &q, scores)) {
+            briefs = n;
+            // Explicit full vectors without a content fingerprint stay local
+            // to the project and are never put in the shared matrix.
+            stmt = self.db.prepare(manual)?;
+        }
         let mut rows = stmt.query(args)?;
         while let Some(r) = rows.next()? {
+            briefs += usize::from(matches!(r.get_ref(2)?, rusqlite::types::ValueRef::Null));
             if let Some(s) = q.similarity(r.get_ref(1)?.as_blob()?)
                 && s >= 0.3
             {
-                let candidate = scores.entry(r.get(0)?).or_default();
-                let chunk = r.get::<_, Option<i64>>(2)?;
-                if candidate.similarity.is_none_or(|best| {
-                    s > best
-                        || (s == best
-                            && chunk.is_some_and(|id| {
-                                candidate.semantic_chunk.is_none_or(|old| id < old)
-                            }))
-                }) {
-                    candidate.similarity = Some(s);
-                    candidate.semantic_chunk = chunk;
-                }
+                merge_score(scores, r.get(0)?, r.get(2)?, s);
             }
         }
-        Ok(Some(q))
+        timer.lap("dense.scan", scores.len());
+        // A nearest neighbour among the first few scheduled files is weak
+        // evidence. Let semantic votes grow with coverage while preserving
+        // the full-project lexical ranking and graph during the initial build.
+        let weight = if automatic {
+            let total = self.db.query_row(
+                "SELECT count(*) FROM code_file f JOIN code_symbol s ON s.file=f.id
+                    WHERE f.project=?1",
+                [self.project],
+                |row| row.get::<_, i64>(0),
+            )? as usize;
+            if briefs < total && !self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol
+                    JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND c.model=?2 AND c.vector IS NOT NULL)",
+                args, |row| row.get::<_,bool>(0))? {
+                briefs as f32 / total as f32
+            } else { 1. }
+        } else {
+            1.
+        };
+        timer.lap("dense.coverage", briefs);
+        Ok(Some((q, weight)))
     }
 
     // Preserve identifier spelling before camel-case segmentation. A module
@@ -311,15 +395,128 @@ impl CodeIndex<'_> {
             !task.is_empty() && task.len() <= 4096 && (1..=50).contains(&limit),
             "expected a query (1..4096 bytes) and limit 1..50"
         );
-        let paths = visible(self.project)?;
+        // Overlap only the query embedding with Git and full-text retrieval.
+        // SQLite stays on the caller, and all results still pass live checks.
+        #[cfg(feature = "local-model")]
+        if let Some(encode) = self.encoder
+            && semantic
+            && !memora_memory::sensitive(task)
+            && self.has_index()?
+            && self.automatic()?
+            && self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM code_ref r JOIN code_vector v ON v.id=r.input
+                WHERE r.scope=(SELECT id FROM code_scope WHERE project=?)
+                AND r.symbol IS NOT NULL AND v.vector IS NOT NULL)",
+                [self.project],
+                |r| r.get::<_, bool>(0),
+            )?
+            && let Ok(config) = memora_memory::models::Settings::read(self.db)
+        {
+            let root = Path::new(self.project);
+            ensure!(
+                root.is_absolute() && root.canonicalize()? == root,
+                "project directory changed"
+            );
+            return std::thread::scope(|scope| {
+                let pending = std::thread::Builder::new()
+                    .name("memora-code-query".into())
+                    .spawn_scoped(scope, move || encode(config.embedding, &prompt(task)))
+                    .ok();
+                self.search_inner(task, limit, semantic, hints, pending)
+            });
+        }
+        self.search_inner(
+            task,
+            limit,
+            semantic,
+            hints,
+            #[cfg(feature = "local-model")]
+            None,
+        )
+    }
+
+    fn search_inner(
+        &self,
+        task: &str,
+        limit: usize,
+        semantic: bool,
+        hints: &[Hint],
+        #[cfg(feature = "local-model")] pending: Option<Pending<'_>>,
+    ) -> Result<Results> {
+        let mut timer = crate::IndexTimer::start();
         if !self.has_index()? {
-            return literal::search(Path::new(self.project), &paths, task, limit);
+            let paths = visible(self.project)?;
+            timer.lap("search.visible", paths.len());
+            let result = literal::search(Path::new(self.project), &paths, task, limit);
+            timer.lap("search.literal", paths.len());
+            return result;
         }
+        // Let SQLite read the vector pages directly. This hint only affects
+        // this connection. Keep the caller's existing mapping if configured.
+        #[cfg(all(feature = "local-model", target_pointer_width = "64"))]
+        if semantic
+            && self.db.is_autocommit()
+            && matches!(
+                self.db
+                    .query_row("PRAGMA main.mmap_size", [], |r| r.get::<_, i64>(0)),
+                Ok(0)
+            )
+        {
+            let _ = self
+                .db
+                .query_row("PRAGMA main.mmap_size=536870912", [], |_| Ok(()));
+        }
+        // Git visibility and lexical scoring are independent. The database
+        // stays on this thread. Do not open a source file or follow an alias
+        // until Git has supplied a fresh allowlist for this request.
         let mut scores = Scores::new();
-        let mut exact=self.db.prepare("SELECT s.id FROM code_symbol s JOIN code_file f ON s.file=f.id WHERE f.project=? AND (s.name=?2 OR s.qualified=?2)")?;
-        for id in exact.query_map(params![self.project, task], |r| r.get::<_, i64>(0))? {
-            scores.entry(id?).or_default().exact = true;
-        }
+        let project = self.project;
+        let (paths, q, precise) = std::thread::scope(|scope| -> Result<_> {
+            let paths = std::thread::Builder::new()
+                .name("memora-code-visibility".into())
+                .spawn_scoped(scope, move || {
+                    let mut timer = crate::IndexTimer::start();
+                    let paths = visible(project)?;
+                    timer.lap("search.visible", paths.len());
+                    Ok::<_, anyhow::Error>(paths)
+                });
+            let mut exact = self.db.prepare(
+                "SELECT s.id FROM code_symbol s CROSS JOIN code_file f ON s.file=f.id
+             WHERE f.project=?1 AND (s.name=?2 OR s.qualified=?2)",
+            )?;
+            for id in exact.query_map(params![self.project, task], |r| r.get::<_, i64>(0))? {
+                scores.entry(id?).or_default().exact = true;
+            }
+            timer.lap("search.exact", scores.len());
+            let q = query(task);
+            if !q.is_empty() {
+                // Full definitions and individual passages have separate rankings.
+                let mut symbols = self.db.prepare(
+                    "SELECT s.id FROM code_terms JOIN code_symbol s ON s.id=code_terms.rowid
+                JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
+                ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150",
+                )?;
+                for (i, id) in symbols
+                    .query_map(params![self.project, q], |r| r.get::<_, i64>(0))?
+                    .enumerate()
+                {
+                    scores.entry(id?).or_default().lexical = Some(i + 1);
+                }
+            }
+            timer.lap("search.definitions", scores.len());
+            let precise = self.passages(task, &q, &mut scores)?;
+            timer.lap("search.passages", scores.len());
+            self.substrings(task, &mut scores)?;
+            timer.lap("search.substring", scores.len());
+            let paths = match paths {
+                Ok(worker) => worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Git visibility check stopped"))??,
+                Err(_) => visible(project)?,
+            };
+            timer.lap("search.visibility_wait", paths.len());
+            Ok((paths, q, precise))
+        })?;
         let mut verified = Verified::new(paths);
         // Locate the original definition through an explicitly imported alias.
         // Changed importers must not transfer a match to an unrelated file.
@@ -343,23 +540,7 @@ impl CodeIndex<'_> {
                 candidate.identifier_score = 2.5;
             }
         }
-        let q = query(task);
-        if !q.is_empty() {
-            // Full definitions and individual passages have separate rankings.
-            let mut symbols = self.db.prepare(
-                "SELECT s.id FROM code_terms JOIN code_symbol s ON s.id=code_terms.rowid
-                JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
-                ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150",
-            )?;
-            for (i, id) in symbols
-                .query_map(params![self.project, q], |r| r.get::<_, i64>(0))?
-                .enumerate()
-            {
-                scores.entry(id?).or_default().lexical = Some(i + 1);
-            }
-        }
-        let precise = self.passages(task, &q, &mut scores)?;
-        self.substrings(task, &mut scores)?;
+        timer.lap("search.aliases", scores.len());
         let mut locate = self.db.prepare(
             "SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file
             WHERE f.project=?1 AND (f.path=?2 OR (instr(?2,'/')=0 AND f.path=(
@@ -383,29 +564,40 @@ impl CodeIndex<'_> {
                 }
             }
         }
+        timer.lap("search.hints", hints.len());
         let automatic = semantic && self.automatic()?;
         #[cfg(feature = "local-model")]
-        let (vector, offline) = if semantic {
-            match self.semantic(task, &mut scores, automatic) {
-                Ok(q) => (q, false),
-                Err(_) => (None, true),
+        let (vector, confidence, offline) = if semantic {
+            match self.semantic(task, &mut scores, automatic, pending) {
+                Ok(Some((q, w))) => (Some(q), w, false),
+                Ok(None) => (None, 0., false),
+                Err(_) => (None, 0., true),
             }
         } else {
-            (None, false)
+            (None, 0., false)
         };
         #[cfg(feature = "local-model")]
         let semantic = vector.is_some();
         #[cfg(not(feature = "local-model"))]
-        let (semantic, offline) = {
+        let (semantic, confidence, offline) = {
             let _ = semantic;
-            (false, false)
+            (false, 0., false)
         };
+        timer.lap("search.semantic", scores.len());
         self.identifiers(task, &mut scores)?;
+        timer.lap("search.identifiers", scores.len());
         let mut dense = scores
             .iter()
             .filter_map(|(&id, c)| Some((id, c.similarity?)))
             .collect::<Vec<_>>();
         dense.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        #[cfg(feature = "local-model")]
+        if automatic
+            && !self.modules
+            && let Some(q) = vector.as_ref()
+        {
+            self.diversify(q, &mut dense, &verified)?;
+        }
         let ranks = dense
             .into_iter()
             .enumerate()
@@ -414,18 +606,21 @@ impl CodeIndex<'_> {
         let summaries = self.modules && self.has_modules()?;
         if summaries {
             #[cfg(feature = "local-model")]
-            let routes = match vector {
-                Some(q) => self.routes(&q, &ranks, &mut verified)?,
+            let routes = match &vector {
+                Some(q) => self.routes(q, &ranks, &mut verified)?,
                 None => routing::Routes::default(),
             };
             #[cfg(not(feature = "local-model"))]
             let routes = routing::Routes::default();
             self.purposes(&q, &routes, &ranks, &mut scores)?;
         }
-        self.fuse(task, &mut scores, &ranks, precise)?;
+        timer.lap("search.routing", ranks.len());
+        self.fuse(task, &mut scores, &ranks, precise, confidence)?;
+        timer.lap("search.fusion", scores.len());
         if self.expand {
             self.expand_calls(&mut scores, &mut verified)?;
         }
+        timer.lap("search.expand", scores.len());
         let mut ranked = scores
             .into_iter()
             .map(|(id, c)| (c.score + c.link_score, id, c))
@@ -511,19 +706,17 @@ impl CodeIndex<'_> {
                 break;
             }
         }
-        // Never wait for inference. A read-only snapshot, an obsolete binding
-        // or a busy writer must not turn an otherwise valid search into an error.
-        if !requests.is_empty() && self.db.is_autocommit() {
-            let _ = self.db.execute(
-                "UPDATE code_ref SET wanted=1 WHERE id IN (SELECT value FROM json_each(?1))
-                 AND scope=(SELECT id FROM code_scope WHERE project=?2)
-                 AND wanted=0 AND EXISTS (SELECT 1 FROM code_vector v WHERE v.id=code_ref.input AND v.vector IS NULL)",
-                params![serde_json::to_string(&requests)?,self.project]);
+        timer.lap("search.results", hits.len());
+        if !requests.is_empty() {
+            // Inference and its scheduling must never block the foreground.
+            let _ = self.request_bodies(&requests);
         }
+        timer.lap("search.request", requests.len());
         let mut stale = verified
             .checked
-            .into_iter()
-            .filter_map(|(path, valid)| (!valid).then_some(path))
+            .iter()
+            .filter(|(_, valid)| valid.is_none())
+            .map(|(path, _)| path.clone())
             .collect::<Vec<_>>();
         stale.sort();
         Ok(Results {
@@ -565,7 +758,7 @@ fn visible(project: &str) -> Result<Vec<String>> {
 
 struct Verified {
     allowed: std::collections::HashSet<String>,
-    checked: HashMap<String, bool>,
+    checked: HashMap<String, Option<String>>,
 }
 
 impl Verified {
@@ -584,23 +777,26 @@ fn verify(cache: &mut Verified, root: &Path, path: &str, hash: String) -> Result
         return Ok(false);
     }
     if let Some(src) = cache.checked.get(path) {
-        return Ok(*src);
+        return Ok(src.as_ref() == Some(&hash));
     }
     let src = read(root, path)?.filter(|s| digest(s) == hash);
     let valid = src.is_some();
-    cache.checked.insert(path.into(), valid);
+    cache.checked.insert(path.into(), valid.then_some(hash));
     Ok(valid)
 }
 
 impl CodeIndex<'_> {
     fn neighbors(&self, id: i64, verified: &mut Verified) -> Result<Vec<(i64, Location, bool)>> {
+        // Keep the small edge set on the outside of the nested loops. The
+        // project guard still applies to every endpoint before verification.
         let mut stmt=self.db.prepare_cached("WITH adjacent AS (
             SELECT caller AS endpoint,min(line) AS site,1 AS incoming FROM code_call WHERE target=?1 GROUP BY caller
             UNION ALL
             SELECT target,min(line),0 FROM code_call WHERE caller=?1 AND target IS NOT NULL GROUP BY target
         )
         SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.id,a.site,a.incoming
-        FROM adjacent a JOIN code_symbol s ON s.id=a.endpoint JOIN code_file f ON f.id=s.file
+        FROM adjacent a CROSS JOIN code_symbol s ON s.id=a.endpoint
+        CROSS JOIN code_file f ON f.id=s.file
         WHERE f.project=?2 AND s.id!=?1 ORDER BY a.incoming,a.site,f.path,s.first_line")?;
         let mut rows = stmt.query(params![id, self.project])?;
         let mut links = Vec::new();
@@ -752,7 +948,7 @@ impl CodeIndex<'_> {
         result.stale = cache
             .checked
             .into_iter()
-            .filter_map(|(path, valid)| (!valid).then_some(path))
+            .filter_map(|(path, valid)| valid.is_none().then_some(path))
             .collect();
         result.stale.sort();
         Ok(result)

@@ -25,6 +25,64 @@ impl Routes {
 }
 
 impl CodeIndex<'_> {
+    /// Alternate the closest definitions with definitions supported by their
+    /// file. The direct winner goes first. This changes rank only, preserving
+    /// the raw cosine used for confidence, thresholding and snippet selection.
+    #[cfg(feature = "local-model")]
+    pub(super) fn diversify(
+        &self,
+        query: &memora_memory::embedding::Unit,
+        dense: &mut Vec<(i64, f32)>,
+        visible: &super::Verified,
+    ) -> Result<()> {
+        if dense.len() < 2 {
+            return Ok(());
+        }
+        let mut stmt = self.db.prepare(
+            "SELECT f.id,v.vector,f.path FROM code_module m
+             JOIN code_file f ON m.project=f.project AND m.path=f.path
+             JOIN code_ref r ON r.module=m.id JOIN code_vector v ON v.id=r.input
+             WHERE m.project=? AND v.vector IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([self.project])?;
+        let mut files = HashMap::<i64, f32>::new();
+        while let Some(row) = rows.next()? {
+            if visible.allowed.contains(row.get_ref(2)?.as_str()?)
+                && let Some(sim) = query.similarity(row.get_ref(1)?.as_blob()?)
+            {
+                files.insert(row.get(0)?, sim);
+            }
+        }
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut stmt = self.db.prepare(
+            "SELECT s.id,s.file FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?"
+        )?;
+        let mut rows = stmt.query([self.project])?;
+        let mut prior = HashMap::<i64, f32>::new();
+        while let Some(row) = rows.next()? {
+            if let Some(&file) = files.get(&row.get::<_, i64>(1)?) {
+                prior.insert(row.get(0)?, file);
+            }
+        }
+        let mut context = dense.clone();
+        for (id, score) in &mut context {
+            if let Some(file) = prior.get(id) {
+                *score = (*score + file) / 2.;
+            }
+        }
+        context.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut seen = HashSet::with_capacity(dense.len());
+        *dense = dense
+            .drain(..)
+            .zip(context)
+            .flat_map(|(direct, contextual)| [direct, contextual])
+            .filter(|(id, _)| seen.insert(*id))
+            .collect();
+        Ok(())
+    }
+
     #[cfg(feature = "local-model")]
     pub(super) fn routes(
         &self,

@@ -12,7 +12,6 @@ mod resolve;
 mod search;
 mod tree;
 mod trigram;
-
 pub use profile::IndexTimer;
 pub use tree::TrackedTree;
 #[cfg(feature = "local-model")]
@@ -21,6 +20,8 @@ use anyhow::{Result, ensure};
 #[cfg(feature = "local-model")]
 pub use automatic::{AutoQueue, Batch};
 use rusqlite::{Connection, params};
+#[cfg(feature = "local-model")]
+pub use search::VectorCache;
 pub use search::{Dependencies, Dependency, Expansion, Hint, Hit, Location, Reference, Results};
 use serde::Serialize;
 use std::{
@@ -50,11 +51,18 @@ pub struct Report {
     pub linked_calls: usize,
     pub linked_imports: usize,
 }
+#[cfg(feature = "local-model")]
+type QueryEncoder<'a> = dyn Fn(u16, &str) -> Result<memora_memory::embedding::Unit> + Sync + 'a;
+
 pub struct CodeIndex<'a> {
     db: &'a Connection,
     project: &'a str,
     expand: bool,
     modules: bool,
+    #[cfg(feature = "local-model")]
+    cache: Option<&'a VectorCache>,
+    #[cfg(feature = "local-model")]
+    encoder: Option<&'a QueryEncoder<'a>>,
 }
 
 fn read(root: &Path, path: &str) -> Result<Option<String>> {
@@ -87,7 +95,23 @@ impl<'a> CodeIndex<'a> {
             project,
             expand: true,
             modules: false,
+            #[cfg(feature = "local-model")]
+            cache: None,
+            #[cfg(feature = "local-model")]
+            encoder: None,
         }
+    }
+    /// A workbench or a persistent code-search server can amortize loading
+    /// the matrix. A one-shot CLI keeps the bounded streaming path.
+    #[cfg(feature = "local-model")]
+    pub fn with_cache(mut self, cache: &'a VectorCache) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+    #[cfg(feature = "local-model")]
+    pub fn with_query_encoder(mut self, encoder: &'a QueryEncoder<'a>) -> Self {
+        self.encoder = Some(encoder);
+        self
     }
     pub fn with_expansion(mut self, enabled: bool) -> Self {
         self.expand = enabled;
