@@ -1,6 +1,6 @@
 # memora-code
 
-`memora-code` 负责单个 Git 工作树的结构索引、向量绑定、任务排序和检索。[工作台宿主](../../crates/runtime/src/indexing.rs)负责项目切换、文件轮询、模型进程和设备调度。所有持久状态都在本机 SQLite 中，数据库含源码片段，请按私有资料保管。
+`memora-code` 负责单个 Git 工作树的结构索引、向量绑定、任务排序和检索。它依赖 `memora-storage` 与可选的 `memora-model`，不依赖 `memora-memory`。跨记忆、代码与决策的结果融合由 `memora-context` 完成。[工作台宿主](../../crates/runtime/src/indexing.rs)负责项目切换、文件轮询、模型进程和设备调度。所有持久状态都在本机 SQLite 中，数据库含源码片段，请按私有资料保管。
 
 ```mermaid
 flowchart TB

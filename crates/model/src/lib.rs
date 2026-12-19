@@ -1,15 +1,19 @@
 //! Local llama-server client foundation. Domain crates depend on these traits,
-//! not on `ureq`. Loopback HTTP stays inside this crate.
+//! normalized embeddings and loopback settings, not on `ureq`. HTTP stays inside this crate.
 
 mod chat;
 mod client;
 mod embed;
 mod rerank;
+mod settings;
+mod unit;
 
 pub use chat::{Chat, ChatMessage, LlamaChat, catalog};
 pub use client::{Client, client, client_with_timeout};
 pub use embed::{EMBEDDING_MODEL, Embed, LlamaEmbed};
 pub use rerank::{LlamaRerank, RERANK_MODEL, RERANK_PORT, Rerank};
+pub use settings::{Settings, chat_key};
+pub use unit::{DIM, MODEL, Unit, encode};
 
 use anyhow::Result;
 

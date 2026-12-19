@@ -30,7 +30,7 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
                         let Some(offset) = line.find(task) else {
                             continue;
                         };
-                        if memora_memory::sensitive(line) {
+                        if memora_storage::sensitive(line) {
                             continue;
                         }
                         let declaration = line[..offset]

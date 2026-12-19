@@ -31,7 +31,7 @@ impl CodeIndex<'_> {
     #[cfg(feature = "local-model")]
     pub(super) fn diversify_by_module(
         &self,
-        query: &memora_memory::embedding::Unit,
+        query: &memora_model::Unit,
         dense: &mut Vec<(i64, f32)>,
         visible: &super::Verified,
     ) -> Result<()> {
@@ -86,7 +86,7 @@ impl CodeIndex<'_> {
     #[cfg(feature = "local-model")]
     pub(super) fn routes(
         &self,
-        q: &memora_memory::embedding::Unit,
+        q: &memora_model::Unit,
         ranks: &HashMap<i64, usize>,
         verified: &mut super::Verified,
     ) -> Result<Routes> {
@@ -102,7 +102,7 @@ impl CodeIndex<'_> {
         } else {
             "SELECT path,summary,vector FROM code_module WHERE project=? AND model=? ORDER BY path"
         })?;
-        let mut rows = stmt.query(params![self.project, memora_memory::embedding::MODEL])?;
+        let mut rows = stmt.query(params![self.project, memora_model::MODEL])?;
         while let Some(row) = rows.next()? {
             if let Some(s) = q.similarity(row.get_ref(2)?.as_blob()?) {
                 let summary: String = row.get(1)?;
@@ -307,6 +307,6 @@ impl CodeIndex<'_> {
                 Ok(text)
             })
             .optional()?
-            .filter(|s| !memora_memory::sensitive(s)))
+            .filter(|s| !memora_storage::sensitive(s)))
     }
 }

@@ -1,4 +1,4 @@
-//! Project-bound Git working tree index. Independent of memory imports.
+//! Project-bound Git working tree index, search and call graph. Independent of memory.
 #[cfg(feature = "local-model")]
 mod automatic;
 mod blob;
@@ -54,7 +54,7 @@ pub struct Report {
     pub linked_imports: usize,
 }
 #[cfg(feature = "local-model")]
-type QueryEncoder<'a> = dyn Fn(u16, &str) -> Result<memora_memory::embedding::Unit> + Sync + 'a;
+type QueryEncoder<'a> = dyn Fn(u16, &str) -> Result<memora_model::Unit> + Sync + 'a;
 
 pub struct CodeIndex<'a> {
     db: &'a Connection,
@@ -112,12 +112,7 @@ fn migrate(db: &Connection) -> Result<()> {
             "INTEGER REFERENCES code_file ON DELETE SET NULL",
         ),
     ] {
-        if !db
-            .prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?")?
-            .exists([table, column])?
-        {
-            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"))?;
-        }
+        memora_storage::add_column_if_missing(db, table, column, ty)?;
     }
     Ok(())
 }
@@ -181,7 +176,7 @@ impl<'a> CodeIndex<'a> {
         );
         let total = tree.file_count();
         progress(0, total)?;
-        self.db.execute_batch(include_str!("schema.sql"))?;
+        memora_storage::apply_sql(self.db, include_str!("schema.sql"))?;
         let tx = rusqlite::Transaction::new_unchecked(
             self.db,
             rusqlite::TransactionBehavior::Immediate,

@@ -6,7 +6,7 @@ mod pagerank;
 
 use crate::{CodeIndex, IndexTimer, Priority, VectorProgress};
 use anyhow::{Result, ensure};
-use memora_memory::embedding::{DIM, MODEL, Unit};
+use memora_model::{DIM, MODEL, Unit};
 use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet, VecDeque};
 

@@ -2,10 +2,8 @@
 //! request of source text and release the SQLite cursor before inference.
 use super::CodeIndex;
 use anyhow::{Result, ensure};
-use memora_memory::{
-    embedding::{self, MODEL},
-    models, sensitive,
-};
+use memora_model::{self as embedding, MODEL, Settings};
+use memora_storage::sensitive;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -162,7 +160,7 @@ impl CodeIndex<'_> {
     }
 
     pub fn embed(&self) -> Result<usize> {
-        let port = models::Settings::read(self.db)?.embedding;
+        let port = Settings::read(self.db)?.embedding;
         let client = embedding::client(90);
         let mut queue = self.vector_queue(&[], &[])?;
         let before = queue.progress.chunk_vectors;

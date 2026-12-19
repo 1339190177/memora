@@ -35,7 +35,7 @@ pub fn split(node: Node, src: &str, docs: &str) -> Vec<Chunk> {
     let first = node.start_position().row + 1;
     let mut lines = Vec::new();
     for (offset, line) in src[node.byte_range()].lines().enumerate() {
-        let line = if memora_memory::sensitive(line) {
+        let line = if memora_storage::sensitive(line) {
             "[redacted]"
         } else {
             line
@@ -95,7 +95,7 @@ pub fn split(node: Node, src: &str, docs: &str) -> Vec<Chunk> {
         }
         let comment = docs
             .lines()
-            .filter(|s| !memora_memory::sensitive(s))
+            .filter(|s| !memora_storage::sensitive(s))
             .collect::<Vec<_>>()
             .join("\n");
         let start = comment.char_indices().rev().nth(319).map_or(0, |(i, _)| i);

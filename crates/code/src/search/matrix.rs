@@ -3,7 +3,7 @@
 use super::{CodeIndex, Scores, merge_score};
 use crate::IndexTimer;
 use anyhow::{Result, ensure};
-use memora_memory::embedding::{DIM, Unit};
+use memora_model::{DIM, Unit};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::sync::Mutex;
 

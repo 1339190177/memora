@@ -7,10 +7,11 @@ publish = false
 
 [features]
 default = []
-local-model = ["memora-memory/local-model"]
+local-model = ["dep:memora-model"]
 
 [dependencies]
-memora-memory = { path = "../memory" }
+memora-storage = { path = "../storage" }
+memora-model = { path = "../model", optional = true }
 anyhow = "1"
 sha1_smol = "1"
 blake3 = "1"
