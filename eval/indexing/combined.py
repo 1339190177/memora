@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from profile_trace import read
 from schedule import LINKED, STAGES, groups
 from schedule_report import load, quantiles, write
 
@@ -90,6 +91,7 @@ def report(old, new, out, cold=None):
             data = list(map(json.loads, path.read_text().splitlines()))
             assert data[-1]["event"] == "checks" and all(data[-1].values())
             lifecycle(data, label, "cold", phases, reach)
+    spans = {}
     times = []
     results = {}
     for label, paths in [("before", old), ("first", new)]:
@@ -99,6 +101,18 @@ def report(old, new, out, cold=None):
             assert t["policy"] == "adaptive"
             build = "after" if label == "first" else "before"
             times.append({"build": build, **t})
+            with path.with_suffix(".trace").open() as trace:
+                for span in read(trace):
+                    if span.stage in {
+                        "search.definitions",
+                        "search.passages",
+                        "search.visible",
+                        "query.expand",
+                        "search.results",
+                        "dense.scan",
+                        "matrix.dot",
+                    }:
+                        spans.setdefault((build, span.stage), []).append(span.us / 1000)
             if cold:
                 data = list(map(json.loads, path.read_text().splitlines()))
                 assert data[-1]["event"] in ("restore33", "linked_done")
@@ -118,6 +132,19 @@ def report(old, new, out, cold=None):
         views.insert(1, "before_final")
     out.mkdir(parents=True, exist_ok=True)
     write(out / "runs.tsv", times)
+    profile = []
+    for (build, phase), values in sorted(spans.items()):
+        p50, p95 = quantiles(values)
+        profile.append(
+            {
+                "build": build,
+                "phase": phase,
+                "n": len(values),
+                "p50_ms": p50,
+                "p95_ms": p95,
+            }
+        )
+    write(out / "spans.tsv", profile)
     write(out / "queries.tsv", results["first"])
     write(out / "before.tsv", results["before"])
     if cold:
