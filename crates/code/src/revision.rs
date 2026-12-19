@@ -12,10 +12,12 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
+
+const PARSE_CACHE_LIMIT: usize = 2048;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ParsedUnit {
@@ -23,23 +25,54 @@ pub(crate) struct ParsedUnit {
     imports: Vec<crate::imports::Import>,
 }
 
-type ParseCache = HashMap<(String, String), Arc<ParsedUnit>>;
+struct ParseCache {
+    entries: HashMap<(String, String), Arc<ParsedUnit>>,
+    order: VecDeque<(String, String)>,
+}
 
 fn parse_cache() -> &'static Mutex<ParseCache> {
     static CACHE: OnceLock<Mutex<ParseCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    CACHE.get_or_init(|| {
+        Mutex::new(ParseCache {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    })
+}
+
+fn cache_grammar(path: &str) -> String {
+    match Path::new(path).extension().and_then(|ext| ext.to_str()) {
+        Some("tsx") => "tsx".into(),
+        Some("ts" | "mts" | "cts") => "ts".into(),
+        Some(ext) => ext.into(),
+        None => "unknown".into(),
+    }
 }
 
 fn parse_cached(path: &str, src: &str) -> Result<Arc<ParsedUnit>> {
-    let grammar_name = identity::language(path).to_owned();
     let digest = blake3::hash(src.as_bytes()).to_hex().to_string();
-    let key = (grammar_name, digest);
-    if let Some(hit) = parse_cache().lock().unwrap().get(&key).cloned() {
-        return Ok(hit);
+    let key = (cache_grammar(path), digest);
+    {
+        let mut cache = parse_cache().lock().unwrap();
+        if let Some(hit) = cache.entries.get(&key).cloned() {
+            cache.order.retain(|item| item != &key);
+            cache.order.push_back(key);
+            return Ok(hit);
+        }
     }
     let (symbols, imports) = parse::extract_path(Path::new(path), src)?;
     let unit = Arc::new(ParsedUnit { symbols, imports });
-    parse_cache().lock().unwrap().insert(key, unit.clone());
+    let mut cache = parse_cache().lock().unwrap();
+    if !cache.entries.contains_key(&key) {
+        cache.order.push_back(key.clone());
+    }
+    cache.entries.insert(key, unit.clone());
+    while cache.entries.len() > PARSE_CACHE_LIMIT {
+        let Some(oldest) = cache.order.pop_front() else {
+            break;
+        };
+        cache.entries.remove(&oldest);
+    }
     Ok(unit)
 }
 
@@ -67,6 +100,10 @@ pub struct RevRelation {
     pub resolution: String,
     pub confidence: f64,
     pub provenance: Provenance,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub call_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub call_receiver: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -139,6 +176,8 @@ impl RevisionGraph {
                 resolution: "import".into(),
                 confidence: 1.0,
                 provenance: Provenance::Extracted,
+                call_name: String::new(),
+                call_receiver: String::new(),
             });
         }
         let ids = assign_ids(path, &symbols);
@@ -155,6 +194,8 @@ impl RevisionGraph {
                         .unwrap_or_else(|| "unresolved".into()),
                     confidence: 0.0,
                     provenance: Provenance::Ambiguous,
+                    call_name: call.name.clone(),
+                    call_receiver: call.receiver.clone(),
                 });
             }
             for (kind, sites) in [
@@ -184,6 +225,8 @@ impl RevisionGraph {
                     resolution: "pattern".into(),
                     confidence: 0.7,
                     provenance: provenance::http_route(),
+                    call_name: String::new(),
+                    call_receiver: String::new(),
                 });
                 self.externals.insert(format!("route:{route}"));
             }
@@ -366,7 +409,7 @@ impl RevisionGraph {
         }
         let mut resolved = BTreeMap::new();
         let mut stmt = db.prepare(
-            "SELECT s.stable_id,c.line,t.stable_id,c.resolution,c.confidence
+            "SELECT s.stable_id,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
              FROM code_call c
              JOIN code_symbol s ON s.id=c.caller
              LEFT JOIN code_symbol t ON t.id=c.target",
@@ -374,11 +417,16 @@ impl RevisionGraph {
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             resolved.insert(
-                (row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize),
                 (
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<f64>>(4)?,
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as usize,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ),
+                (
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<f64>>(6)?,
                 ),
             );
         }
@@ -386,9 +434,12 @@ impl RevisionGraph {
             if relation.kind != "CALLS" {
                 continue;
             }
-            let Some((target, resolution, confidence)) =
-                resolved.get(&(relation.from_id.clone(), relation.line))
-            else {
+            let Some((target, resolution, confidence)) = resolved.get(&(
+                relation.from_id.clone(),
+                relation.line,
+                relation.call_name.clone(),
+                relation.call_receiver.clone(),
+            )) else {
                 continue;
             };
             if let Some(target) = target {

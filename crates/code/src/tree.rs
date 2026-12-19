@@ -87,7 +87,8 @@ pub(super) fn visible(root: &Path) -> Result<Option<(Vec<String>, usize)>> {
             skipped += 1;
             continue;
         };
-        if parse::grammar(Path::new(path)).is_none() {
+        if parse::grammar(Path::new(path)).is_none() || crate::vendored(path) {
+            skipped += usize::from(crate::vendored(path));
             continue;
         }
         if ignored.contains(bytes) {

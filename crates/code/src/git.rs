@@ -8,6 +8,17 @@ use std::{
     process::Command,
 };
 
+fn drain(reader: &mut impl std::io::Read, mut left: usize) -> Result<()> {
+    let mut buf = [0u8; 8192];
+    while left > 0 {
+        let take = left.min(buf.len());
+        let n = reader.read(&mut buf[..take])?;
+        ensure!(n > 0, "truncated git blob");
+        left -= n;
+    }
+    Ok(())
+}
+
 fn git(root: &Path) -> Command {
     let mut git = Command::new("git");
     for name in [
@@ -173,7 +184,8 @@ impl GitRepo {
     }
 
     pub fn blobs(&self, rev: &str, paths: &[String]) -> Result<BTreeMap<String, String>> {
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::{BufRead, BufReader, Read, Write};
+        const MAX_BLOB: usize = 1_048_576;
         let rev = self.resolve(rev)?;
         let mut child = git(&self.root)
             .args(["cat-file", "--batch"])
@@ -181,38 +193,58 @@ impl GitRepo {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .context("git cat-file --batch")?;
-        {
-            let stdin = child.stdin.as_mut().context("git cat-file stdin")?;
-            for path in paths {
-                let path = safe_path(path)?;
-                writeln!(stdin, "{rev}:{path}")?;
+        let mut stdin = child.stdin.take().context("git cat-file stdin")?;
+        let requests = paths
+            .iter()
+            .map(|path| safe_path(path).map(|path| format!("{rev}:{path}")))
+            .collect::<Result<Vec<_>>>()?;
+        // Feed stdin while stdout is read. Writing every request first deadlocks
+        // once git fills the stdout pipe and stops reading stdin.
+        let writer = std::thread::spawn(move || -> Result<()> {
+            for request in requests {
+                writeln!(stdin, "{request}")?;
             }
-        }
+            Ok(())
+        });
         let mut reader = BufReader::new(child.stdout.take().context("git cat-file stdout")?);
         let mut found = BTreeMap::new();
-        for path in paths {
-            let mut header = String::new();
-            reader.read_line(&mut header)?;
-            let header = header.trim_end();
-            if header.ends_with(" missing") {
-                continue;
+        let read_result = (|| -> Result<()> {
+            for path in paths {
+                let mut header = String::new();
+                reader.read_line(&mut header)?;
+                let header = header.trim_end();
+                if header.ends_with(" missing") {
+                    continue;
+                }
+                let size = header
+                    .rsplit(' ')
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .context("git cat-file header")?;
+                if size > MAX_BLOB {
+                    drain(&mut reader, size)?;
+                    let mut newline = [0; 1];
+                    reader.read_exact(&mut newline)?;
+                    continue;
+                }
+                let mut buf = vec![0; size];
+                reader.read_exact(&mut buf)?;
+                let mut newline = [0; 1];
+                reader.read_exact(&mut newline)?;
+                if buf.contains(&0) {
+                    continue;
+                }
+                if let Ok(src) = String::from_utf8(buf) {
+                    found.insert(path.clone(), src);
+                }
             }
-            let size = header
-                .rsplit(' ')
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-                .context("git cat-file header")?;
-            let mut buf = vec![0; size];
-            std::io::Read::read_exact(&mut reader, &mut buf)?;
-            let mut newline = [0; 1];
-            std::io::Read::read_exact(&mut reader, &mut newline)?;
-            if size > 1_048_576 || buf.contains(&0) {
-                continue;
-            }
-            if let Ok(src) = String::from_utf8(buf) {
-                found.insert(path.clone(), src);
-            }
-        }
+            Ok(())
+        })();
+        let write_result = writer
+            .join()
+            .map_err(|_| anyhow::anyhow!("git cat-file writer panicked"))?;
+        read_result?;
+        write_result?;
         let status = child.wait()?;
         ensure!(status.success(), "git cat-file --batch failed");
         Ok(found)
@@ -260,7 +292,7 @@ impl GitRepo {
             let Ok(path) = std::str::from_utf8(bytes) else {
                 continue;
             };
-            if crate::parse::grammar(Path::new(path)).is_some() {
+            if !crate::vendored(path) && crate::parse::grammar(Path::new(path)).is_some() {
                 paths.push(path.to_owned());
             }
         }
