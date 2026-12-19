@@ -51,6 +51,9 @@ def run(binary, root, server=None):
             assert health["status"] in {"ok", "degraded"} and health["symbols"] >= 1
             capabilities = json.loads(send("tools/call", {"name": "code.capabilities", "arguments": {}}, 7)["content"][0]["text"])
             assert "rust" in capabilities["semantic_languages"]
+            assert "go" in capabilities["semantic_languages"]
+            for kind in ("CALLS", "IMPORTS", "USES_TYPE", "IMPLEMENTS", "READS_FIELD", "TESTS"):
+                assert kind in capabilities["relation_types"], capabilities
         assert names == {"memory." + s for s in
                          ("list", "search", "recall", "explain", "store", "update", "supersede")}
         seq = 2

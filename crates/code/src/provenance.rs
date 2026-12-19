@@ -23,9 +23,9 @@ impl Provenance {
 pub fn from_resolution(resolution: Option<&str>, confidence: Option<f64>) -> Provenance {
     match resolution.unwrap_or("") {
         "explicit_import" | "qualified_name" | "path_dependency" | "local_scope"
-        | "imported_impl" => Provenance::Extracted,
+        | "imported_impl" | "resolved" | "call" => Provenance::Extracted,
         "receiver_type" | "field_type" | "local_type" | "parameter_type" | "constructor"
-        | "trait_dispatch" => Provenance::Inferred,
+        | "implicit_interface" | "trait_dispatch" => Provenance::Inferred,
         "unique_name" | "heuristic" => Provenance::Ambiguous,
         "" => {
             if confidence.unwrap_or(0.0) >= 0.9 {

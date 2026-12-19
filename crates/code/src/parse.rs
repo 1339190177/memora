@@ -1,19 +1,13 @@
 mod http;
 mod types;
 use crate::graph::Site;
+use crate::lang::{self, Family};
 use anyhow::{Context, Result};
 use std::{collections::BTreeSet, path::Path};
 use tree_sitter::{Language, Node, Parser};
 
 pub fn grammar(path: &Path) -> Option<Language> {
-    Some(match path.extension()?.to_str()? {
-        "rs" => tree_sitter_rust::LANGUAGE.into(),
-        "js" | "jsx" | "cjs" | "mjs" => tree_sitter_javascript::LANGUAGE.into(),
-        "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
-        "py" => tree_sitter_python::LANGUAGE.into(),
-        _ => return None,
-    })
+    lang::grammar(path)
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -27,6 +21,19 @@ pub struct Symbol {
     pub is_test: bool,
     pub http: http::Http,
     pub calls: BTreeSet<Site>,
+    /// Parameter, return, field and alias type references.
+    #[serde(default)]
+    pub types: BTreeSet<Site>,
+    /// Trait, interface, superclass or embedded-type implementations.
+    #[serde(default)]
+    pub implements: BTreeSet<Site>,
+    /// Field reads that are not themselves call targets.
+    #[serde(default)]
+    pub fields: BTreeSet<Site>,
+    /// Name-based test links collected at parse time. Call-based TESTS edges
+    /// are added after the call graph is resolved.
+    #[serde(default)]
+    pub tests: BTreeSet<Site>,
     /// First declaration line, used by semantic diff. Absent on legacy blobs.
     #[serde(default)]
     pub signature: String,
@@ -136,6 +143,14 @@ fn called(
         col: name.start_position().column + 1,
     })
 }
+pub fn extract_path(
+    path: &Path,
+    src: &str,
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
+    let language = grammar(path).context("unsupported tracked source")?;
+    let family = Family::of(path).context("unsupported tracked source")?;
+    extract(language, family, src)
+}
 
 fn short_type(raw: &str) -> String {
     raw.split('<')
@@ -156,27 +171,34 @@ pub struct TraitImpl {
 
 pub fn extract(
     language: Language,
+    family: Family,
     src: &str,
 ) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
-    extract_with(language, src, true)
+    extract_with(language, family, src, true)
 }
 
 /// Revision graphs only need symbols, calls, imports, impls and structural hashes.
 pub fn extract_graph(
     language: Language,
+    family: Family,
     src: &str,
 ) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
-    extract_with(language, src, false)
+    extract_with(language, family, src, false)
 }
 
 fn extract_with(
     language: Language,
+    family: Family,
     src: &str,
     with_chunks: bool,
 ) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
     let mut parser = Parser::new();
     parser.set_language(&language)?;
     let tree = parser.parse(src, None).context("incomplete code parse")?;
+    if !family.legacy() {
+        let (symbols, imports) = lang::extract_new(family, tree.root_node(), src, with_chunks);
+        return Ok((symbols, imports, trait_impls(tree.root_node(), src)));
+    }
     let server = http::Server::collect(tree.root_node(), src);
     let types = types::Types::collect(tree.root_node(), src);
     let mut symbols: Vec<Symbol> = vec![];
@@ -252,6 +274,10 @@ fn extract_with(
                 end: node.end_position().row + 1,
                 chunks,
                 calls: BTreeSet::new(),
+                types: BTreeSet::new(),
+                implements: BTreeSet::new(),
+                fields: BTreeSet::new(),
+                tests: BTreeSet::new(),
                 signature,
                 body_hash,
             });
@@ -264,6 +290,7 @@ fn extract_with(
         }
     }
     symbols.sort_by_key(|s| s.start);
+    lang::semantic::attach(family, tree.root_node(), src, &mut symbols);
     Ok((
         symbols,
         crate::imports::extract(tree.root_node(), src),

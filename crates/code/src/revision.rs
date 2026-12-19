@@ -88,7 +88,10 @@ fn parse_one(path: &str, src: &str) -> Result<ParsedUnit> {
     let Some(language) = parse::grammar(Path::new(path)) else {
         anyhow::bail!("unsupported grammar");
     };
-    let (symbols, imports, impls) = parse::extract_graph(language, src)?;
+    let Some(family) = crate::lang::Family::of(Path::new(path)) else {
+        anyhow::bail!("unsupported grammar");
+    };
+    let (symbols, imports, impls) = parse::extract_graph(language, family, src)?;
     Ok(ParsedUnit {
         symbols,
         imports,
@@ -296,6 +299,26 @@ impl RevisionGraph {
                     call_receiver: call.receiver.clone(),
                 });
             }
+            for (kind, sites) in [
+                ("USES_TYPE", &symbol.types),
+                ("IMPLEMENTS", &symbol.implements),
+                ("READS_FIELD", &symbol.fields),
+                ("TESTS", &symbol.tests),
+            ] {
+                for site in sites {
+                    self.relations.push(RevRelation {
+                        from_id: id.clone(),
+                        to_id: format!("unresolved:{}", site.name),
+                        kind: kind.into(),
+                        line: site.line,
+                        resolution: "unresolved".into(),
+                        confidence: 0.0,
+                        provenance: Provenance::Ambiguous,
+                        call_name: site.name.clone(),
+                        call_receiver: site.receiver.clone(),
+                    });
+                }
+            }
             if let [(route, _)] = symbol.http.endpoints.as_slice() {
                 self.relations.push(RevRelation {
                     from_id: id.clone(),
@@ -430,6 +453,26 @@ impl RevisionGraph {
                         site.inferred_type
                     ])?;
                 }
+                for (kind, sites) in [
+                    ("USES_TYPE", &symbol.types),
+                    ("IMPLEMENTS", &symbol.implements),
+                    ("READS_FIELD", &symbol.fields),
+                    ("TESTS", &symbol.tests),
+                ] {
+                    for site in sites {
+                        db.prepare_cached(
+                            "INSERT INTO code_rel(src,kind,name,receiver,line) VALUES(?,?,?,?,?)
+                             ON CONFLICT(src,kind,name,receiver,line) DO NOTHING",
+                        )?
+                        .execute(params![
+                            id,
+                            kind,
+                            site.name,
+                            site.receiver,
+                            site.line as i64
+                        ])?;
+                    }
+                }
             }
         }
         let mut paths = PathDeps::default();
@@ -437,6 +480,57 @@ impl RevisionGraph {
             paths.collect(manifest, src);
         }
         graph::link(db, project, &paths)?;
+        crate::relations::link(db, project)?;
+        let mut resolved_rel = BTreeMap::new();
+        let mut stmt = db.prepare(
+            "SELECT s.stable_id,c.kind,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
+             FROM code_rel c
+             JOIN code_symbol s ON s.id=c.src
+             LEFT JOIN code_symbol t ON t.id=c.target",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            resolved_rel.insert(
+                (
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? as usize,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ),
+                (
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<f64>>(7)?,
+                ),
+            );
+        }
+        for relation in &mut self.relations {
+            if !matches!(
+                relation.kind.as_str(),
+                "USES_TYPE" | "IMPLEMENTS" | "READS_FIELD" | "TESTS"
+            ) {
+                continue;
+            }
+            let Some((target, resolution, confidence)) = resolved_rel.get(&(
+                relation.from_id.clone(),
+                relation.kind.clone(),
+                relation.line,
+                relation.call_name.clone(),
+                relation.call_receiver.clone(),
+            )) else {
+                continue;
+            };
+            if let Some(target) = target {
+                relation.to_id = target.clone();
+                relation.resolution = resolution.clone().unwrap_or_else(|| "resolved".into());
+                relation.confidence = confidence.unwrap_or(0.0);
+                relation.provenance = provenance::from_resolution(
+                    Some(relation.resolution.as_str()),
+                    Some(relation.confidence),
+                );
+            }
+        }
         let mut resolved = BTreeMap::new();
         let mut stmt = db.prepare(
             "SELECT s.stable_id,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
