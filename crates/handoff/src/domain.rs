@@ -494,6 +494,8 @@ pub struct PackCoverage {
     pub covered: Vec<String>,
     pub missing: Vec<String>,
     pub omitted_by_budget: Vec<String>,
+    #[serde(default)]
+    pub pending_unreviewed_count: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

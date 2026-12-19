@@ -6,6 +6,8 @@ pub struct Context {
     pub selected: Vec<i64>,
     pub over_budget: Vec<i64>,
     pub bytes: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drift: Vec<serde_json::Value>,
 }
 impl Context {
     /// Project what would fit if the named pending hits were also eligible.
@@ -61,6 +63,7 @@ impl Context {
             text,
             selected,
             over_budget,
+            drift: Vec::new(),
         }
     }
 }

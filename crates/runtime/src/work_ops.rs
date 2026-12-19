@@ -217,7 +217,43 @@ impl MemoraService {
         {
             return Ok(memora_handoff::PackFreshness::Stale);
         }
+        if self.pack_file_digest_stale(pack_id)? {
+            return Ok(memora_handoff::PackFreshness::Stale);
+        }
         Ok(stored)
+    }
+
+    fn pack_file_digest_stale(&self, pack_id: &str) -> Result<bool> {
+        let content: String = self.store.connection().query_row(
+            "SELECT content_json FROM handoff_context_pack WHERE project=?1 AND id=?2",
+            rusqlite::params![self.store.project(), pack_id],
+            |row| row.get(0),
+        )?;
+        let pack: memora_handoff::ContextPackContent = serde_json::from_str(&content)?;
+        for item in pack.evidence {
+            let Some(path) = item.locator.get("path").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(recorded) = item.source_digest.as_deref() else {
+                continue;
+            };
+            let live = std::fs::read(std::path::Path::new(self.store.project()).join(path))
+                .ok()
+                .map(|bytes| format!("blake3:{}", blake3::hash(&bytes).to_hex()));
+            match live {
+                None => return Ok(true),
+                Some(digest)
+                    if digest != recorded
+                        && recorded.trim_start_matches("blake3:")
+                            != digest.trim_start_matches("blake3:")
+                        && !recorded.ends_with(digest.trim_start_matches("blake3:")) =>
+                {
+                    return Ok(true);
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(false)
     }
 
     fn resolve_prepare_request(&self, request: &PrepareRequest) -> Result<PrepareRequest> {

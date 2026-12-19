@@ -122,6 +122,7 @@ pub fn empty_content(handoff_id: &str, pack_id: &str, created_at: i64) -> Contex
             covered: Vec::new(),
             missing: Vec::new(),
             omitted_by_budget: Vec::new(),
+            pending_unreviewed_count: 0,
         },
         budget: PackBudget {
             limit_bytes: 0,
