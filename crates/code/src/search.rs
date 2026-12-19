@@ -16,6 +16,7 @@ mod recall;
 #[cfg(feature = "local-model")]
 mod refine;
 mod routing;
+mod source;
 mod substring;
 use super::{CodeIndex, digest, read};
 use anyhow::{Result, ensure};
