@@ -15,6 +15,10 @@ pub enum Client {
     Cursor,
 }
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 impl Client {
     fn target(self) -> (&'static str, &'static str) {
         match self {
@@ -48,8 +52,18 @@ impl Client {
     }
 
     fn hook_snippet(self, executable: &str, project: &str, db: &str) -> Result<Value> {
-        let pre = format!("{executable} --project {project} --db {db} hook pre-edit");
-        let post = format!("{executable} --project {project} --db {db} hook post-failure");
+        let pre = format!(
+            "{} --project {} --db {} hook pre-edit",
+            shell_quote(executable),
+            shell_quote(project),
+            shell_quote(db)
+        );
+        let post = format!(
+            "{} --project {} --db {} hook post-failure",
+            shell_quote(executable),
+            shell_quote(project),
+            shell_quote(db)
+        );
         Ok(match self {
             Self::Claude => json!({
                 "hooks": {
@@ -174,6 +188,8 @@ fn configuration_is_project_scoped_and_preserves_existing_files() -> Result<()> 
         let info = client.setup(&lib, &project, false, false)?;
         let hooked = client.setup(&lib, &project, false, true)?;
         assert!(hooked["hook_config"]["hooks"].is_object());
+        let snippet = hooked["hook_config"].to_string();
+        assert!(snippet.contains('\''), "{snippet}");
         assert_eq!(info["state"], "existing");
         assert_eq!(info["state"], "existing");
         assert!(!info.to_string().contains("private settings"));

@@ -1,8 +1,11 @@
 //! Enrich code symbol history with co-temporal sessions and Decision memories.
 use crate::MemoraService;
 use anyhow::Result;
+use memora_context::session::SessionQuery;
 use memora_memory::{Kind, State};
 use serde::Serialize;
+
+const WINDOW_SECS: i64 = 86_400;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LinkedSession {
@@ -33,29 +36,46 @@ pub struct EnrichedHistory {
 pub fn symbol_history(service: &MemoraService, symbol: &str, now: i64) -> Result<EnrichedHistory> {
     #[cfg(feature = "code")]
     let history = service.engine().code_index().symbol_history(symbol)?;
+    #[cfg(feature = "code")]
+    let stamps: Vec<i64> = history.events.iter().map(|event| event.timestamp).collect();
+    #[cfg(not(feature = "code"))]
+    let stamps: Vec<i64> = Vec::new();
+
     let mut sessions = Vec::new();
+    let mut query = SessionQuery::new(symbol);
+    query.limit = 50;
+    if let Ok(page) = service.engine().search_sessions(&query, now) {
+        for hit in page.items {
+            if matches!(
+                hit.state,
+                State::Rejected | State::Revoked | State::Superseded | State::Expired
+            ) {
+                continue;
+            }
+            let observed = hit
+                .event_time
+                .as_deref()
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(0);
+            if in_window(observed, &stamps) || stamps.is_empty() {
+                sessions.push(LinkedSession {
+                    memory_id: hit.id,
+                    excerpt: hit.content.chars().take(160).collect(),
+                    observed_at: observed,
+                });
+            }
+        }
+    }
+
     let mut decisions = Vec::new();
-    let hits = service.search(Some(symbol), None, 20, now)?;
-    for memory in hits {
-        if memory.kind == Kind::Decision && memory.state == State::Active {
+    for memory in service.search(Some(symbol), Some(State::Active), 20, now)? {
+        if memory.kind != Kind::Decision {
+            continue;
+        }
+        if in_window(memory.observed_at, &stamps) || stamps.is_empty() {
             decisions.push(LinkedDecision {
                 memory_id: memory.id,
-                content: memory.content.clone(),
-            });
-        }
-        #[cfg(feature = "code")]
-        let related = history.events.iter().any(|event| {
-            (memory.observed_at - event.timestamp).abs() <= 86_400
-                || memory.content.contains(&event.path)
-                || memory.content.contains(symbol)
-        });
-        #[cfg(not(feature = "code"))]
-        let related = memory.content.contains(symbol);
-        if related {
-            sessions.push(LinkedSession {
-                memory_id: memory.id,
-                excerpt: memory.content.chars().take(160).collect(),
-                observed_at: memory.observed_at,
+                content: memory.content,
             });
         }
     }
@@ -69,4 +89,13 @@ pub fn symbol_history(service: &MemoraService, symbol: &str, now: i64) -> Result
         sessions,
         decisions,
     })
+}
+
+fn in_window(observed: i64, stamps: &[i64]) -> bool {
+    if stamps.is_empty() || observed == 0 {
+        return stamps.is_empty();
+    }
+    stamps
+        .iter()
+        .any(|stamp| (observed - stamp).abs() <= WINDOW_SECS)
 }

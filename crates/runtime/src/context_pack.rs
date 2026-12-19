@@ -244,7 +244,8 @@ impl MemoraService {
                 "kind": explained.memory.kind,
                 "summary": explained.memory.content,
                 "state": "approved",
-                "provenance": provenance,
+                "provenance": "approved",
+                "evidence_provenance": provenance,
             }));
             let first = explained.evidence.iter().find(|item| item.live);
             evidence.push(EvidenceRef {

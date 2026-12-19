@@ -606,6 +606,20 @@ fn main() -> Result<()> {
         app.run();
         return Ok(());
     }
+    if let Command::Hook { action } = &args.command {
+        let stdin = memora::runtime::read_hook_stdin();
+        let project = args.project.clone().unwrap_or_else(|| PathBuf::from("."));
+        if let Ok(service) = MemoraService::open(&db, project) {
+            let output_hook = match action {
+                HookCmd::PreEdit => service.hook_pre_edit(&stdin, now()),
+                HookCmd::PostFailure => service.hook_post_failure(&stdin, now()),
+            };
+            if !output_hook.text.is_empty() {
+                println!("{}", output_hook.text);
+            }
+        }
+        return Ok(());
+    }
     let mut service = MemoraService::open(&db, args.project.unwrap_or_else(|| PathBuf::from(".")))?;
     let t = now();
     match args.command {
@@ -1026,17 +1040,7 @@ fn main() -> Result<()> {
             )?;
             output(service.loci(id)?)
         }
-        Command::Hook { action } => {
-            let stdin = memora::runtime::read_hook_stdin();
-            let output_hook = match action {
-                HookCmd::PreEdit => service.hook_pre_edit(&stdin, t),
-                HookCmd::PostFailure => service.hook_post_failure(&stdin, t),
-            };
-            if !output_hook.text.is_empty() {
-                println!("{}", output_hook.text);
-            }
-            Ok(())
-        }
+        Command::Hook { .. } => Ok(()),
     }
 }
 

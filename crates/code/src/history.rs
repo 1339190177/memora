@@ -119,25 +119,17 @@ fn record_change(
     Ok(())
 }
 
-pub fn index(db: &Connection, project: &str) -> Result<HistoryReport> {
-    ensure(db)?;
-    let repo = GitRepo::open(project)?;
-    let commits = repo.history("HEAD", HISTORY_LIMIT)?;
-    if commits.is_empty() {
-        return Ok(HistoryReport {
-            symbol: String::new(),
-            floor: None,
-            tip: None,
-            events: Vec::new(),
-        });
-    }
-    let tip = commits[0].id.clone();
-    let floor = commits.last().map(|c| c.id.clone());
+fn index_commits(
+    db: &Connection,
+    project: &str,
+    repo: &GitRepo,
+    commits: &[crate::git::CommitInfo],
+) -> Result<()> {
     for commit in commits.iter().rev() {
         let set = if commit.parents.is_empty() {
-            diff::diff_root(Some(db), &repo, &commit.id)?
+            diff::diff_root(Some(db), repo, &commit.id)?
         } else {
-            diff::diff_refs(Some(db), &repo, &commit.parents[0], &commit.id)?
+            diff::diff_refs(Some(db), repo, &commit.parents[0], &commit.id)?
         };
         for file in set.files {
             for change in file.changes {
@@ -153,6 +145,72 @@ pub fn index(db: &Connection, project: &str) -> Result<HistoryReport> {
             }
         }
     }
+    Ok(())
+}
+
+fn reachable(commits: &[crate::git::CommitInfo]) -> std::collections::BTreeSet<String> {
+    commits.iter().map(|c| c.id.clone()).collect()
+}
+
+pub fn index(db: &Connection, project: &str) -> Result<HistoryReport> {
+    ensure(db)?;
+    let repo = GitRepo::open(project)?;
+    let commits = repo.history("HEAD", HISTORY_LIMIT)?;
+    if commits.is_empty() {
+        return Ok(HistoryReport {
+            symbol: String::new(),
+            floor: None,
+            tip: None,
+            events: Vec::new(),
+        });
+    }
+    let tip = commits[0].id.clone();
+    let stored: Option<(Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT floor_commit, tip_commit FROM code_history_cursor WHERE project=?",
+            [project],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let stored_tip = stored.as_ref().and_then(|(_, tip)| tip.clone());
+    let rebuild = match stored_tip.as_deref() {
+        Some(prev) if prev == tip => {
+            return Ok(HistoryReport {
+                symbol: String::new(),
+                floor: stored.and_then(|(floor, _)| floor),
+                tip: Some(tip),
+                events: Vec::new(),
+            });
+        }
+        Some(prev) => !matches!(repo.is_ancestor(prev, &tip), Ok(true)),
+        None => true,
+    };
+    if rebuild {
+        db.execute("DELETE FROM code_entity_rev WHERE project=?", [project])?;
+        index_commits(db, project, &repo, &commits)?;
+    } else if let Some(prev) = stored_tip.as_deref() {
+        let fresh: Vec<_> = commits
+            .iter()
+            .take_while(|commit| commit.id != prev)
+            .cloned()
+            .collect();
+        index_commits(db, project, &repo, &fresh)?;
+        let live = reachable(&commits);
+        let mut stmt =
+            db.prepare("SELECT DISTINCT commit_id FROM code_entity_rev WHERE project=?")?;
+        let known = stmt
+            .query_map([project], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for commit in known {
+            if !live.contains(&commit) {
+                db.execute(
+                    "DELETE FROM code_entity_rev WHERE project=? AND commit_id=?",
+                    params![project, commit],
+                )?;
+            }
+        }
+    }
+    let floor = commits.last().map(|c| c.id.clone());
     db.execute(
         "INSERT INTO code_history_cursor(project,floor_commit,tip_commit,indexed_at)
          VALUES(?1,?2,?3,strftime('%s','now'))

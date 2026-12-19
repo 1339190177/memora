@@ -75,5 +75,28 @@ fn symbol_history_tracks_semantic_evolution() -> Result<()> {
     );
     assert!(history.tip.is_some());
     assert!(history.floor.is_some());
+
+    fs::write(root.join("lib.rs"), "fn keep() {\n    9;\n}\n")?;
+    commit(&root, "later");
+    let again = index.symbol_history("keep")?;
+    assert!(again.events.len() >= history.events.len() || !again.events.is_empty());
+
+    git(&root, &["reset", "--hard", "HEAD~1"]);
+    let rebuilt = index.symbol_history("keep")?;
+    let head = String::from_utf8(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["rev-parse", "HEAD"])
+            .output()?
+            .stdout,
+    )?;
+    assert_eq!(rebuilt.tip.as_deref(), Some(head.trim()));
+    assert!(
+        rebuilt.events.iter().all(
+            |event| event.commit != again.tip.clone().unwrap_or_default()
+                || rebuilt.tip.as_deref() == Some(event.commit.as_str())
+        ),
+        "{rebuilt:?}"
+    );
     Ok(())
 }

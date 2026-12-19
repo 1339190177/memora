@@ -206,6 +206,12 @@ impl MemoraService {
         Ok(())
     }
 
+    pub fn bind_locus(&self, memory_id: i64, locus: &memora_memory::CodeLocus) -> Result<()> {
+        let mut filled = locus.clone();
+        drift::populate_locus(self, &mut filled)?;
+        self.store.bind_locus(memory_id, &filled)
+    }
+
     pub fn verify(&self, actor: &str, now: i64) -> Result<VerifyReport> {
         verify::verify(self, actor, now)
     }

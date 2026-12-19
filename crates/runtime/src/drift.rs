@@ -30,6 +30,63 @@ pub struct KnowledgeDrift {
     pub kind: String,
 }
 
+pub fn populate_locus(service: &MemoraService, locus: &mut CodeLocus) -> Result<()> {
+    locus.validate()?;
+    let path = std::path::Path::new(service.project()).join(&locus.path);
+    if locus.file_digest.is_empty()
+        && let Ok(bytes) = std::fs::read(&path)
+    {
+        locus.file_digest = format!("v7:{}", blake3::hash(&bytes).to_hex());
+    }
+    #[cfg(feature = "code")]
+    {
+        if service
+            .connection()
+            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_symbol'")
+            .and_then(|mut s| s.exists([]))
+            .unwrap_or(false)
+        {
+            let mut stmt = service.connection().prepare(
+                "SELECT s.stable_id,s.body_hash,s.signature,f.digest
+                 FROM code_symbol s JOIN code_file f ON f.id=s.file
+                 WHERE f.project=? AND f.path=? AND (s.name=? OR s.qualified=? OR ?='')
+                 LIMIT 1",
+            )?;
+            if let Ok((stable, body, signature, digest)) = stmt.query_row(
+                rusqlite::params![
+                    service.project(),
+                    locus.path,
+                    locus.symbol_name,
+                    locus.symbol_name,
+                    locus.symbol_name
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            ) {
+                if locus.stable_id.is_empty() {
+                    locus.stable_id = stable;
+                }
+                if locus.body_hash.is_empty() {
+                    locus.body_hash = body;
+                }
+                if locus.signature.is_empty() {
+                    locus.signature = signature;
+                }
+                if locus.file_digest.is_empty() {
+                    locus.file_digest = digest;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn memory_hints(service: &MemoraService, ids: &[i64]) -> Result<Vec<RecallDrift>> {
     let mut out = Vec::new();
     for id in ids {

@@ -128,6 +128,16 @@ impl GitRepo {
         )
     }
 
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool> {
+        let ancestor = self.resolve(ancestor)?;
+        let descendant = self.resolve(descendant)?;
+        let status = git(&self.root)
+            .args(["merge-base", "--is-ancestor", &ancestor, &descendant])
+            .status()
+            .context("git merge-base")?;
+        Ok(status.success())
+    }
+
     pub fn commit(&self, rev: &str) -> Result<CommitInfo> {
         let id = self.resolve(rev)?;
         let raw = text(

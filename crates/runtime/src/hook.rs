@@ -6,6 +6,7 @@ use memora_memory::{Kind, State};
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::Read;
+use std::path::Path;
 
 const DEFAULT_TOKEN_BUDGET: usize = 200;
 
@@ -57,7 +58,7 @@ fn run(service: &MemoraService, stdin: &str, now: i64, mode: Mode) -> HookOutput
 
 fn run_inner(service: &MemoraService, stdin: &str, now: i64, mode: Mode) -> anyhow::Result<String> {
     let input = parse_input(stdin);
-    let files = hook_files(&input);
+    let files = hook_files(&input, service.project());
     let symbols = hook_symbols(&input);
     let task = hook_task(&input, &mode);
     if task.trim().is_empty() && files.is_empty() && symbols.is_empty() {
@@ -131,13 +132,13 @@ fn parse_input(stdin: &str) -> HookInput {
     })
 }
 
-fn hook_files(input: &HookInput) -> Vec<String> {
+fn hook_files(input: &HookInput, project: &str) -> Vec<String> {
     let mut files = Vec::new();
     for value in [&input.file, &input.file_path, &input.path] {
         if let Some(path) = value
             && !path.is_empty()
         {
-            files.push(path.clone());
+            files.push(relativize(project, path));
         }
     }
     if let Some(tool) = &input.tool_input {
@@ -145,11 +146,22 @@ fn hook_files(input: &HookInput) -> Vec<String> {
             if let Some(path) = tool.get(key).and_then(Value::as_str)
                 && !path.is_empty()
             {
-                files.push(path.to_owned());
+                files.push(relativize(project, path));
             }
         }
     }
     files
+}
+
+fn relativize(project: &str, path: &str) -> String {
+    let raw = Path::new(path);
+    if raw.is_absolute()
+        && let Ok(rel) = raw.strip_prefix(project)
+        && let Some(text) = rel.to_str()
+    {
+        return text.to_owned();
+    }
+    path.to_owned()
 }
 
 fn hook_symbols(input: &HookInput) -> Vec<String> {
@@ -199,7 +211,35 @@ fn relevant(content: &str, files: &[String], symbols: &[String], task: &str) -> 
 }
 
 fn token_count(text: &str) -> usize {
-    text.split_whitespace().count().max(1)
+    let mut tokens = 0usize;
+    let mut word = false;
+    for ch in text.chars() {
+        if is_cjk(ch) {
+            if word {
+                tokens += 1;
+                word = false;
+            }
+            tokens += 1;
+        } else if ch.is_whitespace() {
+            if word {
+                tokens += 1;
+                word = false;
+            }
+        } else {
+            word = true;
+        }
+    }
+    if word {
+        tokens += 1;
+    }
+    tokens.max(1)
+}
+
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3400}'..='\u{9fff}' | '\u{3040}'..='\u{30ff}' | '\u{ac00}'..='\u{d7af}'
+    )
 }
 
 pub fn read_stdin() -> String {
