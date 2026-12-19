@@ -332,7 +332,7 @@ impl CodeIndex<'_> {
         // every (file, candidate) pair even for a tiny list of identifiers.
         let ids = serde_json::to_string(&shortlist.keys().collect::<Vec<_>>())?;
         let mut stmt = self.db.prepare(
-            "SELECT s.id,f.id,f.path FROM json_each(?1) a
+            "SELECT s.id,f.id,f.path,s.name FROM json_each(?1) a
              CROSS JOIN code_symbol s ON s.id=a.value
              CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2",
         )?;
@@ -359,9 +359,17 @@ impl CodeIndex<'_> {
             for (best, value) in pool.iter_mut().zip(evidence) {
                 *best = best.max(value);
             }
-            members.push((id, file, source.weight(path)));
+            members.push((
+                id,
+                file,
+                source.weight(path),
+                source.evidence(path, row.get_ref(3)?.as_str()?),
+                source.matching_hook(path),
+            ));
         }
-        for (id, file, source_weight) in members {
+        let mut leader = None;
+        let mut max_bonus = 0.0_f32;
+        for (id, file, source_weight, evidence, hook) in members {
             let c = scores.get_mut(&id).unwrap();
             c.file = Some(file);
             if c.named {
@@ -370,7 +378,19 @@ impl CodeIndex<'_> {
             c.score += 0.08 * files[&file].iter().sum::<f32>();
             if !c.named && !c.exact && c.references.is_empty() {
                 c.score *= source_weight;
+                let bonus = evidence * source_weight;
+                max_bonus = max_bonus.max(bonus);
+                let base = c.score + c.link_score.max(c.route_score);
+                if leader.is_none_or(|(best, key, _)| base > best || (base == best && id < key)) {
+                    leader = Some((base, id, hook && source_weight >= 1.));
+                }
+                c.score += bonus;
             }
+        }
+        // Keep a matching hook that already won on the query body ahead
+        // of the component shell. Never promote a lower-ranked hook.
+        if let Some((_, id, true)) = leader {
+            scores.get_mut(&id).unwrap().score += max_bonus;
         }
         Ok(())
     }
