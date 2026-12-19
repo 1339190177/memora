@@ -9,12 +9,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "target/debug/memora"
+BIN = ROOT / "target/debug/memora"
 
 
 @contextmanager
-def client(project, db, actor, code=False):
-    p = subprocess.Popen([BIN, "--db", db, "--project", project, "mcp", "--agent", actor,
+def client(project, db, actor, code=False, binary=None):
+    p = subprocess.Popen([binary or BIN, "--db", db, "--project", project, "mcp", "--agent", actor,
                           *(["--code"] if code else [])],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     seq = 0
@@ -227,5 +227,7 @@ def run(tmp):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        BIN = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as temp:
         run(Path(temp))

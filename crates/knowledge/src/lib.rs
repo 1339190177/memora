@@ -1,6 +1,7 @@
 //! Domain IR, provenance-bearing relations, deterministic extraction, and typed graph expansion.
 //! Claims stay out of the memory table. Query assembly lives in `memora-context`.
 
+pub mod boundaries;
 mod discovery;
 pub mod inference;
 pub use discovery::{Candidate, Fact, Operation, operations};

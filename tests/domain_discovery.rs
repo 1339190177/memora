@@ -208,3 +208,202 @@ fn exclusive_branches_are_not_combined_into_one_guard() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn transaction_crosses_wrappers_but_not_other_handles_or_branches() -> Result<()> {
+    let (dir, service) = fixture(
+        r#"
+        mod trail;
+        use crate::trail::stamp;
+        fn forward(ignored: i32, conn: &Transaction) -> Result<()> {stamp(conn)?; Ok(())}
+        pub fn enroll(db: &Connection, choice: bool) -> Result<()> {
+            let unit = db.transaction()?;
+            unit.execute("UPDATE roster SET color='from ghost' WHERE id=1", [])?;
+            forward(1, &unit)?;
+            stamp(db)?;
+            if choice { unit.execute("DELETE FROM pending", [])?; }
+            else { unit.execute("DELETE FROM waiting", [])?; }
+            unit.commit()?;
+            stamp(db)?;
+            Ok(())
+        }
+        fn looped(){looped();ensure!(x.len()==4);}
+        #[test]
+        fn fake(){db.execute("UPDATE phantom SET x=2",[])?;}
+    "#,
+    )?;
+    let helper = dir.path().join("src/trail.rs");
+    let body = r#"pub fn stamp(dest:&Connection)->Result<()> {
+            dest.execute("INSERT INTO marks(id) SELECT id FROM records JOIN ranges USING(id)", [])?;
+            Ok(())
+        }"#;
+    fs::write(&helper, body)?;
+    assert!(
+        Command::new("git")
+            .args(["add", "src/trail.rs"])
+            .current_dir(dir.path())
+            .status()?
+            .success()
+    );
+    service.knowledge_build(2)?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    assert!(a.coverage.cycles > 0);
+    assert!(a.matrix["pending"].reads.is_empty());
+    assert!(a.matrix["waiting"].writes[0].conditional);
+    for key in ["ghost", "phantom"] {
+        assert!(!a.matrix.contains_key(key));
+    }
+    for key in ["records", "ranges"] {
+        assert!(!a.matrix[key].reads.is_empty());
+    }
+    let writes = &a.matrix["marks"].writes;
+    let forwarded: Vec<_> = writes.iter().filter(|w| w.transaction.is_some()).collect();
+    assert_eq!(forwarded.len(), 1);
+    assert_eq!(a.paths[&forwarded[0].path].steps.len(), 2);
+    assert!(
+        writes
+            .iter()
+            .filter(|w| a.paths[&w.path].steps.len() == 1)
+            .all(|w| w.transaction.is_none())
+    );
+    assert_eq!(a.aggregates.len(), 1);
+    let g = &a.aggregates[0];
+    assert_eq!(
+        g.entities.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["marks", "roster"]
+    );
+    let scoped = knowledge::boundaries::analyze(&store, "src/lib.rs", &ops)?;
+    assert!(scoped.aggregates.is_empty() && !scoped.matrix.contains_key("marks"));
+
+    let node = store
+        .nodes(true, 2)?
+        .into_iter()
+        .find(|n| n.name == "roster · aggregate")
+        .unwrap();
+    assert_eq!(node.provenance.review_state, ReviewState::Pending);
+    assert_eq!(
+        store.inspect(&node.id, 2)?.boundary.unwrap()["files"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    let visible = |now| -> Result<bool> {
+        Ok(store
+            .search("roster", false, 50, now)?
+            .iter()
+            .any(|n| n.id == node.id))
+    };
+    assert!(!visible(2)?);
+    store.review(&node.id, ReviewAction::Approve, "reviewer", 3)?;
+    service.knowledge_build(4)?;
+    assert!(visible(4)?);
+    fs::write(helper, body.replace("marks", "badges"))?;
+    assert!(!visible(5)?);
+    assert!(
+        store
+            .review(&node.id, ReviewAction::Approve, "reviewer", 6)
+            .is_err()
+    );
+    service.knowledge_build(7)?;
+    assert!(store.node(&node.id)?.is_none());
+    assert!(store.nodes(true, 7)?.iter().any(|n| n.name == node.name
+        && n.summary.contains("badges")
+        && n.provenance.review_state == ReviewState::Pending));
+    Ok(())
+}
+
+#[test]
+fn common_secondary_table_does_not_join_write_owners() -> Result<()> {
+    let (_dir, service) = fixture(
+        r#"
+    impl Blue {
+        pub fn start(&self) -> Result<()> {
+            let t = self.db.transaction()?;
+            t.execute("INSERT INTO alpha VALUES(1)", [])?;
+            t.execute("INSERT INTO shared VALUES(1)", [])?;
+            t.commit()?; Ok(())
+        }
+        pub fn end(&self){self.db.execute("DELETE FROM alpha",[])?;}
+    }
+    impl Red {
+        pub fn save(&self) -> Result<()> {
+            let t = self.db.transaction()?;
+            t.execute("INSERT INTO beta VALUES(1)", [])?;
+            t.execute("INSERT INTO shared VALUES(1)", [])?;
+            t.commit()?; Ok(())
+        }
+        pub fn remove(&self){self.db.execute("DELETE FROM beta",[])?;}
+    }
+    fn ignored(){if buf.is_empty(){return;}ensure!(n==1);}
+    "#,
+    )?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let op = ops.iter().find(|op| op.operation == "ignored").unwrap();
+    assert!(op.candidates.is_empty());
+    assert_eq!(op.diagnostics.len(), 2);
+    assert!(
+        store
+            .nodes(true, 2)?
+            .iter()
+            .all(|n| !n.is_code_claim() || !n.name.starts_with("ignored · "))
+    );
+    let arch = knowledge::boundaries::analyze(&store, "", &ops)?;
+    assert_eq!(arch.contexts.len(), 2);
+    assert_eq!(arch.aggregates.len(), 2);
+    for group in arch.contexts {
+        assert!(group.entities.contains("shared"));
+        assert_ne!(
+            group.entities.contains("alpha"),
+            group.entities.contains("beta")
+        );
+        assert!(group.other_writers.contains_key("shared"));
+    }
+    Ok(())
+}
+
+#[test]
+fn no_transaction_by_proximity_or_shadowed_name() -> Result<()> {
+    let (_dir, service) = fixture(
+        r#"
+    fn write(handle:&Connection){handle.execute("INSERT INTO detail VALUES(1)",[])?;}
+    fn save(db:&Connection){
+        let t=db.transaction()?;
+        t.execute("UPDATE parent SET qty=1",[])?;
+        {let t=other();write(&t);}
+        t.commit()?;
+    }
+    fn change(db:&Connection){
+        write(db); let t=db.transaction()?;
+        t.execute("UPDATE parent SET qty=2",[])?;
+        write(pick(&t,db));
+        t.commit()?; write(db);
+    }
+    fn accept(item:Item){
+        if item.kind=="paid" { ensure!(!item.receipt.is_empty()); }
+    }
+    "#,
+    )?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let report = knowledge::boundaries::analyze(&store, "", &ops)?;
+    assert!(report.aggregates.is_empty());
+    assert!(report.matrix["detail"].writes.len() >= 4);
+    assert!(
+        report.matrix["detail"]
+            .writes
+            .iter()
+            .all(|a| a.transaction.is_none())
+    );
+    let check = ops.iter().find(|o| o.operation == "accept").unwrap();
+    assert!(
+        check
+            .candidates
+            .iter()
+            .any(|c| c.statement.contains("receipt"))
+    );
+    Ok(())
+}

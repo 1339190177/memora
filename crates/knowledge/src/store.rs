@@ -326,7 +326,7 @@ impl<'a> KnowledgeStore<'a> {
         let (kind, table, previous, digest) = if let Some(node) = self.node(target_id)? {
             if action == ReviewAction::Approve {
                 ensure!(
-                    crate::discovery::current(self.project, &node),
+                    crate::discovery::current(self, &node),
                     "code evidence changed; rebuild knowledge before review"
                 );
             }
@@ -343,7 +343,7 @@ impl<'a> KnowledgeStore<'a> {
                         .is_some_and(|n| crate::discovery::test_current(self.project, &rel, &n))
                         && self
                             .node(&rel.from_id)?
-                            .is_some_and(|n| crate::discovery::current(self.project, &n)),
+                            .is_some_and(|n| crate::discovery::current(self, &n)),
                     "code evidence changed; rebuild knowledge before review"
                 );
             }
@@ -391,6 +391,7 @@ impl<'a> KnowledgeStore<'a> {
                 outgoing: self.adjacent(&node.id, true, true, now)?,
                 incoming: self.adjacent(&node.id, false, true, now)?,
                 reviews: self.reviews(id)?,
+                boundary: crate::boundaries::proof::inspect(self, &node)?,
                 node: Some(node),
                 relation: None,
                 from: None,
@@ -402,6 +403,7 @@ impl<'a> KnowledgeStore<'a> {
                 from: self.node_at(&relation.from_id, now)?,
                 to: self.node_at(&relation.to_id, now)?,
                 reviews: self.reviews(id)?,
+                boundary: None,
                 node: None,
                 relation: Some(relation),
                 outgoing: Vec::new(),
@@ -425,6 +427,7 @@ impl<'a> KnowledgeStore<'a> {
             node.provenance.modality = Modality::Unknown;
             node.provenance.confidence = 0.0;
             return Ok(Inspection {
+                boundary: crate::boundaries::proof::inspect(self, &node)?,
                 node: Some(node),
                 relation: None,
                 from: None,
@@ -554,7 +557,7 @@ impl<'a> KnowledgeStore<'a> {
     }
 
     fn revalidate_node(&self, mut node: Node, now: i64) -> Result<Node> {
-        if !crate::discovery::current(self.project, &node) {
+        if !crate::discovery::current(self, &node) {
             node.provenance.modality = Modality::Unknown;
             node.provenance.review_state = ReviewState::Revoked;
             node.provenance.confidence = 0.0;

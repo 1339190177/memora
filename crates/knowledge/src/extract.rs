@@ -29,6 +29,14 @@ pub fn build(store: &KnowledgeStore<'_>, now: i64) -> Result<BuildReport> {
         extracted.add_node(claim.rule);
     }
 
+    for (boundary, relations) in
+        crate::boundaries::proof::claims(store, &extracted.nodes, &operations)?
+    {
+        for rel in relations {
+            extracted.add_relation(rel);
+        }
+        extracted.add_node(boundary);
+    }
     for node in extracted.nodes.values() {
         store.upsert_node(node, now)?;
     }
@@ -559,7 +567,12 @@ fn read_symbols(
             serde_json::to_string(
                 &operations
                     .iter()
-                    .filter(|op| !op.candidates.is_empty())
+                    .filter(|op| !op.candidates.is_empty()
+                        || !op.diagnostics.is_empty()
+                        || op
+                            .facts
+                            .iter()
+                            .any(|f| matches!(f.kind.as_str(), "begin" | "write")))
                     .map(|op| op.row_id)
                     .collect::<Vec<_>>()
             )?

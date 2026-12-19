@@ -20,6 +20,7 @@ impl MemoraService {
         self.refresh_knowledge_index()?;
         let store = self.knowledge()?;
         let ops = operations(&store, scope)?;
+        let architecture = memora_knowledge::boundaries::analyze(&store, scope, &ops)?;
         let mut proposals = vec![];
         let mut failures = vec![];
         if let Some(port) = port {
@@ -75,7 +76,7 @@ impl MemoraService {
             None
         };
         Ok(
-            json!({"scope":scope,"operations":ops,"model_suggestions":proposals,
+            json!({"scope":scope,"architecture":architecture,"operations":ops,"model_suggestions":proposals,
             "model_errors":failures,"staged":staged}),
         )
     }

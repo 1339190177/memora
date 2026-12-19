@@ -131,6 +131,7 @@ fn migrate(db: &Connection) -> Result<()> {
     // earlier parser. Other projects stay readable until their own refresh.
     for (table, column, ty) in [
         ("code_symbol", "facts", "TEXT NOT NULL DEFAULT '[]'"),
+        ("code_symbol", "flow", "TEXT NOT NULL DEFAULT '{}'"),
         ("code_symbol", "is_test", "INTEGER NOT NULL DEFAULT 0"),
         ("code_symbol", "stable_id", "TEXT NOT NULL DEFAULT ''"),
         ("code_symbol", "signature", "TEXT NOT NULL DEFAULT ''"),
@@ -535,11 +536,11 @@ impl<'a> CodeIndex<'a> {
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project,facts)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project,facts,flow)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
                 file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
-                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project, serde_json::to_string(&sym.facts)?
+                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project, serde_json::to_string(&sym.facts)?, serde_json::to_string(&sym.flow)?
             ])?;
             let id = self.db.last_insert_rowid();
             if let [(route, tag)] = sym.http.endpoints.as_slice() {

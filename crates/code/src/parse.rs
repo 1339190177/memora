@@ -15,6 +15,8 @@ pub fn grammar(path: &Path) -> Option<Language> {
 pub struct Symbol {
     #[serde(default)]
     pub(crate) facts: Vec<facts::Fact>,
+    #[serde(default)]
+    pub(crate) flow: facts::Flow,
     pub name: String,
     pub qualified: String,
     pub kind: String,
@@ -267,12 +269,15 @@ fn extract_with(
                 Vec::new()
             };
             let (signature, body_hash) = fingerprint(node, src, name);
-            symbols.push(Symbol {
-                facts: if with_chunks && family == Family::Rust && node.kind() == "function_item" {
+            let (facts, flow) =
+                if with_chunks && family == Family::Rust && node.kind() == "function_item" {
                     facts::collect(node, src, is_test)
                 } else {
-                    Vec::new()
-                },
+                    Default::default()
+                };
+            symbols.push(Symbol {
+                facts,
+                flow,
                 http: Default::default(),
                 is_test,
                 name: name.into(),

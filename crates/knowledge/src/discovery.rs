@@ -16,6 +16,8 @@ pub struct Fact {
     #[serde(default)]
     pub id: String,
     pub line: usize,
+    #[serde(default)]
+    pub col: usize,
     pub kind: String,
     pub detail: String,
     pub nested: bool,
@@ -43,6 +45,13 @@ pub struct Operation {
     pub source_digest: String,
     pub facts: Vec<Fact>,
     pub candidates: Vec<Candidate>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Diagnostic {
+    pub reason: &'static str,
+    pub candidate: Candidate,
 }
 
 impl Operation {
@@ -105,7 +114,11 @@ pub(crate) fn current_file(project: &str, path: &str, digest: &str) -> bool {
         .is_some_and(|text| blake3::hash(text.as_bytes()).to_hex().as_str() == expected)
 }
 
-pub(crate) fn current(project: &str, node: &Node) -> bool {
+pub(crate) fn current(store: &KnowledgeStore<'_>, node: &Node) -> bool {
+    if node.provenance.source.starts_with("claim:boundary/") && node.path.is_none() {
+        return crate::boundaries::proof::current(store, node);
+    }
+    let project = store.project();
     !node.is_code_claim()
         || node
             .path
@@ -168,6 +181,7 @@ pub fn operations(store: &KnowledgeStore<'_>, scope: &str) -> Result<Vec<Operati
             source_digest,
             facts: serde_json::from_str(&row.get::<_, String>(7)?)?,
             candidates: vec![],
+            diagnostics: vec![],
         };
         if memora_storage::sensitive(&op.operation) {
             continue;
@@ -177,9 +191,91 @@ pub fn operations(store: &KnowledgeStore<'_>, scope: &str) -> Result<Vec<Operati
             f.id = format!("{}-{}", &key[..10], i + 1);
         }
         patterns(&mut op);
+        triage(&mut op);
         out.push(op);
     }
     Ok(out)
+}
+
+// Retain every raw match for audit. Rank by the evidence shape, never by
+// project vocabulary. A single mechanical check is weak without a policy
+// predicate, state transition or independently observed side effect.
+fn triage(op: &mut Operation) {
+    let effect = op
+        .facts
+        .iter()
+        .any(|f| matches!(f.kind.as_str(), "write" | "event" | "mapping"));
+    let mut seen = BTreeSet::new();
+    for c in std::mem::take(&mut op.candidates) {
+        let f = op
+            .facts
+            .iter()
+            .find(|f| c.fact_ids.contains(&f.id))
+            .expect("validated candidate");
+        let reason = match c.pattern.as_str() {
+            _ if !seen.insert((c.pattern.clone(), c.statement.clone())) => Some("duplicate"),
+            "checks" | "branch_check"
+                if c.fact_ids.len() == 1
+                    && f.kind == "guard"
+                    && matches!(
+                        f.detail.as_str(),
+                        "ensure" | "verify" | "validate" | "check"
+                    ) =>
+            {
+                Some("unspecified_guard")
+            }
+            "branch" if f.kind != "reject_if" => Some("control_flow"),
+            "selection" => Some("read_filter"),
+            "mapping" if !f.detail.contains("match (") && !f.detail.contains(" if ") => {
+                Some("simple_mapping")
+            }
+            "conditional_write"
+                if !f
+                    .detail
+                    .to_ascii_uppercase()
+                    .split_once(" WHERE ")
+                    .is_some_and(|(_, w)| {
+                        w.contains(" AND ") || w.contains(" OR ") || w.contains(" IN ")
+                    }) =>
+            {
+                Some("single_predicate")
+            }
+            "checks" | "branch_check" | "branch"
+                if f.kind != "guard"
+                    && c.fact_ids.len() == 1
+                    && !f
+                        .conditions
+                        .iter()
+                        .any(|cond| cond.contains("::") || cond.contains('"'))
+                    && (f.detail.contains(".len()")
+                        || f.detail.contains(".is_empty()")
+                        || f.detail.contains(".starts_with(")
+                        || f.detail.contains(".is_file()")
+                        || f.detail
+                            .split_once("==")
+                            .is_some_and(|(_, r)| r.trim().parse::<usize>().is_ok())) =>
+            {
+                Some("mechanical_check")
+            }
+            "checks" | "branch_check"
+                if !effect
+                    && f.kind != "guard"
+                    && c.fact_ids.len() == 1
+                    && f.conditions.is_empty() =>
+            {
+                Some("isolated_check")
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            op.diagnostics.push(Diagnostic {
+                reason,
+                candidate: c,
+            })
+        } else {
+            op.candidates.push(c)
+        }
+    }
 }
 
 fn compact(s: &str, n: usize) -> String {
@@ -393,6 +489,9 @@ pub(crate) fn discover(
     ops: &[Operation],
 ) -> Result<Vec<Claim>> {
     let mut claims = vec![];
+    let mut reviewed=store.connection().prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM knowledge_review WHERE project=? AND target_id=? AND target_digest=?)"
+    )?;
     for op in ops {
         let implementation = node_id(store.project(), NodeKind::CodeSymbol, &op.symbol);
         if !nodes.contains_key(&implementation) {
@@ -402,15 +501,24 @@ pub(crate) fn discover(
             .candidates
             .iter()
             .cloned()
-            .map(|c| (c, Origin::StaticAnalysis, String::new()))
+            .map(|c| (c, Origin::StaticAnalysis, String::new(), false))
             .collect();
+        // A ranking change must not silently withdraw a human decision.
+        for d in &op.diagnostics {
+            proposals.push((
+                d.candidate.clone(),
+                Origin::StaticAnalysis,
+                String::new(),
+                true,
+            ));
+        }
         let cached = crate::inference::cached(store, op)?;
         proposals.extend(
             cached
                 .into_iter()
-                .map(|(model, c)| (c, Origin::Model, format!("model={model} · "))),
+                .map(|(model, c)| (c, Origin::Model, format!("model={model} · "), false)),
         );
-        for (c, origin, attribution) in proposals {
+        for (c, origin, attribution, diagnostic) in proposals {
             let facts = op
                 .facts
                 .iter()
@@ -456,6 +564,13 @@ pub(crate) fn discover(
                 _ => NodeKind::Rule,
             };
             let id = node_id_from(store.project(), kind, &name, &source);
+            if diagnostic
+                && !reviewed.query_row(params![store.project(), id, digest], |r| {
+                    r.get::<_, bool>(0)
+                })?
+            {
+                continue;
+            }
             let relation = make_relation(
                 store.project(),
                 if kind == NodeKind::Rule {

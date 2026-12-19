@@ -61,6 +61,7 @@ pub fn extract(
                     let (signature, body_hash) = fingerprint(node, def.name_node, src, &def.name);
                     symbols.push(Symbol {
                         facts: vec![],
+                        flow: Default::default(),
                         http: Default::default(),
                         is_test: semantic::is_test_name(spec.family, &def.name, node, src),
                         name: def.name,

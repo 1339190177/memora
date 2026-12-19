@@ -342,6 +342,8 @@ pub struct PathStep {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Inspection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<serde_json::Value>,
     pub node: Option<Node>,
     pub relation: Option<Relation>,
     pub from: Option<Node>,

@@ -64,3 +64,6 @@ CREATE TABLE IF NOT EXISTS knowledge_revision(
 CREATE TABLE IF NOT EXISTS knowledge_inference(
  project TEXT NOT NULL, operation_key TEXT NOT NULL, model TEXT NOT NULL,
  candidate TEXT NOT NULL, PRIMARY KEY(project,operation_key,model,candidate));
+CREATE TABLE IF NOT EXISTS knowledge_boundary(
+ project TEXT NOT NULL, target_id TEXT NOT NULL, proof TEXT NOT NULL,
+ PRIMARY KEY(project,target_id));

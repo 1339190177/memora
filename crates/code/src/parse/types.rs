@@ -342,6 +342,15 @@ impl Types {
             }
         }
         let raw = text(fun, src);
+        // A local free function can supply the receiver of the next call,
+        // including fallible initializers unwrapped with a question mark.
+        if self.langs == Lang::Rust && fun.kind() == "identifier" {
+            let ret = self.returns.get(&(String::new(), raw.into()))?.as_deref()?;
+            let value = if tried { unwrap_wrapper(ret)? } else { ret };
+            return (!is_wrapper(value))
+                .then(|| normalize_type(value))
+                .flatten();
+        }
         let (class, method) = raw.rsplit_once("::").or_else(|| raw.rsplit_once('.'))?;
         let class = if matches!(class, "Self" | "self" | "this") {
             owner

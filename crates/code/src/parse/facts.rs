@@ -7,6 +7,8 @@ use tree_sitter::Node;
 pub(crate) struct Fact {
     kind: String,
     line: usize,
+    #[serde(default)]
+    col: usize,
     detail: String,
     nested: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -44,6 +46,7 @@ fn observe(out: &mut Vec<Fact>, node: Node, nested: bool, kind: &str, detail: &s
     out.push(Fact {
         kind: kind.into(),
         line: node.start_position().row + 1,
+        col: node.start_position().column + 1,
         detail: value,
         nested,
         conditions: vec![],
@@ -88,10 +91,10 @@ fn call(node: Node, src: &str, nested: bool, out: &mut Vec<Fact>) -> Option<()> 
         observe(out, node, nested, "commit", receiver)
     }
     if checked
-        && matches!(
+        && (matches!(
             name,
             "transaction" | "unchecked_transaction" | "transaction_with_behavior"
-        )
+        ) || matches!(text(function,src).rsplit_once("::"), Some((ty,"new"|"new_unchecked")) if ty.rsplit("::").next()==Some("Transaction")))
         && let Some(binding) = node
             .parent()?
             .parent()
@@ -326,18 +329,110 @@ fn conditions(node: Node, src: &str) -> Vec<String> {
     sites
 }
 
-pub(crate) fn collect(function: Node, src: &str, test: bool) -> Vec<Fact> {
+// Only identifier bindings cross a call edge. Never store arbitrary argument
+// expressions (which can include literal data). Positions match parse::called.
+#[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Flow {
+    public: bool,
+    params: Vec<Option<String>>,
+    sites: Vec<Binding>,
+    shadowed: std::collections::BTreeSet<String>,
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Binding {
+    line: usize,
+    col: usize,
+    args: Vec<Option<String>>,
+    nested: bool,
+    conditions: Vec<String>,
+}
+fn identifier(node: Node, src: &str) -> Option<String> {
+    let s = text(node, src);
+    (node.kind() == "identifier" && simple(s) && !memora_storage::sensitive(s)).then(|| s.into())
+}
+
+fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
+    let mut f = node.child_by_field_name("function")?;
+    while f.kind() == "generic_function" {
+        f = f.child_by_field_name("function")?;
+    }
+    let name = f
+        .child_by_field_name("field")
+        .or_else(|| f.child_by_field_name("name"))
+        .unwrap_or(f);
+    let site = name.start_position();
+    let args = args(node.child_by_field_name("arguments")?)
+        .into_iter()
+        .map(|a| {
+            let value = if a.kind() == "reference_expression" {
+                a.child_by_field_name("value")?
+            } else {
+                a
+            };
+            identifier(value, src)
+        })
+        .collect();
+    Some(Binding {
+        line: site.row + 1,
+        col: site.column + 1,
+        args,
+        nested,
+        conditions: if nested {
+            conditions(node, src)
+        } else {
+            vec![]
+        },
+    })
+}
+
+pub(crate) fn collect(function: Node, src: &str, test: bool) -> (Vec<Fact>, Flow) {
+    let mut flow = Flow::default();
+    if !test && let Some(params) = function.child_by_field_name("parameters") {
+        flow.public = args(function)
+            .iter()
+            .any(|n| n.kind() == "visibility_modifier");
+        flow.params = args(params)
+            .into_iter()
+            .filter(|p| p.kind() != "self_parameter")
+            .map(|p| identifier(p.child_by_field_name("pattern")?, src))
+            .collect();
+    }
+    let mut names = flow
+        .params
+        .iter()
+        .flatten()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
     let mut facts = vec![];
     let Some(body) = function.child_by_field_name("body") else {
-        return facts;
+        return (facts, flow);
     };
     if body.has_error() {
-        return facts;
+        return (facts, flow);
     }
     let mut stack = vec![(body, false)];
     while let Some((node, nested)) = stack.pop() {
         if node.kind() == "function_item" || node.is_extra() {
             continue;
+        }
+        if !test {
+            if node.kind() == "call_expression"
+                && flow.sites.len() < 512
+                && let Some(site) = binding(node, src, nested)
+            {
+                flow.sites.push(site);
+            }
+            if matches!(
+                node.kind(),
+                "let_declaration" | "let_condition" | "for_expression" | "assignment_expression"
+            ) && let Some(id) = node
+                .child_by_field_name("pattern")
+                .or_else(|| node.child_by_field_name("left"))
+                .and_then(|p| identifier(p, src))
+                && (node.kind() == "assignment_expression" || !names.insert(id.clone()))
+            {
+                flow.shadowed.insert(id);
+            }
         }
         let offset = facts.len();
         inspect(node, src, nested, test, &mut facts);
@@ -372,5 +467,5 @@ pub(crate) fn collect(function: Node, src: &str, test: bool) -> Vec<Fact> {
         );
         stack[offset..].reverse();
     }
-    facts
+    (facts, flow)
 }
