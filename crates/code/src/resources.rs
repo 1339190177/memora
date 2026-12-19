@@ -4,7 +4,6 @@
 //! provider records stable resource symbols and explicit references while
 //! leaving full expression evaluation to a future language-specific parser.
 use crate::{
-    chunk::Chunk,
     graph::Site,
     imports::Import,
     parse::{Symbol, TraitImpl},
@@ -68,6 +67,9 @@ pub(crate) fn extract_path(path: &Path, src: &str) -> Result<Option<Extracted>> 
     let Some(kind) = kind else {
         return Ok(None);
     };
+    if src.is_empty() {
+        return Ok(Some((Vec::new(), Vec::new(), Vec::new())));
+    }
     let symbols = match kind {
         Kind::Terraform => terraform(path, src),
         Kind::Yaml => yaml(path, src),
@@ -139,12 +141,7 @@ fn symbol(spec: SymbolSpec) -> Symbol {
         kind,
         start,
         end,
-        chunks: vec![Chunk {
-            first: start,
-            last: end,
-            body: body.clone(),
-            prefix: String::new(),
-        }],
+        chunks: crate::chunk::resource(&body, start),
         is_test: false,
         http: Default::default(),
         calls: BTreeSet::new(),
