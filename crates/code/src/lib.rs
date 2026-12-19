@@ -21,6 +21,7 @@ mod provenance;
 mod query;
 mod relations;
 mod resolve;
+mod resources;
 mod revcache;
 mod revision;
 mod search;

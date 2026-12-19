@@ -772,7 +772,7 @@ impl CodeIndex<'_> {
         let mut diagnostics = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for (path, _) in &tree.files {
-            if crate::parse::grammar(Path::new(path)).is_none() {
+            if !crate::parse::supports(Path::new(path)) {
                 continue;
             }
             source_files += 1;
@@ -820,7 +820,7 @@ impl CodeIndex<'_> {
             }
         }
         for path in indexed.keys() {
-            if !seen.contains(path) && crate::parse::grammar(Path::new(path)).is_some() {
+            if !seen.contains(path) && crate::parse::supports(Path::new(path)) {
                 stale_files += 1;
                 diagnostics.push(HealthDiagnostic {
                     code: "W_INDEX_ORPHANED".into(),
@@ -832,7 +832,7 @@ impl CodeIndex<'_> {
         }
         let indexed_files = indexed
             .keys()
-            .filter(|path| crate::parse::grammar(Path::new(path)).is_some())
+            .filter(|path| crate::parse::supports(Path::new(path)))
             .count();
         let flagged_files = unindexed_files + parse_failed_files + stale_files;
         let flagged_percentage = if source_files == 0 {
@@ -926,7 +926,15 @@ impl CodeIndex<'_> {
                 "c".into(),
                 "cpp".into(),
             ],
-            inventory_only_languages: Vec::new(),
+            inventory_only_languages: vec![
+                "terraform".into(),
+                "hcl".into(),
+                "yaml".into(),
+                "dockerfile".into(),
+                "docker-compose".into(),
+                "kustomize".into(),
+                "helm".into(),
+            ],
             relation_types: crate::relations::RELATION_TYPES
                 .iter()
                 .map(|kind| (*kind).into())
@@ -947,6 +955,8 @@ impl CodeIndex<'_> {
                 "symbols".into(),
                 "edges".into(),
                 "health".into(),
+                "iac_resources".into(),
+                "resource_dependencies".into(),
             ],
             stable_id_version: STABLE_ID_VERSION.into(),
         }

@@ -182,6 +182,135 @@ fn derives_bounded_similar_to_edges_from_exact_body_hashes() -> Result<()> {
 }
 
 #[test]
+fn indexes_iac_resources_and_resolves_cross_file_dependencies() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "infra/main.tf",
+            r#"resource "aws_s3_bucket" "data" {
+  bucket = "example"
+}
+
+resource "aws_iam_role" "writer" {
+  depends_on = [aws_s3_bucket.data]
+}
+"#,
+        ),
+        (
+            "deploy/k8s.yaml",
+            r#"apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          envFrom:
+            - configMapRef:
+                name: app-config
+"#,
+        ),
+        (
+            "compose.yaml",
+            "services:\n  api:\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n",
+        ),
+        (
+            "Dockerfile",
+            "FROM rust:1.85 AS build\nWORKDIR /src\nCOPY . .\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    let resources: i64 = db.query_row(
+        "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.project=? AND s.kind='resource'",
+        [root.to_str().unwrap()],
+        |row| row.get(0),
+    )?;
+    assert!(resources >= 5, "resource symbols missing: {resources}");
+
+    let terraform_target: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         WHERE r.kind='RESOURCE_DEPENDS_ON' AND s.name='writer'
+           AND r.target IS NOT NULL AND r.resolution='resource_resolved'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(terraform_target, 1, "Terraform dependency was not resolved");
+
+    let kubernetes = index.graph_neighbors(
+        "app",
+        Some("deploy/k8s.yaml"),
+        "RESOURCE_DEPENDS_ON",
+        "out",
+        1,
+    )?;
+    assert!(
+        kubernetes
+            .neighbors
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "app-config"),
+        "Kubernetes dependency missing: {kubernetes:?}"
+    );
+
+    let compose =
+        index.graph_neighbors("api", Some("compose.yaml"), "RESOURCE_DEPENDS_ON", "out", 1)?;
+    assert!(
+        compose
+            .neighbors
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "db"),
+        "Compose dependency missing: {compose:?}"
+    );
+
+    let snapshot = index.snapshot_ndjson()?;
+    assert!(snapshot.contains("terraform.resource.aws_s3_bucket.data"));
+    assert!(snapshot.contains("dockerfile:Dockerfile"));
+    let capabilities = memora_code::CodeIndex::capabilities();
+    assert!(
+        capabilities
+            .inventory_only_languages
+            .iter()
+            .any(|language| language == "terraform")
+    );
+    assert!(
+        capabilities
+            .features
+            .iter()
+            .any(|feature| feature == "iac_resources")
+    );
+
+    let revision = memora_code::RevisionGraph::from_sources(
+        "iac-revision",
+        &[
+            (
+                "main.tf",
+                "resource \"aws_s3_bucket\" \"data\" {}\nresource \"aws_iam_role\" \"writer\" { depends_on = [aws_s3_bucket.data] }\n",
+            ),
+            (
+                "k8s.yaml",
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app-config\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  template:\n    spec:\n      containers:\n        - name: app\n          envFrom:\n            - configMapRef:\n                name: app-config\n",
+            ),
+        ],
+    )?;
+    assert!(revision.symbols.iter().any(|symbol| symbol.name == "app"));
+    assert!(revision.relations.iter().any(|relation| {
+        relation.kind == "RESOURCE_DEPENDS_ON"
+            && relation.resolution == "resource_resolved"
+            && relation.to_id.contains("app-config")
+    }));
+    Ok(())
+}
+
+#[test]
 fn three_same_name_types_stay_unresolved() -> Result<()> {
     let (tmp, db) = project(&[
         ("a.rs", "pub struct Item;\n"),

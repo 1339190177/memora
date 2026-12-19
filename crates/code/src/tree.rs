@@ -162,7 +162,7 @@ impl FileChecks {
 
 impl TrackedTree {
     pub fn supports(path: &Path) -> bool {
-        parse::grammar(path).is_some() || text_file(path)
+        parse::supports(path) || text_file(path)
     }
 
     pub fn read(project: &str) -> Result<Self> {

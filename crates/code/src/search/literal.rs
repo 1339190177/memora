@@ -14,7 +14,7 @@ pub(super) fn identifier(task: &str) -> bool {
 // pretending that callers and callees have already been resolved.
 fn preview(root: &Path, hit: &mut Hit) -> Result<()> {
     let path = &hit.location.path;
-    if crate::parse::grammar(Path::new(path)).is_none() {
+    if !crate::parse::supports(Path::new(path)) {
         return Ok(());
     }
     let Some(src) = crate::read(root, path)? else {
