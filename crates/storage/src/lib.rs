@@ -1,15 +1,17 @@
-//! Shared SQLite connection, schema application, and common identifiers.
+//! Shared SQLite connection, schema application, common identifiers, and secret filtering.
 //! Domain crates own their tables; this crate owns how a database is opened.
 
 mod connection;
 mod id;
 mod migrate;
+mod sensitive;
 mod time;
 
 pub use connection::{open, open_in_memory};
 pub use id::{ProjectId, RecordId};
 pub use migrate::{add_column_if_missing, apply_sql, column_exists};
 pub use rusqlite::{self, Connection};
+pub use sensitive::sensitive;
 pub use time::{UnixSeconds, unix_now};
 
 #[cfg(test)]
@@ -51,5 +53,12 @@ mod tests {
         let project = ProjectId::from("/tmp/demo".to_string());
         assert_eq!(project.as_str(), "/tmp/demo");
         assert!(unix_now() > 0);
+    }
+
+    #[test]
+    fn sensitive_detects_common_secret_markers() {
+        assert!(sensitive("Authorization: Bearer abc"));
+        assert!(sensitive("api_key=secret"));
+        assert!(!sensitive("fn review() {}"));
     }
 }

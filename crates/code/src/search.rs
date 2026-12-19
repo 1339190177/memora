@@ -214,7 +214,7 @@ fn merge_score(scores: &mut Scores, symbol: i64, chunk: Option<i64>, sim: f32) {
 }
 
 #[cfg(feature = "local-model")]
-type Pending<'a> = std::thread::ScopedJoinHandle<'a, Result<memora_memory::embedding::Unit>>;
+type Pending<'a> = std::thread::ScopedJoinHandle<'a, Result<memora_model::Unit>>;
 
 #[cfg(feature = "local-model")]
 fn prompt(task: &str) -> String {
@@ -274,8 +274,8 @@ impl CodeIndex<'_> {
         scores: &mut Scores,
         automatic: bool,
         pending: Option<Pending<'_>>,
-    ) -> Result<Option<(memora_memory::embedding::Unit, f32)>> {
-        use memora_memory::{embedding, models};
+    ) -> Result<Option<(memora_model::Unit, f32)>> {
+        use memora_model::{self as embedding, Settings};
         let mut timer = crate::IndexTimer::start();
         // Sorting here also sorts the vector BLOBs during the existence probe.
         // Resolve equal scores explicitly so a different query plan is harmless.
@@ -299,7 +299,7 @@ impl CodeIndex<'_> {
         };
         let mut stmt = self.db.prepare(&sql)?;
         let args = params![self.project, embedding::MODEL];
-        if memora_memory::sensitive(task) || !stmt.exists(args)? {
+        if memora_storage::sensitive(task) || !stmt.exists(args)? {
             return Ok(None);
         }
         timer.lap("dense.probe", 1);
@@ -310,7 +310,7 @@ impl CodeIndex<'_> {
             timer.lap("dense.wait", 1);
             unit
         } else {
-            let port = models::Settings::read(self.db)?.embedding;
+            let port = Settings::read(self.db)?.embedding;
             let text = prompt(task);
             let unit = match self.encoder {
                 Some(encode) => encode(port, &text)?,
@@ -340,7 +340,7 @@ impl CodeIndex<'_> {
         let has_action = goal.action.is_some();
         let has_anchor = goal.anchor.is_some();
         if has_action || has_anchor {
-            let port = models::Settings::read(self.db)?.embedding;
+            let port = Settings::read(self.db)?.embedding;
             let mut prompts = Vec::new();
             if let Some(action) = goal.action {
                 prompts.push(prompt(action));
@@ -474,7 +474,7 @@ impl CodeIndex<'_> {
         #[cfg(feature = "local-model")]
         if let Some(encode) = self.encoder
             && semantic
-            && !memora_memory::sensitive(task)
+            && !memora_storage::sensitive(task)
             && self.has_index()?
             && self.automatic()?
             && self.db.query_row(
@@ -484,7 +484,7 @@ impl CodeIndex<'_> {
                 [self.project],
                 |r| r.get::<_, bool>(0),
             )?
-            && let Ok(config) = memora_memory::models::Settings::read(self.db)
+            && let Ok(config) = memora_model::Settings::read(self.db)
         {
             let root = Path::new(self.project);
             ensure!(

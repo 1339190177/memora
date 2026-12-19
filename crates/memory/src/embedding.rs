@@ -1,52 +1,12 @@
 //! Local Qwen3 retrieval. Only explicit indexing sends record text to loopback.
 use crate::{MemoryStore, domain::sensitive, store::SCOPED};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::collections::HashMap;
 
-pub const MODEL: &str = "Qwen3-Embedding-0.6B-Q8_0";
-pub const DIM: usize = 1024;
+pub use memora_model::{Client, DIM, MODEL, Unit, client, client_with_timeout, encode};
 
-pub struct Unit(Vec<f32>);
-impl Unit {
-    fn new(mut values: Vec<f32>) -> Result<Self> {
-        let norm = values.iter().map(|x| x * x).sum::<f32>().sqrt();
-        ensure!(
-            values.len() == DIM && norm.is_finite() && norm > 0.0,
-            "invalid embedding"
-        );
-        for x in &mut values {
-            *x /= norm
-        }
-        Ok(Self(values))
-    }
-    pub fn bytes(&self) -> Vec<u8> {
-        self.0.iter().flat_map(|x| x.to_le_bytes()).collect()
-    }
-    pub fn values(&self) -> &[f32] {
-        &self.0
-    }
-    pub fn similarity(&self, blob: &[u8]) -> Option<f32> {
-        if blob.len() != DIM * 4 {
-            return None;
-        }
-        let score = self
-            .0
-            .iter()
-            .zip(blob.as_chunks::<4>().0.iter())
-            .map(|(x, v)| x * f32::from_le_bytes(*v))
-            .sum::<f32>();
-        score.is_finite().then(|| score.clamp(-1., 1.))
-    }
-}
-pub use memora_model::{Client, client, client_with_timeout};
-pub fn encode(agent: &Client, port: u16, texts: &[&str]) -> Result<Vec<Unit>> {
-    memora_model::Embed::embed(&memora_model::LlamaEmbed::new(agent.clone(), port), texts)?
-        .into_iter()
-        .map(Unit::new)
-        .collect()
-}
 #[derive(Serialize, Default)]
 pub struct Coverage {
     pub indexed: usize,
@@ -136,18 +96,4 @@ pub fn scores(
         }
     }
     Ok(scores)
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn normalized_cosine_rejects_malformed_vectors() {
-        assert!(Unit::new(vec![0.; DIM]).is_err());
-        assert!(Unit::new(vec![f32::NAN; DIM]).is_err());
-        let a = Unit::new(vec![2.; DIM]).unwrap();
-        let b = Unit::new(vec![-5.; DIM]).unwrap();
-        assert_eq!(a.similarity(&a.bytes()), Some(1.));
-        assert_eq!(a.similarity(&b.bytes()), Some(-1.));
-        assert_eq!(a.similarity(&[0; 5]), None);
-    }
 }

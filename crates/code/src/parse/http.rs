@@ -33,7 +33,7 @@ fn literal<'a>(n: Node, src: &'a str) -> Option<&'a str> {
         && s.len() <= 80
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c))
-        && !memora_memory::sensitive(s))
+        && !memora_storage::sensitive(s))
     .then_some(s)
 }
 fn prop<'a>(obj: Node<'a>, key: &str, src: &str) -> Option<Node<'a>> {

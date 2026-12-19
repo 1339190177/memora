@@ -2,7 +2,7 @@
 //! Only the workbench can encode source. Readers enqueue immutable references.
 use super::{CodeIndex, Hit};
 use anyhow::Result;
-use memora_memory::embedding::Unit;
+use memora_model::Unit;
 use rusqlite::params;
 use std::{
     collections::HashSet,

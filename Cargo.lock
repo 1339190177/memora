@@ -1122,7 +1122,8 @@ version = "0.0.2"
 dependencies = [
  "anyhow",
  "blake3",
- "memora-memory",
+ "memora-model",
+ "memora-storage",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1177,6 +1178,7 @@ name = "memora-model"
 version = "0.0.2"
 dependencies = [
  "anyhow",
+ "rusqlite",
  "serde",
  "serde_json",
  "ureq",

@@ -24,7 +24,7 @@ fn bind(out: &mut Vec<Import>, node: Node, module: &str, original: &str, local: 
         || local.len() > 180
         || original.len() > 180
         || module.contains(['\n', '\r', '\0'])
-        || memora_memory::sensitive(module)
+        || memora_storage::sensitive(module)
     {
         return;
     }

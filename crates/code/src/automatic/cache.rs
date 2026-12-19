@@ -3,7 +3,8 @@
 use super::Kind;
 use crate::{CodeIndex, TrackedTree, vectors::chunk_input};
 use anyhow::{Result, ensure};
-use memora_memory::{embedding, sensitive};
+use memora_model as embedding;
+use memora_storage::sensitive;
 use rusqlite::{OptionalExtension, Row, params};
 use std::path::Path;
 

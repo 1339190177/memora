@@ -1,4 +1,5 @@
-//! Read-only task context and local history. No workspace discovery or model lifecycle.
+//! Read-only task context across memory, optional code search, and decision ranking.
+//! No workspace discovery or model lifecycle.
 mod context;
 #[cfg(feature = "local-model")]
 pub mod rerank;
