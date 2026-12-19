@@ -446,3 +446,103 @@ fn emits_http_call_edges_with_external_targets() -> Result<()> {
     assert!(snapshot.contains("external:http:save"), "{snapshot}");
     Ok(())
 }
+
+#[test]
+fn emits_service_boundary_and_event_edges_with_external_targets() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "boundaries.ts",
+        r#"
+@tool("search")
+function searchTool() { return "ok"; }
+
+@GrpcMethod("Greeter", "SayHello")
+function sayHello() { return "ok"; }
+
+function publish(bus: any) {
+    bus.emit("order.created", {});
+    bus.on("order.created", handle);
+    configure("DATABASE_URL");
+    dependsOn("redis");
+}
+
+const router = {
+    list: publicProcedure.query(() => "ok"),
+};
+
+const viewer = gql`query Viewer { viewer { id } }`;
+function handle() {}
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for kind in [
+        "EMITS",
+        "LISTENS_ON",
+        "HANDLES_TOOL",
+        "HANDLES_GRPC",
+        "HANDLES_GRAPHQL",
+        "HANDLES_TRPC",
+        "CONFIGURES",
+        "RESOURCE_DEPENDS_ON",
+    ] {
+        assert!(count_kind(&db, kind) >= 1, "{kind} edge missing");
+    }
+    let snapshot = index.snapshot_ndjson()?;
+    for external in [
+        "external:channel:order.created",
+        "external:tool:search",
+        "external:grpc:Greeter",
+        "external:graphql:query Viewer",
+        "external:trpc:query list",
+        "external:config:DATABASE_URL",
+        "external:resource:redis",
+    ] {
+        assert!(
+            snapshot.contains(external),
+            "{external} absent from snapshot\n{snapshot}"
+        );
+    }
+    let revision = memora_code::RevisionGraph::from_sources(
+        "boundary-revision",
+        &[(
+            "boundaries.ts",
+            r#"
+@tool("search")
+function searchTool() { return "ok"; }
+function publish(bus: any) {
+    bus.emit("order.created", {});
+    bus.on("order.created", handle);
+}
+const router = { list: publicProcedure.query(() => "ok") };
+const viewer = gql`query Viewer { viewer { id } }`;
+function handle() {}
+"#,
+        )],
+    )?;
+    for kind in [
+        "EMITS",
+        "LISTENS_ON",
+        "HANDLES_TOOL",
+        "HANDLES_GRAPHQL",
+        "HANDLES_TRPC",
+    ] {
+        assert!(
+            revision
+                .relations
+                .iter()
+                .any(|relation| relation.kind == kind),
+            "revision graph omitted {kind}: {:?}",
+            revision.relations
+        );
+    }
+    assert!(
+        revision
+            .relations
+            .iter()
+            .any(|relation| relation.to_id == "external:channel:order.created"),
+        "revision graph omitted channel external"
+    );
+    Ok(())
+}

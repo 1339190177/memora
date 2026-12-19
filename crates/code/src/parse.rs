@@ -1,3 +1,4 @@
+mod boundaries;
 mod http;
 mod types;
 use crate::graph::Site;
@@ -60,6 +61,30 @@ pub struct Symbol {
     /// Literal HTTP or RPC operation requests detected by the local parser.
     #[serde(default)]
     pub http_calls: BTreeSet<Site>,
+    /// Named event channels emitted by this symbol.
+    #[serde(default)]
+    pub emits: BTreeSet<Site>,
+    /// Named event channels listened to by this symbol.
+    #[serde(default)]
+    pub listens_on: BTreeSet<Site>,
+    /// Tool or MCP handlers registered by this symbol.
+    #[serde(default)]
+    pub handles_tool: BTreeSet<Site>,
+    /// gRPC service boundaries declared by this symbol.
+    #[serde(default)]
+    pub handles_grpc: BTreeSet<Site>,
+    /// GraphQL resolver or operation boundaries declared by this symbol.
+    #[serde(default)]
+    pub handles_graphql: BTreeSet<Site>,
+    /// tRPC procedures declared by this symbol.
+    #[serde(default)]
+    pub handles_trpc: BTreeSet<Site>,
+    /// Configuration keys or resources configured by this symbol.
+    #[serde(default)]
+    pub configures: BTreeSet<Site>,
+    /// Named resources this symbol depends on.
+    #[serde(default)]
+    pub resource_depends_on: BTreeSet<Site>,
     /// Name-based test links collected at parse time. Call-based TESTS edges
     /// are added after the call graph is resolved.
     #[serde(default)]
@@ -77,8 +102,8 @@ pub struct Symbol {
 /// Semantic relation sites persisted for both working-tree and revision graphs.
 /// Keeping this registry beside the extraction model prevents the two indexers
 /// from silently drifting apart as relation families are added.
-pub fn relation_sites(symbol: &Symbol) -> [(&'static str, &BTreeSet<Site>); 14] {
-    [
+pub fn relation_sites(symbol: &Symbol) -> Vec<(&'static str, &BTreeSet<Site>)> {
+    vec![
         ("USES_TYPE", &symbol.types),
         ("PARAM_TYPE", &symbol.param_types),
         ("RETURNS_TYPE", &symbol.return_types),
@@ -92,6 +117,14 @@ pub fn relation_sites(symbol: &Symbol) -> [(&'static str, &BTreeSet<Site>); 14] 
         ("ASYNC_CALLS", &symbol.async_calls),
         ("DATA_FLOWS", &symbol.data_flows),
         ("HTTP_CALLS", &symbol.http_calls),
+        ("EMITS", &symbol.emits),
+        ("LISTENS_ON", &symbol.listens_on),
+        ("HANDLES_TOOL", &symbol.handles_tool),
+        ("HANDLES_GRPC", &symbol.handles_grpc),
+        ("HANDLES_GRAPHQL", &symbol.handles_graphql),
+        ("HANDLES_TRPC", &symbol.handles_trpc),
+        ("CONFIGURES", &symbol.configures),
+        ("RESOURCE_DEPENDS_ON", &symbol.resource_depends_on),
         ("TESTS", &symbol.tests),
     ]
 }
@@ -99,7 +132,27 @@ pub fn relation_sites(symbol: &Symbol) -> [(&'static str, &BTreeSet<Site>); 14] 
 fn text<'a>(node: Node, src: &'a str) -> &'a str {
     &src[node.byte_range()]
 }
-fn definition(node: Node) -> Option<&'static str> {
+fn definition(node: Node, src: &str) -> Option<&'static str> {
+    if node.kind() == "variable_declarator" {
+        let value = node.child_by_field_name("value")?;
+        if matches!(value.kind(), "arrow_function" | "function_expression") {
+            return Some("function");
+        }
+        let raw = text(value, src);
+        return (raw.contains("publicProcedure")
+            || raw.contains("protectedProcedure")
+            || raw.contains("router(")
+            || raw.contains("gql`")
+            || raw.contains("graphql`")
+            || raw.contains("register_tool")
+            || raw.contains("registerTool")
+            || raw.contains("dependsOn")
+            || raw.contains("depends_on")
+            || raw.contains("MessagePattern")
+            || raw.contains("GrpcMethod")
+            || raw.contains("@tool"))
+        .then_some("constant");
+    }
     Some(match node.kind() {
         "function_item"
         | "function_signature_item"
@@ -108,14 +161,6 @@ fn definition(node: Node) -> Option<&'static str> {
         | "generator_function_declaration"
         | "method_definition"
         | "method_signature" => "function",
-        "variable_declarator"
-            if matches!(
-                node.child_by_field_name("value")?.kind(),
-                "arrow_function" | "function_expression"
-            ) =>
-        {
-            "function"
-        }
         "struct_item" | "class_definition" | "class_declaration" | "abstract_class_declaration" => {
             "type"
         }
@@ -248,7 +293,8 @@ fn extract_with(
     parser.set_language(&language)?;
     let tree = parser.parse(src, None).context("incomplete code parse")?;
     if !family.legacy() {
-        let (symbols, imports) = lang::extract_new(family, tree.root_node(), src, with_chunks);
+        let (mut symbols, imports) = lang::extract_new(family, tree.root_node(), src, with_chunks);
+        boundaries::attach(src, &mut symbols);
         return Ok((symbols, imports, trait_impls(tree.root_node(), src)));
     }
     let server = http::Server::collect(tree.root_node(), src);
@@ -298,7 +344,7 @@ fn extract_with(
         {
             owner = short_type(text(ty, src));
         }
-        if let Some(kind) = definition(node)
+        if let Some(kind) = definition(node, src)
             && let Some(id) = node.child_by_field_name("name")
         {
             let name = text(id, src);
@@ -360,6 +406,14 @@ fn extract_with(
                 async_calls: BTreeSet::new(),
                 data_flows: BTreeSet::new(),
                 http_calls: BTreeSet::new(),
+                emits: BTreeSet::new(),
+                listens_on: BTreeSet::new(),
+                handles_tool: BTreeSet::new(),
+                handles_grpc: BTreeSet::new(),
+                handles_graphql: BTreeSet::new(),
+                handles_trpc: BTreeSet::new(),
+                configures: BTreeSet::new(),
+                resource_depends_on: BTreeSet::new(),
                 tests: BTreeSet::new(),
                 signature,
                 body_hash,
@@ -374,6 +428,7 @@ fn extract_with(
     }
     symbols.sort_by_key(|s| s.start);
     lang::semantic::attach(family, tree.root_node(), src, &mut symbols);
+    boundaries::attach(src, &mut symbols);
     Ok((
         symbols,
         crate::imports::extract(tree.root_node(), src),

@@ -6,6 +6,7 @@ use crate::{
     identity::{self, assign_ids},
     parse,
     provenance::{self, Provenance},
+    relations,
     resolve::PathDeps,
     revcache::{self, CachedParse},
 };
@@ -301,13 +302,10 @@ impl RevisionGraph {
             }
             for (kind, sites) in parse::relation_sites(symbol) {
                 for site in sites {
-                    let (to_id, resolution, confidence, provenance) = if kind == "HTTP_CALLS" {
-                        (
-                            format!("external:http:{}", site.name),
-                            "pattern".into(),
-                            0.7,
-                            Provenance::Inferred,
-                        )
+                    let (to_id, resolution, confidence, provenance) = if let Some((to_id, _, _)) =
+                        relations::external_descriptor(kind, &site.name)
+                    {
+                        (to_id, "pattern".into(), 0.7, Provenance::Inferred)
                     } else {
                         (
                             format!("unresolved:{}", site.name),
@@ -327,8 +325,10 @@ impl RevisionGraph {
                         call_name: site.name.clone(),
                         call_receiver: site.receiver.clone(),
                     });
-                    if kind == "HTTP_CALLS" {
-                        self.externals.insert(format!("http:{}", site.name));
+                    if let Some((_, external_kind, value)) =
+                        relations::external_descriptor(kind, &site.name)
+                    {
+                        self.externals.insert(format!("{external_kind}:{value}"));
                     }
                 }
             }

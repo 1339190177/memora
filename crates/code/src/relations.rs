@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-pub const RELATION_TYPES: [&str; 19] = [
+pub const RELATION_TYPES: [&str; 27] = [
     "CALLS",
     "CONSTRUCTS",
     "ASYNC_CALLS",
@@ -24,9 +24,57 @@ pub const RELATION_TYPES: [&str; 19] = [
     "WRITES_FIELD",
     "ACCESSES",
     "HANDLES_ROUTE",
+    "HANDLES_GRPC",
+    "HANDLES_GRAPHQL",
+    "HANDLES_TRPC",
+    "EMITS",
+    "LISTENS_ON",
+    "HANDLES_TOOL",
+    "CONFIGURES",
+    "RESOURCE_DEPENDS_ON",
     "FILE_CHANGES_WITH",
     "TESTS",
 ];
+
+const EXTERNAL_RELATIONS: [&str; 8] = [
+    "HTTP_CALLS",
+    "EMITS",
+    "LISTENS_ON",
+    "HANDLES_TOOL",
+    "HANDLES_GRPC",
+    "HANDLES_GRAPHQL",
+    "HANDLES_TRPC",
+    "CONFIGURES",
+];
+
+const RESOURCE_RELATIONS: [&str; 1] = ["RESOURCE_DEPENDS_ON"];
+
+pub fn external_descriptor(kind: &str, name: &str) -> Option<(String, String, String)> {
+    let (external_kind, prefix) = match kind {
+        "HTTP_CALLS" => ("http", ""),
+        "EMITS" | "LISTENS_ON" => ("channel", "channel:"),
+        "HANDLES_TOOL" => ("tool", "tool:"),
+        "HANDLES_GRPC" => ("grpc", "grpc:"),
+        "HANDLES_GRAPHQL" => ("graphql", "graphql:"),
+        "HANDLES_TRPC" => ("trpc", "trpc:"),
+        "CONFIGURES" => ("config", "config:"),
+        "RESOURCE_DEPENDS_ON" => ("resource", "resource:"),
+        _ => return None,
+    };
+    let value = name.strip_prefix(prefix).unwrap_or(name);
+    if value.is_empty() {
+        return None;
+    }
+    Some((
+        format!("external:{external_kind}:{value}"),
+        external_kind.to_owned(),
+        value.to_owned(),
+    ))
+}
+
+pub fn is_external(kind: &str) -> bool {
+    EXTERNAL_RELATIONS.contains(&kind) || RESOURCE_RELATIONS.contains(&kind)
+}
 
 pub fn known(relation: &str) -> bool {
     relation.eq_ignore_ascii_case("ALL")
@@ -111,6 +159,10 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         let kind: String = row.get(4)?;
         let name: String = row.get(5)?;
         let receiver: String = row.get(6)?;
+        if is_external(&kind) {
+            updates.push((row.get::<_, i64>(0)?, None, "pattern", 0.7));
+            continue;
+        }
         let family = Family::of(Path::new(&path)).map(Family::id).unwrap_or(0);
         let target_name = if matches!(kind.as_str(), "READS_FIELD" | "WRITES_FIELD" | "ACCESSES")
             && !receiver.is_empty()

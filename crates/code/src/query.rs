@@ -354,7 +354,7 @@ impl CodeIndex<'_> {
              LEFT JOIN code_file tf ON tf.id=t.file
              WHERE f.project=? ORDER BY f.path,c.line,c.kind",
         )?;
-        let mut seen_http = std::collections::BTreeSet::new();
+        let mut seen_external = std::collections::BTreeSet::new();
         let mut rows = rels.query([self.project])?;
         while let Some(row) = rows.next()? {
             let from_path: String = row.get(0)?;
@@ -364,8 +364,10 @@ impl CodeIndex<'_> {
                 &row.get::<_, String>(1)?,
             );
             let kind: String = row.get(7)?;
-            let to_id = if kind == "HTTP_CALLS" {
-                format!("external:http:{}", row.get::<_, String>(10)?)
+            let name: String = row.get(10)?;
+            let external = crate::relations::external_descriptor(&kind, &name);
+            let to_id = if let Some((id, _, _)) = &external {
+                id.clone()
             } else {
                 match row.get::<_, Option<String>>(3)? {
                     Some(path) => identity::stable_id(
@@ -376,12 +378,14 @@ impl CodeIndex<'_> {
                     None => format!("unresolved:{}", row.get::<_, String>(10)?),
                 }
             };
-            if kind == "HTTP_CALLS" && seen_http.insert(to_id.clone()) {
+            if let Some((id, external_kind, value)) = external
+                && seen_external.insert(id.clone())
+            {
                 lines.push(serde_json::json!({
                     "record_type": "external",
-                    "id": to_id.clone(),
-                    "kind": "http",
-                    "value": row.get::<_, String>(10)?,
+                    "id": id,
+                    "kind": external_kind,
+                    "value": value,
                 }));
             }
             let resolution: Option<String> = row.get(8)?;
@@ -543,8 +547,22 @@ impl CodeIndex<'_> {
             .collect::<std::collections::BTreeSet<_>>();
         self.append_cochange_edges_with_paths(&mut lines, &mut counts, &graph.rev, &paths)?;
         for external in &graph.externals {
-            let (kind, value) = if let Some(route) = external.strip_prefix("route:") {
-                ("route", route)
+            let (kind, value) = if let Some(value) = external.strip_prefix("route:") {
+                ("route", value)
+            } else if let Some((kind, value)) = external.split_once(':')
+                && matches!(
+                    kind,
+                    "http"
+                        | "channel"
+                        | "tool"
+                        | "grpc"
+                        | "graphql"
+                        | "trpc"
+                        | "config"
+                        | "resource"
+                )
+            {
+                (kind, value)
             } else {
                 ("import", external.as_str())
             };
@@ -1056,8 +1074,27 @@ impl CodeIndex<'_> {
                 "CALLS",
                 "IMPORTS",
                 "USES_TYPE",
+                "PARAM_TYPE",
+                "RETURNS_TYPE",
                 "IMPLEMENTS",
+                "EXTENDS",
+                "INHERITS",
+                "OVERRIDES",
                 "READS_FIELD",
+                "WRITES_FIELD",
+                "ACCESSES",
+                "CONSTRUCTS",
+                "ASYNC_CALLS",
+                "DATA_FLOWS",
+                "HTTP_CALLS",
+                "EMITS",
+                "LISTENS_ON",
+                "HANDLES_TOOL",
+                "HANDLES_GRPC",
+                "HANDLES_GRAPHQL",
+                "HANDLES_TRPC",
+                "CONFIGURES",
+                "RESOURCE_DEPENDS_ON",
                 "TESTS",
             ]
         } else {
