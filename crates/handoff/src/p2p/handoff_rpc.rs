@@ -1,7 +1,9 @@
 use super::endpoint::{
-    EndpointOptions, bind_endpoint, close_endpoint, connect, wait_for_direct_addr,
+    EndpointDiagnostics, EndpointOptions, bind_endpoint, close_endpoint, connect, diagnostics,
 };
-use super::frame::{MAX_ENVELOPE_BYTES, RPC_TIMEOUT, read_json, write_json};
+use super::frame::{
+    MAX_AUTH_FAILURES, MAX_ENVELOPE_BYTES, RPC_TIMEOUT, read_json, rpc_timeout, write_json,
+};
 use super::ids::{self, endpoint_id_hex};
 use super::resume::verify_p2p_envelope_bytes;
 use super::ticket::MemoraHandoffTicket;
@@ -62,6 +64,7 @@ pub struct ServeOptions {
     pub ttl_secs: i64,
     pub now: Option<i64>,
     pub offline: bool,
+    pub relay_url: Option<String>,
 }
 
 impl Default for ServeOptions {
@@ -70,6 +73,22 @@ impl Default for ServeOptions {
             ttl_secs: 600,
             now: None,
             offline: true,
+            relay_url: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FetchOptions {
+    pub offline: bool,
+    pub relay_url: Option<String>,
+}
+
+impl Default for FetchOptions {
+    fn default() -> Self {
+        Self {
+            offline: true,
+            relay_url: None,
         }
     }
 }
@@ -83,7 +102,7 @@ struct ConsumedHandshake {
     idempotency_key: String,
 }
 
-const MAX_SECRET_FAILURES: u32 = 5;
+const MAX_SECRET_FAILURES: u32 = MAX_AUTH_FAILURES;
 
 struct OfferState {
     envelope: HandoffEnvelope,
@@ -302,6 +321,10 @@ impl ServeHandle {
         &self.endpoint
     }
 
+    pub fn diagnostics(&self, offline: bool) -> EndpointDiagnostics {
+        diagnostics(&self.endpoint, offline)
+    }
+
     pub async fn shutdown(self) -> Result<()> {
         self.router
             .shutdown()
@@ -328,9 +351,20 @@ pub async fn serve_handoff(
         secret_key,
         alpns: vec![HANDOFF_ALPN.to_vec()],
         offline: options.offline,
+        relay_url: options.relay_url.clone(),
     })
     .await?;
-    let addr = wait_for_direct_addr(&endpoint).await?;
+    let addr = endpoint.addr();
+    ensure!(
+        addr.ip_addrs().next().is_some() || addr.relay_urls().next().is_some(),
+        "served endpoint has no dialable path"
+    );
+    if !options.offline {
+        ensure!(
+            addr.relay_urls().next().is_some(),
+            "online handoff ticket is missing a relay URL"
+        );
+    }
     let now = options.now.unwrap_or_else(ids::unix_now);
     ensure!(
         (MIN_TTL_SECS..=MAX_TTL_SECS).contains(&options.ttl_secs),
@@ -377,7 +411,15 @@ pub async fn fetch_handoff(
     session: &str,
     capabilities: &[String],
 ) -> Result<FetchResult> {
-    fetch_handoff_with_offline(ticket, secret_key, actor, session, capabilities, true).await
+    fetch_handoff_with_options(
+        ticket,
+        secret_key,
+        actor,
+        session,
+        capabilities,
+        FetchOptions::default(),
+    )
+    .await
 }
 
 pub async fn fetch_handoff_with_offline(
@@ -388,18 +430,48 @@ pub async fn fetch_handoff_with_offline(
     capabilities: &[String],
     offline: bool,
 ) -> Result<FetchResult> {
+    fetch_handoff_with_options(
+        ticket,
+        secret_key,
+        actor,
+        session,
+        capabilities,
+        FetchOptions {
+            offline,
+            relay_url: None,
+        },
+    )
+    .await
+}
+
+pub async fn fetch_handoff_with_options(
+    ticket: &MemoraHandoffTicket,
+    secret_key: SecretKey,
+    actor: &str,
+    session: &str,
+    capabilities: &[String],
+    options: FetchOptions,
+) -> Result<FetchResult> {
     ticket.validate_shape()?;
     crate::validate::text(actor, "actor", 256, true)?;
     crate::validate::text(session, "session", 512, true)?;
     let endpoint = bind_endpoint(EndpointOptions {
         secret_key,
         alpns: vec![],
-        offline,
+        offline: options.offline,
+        relay_url: options.relay_url.clone(),
     })
     .await?;
     let result = match tokio::time::timeout(
-        RPC_TIMEOUT,
-        fetch_on_endpoint(&endpoint, ticket, actor, session, capabilities),
+        rpc_timeout(options.offline),
+        fetch_on_endpoint(
+            &endpoint,
+            ticket,
+            actor,
+            session,
+            capabilities,
+            options.offline,
+        ),
     )
     .await
     {
@@ -416,8 +488,15 @@ async fn fetch_on_endpoint(
     actor: &str,
     session: &str,
     capabilities: &[String],
+    offline: bool,
 ) -> Result<FetchResult> {
-    let connection = connect(endpoint, ticket.endpoint_addr.clone(), HANDOFF_ALPN).await?;
+    let connection = connect(
+        endpoint,
+        ticket.endpoint_addr.clone(),
+        HANDOFF_ALPN,
+        offline,
+    )
+    .await?;
     let (mut send, mut recv) = connection
         .open_bi()
         .await

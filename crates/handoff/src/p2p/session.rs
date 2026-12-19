@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result, ensure};
 use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -134,6 +135,20 @@ pub struct LeaseSnapshot {
 pub struct SessionSyncRequest {
     pub session_id: String,
     pub after_seq: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum SessionReply {
+    Ready,
+    Event { event: Box<SessionEvent> },
+    Events { events: Vec<SessionEvent> },
+    Error { message: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct SessionAuth {
+    pub passphrase: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -304,7 +319,33 @@ struct SessionLog {
     lease: LeaseState,
     completed: bool,
     creator: PeerIdentity,
-    handoff_status: Option<String>,
+    handoffs: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PersistedLease {
+    pub owner: Option<PeerIdentity>,
+    pub epoch: u64,
+    pub lease_until: Option<i64>,
+    pub heartbeat_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PersistedSession {
+    pub session_id: String,
+    pub events: Vec<SessionEvent>,
+    pub lease: PersistedLease,
+    pub completed: bool,
+    pub creator: PeerIdentity,
+    pub handoffs: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PersistedCoordinator {
+    pub version: u32,
+    pub coordinator_id: String,
+    pub passphrase: String,
+    pub sessions: Vec<PersistedSession>,
 }
 
 pub struct SessionCoordinator {
@@ -324,6 +365,10 @@ impl SessionCoordinator {
 
     pub fn coordinator_id(&self) -> String {
         self.key.endpoint_id()
+    }
+
+    pub fn secret_key(&self) -> SecretKey {
+        self.key.secret().clone()
     }
 
     pub fn public_key(&self) -> PublicKey {
@@ -405,7 +450,6 @@ impl SessionCoordinator {
             .get(&request.session_id)
             .context("session not found")?;
         let mut page = Vec::new();
-        let mut used = 2usize;
         for event in log
             .events
             .iter()
@@ -414,15 +458,108 @@ impl SessionCoordinator {
             if page.len() >= super::frame::MAX_SYNC_EVENTS {
                 break;
             }
-            let encoded = serde_json::to_vec(event)?;
-            let next = used + encoded.len() + usize::from(!page.is_empty());
-            if next > super::frame::MAX_SYNC_BYTES {
+            page.push(event.clone());
+            let encoded = serde_json::to_vec(&SessionReply::Events {
+                events: page.clone(),
+            })?;
+            if encoded.len() > super::frame::MAX_SYNC_BYTES {
+                page.pop();
+                ensure!(
+                    !page.is_empty() || event_fits_alone(event)?,
+                    "session event exceeds sync byte budget"
+                );
                 break;
             }
-            used = next;
-            page.push(event.clone());
         }
         Ok(page)
+    }
+
+    pub fn snapshot(&self, passphrase: &str) -> PersistedCoordinator {
+        let sessions = self.sessions.lock().expect("sessions");
+        PersistedCoordinator {
+            version: 1,
+            coordinator_id: self.coordinator_id(),
+            passphrase: passphrase.to_string(),
+            sessions: sessions
+                .iter()
+                .map(|(session_id, log)| PersistedSession {
+                    session_id: session_id.clone(),
+                    events: log.events.clone(),
+                    lease: PersistedLease {
+                        owner: log.lease.owner.clone(),
+                        epoch: log.lease.epoch,
+                        lease_until: log.lease.lease_until,
+                        heartbeat_at: log.lease.heartbeat_at,
+                    },
+                    completed: log.completed,
+                    creator: log.creator.clone(),
+                    handoffs: log.handoffs.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn restore(key: SessionKey, persisted: PersistedCoordinator) -> Result<Self> {
+        ensure!(persisted.version == 1, "unsupported session state version");
+        ensure!(
+            persisted.coordinator_id == key.endpoint_id(),
+            "persisted coordinator_id does not match the loaded identity"
+        );
+        let coordinator = Self::new(key);
+        let now = ids::unix_now();
+        let elapsed = coordinator.clock.elapsed();
+        let mut sessions = coordinator.sessions.lock().expect("sessions");
+        for persisted_session in persisted.sessions {
+            ids::session_id(&persisted_session.session_id)?;
+            persisted_session.creator.validate()?;
+            let remaining = persisted_session
+                .lease
+                .lease_until
+                .and_then(|until| until.checked_sub(now))
+                .filter(|secs| *secs > 0)
+                .map(|secs| Duration::from_secs(secs as u64));
+            let active = persisted_session.lease.owner.is_some() && remaining.is_some();
+            sessions.insert(
+                persisted_session.session_id,
+                SessionLog {
+                    events: persisted_session.events,
+                    lease: LeaseState {
+                        owner: if active {
+                            persisted_session.lease.owner
+                        } else {
+                            None
+                        },
+                        epoch: persisted_session.lease.epoch,
+                        deadline: remaining.map(|ttl| elapsed + ttl),
+                        lease_until: if active {
+                            persisted_session.lease.lease_until
+                        } else {
+                            None
+                        },
+                        heartbeat_at: persisted_session.lease.heartbeat_at,
+                    },
+                    completed: persisted_session.completed,
+                    creator: persisted_session.creator,
+                    handoffs: persisted_session.handoffs,
+                },
+            );
+        }
+        drop(sessions);
+        Ok(coordinator)
+    }
+
+    pub fn persist_to(&self, path: &Path, passphrase: &str) -> Result<()> {
+        let snapshot = self.snapshot(passphrase);
+        let bytes = serde_json::to_vec_pretty(&snapshot)?;
+        super::fsutil::write_private_file(path, &bytes)
+    }
+
+    pub fn load_from(path: &Path, key: SessionKey) -> Result<(Self, String)> {
+        let raw = super::fsutil::read_to_string(path)?;
+        let persisted: PersistedCoordinator =
+            serde_json::from_str(&raw).context("session state JSON is invalid")?;
+        let passphrase = persisted.passphrase.clone();
+        Ok((Self::restore(key, persisted)?, passphrase))
     }
 
     pub fn lease(&self, session_id: &str) -> Result<LeaseSnapshot> {
@@ -461,7 +598,7 @@ impl SessionCoordinator {
                 },
                 completed: false,
                 creator: event.author.clone(),
-                handoff_status: None,
+                handoffs: HashMap::new(),
             },
         );
         Ok(event)
@@ -648,7 +785,6 @@ impl SessionCoordinator {
         log.lease.owner = None;
         log.lease.deadline = None;
         log.lease.lease_until = None;
-        log.handoff_status = Some("consumed".into());
         Ok(event)
     }
 
@@ -690,9 +826,9 @@ impl SessionCoordinator {
                 "stale lease_epoch fencing token"
             );
         }
-        if let Some(current) = log.handoff_status.as_deref() {
+        if let Some(current) = log.handoffs.get(&portable_id) {
             ensure!(
-                !is_terminal_handoff_status(current) || current == status,
+                !is_terminal_handoff_status(current) || current == &status,
                 "terminal handoff state is irreversible"
             );
         }
@@ -702,14 +838,14 @@ impl SessionCoordinator {
             seq,
             author,
             SessionEventKind::HandoffUpdated {
-                portable_id,
+                portable_id: portable_id.clone(),
                 envelope_digest,
                 status: status.clone(),
                 lease_epoch,
             },
         )?;
         log.events.push(event.clone());
-        log.handoff_status = Some(status);
+        log.handoffs.insert(portable_id, status);
         Ok(event)
     }
 
@@ -900,6 +1036,13 @@ fn parse_signature(value: &str) -> Result<Signature> {
     let mut raw = [0u8; 64];
     raw.copy_from_slice(&bytes);
     Ok(Signature::from_bytes(&raw))
+}
+
+fn event_fits_alone(event: &SessionEvent) -> Result<bool> {
+    let encoded = serde_json::to_vec(&SessionReply::Events {
+        events: vec![event.clone()],
+    })?;
+    Ok(encoded.len() <= super::frame::MAX_SYNC_BYTES)
 }
 
 fn next_seq(log: &SessionLog) -> Result<u64> {
@@ -1254,6 +1397,135 @@ mod tests {
             .unwrap();
         assert!(!second.is_empty());
         assert_eq!(first.len() + second.len(), 262);
+        let encoded = serde_json::to_vec(&SessionReply::Events {
+            events: first.clone(),
+        })
+        .unwrap();
+        assert!(encoded.len() <= super::super::frame::MAX_SYNC_BYTES);
+    }
+
+    #[test]
+    fn completing_one_session_or_portable_id_does_not_seal_another() {
+        let coordinator = SessionCoordinator::new(SessionKey::generate());
+        let owner = identity(&SessionKey::generate(), "codex");
+        created_session(&coordinator, &owner, "sess_one");
+        created_session(&coordinator, &owner, "sess_two");
+        coordinator
+            .apply(
+                &owner.endpoint_id,
+                SessionRequest::Acquire {
+                    session_id: "sess_one".into(),
+                    owner: owner.clone(),
+                    ttl_secs: Some(30),
+                },
+            )
+            .unwrap();
+        coordinator
+            .apply(
+                &owner.endpoint_id,
+                SessionRequest::HandoffUpdated {
+                    session_id: "sess_one".into(),
+                    author: owner.clone(),
+                    portable_id: "ho_aaaa".into(),
+                    envelope_digest: "blake3:00".into(),
+                    status: "consumed".into(),
+                    lease_epoch: 1,
+                },
+            )
+            .unwrap();
+        coordinator
+            .apply(
+                &owner.endpoint_id,
+                SessionRequest::HandoffUpdated {
+                    session_id: "sess_one".into(),
+                    author: owner.clone(),
+                    portable_id: "ho_bbbb".into(),
+                    envelope_digest: "blake3:11".into(),
+                    status: "open".into(),
+                    lease_epoch: 1,
+                },
+            )
+            .unwrap();
+        coordinator
+            .apply(
+                &owner.endpoint_id,
+                SessionRequest::Complete {
+                    session_id: "sess_one".into(),
+                    owner: owner.clone(),
+                    lease_epoch: 1,
+                    outcome: "continued".into(),
+                    result: HandoffResult {
+                        summary: "done".into(),
+                        ..HandoffResult::default()
+                    },
+                },
+            )
+            .unwrap();
+        coordinator
+            .apply(
+                &owner.endpoint_id,
+                SessionRequest::Acquire {
+                    session_id: "sess_two".into(),
+                    owner: owner.clone(),
+                    ttl_secs: Some(30),
+                },
+            )
+            .unwrap();
+        coordinator
+            .apply(
+                &owner.endpoint_id,
+                SessionRequest::Progress {
+                    session_id: "sess_two".into(),
+                    owner: owner.clone(),
+                    lease_epoch: 1,
+                    note: "still open".into(),
+                },
+            )
+            .unwrap();
+        assert!(coordinator.lease("sess_one").unwrap().completed);
+        assert!(!coordinator.lease("sess_two").unwrap().completed);
+    }
+
+    #[test]
+    fn persisted_state_reloads_history_and_fencing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session-state.json");
+        let key = SessionKey::generate();
+        let coordinator = SessionCoordinator::new(key.clone());
+        let owner = identity(&SessionKey::generate(), "codex");
+        created_session(&coordinator, &owner, "sess_persist");
+        coordinator
+            .apply(
+                &owner.endpoint_id,
+                SessionRequest::Acquire {
+                    session_id: "sess_persist".into(),
+                    owner: owner.clone(),
+                    ttl_secs: Some(30),
+                },
+            )
+            .unwrap();
+        coordinator.persist_to(&path, "passphrase-one").unwrap();
+        let (restored, passphrase) = SessionCoordinator::load_from(&path, key).unwrap();
+        assert_eq!(passphrase, "passphrase-one");
+        let events = restored
+            .sync(&SessionSyncRequest {
+                session_id: "sess_persist".into(),
+                after_seq: 0,
+            })
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(restored.lease("sess_persist").unwrap().lease_epoch, 1);
+        restored
+            .apply(
+                &owner.endpoint_id,
+                SessionRequest::Progress {
+                    session_id: "sess_persist".into(),
+                    owner: owner.clone(),
+                    lease_epoch: 1,
+                    note: "after restart".into(),
+                },
+            )
+            .unwrap();
     }
 
     #[test]

@@ -6,6 +6,18 @@ pub const MAX_ENVELOPE_BYTES: usize = 524_288;
 pub const MAX_SYNC_EVENTS: usize = 256;
 pub const MAX_SYNC_BYTES: usize = 1_048_576;
 pub const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub const ONLINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+pub const ONLINE_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+pub const MAX_AUTH_FAILURES: u32 = 5;
+
+pub fn rpc_timeout(offline: bool) -> std::time::Duration {
+    if offline {
+        RPC_TIMEOUT
+    } else {
+        ONLINE_RPC_TIMEOUT
+    }
+}
 
 pub async fn write_frame(send: &mut SendStream, bytes: &[u8]) -> Result<()> {
     ensure!(

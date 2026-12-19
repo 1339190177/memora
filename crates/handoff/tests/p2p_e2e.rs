@@ -386,6 +386,41 @@ async fn workspace_drift_fail_closed_after_p2p_fetch() -> Result<()> {
 }
 
 #[tokio::test]
+async fn session_passphrase_locks_after_repeated_failures() -> Result<()> {
+    let coord_key = SessionKey::generate();
+    let host = serve_session(coord_key.clone()).await?;
+    let attacker = SessionKey::generate();
+    for _ in 0..5 {
+        let result = SessionClient::connect_with_options(
+            attacker.clone(),
+            host.addr(),
+            coord_key.public(),
+            memora_handoff::p2p::SessionConnectOptions {
+                offline: true,
+                relay_url: None,
+                passphrase: "definitely-wrong-passphrase".into(),
+            },
+        )
+        .await;
+        assert!(result.is_err());
+    }
+    let locked = SessionClient::connect_with_options(
+        attacker,
+        host.addr(),
+        coord_key.public(),
+        memora_handoff::p2p::SessionConnectOptions {
+            offline: true,
+            relay_url: None,
+            passphrase: host.passphrase.clone(),
+        },
+    )
+    .await;
+    assert!(locked.is_err());
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn ticket_locks_after_repeated_bad_secrets() -> Result<()> {
     let envelope = envelope()?;
     let server = serve_handoff(

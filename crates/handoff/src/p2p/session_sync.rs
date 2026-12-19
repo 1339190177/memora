@@ -1,30 +1,98 @@
-use super::endpoint::{EndpointOptions, bind_endpoint, close_endpoint, connect};
-use super::frame::{MAX_SYNC_BYTES, RPC_TIMEOUT, read_json, write_json};
-use super::ids::{self, endpoint_id_hex};
-use super::session::{
-    SessionCoordinator, SessionEvent, SessionKey, SessionReplica, SessionRequest,
-    SessionSyncRequest,
+use super::endpoint::{
+    EndpointDiagnostics, EndpointOptions, bind_endpoint, close_endpoint, connect, diagnostics,
 };
-use anyhow::{Context as _, Result};
+use super::frame::{MAX_AUTH_FAILURES, MAX_SYNC_BYTES, read_json, rpc_timeout, write_json};
+use super::ids::{self, ct_secret_eq, endpoint_id_hex};
+use super::session::{
+    SessionAuth, SessionCoordinator, SessionEvent, SessionKey, SessionReplica, SessionReply,
+    SessionRequest, SessionSyncRequest,
+};
+use super::ticket::MemoraSessionTicket;
+use anyhow::{Context as _, Result, ensure};
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 pub const SESSION_ALPN: &[u8] = b"memora/session-sync/1";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum SessionReply {
-    Event { event: Box<SessionEvent> },
-    Events { events: Vec<SessionEvent> },
-    Error { message: String },
+#[derive(Clone, Debug)]
+pub struct SessionServeOptions {
+    pub offline: bool,
+    pub relay_url: Option<String>,
+    pub passphrase: Option<String>,
+    pub state_file: Option<PathBuf>,
+}
+
+impl Default for SessionServeOptions {
+    fn default() -> Self {
+        Self {
+            offline: true,
+            relay_url: None,
+            passphrase: None,
+            state_file: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionConnectOptions {
+    pub offline: bool,
+    pub relay_url: Option<String>,
+    pub passphrase: String,
+}
+
+impl Default for SessionConnectOptions {
+    fn default() -> Self {
+        Self {
+            offline: true,
+            relay_url: None,
+            passphrase: String::new(),
+        }
+    }
+}
+
+struct AuthGate {
+    passphrase: String,
+    failures: Mutex<HashMap<String, u32>>,
+}
+
+impl AuthGate {
+    fn new(passphrase: String) -> Self {
+        Self {
+            passphrase,
+            failures: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn authenticate(&self, remote: &str, presented: &str) -> Result<()> {
+        let mut failures = self.failures.lock().expect("auth");
+        let count = failures.get(remote).copied().unwrap_or(0);
+        ensure!(
+            count < MAX_AUTH_FAILURES,
+            "session passphrase locked after repeated failures"
+        );
+        if !ct_secret_eq(&self.passphrase, presented) {
+            let next = count.saturating_add(1);
+            failures.insert(remote.to_string(), next);
+            if next >= MAX_AUTH_FAILURES {
+                anyhow::bail!("session passphrase locked after repeated failures");
+            }
+            anyhow::bail!("session passphrase rejected");
+        }
+        failures.remove(remote);
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
 struct SessionProtocol {
     coordinator: Arc<SessionCoordinator>,
+    auth: Arc<AuthGate>,
+    persist_path: Option<PathBuf>,
+    persist_lock: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for SessionProtocol {
@@ -43,14 +111,17 @@ impl ProtocolHandler for SessionProtocol {
 impl SessionProtocol {
     async fn handle(&self, connection: Connection) -> Result<()> {
         let remote = endpoint_id_hex(connection.remote_id());
+        if !self.handshake(&connection, &remote).await? {
+            return Ok(());
+        }
         loop {
             let (mut send, mut recv) =
-                match tokio::time::timeout(RPC_TIMEOUT, connection.accept_bi()).await {
+                match tokio::time::timeout(rpc_timeout(false), connection.accept_bi()).await {
                     Ok(Ok(streams)) => streams,
                     _ => break,
                 };
             let request: SessionRequest =
-                tokio::time::timeout(RPC_TIMEOUT, read_json(&mut recv, 16_384))
+                tokio::time::timeout(rpc_timeout(false), read_json(&mut recv, 16_384))
                     .await
                     .context("session request timed out")??;
             let reply = match request {
@@ -61,15 +132,23 @@ impl SessionProtocol {
                     },
                 },
                 other => match self.coordinator.apply(&remote, other) {
-                    Ok(event) => SessionReply::Event {
-                        event: Box::new(event),
-                    },
+                    Ok(event) => {
+                        if let Err(error) = self.persist() {
+                            SessionReply::Error {
+                                message: error.to_string(),
+                            }
+                        } else {
+                            SessionReply::Event {
+                                event: Box::new(event),
+                            }
+                        }
+                    }
                     Err(error) => SessionReply::Error {
                         message: error.to_string(),
                     },
                 },
             };
-            tokio::time::timeout(RPC_TIMEOUT, write_json(&mut send, &reply))
+            tokio::time::timeout(rpc_timeout(false), write_json(&mut send, &reply))
                 .await
                 .context("session reply timed out")??;
             send.finish()
@@ -77,12 +156,46 @@ impl SessionProtocol {
         }
         Ok(())
     }
+
+    async fn handshake(&self, connection: &Connection, remote: &str) -> Result<bool> {
+        let (mut send, mut recv) = tokio::time::timeout(rpc_timeout(false), connection.accept_bi())
+            .await
+            .context("session auth stream timed out")?
+            .map_err(|error| anyhow::anyhow!("accept auth stream: {error}"))?;
+        let auth: SessionAuth =
+            tokio::time::timeout(rpc_timeout(false), read_json(&mut recv, 4_096))
+                .await
+                .context("session auth timed out")??;
+        let reply = match self.auth.authenticate(remote, &auth.passphrase) {
+            Ok(()) => SessionReply::Ready,
+            Err(error) => SessionReply::Error {
+                message: error.to_string(),
+            },
+        };
+        let ok = matches!(reply, SessionReply::Ready);
+        tokio::time::timeout(rpc_timeout(false), write_json(&mut send, &reply))
+            .await
+            .context("session auth reply timed out")??;
+        send.finish()
+            .map_err(|error| anyhow::anyhow!("finish: {error}"))?;
+        Ok(ok)
+    }
+
+    fn persist(&self) -> Result<()> {
+        let Some(path) = self.persist_path.as_deref() else {
+            return Ok(());
+        };
+        let _guard = self.persist_lock.lock().expect("persist");
+        self.coordinator.persist_to(path, &self.auth.passphrase)
+    }
 }
 
 pub struct SessionHost {
     pub coordinator: Arc<SessionCoordinator>,
+    pub passphrase: String,
     endpoint: Endpoint,
     router: Router,
+    persist_path: Option<PathBuf>,
 }
 
 impl SessionHost {
@@ -94,7 +207,26 @@ impl SessionHost {
         &self.endpoint
     }
 
+    pub fn ticket(&self) -> Result<MemoraSessionTicket> {
+        Ok(MemoraSessionTicket {
+            endpoint_addr: self.addr(),
+            coordinator_id: self.coordinator.coordinator_id(),
+        })
+    }
+
+    pub fn diagnostics(&self, offline: bool) -> EndpointDiagnostics {
+        diagnostics(&self.endpoint, offline)
+    }
+
+    pub fn persist(&self) -> Result<()> {
+        if let Some(path) = self.persist_path.as_deref() {
+            self.coordinator.persist_to(path, &self.passphrase)?;
+        }
+        Ok(())
+    }
+
     pub async fn shutdown(self) -> Result<()> {
+        self.persist()?;
         self.router
             .shutdown()
             .await
@@ -109,26 +241,94 @@ pub async fn serve_session(key: SessionKey) -> Result<SessionHost> {
 }
 
 pub async fn serve_session_with_offline(key: SessionKey, offline: bool) -> Result<SessionHost> {
-    let coordinator = Arc::new(SessionCoordinator::new(key.clone()));
+    serve_session_with_options(
+        key,
+        SessionServeOptions {
+            offline,
+            passphrase: Some(test_passphrase()),
+            ..SessionServeOptions::default()
+        },
+    )
+    .await
+}
+
+pub async fn serve_session_with_options(
+    key: SessionKey,
+    options: SessionServeOptions,
+) -> Result<SessionHost> {
+    let bind_key = key.secret().clone();
+    let (coordinator, passphrase) = load_or_create_coordinator(key, &options)?;
+    validate_passphrase(&passphrase)?;
+    ensure!(
+        coordinator.coordinator_id() == ids::endpoint_id_hex(bind_key.public()),
+        "session identity does not match the coordinator key"
+    );
+    let coordinator = Arc::new(coordinator);
     let endpoint = bind_endpoint(EndpointOptions {
-        secret_key: key.secret().clone(),
+        secret_key: bind_key,
         alpns: vec![SESSION_ALPN.to_vec()],
-        offline,
+        offline: options.offline,
+        relay_url: options.relay_url.clone(),
     })
     .await?;
+    let persist_path = options.state_file.clone();
+    if let Some(path) = persist_path.as_deref() {
+        coordinator.persist_to(path, &passphrase)?;
+    }
     let router = Router::builder(endpoint.clone())
         .accept(
             SESSION_ALPN,
             SessionProtocol {
                 coordinator: coordinator.clone(),
+                auth: Arc::new(AuthGate::new(passphrase.clone())),
+                persist_path: persist_path.clone(),
+                persist_lock: Arc::new(Mutex::new(())),
             },
         )
         .spawn();
     Ok(SessionHost {
         coordinator,
+        passphrase,
         endpoint,
         router,
+        persist_path,
     })
+}
+
+fn load_or_create_coordinator(
+    key: SessionKey,
+    options: &SessionServeOptions,
+) -> Result<(SessionCoordinator, String)> {
+    if let Some(path) = options.state_file.as_deref()
+        && path.exists()
+    {
+        let (coordinator, stored) = SessionCoordinator::load_from(path, key)?;
+        if let Some(expected) = options.passphrase.as_deref() {
+            ensure!(
+                ct_secret_eq(&stored, expected),
+                "provided passphrase does not match persisted session state"
+            );
+        }
+        return Ok((coordinator, stored));
+    }
+    let passphrase = match options.passphrase.as_deref() {
+        Some(value) => value.to_string(),
+        None => ids::random_secret()?,
+    };
+    Ok((SessionCoordinator::new(key), passphrase))
+}
+
+pub fn test_passphrase() -> String {
+    "memora-p2p-offline-test-passphrase".into()
+}
+
+pub fn validate_passphrase(value: &str) -> Result<()> {
+    ensure!(
+        (16..=128).contains(&value.len()),
+        "passphrase must be between 16 and 128 characters"
+    );
+    ensure!(!value.contains('\0'), "passphrase contains NUL");
+    Ok(())
 }
 
 pub struct SessionClient {
@@ -136,6 +336,8 @@ pub struct SessionClient {
     endpoint: Endpoint,
     coordinator_addr: iroh::EndpointAddr,
     coordinator_key: iroh::PublicKey,
+    passphrase: String,
+    offline: bool,
     pub replica: SessionReplica,
 }
 
@@ -145,7 +347,17 @@ impl SessionClient {
         coordinator_addr: iroh::EndpointAddr,
         coordinator_key: iroh::PublicKey,
     ) -> Result<Self> {
-        Self::connect_with_offline(key, coordinator_addr, coordinator_key, true).await
+        Self::connect_with_options(
+            key,
+            coordinator_addr,
+            coordinator_key,
+            SessionConnectOptions {
+                offline: true,
+                relay_url: None,
+                passphrase: test_passphrase(),
+            },
+        )
+        .await
     }
 
     pub async fn connect_with_offline(
@@ -154,19 +366,44 @@ impl SessionClient {
         coordinator_key: iroh::PublicKey,
         offline: bool,
     ) -> Result<Self> {
+        Self::connect_with_options(
+            key,
+            coordinator_addr,
+            coordinator_key,
+            SessionConnectOptions {
+                offline,
+                relay_url: None,
+                passphrase: test_passphrase(),
+            },
+        )
+        .await
+    }
+
+    pub async fn connect_with_options(
+        key: SessionKey,
+        coordinator_addr: iroh::EndpointAddr,
+        coordinator_key: iroh::PublicKey,
+        options: SessionConnectOptions,
+    ) -> Result<Self> {
+        validate_passphrase(&options.passphrase)?;
         let endpoint = bind_endpoint(EndpointOptions {
             secret_key: key.secret().clone(),
             alpns: vec![],
-            offline,
+            offline: options.offline,
+            relay_url: options.relay_url.clone(),
         })
         .await?;
-        Ok(Self {
+        let client = Self {
             key,
             endpoint,
             coordinator_addr,
             coordinator_key,
+            passphrase: options.passphrase,
+            offline: options.offline,
             replica: SessionReplica::default(),
-        })
+        };
+        client.authenticate().await?;
+        Ok(client)
     }
 
     pub fn identity(
@@ -198,7 +435,9 @@ impl SessionClient {
                 Ok(*event)
             }
             SessionReply::Error { message } => anyhow::bail!(message),
-            SessionReply::Events { .. } => anyhow::bail!("unexpected sync reply"),
+            SessionReply::Events { .. } | SessionReply::Ready => {
+                anyhow::bail!("unexpected sync reply")
+            }
         }
     }
 
@@ -223,16 +462,39 @@ impl SessionClient {
                     all.extend(events);
                 }
                 SessionReply::Error { message } => anyhow::bail!(message),
-                SessionReply::Event { .. } => anyhow::bail!("unexpected event reply"),
+                SessionReply::Event { .. } | SessionReply::Ready => {
+                    anyhow::bail!("unexpected event reply")
+                }
             }
         }
         Ok(all)
     }
 
+    async fn authenticate(&self) -> Result<()> {
+        tokio::time::timeout(rpc_timeout(self.offline), async {
+            let connection = connect(
+                &self.endpoint,
+                self.coordinator_addr.clone(),
+                SESSION_ALPN,
+                self.offline,
+            )
+            .await?;
+            self.authenticate_on(&connection).await
+        })
+        .await
+        .context("session auth timed out")?
+    }
+
     async fn roundtrip(&self, request: SessionRequest) -> Result<SessionReply> {
-        tokio::time::timeout(RPC_TIMEOUT, async {
-            let connection =
-                connect(&self.endpoint, self.coordinator_addr.clone(), SESSION_ALPN).await?;
+        tokio::time::timeout(rpc_timeout(self.offline), async {
+            let connection = connect(
+                &self.endpoint,
+                self.coordinator_addr.clone(),
+                SESSION_ALPN,
+                self.offline,
+            )
+            .await?;
+            self.authenticate_on(&connection).await?;
             let (mut send, mut recv) = connection
                 .open_bi()
                 .await
@@ -246,8 +508,38 @@ impl SessionClient {
         .context("session rpc timed out")?
     }
 
+    async fn authenticate_on(&self, connection: &iroh::endpoint::Connection) -> Result<()> {
+        let (mut send, mut recv) = connection
+            .open_bi()
+            .await
+            .map_err(|error| anyhow::anyhow!("open auth stream: {error}"))?;
+        write_json(
+            &mut send,
+            &SessionAuth {
+                passphrase: self.passphrase.clone(),
+            },
+        )
+        .await?;
+        send.finish()
+            .map_err(|error| anyhow::anyhow!("finish: {error}"))?;
+        match read_json::<SessionReply>(&mut recv, 4_096).await? {
+            SessionReply::Ready => Ok(()),
+            SessionReply::Error { message } => anyhow::bail!(message),
+            _ => anyhow::bail!("unexpected session auth reply"),
+        }
+    }
+
     pub async fn shutdown(self) -> Result<()> {
         close_endpoint(&self.endpoint).await;
         Ok(())
+    }
+}
+
+pub fn resolve_state_file(state_file: Option<&Path>, state_dir: Option<&Path>) -> Result<PathBuf> {
+    match (state_file, state_dir) {
+        (Some(_), Some(_)) => anyhow::bail!("pass only one of --state-file or --state-dir"),
+        (Some(path), None) => Ok(path.to_path_buf()),
+        (None, Some(dir)) => Ok(dir.join("session-state.json")),
+        (None, None) => super::fsutil::default_session_state_path(),
     }
 }
