@@ -32,6 +32,9 @@ pub fn extract(
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut stack = vec![(root, String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
+        if with_chunks && let Some(i) = parent {
+            symbols[i].observe_behavior(node, src);
+        }
         if let Some(next) = (spec.owner)(node, src, &owner) {
             owner = next;
         }
@@ -73,6 +76,7 @@ pub fn extract(
                     let docs = docs_before(node, src);
                     let (signature, body_hash) = fingerprint(node, def.name_node, src, &def.name);
                     symbols.push(Symbol {
+                        behavior: String::new(),
                         facts: vec![],
                         flow: Default::default(),
                         http: Default::default(),

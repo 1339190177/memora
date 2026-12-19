@@ -1,0 +1,359 @@
+suite	id	group	base_ranks	base_ms	base_symbols	base_expanded	after_ranks	after_ms	after_symbols	after_expanded	promoted	base_equivalent_first	after_equivalent_first
+RepoQA	R001	python	[[1],[1],[1]]	[47.11,30.61,30.09]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[32.35,30.45,29.7]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R002	python	[[1],[1],[1]]	[33.09,32.39,31.9]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[33.94,32.56,31.58]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R003	python	[[4],[4],[4]]	[30.58,29.79,30.25]	[null,null,null]	[false,false,false]	[[4],[4],[4]]	[30.95,30.25,30.29]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R004	python	[[1],[1],[1]]	[35.95,34.55,34.59]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[36.18,35.0,35.23]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R005	python	[[1],[1],[1]]	[24.47,24.24,23.77]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[24.65,24.32,23.52]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R006	python	[[1],[1],[1]]	[23.51,21.78,21.55]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[22.96,21.73,21.48]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R007	python	[[1],[1],[1]]	[28.38,26.49,27.02]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[28.1,27.13,27.15]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R008	python	[[1],[1],[1]]	[29.84,29.41,29.05]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[29.61,29.12,29.22]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R009	python	[[1],[1],[1]]	[25.79,24.48,25.14]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.3,24.7,24.35]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R010	python	[[1],[1],[1]]	[24.95,23.99,24.65]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[24.91,24.91,24.23]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R011	python	[[1],[1],[1]]	[68.65,26.86,26.57]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[36.07,27.63,27.35]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R012	python	[[2],[2],[2]]	[28.13,26.09,27.06]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[28.41,26.51,26.25]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R013	python	[[1],[1],[1]]	[27.58,26.46,26.71]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.97,26.19,26.98]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R014	python	[[2],[2],[2]]	[22.93,21.18,21.16]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[24.11,21.64,21.94]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R015	python	[[1],[1],[1]]	[27.93,26.2,26.35]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.84,26.19,26.12]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R016	python	[[1],[1],[1]]	[31.79,29.44,29.75]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.46,30.57,30.5]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R017	python	[[1],[1],[1]]	[31.25,30.06,29.22]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.12,30.02,30.14]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R018	python	[[1],[1],[1]]	[27.35,24.4,24.73]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.45,24.79,24.91]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R019	python	[[1],[1],[1]]	[25.66,24.81,24.69]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.31,24.87,24.31]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R020	python	[[2],[2],[2]]	[25.39,24.54,24.22]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[25.65,24.16,24.32]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R021	cpp	[[3],[3],[3]]	[69.54,26.91,25.99]	[null,null,null]	[false,false,false]	[[3],[3],[3]]	[33.71,26.63,26.79]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R022	cpp	[[1],[1],[1]]	[28.13,25.5,26.45]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.66,26.06,26.02]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R023	cpp	[[1],[1],[1]]	[25.91,23.98,23.92]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.84,24.41,23.91]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R024	cpp	[[4],[4],[4]]	[24.7,23.97,23.61]	[null,null,null]	[false,false,false]	[[4],[4],[4]]	[25.48,23.89,23.86]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R025	cpp	[[1],[1],[1]]	[24.65,23.55,23.43]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[24.45,24.06,24.03]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R026	cpp	[[2],[2],[2]]	[24.55,23.92,23.58]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[25.08,24.0,24.06]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R027	cpp	[[2],[2],[2]]	[24.33,23.55,23.49]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[24.56,24.19,23.65]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R028	cpp	[[1],[1],[1]]	[31.88,29.41,30.2]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.96,30.47,30.17]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R029	cpp	[[1],[1],[1]]	[29.95,29.46,29.74]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[30.25,29.55,29.88]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R030	cpp	[[4],[4],[4]]	[26.66,25.87,25.88]	[null,null,null]	[false,false,false]	[[4],[4],[4]]	[26.45,26.02,25.65]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R031	cpp	[[3],[3],[3]]	[72.07,31.68,31.05]	[null,null,null]	[false,false,false]	[[3],[3],[3]]	[44.35,31.98,31.68]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R032	cpp	[[1],[1],[1]]	[34.14,33.35,33.22]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[34.67,32.96,33.45]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R033	cpp	[[1],[1],[1]]	[28.11,24.4,24.65]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[26.7,24.99,24.65]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R034	cpp	[[1],[1],[1]]	[26.04,24.75,24.49]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.59,25.09,24.87]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R035	cpp	[[3],[3],[3]]	[33.1,31.84,31.7]	[null,null,null]	[false,false,false]	[[3],[3],[3]]	[33.41,31.93,32.0]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R036	cpp	[[1],[1],[1]]	[29.12,27.14,27.42]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[30.81,26.79,27.86]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R037	cpp	[[1],[1],[1]]	[35.45,35.98,34.98]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[36.67,35.5,35.65]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R038	cpp	[[0],[0],[0]]	[33.34,30.8,31.47]	[null,null,null]	[false,false,false]	[[0],[0],[0]]	[33.45,31.66,31.6]	[null,null,null]	[false,false,false]	1	null	null
+RepoQA	R039	cpp	[[4],[4],[4]]	[26.88,25.64,25.8]	[null,null,null]	[false,false,false]	[[4],[4],[4]]	[28.0,26.28,26.0]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R040	cpp	[[2],[2],[2]]	[26.78,25.29,25.05]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[26.89,25.2,25.57]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R041	java	[[1],[1],[1]]	[89.09,30.62,29.4]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[48.96,27.71,27.7]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R042	java	[[1],[1],[1]]	[34.74,26.96,26.79]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[28.84,26.88,26.15]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R043	java	[[1],[1],[1]]	[23.16,21.68,21.63]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[23.66,22.05,22.04]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R044	java	[[1],[1],[1]]	[27.95,25.44,26.67]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.36,25.93,25.41]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R045	java	[[1],[1],[1]]	[27.88,25.48,25.66]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[23.34,22.46,22.2]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R046	java	[[1],[1],[1]]	[32.08,30.85,31.56]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[32.21,31.2,31.13]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R047	java	[[1],[1],[1]]	[30.46,26.65,26.6]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.06,26.13,25.22]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R048	java	[[2],[2],[2]]	[31.38,27.9,28.75]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[28.9,27.65,27.0]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R049	java	[[6],[6],[6]]	[31.97,30.9,30.95]	[null,null,null]	[false,false,false]	[[6],[6],[6]]	[32.66,31.67,31.9]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R050	java	[[1],[1],[1]]	[24.06,21.91,22.76]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[23.06,21.48,21.97]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R051	java	[[1],[1],[1]]	[70.78,29.93,30.69]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[40.98,30.24,30.28]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R052	java	[[1],[1],[1]]	[29.45,26.96,27.36]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[29.84,27.27,27.57]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R053	java	[[1],[1],[1]]	[32.41,31.15,31.1]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[33.27,31.1,31.58]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R054	java	[[1],[1],[1]]	[36.06,36.58,34.62]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[35.96,34.8,35.09]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R055	java	[[1],[1],[1]]	[31.54,31.03,30.07]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.41,30.52,30.83]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R056	java	[[1],[1],[1]]	[22.57,21.39,21.82]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[22.92,21.65,21.94]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R057	java	[[1],[1],[1]]	[27.34,23.86,23.81]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.51,24.23,24.24]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R058	java	[[1],[1],[1]]	[25.22,24.37,24.44]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.36,24.56,24.14]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R059	java	[[2],[2],[2]]	[28.43,25.72,25.73]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[26.83,25.66,25.71]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R060	java	[[1],[1],[1]]	[23.23,21.43,21.41]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[23.14,21.59,21.37]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R061	typescript	[[2],[2],[2]]	[45.91,26.0,25.93]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[28.86,26.46,26.25]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R062	typescript	[[1],[1],[1]]	[28.12,26.52,26.69]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[28.78,26.14,26.55]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R063	typescript	[[1],[1],[1]]	[31.0,29.88,29.69]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.45,30.18,29.77]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R064	typescript	[[1],[1],[1]]	[25.32,24.63,24.0]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.0,24.81,24.45]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R065	typescript	[[1],[1],[1]]	[28.02,27.22,26.5]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[28.28,26.52,26.81]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R066	typescript	[[1],[1],[1]]	[31.62,30.92,31.76]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.91,31.71,31.15]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R067	typescript	[[1],[1],[1]]	[24.49,24.26,24.2]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[24.44,24.38,24.32]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R068	typescript	[[1],[1],[1]]	[26.81,25.78,25.93]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[26.63,26.44,26.23]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R069	typescript	[[1],[1],[1]]	[30.17,29.87,29.65]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[30.35,29.77,30.01]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R070	typescript	[[1],[1],[1]]	[26.65,26.35,25.84]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[26.48,26.17,25.82]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R071	typescript	[[1],[1],[1]]	[53.63,27.49,27.6]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.64,27.79,27.08]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R072	typescript	[[3],[3],[3]]	[34.52,31.04,30.62]	[null,null,null]	[false,false,false]	[[3],[3],[3]]	[36.01,30.97,31.2]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R073	typescript	[[1],[1],[1]]	[34.05,33.41,32.91]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[34.24,33.36,33.26]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R074	typescript	[[1],[1],[1]]	[29.58,29.02,28.35]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[29.11,28.46,28.56]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R075	typescript	[[1],[1],[1]]	[35.63,34.54,33.81]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[35.95,34.53,34.53]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R076	typescript	[[0],[0],[0]]	[23.2,22.3,22.54]	[null,null,null]	[false,false,false]	[[0],[0],[0]]	[22.99,22.38,22.91]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R077	typescript	[[3],[3],[3]]	[32.04,31.22,30.82]	[null,null,null]	[false,false,false]	[[3],[3],[3]]	[31.83,30.77,31.32]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R078	typescript	[[1],[1],[1]]	[32.96,32.32,31.79]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[32.75,32.31,32.13]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R079	typescript	[[1],[1],[1]]	[22.75,22.2,22.33]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[22.07,22.21,22.37]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R080	typescript	[[11],[11],[11]]	[29.04,28.41,28.49]	[null,null,null]	[false,false,false]	[[11],[11],[11]]	[29.43,28.08,28.4]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R081	rust	[[1],[1],[1]]	[58.74,28.31,28.19]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[42.35,28.59,27.84]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R082	rust	[[5],[5],[5]]	[25.72,24.94,24.54]	[null,null,null]	[false,false,false]	[[5],[5],[5]]	[27.1,25.04,24.84]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R083	rust	[[1],[1],[1]]	[30.06,28.64,27.8]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[30.21,28.53,28.49]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R084	rust	[[1],[1],[1]]	[34.06,31.33,31.51]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[34.35,31.7,32.05]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R085	rust	[[1],[1],[1]]	[24.66,24.23,24.05]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[24.73,24.32,23.97]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R086	rust	[[2],[2],[2]]	[27.69,26.45,27.02]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[28.31,27.13,27.12]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R087	rust	[[1],[1],[1]]	[25.92,24.21,23.73]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.91,24.24,23.88]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R088	rust	[[1],[1],[1]]	[34.05,32.65,32.92]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[34.09,32.42,32.89]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R089	rust	[[1],[1],[1]]	[25.82,24.44,24.39]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.95,24.21,24.63]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R090	rust	[[1],[1],[1]]	[34.46,33.78,33.89]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[34.81,33.88,33.84]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R091	rust	[[1],[1],[1]]	[298.31,45.89,43.02]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[229.0,34.84,31.77]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R092	rust	[[5],[5],[5]]	[86.25,48.73,48.93]	[null,null,null]	[false,false,false]	[[5],[5],[5]]	[59.15,38.47,37.71]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R093	rust	[[1],[1],[1]]	[61.99,45.27,45.1]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[43.45,32.56,32.11]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R094	rust	[[1],[1],[1]]	[50.64,39.78,38.88]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[41.53,38.53,38.54]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R095	rust	[[1],[1],[1]]	[48.23,40.06,40.19]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[35.42,28.24,28.4]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R096	rust	[[1],[1],[1]]	[51.23,45.65,47.14]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[36.88,31.5,30.87]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R097	rust	[[1],[1],[1]]	[52.82,45.17,45.14]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[37.67,31.78,31.84]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R098	rust	[[2],[2],[2]]	[53.22,38.8,38.97]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[41.87,29.84,29.72]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R099	rust	[[1],[1],[1]]	[36.14,27.89,27.67]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[29.83,25.7,25.77]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R100	rust	[[1],[1],[1]]	[57.76,46.14,45.98]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[39.02,33.2,32.73]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R101	go	[[1],[1],[1]]	[47.47,26.62,26.54]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.04,27.09,26.87]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R102	go	[[1],[1],[1]]	[25.76,24.3,24.16]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[26.73,24.22,23.7]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R103	go	[[1],[1],[1]]	[26.42,24.65,24.66]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.25,24.99,24.38]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R104	go	[[1],[1],[1]]	[25.42,25.09,24.83]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.88,25.18,25.37]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R105	go	[[1],[1],[1]]	[24.88,24.06,24.57]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[24.64,24.2,25.33]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R106	go	[[1],[1],[1]]	[26.95,26.13,26.14]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.26,26.73,27.07]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R107	go	[[1],[1],[1]]	[27.5,27.19,26.39]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.21,27.12,26.67]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R108	go	[[1],[1],[1]]	[34.18,33.35,33.13]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[33.45,33.45,32.54]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R109	go	[[1],[1],[1]]	[35.3,35.32,34.11]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[36.69,35.83,35.34]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R110	go	[[2],[2],[2]]	[26.97,27.5,26.29]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[27.47,26.92,26.19]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R111	go	[[1],[1],[1]]	[61.91,26.57,26.41]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[34.09,27.34,26.96]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R112	go	[[1],[1],[1]]	[29.25,26.1,26.05]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[28.33,26.19,26.38]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R113	go	[[1],[1],[1]]	[31.99,31.05,31.49]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[32.3,30.93,31.89]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R114	go	[[1],[1],[1]]	[30.51,29.64,29.13]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.06,29.59,29.77]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R115	go	[[1],[1],[1]]	[30.16,27.8,27.04]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.01,27.93,27.63]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R116	go	[[1],[1],[1]]	[27.45,26.65,26.55]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.28,26.37,26.57]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R117	go	[[1],[1],[1]]	[25.33,23.44,24.06]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.38,23.74,24.09]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R118	go	[[1],[1],[1]]	[25.87,23.6,23.83]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.28,24.49,24.2]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R119	go	[[1],[1],[1]]	[21.29,20.36,20.69]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[21.64,20.82,20.75]	[null,null,null]	[false,false,false]	0	null	null
+RepoQA	R120	go	[[1],[1],[1]]	[27.28,26.36,26.64]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.17,27.31,26.38]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C01	javascript	[[0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0]]	[41.43,24.15,23.44]	[null,null,null]	[false,false,false]	[[0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0]]	[28.72,24.79,23.16]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C02	python	[[1,0,0,0,0,5],[1,0,0,0,0,5],[1,0,0,0,0,5]]	[270.89,64.23,59.75]	[null,null,null]	[false,false,false]	[[1,0,0,0,0,5],[1,0,0,0,0,5],[1,0,0,0,0,5]]	[195.45,53.33,47.9]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C03	python	[[0,1,0,5],[0,1,0,5],[0,1,0,5]]	[245.66,70.57,67.96]	[null,null,null]	[false,false,false]	[[0,1,0,5],[0,1,0,5],[0,1,0,5]]	[189.13,59.43,54.61]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C04	python	[[1],[1],[1]]	[459.84,109.72,101.1]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[348.93,85.83,77.63]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C05	rust	[[1],[1],[1]]	[56.41,22.15,21.79]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[30.62,21.65,21.31]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C06	go	[[2,1],[2,1],[2,1]]	[54.36,23.0,22.4]	[null,null,null]	[false,false,false]	[[2,1],[2,1],[2,1]]	[26.7,22.53,22.02]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C07	go	[[1],[1],[1]]	[47.4,19.51,19.18]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.35,20.34,19.01]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C08	go	[[0,6,10,3],[0,6,10,3],[0,6,10,3]]	[44.58,21.88,21.24]	[null,null,null]	[false,false,false]	[[0,6,10,3],[0,6,10,3],[0,6,10,3]]	[25.7,21.92,21.51]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C09	python	[[0,2,0,1],[0,2,0,1],[0,2,0,1]]	[887.37,262.86,251.45]	[null,null,null]	[false,false,false]	[[0,2,0,1],[0,2,0,1],[0,2,0,1]]	[630.22,162.96,160.92]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C10	python	[[1],[1],[1]]	[659.23,97.0,91.56]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[515.1,79.74,76.72]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C11	python	[[0,4],[0,4],[0,4]]	[721.96,208.98,206.85]	[null,null,null]	[false,false,false]	[[0,4],[0,4],[0,4]]	[541.32,132.1,125.47]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C12	python	[[1],[1],[1]]	[1000.61,211.98,206.94]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[690.08,163.93,155.61]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C13	python	[[2,1,3],[2,1,3],[2,1,3]]	[818.93,160.6,155.88]	[null,null,null]	[false,false,false]	[[2,1,3],[2,1,3],[2,1,3]]	[617.73,119.74,112.69]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C14	python	[[1,0],[1,0],[1,0]]	[706.28,110.09,101.96]	[null,null,null]	[false,false,false]	[[1,0],[1,0],[1,0]]	[518.17,76.31,69.66]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C15	python	[[1],[1],[1]]	[614.04,150.57,145.17]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[479.94,100.42,94.32]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C16	python	[[1],[1],[1]]	[707.93,97.78,84.26]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[573.72,72.95,64.35]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C17	python	[[4,0,0,0,0,0],[4,0,0,0,0,0],[4,0,0,0,0,0]]	[896.79,185.05,177.44]	[null,null,null]	[false,false,false]	[[4,0,0,0,0,0],[4,0,0,0,0,0],[4,0,0,0,0,0]]	[608.44,143.71,121.69]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C18	c	[[2],[2],[2]]	[65.37,23.61,22.93]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[37.87,23.07,23.46]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C19	java	[[1,0,2,3],[1,0,2,3],[1,0,2,3]]	[99.99,25.91,23.98]	[null,null,null]	[false,false,false]	[[1,0,2,3],[1,0,2,3],[1,0,2,3]]	[58.35,20.27,20.39]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C20	java	[[3,4,2,5],[3,4,2,5],[3,4,2,5]]	[146.35,49.04,46.98]	[null,null,null]	[false,false,false]	[[3,4,2,5],[3,4,2,5],[3,4,2,5]]	[88.39,36.26,34.87]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C21	java	[[0,0,1,2,3],[0,0,1,2,3],[0,0,1,2,3]]	[340.2,40.79,36.24]	[null,null,null]	[false,false,false]	[[0,0,1,2,3],[0,0,1,2,3],[0,0,1,2,3]]	[320.76,34.85,31.45]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C22	java	[[0,0,1,0,0,0,0],[0,0,1,0,0,0,0],[0,0,1,0,0,0,0]]	[309.39,35.57,32.42]	[null,null,null]	[false,false,false]	[[0,0,1,0,0,0,0],[0,0,1,0,0,0,0],[0,0,1,0,0,0,0]]	[272.78,29.17,28.69]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C23	python	[[1],[1],[1]]	[540.98,161.89,153.72]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[441.6,126.19,122.48]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C24	python	[[1],[1],[1]]	[618.75,157.4,151.68]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[549.22,125.18,121.56]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C25	python	[[2],[2],[2]]	[1302.57,312.12,296.41]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[1093.28,241.76,234.97]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C26	javascript	[[2,1,4],[2,1,4],[2,1,4]]	[37.69,16.56,16.35]	[null,null,null]	[false,false,false]	[[2,1,4],[2,1,4],[2,1,4]]	[18.79,16.76,16.33]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C27	python	[[10,1,0,5,4,2,0,0,0],[10,1,0,5,4,2,0,0,0],[10,1,0,5,4,2,0,0,0]]	[102.37,29.29,28.11]	[null,null,null]	[false,false,false]	[[10,1,0,5,4,2,0,0,0],[10,1,0,5,4,2,0,0,0],[10,1,0,5,4,2,0,0,0]]	[55.75,24.19,25.09]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C28	python	[[6,0,0,4,0,0,0,8,2,1,3,0,0,0],[6,0,0,4,0,0,0,8,2,1,3,0,0,0],[6,0,0,4,0,0,0,8,2,1,3,0,0,0]]	[116.98,29.57,27.86]	[null,null,null]	[false,false,false]	[[6,0,0,4,0,0,0,8,2,1,3,0,0,0],[6,0,0,4,0,0,0,8,2,1,3,0,0,0],[6,0,0,4,0,0,0,8,2,1,3,0,0,0]]	[59.57,24.04,24.91]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C29	c	[[1],[1],[1]]	[43.48,23.08,22.77]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.27,22.98,22.19]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C30	python	[[2,1],[2,1],[2,1]]	[233.93,57.4,54.08]	[null,null,null]	[false,false,false]	[[2,1],[2,1],[2,1]]	[143.61,45.87,41.65]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C31	python	[[1],[1],[1]]	[137.86,43.29,41.05]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[104.95,35.33,33.44]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C32	python	[[4,2,1,0],[4,2,1,0],[4,2,1,0]]	[298.96,87.13,83.93]	[null,null,null]	[false,false,false]	[[4,2,1,0],[4,2,1,0],[4,2,1,0]]	[213.77,57.62,53.39]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C33	python	[[1],[1],[1]]	[265.84,64.62,60.64]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[164.12,43.87,40.21]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C34	python	[[2],[2],[2]]	[317.44,86.25,83.74]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[225.86,64.28,60.76]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C35	typescript	[[3],[3],[3]]	[46.82,24.72,24.0]	[null,null,null]	[false,false,false]	[[3],[3],[3]]	[27.61,24.98,23.37]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C36	typescript	[[0,6,2,1,0],[0,6,2,1,0],[0,6,2,1,0]]	[46.31,24.15,23.97]	[null,null,null]	[false,false,false]	[[0,6,2,1,0],[0,6,2,1,0],[0,6,2,1,0]]	[27.8,24.85,23.17]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C37	typescript	[[0,1],[0,1],[0,1]]	[133.27,46.06,47.35]	[null,null,null]	[false,false,false]	[[0,1],[0,1],[0,1]]	[101.82,45.9,45.46]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C38	typescript	[[0,2,1],[0,2,1],[0,2,1]]	[132.76,35.77,33.86]	[null,null,null]	[false,false,false]	[[0,2,1],[0,2,1],[0,2,1]]	[75.17,30.29,30.82]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C39	typescript	[[1],[1],[1]]	[92.48,32.41,31.93]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[57.07,29.7,31.05]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C40	python	[[1,2],[1,2],[1,2]]	[104.3,37.12,34.33]	[null,null,null]	[false,false,false]	[[1,2],[1,2],[1,2]]	[64.86,29.13,30.13]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C41	python	[[2,1,3],[2,1,3],[2,1,3]]	[167.92,47.53,45.19]	[null,null,null]	[false,false,false]	[[2,1,3],[2,1,3],[2,1,3]]	[102.31,37.7,36.25]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C42	rust	[[2],[2],[2]]	[34.51,26.32,18.29]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[32.88,27.66,18.35]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C43	python	[[2,1],[2,1],[2,1]]	[306.75,79.92,74.68]	[null,null,null]	[false,false,false]	[[2,1],[2,1],[2,1]]	[210.45,64.8,62.5]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C44	python	[[1],[1],[1]]	[195.19,55.06,52.67]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[123.63,41.5,40.28]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C45	javascript	[[0,0,0,8,0,1,6],[0,0,0,8,0,1,6],[0,0,0,8,0,1,6]]	[77.74,39.18,38.51]	[null,null,null]	[false,false,false]	[[0,0,0,8,0,1,6],[0,0,0,8,0,1,6],[0,0,0,8,0,1,6]]	[48.02,38.07,39.53]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C46	javascript	[[5,0,2,0,0,0],[5,0,2,0,0,0],[5,0,2,0,0,0]]	[50.57,29.42,27.51]	[null,null,null]	[false,false,false]	[[5,0,2,0,0,0],[5,0,2,0,0,0],[5,0,2,0,0,0]]	[33.71,28.83,26.84]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C47	javascript	[[10],[10],[10]]	[59.58,27.74,27.27]	[null,null,null]	[false,false,false]	[[10],[10],[10]]	[35.68,27.93,27.13]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C48	javascript	[[0,0,0,0,2],[0,0,0,0,2],[0,0,0,0,2]]	[51.04,24.74,23.74]	[null,null,null]	[false,false,false]	[[0,0,0,0,2],[0,0,0,0,2],[0,0,0,0,2]]	[29.11,24.41,23.6]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C49	rust	[[1],[1],[1]]	[51.01,25.48,25.04]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.83,24.82,24.08]	[null,null,null]	[false,false,false]	0	null	null
+ContextBench	C50	typescript	[[0,1],[0,1],[0,1]]	[48.35,19.26,19.5]	[null,null,null]	[false,false,false]	[[0,1],[0,1],[0,1]]	[29.93,19.17,19.42]	[null,null,null]	[false,false,false]	0	null	null
+independent	X01-0		[[1],[1],[1]]	[55.59,31.52,31.44]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[33.65,31.43,31.56]	[null,null,null]	[false,false,false]	0	null	null
+independent	X01-1		[[1],[1],[1]]	[35.44,33.72,34.81]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[34.93,34.4,33.83]	[null,null,null]	[false,false,false]	0	null	null
+independent	X01-2		[[1],[1],[1]]	[24.7,24.05,23.58]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[24.95,23.62,24.04]	[null,null,null]	[false,false,false]	0	null	null
+independent	X01-3		[[1],[1],[1]]	[25.95,25.76,25.51]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.81,25.56,25.92]	[null,null,null]	[false,false,false]	0	null	null
+independent	X01-4		[[1],[1],[1]]	[19.85,18.9,19.38]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[20.04,19.44,18.97]	[null,null,null]	[false,false,false]	0	null	null
+independent	X01-5		[[1],[1],[1]]	[23.91,23.08,23.31]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[23.17,23.07,23.43]	[null,null,null]	[false,false,false]	0	null	null
+independent	X01-6		[[1],[1],[1]]	[29.56,29.42,28.4]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[29.33,28.34,29.24]	[null,null,null]	[false,false,false]	0	null	null
+independent	X01-7		[[1],[1],[1]]	[26.13,25.68,25.94]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[26.48,25.67,26.01]	[null,null,null]	[false,false,false]	0	null	null
+independent	X01-8		[[1],[1],[1]]	[24.21,23.47,23.58]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[24.34,23.76,23.08]	[null,null,null]	[false,false,false]	0	null	null
+independent	X01-9		[[1],[1],[1]]	[31.72,30.42,30.38]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.1,31.25,30.71]	[null,null,null]	[false,false,false]	0	null	null
+independent	X02-0		[[1],[1],[1]]	[54.75,29.97,30.06]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[45.1,30.35,30.25]	[null,null,null]	[false,false,false]	0	null	null
+independent	X02-1		[[1],[1],[1]]	[37.25,32.09,31.47]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[40.25,32.04,31.88]	[null,null,null]	[false,false,false]	0	null	null
+independent	X02-2		[[2],[2],[2]]	[30.12,27.03,26.47]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[29.25,27.14,27.17]	[null,null,null]	[false,false,false]	0	null	null
+independent	X02-3		[[1],[1],[1]]	[30.21,29.54,29.75]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[30.32,29.39,29.18]	[null,null,null]	[false,false,false]	0	null	null
+independent	X02-4		[[1],[1],[1]]	[32.72,32.47,32.0]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[32.74,32.38,31.62]	[null,null,null]	[false,false,false]	0	null	null
+independent	X02-5		[[1],[1],[1]]	[26.63,26.71,26.53]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.14,26.1,26.55]	[null,null,null]	[false,false,false]	0	null	null
+independent	X02-6		[[1],[1],[1]]	[24.56,24.14,23.97]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[24.78,24.53,23.59]	[null,null,null]	[false,false,false]	0	null	null
+independent	X02-7		[[8],[8],[8]]	[24.19,24.07,23.64]	[null,null,null]	[false,false,false]	[[8],[8],[8]]	[24.6,23.95,23.42]	[null,null,null]	[false,false,false]	0	null	null
+independent	X02-8		[[1],[1],[1]]	[26.44,25.78,26.21]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[26.64,25.66,26.2]	[null,null,null]	[false,false,false]	0	null	null
+independent	X02-9		[[1],[1],[1]]	[24.28,24.09,23.7]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[24.43,23.93,23.99]	[null,null,null]	[false,false,false]	0	null	null
+independent	X03-0		[[1],[1],[1]]	[66.03,25.26,25.76]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[41.55,25.7,24.79]	[null,null,null]	[false,false,false]	0	null	null
+independent	X03-1		[[1],[1],[1]]	[27.98,24.32,24.36]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.49,24.84,24.36]	[null,null,null]	[false,false,false]	0	null	null
+independent	X03-2		[[1],[1],[1]]	[27.18,26.03,26.0]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[26.99,26.33,26.04]	[null,null,null]	[false,false,false]	0	null	null
+independent	X03-3		[[1],[1],[1]]	[34.91,30.31,30.4]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[34.87,30.48,30.7]	[null,null,null]	[false,false,false]	0	null	null
+independent	X03-4		[[1],[1],[1]]	[27.89,26.99,26.73]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[28.11,26.94,26.51]	[null,null,null]	[false,false,false]	0	null	null
+independent	X03-5		[[1],[1],[1]]	[32.69,31.19,31.22]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[32.92,31.43,31.31]	[null,null,null]	[false,false,false]	0	null	null
+independent	X03-6		[[1],[1],[1]]	[25.06,24.8,24.73]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[25.73,24.42,24.99]	[null,null,null]	[false,false,false]	0	null	null
+independent	X03-7		[[1],[1],[1]]	[28.26,27.16,26.5]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[29.04,27.09,26.91]	[null,null,null]	[false,false,false]	0	null	null
+independent	X03-8		[[1],[1],[1]]	[25.57,24.73,24.81]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[26.0,24.95,24.8]	[null,null,null]	[false,false,false]	0	null	null
+independent	X03-9		[[1],[1],[1]]	[32.06,30.64,31.25]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[32.17,30.87,31.32]	[null,null,null]	[false,false,false]	0	null	null
+independent	X04-0		[[1],[1],[1]]	[48.39,26.44,26.31]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[28.23,26.49,26.27]	[null,null,null]	[false,false,false]	0	null	null
+independent	X04-1		[[1],[1],[1]]	[32.64,30.45,30.36]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[33.26,30.13,30.29]	[null,null,null]	[false,false,false]	0	null	null
+independent	X04-2		[[1],[1],[1]]	[22.24,21.45,21.45]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[21.6,21.07,21.41]	[null,null,null]	[false,false,false]	0	null	null
+independent	X04-3		[[1],[1],[1]]	[31.03,30.81,30.62]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.37,31.09,30.87]	[null,null,null]	[false,false,false]	0	null	null
+independent	X04-4		[[3],[3],[3]]	[34.93,35.05,34.7]	[null,null,null]	[false,false,false]	[[3],[3],[3]]	[36.32,34.8,34.2]	[null,null,null]	[false,false,false]	0	null	null
+independent	X04-5		[[1],[1],[1]]	[30.73,30.71,30.39]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[31.45,31.13,30.16]	[null,null,null]	[false,false,false]	0	null	null
+independent	X04-6		[[1],[1],[1]]	[26.29,26.51,25.66]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[26.85,26.0,26.39]	[null,null,null]	[false,false,false]	0	null	null
+independent	X04-7		[[1],[1],[1]]	[21.56,21.12,20.93]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[21.42,21.09,21.31]	[null,null,null]	[false,false,false]	0	null	null
+independent	X04-8		[[2],[2],[2]]	[27.09,25.88,25.82]	[null,null,null]	[false,false,false]	[[2],[2],[2]]	[27.35,26.44,26.66]	[null,null,null]	[false,false,false]	0	null	null
+independent	X04-9		[[1],[1],[1]]	[27.44,26.23,26.83]	[null,null,null]	[false,false,false]	[[1],[1],[1]]	[27.11,27.04,26.82]	[null,null,null]	[false,false,false]	0	null	null
+blind	1	Rust	[[1],[1],[1]]	[760.17,226.01,209.01]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[659.24,210.02,203.4]	[1,1,1]	[true,true,true]	0	1	1
+blind	2	JS_TS	[[1],[1],[1]]	[219.94,65.36,60.61]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[181.11,57.11,52.12]	[1,1,1]	[false,false,false]	0	1	1
+blind	3	Python	[[1],[1],[1]]	[398.22,278.44,253.64]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[361.47,258.7,238.27]	[1,1,1]	[true,true,true]	1	1	1
+blind	4	Go	[[1],[1],[1]]	[193.01,116.85,96.49]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[142.54,99.52,82.77]	[1,1,1]	[false,false,false]	0	1	1
+blind	5	Rust	[[1],[1],[1]]	[110.74,72.73,62.53]	[0,0,0]	[false,false,false]	[[1],[1],[1]]	[84.9,66.69,55.29]	[0,0,0]	[false,false,false]	0	1	1
+blind	6	JS_TS	[[1],[1],[1]]	[271.68,240.83,224.27]	[12,12,12]	[true,true,true]	[[1],[1],[1]]	[241.57,226.4,217.64]	[12,12,12]	[true,true,true]	0	1	1
+blind	7	Python	[[2],[2],[2]]	[173.69,181.94,158.51]	[2,2,2]	[false,false,false]	[[2],[2],[2]]	[158.91,167.99,139.55]	[2,2,2]	[false,false,false]	0	0	0
+blind	8	Go	[[0],[0],[0]]	[343.88,315.55,283.76]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[294.04,290.66,260.19]	[0,0,0]	[true,true,true]	0	0	0
+blind	9	Rust	[[1],[1],[1]]	[313.28,297.9,271.27]	[12,12,12]	[true,true,true]	[[1],[1],[1]]	[290.43,271.11,253.19]	[12,12,12]	[true,true,true]	0	1	1
+blind	10	JS_TS	[[1],[1],[1]]	[97.81,75.47,67.88]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[78.48,61.12,58.89]	[1,1,1]	[false,false,false]	1	1	1
+blind	11	Python	[[1],[1],[1]]	[257.39,241.51,229.18]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[240.31,225.8,216.19]	[1,1,1]	[true,true,true]	1	1	1
+blind	12	Go	[[1],[1],[1]]	[216.96,202.35,182.78]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[186.42,190.86,165.67]	[1,1,1]	[false,false,false]	0	1	1
+blind	13	Rust	[[1],[1],[1]]	[132.71,128.59,106.19]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[109.86,99.02,94.82]	[1,1,1]	[false,false,false]	0	1	1
+blind	14	JS_TS	[[1],[1],[1]]	[274.08,257.86,240.02]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[251.8,250.88,259.19]	[1,1,1]	[true,true,true]	0	1	1
+blind	15	Python	[[2],[2],[2]]	[170.1,170.06,146.11]	[11,11,11]	[false,false,false]	[[2],[2],[2]]	[161.89,164.22,144.63]	[11,11,11]	[false,false,false]	0	1	1
+blind	16	Go	[[0],[0],[0]]	[336.11,317.88,287.61]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[297.13,285.81,265.19]	[0,0,0]	[true,true,true]	0	0	0
+blind	17	Rust	[[1],[1],[1]]	[255.33,242.17,229.25]	[6,6,6]	[true,true,true]	[[1],[1],[1]]	[244.26,239.01,219.88]	[6,6,6]	[true,true,true]	0	1	1
+blind	18	JS_TS	[[0],[0],[0]]	[71.74,68.44,60.89]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[60.66,56.84,52.12]	[0,0,0]	[false,false,false]	0	0	0
+blind	19	Python	[[1],[1],[1]]	[331.14,312.01,294.78]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[296.54,301.15,270.65]	[1,1,1]	[true,true,true]	1	1	1
+blind	20	Go	[[0],[0],[0]]	[84.1,79.82,65.71]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[73.15,66.84,58.87]	[0,0,0]	[false,false,false]	1	0	0
+blind	21	Rust	[[1],[1],[1]]	[89.6,75.29,62.98]	[11,11,11]	[false,false,false]	[[1],[1],[1]]	[71.71,59.84,54.11]	[11,11,11]	[false,false,false]	0	1	1
+blind	22	JS_TS	[[0],[0],[0]]	[234.47,229.04,206.99]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[202.93,211.75,188.8]	[0,0,0]	[true,true,true]	0	0	0
+blind	23	Python	[[1],[1],[1]]	[196.38,177.23,170.41]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[172.64,175.22,158.34]	[1,1,1]	[false,false,false]	0	1	1
+blind	24	Go	[[1],[1],[1]]	[255.79,251.85,242.93]	[12,12,12]	[true,true,true]	[[1],[1],[1]]	[237.08,238.11,225.69]	[12,12,12]	[true,true,true]	0	1	1
+blind	25	Rust	[[2],[2],[2]]	[252.17,261.44,245.74]	[2,2,2]	[true,true,true]	[[2],[2],[2]]	[239.79,245.99,233.06]	[2,2,2]	[true,true,true]	0	0	0
+blind	26	JS_TS	[[5],[5],[5]]	[155.6,162.82,156.7]	[5,5,5]	[false,false,false]	[[5],[5],[5]]	[160.44,142.34,142.8]	[5,5,5]	[false,false,false]	0	0	0
+blind	27	Python	[[1],[1],[1]]	[289.66,265.31,263.82]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[268.15,248.15,246.3]	[1,1,1]	[true,true,true]	0	1	1
+blind	28	Go	[[1],[1],[1]]	[182.89,167.59,169.88]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[168.14,162.82,158.88]	[1,1,1]	[false,false,false]	0	1	1
+blind	29	Rust	[[10],[10],[10]]	[101.65,80.51,81.23]	[0,0,0]	[false,false,false]	[[10],[10],[10]]	[86.14,67.43,67.91]	[0,0,0]	[false,false,false]	0	0	0
+blind	30	JS_TS	[[1],[1],[1]]	[233.89,219.64,219.47]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[218.28,209.55,211.76]	[1,1,1]	[true,true,true]	0	1	1
+blind	31	Python	[[1],[1],[1]]	[214.9,198.43,196.07]	[2,2,2]	[false,false,false]	[[1],[1],[1]]	[200.1,180.75,184.27]	[2,2,2]	[false,false,false]	0	1	1
+blind	32	Go	[[1],[1],[1]]	[262.16,255.19,251.93]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[256.92,239.45,240.18]	[1,1,1]	[true,true,true]	0	1	1
+blind	33	Rust	[[1],[1],[1]]	[216.59,211.86,211.95]	[12,12,12]	[true,true,true]	[[1],[1],[1]]	[206.43,206.47,203.89]	[12,12,12]	[true,true,true]	0	1	1
+blind	34	JS_TS	[[10],[10],[10]]	[55.78,51.37,50.73]	[0,0,0]	[false,false,false]	[[10],[10],[10]]	[52.13,46.57,46.71]	[0,0,0]	[false,false,false]	0	0	0
+blind	35	Python	[[1],[1],[1]]	[236.74,232.59,231.57]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[220.99,221.37,220.81]	[1,1,1]	[true,true,true]	0	1	1
+blind	36	Go	[[0],[0],[0]]	[132.43,120.88,120.63]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[114.54,106.57,106.29]	[0,0,0]	[false,false,false]	0	0	0
+blind	37	Rust	[[0],[0],[0]]	[87.77,82.95,83.35]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[75.91,72.48,72.07]	[0,0,0]	[false,false,false]	0	0	0
+blind	38	JS_TS	[[1],[1],[1]]	[225.68,221.65,219.4]	[0,0,0]	[true,true,true]	[[1],[1],[1]]	[218.17,212.12,210.77]	[0,0,0]	[true,true,true]	0	1	1
+blind	39	Python	[[1],[1],[1]]	[83.18,77.43,76.41]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[73.32,71.05,67.71]	[1,1,1]	[false,false,false]	0	1	1
+blind	40	Go	[[1],[1],[1]]	[244.51,243.15,242.56]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[232.66,228.72,230.1]	[1,1,1]	[true,true,true]	0	1	1
+blind	41	Rust	[[2],[2],[2]]	[327.41,319.61,322.29]	[2,2,2]	[true,true,true]	[[2],[2],[2]]	[296.66,294.33,298.89]	[2,2,2]	[true,true,true]	0	0	0
+blind	42	JS_TS	[[2],[2],[2]]	[150.17,154.71,144.69]	[3,3,3]	[false,false,false]	[[2],[2],[2]]	[146.92,137.64,136.57]	[3,3,3]	[false,false,false]	0	0	0
+blind	43	Python	[[1],[1],[1]]	[232.28,224.91,226.26]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[217.36,217.41,216.33]	[1,1,1]	[true,true,true]	1	1	1
+blind	44	Go	[[1],[1],[1]]	[86.03,84.28,83.76]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[75.86,73.96,72.98]	[1,1,1]	[false,false,false]	0	1	1
+blind	45	Rust	[[0],[0],[0]]	[179.53,176.81,173.98]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[171.59,165.47,164.71]	[0,0,0]	[false,false,false]	0	0	0
+blind	46	JS_TS	[[0],[0],[0]]	[253.54,247.35,244.93]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[246.34,234.53,236.96]	[0,0,0]	[true,true,true]	0	0	0
+blind	47	Python	[[2],[2],[2]]	[205.2,196.54,193.48]	[2,2,2]	[false,false,false]	[[2],[2],[2]]	[178.51,176.56,172.12]	[2,2,2]	[false,false,false]	0	0	0
+blind	48	Go	[[1],[1],[1]]	[258.17,249.54,251.18]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[236.21,230.81,231.12]	[1,1,1]	[true,true,true]	0	1	1
+expanded	cost1		[[0],[0],[0]]	[97.69,87.11,87.22]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[91.62,83.06,82.31]	[0,0,0]	[true,true,true]	0	0	0
+expanded	cost5		[[1],[1],[1]]	[103.62,93.1,92.85]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[96.53,89.4,88.8]	[1,1,1]	[true,true,true]	0	1	1
+expanded	cost9		[[1],[1],[1]]	[109.18,89.3,89.14]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[90.73,87.94,88.11]	[1,1,1]	[true,true,true]	0	1	1
+expanded	cost13		[[1],[1],[1]]	[121.24,114.2,117.41]	[0,0,0]	[true,true,true]	[[1],[1],[1]]	[108.92,104.18,107.41]	[0,0,0]	[true,true,true]	0	1	1
+expanded	cost17		[[3],[3],[3]]	[81.36,75.91,74.32]	[3,3,3]	[true,true,true]	[[3],[3],[3]]	[80.95,75.8,75.75]	[3,3,3]	[true,true,true]	0	0	0
+expanded	recall1		[[3],[3],[3]]	[86.19,83.39,82.83]	[3,3,3]	[true,true,true]	[[3],[3],[3]]	[86.38,81.36,81.19]	[3,3,3]	[true,true,true]	0	0	0
+expanded	recall5		[[0],[0],[0]]	[84.08,81.12,84.67]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[82.38,86.93,80.94]	[0,0,0]	[true,true,true]	0	0	0
+expanded	recall9		[[8],[8],[8]]	[92.48,85.95,87.15]	[0,0,0]	[true,true,true]	[[8],[8],[8]]	[87.08,83.81,82.75]	[0,0,0]	[true,true,true]	0	0	0
+expanded	recall13		[[2],[2],[2]]	[91.26,85.06,88.88]	[2,2,2]	[true,true,true]	[[2],[2],[2]]	[87.72,81.49,81.9]	[2,2,2]	[true,true,true]	0	0	0
+expanded	recall17		[[0],[0],[0]]	[112.05,99.31,101.04]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[100.69,93.08,93.09]	[0,0,0]	[true,true,true]	0	0	0
+expanded	modules1		[[0],[0],[0]]	[104.29,93.64,93.46]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[94.98,89.24,90.12]	[0,0,0]	[true,true,true]	0	0	0
+expanded	modules5		[[1],[1],[1]]	[103.77,97.37,99.74]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[98.24,95.76,94.61]	[1,1,1]	[true,true,true]	0	1	1
+expanded	modules9		[[1],[1],[1]]	[82.3,80.77,79.83]	[0,0,0]	[true,true,true]	[[1],[1],[1]]	[80.3,78.53,77.96]	[0,0,0]	[true,true,true]	0	1	1
+expanded	modules13		[[1],[1],[1]]	[76.15,72.78,73.01]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[78.37,72.68,72.25]	[1,1,1]	[true,true,true]	0	1	1
+expanded	modules17		[[1],[1],[1]]	[98.89,99.41,97.63]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[95.67,93.63,95.58]	[1,1,1]	[true,true,true]	0	1	1
+expanded	indexing1		[[1],[1],[1]]	[103.09,104.33,101.3]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[99.76,97.24,98.08]	[1,1,1]	[true,true,true]	0	1	1
+expanded	indexing5		[[1],[1],[1]]	[97.37,96.34,97.32]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[96.05,91.55,90.52]	[1,1,1]	[true,true,true]	0	1	1
+expanded	indexing9		[[2],[2],[2]]	[122.43,117.31,114.67]	[2,2,2]	[true,true,true]	[[2],[2],[2]]	[107.86,105.11,104.16]	[2,2,2]	[true,true,true]	0	0	0
+expanded	indexing13		[[0],[0],[0]]	[161.73,149.35,148.81]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[143.77,146.34,142.33]	[0,0,0]	[true,true,true]	0	0	0
+expanded	indexing17		[[1],[1],[1]]	[94.59,88.95,88.24]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[88.79,84.52,84.33]	[1,1,1]	[true,true,true]	0	1	1
+expanded	indexing21		[[0],[0],[0]]	[99.52,95.22,93.94]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[93.94,93.26,92.6]	[0,0,0]	[true,true,true]	0	0	0
+expanded	indexing25		[[2],[2],[2]]	[190.56,185.78,184.33]	[2,2,2]	[true,true,true]	[[2],[2],[2]]	[178.51,180.67,180.47]	[2,2,2]	[true,true,true]	0	0	0
+expanded	indexing29		[[5],[5],[5]]	[140.34,136.96,138.42]	[5,5,5]	[true,true,true]	[[5],[5],[5]]	[140.2,131.35,130.78]	[5,5,5]	[true,true,true]	0	0	0
+expanded	indexing33		[[1],[1],[1]]	[107.27,95.75,94.29]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[97.46,91.24,88.82]	[1,1,1]	[true,true,true]	0	1	1
+expanded	indexing37		[[1],[1],[1]]	[84.48,84.18,84.19]	[11,11,11]	[true,true,true]	[[1],[1],[1]]	[82.97,80.08,80.87]	[11,11,11]	[true,true,true]	0	1	1
+expanded	cost2		[[1],[1],[1]]	[73.47,64.23,65.46]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[68.92,60.68,59.14]	[1,1,1]	[false,false,false]	0	1	1
+expanded	cost6		[[1],[1],[1]]	[55.97,48.74,48.76]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[49.86,44.38,44.59]	[1,1,1]	[false,false,false]	0	1	1
+expanded	cost10		[[0],[0],[0]]	[68.34,59.91,59.21]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[59.64,55.23,53.46]	[0,0,0]	[false,false,false]	0	0	0
+expanded	cost14		[[1],[1],[1]]	[52.44,46.72,47.29]	[11,11,11]	[false,false,false]	[[1],[1],[1]]	[52.11,44.84,42.7]	[11,11,11]	[false,false,false]	0	1	1
+expanded	cost18		[[1],[1],[1]]	[66.42,58.77,58.54]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[63.82,52.18,52.59]	[1,1,1]	[false,false,false]	0	1	1
+expanded	recall2		[[0],[0],[0]]	[89.84,76.51,75.43]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[73.53,66.27,67.58]	[0,0,0]	[false,false,false]	0	0	0
+expanded	recall6		[[0],[0],[0]]	[113.59,100.34,100.39]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[103.07,87.61,88.18]	[0,0,0]	[false,false,false]	0	0	0
+expanded	recall10		[[1],[1],[1]]	[75.83,68.27,68.34]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[74.57,60.14,62.12]	[1,1,1]	[false,false,false]	0	1	1
+expanded	recall14		[[1],[1],[1]]	[61.28,54.79,54.94]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[57.86,50.42,49.65]	[1,1,1]	[false,false,false]	0	1	1
+expanded	recall18		[[0],[0],[0]]	[67.91,59.88,59.99]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[65.52,53.16,54.9]	[0,0,0]	[false,false,false]	0	0	0
+expanded	modules2		[[0],[0],[0]]	[102.45,85.74,85.88]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[84.17,74.03,75.72]	[0,0,0]	[false,false,false]	0	0	0
+expanded	modules6		[[0],[0],[0]]	[78.81,72.05,72.19]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[76.63,63.57,63.89]	[0,0,0]	[false,false,false]	0	0	0
+expanded	modules10		[[1],[1],[1]]	[91.96,75.18,74.54]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[76.0,67.02,68.74]	[1,1,1]	[false,false,false]	0	1	1
+expanded	modules14		[[1],[1],[1]]	[98.02,90.18,88.51]	[11,11,11]	[false,false,false]	[[1],[1],[1]]	[89.54,79.74,79.94]	[11,11,11]	[false,false,false]	0	1	1
+expanded	modules18		[[1],[1],[1]]	[65.53,59.83,59.59]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[64.44,54.18,53.9]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing2		[[1],[1],[1]]	[95.38,85.46,85.43]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[90.27,78.21,77.3]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing6		[[1],[1],[1]]	[71.03,65.42,65.36]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[67.38,57.55,58.14]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing10		[[5],[5],[5]]	[43.78,39.45,39.05]	[5,5,5]	[false,false,false]	[[5],[5],[5]]	[42.6,39.34,39.09]	[5,5,5]	[false,false,false]	0	0	0
+expanded	indexing14		[[0],[0],[0]]	[101.93,88.7,86.84]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[89.21,74.93,74.86]	[0,0,0]	[false,false,false]	0	0	0
+expanded	indexing18		[[1],[1],[1]]	[116.16,100.35,99.9]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[100.55,87.32,87.09]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing22		[[1],[1],[1]]	[71.4,59.84,61.26]	[0,0,0]	[false,false,false]	[[1],[1],[1]]	[56.05,52.4,53.59]	[0,0,0]	[false,false,false]	0	1	1
+expanded	indexing26		[[1],[1],[1]]	[101.08,84.18,83.59]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[84.37,72.94,72.67]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing30		[[0],[0],[0]]	[57.91,48.6,49.04]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[47.6,45.26,45.29]	[0,0,0]	[false,false,false]	0	0	0
+expanded	indexing34		[[1],[1],[1]]	[96.24,86.29,84.34]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[82.38,76.5,75.95]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing38		[[1],[1],[1]]	[80.01,65.28,66.01]	[11,11,11]	[false,false,false]	[[1],[1],[1]]	[63.14,58.41,58.26]	[11,11,11]	[false,false,false]	0	1	1
+expanded	cost3		[[1],[1],[1]]	[114.33,105.65,106.8]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[113.24,99.29,100.21]	[1,1,1]	[true,true,true]	0	1	1
+expanded	cost7		[[2],[2],[2]]	[95.9,88.91,90.78]	[2,2,2]	[true,true,true]	[[2],[2],[2]]	[96.25,86.76,86.34]	[2,2,2]	[true,true,true]	0	0	0
+expanded	cost11		[[0],[0],[0]]	[79.79,76.99,74.73]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[81.86,75.05,75.15]	[0,0,0]	[true,true,true]	0	0	0
+expanded	cost15		[[1],[1],[1]]	[225.27,208.25,206.83]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[181.38,176.37,175.7]	[1,1,1]	[true,true,true]	0	1	1
+expanded	cost19		[[0],[0],[0]]	[196.14,172.21,162.61]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[187.54,166.82,163.9]	[0,0,0]	[true,true,true]	0	0	0
+expanded	recall3		[[0],[0],[0]]	[111.51,106.42,107.8]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[108.84,97.79,100.0]	[0,0,0]	[true,true,true]	0	0	0
+expanded	recall7		[[0],[0],[0]]	[83.82,79.26,79.12]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[84.35,78.77,78.64]	[0,0,0]	[true,true,true]	0	0	0
+expanded	recall11		[[2],[2],[2]]	[103.81,100.33,100.57]	[0,0,0]	[true,true,true]	[[2],[2],[2]]	[99.46,93.5,91.21]	[0,0,0]	[true,true,true]	0	0	0
+expanded	recall15		[[0],[0],[0]]	[98.74,88.76,88.67]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[92.35,83.72,84.21]	[0,0,0]	[true,true,true]	0	0	0
+expanded	recall19		[[1],[1],[1]]	[167.64,145.89,148.6]	[11,11,11]	[true,true,true]	[[1],[1],[1]]	[138.19,136.31,137.02]	[11,11,11]	[true,true,true]	0	1	1
+expanded	modules3		[[2],[2],[2]]	[117.26,103.98,104.41]	[0,0,0]	[true,true,true]	[[2],[2],[2]]	[110.27,96.7,95.99]	[0,0,0]	[true,true,true]	0	0	0
+expanded	modules7		[[0],[0],[0]]	[109.91,100.39,100.52]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[105.03,95.21,97.96]	[0,0,0]	[true,true,true]	0	0	0
+expanded	modules11		[[1],[1],[1]]	[237.22,237.55,235.95]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[248.5,236.64,237.73]	[1,1,1]	[true,true,true]	0	1	1
+expanded	modules15		[[0],[0],[0]]	[83.39,77.79,78.79]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[83.79,77.7,77.01]	[0,0,0]	[true,true,true]	0	0	0
+expanded	modules19		[[0],[0],[0]]	[115.98,115.68,115.64]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[110.42,109.83,111.58]	[0,0,0]	[true,true,true]	0	0	0
+expanded	indexing3		[[1],[1],[1]]	[115.63,113.07,107.32]	[12,12,12]	[true,true,true]	[[1],[1],[1]]	[115.66,102.44,102.57]	[12,12,12]	[true,true,true]	0	1	1
+expanded	indexing7		[[1],[1],[1]]	[80.86,77.23,77.1]	[12,12,12]	[true,true,true]	[[1],[1],[1]]	[82.0,76.38,77.29]	[12,12,12]	[true,true,true]	0	1	1
+expanded	indexing11		[[1],[1],[1]]	[160.35,141.82,140.4]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[144.22,125.94,115.53]	[1,1,1]	[true,true,true]	0	1	1
+expanded	indexing15		[[1],[1],[1]]	[106.62,96.32,98.58]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[94.63,94.21,93.04]	[1,1,1]	[true,true,true]	0	1	1
+expanded	indexing19		[[0],[0],[0]]	[88.76,85.11,86.36]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[88.11,81.14,81.21]	[0,0,0]	[true,true,true]	0	0	0
+expanded	indexing23		[[1],[1],[1]]	[85.03,75.4,73.65]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[81.29,74.71,75.7]	[1,1,1]	[true,true,true]	0	1	1
+expanded	indexing27		[[8],[8],[8]]	[91.92,83.84,81.86]	[0,0,0]	[true,true,true]	[[8],[8],[8]]	[87.71,80.45,81.44]	[0,0,0]	[true,true,true]	0	0	0
+expanded	indexing31		[[0],[0],[0]]	[105.14,93.15,92.71]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[103.54,89.58,89.62]	[0,0,0]	[true,true,true]	0	0	0
+expanded	indexing35		[[1],[1],[1]]	[155.12,144.22,144.49]	[1,1,1]	[true,true,true]	[[1],[1],[1]]	[141.98,135.83,134.05]	[1,1,1]	[true,true,true]	0	1	1
+expanded	indexing39		[[0],[0],[0]]	[84.37,77.7,79.14]	[0,0,0]	[true,true,true]	[[0],[0],[0]]	[87.28,80.58,79.65]	[0,0,0]	[true,true,true]	0	0	0
+expanded	cost4		[[3],[3],[3]]	[72.04,59.53,60.44]	[3,3,3]	[false,false,false]	[[3],[3],[3]]	[65.58,55.45,53.94]	[3,3,3]	[false,false,false]	0	0	0
+expanded	cost8		[[1],[1],[1]]	[108.53,95.72,96.53]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[101.11,83.69,82.12]	[1,1,1]	[false,false,false]	0	1	1
+expanded	cost12		[[1],[1],[1]]	[68.09,57.46,58.11]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[63.25,53.72,53.58]	[1,1,1]	[false,false,false]	1	1	1
+expanded	cost16		[[1],[1],[1]]	[75.77,71.09,71.19]	[11,11,11]	[false,false,false]	[[1],[1],[1]]	[73.73,63.8,63.93]	[11,11,11]	[false,false,false]	0	1	1
+expanded	cost20		[[0],[0],[0]]	[61.01,53.61,53.53]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[52.03,49.78,49.23]	[0,0,0]	[false,false,false]	0	0	0
+expanded	recall4		[[1],[1],[1]]	[101.61,89.76,90.49]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[88.12,78.38,80.16]	[1,1,1]	[false,false,false]	0	1	1
+expanded	recall8		[[1],[1],[1]]	[85.16,77.92,77.69]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[76.95,70.1,69.3]	[1,1,1]	[false,false,false]	0	1	1
+expanded	recall12		[[3],[3],[3]]	[93.77,86.89,87.44]	[0,0,0]	[false,false,false]	[[3],[3],[3]]	[88.92,78.32,78.35]	[0,0,0]	[false,false,false]	0	0	0
+expanded	recall16		[[4],[4],[4]]	[80.98,79.02,77.01]	[4,4,4]	[false,false,false]	[[4],[4],[4]]	[78.26,71.58,69.75]	[4,4,4]	[false,false,false]	1	0	0
+expanded	recall20		[[3],[3],[3]]	[60.9,57.84,57.68]	[0,0,0]	[false,false,false]	[[3],[3],[3]]	[55.41,52.17,52.04]	[0,0,0]	[false,false,false]	0	0	0
+expanded	modules4		[[2],[2],[2]]	[61.95,60.6,61.4]	[2,2,2]	[false,false,false]	[[2],[2],[2]]	[58.95,55.52,55.53]	[2,2,2]	[false,false,false]	0	0	0
+expanded	modules8		[[4],[4],[4]]	[66.43,54.54,54.62]	[4,4,4]	[false,false,false]	[[4],[4],[4]]	[60.57,51.14,50.82]	[4,4,4]	[false,false,false]	0	0	0
+expanded	modules12		[[1],[1],[1]]	[72.22,68.31,67.61]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[71.18,60.03,59.45]	[1,1,1]	[false,false,false]	0	1	1
+expanded	modules16		[[1],[1],[1]]	[65.8,58.15,56.92]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[56.58,53.53,53.04]	[1,1,1]	[false,false,false]	0	1	1
+expanded	modules20		[[3],[3],[3]]	[67.89,65.09,65.26]	[3,3,3]	[false,false,false]	[[3],[3],[3]]	[62.96,59.2,58.73]	[3,3,3]	[false,false,false]	0	0	0
+expanded	indexing4		[[1],[1],[1]]	[71.83,64.56,64.94]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[68.88,58.86,58.51]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing8		[[1],[1],[1]]	[69.27,62.92,64.9]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[62.15,57.39,57.19]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing12		[[1],[1],[1]]	[69.89,67.13,66.65]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[65.81,61.1,60.98]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing16		[[1],[1],[1]]	[161.25,142.07,142.52]	[11,11,11]	[false,false,false]	[[1],[1],[1]]	[128.89,118.19,118.57]	[11,11,11]	[false,false,false]	0	1	1
+expanded	indexing20		[[1],[1],[1]]	[77.46,72.21,68.45]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[73.97,60.92,61.13]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing24		[[1],[1],[1]]	[109.13,95.98,92.56]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[104.44,79.38,83.89]	[1,1,1]	[false,false,false]	0	1	1
+expanded	indexing28		[[4],[4],[4]]	[68.23,61.2,60.06]	[4,4,4]	[false,false,false]	[[4],[4],[4]]	[59.26,56.52,55.64]	[4,4,4]	[false,false,false]	0	0	0
+expanded	indexing32		[[0],[0],[0]]	[98.39,87.48,86.8]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[86.82,76.58,76.67]	[0,0,0]	[false,false,false]	0	0	0
+expanded	indexing36		[[0],[0],[0]]	[79.54,70.25,68.59]	[0,0,0]	[false,false,false]	[[0],[0],[0]]	[72.76,63.4,61.32]	[0,0,0]	[false,false,false]	0	0	0
+expanded	indexing40		[[1],[1],[1]]	[63.52,60.88,60.33]	[1,1,1]	[false,false,false]	[[1],[1],[1]]	[59.18,54.57,54.02]	[1,1,1]	[false,false,false]	0	1	1

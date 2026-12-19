@@ -1,3 +1,4 @@
+mod behavior;
 mod boundaries;
 mod facts;
 mod http;
@@ -18,6 +19,8 @@ pub fn supports(path: &Path) -> bool {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Symbol {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) behavior: String,
     #[serde(default)]
     pub(crate) facts: Vec<facts::Fact>,
     #[serde(default)]
@@ -339,6 +342,9 @@ fn extract_with(
     // An explicit stack also handles very deeply nested generated expressions.
     let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
+        if with_chunks && let Some(i) = parent {
+            symbols[i].observe_behavior(node, src);
+        }
         if let Some(i) = parent
             && let Some(call) = called(node, src, &types, &server, &symbols[i].qualified)
         {
@@ -426,6 +432,7 @@ fn extract_with(
                     Default::default()
                 };
             symbols.push(Symbol {
+                behavior: String::new(),
                 facts,
                 flow,
                 http: Default::default(),

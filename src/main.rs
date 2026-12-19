@@ -218,6 +218,9 @@ enum Command {
     Sources,
     /// Index tracked source files in the current Git working tree.
     CodeIndex {
+        /// Merge definition and passage FTS segments across this database.
+        #[arg(long)]
+        optimize: bool,
         /// Also compute vectors with the configured local embedding model.
         #[arg(long)]
         embed: bool,
@@ -917,10 +920,14 @@ fn main() -> Result<()> {
             std::thread::sleep(Duration::from_secs(seconds));
         },
         Command::CodeDeps { path } => output(service.engine().code_index().dependencies(&path)?),
-        Command::CodeIndex { embed } => {
+        Command::CodeIndex { embed, optimize } => {
             let engine = service.engine();
             let index = engine.code_index();
-            let mut report = index.refresh()?;
+            let mut report = if optimize {
+                index.refresh_and_optimize()?
+            } else {
+                index.refresh()?
+            };
             if embed {
                 report.embedded = index.embed()?;
             }

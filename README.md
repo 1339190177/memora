@@ -30,6 +30,7 @@ Everything runs locally. Memora includes a Rust library, CLI, MCP server, browse
 - [MCP integration](#mcp-integration)
 - [CLI reference](#cli-reference)
 - [Code search](#code-search)
+- [Code search benchmarks (中文)](docs/code-search-benchmarks.md)
 - [Local models](#local-models)
 - [Architecture](#architecture)
 - [Privacy](#privacy)
@@ -219,6 +220,8 @@ Build with `--features jev` for two optional CLI modes. `--rerank=bilingual` fus
 
 
 Semantic search requires a local embedding service. Re-run `code-index` after changing source or upgrading the index format. See the [code index guide](crates/code/README.md) and [evaluation notes](eval/README.md).
+
+The [code search benchmark report (中文)](docs/code-search-benchmarks.md) tracks ranking quality, multi-file coverage and latency across versions. It separates regression results from blind tests.
 
 The [Pero indexing retrospective](docs/pero-indexing-retrospective.md) compares cold starts, CPU/GPU scheduling, worktree reuse, retrieval quality and latency.
 

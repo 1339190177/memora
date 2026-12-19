@@ -134,6 +134,7 @@ fn symbol(spec: SymbolSpec) -> Symbol {
     let mut resource_depends_on = BTreeSet::new();
     resource_depends_on.extend(dependencies);
     Symbol {
+        behavior: String::new(),
         facts: Vec::new(),
         flow: Default::default(),
         name,
