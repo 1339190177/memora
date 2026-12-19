@@ -3,7 +3,8 @@
 > Status: Proposed  
 > Date: 2026-12-19  
 > Repository: https://github.com/phodal/memora  
-> Related: #12 Memora Knowledge / Domain IR / Context Graph
+> Related: #12 Memora Knowledge / Domain IR / Context Graph  
+> Implementation note: issue #38 ships the project-scoped `memora-handoff` crate, portable envelopes, and Git ref transport for cloud-to-local resume. The WorkItem / ContextPack model in this RFC remains the longer-term domain design.
 
 ## 0. 摘要与设计决策
 

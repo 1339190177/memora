@@ -1,5 +1,6 @@
 use crate::{Center, Kind, MemoraService, Proposal, State};
 use anyhow::{Result, ensure};
+use memora_handoff::{HandoffDraft, HandoffStatus, TargetConstraints};
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -89,6 +90,79 @@ struct Id {
 struct Update {
     id: i64,
     content: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffCreate {
+    source_session_id: String,
+    source_agent_id: String,
+    source_runtime: Option<String>,
+    #[serde(default)]
+    allowed_agent_ids: Vec<String>,
+    #[serde(default)]
+    required_capabilities: Vec<String>,
+    objective: String,
+    summary: String,
+    #[serde(default)]
+    decisions: Vec<String>,
+    #[serde(default)]
+    pending_steps: Vec<String>,
+    #[serde(default)]
+    blockers: Vec<String>,
+    #[serde(default)]
+    changed_files: Vec<String>,
+    #[serde(default)]
+    artifact_refs: Vec<String>,
+    source_sequence: i64,
+    source_checkpoint: Option<String>,
+    git_branch: Option<String>,
+    base_commit: Option<String>,
+    head_commit: Option<String>,
+    idempotency_key: Option<String>,
+    expires_at: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffList {
+    status: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffAccept {
+    id: String,
+    successor_session_id: String,
+    #[serde(default)]
+    capabilities: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffId {
+    id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffConsume {
+    id: String,
+    successor_session_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffImport {
+    envelope: serde_json::Value,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffPull {
+    id: Option<String>,
+    remote: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
@@ -390,6 +464,140 @@ impl Server {
             ensure!(p.replaces.is_some(), "missing replaces");
             db.propose(&self.actor, p.into(), now())
         })
+    }
+
+    #[tool(
+        name = "session_handoff.create",
+        description = "Create a structured handoff for another agent. Store intent, decisions, pending work and safe references only. Do not include credentials, environment variables or raw transcripts."
+    )]
+    fn handoff_create(&self, Parameters(p): Parameters<HandoffCreate>) -> Reply {
+        self.call(|db| {
+            db.handoff_create(
+                HandoffDraft {
+                    source_session_id: p.source_session_id,
+                    source_agent_id: p.source_agent_id,
+                    source_runtime: p.source_runtime,
+                    target: TargetConstraints {
+                        allowed_agent_ids: p.allowed_agent_ids,
+                        required_capabilities: p.required_capabilities,
+                    },
+                    objective: p.objective,
+                    summary: p.summary,
+                    decisions: p.decisions,
+                    pending_steps: p.pending_steps,
+                    blockers: p.blockers,
+                    changed_files: p.changed_files,
+                    artifact_refs: p.artifact_refs,
+                    source_sequence: p.source_sequence,
+                    source_checkpoint: p.source_checkpoint,
+                    git_branch: p.git_branch,
+                    base_commit: p.base_commit,
+                    head_commit: p.head_commit,
+                    idempotency_key: p.idempotency_key,
+                    expires_at: p.expires_at,
+                },
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "session_handoff.list",
+        description = "List project-scoped structured session handoffs."
+    )]
+    fn handoff_list(&self, Parameters(p): Parameters<HandoffList>) -> Reply {
+        self.call(|db| {
+            let status = p.status.as_deref().map(HandoffStatus::parse).transpose()?;
+            db.handoff_list(status, p.limit.unwrap_or(20).min(100), now())
+        })
+    }
+
+    #[tool(
+        name = "session_handoff.get",
+        description = "Read one structured session handoff by local id, portable id, or idempotency key."
+    )]
+    fn handoff_get(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
+        self.call(|db| db.handoff_get(&p.id, now()))
+    }
+
+    #[tool(
+        name = "session_handoff.accept",
+        description = "Accept a handoff after the successor runtime has independently authenticated and assembled its capabilities. Returns a local resume pack with workspace drift."
+    )]
+    fn handoff_accept(&self, Parameters(p): Parameters<HandoffAccept>) -> Reply {
+        let mut capabilities = p.capabilities;
+        if self.code.is_some() && !capabilities.iter().any(|capability| capability == "code") {
+            capabilities.push("code".into());
+        }
+        self.call(|db| {
+            db.handoff_accept(
+                &p.id,
+                &self.actor,
+                &p.successor_session_id,
+                &capabilities,
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "session_handoff.consume",
+        description = "Mark an accepted handoff as consumed by the matching successor session."
+    )]
+    fn handoff_consume(&self, Parameters(p): Parameters<HandoffConsume>) -> Reply {
+        self.call(|db| db.handoff_consume(&p.id, &p.successor_session_id, now()))
+    }
+
+    #[tool(
+        name = "session_handoff.cancel",
+        description = "Cancel an open or accepted handoff in the bound project."
+    )]
+    fn handoff_cancel(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
+        self.call(|db| db.handoff_cancel(&p.id, now()))
+    }
+
+    #[tool(
+        name = "session_handoff.export",
+        description = "Export a portable handoff envelope and write refs/memora/handoffs/<id> in the bound Git project."
+    )]
+    fn handoff_export(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
+        self.call(|db| {
+            let report = db.handoff_export(&p.id, None, now())?;
+            Ok(serde_json::json!({
+                "envelope": report.envelope,
+                "transfer": report,
+            }))
+        })
+    }
+
+    #[tool(
+        name = "session_handoff.import",
+        description = "Import a portable handoff envelope JSON object into the bound project. Rejects tampered digests, secrets and unsafe paths."
+    )]
+    fn handoff_import(&self, Parameters(p): Parameters<HandoffImport>) -> Reply {
+        self.call(|db| db.handoff_import_json(&p.envelope.to_string(), now()))
+    }
+
+    #[tool(
+        name = "session_handoff.pull",
+        description = "Fetch refs/memora/handoffs from a Git remote and import the envelopes idempotently."
+    )]
+    fn handoff_pull(&self, Parameters(p): Parameters<HandoffPull>) -> Reply {
+        self.call(|db| {
+            db.handoff_pull(
+                p.remote.as_deref().unwrap_or("origin"),
+                p.id.as_deref(),
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "session_handoff.resume",
+        description = "Assemble a local resume context pack with workspace drift, handoff intent and approved Memora context."
+    )]
+    fn handoff_resume(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
+        self.call(|db| db.handoff_resume(&p.id, now()))
     }
 }
 #[tool_handler(router = self.tool_router)]
