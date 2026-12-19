@@ -1,4 +1,22 @@
-//! The native workbench calls the same loopback API as the browser.
+//! Loopback HTTP contract between `desktop/` and the Memora workbench.
+//!
+//! `desktop/` is excluded from the root workspace. It depends on the `memora`
+//! crate with `web` and `cli` enabled, starts `memora::web::Workbench` in-process,
+//! and uses this client for every review, search, and lab operation. The browser
+//! workbench and any other local host must speak the same contract:
+//!
+//! - Origin is `http://127.0.0.1:<port>` from the printed workbench URL.
+//! - The session key is the URL fragment. Send it as `X-Memora`.
+//! - `POST /api` with a JSON object `{ "op": "...", ... }` matching
+//!   `memora_runtime::Command`.
+//! - Headers: `Host`, `Origin`, `X-Memora`, and `X-Memora-Project` (workspace
+//!   scope id).
+//! - HTTP 200 returns the command JSON. HTTP 403 is `{ "error": "Access denied" }`.
+//!   HTTP 422 is `{ "error": "<message>" }`.
+//!
+//! MCP clients use stdio (`memora mcp` or the desktop `mcp` subcommand) and do
+//! not call this API. Rust embedders can use `Center` or `MemoraService`
+//! directly. This module does not open SQLite or depend on GPUI.
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::TcpStream;

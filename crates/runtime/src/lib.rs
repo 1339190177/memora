@@ -1,4 +1,8 @@
-//! L2 application runtime: sync, indexing, model workers, ACP chat, and connect.
+//! L2 application runtime: project-bound service facade plus optional workbench orchestration.
+//!
+//! Host adapters (CLI, MCP, Web HTTP, Desktop) open a [`MemoraService`] and call
+//! through it. Enable the `workbench` feature for sync, indexing, model workers,
+//! ACP chat, connect, and [`Workbench`] command dispatch.
 
 #[cfg(feature = "workbench")]
 mod agents;
@@ -32,11 +36,28 @@ mod navigation_tests;
 use anyhow::Result;
 use memora_context::{Context, ContextEngine, ContextRequest};
 use memora_memory::MemoryStore;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
 
-/// Unified host entry. CLI, MCP, Web, and Desktop will call this in later phases.
+/// Unified host entry for a project-bound memory store and context engine.
+///
+/// CLI, MCP, Web, and Desktop open this type (or the compatible `Center` facade
+/// re-exported by the root `memora` crate) instead of wiring `MemoryStore` themselves.
 pub struct MemoraService {
     store: MemoryStore,
+}
+
+impl Deref for MemoraService {
+    type Target = MemoryStore;
+    fn deref(&self) -> &MemoryStore {
+        &self.store
+    }
+}
+
+impl DerefMut for MemoraService {
+    fn deref_mut(&mut self) -> &mut MemoryStore {
+        &mut self.store
+    }
 }
 
 impl MemoraService {
@@ -66,8 +87,12 @@ impl MemoraService {
         ContextEngine::for_store(&self.store)
     }
 
-    pub fn recall(&self, request: &ContextRequest, now: i64) -> Result<Context> {
+    pub fn context(&self, request: &ContextRequest, now: i64) -> Result<Context> {
         self.engine().recall(request, now)
+    }
+
+    pub fn recall(&self, request: &ContextRequest, now: i64) -> Result<Context> {
+        self.context(request, now)
     }
 }
 
@@ -84,7 +109,7 @@ mod tests {
     fn service_opens_a_project_and_recalls_approved_memory() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut service = MemoraService::open(":memory:", dir.path())?;
-        let id = service.store_mut().propose(
+        let id = service.propose(
             "local",
             Proposal {
                 kind: Kind::Decision,
@@ -95,13 +120,11 @@ mod tests {
             },
             1,
         )?;
-        service
-            .store_mut()
-            .review(id, memora_memory::Review::Approve, "local", 2)?;
+        service.review(id, memora_memory::Review::Approve, "local", 2)?;
         let context = service.recall(&ContextRequest::new("runtime boundary", 4096), 3)?;
         assert!(context.text.contains("runtime boundary") || context.selected.contains(&id));
         assert_eq!(
-            service.store().project(),
+            service.project(),
             dir.path().canonicalize()?.to_str().unwrap()
         );
         let _ = storage::unix_now();

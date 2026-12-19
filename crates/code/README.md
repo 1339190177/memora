@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TB
-  subgraph host["工作台宿主 · crates/runtime/indexing 与 src/web.rs"]
+  subgraph host["工作台宿主 · crates/runtime/indexing，HTTP 适配在 src/web.rs"]
     open["桌面或 Web 打开项目、检测变更"]
     pool["后台批量队列与按需正文队列"]
     route{"查询时 GPU 忙且 CPU 辅助进程可用？"}

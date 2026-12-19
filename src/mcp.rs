@@ -1,4 +1,4 @@
-use crate::{Center, Kind, Proposal, State};
+use crate::{Center, Kind, MemoraService, Proposal, State};
 use anyhow::{Result, ensure};
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -97,24 +97,24 @@ fn now() -> i64 {
 }
 
 struct Server {
-    center: Mutex<Center>,
+    service: Mutex<MemoraService>,
     code: Option<crate::code::VectorCache>,
     actor: String,
     tool_router: ToolRouter<Self>,
 }
 type Reply = Result<String, String>;
 impl Server {
-    fn call<T: Serialize>(&self, f: impl FnOnce(&mut Center) -> Result<T>) -> Reply {
-        let mut center = self
-            .center
+    fn call<T: Serialize>(&self, f: impl FnOnce(&mut MemoraService) -> Result<T>) -> Reply {
+        let mut service = self
+            .service
             .lock()
             .map_err(|_| "store unavailable".to_string())?;
-        let result = f(&mut center);
+        let result = f(&mut service);
         if result.is_ok() && matches!(self.actor.as_str(), "codex" | "cursor" | "claude") {
             // Activity is informational. Never fail a successful proposal over telemetry.
-            let _ = center.connection().execute(
+            let _ = service.connection().execute(
                 "INSERT OR REPLACE INTO mcp_activity(project,client,last_call) VALUES(?,?,?)",
-                rusqlite::params![center.project(), self.actor, now()],
+                rusqlite::params![service.project(), self.actor, now()],
             );
         }
         result
@@ -252,14 +252,19 @@ pub fn serve(center: Center, actor: String) -> Result<()> {
     serve_with_code(center, actor, false)
 }
 
+/// Compatibility entry used by the CLI and `desktop/`. Internally serves [`MemoraService`].
 #[tokio::main]
 pub async fn serve_with_code(center: Center, actor: String, enable_code: bool) -> Result<()> {
+    serve_service(center.into_service(), actor, enable_code).await
+}
+
+async fn serve_service(service: MemoraService, actor: String, enable_code: bool) -> Result<()> {
     let mut tool_router = Server::tool_router();
     if !enable_code {
         tool_router.remove_route("code.search");
     }
     let server = Server {
-        center: Mutex::new(center),
+        service: Mutex::new(service),
         code: enable_code.then(Default::default),
         actor,
         tool_router,

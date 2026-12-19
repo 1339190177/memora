@@ -52,15 +52,16 @@ flowchart LR
     B -->|approved context| E[MCP clients]
 ```
 
-The workspace is split into three crates.
+The workspace is a four-layer stack. Dependencies point downward only.
 
-| Crate | Responsibility |
-| --- | --- |
-| [`memora-memory`](crates/memory) | Import, storage, evidence and review state |
-| [`memora-code`](crates/code) | Local code index and graph-aware search |
-| [`memora-context`](crates/context) | Retrieval, ranking and byte-budget packing |
+| Layer | Crates | Responsibility |
+| --- | --- | --- |
+| L0 Foundation | [`memora-storage`](crates/storage), [`memora-model`](crates/model) | Shared SQLite access and local model clients |
+| L1 Domain engines | [`memora-memory`](crates/memory), [`memora-code`](crates/code), [`memora-decision`](crates/decision), [`memora-context`](crates/context) | Import and review, code index and search, decision rules, retrieval and byte-budget packing |
+| L2 Application runtime | [`memora-runtime`](crates/runtime) | `MemoraService` plus workbench orchestration |
+| L3 Host adapters | [`memora`](src/lib.rs), [`desktop/`](desktop) | CLI, MCP, Web HTTP, and the native desktop app |
 
-The [`memora`](src/lib.rs) crate provides the `Center` facade and hosts the CLI, MCP server and workbench.
+`memora-code` does not depend on `memora-memory`. The root crate keeps the `Center` compatibility facade and opens projects through `MemoraService`.
 
 ## Quick start
 
@@ -203,12 +204,15 @@ Memora does not download model weights. Configure trusted local `llama-server` i
 
 ## Architecture
 
+- [`memora-storage`](crates/storage) and [`memora-model`](crates/model) provide shared SQLite access and local model clients.
 - [`memora-memory`](crates/memory) stores imported evidence, proposals and review history in SQLite.
+- [`memora-code`](crates/code) builds a local source index and resolves code relationships. It does not depend on `memora-memory`.
 - [`memora-context`](crates/context) retrieves approved memories and packs them into a byte budget.
-- [`memora-code`](crates/code) builds a local source index and resolves code relationships.
-- [`src/lib.rs`](src/lib.rs) combines the crates behind `Center` and exposes the CLI, MCP server and web workbench.
+- [`memora-runtime`](crates/runtime) owns `MemoraService` and workbench orchestration.
+- [`src/lib.rs`](src/lib.rs) keeps the `Center` facade. CLI, MCP and the web adapter call `MemoraService`.
+- [`desktop/`](desktop) is a separate workspace. It starts the loopback workbench and talks to `POST /api` through [`desktop/src/studio/client.rs`](desktop/src/studio/client.rs).
 
-See [architecture and source formats](docs/architecture.md), [reference projects](docs/references.md) and [evaluation results](eval/README.md) for deeper details.
+Rust hosts can depend on `memora` with `--no-default-features` and bind a project with `Center::open` or `MemoraService::open`. See [architecture and source formats](docs/architecture.md), [reference projects](docs/references.md) and [evaluation results](eval/README.md) for deeper details.
 
 ## Privacy
 

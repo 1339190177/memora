@@ -19,11 +19,17 @@ license = "MIT"
 publish = false
 
 [features]
-default = ["cli","web"]
-web = ["code","dep:tiny_http","dep:getrandom","local-model","memora-runtime/workbench"]
+default = ["cli", "web"]
+# Loopback HTTP adapter. Pulls workbench orchestration from memora-runtime.
+web = ["code", "dep:tiny_http", "dep:getrandom", "local-model", "memora-runtime/workbench"]
+# Optional local llama-server clients for embeddings, rerank, and consolidation.
 local-model = ["memora-context/local-model", "dep:memora-model"]
+# Code index and graph search through memora-context.
 code = ["memora-context/code"]
-cli = ["code","local-model","dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
+# MCP stdio server. Independent of clap so library hosts can enable it alone.
+mcp = ["code", "local-model", "dep:rmcp", "dep:tokio", "dep:schemars"]
+# CLI binary, including the MCP subcommand.
+cli = ["mcp", "dep:clap"]
 
 [[bin]]
 name = "memora"
@@ -34,18 +40,19 @@ memora-memory = { path = "crates/memory" }
 memora-context = { path = "crates/context" }
 memora-storage = { path = "crates/storage" }
 memora-model = { path = "crates/model", optional = true }
+# Keep workbench, ACP, and local-model orchestration off unless `web` enables them.
 memora-runtime = { path = "crates/runtime", default-features = false }
 anyhow = "1"
-tiny_http = {version="0.12", optional=true}
-getrandom = {version="0.4", optional=true}
+tiny_http = { version = "0.12", optional = true }
+getrandom = { version = "0.4", optional = true }
 blake3 = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-clap = {version = "4", features = ["derive"], optional = true}
-rmcp = {version = "3.2", features = ["transport-io"], optional = true}
-schemars = {version = "1", optional = true}
-tokio = {version = "1", features = ["rt-multi-thread", "macros","time","sync","signal"], optional = true}
+clap = { version = "4", features = ["derive"], optional = true }
+rmcp = { version = "3.2", features = ["transport-io"], optional = true }
+schemars = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"], optional = true }
 
 [dev-dependencies]
 zstd = "0.13"
