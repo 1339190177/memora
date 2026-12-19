@@ -238,12 +238,20 @@ fn go_stdlib(import: &str, module: Option<&str>) -> bool {
 }
 
 fn go_dir_file(files: &Files, path: &Path, dir: &Path) -> Option<i64> {
+    // An import names a package. Give its file edge a stable representative
+    // across hash seeds and refreshes. Calls still point at the actual definition.
     files
         .iter()
-        .find(|(candidate, _)| {
+        .filter(|(candidate, _)| {
             candidate.parent().unwrap_or(Path::new("")) == dir
                 && candidate.extension().and_then(|s| s.to_str()) == Some("go")
-                && *candidate != path
+                && candidate.as_path() != path
+        })
+        .min_by_key(|(candidate, _)| {
+            (
+                candidate.to_string_lossy().ends_with("_test.go"),
+                *candidate,
+            )
         })
         .map(|(_, id)| *id)
 }
