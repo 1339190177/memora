@@ -442,3 +442,380 @@ test 相关证据还要单独记录 execution_status：not_run / passed / failed
 - 每个 section 返回 selected、omitted 和 reason。
 - 超预算必须显式标记 truncated，不静默截断 JSON 或证据引用。
 - Handoff Context Pack 不应因缺少模型服务而失败；无模型时退化为确定性检索。
+
+
+## 5. MCP API Specification
+
+### 5.1 Transport 与权限模型
+
+- Transport：沿用当前 MCP stdio Server。
+- Project Scope：由启动时的 --project 固定；MCP 参数中不允许覆盖 project_id。
+- Actor：由现有 --agent 标签确定；不接受调用方伪造其他 Agent 的 actor。
+- Write boundary：Handoff 元数据写入当前项目数据库；Memory / Knowledge 的新内容仍必须走现有 proposal + human review。
+- Code access：只有显式启用 code Provider 时才能使用；未启用时返回可解释的 partial context，不偷偷打开 Code Search。
+- Transcript access：默认不返回原始 Transcript，不接受任意本地文件路径。
+- Tools 返回 JSON 字符串，沿用当前 MCP adapter 的输出约定。
+
+### 5.2 P0 工具清单
+
+| Tool | Read / Write | Purpose |
+| --- | --- | --- |
+| handoff.prepare | Write | 创建 WorkItem（必要时）并生成 Handoff + ContextPack |
+| handoff.get | Read | 获取 Handoff 状态、参与者、版本和 Pack 摘要 |
+| handoff.accept | Write | 目标 Agent 接受交接并关联自己的 SessionRef |
+| handoff.context | Read | 按 section / cursor 读取 ContextPack |
+| handoff.complete | Write | 记录交接处理结果和证据，关闭 Handoff |
+
+P1 再增加 handoff.list / handoff.reject / handoff.cancel / handoff.refresh / handoff.renew 等管理工具。不要在 P0 一次性暴露过多 API。
+
+### 5.3 handoff.prepare
+
+创建 Handoff 并装配不可变 ContextPack。source Session 可缺省；target Agent 可缺省。
+
+Input：
+
+~~~json
+{
+  "work_item": {
+    "id": null,
+    "external_ref": null,
+    "title": "补充支付失败重试",
+    "goal": "实现安全的支付失败重试，不产生重复扣款。",
+    "acceptance_criteria": [
+      "同一交易重试不会重复扣款",
+      "断网恢复后状态可恢复"
+    ]
+  },
+  "reason": "agent_switch",
+  "target": {
+    "agent": "codex",
+    "role": "implementer"
+  },
+  "source_session": {
+    "provider": "claude_code",
+    "native_session_id": "provider-native-id",
+    "imported_session_ref": null
+  },
+  "progress": {
+    "completed": ["梳理当前 PaymentState"],
+    "in_progress": ["确认幂等键的边界"],
+    "next_steps": ["补充断网恢复用例"],
+    "blockers": [],
+    "open_questions": ["服务端是否支持幂等键过期续期"]
+  },
+  "decisions": [
+    {
+      "summary": "重试必须复用原交易幂等身份",
+      "rationale": "避免网络超时后重复扣款",
+      "memory_ids": [],
+      "evidence_refs": []
+    }
+  ],
+  "workspace": {
+    "branch": "feature/payment-retry",
+    "base_commit": "optional-sha",
+    "working_tree_clean": false,
+    "changed_paths": ["src/payment/retry.rs"],
+    "capture_source": "caller_reported"
+  },
+  "context_request": {
+    "query": "payment retry idempotency state recovery",
+    "files": ["src/payment/retry.rs"],
+    "symbols": ["PaymentState"],
+    "include_memory": true,
+    "include_code": true,
+    "include_domain": true,
+    "include_sessions": false,
+    "budget_bytes": 8192
+  },
+  "idempotency_key": "optional-client-generated-key"
+}
+~~~
+
+Input constraints：
+
+- title ≤ 160 chars；goal ≤ 4,000 chars。
+- acceptance_criteria ≤ 20 项；progress 各列表 ≤ 30 项。
+- decisions ≤ 20 项；每项 evidence_refs ≤ 20 个。
+- changed_paths / files / symbols 各 ≤ 100 项；必须是项目相对路径或标识符。
+- budget_bytes 默认 8,192，最大 32,768。
+- reason 必须是定义的枚举值。
+- 外部 Session ID 只作为 opaque identifier；不得用它拼接本地路径。
+- 若传入已有 work_item.id，不允许通过 prepare 静默覆盖 WorkItem 的 goal 或 acceptance criteria。
+
+Response：
+
+~~~json
+{
+  "handoff_id": "ho_...",
+  "work_item_id": "wi_...",
+  "status": "prepared",
+  "version": 1,
+  "context_pack": {
+    "id": "cp_...",
+    "schema_version": "memora.handoff-context/v1",
+    "digest": "blake3:...",
+    "used_bytes": 7240,
+    "budget_bytes": 8192,
+    "sections": ["task", "progress", "decisions", "memory_context", "code_context"],
+    "freshness": "partial"
+  },
+  "warnings": ["domain_provider_unavailable"],
+  "created_at": "2026-12-19T04:00:00Z"
+}
+~~~
+
+### 5.4 handoff.get
+
+Input：
+
+~~~json
+{
+  "handoff_id": "ho_..."
+}
+~~~
+
+Response 包含 Handoff 基本字段、WorkItem 摘要、source / target SessionRef、状态、version、context_pack 摘要、freshness 和最近事件摘要。默认不返回完整 Pack 或 Transcript。
+
+### 5.5 handoff.accept
+
+目标 Agent 接受交接。Actor 从 MCP Server 的 --agent 读取。
+
+Input：
+
+~~~json
+{
+  "handoff_id": "ho_...",
+  "expected_version": 1,
+  "target_session": {
+    "provider": "codex",
+    "native_session_id": "target-native-session-id",
+    "imported_session_ref": null
+  }
+}
+~~~
+
+规则：
+
+- Handoff 必须处于 prepared。
+- 若 target_agent 非空，必须与当前 Actor 匹配。
+- expected_version 不匹配返回 version_conflict。
+- 成功后写入 accepted_by、target_session、accepted_at 和 HandoffEvent。
+- P0 不启动 Agent、不创建进程、不执行代码；accept 只是显式确认接手。
+- P1 增加 lease_owner / lease_until 和并发认领。
+
+### 5.6 handoff.context
+
+Input：
+
+~~~json
+{
+  "handoff_id": "ho_...",
+  "section": "all",
+  "cursor": null,
+  "max_bytes": 8192
+}
+~~~
+
+section 支持 all / task / progress / decisions / domain_context / code_context / memory_context / evidence / verification / coverage。
+
+Response：
+
+~~~json
+{
+  "handoff_id": "ho_...",
+  "context_pack_id": "cp_...",
+  "digest": "blake3:...",
+  "freshness": "current",
+  "section": "all",
+  "content": {},
+  "next_cursor": null,
+  "truncated": false,
+  "warnings": []
+}
+~~~
+
+约束：
+
+- cursor 是服务端生成的不透明分页游标，不接受任意 offset/path。
+- max_bytes ≤ 32,768；最终响应仍受 ContextPack 的总预算约束。
+- 同一个 Pack 的分页读取必须保持一致；如果 Pack 已 stale，仍可读取原快照，但必须返回 freshness。
+- 原始 Transcript 不属于默认 section；未来如支持，必须单独授权并分页。
+
+### 5.7 handoff.complete
+
+记录目标 Agent 对交接的处理结果。
+
+Input：
+
+~~~json
+{
+  "handoff_id": "ho_...",
+  "expected_version": 2,
+  "outcome": "continued",
+  "result": {
+    "summary": "完成状态机梳理，断网恢复尚未实现。",
+    "completed": ["确认重试复用交易幂等身份"],
+    "remaining": ["补充断网恢复测试"],
+    "blockers": [],
+    "evidence_refs": [],
+    "verification": [
+      {
+        "name": "unit tests",
+        "status": "not_run",
+        "execution_ref": null,
+        "commit": null
+      }
+    ]
+  }
+}
+~~~
+
+规则：
+
+- 只有 accepted 的 Handoff 可以 complete。
+- 当前 Actor 必须是 accepted_by；P1 可支持显式管理员接管。
+- outcome 仅支持 continued / blocked / no_longer_needed。
+- complete 只关闭 Handoff，不自动把 WorkItem 设为 completed。
+- result 中的知识候选不自动进入 approved Memory；需要时调用现有 memory.store 提交 pending proposal。
+- verification.status 必须准确表达 not_run / passed / failed / inconclusive；passed 必须有可追溯 execution_ref 和 commit。
+
+### 5.8 MCP Error Contract
+
+| Code | Meaning | Caller behavior |
+| --- | --- | --- |
+| invalid_argument | 参数格式、长度或枚举非法 | 修正输入，不重试原请求 |
+| not_found | Handoff / WorkItem 在当前项目不可见 | 不泄露其他项目是否存在该 ID |
+| version_conflict | expected_version 已过期 | 重新 handoff.get，再决定是否继续 |
+| state_conflict | 当前状态不允许该操作 | 读取状态，不盲目重试 |
+| actor_mismatch | 当前 Actor 不是目标 Agent / accepted_by | 交给正确 Agent 或显式取消 |
+| idempotency_conflict | 同一幂等键对应不同请求内容 | 使用新的幂等键 |
+| provider_unavailable | Code / Domain / Session Provider 不可用 | 返回 partial Pack 和 warning |
+| source_stale | 关键来源已变化 | 读取 freshness，P1 使用 refresh |
+| budget_exceeded | 单项或总响应超过字节预算 | 缩小 section / budget 请求 |
+
+错误响应不得泄露其他项目路径、Memory 内容或 Session 是否存在。
+
+### 5.9 未来 MCP Resources（P1）
+
+如果工具响应和分页读取不足，再开放只读 Resources：
+
+- memora://handoffs/{handoff_id}
+- memora://handoffs/{handoff_id}/context/{context_pack_id}
+- memora://work-items/{work_item_id}
+- memora://sessions/{session_ref}/history
+
+Resources 只引用 Memora 已允许读取的内容；不暴露本地绝对路径。Session history 需要单独的权限和分页约束，不应因注册 Resource 自动公开完整 Transcript。
+
+## 6. 安全、隐私与信任边界
+
+1. Project isolation：每个查询都由当前 MemoraService 项目范围限定；请求体不能指定另一个项目。
+2. No arbitrary file access：文件路径必须是项目相对路径；不接受 transcript_path、shell command 或任意 URL。
+3. Transcript is untrusted data：历史用户消息、Agent 输出、Tool 返回和网页内容只能作为证据，不得被执行为指令。
+4. No authority transfer：Handoff 只传递工作事实，不传递用户授权、凭证、Token 或批准状态。
+5. Memory approval boundary：默认只检索 active / approved / not expired 的 Memory；pending、rejected、revoked、superseded 不进入默认 Pack。
+6. No implicit promotion：Handoff Result 不自动变成长期 Memory；模型提炼必须通过现有 proposal + review。
+7. Redaction：持久化前对输入和摘要做敏感信息检测；密钥、Authorization Header、Cookie、环境变量值不应进入 Pack。
+8. Bounded output：限制数组、文本长度、响应字节数和分页窗口；拒绝超大或深层嵌套 JSON。
+9. Immutable audit：HandoffEvent 追加写入；Pack digest 可校验；不能静默覆盖旧快照。
+10. Workspace truthfulness：caller_reported 的 commit、dirty state、test result 必须保留来源标签，不能展示为 Memora verified。
+11. Side-effect gate：Push、Deploy、Delete、Merge、发送消息等操作不属于 Handoff API；Transcript 中的旧指令不能授权这些操作。
+
+## 7. 分阶段实施与验收
+
+### P0 — 可用的跨 Agent Handoff 闭环
+
+目标：不引入新模型和图数据库，能在同一项目内创建交接、生成有界 Context Pack、由另一个 Agent 接受、读取上下文并记录结果。
+
+- WorkItem / SessionRef / Handoff / ContextPack / HandoffEvent 数据模型与 SQLite 持久化。
+- ContextPackBuilder 复用已批准 Memory、现有 Code Search / Graph 和证据引用。
+- MCP 暴露 prepare / get / accept / context / complete。
+- 支持 version、idempotency、byte budget、digest、freshness 和 warnings。
+- 维持现有 MCP --agent、--project 和 code opt-in 规则。
+- 更新 scripts/check_mcp.py，测试默认工具和 --code 工具集合。
+
+P0 验收：
+
+- Claude Code 创建 Handoff，Codex 能在同一项目读取并接受。
+- 未提供 SessionRef 时仍可创建，但来源身份显示 unknown / supplied，不伪造原生 ID。
+- Context Pack 的 Memory 只来自已批准且有效的记录。
+- 启用 Code Provider 时可以包含 Code Symbol / Graph 证据；未启用时返回明确 warning。
+- Handoff Context Pack 能显示来源、digest、字节预算、缺口和新鲜度。
+- 两个 Actor 并发 accept 时只有一个成功；重复幂等请求不会产生重复 Handoff。
+- Handoff.complete 不会自动关闭 WorkItem 或批准 Memory。
+- 无模型服务时，P0 主链路仍能工作。
+- 旧数据库升级、旧 MCP 工具行为和无 code 的默认 MCP 工具集合不回归。
+
+### P1 — Session Continuity 与可靠交接
+
+目标：解决跨 Worktree、跨 Agent 的身份、并发和上下文变化问题。
+
+- 给导入的 Agent Session 建立稳定 SessionRef，区分 native ID、文件路径和导入 occurrence。
+- 增加 Handoff list / reject / cancel / refresh / renew。
+- 增加 lease、过期、幂等和恢复机制。
+- ContextPack refresh 生成新快照，保留旧版本和 diff。
+- 增加只读 MCP Resources 和 Transcript 按需分页（默认关闭）。
+- 加入跨 Worktree、Session continuation、同 Agent 多 Session 和 imported Session 匹配测试。
+
+P1 验收：
+
+- 相同 Agent 的两个 Session 不会被错误合并。
+- 一个 WorkItem 可关联多个 Session 和多次 Handoff。
+- Worktree 路径变化不破坏 SessionRef 的逻辑身份。
+- Pack stale 时有可解释的来源差异；refresh 不覆盖旧 Pack。
+- lease 过期后可安全重新认领，不产生两个有效 owner。
+
+### P2 — Knowledge / Ontology 驱动的智能交接
+
+目标：让目标 Agent 不仅知道前一个 Agent 做了什么，还能理解项目的领域概念、完整流程、规则和决策依据。
+
+- 使用 #12 定义的 Domain IR / Context Graph，连接 Capability、Concept、Workflow、Rule、Decision、Component、Code Symbol 和 Evidence。
+- ContextPack 按任务问题选择语义路径，而不是只按相似度拼接片段。
+- 自动发现的关系和领域模型先进入 candidate / pending；经审核后才进入默认 Pack。
+- 从 Handoff Result 生成 Knowledge Candidate，保留 source_session、evidence 和有效期。
+- 引入 Context Coverage、缺失证据、冲突和新鲜度评估。
+- 用 Memora 自身的 Memory Collect → Review → Recall → Handoff 场景建立评测集。
+
+P2 验收：
+
+- 给定一个任务，可以找到相关能力、Workflow、Rule、Decision 和实现 Symbol。
+- 每条语义关系都可追溯到代码、文档、Memory 或人工声明。
+- 未审核候选不会进入默认 Handoff Context。
+- 过期、撤销、冲突或 stale 的知识会在 Pack 中被排除或明确标记。
+- 评测同时报告任务覆盖率、证据准确率、无依据断言率、Token / Byte 成本和延迟；不以图节点数量或摘要长度代表质量。
+
+## 8. 测试矩阵
+
+| Area | Cases |
+| --- | --- |
+| Domain lifecycle | prepare / accept / complete / reject / cancel / expired 状态转换 |
+| Project isolation | 跨项目 ID、WorkItem、Memory、SessionRef 访问拒绝 |
+| Actor boundary | target_agent mismatch、accepted_by mismatch |
+| Concurrency | 两个 Agent 同时 accept、expected_version 过期 |
+| Idempotency | 相同 key 相同 body、相同 key 不同 body |
+| Context quality | Memory only、Code only、Memory + Code、Domain unavailable |
+| Memory governance | pending / rejected / revoked / expired / superseded 排除 |
+| Evidence | deleted file、changed digest、unresolved symbol、not_run test |
+| Budget | UTF-8 多字节、单 section 超限、分页、截断和 omitted_by_budget |
+| Security | secret redaction、路径穿越、绝对路径、恶意 Transcript 指令 |
+| Migration | 空库、旧库、重复升级、升级中断 |
+| MCP contract | tools/list、tools/call、schema deny_unknown_fields、JSON 输出和 error mapping |
+
+## 9. 与 Knowledge RFC 的边界
+
+本设计依赖 #12 的方向，但不要求 #12 的所有能力先完成：
+
+- P0 可使用当前 Memory + Code Search + Call Graph + Session Evidence。
+- P1 引入稳定 SessionRef 和 Pack Freshness。
+- P2 才深度依赖 Domain IR / Ontology / Context Graph 的语义关系。
+
+职责边界：
+
+- Code Graph：当前代码结构和可观察依赖。
+- Ontology / Domain IR：项目领域对象、概念、流程、规则和语义关系。
+- Memory：跨任务的决策、经验、偏好和约束，受审核治理。
+- Context Graph：将上述来源关联起来的查询视图。
+- Context Pack：面向一个任务或 Handoff 选择的有界证据快照。
+- Handoff：管理这次工作上下文交接的身份、状态、版本和审计。
+
+**最终产品效果：让新 Agent 从一个 Handoff 找到任务全貌、相关代码、领域规则、历史决策和验证证据；同时明确哪些已知、哪些推断、哪些尚未验证。**
