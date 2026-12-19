@@ -3,17 +3,31 @@
 mod automatic;
 mod blob;
 mod chunk;
+mod diff;
+mod git;
 mod graph;
+mod identity;
+mod impact;
 mod imports;
 mod modules;
 mod parse;
 mod postings;
 mod profile;
+mod provenance;
+mod query;
 mod resolve;
+mod revision;
 mod search;
 mod tree;
 mod trigram;
+pub use diff::{ChangeSet, EntityChange, FileChange, ProvenanceBreakdown, RiskScore, diff_sources};
+pub use git::{ChangedFile, CommitInfo, GitRepo};
+pub use identity::STABLE_ID_VERSION;
+pub use impact::{CochangeHit, ImpactReport, RouteHit};
 pub use profile::IndexTimer;
+pub use provenance::Provenance;
+pub use query::{DefResult, ExplainResult, Neighbor, NeighborResult, SymbolCard};
+pub use revision::{RevRelation, RevSymbol, RevisionGraph};
 pub use tree::TrackedTree;
 #[cfg(feature = "local-model")]
 mod vectors;
@@ -34,7 +48,7 @@ use std::{
 #[cfg(feature = "local-model")]
 pub use vectors::{Priority, VectorProgress, VectorQueue};
 
-#[derive(Serialize, Default)]
+#[derive(Debug, Serialize, Default)]
 pub struct Report {
     pub updated: usize,
     pub reused: usize,
@@ -53,6 +67,10 @@ pub struct Report {
     pub chunks: usize,
     pub linked_calls: usize,
     pub linked_imports: usize,
+    /// Call sites whose resolution was rewritten on this refresh.
+    pub relinked_calls: usize,
+    /// True when this refresh reused a previous project index.
+    pub incremental: bool,
 }
 #[cfg(feature = "local-model")]
 type QueryEncoder<'a> = dyn Fn(u16, &str) -> Result<memora_model::Unit> + Sync + 'a;
@@ -99,6 +117,9 @@ fn migrate(db: &Connection) -> Result<()> {
     // earlier parser. Other projects stay readable until their own refresh.
     for (table, column, ty) in [
         ("code_symbol", "is_test", "INTEGER NOT NULL DEFAULT 0"),
+        ("code_symbol", "stable_id", "TEXT NOT NULL DEFAULT ''"),
+        ("code_symbol", "signature", "TEXT NOT NULL DEFAULT ''"),
+        ("code_symbol", "body_hash", "TEXT NOT NULL DEFAULT ''"),
         ("code_call", "inference", "TEXT"),
         ("code_call", "resolution", "TEXT"),
         ("code_call", "confidence", "REAL"),
@@ -204,6 +225,8 @@ impl<'a> CodeIndex<'a> {
             )?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         let incremental = !previous.is_empty();
+        let mut body_only = incremental;
+        let mut affected_names = std::collections::BTreeSet::new();
         let mut report = Report {
             skipped: tree.skipped,
             ..Report::default()
@@ -239,6 +262,36 @@ impl<'a> CodeIndex<'a> {
                         _ => unreachable!(),
                     };
                     let replace = remaining.remove(path);
+                    if replace {
+                        let old_ids = self.file_stable_ids(path)?;
+                        let old_imports = self.file_import_keys(path)?;
+                        let new_ids = parsed
+                            .symbols
+                            .iter()
+                            .map(|symbol| identity::symbol_id(path, symbol))
+                            .collect::<std::collections::BTreeSet<_>>();
+                        let new_imports = parsed
+                            .imports
+                            .iter()
+                            .map(|binding| {
+                                format!(
+                                    "{}:{}:{}:{}",
+                                    binding.local, binding.module, binding.original, binding.line
+                                )
+                            })
+                            .collect::<std::collections::BTreeSet<_>>();
+                        if old_ids != new_ids || old_imports != new_imports {
+                            body_only = false;
+                        }
+                        for name in self.file_symbol_names(path)? {
+                            affected_names.insert(name);
+                        }
+                    } else {
+                        body_only = false;
+                    }
+                    for symbol in &parsed.symbols {
+                        affected_names.insert(symbol.name.clone());
+                    }
                     let mut write = IndexTimer::start();
                     report.reused_vectors += self.replace_file(path, parsed, replace, blob)?;
                     write.lap("file.insert", 1);
@@ -263,6 +316,7 @@ impl<'a> CodeIndex<'a> {
                 report.reused += 1;
                 continue;
             }
+            body_only = false;
             if known {
                 tx.execute(
                     "DELETE FROM code_file WHERE project=? AND path=?",
@@ -276,6 +330,10 @@ impl<'a> CodeIndex<'a> {
             report.updated += 1;
         }
         for path in remaining {
+            body_only = false;
+            for name in self.file_symbol_names(path)? {
+                affected_names.insert(name);
+            }
             report.removed += tx.execute(
                 "DELETE FROM code_file WHERE project=? AND path=?",
                 params![self.project, path],
@@ -290,8 +348,25 @@ impl<'a> CodeIndex<'a> {
             for (manifest, src) in tree::cargo_manifests(root)? {
                 paths.collect(&manifest, &src);
             }
-            graph::link(&tx, self.project, &paths)?;
+            report.relinked_calls = if incremental && body_only {
+                graph::link_changed(
+                    &tx,
+                    self.project,
+                    &paths,
+                    &report.changed_paths,
+                    &affected_names,
+                )?
+            } else {
+                graph::link(&tx, self.project, &paths)?;
+                tx.query_row(
+                    "SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller
+                     JOIN code_file f ON f.id=s.file WHERE f.project=?",
+                    [self.project],
+                    |r| r.get::<_, i64>(0),
+                )? as usize
+            };
         }
+        report.incremental = incremental;
         timer.lap("refresh.graph", report.updated);
         progress(total, total)?;
         report.modules = self.refresh_modules(report.updated > 0 || report.removed > 0)?;
@@ -387,12 +462,13 @@ impl<'a> CodeIndex<'a> {
                 .iter()
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
+            let stable = identity::symbol_id(path, &sym);
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,fts)
-                 VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
                 file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
-                snippet, serde_json::to_string(&calls)?, sym.is_test, doc
+                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc
             ])?;
             let id = self.db.last_insert_rowid();
             if let [(route, tag)] = sym.http.endpoints.as_slice() {
@@ -495,5 +571,68 @@ impl<'a> CodeIndex<'a> {
         }
 
         Ok(reused)
+    }
+
+    fn file_stable_ids(&self, path: &str) -> Result<std::collections::BTreeSet<String>> {
+        let mut stmt = self.db.prepare(
+            "SELECT COALESCE(NULLIF(s.stable_id,''), s.kind || ':' || s.qualified)
+             FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=? AND f.path=?",
+        )?;
+        let ids = stmt
+            .query_map(params![self.project, path], |r| r.get(0))?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+        Ok(ids)
+    }
+
+    fn file_import_keys(&self, path: &str) -> Result<std::collections::BTreeSet<String>> {
+        let mut stmt = self.db.prepare(
+            "SELECT i.local,i.module,i.original,i.line FROM code_import i
+             JOIN code_file f ON f.id=i.file WHERE f.project=? AND f.path=?",
+        )?;
+        let keys = stmt
+            .query_map(params![self.project, path], |r| {
+                Ok(format!(
+                    "{}:{}:{}:{}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?
+                ))
+            })?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+        Ok(keys)
+    }
+
+    fn file_symbol_names(&self, path: &str) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare(
+            "SELECT s.name FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=? AND f.path=?",
+        )?;
+        let names = stmt
+            .query_map(params![self.project, path], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(names)
+    }
+
+    pub fn commit_change(&self, rev: &str) -> Result<(CommitInfo, ChangeSet)> {
+        let repo = GitRepo::open(self.project)?;
+        let info = repo.commit(rev)?;
+        let parent = info
+            .parents
+            .first()
+            .cloned()
+            .unwrap_or_else(|| info.id.clone());
+        let set = if parent == info.id {
+            diff::diff_refs(&repo, &info.id, &info.id)?
+        } else {
+            diff::diff_refs(&repo, &parent, &info.id)?
+        };
+        Ok((info, set))
+    }
+
+    pub fn diff_change(&self, base: &str, head: &str) -> Result<ChangeSet> {
+        let repo = GitRepo::open(self.project)?;
+        diff::diff_refs(&repo, base, head)
     }
 }

@@ -1,0 +1,299 @@
+//! Read-only Git revision and history access. Never writes objects, refs, or
+//! the working tree. Callers pass a canonical repository root.
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn git(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        git.env_remove(name);
+    }
+    git.current_dir(root)
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"]);
+    git
+}
+
+fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let out = git(root).args(args).output().context("git")?;
+    ensure!(
+        out.status.success(),
+        "git {} failed: {}",
+        args.first().copied().unwrap_or("git"),
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(out.stdout)
+}
+
+fn text(root: &Path, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8(run(root, args)?)
+        .context("git output is not UTF-8")?
+        .trim_end_matches(['\r', '\n'])
+        .to_owned())
+}
+
+fn safe_ref(name: &str) -> Result<&str> {
+    ensure!(
+        !name.is_empty()
+            && !name.starts_with('-')
+            && !name.contains('\0')
+            && !name.contains('\n')
+            && name.len() <= 256,
+        "invalid git ref"
+    );
+    Ok(name)
+}
+
+fn safe_path(path: &str) -> Result<&str> {
+    ensure!(
+        !path.is_empty()
+            && !path.starts_with('-')
+            && !path.contains('\0')
+            && Path::new(path)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "invalid git path"
+    );
+    Ok(path)
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CommitInfo {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub timestamp: i64,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ChangedFile {
+    pub status: String,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GitRepo {
+    root: PathBuf,
+}
+
+impl GitRepo {
+    pub fn open(project: &str) -> Result<Self> {
+        let root = Path::new(project);
+        ensure!(
+            root.is_absolute() && root.canonicalize()? == root,
+            "expected canonical project"
+        );
+        let inside = text(root, &["rev-parse", "--is-inside-work-tree"])?;
+        ensure!(inside == "true", "code graph requires a Git working tree");
+        Ok(Self { root: root.into() })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn resolve(&self, rev: &str) -> Result<String> {
+        let rev = safe_ref(rev)?;
+        text(
+            &self.root,
+            &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+        )
+    }
+
+    pub fn commit(&self, rev: &str) -> Result<CommitInfo> {
+        let id = self.resolve(rev)?;
+        let raw = text(
+            &self.root,
+            &["log", "-1", "--format=%H%n%P%n%an%n%ae%n%at%n%s", &id],
+        )?;
+        let mut lines = raw.lines();
+        let id = lines.next().unwrap_or_default().to_owned();
+        let parents = lines
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        Ok(CommitInfo {
+            id,
+            parents,
+            author: lines.next().unwrap_or_default().to_owned(),
+            email: lines.next().unwrap_or_default().to_owned(),
+            timestamp: lines.next().unwrap_or("0").parse().unwrap_or(0),
+            subject: lines.next().unwrap_or_default().to_owned(),
+        })
+    }
+
+    pub fn first_parent(&self, rev: &str) -> Result<Option<String>> {
+        Ok(self.commit(rev)?.parents.into_iter().next())
+    }
+
+    pub fn changed_files(&self, base: &str, head: &str) -> Result<Vec<ChangedFile>> {
+        let base = self.resolve(base)?;
+        let head = self.resolve(head)?;
+        let out = run(
+            &self.root,
+            &["diff", "--name-status", "-z", "-M", &base, &head],
+        )?;
+        let mut files = Vec::new();
+        let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty());
+        while let Some(status) = parts.next() {
+            let status = std::str::from_utf8(status).context("diff status")?;
+            if status.starts_with('R') || status.starts_with('C') {
+                let old = std::str::from_utf8(parts.next().context("rename source")?)?;
+                let new = std::str::from_utf8(parts.next().context("rename target")?)?;
+                files.push(ChangedFile {
+                    status: status.chars().next().unwrap_or('R').to_string(),
+                    path: new.to_owned(),
+                    old_path: Some(old.to_owned()),
+                });
+            } else {
+                let path = std::str::from_utf8(parts.next().context("diff path")?)?;
+                files.push(ChangedFile {
+                    status: status.to_owned(),
+                    path: path.to_owned(),
+                    old_path: None,
+                });
+            }
+        }
+        Ok(files)
+    }
+
+    pub fn blob(&self, rev: &str, path: &str) -> Result<Option<String>> {
+        let rev = self.resolve(rev)?;
+        let path = safe_path(path)?;
+        let spec = format!("{rev}:{path}");
+        let out = git(&self.root)
+            .args(["cat-file", "-p", &spec])
+            .output()
+            .context("git cat-file")?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        if out.stdout.len() > 1_048_576 || out.stdout.contains(&0) {
+            return Ok(None);
+        }
+        Ok(String::from_utf8(out.stdout).ok())
+    }
+
+    pub fn source_files(&self, rev: &str) -> Result<Vec<String>> {
+        let rev = self.resolve(rev)?;
+        let out = run(&self.root, &["ls-tree", "-r", "-z", "--name-only", &rev])?;
+        let mut paths = Vec::new();
+        for bytes in out.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            let Ok(path) = std::str::from_utf8(bytes) else {
+                continue;
+            };
+            if crate::parse::grammar(Path::new(path)).is_some() {
+                paths.push(path.to_owned());
+            }
+        }
+        Ok(paths)
+    }
+
+    pub fn history(&self, rev: &str, limit: usize) -> Result<Vec<CommitInfo>> {
+        let rev = self.resolve(rev)?;
+        let limit = limit.clamp(1, 512).to_string();
+        let raw = text(
+            &self.root,
+            &[
+                "log",
+                "-n",
+                &limit,
+                "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
+                &rev,
+            ],
+        )?;
+        let mut commits = Vec::new();
+        for line in raw.lines() {
+            let mut parts = line.split('\0');
+            commits.push(CommitInfo {
+                id: parts.next().unwrap_or_default().to_owned(),
+                parents: parts
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect(),
+                author: parts.next().unwrap_or_default().to_owned(),
+                email: parts.next().unwrap_or_default().to_owned(),
+                timestamp: parts.next().unwrap_or("0").parse().unwrap_or(0),
+                subject: parts.next().unwrap_or_default().to_owned(),
+            });
+        }
+        Ok(commits)
+    }
+
+    /// Files that historically changed in the same commits as `path`.
+    pub fn cochange(
+        &self,
+        rev: &str,
+        path: &str,
+        max_commits: usize,
+    ) -> Result<Vec<(String, usize)>> {
+        let rev = self.resolve(rev)?;
+        let path = safe_path(path)?;
+        let max_commits = max_commits.clamp(1, 256);
+        let out = run(
+            &self.root,
+            &[
+                "-c",
+                "i18n.logOutputEncoding=UTF-8",
+                "log",
+                "--no-relative",
+                "-z",
+                "--name-only",
+                "--pretty=format:--memora-commit--",
+                "-n",
+                &max_commits.to_string(),
+                &rev,
+            ],
+        )?;
+        let text = String::from_utf8_lossy(&out);
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut current = BTreeSet::new();
+        let flush = |current: &mut BTreeSet<String>, counts: &mut BTreeMap<String, usize>| {
+            if current.contains(path) && current.len() > 1 && current.len() <= 50 {
+                for other in current.iter() {
+                    if other != path {
+                        *counts.entry(other.clone()).or_default() += 1;
+                    }
+                }
+            }
+            current.clear();
+        };
+        for token in text.split('\0') {
+            let token = token.trim_start_matches('\n');
+            if token.is_empty() {
+                continue;
+            }
+            if token == "--memora-commit--" || token.starts_with("--memora-commit--") {
+                flush(&mut current, &mut counts);
+                let rest = token.trim_start_matches("--memora-commit--").trim();
+                if !rest.is_empty() {
+                    current.insert(rest.to_owned());
+                }
+                continue;
+            }
+            current.insert(token.to_owned());
+        }
+        flush(&mut current, &mut counts);
+        let mut ranked: Vec<_> = counts.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        ranked.truncate(16);
+        Ok(ranked)
+    }
+}

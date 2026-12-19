@@ -39,6 +39,34 @@ fn owner(name: &str) -> &str {
 }
 
 pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) -> Result<()> {
+    link_scope(db, project, paths, None, None).map(|_| ())
+}
+
+/// Re-resolve only calls that can change after a subset of files was rewritten.
+/// Unchanged callers whose names and targets were untouched keep their edges.
+pub fn link_changed(
+    db: &Connection,
+    project: &str,
+    paths: &crate::resolve::PathDeps,
+    changed_paths: &[String],
+    affected_names: &std::collections::BTreeSet<String>,
+) -> Result<usize> {
+    link_scope(
+        db,
+        project,
+        paths,
+        Some(changed_paths),
+        Some(affected_names),
+    )
+}
+
+fn link_scope(
+    db: &Connection,
+    project: &str,
+    paths: &crate::resolve::PathDeps,
+    changed_paths: Option<&[String]>,
+    affected_names: Option<&std::collections::BTreeSet<String>>,
+) -> Result<usize> {
     let resolver = Resolver::load(db, project, paths)?;
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
@@ -73,12 +101,23 @@ pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) ->
     )?;
     let mut updates = Vec::new();
     let mut rows = calls.query([project])?;
+    let changed: HashSet<&str> = changed_paths
+        .unwrap_or(&[])
+        .iter()
+        .map(String::as_str)
+        .collect();
     while let Some(r) = rows.next()? {
         let file: i64 = r.get(1)?;
         let caller: String = r.get(2)?;
         let receiver: String = r.get(5)?;
         let path = r.get_ref(3)?.as_str()?;
         let name = r.get_ref(4)?.as_str()?;
+        if let Some(names) = affected_names {
+            let target_missing = r.get::<_, Option<i64>>(6)?.is_none();
+            if !changed.contains(path) && !names.contains(name) && !target_missing {
+                continue;
+            }
+        }
         let inference = r.get_ref(11)?.as_str_or_null()?;
         let lookup = resolver.lookup(file, path, &receiver, name);
         let candidates = match &lookup {
@@ -191,8 +230,9 @@ pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) ->
     }
     drop(rows);
     let mut write = db.prepare("UPDATE code_call SET target=?,resolution=?,confidence=?,forwarded=?,declared=? WHERE rowid=?")?;
+    let rewritten = updates.len();
     for (id, target, basis, confidence, forwarded, declared) in updates {
         write.execute(params![target, basis, confidence, forwarded, declared, id])?;
     }
-    Ok(())
+    Ok(rewritten)
 }

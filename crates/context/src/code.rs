@@ -7,8 +7,11 @@ use crate::{
 use anyhow::{Result, ensure};
 #[cfg(feature = "local-model")]
 pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
+pub use memora_code::{
+    ChangeSet, CommitInfo, DefResult, ExplainResult, Hit, ImpactReport, Location, NeighborResult,
+    Report, Results as CodeResults, SymbolCard, TrackedTree,
+};
 use memora_code::{CodeIndex, Hint, Results};
-pub use memora_code::{Hit, Location, Report, Results as CodeResults, TrackedTree};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -38,6 +41,40 @@ pub struct CodeOptions {
 impl ContextEngine<'_> {
     pub fn code_index(&self) -> CodeIndex<'_> {
         CodeIndex::new(self.db, self.project)
+    }
+    pub fn code_def(&self, name: &str, file: Option<&str>) -> Result<DefResult> {
+        self.code_index().def(name, file)
+    }
+    pub fn code_explain(&self, name: &str, file: Option<&str>) -> Result<ExplainResult> {
+        self.code_index().explain(name, file)
+    }
+    pub fn code_neighbors(
+        &self,
+        name: &str,
+        file: Option<&str>,
+        relation: &str,
+        direction: &str,
+        depth: usize,
+    ) -> Result<NeighborResult> {
+        self.code_index()
+            .graph_neighbors(name, file, relation, direction, depth)
+    }
+    pub fn code_impact(
+        &self,
+        name: &str,
+        file: Option<&str>,
+        depth: usize,
+    ) -> Result<ImpactReport> {
+        self.code_index().impact(name, file, depth)
+    }
+    pub fn code_commit(&self, rev: &str) -> Result<(memora_code::CommitInfo, ChangeSet)> {
+        self.code_index().commit_change(rev)
+    }
+    pub fn code_diff(&self, base: &str, head: &str) -> Result<ChangeSet> {
+        self.code_index().diff_change(base, head)
+    }
+    pub fn code_snapshot(&self) -> Result<String> {
+        self.code_index().snapshot_ndjson()
     }
     pub fn code(
         &self,
