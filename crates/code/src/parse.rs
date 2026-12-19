@@ -111,11 +111,7 @@ fn called(
                         .chars()
                         .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
             });
-            let scope = if simple && (kind != "field_expression" || receiver == "self") {
-                receiver
-            } else {
-                "*"
-            };
+            let scope = if simple { receiver } else { "*" };
             (function.child_by_field_name(method)?, scope)
         }
     };
@@ -123,32 +119,66 @@ fn called(
     if ident.len() > 180 || receiver.len() > 180 {
         return None;
     }
-    if function.kind() == "field_expression" && receiver == "*" {
-        inference = types.receiver(function.child_by_field_name("value")?, src, owner, server);
+    if matches!(
+        function.kind(),
+        "field_expression" | "member_expression" | "attribute"
+    ) && receiver != "self"
+        && receiver != "this"
+        && receiver != "Self"
+    {
+        let object = function
+            .child_by_field_name("value")
+            .or_else(|| function.child_by_field_name("object"));
+        if let Some(object) = object {
+            inference = types.receiver(object, src, owner, server);
+        }
     }
     Some(Site {
         inference: inference.as_ref().map(|i| i.1.to_owned()),
+        inferred_type: inference.as_ref().map(|i| i.0.clone()),
         name: ident.into(),
-        receiver: inference.map_or_else(|| receiver.into(), |i| i.0),
+        receiver: receiver.into(),
         line: name.start_position().row + 1,
+        col: name.start_position().column + 1,
     })
 }
-pub fn extract_path(path: &Path, src: &str) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>)> {
+pub fn extract_path(
+    path: &Path,
+    src: &str,
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
     let language = grammar(path).context("unsupported tracked source")?;
     let family = Family::of(path).context("unsupported tracked source")?;
-    extract_family(language, family, src)
+    extract(language, family, src)
 }
 
-fn extract_family(
+fn short_type(raw: &str) -> String {
+    raw.split('<')
+        .next()
+        .unwrap_or(raw)
+        .rsplit("::")
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_owned()
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct TraitImpl {
+    pub trait_name: String,
+    pub type_name: String,
+    pub line: usize,
+}
+
+pub fn extract(
     language: Language,
     family: Family,
     src: &str,
-) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>)> {
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
     let mut parser = Parser::new();
     parser.set_language(&language)?;
     let tree = parser.parse(src, None).context("incomplete code parse")?;
     if !family.legacy() {
-        return Ok(lang::extract_new(family, tree.root_node(), src));
+        let (symbols, imports) = lang::extract_new(family, tree.root_node(), src);
+        return Ok((symbols, imports, trait_impls(tree.root_node(), src)));
     }
     let server = http::Server::collect(tree.root_node(), src);
     let types = types::Types::collect(tree.root_node(), src);
@@ -174,7 +204,7 @@ fn extract_family(
         if node.kind() == "impl_item"
             && let Some(ty) = node.child_by_field_name("type")
         {
-            owner = text(ty, src).to_owned();
+            owner = short_type(text(ty, src));
         }
         if let Some(kind) = definition(node)
             && let Some(id) = node.child_by_field_name("name")
@@ -237,7 +267,109 @@ fn extract_family(
     }
     symbols.sort_by_key(|s| s.start);
     lang::semantic::attach(family, tree.root_node(), src, &mut symbols);
-    Ok((symbols, crate::imports::extract(tree.root_node(), src)))
+    Ok((
+        symbols,
+        crate::imports::extract(tree.root_node(), src),
+        trait_impls(tree.root_node(), src),
+    ))
+}
+
+fn trait_impls(root: Node, src: &str) -> Vec<TraitImpl> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "impl_item" => {
+                if let (Some(tr), Some(ty)) = (
+                    node.child_by_field_name("trait"),
+                    node.child_by_field_name("type"),
+                ) {
+                    let trait_name = text(tr, src)
+                        .split('<')
+                        .next()
+                        .unwrap_or("")
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    let type_name = text(ty, src)
+                        .split('<')
+                        .next()
+                        .unwrap_or("")
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if !trait_name.is_empty()
+                        && !type_name.is_empty()
+                        && trait_name.len() <= 180
+                        && type_name.len() <= 180
+                    {
+                        out.push(TraitImpl {
+                            trait_name: trait_name.into(),
+                            type_name: type_name.into(),
+                            line: node.start_position().row + 1,
+                        });
+                    }
+                }
+            }
+            "class_definition" => {
+                if let (Some(name), Some(supers)) = (
+                    node.child_by_field_name("name"),
+                    node.child_by_field_name("superclasses"),
+                ) {
+                    let type_name = text(name, src);
+                    let mut cursor = supers.walk();
+                    for child in supers.named_children(&mut cursor) {
+                        let trait_name = text(child, src)
+                            .split('(')
+                            .next()
+                            .unwrap_or("")
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or("")
+                            .trim();
+                        if !trait_name.is_empty() && trait_name.len() <= 180 {
+                            out.push(TraitImpl {
+                                trait_name: trait_name.into(),
+                                type_name: type_name.into(),
+                                line: node.start_position().row + 1,
+                            });
+                        }
+                    }
+                }
+            }
+            "class_declaration" | "abstract_class_declaration" => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    let type_name = text(name, src);
+                    if let Some(heritage) = node.child_by_field_name("heritage").or_else(|| {
+                        let mut cursor = node.walk();
+                        node.named_children(&mut cursor)
+                            .find(|c| c.kind() == "class_heritage")
+                    }) {
+                        let raw = text(heritage, src);
+                        for part in raw.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                            if part.is_empty() || matches!(part, "extends" | "implements" | "class")
+                            {
+                                continue;
+                            }
+                            out.push(TraitImpl {
+                                trait_name: part.into(),
+                                type_name: type_name.into(),
+                                line: node.start_position().row + 1,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    out
 }
 
 fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (String, String) {

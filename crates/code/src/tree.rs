@@ -195,6 +195,8 @@ pub(super) struct ParsedFile {
     pub digest: String,
     pub symbols: Vec<parse::Symbol>,
     pub imports: Vec<crate::imports::Import>,
+    #[serde(default)]
+    pub impls: Vec<parse::TraitImpl>,
 }
 
 pub(super) enum Change {
@@ -228,7 +230,7 @@ impl TrackedTree {
                 timer.lap("file.blob_hit", 1);
                 return Ok(Change::Cached(id));
             }
-            let (symbols, imports) = parse::extract_path(Path::new(path), &src)?;
+            let (symbols, imports, impls) = parse::extract_path(Path::new(path), &src)?;
             timer.lap("file.parse", 1);
             Ok(Change::Updated(
                 key,
@@ -236,6 +238,7 @@ impl TrackedTree {
                     digest,
                     symbols,
                     imports,
+                    impls,
                 },
             ))
         };

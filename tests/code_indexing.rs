@@ -909,7 +909,7 @@ fn gar_uses_verified_edges_and_rejects_a_changed_snapshot() -> Result<()> {
 }
 
 #[test]
-fn repeated_calls_on_one_line_share_a_single_graph_site() -> Result<()> {
+fn repeated_calls_on_one_line_keep_distinct_graph_sites() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
     git(&root, &["init", "-q"]);
@@ -928,7 +928,7 @@ fn repeated_calls_on_one_line_share_a_single_graph_site() -> Result<()> {
             [],
             |r| r.get::<_, i64>(0)
         )?,
-        1
+        2
     );
     Ok(())
 }

@@ -24,9 +24,10 @@ type Files = HashMap<PathBuf, i64>;
 // Follow a single Rust library-root import through a local path dependency.
 // Match only conventional src/module.rs or src/module/mod.rs in tracked files.
 // Go module paths come from tracked go.mod files so root packages can resolve.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PathDeps {
-    rust: HashMap<PathBuf, HashMap<String, PathBuf>>,
+    deps: HashMap<PathBuf, HashMap<String, PathBuf>>,
+    crates: HashMap<String, PathBuf>,
     go_modules: Vec<(PathBuf, String)>,
 }
 impl PathDeps {
@@ -41,18 +42,37 @@ impl PathDeps {
         let Ok(doc) = src.parse::<toml::Table>() else {
             return;
         };
-        let Some(deps) = doc.get("dependencies").and_then(toml::Value::as_table) else {
-            return;
-        };
         let dir = manifest.parent().unwrap();
-        let paths = self.rust.entry(dir.join("src/lib.rs")).or_default();
-        for (name, dep) in deps {
-            if let Some(path) = dep.get("path").and_then(toml::Value::as_str)
-                && let Some(base) = normalize(dir, path)
-            {
-                paths.insert(name.replace('-', "_"), base.join("src"));
+        if let Some(name) = doc
+            .get("package")
+            .and_then(toml::Value::as_table)
+            .and_then(|p| p.get("name"))
+            .and_then(toml::Value::as_str)
+        {
+            self.crates
+                .entry(name.replace('-', "_"))
+                .or_insert_with(|| dir.join("src"));
+        }
+        let paths = self.deps.entry(dir.join("src/lib.rs")).or_default();
+        for table in ["dependencies", "dev-dependencies"] {
+            let Some(deps) = doc.get(table).and_then(toml::Value::as_table) else {
+                continue;
+            };
+            for (name, dep) in deps {
+                if let Some(path) = dep.get("path").and_then(toml::Value::as_str)
+                    && let Some(base) = normalize(dir, path)
+                {
+                    paths.insert(name.replace('-', "_"), base.join("src"));
+                    self.crates
+                        .entry(name.replace('-', "_"))
+                        .or_insert_with(|| base.join("src"));
+                }
             }
         }
+    }
+
+    fn crate_src(&self, name: &str) -> Option<&Path> {
+        self.crates.get(name).map(PathBuf::as_path)
     }
 }
 
@@ -78,7 +98,7 @@ pub struct Resolver {
     files: Files,
     parents: HashMap<i64, i64>,
     bindings: HashMap<i64, HashMap<String, Option<Binding>>>,
-    go_modules: Vec<(PathBuf, String)>,
+    crates: PathDeps,
 }
 
 fn normalize(base: &Path, relative: &str) -> Option<PathBuf> {
@@ -337,12 +357,51 @@ fn unique_id(matches: &[i64]) -> Option<i64> {
     }
 }
 
+fn crate_file(files: &Files, src: &Path, module_rest: &str, name: &str) -> Option<Binding> {
+    let module_binding = |file| Binding {
+        file,
+        original: "*".into(),
+    };
+    let mut base = src.to_owned();
+    if !module_rest.is_empty() {
+        for part in module_rest.split("::") {
+            if part.is_empty() {
+                return None;
+            }
+            base.push(part);
+        }
+    }
+    if name != "*"
+        && let Some(child) = one(
+            files,
+            [
+                base.join(format!("{name}.rs")),
+                base.join(name).join("mod.rs"),
+            ],
+        )
+    {
+        return Some(module_binding(child));
+    }
+    let file = if module_rest.is_empty() {
+        files
+            .get(&src.join("lib.rs"))
+            .copied()
+            .or_else(|| files.get(&src.join("main.rs")).copied())?
+    } else {
+        one(files, [base.with_extension("rs"), base.join("mod.rs")])?
+    };
+    Some(Binding {
+        file,
+        original: name.into(),
+    })
+}
+
 fn binding(
     files: &Files,
     path: &Path,
     module: &str,
     name: &str,
-    go_modules: &[(PathBuf, String)],
+    crates: &PathDeps,
 ) -> Option<Binding> {
     let module_binding = |file| Binding {
         file,
@@ -350,6 +409,14 @@ fn binding(
     };
     let file = match path.extension()?.to_str()? {
         "rs" => {
+            if let Some((krate, rest)) = module.split_once("::")
+                && let Some(src) = crates.crate_src(krate)
+            {
+                return crate_file(files, src, rest, name);
+            }
+            if let Some(src) = crates.crate_src(module) {
+                return crate_file(files, src, "", name);
+            }
             let base = rust_path(path, module)?;
             if name != "*"
                 && let Some(child) = rust_file(files, path, &base.join(name))
@@ -382,7 +449,7 @@ fn binding(
             }
             py(&base)?
         }
-        "go" => go_package(files, path, module, go_modules)?,
+        "go" => go_package(files, path, module, &crates.go_modules)?,
         "java" => java_type(files, module, name, "java")?,
         "kt" | "kts" => java_type(files, module, name, "kt")?,
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => {
@@ -428,7 +495,7 @@ impl Resolver {
                     Path::new(row.get_ref(2)?.as_str()?),
                     module,
                     original,
-                    &paths.go_modules,
+                    paths,
                 )
             };
             let target = value.as_ref().map(|b| b.file).filter(|id| *id != file);
@@ -445,7 +512,7 @@ impl Resolver {
                 continue;
             }
             let path = Path::new(row.get_ref(2)?.as_str()?);
-            if let Some(deps) = paths.rust.get(path) {
+            if let Some(deps) = paths.deps.get(path) {
                 let binding = deps.get(module).and_then(|base| {
                     let manifest = files.get(&path.parent()?.parent()?.join("Cargo.toml"))?;
                     let target = rust_file(&files, path, &base.join(original))?;
@@ -477,7 +544,7 @@ impl Resolver {
             files,
             bindings,
             parents,
-            go_modules: paths.go_modules.clone(),
+            crates: paths.clone(),
         })
     }
 
@@ -565,7 +632,7 @@ impl Resolver {
                 });
             }
             let path = Path::new(path);
-            if let Some(b) = binding(&self.files, path, receiver, "*", &self.go_modules) {
+            if let Some(b) = binding(&self.files, path, receiver, "*", &self.crates) {
                 return Lookup::Bound(Target {
                     forwarded: None,
                     imported: false,
@@ -591,7 +658,7 @@ impl Resolver {
                 });
             }
             if let Some((module, owner)) = receiver.rsplit_once("::")
-                && let Some(b) = binding(&self.files, path, module, "*", &self.go_modules)
+                && let Some(b) = binding(&self.files, path, module, "*", &self.crates)
             {
                 return Lookup::Bound(Target {
                     forwarded: None,
