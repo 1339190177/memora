@@ -442,6 +442,14 @@ pub(super) fn json_value(
     Some(Site {
         name: text(name, src).into(),
         line: name.start_position().row + 1,
+        col: name.start_position().column + 1,
+        inferred_type: inference.as_ref().and_then(|_| {
+            if receiver.chars().next().is_some_and(char::is_uppercase) {
+                Some(receiver.clone())
+            } else {
+                None
+            }
+        }),
         receiver,
         inference,
     })

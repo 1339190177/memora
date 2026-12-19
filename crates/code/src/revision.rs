@@ -23,6 +23,7 @@ const PARSE_CACHE_LIMIT: usize = 2048;
 pub(crate) struct ParsedUnit {
     symbols: Vec<parse::Symbol>,
     imports: Vec<crate::imports::Import>,
+    impls: Vec<parse::TraitImpl>,
 }
 
 struct ParseCache {
@@ -63,8 +64,12 @@ fn parse_cached(path: &str, src: &str) -> Result<Arc<ParsedUnit>> {
     let Some(language) = parse::grammar(Path::new(path)) else {
         anyhow::bail!("unsupported grammar");
     };
-    let (symbols, imports) = parse::extract(language, src)?;
-    let unit = Arc::new(ParsedUnit { symbols, imports });
+    let (symbols, imports, impls) = parse::extract(language, src)?;
+    let unit = Arc::new(ParsedUnit {
+        symbols,
+        imports,
+        impls,
+    });
     let mut cache = parse_cache().lock().unwrap();
     if !cache.entries.contains_key(&key) {
         cache.order.push_back(key.clone());
@@ -269,7 +274,25 @@ impl RevisionGraph {
             };
             let symbols = unit.symbols.clone();
             let imports = unit.imports.clone();
+            let impls = unit.impls.clone();
             let file = file_ids[path];
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS code_impl(
+                    file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
+                    trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,
+                    PRIMARY KEY(file,trait_name,type_name,line));",
+            )?;
+            for item in impls {
+                db.prepare_cached(
+                    "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
+                )?
+                .execute(params![
+                    file,
+                    item.trait_name,
+                    item.type_name,
+                    item.line as i64
+                ])?;
+            }
             for binding in imports {
                 db.prepare_cached(
                     "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
@@ -307,15 +330,17 @@ impl RevisionGraph {
                 symbol_ids.insert(stable, id);
                 for site in symbol.calls {
                     db.prepare_cached(
-                        "INSERT INTO code_call(caller,name,receiver,line,inference) VALUES(?,?,?,?,?)
-                         ON CONFLICT(caller,name,receiver,line) DO NOTHING",
+                        "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type) VALUES(?,?,?,?,?,?,?)
+                         ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
                     )?
                     .execute(params![
                         id,
                         site.name,
                         site.receiver,
                         site.line as i64,
-                        site.inference
+                        site.col as i64,
+                        site.inference,
+                        site.inferred_type
                     ])?;
                 }
             }
@@ -370,6 +395,9 @@ impl RevisionGraph {
                 );
             }
         }
+        self.relations.retain(|relation| {
+            relation.kind != "CALLS" || !relation.to_id.starts_with("unresolved:")
+        });
         let mut imports = db.prepare(
             "SELECT f.path,i.line,t.path FROM code_import i
              JOIN code_file f ON f.id=i.file
