@@ -85,6 +85,11 @@ fn common_method(name: &str) -> bool {
             | "index"
             | "add"
             | "sub"
+            | "is_some"
+            | "is_none"
+            | "is_ok"
+            | "is_err"
+            | "unwrap_or"
     )
 }
 fn typed_receiver(receiver: &str, inference: Option<&str>) -> bool {
@@ -244,11 +249,9 @@ fn link_scope(
         let lookup = resolver.lookup(file, path, &receiver, name);
         let typed = typed_receiver(&receiver, inference);
         let candidates = match &lookup {
-            Lookup::Missing if !typed => None,
+            Lookup::Missing => None,
             Lookup::Bound(target) => definitions.get(&(language(path), target.name.clone())),
-            Lookup::Missing | Lookup::Unbound => {
-                definitions.get(&(language(path), name.to_string()))
-            }
+            Lookup::Unbound => definitions.get(&(language(path), name.to_string())),
         };
         let receiver_norm = if !path.ends_with(".rs")
             && receiver.starts_with(char::is_lowercase)
@@ -336,7 +339,11 @@ fn link_scope(
                 }
             }
         }
-        if link.is_none() && typed && !matches!(receiver_norm, "" | "*") {
+        if link.is_none()
+            && typed
+            && !matches!(lookup, Lookup::Missing)
+            && !matches!(receiver_norm, "" | "*")
+        {
             let lang = language(path);
             let mut owners = vec![recv_ty.to_string()];
             if matches!(receiver_norm, "self" | "Self" | "this") && !caller_owner.is_empty() {

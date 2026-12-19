@@ -41,15 +41,7 @@ fn ty<'a>(mut n: Node, src: &'a str) -> Option<&'a str> {
         return ty(n, src);
     }
     if n.kind() == "generic_type" {
-        let inner = n.child_by_field_name("type")?;
-        let name = text(inner, src);
-        if matches!(name, "Result" | "Option" | "anyhow::Result")
-            && let Some(args) = n.child_by_field_name("type_arguments")
-            && let Some(first) = args.named_child(0)
-        {
-            return ty(first, src);
-        }
-        n = inner;
+        n = n.child_by_field_name("type")?;
     }
     if n.kind() == "scoped_type_identifier" {
         let raw = text(n, src);
@@ -135,7 +127,7 @@ impl Types {
                     };
                     let value = member
                         .child_by_field_name("type")
-                        .and_then(|n| ty(n, src).map(str::to_owned));
+                        .map(|n| text(n, src).to_owned());
                     record(&mut self.fields, owner, text(name, src), value);
                 }
                 "function_definition" | "method_definition" | "function_item" => {
@@ -242,7 +234,7 @@ impl Types {
             };
             let value = member
                 .child_by_field_name("return_type")
-                .and_then(|n| ty(n, src).map(str::to_owned));
+                .map(|n| text(n, src).to_owned());
             record(&mut self.returns, owner, text(name, src), value);
         }
     }
@@ -306,7 +298,14 @@ impl Types {
             if tried && let Some(inner) = unwrap_wrapper(ret) {
                 ret = inner;
             }
-            return Some(if ret == "Self" { class } else { plain(ret)? }.into());
+            if is_wrapper(ret) {
+                return None;
+            }
+            return Some(if ret == "Self" {
+                class.to_string()
+            } else {
+                normalize_type(ret)?
+            });
         }
         (matches!(
             method,
@@ -394,8 +393,15 @@ impl Types {
             if tried && let Some(inner) = unwrap_wrapper(ret) {
                 ret = inner;
             }
-            let ret = if ret == "Self" { class.as_str() } else { ret };
-            return Some((plain(ret)?.into(), "constructor"));
+            if is_wrapper(ret) {
+                return None;
+            }
+            let ret = if ret == "Self" {
+                class.clone()
+            } else {
+                normalize_type(ret)?
+            };
+            return Some((ret, "constructor"));
         }
         (matches!(
             method.as_str(),
@@ -634,12 +640,33 @@ impl Types {
 }
 
 fn unwrap_wrapper(ret: &str) -> Option<&str> {
+    let ret = ret.trim();
     let (wrapper, args) = ret.strip_suffix('>')?.split_once('<')?;
     if !matches!(
-        wrapper,
+        wrapper.trim(),
         "Result" | "Option" | "anyhow::Result" | "std::io::Result"
     ) {
         return None;
     }
     args.split(',').next().map(str::trim)
+}
+
+fn is_wrapper(ret: &str) -> bool {
+    let name = ret
+        .trim()
+        .split('<')
+        .next()
+        .unwrap_or(ret)
+        .rsplit("::")
+        .next()
+        .unwrap_or(ret);
+    matches!(name, "Result" | "Option")
+}
+
+fn normalize_type(raw: &str) -> Option<String> {
+    let raw = raw.trim().trim_start_matches('&').trim();
+    let raw = raw.strip_prefix("mut ").unwrap_or(raw).trim();
+    let raw = raw.split('<').next().unwrap_or(raw).trim();
+    let raw = raw.rsplit("::").next().unwrap_or(raw);
+    plain(raw).map(str::to_owned)
 }

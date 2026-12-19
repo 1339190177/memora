@@ -188,6 +188,38 @@ function run(store: Store) {
 }
 
 #[test]
+fn unresolved_imports_and_wrappers_do_not_bind_local_methods() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        r#"
+use external::Store;
+struct Store;
+impl Store { fn commit(&self) {} }
+struct Foo;
+impl Foo { fn is_some(&self) {} }
+fn imported(store: &Store) { store.commit(); }
+fn wrapped(value: Option<Foo>) { value.is_some(); }
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let commit = edges(&db, "commit")?;
+    assert!(
+        commit.iter().all(|(_, target, _)| target.is_none()),
+        "unresolved import linked a local namesake: {commit:?}"
+    );
+    let is_some = edges(&db, "is_some")?;
+    assert!(
+        is_some
+            .iter()
+            .all(|(_, target, _)| target.as_deref() != Some("Foo::is_some")),
+        "Option receiver bound to Foo::is_some: {is_some:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn snapshot_exports_only_resolved_calls() -> Result<()> {
     let (tmp, db) = project(&[(
         "lib.rs",
