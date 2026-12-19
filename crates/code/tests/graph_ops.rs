@@ -107,8 +107,17 @@ fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
     let health = index.health()?;
     assert_eq!(health.status, "ok");
     assert!(health.symbols >= 1);
+    assert_eq!(health.source_files, health.indexed_files);
+    assert_eq!(health.unindexed_files, 0);
+    assert_eq!(health.flagged_files, 0);
     let capabilities = memora_code::CodeIndex::capabilities();
     assert!(capabilities.features.iter().any(|f| f == "symbols"));
+    assert!(
+        !capabilities
+            .relation_types
+            .iter()
+            .any(|kind| kind == "HANDLES_ROUTE")
+    );
     let snapshot = index.snapshot_ndjson()?;
     assert!(
         snapshot.contains("\"record_type\":\"symbol\"")
@@ -409,6 +418,26 @@ fn duplicate_symbol_body_edit_stays_on_the_incremental_relink_path() -> Result<(
     let twin = index.def("twin", Some("dup.rs"))?;
     assert_eq!(twin.definitions.len(), 2, "{twin:?}");
     assert!(twin.definitions.iter().any(|d| d.id.ends_with("#2")));
+    Ok(())
+}
+
+#[test]
+fn health_reports_an_unindexed_eligible_source_file() -> Result<()> {
+    let (tmp, db) = project(&[("lib.rs", "fn indexed() {\n    1;\n}\n")])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let before = index.health()?;
+    assert_eq!(before.unindexed_files, 0);
+    assert_eq!(before.source_files, before.indexed_files);
+    fs::write(root.join("extra.rs"), "fn extra() {\n    2;\n}\n")?;
+    git(&root, &["add", "extra.rs"]);
+    let health = index.health()?;
+    assert_eq!(health.source_files, before.source_files + 1);
+    assert_eq!(health.indexed_files, before.indexed_files);
+    assert_eq!(health.unindexed_files, 1);
+    assert!(health.flagged_files >= 1);
+    assert_eq!(health.status, "degraded");
     Ok(())
 }
 

@@ -142,6 +142,21 @@ fn rust_fixture_suite_is_exact() -> Result<()> {
     )?;
     assert_exact(&recursive, &[("renamed", "function", "factorial")]);
 
+    let same_name_local = diff_sources(
+        &[(
+            "lib.rs",
+            "fn keep() {\n    1;\n}\nfn get() -> i32 {\n    let get = 1;\n    get\n}\n",
+        )],
+        &[(
+            "lib.rs",
+            "fn keep() {\n    1;\n}\nfn set() -> i32 {\n    let set = 1;\n    set\n}\n",
+        )],
+    )?;
+    assert_exact(
+        &same_name_local,
+        &[("removed", "function", "get"), ("added", "function", "set")],
+    );
+
     let moved_renamed = diff_sources(
         &[
             ("a.rs", "fn travel() {\n    1;\n}\n"),

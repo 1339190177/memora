@@ -13,6 +13,8 @@ const MAX_ENTRIES: i64 = 8192;
 pub(crate) struct CachedParse {
     pub symbols: Vec<parse::Symbol>,
     pub imports: Vec<crate::imports::Import>,
+    #[serde(default)]
+    pub impls: Vec<parse::TraitImpl>,
 }
 
 pub(crate) fn parser_version() -> [u8; 32] {

@@ -7,6 +7,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use rusqlite::params;
 use serde::Serialize;
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct HealthReport {
@@ -17,6 +18,9 @@ pub struct HealthReport {
     pub resolved_calls: usize,
     pub unresolved_calls: usize,
     pub skipped: usize,
+    pub unindexed_files: usize,
+    pub parse_failed_files: usize,
+    pub stale_files: usize,
     pub flagged_files: usize,
     pub flagged_percentage: f64,
     pub threshold_percentage: f64,
@@ -79,6 +83,14 @@ pub struct NeighborResult {
     pub neighbors: Vec<Neighbor>,
 }
 
+fn rate(resolved: i64, total: i64) -> f64 {
+    if total == 0 {
+        1.0
+    } else {
+        resolved as f64 / total as f64
+    }
+}
+
 impl CodeIndex<'_> {
     pub fn def(&self, name: &str, file: Option<&str>) -> Result<DefResult> {
         self.refresh()?;
@@ -129,11 +141,36 @@ impl CodeIndex<'_> {
     pub fn snapshot_ndjson(&self) -> Result<String> {
         self.refresh()?;
         let mut lines = Vec::new();
+        let (calls_total, calls_resolved): (i64, i64) = self.db.query_row(
+            "SELECT count(*), COALESCE(SUM(c.target IS NOT NULL),0) FROM code_call c
+             JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file
+             WHERE f.project=?",
+            [self.project],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let calls_unresolved = calls_total - calls_resolved;
+        let resolution_rate = if calls_total == 0 {
+            1.0
+        } else {
+            calls_resolved as f64 / calls_total as f64
+        };
+        let (internal_total, internal_resolved) = self.call_scope_counts(true)?;
+        let (external_total, external_resolved) = self.call_scope_counts(false)?;
         lines.push(serde_json::json!({
             "record_type": "header",
             "schema_version": "1.0",
             "stable_id_version": STABLE_ID_VERSION,
             "project": self.project,
+            "calls_total": calls_total,
+            "calls_resolved": calls_resolved,
+            "calls_unresolved": calls_unresolved,
+            "resolution_rate": resolution_rate,
+            "internal_calls_total": internal_total,
+            "internal_calls_resolved": internal_resolved,
+            "internal_resolution_rate": rate(internal_resolved, internal_total),
+            "external_calls_total": external_total,
+            "external_calls_resolved": external_resolved,
+            "external_resolution_rate": rate(external_resolved, external_total),
         }));
         let mut files = self
             .db
@@ -201,7 +238,8 @@ impl CodeIndex<'_> {
             }));
         }
         let mut calls = self.db.prepare(
-            "SELECT f.path,s.qualified,s.kind,tf.path,t.qualified,t.kind,c.line,c.resolution,c.confidence
+            "SELECT f.path,s.qualified,s.kind,COALESCE(s.stable_id,''),tf.path,t.qualified,t.kind,
+                    COALESCE(t.stable_id,''),c.line,c.resolution,c.confidence,c.name,c.receiver
              FROM code_call c
              JOIN code_symbol s ON s.id=c.caller
              JOIN code_file f ON f.id=s.file
@@ -212,27 +250,44 @@ impl CodeIndex<'_> {
         let mut rows = calls.query([self.project])?;
         while let Some(row) = rows.next()? {
             let from_path: String = row.get(0)?;
-            let from_id = identity::stable_id(
-                &from_path,
-                &row.get::<_, String>(2)?,
-                &row.get::<_, String>(1)?,
-            );
-            let to_id = match row.get::<_, Option<String>>(3)? {
-                Some(path) => identity::stable_id(
-                    &path,
-                    &row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                    &row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                ),
-                None => format!("unresolved:{}", row.get::<_, String>(1)?),
+            let stored_from: String = row.get(3)?;
+            let from_id = if stored_from.is_empty() {
+                identity::stable_id(
+                    &from_path,
+                    &row.get::<_, String>(2)?,
+                    &row.get::<_, String>(1)?,
+                )
+            } else {
+                stored_from
             };
-            let resolution: Option<String> = row.get(7)?;
-            let confidence: Option<f64> = row.get(8)?;
+            let Some(to_path) = row.get::<_, Option<String>>(4)? else {
+                lines.push(serde_json::json!({
+                    "record_type": "unresolved_call",
+                    "from_id": from_id,
+                    "name": row.get::<_, String>(11)?,
+                    "receiver": row.get::<_, String>(12)?,
+                    "line": row.get::<_, i64>(8)?,
+                }));
+                continue;
+            };
+            let stored_to: String = row.get(7)?;
+            let to_id = if stored_to.is_empty() {
+                identity::stable_id(
+                    &to_path,
+                    &row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                    &row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                )
+            } else {
+                stored_to
+            };
+            let resolution: Option<String> = row.get(9)?;
+            let confidence: Option<f64> = row.get(10)?;
             lines.push(serde_json::json!({
                 "record_type": "relation",
                 "from_id": from_id,
                 "to_id": to_id,
                 "type": "CALLS",
-                "line": row.get::<_, i64>(6)?,
+                "line": row.get::<_, i64>(8)?,
                 "resolution": resolution,
                 "confidence": confidence,
                 "provenance": provenance::from_resolution(resolution.as_deref(), confidence),
@@ -351,10 +406,25 @@ impl CodeIndex<'_> {
     }
 
     pub fn health(&self) -> Result<HealthReport> {
-        let report = self.refresh()?;
         crate::revcache::ensure(self.db)?;
-        let indexed_files = self.db.query_row(
-            "SELECT count(*) FROM code_file WHERE project=?",
+        let tree = crate::tree::TrackedTree::read(self.project)?;
+        let mut indexed = BTreeMap::new();
+        let mut files = self
+            .db
+            .prepare("SELECT path,digest FROM code_file WHERE project=?")?;
+        let mut rows = files.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            indexed.insert(row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+        }
+        let symbols = self.db.query_row(
+            "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=?",
+            [self.project],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let resolved_calls = self.db.query_row(
+            "SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file WHERE f.project=? AND c.target IS NOT NULL",
             [self.project],
             |r| r.get::<_, i64>(0),
         )? as usize;
@@ -364,14 +434,51 @@ impl CodeIndex<'_> {
             [self.project],
             |r| r.get::<_, i64>(0),
         )? as usize;
-        let source_files = indexed_files;
-        let flagged_files = 0usize;
+        let root = Path::new(self.project);
+        let mut source_files = 0usize;
+        let mut unindexed_files = 0usize;
+        let mut parse_failed_files = 0usize;
+        let mut stale_files = 0usize;
+        let mut seen = std::collections::BTreeSet::new();
+        for (path, _) in &tree.files {
+            source_files += 1;
+            seen.insert(path.clone());
+            let Some(src) = crate::read(root, path)? else {
+                parse_failed_files += 1;
+                continue;
+            };
+            let Some(language) = crate::parse::grammar(Path::new(path)) else {
+                parse_failed_files += 1;
+                continue;
+            };
+            match indexed.get(path) {
+                None => {
+                    if crate::parse::extract(language, &src).is_err() {
+                        parse_failed_files += 1;
+                    } else {
+                        unindexed_files += 1;
+                    }
+                }
+                Some(digest) if digest != &crate::digest(&src) => stale_files += 1,
+                Some(_) => {}
+            }
+        }
+        for path in indexed.keys() {
+            if !seen.contains(path) && crate::parse::grammar(Path::new(path)).is_some() {
+                stale_files += 1;
+            }
+        }
+        let indexed_files = indexed
+            .keys()
+            .filter(|path| crate::parse::grammar(Path::new(path)).is_some())
+            .count();
+        let flagged_files = unindexed_files + parse_failed_files + stale_files;
         let flagged_percentage = if source_files == 0 {
             0.0
         } else {
             100.0 * flagged_files as f64 / source_files as f64
         };
-        let status = if (source_files > 0 && report.symbols == 0) || flagged_percentage >= 5.0 {
+        let status = if (source_files > 0 && symbols == 0) || flagged_percentage >= 5.0 {
             "degraded"
         } else {
             "ok"
@@ -380,10 +487,13 @@ impl CodeIndex<'_> {
             status: status.into(),
             source_files,
             indexed_files,
-            symbols: report.symbols,
-            resolved_calls: report.linked_calls,
+            symbols,
+            resolved_calls,
             unresolved_calls,
-            skipped: report.skipped,
+            skipped: tree.skipped,
+            unindexed_files,
+            parse_failed_files,
+            stale_files,
             flagged_files,
             flagged_percentage,
             threshold_percentage: 5.0,
@@ -400,7 +510,7 @@ impl CodeIndex<'_> {
                 "typescript".into(),
             ],
             inventory_only_languages: Vec::new(),
-            relation_types: vec!["CALLS".into(), "IMPORTS".into(), "HANDLES_ROUTE".into()],
+            relation_types: vec!["CALLS".into(), "IMPORTS".into()],
             change_types: vec![
                 "added".into(),
                 "removed".into(),
@@ -420,6 +530,67 @@ impl CodeIndex<'_> {
             ],
             stable_id_version: STABLE_ID_VERSION.into(),
         }
+    }
+
+    fn call_scope_counts(&self, internal: bool) -> Result<(i64, i64)> {
+        let mut types = std::collections::BTreeSet::new();
+        let mut functions = std::collections::BTreeSet::new();
+        let mut stmt = self.db.prepare(
+            "SELECT s.name, s.qualified, s.kind FROM code_symbol s
+             JOIN code_file f ON f.id=s.file WHERE f.project=?",
+        )?;
+        let mut rows = stmt.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            let qualified: String = row.get(1)?;
+            let kind: String = row.get(2)?;
+            if matches!(kind.as_str(), "type" | "interface" | "enum" | "alias") {
+                types.insert(name.clone());
+            }
+            if kind == "function" {
+                if let Some((owner, _)) = qualified.rsplit_once("::") {
+                    types.insert(owner.split('<').next().unwrap_or(owner).to_string());
+                } else {
+                    functions.insert(name);
+                }
+            }
+        }
+        let mut total = 0;
+        let mut resolved = 0;
+        let mut calls = self.db.prepare(
+            "SELECT c.name, c.receiver, COALESCE(c.inferred_type,''), c.target
+             FROM code_call c JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file WHERE f.project=?",
+        )?;
+        let mut rows = calls.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            let receiver: String = row.get(1)?;
+            let inferred: String = row.get(2)?;
+            let target: Option<i64> = row.get(3)?;
+            let tip = if inferred.is_empty() {
+                receiver.as_str()
+            } else {
+                inferred.as_str()
+            };
+            let tip = tip
+                .split('<')
+                .next()
+                .unwrap_or(tip)
+                .rsplit("::")
+                .next()
+                .unwrap_or(tip);
+            let is_internal = types.contains(tip)
+                || matches!(tip, "self" | "Self" | "this")
+                || (receiver.is_empty() && functions.contains(&name));
+            if is_internal == internal {
+                total += 1;
+                if target.is_some() {
+                    resolved += 1;
+                }
+            }
+        }
+        Ok((total, resolved))
     }
 
     pub(crate) fn lookup(&self, name: &str, file: Option<&str>) -> Result<Vec<SymbolCard>> {

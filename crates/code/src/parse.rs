@@ -30,8 +30,9 @@ pub struct Symbol {
     /// First declaration line, used by semantic diff. Absent on legacy blobs.
     #[serde(default)]
     pub signature: String,
-    /// Hash of the definition with the declared name masked, so a rename keeps
-    /// the same body identity. Absent on legacy blobs.
+    /// Hash of the definition with the declared name and recursive call
+    /// targets masked, so a rename keeps the same body identity. Absent on
+    /// legacy blobs.
     #[serde(default)]
     pub body_hash: String,
 }
@@ -104,11 +105,7 @@ fn called(
                         .chars()
                         .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
             });
-            let scope = if simple && (kind != "field_expression" || receiver == "self") {
-                receiver
-            } else {
-                "*"
-            };
+            let scope = if simple { receiver } else { "*" };
             (function.child_by_field_name(method)?, scope)
         }
     };
@@ -116,28 +113,59 @@ fn called(
     if ident.len() > 180 || receiver.len() > 180 {
         return None;
     }
-    if function.kind() == "field_expression" && receiver == "*" {
-        inference = types.receiver(function.child_by_field_name("value")?, src, owner, server);
+    if matches!(
+        function.kind(),
+        "field_expression" | "member_expression" | "attribute"
+    ) && receiver != "self"
+        && receiver != "this"
+        && receiver != "Self"
+    {
+        let object = function
+            .child_by_field_name("value")
+            .or_else(|| function.child_by_field_name("object"));
+        if let Some(object) = object {
+            inference = types.receiver(object, src, owner, server);
+        }
     }
     Some(Site {
         inference: inference.as_ref().map(|i| i.1.to_owned()),
+        inferred_type: inference.as_ref().map(|i| i.0.clone()),
         name: ident.into(),
-        receiver: inference.map_or_else(|| receiver.into(), |i| i.0),
+        receiver: receiver.into(),
         line: name.start_position().row + 1,
+        col: name.start_position().column + 1,
     })
 }
+
+fn short_type(raw: &str) -> String {
+    raw.split('<')
+        .next()
+        .unwrap_or(raw)
+        .rsplit("::")
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_owned()
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct TraitImpl {
+    pub trait_name: String,
+    pub type_name: String,
+    pub line: usize,
+}
+
 pub fn extract(
     language: Language,
     src: &str,
-) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>)> {
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
     extract_with(language, src, true)
 }
 
-/// Revision graphs only need symbols, calls, imports and structural hashes.
+/// Revision graphs only need symbols, calls, imports, impls and structural hashes.
 pub fn extract_graph(
     language: Language,
     src: &str,
-) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>)> {
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
     extract_with(language, src, false)
 }
 
@@ -145,7 +173,7 @@ fn extract_with(
     language: Language,
     src: &str,
     with_chunks: bool,
-) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>)> {
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
     let mut parser = Parser::new();
     parser.set_language(&language)?;
     let tree = parser.parse(src, None).context("incomplete code parse")?;
@@ -173,7 +201,7 @@ fn extract_with(
         if node.kind() == "impl_item"
             && let Some(ty) = node.child_by_field_name("type")
         {
-            owner = text(ty, src).to_owned();
+            owner = short_type(text(ty, src));
         }
         if let Some(kind) = definition(node)
             && let Some(id) = node.child_by_field_name("name")
@@ -236,7 +264,109 @@ fn extract_with(
         }
     }
     symbols.sort_by_key(|s| s.start);
-    Ok((symbols, crate::imports::extract(tree.root_node(), src)))
+    Ok((
+        symbols,
+        crate::imports::extract(tree.root_node(), src),
+        trait_impls(tree.root_node(), src),
+    ))
+}
+
+fn trait_impls(root: Node, src: &str) -> Vec<TraitImpl> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "impl_item" => {
+                if let (Some(tr), Some(ty)) = (
+                    node.child_by_field_name("trait"),
+                    node.child_by_field_name("type"),
+                ) {
+                    let trait_name = text(tr, src)
+                        .split('<')
+                        .next()
+                        .unwrap_or("")
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    let type_name = text(ty, src)
+                        .split('<')
+                        .next()
+                        .unwrap_or("")
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if !trait_name.is_empty()
+                        && !type_name.is_empty()
+                        && trait_name.len() <= 180
+                        && type_name.len() <= 180
+                    {
+                        out.push(TraitImpl {
+                            trait_name: trait_name.into(),
+                            type_name: type_name.into(),
+                            line: node.start_position().row + 1,
+                        });
+                    }
+                }
+            }
+            "class_definition" => {
+                if let (Some(name), Some(supers)) = (
+                    node.child_by_field_name("name"),
+                    node.child_by_field_name("superclasses"),
+                ) {
+                    let type_name = text(name, src);
+                    let mut cursor = supers.walk();
+                    for child in supers.named_children(&mut cursor) {
+                        let trait_name = text(child, src)
+                            .split('(')
+                            .next()
+                            .unwrap_or("")
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or("")
+                            .trim();
+                        if !trait_name.is_empty() && trait_name.len() <= 180 {
+                            out.push(TraitImpl {
+                                trait_name: trait_name.into(),
+                                type_name: type_name.into(),
+                                line: node.start_position().row + 1,
+                            });
+                        }
+                    }
+                }
+            }
+            "class_declaration" | "abstract_class_declaration" => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    let type_name = text(name, src);
+                    if let Some(heritage) = node.child_by_field_name("heritage").or_else(|| {
+                        let mut cursor = node.walk();
+                        node.named_children(&mut cursor)
+                            .find(|c| c.kind() == "class_heritage")
+                    }) {
+                        let raw = text(heritage, src);
+                        for part in raw.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                            if part.is_empty() || matches!(part, "extends" | "implements" | "class")
+                            {
+                                continue;
+                            }
+                            out.push(TraitImpl {
+                                trait_name: part.into(),
+                                type_name: type_name.into(),
+                                line: node.start_position().row + 1,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    out
 }
 
 fn identifier_token(kind: &str) -> bool {
@@ -252,14 +382,42 @@ fn identifier_token(kind: &str) -> bool {
     )
 }
 
+fn call_target_ident(node: Node) -> Option<Node> {
+    let mut function = match node.kind() {
+        "call_expression" | "call" => node.child_by_field_name("function")?,
+        "macro_invocation" => node.child_by_field_name("macro")?,
+        "new_expression" => node.child_by_field_name("constructor")?,
+        _ => return None,
+    };
+    while function.kind() == "generic_function" {
+        function = function.child_by_field_name("function")?;
+    }
+    match function.kind() {
+        "identifier" | "type_identifier" => Some(function),
+        "field_expression" => function.child_by_field_name("field"),
+        "member_expression" => function.child_by_field_name("property"),
+        "scoped_identifier" => function.child_by_field_name("name"),
+        "attribute" => function.child_by_field_name("attribute"),
+        _ => None,
+    }
+}
+
 fn fingerprint(node: Node, src: &str, name: &str) -> (String, String) {
     let signature = declaration(node, src);
     let start = node.start_byte();
     let mut ranges = Vec::new();
+    if let Some(declared) = node.child_by_field_name("name")
+        && text(declared, src) == name
+    {
+        ranges.push((declared.start_byte(), declared.end_byte()));
+    }
     let mut stack = vec![node];
     while let Some(current) = stack.pop() {
-        if identifier_token(current.kind()) && text(current, src) == name {
-            ranges.push((current.start_byte(), current.end_byte()));
+        if let Some(target) = call_target_ident(current)
+            && identifier_token(target.kind())
+            && text(target, src) == name
+        {
+            ranges.push((target.start_byte(), target.end_byte()));
         }
         let mut cursor = current.walk();
         for child in current.children(&mut cursor) {

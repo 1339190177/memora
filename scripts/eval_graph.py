@@ -15,19 +15,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target" / "release" / "memora"
 
-# Release-vs-release baseline from PR head 32318a3, measured with
-# `target/release/memora` on the same machine as the current run.
-BASELINE = {
-    "profile": "release",
-    "commit": "32318a3",
-    "full_index_ms": 1809.03,
-    "single_file_update_ms": 248.56,
-    "impact_ms": 98.13,
-    "commit_21905dd_ms": 6016.64,
-    "diff_21905dd_ms": 6043.41,
-}
-
-
 def run(args, cwd=ROOT, check=True):
     return subprocess.run(args, cwd=cwd, check=check, text=True, capture_output=True)
 
@@ -247,7 +234,6 @@ def main() -> int:
         report["latency"] = {
             "binary": "target/release/memora",
             "profile": "release",
-            "before": BASELINE,
             "after": {
                 "full_index_ms": report["incremental"].get("full_index_ms"),
                 "single_file_update_ms": report["incremental"].get("single_file_update_ms"),

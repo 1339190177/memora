@@ -132,6 +132,8 @@ fn migrate(db: &Connection) -> Result<()> {
         ("code_symbol", "signature", "TEXT NOT NULL DEFAULT ''"),
         ("code_symbol", "body_hash", "TEXT NOT NULL DEFAULT ''"),
         ("code_call", "inference", "TEXT"),
+        ("code_call", "inferred_type", "TEXT"),
+        ("code_call", "col", "INTEGER NOT NULL DEFAULT 0"),
         ("code_call", "resolution", "TEXT"),
         ("code_call", "confidence", "REAL"),
         (
@@ -149,8 +151,41 @@ fn migrate(db: &Connection) -> Result<()> {
     }
     // Replacing a file triggers both SET NULL checks. Install only after
     // older graph schemas have acquired the two evidence columns.
+    let call_sql: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='code_call'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if !call_sql.is_empty() && !call_sql.contains("line,col") {
+        db.execute_batch(
+            "CREATE TABLE code_call_new(
+                caller INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
+                name TEXT NOT NULL, receiver TEXT NOT NULL, line INTEGER NOT NULL,
+                col INTEGER NOT NULL DEFAULT 0,
+                target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
+                inference TEXT, inferred_type TEXT, resolution TEXT, confidence REAL,
+                forwarded INTEGER REFERENCES code_file ON DELETE SET NULL,
+                declared INTEGER REFERENCES code_file ON DELETE SET NULL,
+                PRIMARY KEY(caller,name,receiver,line,col));
+             INSERT OR IGNORE INTO code_call_new(
+                caller,name,receiver,line,col,target,inference,inferred_type,resolution,confidence,forwarded,declared)
+             SELECT caller,name,receiver,line,COALESCE(col,0),target,inference,inferred_type,resolution,confidence,forwarded,declared
+             FROM code_call;
+             DROP TABLE code_call;
+             ALTER TABLE code_call_new RENAME TO code_call;
+             CREATE INDEX IF NOT EXISTS code_call_by_name ON code_call(name,caller);
+             CREATE INDEX IF NOT EXISTS code_incoming ON code_call(target);",
+        )?;
+    }
     db.execute_batch(
-        "CREATE INDEX IF NOT EXISTS code_forwarded_file ON code_call(forwarded) WHERE forwarded IS NOT NULL;
+        "CREATE TABLE IF NOT EXISTS code_impl(
+            file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
+            trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,
+            PRIMARY KEY(file,trait_name,type_name,line));
+         CREATE INDEX IF NOT EXISTS code_impl_by_trait ON code_impl(trait_name);
+         CREATE INDEX IF NOT EXISTS code_forwarded_file ON code_call(forwarded) WHERE forwarded IS NOT NULL;
          CREATE INDEX IF NOT EXISTS code_declared_file ON code_call(declared) WHERE declared IS NOT NULL;"
     )?;
     Ok(())
@@ -437,6 +472,7 @@ impl<'a> CodeIndex<'a> {
             digest,
             symbols,
             imports,
+            impls,
         } = parsed;
         #[cfg(feature = "local-model")]
         let retained = if replace {
@@ -461,6 +497,18 @@ impl<'a> CodeIndex<'a> {
             self.db.prepare_cached(
                 "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
             )?.execute(params![file, binding.local, binding.module, binding.original, binding.line as i64])?;
+        }
+        for item in impls {
+            self.db
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
+                )?
+                .execute(params![
+                    file,
+                    item.trait_name,
+                    item.type_name,
+                    item.line as i64
+                ])?;
         }
         let assigned = identity::assign_ids(path, &symbols);
         for (sym, stable) in symbols.into_iter().zip(assigned) {
@@ -525,14 +573,16 @@ impl<'a> CodeIndex<'a> {
             for site in sym.calls {
                 self.db
                     .prepare_cached(
-                        "INSERT INTO code_call(caller,name,receiver,line,inference) VALUES(?,?,?,?,?) ON CONFLICT(caller,name,receiver,line) DO NOTHING",
+                        "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type) VALUES(?,?,?,?,?,?,?) ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
                     )?
                     .execute(params![
                         id,
                         site.name,
                         site.receiver,
                         site.line as i64,
-                        site.inference
+                        site.col as i64,
+                        site.inference,
+                        site.inferred_type
                     ])?;
             }
             let mut body = String::new();
