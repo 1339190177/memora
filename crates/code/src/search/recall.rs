@@ -138,7 +138,7 @@ fn anchors(task: &str) -> (String, bool) {
 
 impl CodeIndex<'_> {
     pub(super) fn passages(&self, task: &str, query: &str, scores: &mut Scores) -> Result<bool> {
-        let lookup = self.lookup()?;
+        let lookup = self.document_lookup()?;
         let mut stmt = self.db.prepare_cached(self.passage_sql(lookup))?;
         let (anchor, precise) = anchors(task);
         let literals = clues(task, self.modules);

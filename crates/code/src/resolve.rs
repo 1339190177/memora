@@ -23,32 +23,82 @@ struct Binding {
 type Files = HashMap<PathBuf, i64>;
 // Follow a single Rust library-root import through a local path dependency.
 // Match only conventional src/module.rs or src/module/mod.rs in tracked files.
-#[derive(Default)]
-pub struct PathDeps(HashMap<PathBuf, HashMap<String, PathBuf>>);
+// Go module paths come from tracked go.mod files so root packages can resolve.
+#[derive(Clone, Default)]
+pub struct PathDeps {
+    deps: HashMap<PathBuf, HashMap<String, PathBuf>>,
+    crates: HashMap<String, PathBuf>,
+    go_modules: Vec<(PathBuf, String)>,
+}
 impl PathDeps {
     pub fn collect(&mut self, manifest: &Path, src: &str) {
+        if manifest.file_name().and_then(|s| s.to_str()) == Some("go.mod") {
+            if let Some(module) = parse_go_module(src) {
+                let dir = manifest.parent().unwrap_or(Path::new("")).to_owned();
+                self.go_modules.push((dir, module));
+            }
+            return;
+        }
         let Ok(doc) = src.parse::<toml::Table>() else {
             return;
         };
-        let Some(deps) = doc.get("dependencies").and_then(toml::Value::as_table) else {
-            return;
-        };
         let dir = manifest.parent().unwrap();
-        let paths = self.0.entry(dir.join("src/lib.rs")).or_default();
-        for (name, dep) in deps {
-            if let Some(path) = dep.get("path").and_then(toml::Value::as_str)
-                && let Some(base) = normalize(dir, path)
-            {
-                paths.insert(name.replace('-', "_"), base.join("src"));
+        if let Some(name) = doc
+            .get("package")
+            .and_then(toml::Value::as_table)
+            .and_then(|p| p.get("name"))
+            .and_then(toml::Value::as_str)
+        {
+            self.crates
+                .entry(name.replace('-', "_"))
+                .or_insert_with(|| dir.join("src"));
+        }
+        let paths = self.deps.entry(dir.join("src/lib.rs")).or_default();
+        for table in ["dependencies", "dev-dependencies"] {
+            let Some(deps) = doc.get(table).and_then(toml::Value::as_table) else {
+                continue;
+            };
+            for (name, dep) in deps {
+                if let Some(path) = dep.get("path").and_then(toml::Value::as_str)
+                    && let Some(base) = normalize(dir, path)
+                {
+                    paths.insert(name.replace('-', "_"), base.join("src"));
+                    self.crates
+                        .entry(name.replace('-', "_"))
+                        .or_insert_with(|| base.join("src"));
+                }
             }
         }
     }
+
+    fn crate_src(&self, name: &str) -> Option<&Path> {
+        self.crates.get(name).map(PathBuf::as_path)
+    }
 }
+
+fn parse_go_module(src: &str) -> Option<String> {
+    for line in src.lines() {
+        let line = line.split("//").next().unwrap_or(line).trim();
+        let Some(rest) = line.strip_prefix("module") else {
+            continue;
+        };
+        if !rest.starts_with(|c: char| c.is_whitespace()) {
+            continue;
+        }
+        let path = rest.split_whitespace().next()?.trim_matches('"');
+        if !path.is_empty() {
+            return Some(path.to_owned());
+        }
+    }
+    None
+}
+
 pub struct Resolver {
     modules: HashMap<(i64, String), Option<(i64, i64)>>,
     files: Files,
     parents: HashMap<i64, i64>,
     bindings: HashMap<i64, HashMap<String, Option<Binding>>>,
+    crates: PathDeps,
 }
 
 fn normalize(base: &Path, relative: &str) -> Option<PathBuf> {
@@ -143,13 +193,230 @@ fn javascript(files: &Files, path: &Path, module: &str) -> Option<i64> {
     one(files, candidates)
 }
 
-fn binding(files: &Files, path: &Path, module: &str, name: &str) -> Option<Binding> {
+fn slash_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn path_boundary_match(candidate: &str, suffix: &str) -> bool {
+    candidate == suffix || candidate.ends_with(&format!("/{suffix}"))
+}
+
+fn go_under(path: &Path, dir: &Path) -> bool {
+    dir.as_os_str().is_empty() || path.starts_with(dir)
+}
+
+fn go_module_for<'a>(path: &Path, modules: &'a [(PathBuf, String)]) -> Option<(&'a Path, &'a str)> {
+    let mut best: Option<(&Path, &str)> = None;
+    for (dir, module) in modules {
+        if !go_under(path, dir) {
+            continue;
+        }
+        let better = best
+            .map(|(current, _)| dir.as_os_str().len() >= current.as_os_str().len())
+            .unwrap_or(true);
+        if better {
+            best = Some((dir.as_path(), module.as_str()));
+        }
+    }
+    best
+}
+
+fn go_stdlib(import: &str, module: Option<&str>) -> bool {
+    if import == "." || import == ".." || import.starts_with("./") || import.starts_with("../") {
+        return false;
+    }
+    if let Some(module) = module
+        && (import == module || import.starts_with(&format!("{module}/")))
+    {
+        return false;
+    }
+    import
+        .split('/')
+        .next()
+        .is_some_and(|first| !first.contains('.'))
+}
+
+fn go_dir_file(files: &Files, path: &Path, dir: &Path) -> Option<i64> {
+    files
+        .iter()
+        .find(|(candidate, _)| {
+            candidate.parent().unwrap_or(Path::new("")) == dir
+                && candidate.extension().and_then(|s| s.to_str()) == Some("go")
+                && *candidate != path
+        })
+        .map(|(_, id)| *id)
+}
+
+fn go_package(
+    files: &Files,
+    path: &Path,
+    module: &str,
+    modules: &[(PathBuf, String)],
+) -> Option<i64> {
+    let import = module.trim_matches('/');
+    if import.is_empty() {
+        return None;
+    }
+    if import.starts_with("./") || import.starts_with("../") {
+        let base = path.parent().unwrap_or(Path::new(""));
+        let dir = normalize(base, import)?;
+        return go_dir_file(files, path, &dir);
+    }
+    let mapped = go_module_for(path, modules);
+    if go_stdlib(import, mapped.map(|(_, module)| module)) {
+        return None;
+    }
+    let want = mapped.and_then(|(dir, go_mod)| {
+        if import == go_mod {
+            Some(dir.to_owned())
+        } else {
+            import
+                .strip_prefix(&format!("{go_mod}/"))
+                .map(|rest| dir.join(rest))
+        }
+    });
+    let mut dirs = std::collections::BTreeSet::new();
+    for candidate in files.keys() {
+        if candidate.extension().and_then(|s| s.to_str()) != Some("go") {
+            continue;
+        }
+        let dir = candidate.parent().unwrap_or(Path::new(""));
+        if let Some(want) = &want {
+            if dir == want.as_path() {
+                dirs.insert(dir.to_owned());
+            }
+            continue;
+        }
+        let dir_path = slash_path(dir);
+        if dir_path.is_empty() {
+            continue;
+        }
+        if import == dir_path || import.ends_with(&format!("/{dir_path}")) {
+            dirs.insert(dir.to_owned());
+        }
+    }
+    if dirs.len() != 1 {
+        return None;
+    }
+    let dir = dirs.into_iter().next()?;
+    go_dir_file(files, path, &dir)
+}
+
+fn java_type(files: &Files, module: &str, name: &str, ext: &str) -> Option<i64> {
+    let mut rel = module.replace('.', "/");
+    if name != "*" {
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(name);
+    }
+    if rel.is_empty() {
+        return None;
+    }
+    let suffix = format!("{rel}.{ext}");
+    let mut matches = files
+        .iter()
+        .filter(|(candidate, _)| {
+            candidate
+                .to_str()
+                .is_some_and(|p| path_boundary_match(&p.replace('\\', "/"), &suffix))
+        })
+        .map(|(_, id)| *id)
+        .collect::<Vec<_>>();
+    matches.sort_unstable();
+    matches.dedup();
+    unique_id(&matches)
+}
+
+fn include_file(files: &Files, path: &Path, module: &str, system: bool) -> Option<i64> {
+    if system {
+        return None;
+    }
+    if let Some(parent) = path.parent()
+        && let Some(base) = normalize(parent, module)
+        && let Some(id) = files.get(&base)
+    {
+        return Some(*id);
+    }
+    let suffix = module.replace('\\', "/");
+    let mut matches = files
+        .iter()
+        .filter(|(candidate, _)| path_boundary_match(&slash_path(candidate), &suffix))
+        .map(|(_, id)| *id)
+        .collect::<Vec<_>>();
+    matches.sort_unstable();
+    matches.dedup();
+    unique_id(&matches)
+}
+
+fn unique_id(matches: &[i64]) -> Option<i64> {
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
+}
+
+fn crate_file(files: &Files, src: &Path, module_rest: &str, name: &str) -> Option<Binding> {
+    let module_binding = |file| Binding {
+        file,
+        original: "*".into(),
+    };
+    let mut base = src.to_owned();
+    if !module_rest.is_empty() {
+        for part in module_rest.split("::") {
+            if part.is_empty() {
+                return None;
+            }
+            base.push(part);
+        }
+    }
+    if name != "*"
+        && let Some(child) = one(
+            files,
+            [
+                base.join(format!("{name}.rs")),
+                base.join(name).join("mod.rs"),
+            ],
+        )
+    {
+        return Some(module_binding(child));
+    }
+    let file = if module_rest.is_empty() {
+        files
+            .get(&src.join("lib.rs"))
+            .copied()
+            .or_else(|| files.get(&src.join("main.rs")).copied())?
+    } else {
+        one(files, [base.with_extension("rs"), base.join("mod.rs")])?
+    };
+    Some(Binding {
+        file,
+        original: name.into(),
+    })
+}
+
+fn binding(
+    files: &Files,
+    path: &Path,
+    module: &str,
+    name: &str,
+    crates: &PathDeps,
+) -> Option<Binding> {
     let module_binding = |file| Binding {
         file,
         original: "*".into(),
     };
     let file = match path.extension()?.to_str()? {
         "rs" => {
+            if let Some((krate, rest)) = module.split_once("::")
+                && let Some(src) = crates.crate_src(krate)
+            {
+                return crate_file(files, src, rest, name);
+            }
+            if let Some(src) = crates.crate_src(module) {
+                return crate_file(files, src, "", name);
+            }
             let base = rust_path(path, module)?;
             if name != "*"
                 && let Some(child) = rust_file(files, path, &base.join(name))
@@ -181,6 +448,12 @@ fn binding(files: &Files, path: &Path, module: &str, name: &str) -> Option<Bindi
                 return Some(module_binding(child));
             }
             py(&base)?
+        }
+        "go" => go_package(files, path, module, &crates.go_modules)?,
+        "java" => java_type(files, module, name, "java")?,
+        "kt" | "kts" => java_type(files, module, name, "kt")?,
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => {
+            include_file(files, path, module, name == "system")?
         }
         _ => javascript(files, path, module)?,
     };
@@ -222,6 +495,7 @@ impl Resolver {
                     Path::new(row.get_ref(2)?.as_str()?),
                     module,
                     original,
+                    paths,
                 )
             };
             let target = value.as_ref().map(|b| b.file).filter(|id| *id != file);
@@ -238,7 +512,7 @@ impl Resolver {
                 continue;
             }
             let path = Path::new(row.get_ref(2)?.as_str()?);
-            if let Some(deps) = paths.0.get(path) {
+            if let Some(deps) = paths.deps.get(path) {
                 let binding = deps.get(module).and_then(|base| {
                     let manifest = files.get(&path.parent()?.parent()?.join("Cargo.toml"))?;
                     let target = rust_file(&files, path, &base.join(original))?;
@@ -270,6 +544,7 @@ impl Resolver {
             files,
             bindings,
             parents,
+            crates: paths.clone(),
         })
     }
 
@@ -357,7 +632,7 @@ impl Resolver {
                 });
             }
             let path = Path::new(path);
-            if let Some(b) = binding(&self.files, path, receiver, "*") {
+            if let Some(b) = binding(&self.files, path, receiver, "*", &self.crates) {
                 return Lookup::Bound(Target {
                     forwarded: None,
                     imported: false,
@@ -383,7 +658,7 @@ impl Resolver {
                 });
             }
             if let Some((module, owner)) = receiver.rsplit_once("::")
-                && let Some(b) = binding(&self.files, path, module, "*")
+                && let Some(b) = binding(&self.files, path, module, "*", &self.crates)
             {
                 return Lookup::Bound(Target {
                     forwarded: None,

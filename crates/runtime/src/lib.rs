@@ -100,6 +100,83 @@ impl MemoraService {
     pub fn recall(&self, request: &ContextRequest, now: i64) -> Result<Context> {
         self.context(request, now)
     }
+
+    #[cfg(feature = "code")]
+    pub fn code_def(
+        &self,
+        name: &str,
+        file: Option<&str>,
+    ) -> Result<memora_context::code::DefResult> {
+        self.engine().code_def(name, file)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_explain(
+        &self,
+        name: &str,
+        file: Option<&str>,
+    ) -> Result<memora_context::code::ExplainResult> {
+        self.engine().code_explain(name, file)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_neighbors(
+        &self,
+        name: &str,
+        file: Option<&str>,
+        relation: &str,
+        direction: &str,
+        depth: usize,
+    ) -> Result<memora_context::code::NeighborResult> {
+        self.engine()
+            .code_neighbors(name, file, relation, direction, depth)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_impact(
+        &self,
+        name: &str,
+        file: Option<&str>,
+        depth: usize,
+    ) -> Result<memora_context::code::ImpactReport> {
+        self.engine().code_impact(name, file, depth)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_commit(
+        &self,
+        rev: &str,
+    ) -> Result<(
+        memora_context::code::CommitInfo,
+        memora_context::code::ChangeSet,
+    )> {
+        self.engine().code_commit(rev)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_diff(&self, base: &str, head: &str) -> Result<memora_context::code::ChangeSet> {
+        self.engine().code_diff(base, head)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_snapshot(&self) -> Result<String> {
+        self.engine().code_snapshot()
+    }
+    #[cfg(feature = "code")]
+    pub fn code_symbols(&self, file: Option<&str>) -> Result<String> {
+        self.engine().code_symbols(file)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_edges(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+    ) -> Result<String> {
+        self.engine().code_edges(from, to, relation)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_health(&self) -> Result<memora_context::code::HealthReport> {
+        self.engine().code_health()
+    }
+    #[cfg(feature = "code")]
+    pub fn code_capabilities(&self) -> memora_context::code::Capabilities {
+        self.engine().code_capabilities()
+    }
 }
 
 /// Re-export the L0 crates so hosts can depend on runtime alone later.

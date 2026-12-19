@@ -24,7 +24,7 @@ impl CodeIndex<'_> {
         }
         let phrase = format!("\"{}\"", key.replace('"', "\"\""));
         let args = params![phrase, key, self.project];
-        let lookup = self.lookup()?;
+        let lookup = self.document_lookup()?;
         let mut names = self.db.prepare_cached(self.name_sql(lookup))?;
         let mut rows = names.query(args)?;
         let mut count = 0;

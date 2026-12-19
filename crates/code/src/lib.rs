@@ -3,17 +3,38 @@
 mod automatic;
 mod blob;
 mod chunk;
+mod diff;
+mod git;
 mod graph;
+mod identity;
+mod impact;
 mod imports;
+mod lang;
 mod modules;
 mod parse;
 mod postings;
 mod profile;
+mod provenance;
+mod query;
+mod relations;
 mod resolve;
+mod revcache;
+mod revision;
 mod search;
 mod tree;
 mod trigram;
+pub use diff::{
+    ChangeSet, EntityChange, FileChange, ProvenanceBreakdown, RiskScore, diff_root, diff_sources,
+};
+pub use git::{ChangedFile, CommitInfo, GitRepo};
+pub use identity::STABLE_ID_VERSION;
+pub use impact::{CochangeHit, ImpactReport, RouteHit};
 pub use profile::IndexTimer;
+pub use provenance::Provenance;
+pub use query::{
+    Capabilities, DefResult, ExplainResult, HealthReport, Neighbor, NeighborResult, SymbolCard,
+};
+pub use revision::{RevRelation, RevSymbol, RevisionGraph};
 pub use tree::TrackedTree;
 #[cfg(feature = "local-model")]
 mod vectors;
@@ -34,7 +55,7 @@ use std::{
 #[cfg(feature = "local-model")]
 pub use vectors::{Priority, VectorProgress, VectorQueue};
 
-#[derive(Serialize, Default)]
+#[derive(Debug, Serialize, Default)]
 pub struct Report {
     pub updated: usize,
     pub reused: usize,
@@ -53,6 +74,10 @@ pub struct Report {
     pub chunks: usize,
     pub linked_calls: usize,
     pub linked_imports: usize,
+    /// Call sites whose resolution was rewritten on this refresh.
+    pub relinked_calls: usize,
+    /// True when this refresh reused a previous project index.
+    pub incremental: bool,
 }
 #[cfg(feature = "local-model")]
 type QueryEncoder<'a> = dyn Fn(u16, &str) -> Result<memora_model::Unit> + Sync + 'a;
@@ -68,6 +93,12 @@ pub struct CodeIndex<'a> {
     refine: bool,
     #[cfg(feature = "local-model")]
     encoder: Option<&'a QueryEncoder<'a>>,
+}
+
+pub(crate) fn vendored(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .any(|part| part.as_os_str() == "vendor")
 }
 
 fn read(root: &Path, path: &str) -> Result<Option<String>> {
@@ -90,8 +121,8 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
         .filter(|s| !s.contains('\0')))
 }
 fn digest(src: &str) -> String {
-    // v5 stores receiver inference, call confidence and HTTP command evidence.
-    format!("v5:{}", blake3::hash(src.as_bytes()).to_hex())
+    // v6 stores type, implements, field and test relations plus extra languages.
+    format!("v6:{}", blake3::hash(src.as_bytes()).to_hex())
 }
 
 fn migrate(db: &Connection) -> Result<()> {
@@ -99,7 +130,12 @@ fn migrate(db: &Connection) -> Result<()> {
     // earlier parser. Other projects stay readable until their own refresh.
     for (table, column, ty) in [
         ("code_symbol", "is_test", "INTEGER NOT NULL DEFAULT 0"),
+        ("code_symbol", "stable_id", "TEXT NOT NULL DEFAULT ''"),
+        ("code_symbol", "signature", "TEXT NOT NULL DEFAULT ''"),
+        ("code_symbol", "body_hash", "TEXT NOT NULL DEFAULT ''"),
         ("code_call", "inference", "TEXT"),
+        ("code_call", "inferred_type", "TEXT"),
+        ("code_call", "col", "INTEGER NOT NULL DEFAULT 0"),
         ("code_call", "resolution", "TEXT"),
         ("code_call", "confidence", "REAL"),
         (
@@ -117,8 +153,41 @@ fn migrate(db: &Connection) -> Result<()> {
     }
     // Replacing a file triggers both SET NULL checks. Install only after
     // older graph schemas have acquired the two evidence columns.
+    let call_sql: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='code_call'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if !call_sql.is_empty() && !call_sql.contains("line,col") {
+        db.execute_batch(
+            "CREATE TABLE code_call_new(
+                caller INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
+                name TEXT NOT NULL, receiver TEXT NOT NULL, line INTEGER NOT NULL,
+                col INTEGER NOT NULL DEFAULT 0,
+                target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
+                inference TEXT, inferred_type TEXT, resolution TEXT, confidence REAL,
+                forwarded INTEGER REFERENCES code_file ON DELETE SET NULL,
+                declared INTEGER REFERENCES code_file ON DELETE SET NULL,
+                PRIMARY KEY(caller,name,receiver,line,col));
+             INSERT OR IGNORE INTO code_call_new(
+                caller,name,receiver,line,col,target,inference,inferred_type,resolution,confidence,forwarded,declared)
+             SELECT caller,name,receiver,line,COALESCE(col,0),target,inference,inferred_type,resolution,confidence,forwarded,declared
+             FROM code_call;
+             DROP TABLE code_call;
+             ALTER TABLE code_call_new RENAME TO code_call;
+             CREATE INDEX IF NOT EXISTS code_call_by_name ON code_call(name,caller);
+             CREATE INDEX IF NOT EXISTS code_incoming ON code_call(target);",
+        )?;
+    }
     db.execute_batch(
-        "CREATE INDEX IF NOT EXISTS code_forwarded_file ON code_call(forwarded) WHERE forwarded IS NOT NULL;
+        "CREATE TABLE IF NOT EXISTS code_impl(
+            file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
+            trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,
+            PRIMARY KEY(file,trait_name,type_name,line));
+         CREATE INDEX IF NOT EXISTS code_impl_by_trait ON code_impl(trait_name);
+         CREATE INDEX IF NOT EXISTS code_forwarded_file ON code_call(forwarded) WHERE forwarded IS NOT NULL;
          CREATE INDEX IF NOT EXISTS code_declared_file ON code_call(declared) WHERE declared IS NOT NULL;"
     )?;
     Ok(())
@@ -204,6 +273,9 @@ impl<'a> CodeIndex<'a> {
             )?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         let incremental = !previous.is_empty();
+        let mut body_only = incremental;
+        let mut manifest_changed = false;
+        let mut affected_names = std::collections::BTreeSet::new();
         let mut report = Report {
             skipped: tree.skipped,
             ..Report::default()
@@ -239,6 +311,34 @@ impl<'a> CodeIndex<'a> {
                         _ => unreachable!(),
                     };
                     let replace = remaining.remove(path);
+                    if replace {
+                        let old_ids = self.file_stable_ids(path)?;
+                        let old_imports = self.file_import_keys(path)?;
+                        let new_ids = identity::assign_ids(path, &parsed.symbols)
+                            .into_iter()
+                            .collect::<std::collections::BTreeSet<_>>();
+                        let new_imports = parsed
+                            .imports
+                            .iter()
+                            .map(|binding| {
+                                format!(
+                                    "{}:{}:{}:{}",
+                                    binding.local, binding.module, binding.original, binding.line
+                                )
+                            })
+                            .collect::<std::collections::BTreeSet<_>>();
+                        if old_ids != new_ids || old_imports != new_imports {
+                            body_only = false;
+                        }
+                        for name in self.file_symbol_names(path)? {
+                            affected_names.insert(name);
+                        }
+                    } else {
+                        body_only = false;
+                    }
+                    for symbol in &parsed.symbols {
+                        affected_names.insert(symbol.name.clone());
+                    }
                     let mut write = IndexTimer::start();
                     report.reused_vectors += self.replace_file(path, parsed, replace, blob)?;
                     write.lap("file.insert", 1);
@@ -263,6 +363,8 @@ impl<'a> CodeIndex<'a> {
                 report.reused += 1;
                 continue;
             }
+            body_only = false;
+            manifest_changed = true;
             if known {
                 tx.execute(
                     "DELETE FROM code_file WHERE project=? AND path=?",
@@ -276,6 +378,13 @@ impl<'a> CodeIndex<'a> {
             report.updated += 1;
         }
         for path in remaining {
+            body_only = false;
+            for name in self.file_symbol_names(path)? {
+                affected_names.insert(name);
+            }
+            if incremental {
+                report.changed_paths.push(path.to_owned());
+            }
             report.removed += tx.execute(
                 "DELETE FROM code_file WHERE project=? AND path=?",
                 params![self.project, path],
@@ -290,8 +399,27 @@ impl<'a> CodeIndex<'a> {
             for (manifest, src) in tree::cargo_manifests(root)? {
                 paths.collect(&manifest, &src);
             }
-            graph::link(&tx, self.project, &paths)?;
+            report.relinked_calls = if incremental && !manifest_changed {
+                graph::link_changed(
+                    &tx,
+                    self.project,
+                    &paths,
+                    &report.changed_paths,
+                    &affected_names,
+                    body_only,
+                )?
+            } else {
+                graph::link(&tx, self.project, &paths)?;
+                tx.query_row(
+                    "SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller
+                     JOIN code_file f ON f.id=s.file WHERE f.project=?",
+                    [self.project],
+                    |r| r.get::<_, i64>(0),
+                )? as usize
+            };
+            relations::link(&tx, self.project)?;
         }
+        report.incremental = incremental;
         timer.lap("refresh.graph", report.updated);
         progress(total, total)?;
         report.modules = self.refresh_modules(report.updated > 0 || report.removed > 0)?;
@@ -347,6 +475,7 @@ impl<'a> CodeIndex<'a> {
             digest,
             symbols,
             imports,
+            impls,
         } = parsed;
         #[cfg(feature = "local-model")]
         let retained = if replace {
@@ -372,7 +501,20 @@ impl<'a> CodeIndex<'a> {
                 "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
             )?.execute(params![file, binding.local, binding.module, binding.original, binding.line as i64])?;
         }
-        for sym in symbols {
+        for item in impls {
+            self.db
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
+                )?
+                .execute(params![
+                    file,
+                    item.trait_name,
+                    item.type_name,
+                    item.line as i64
+                ])?;
+        }
+        let assigned = identity::assign_ids(path, &symbols);
+        for (sym, stable) in symbols.into_iter().zip(assigned) {
             let doc = docs.symbols.next();
             let snippet = sym
                 .chunks
@@ -388,11 +530,11 @@ impl<'a> CodeIndex<'a> {
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,fts,project)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
                 file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
-                snippet, serde_json::to_string(&calls)?, sym.is_test, doc, self.project
+                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project
             ])?;
             let id = self.db.last_insert_rowid();
             if let [(route, tag)] = sym.http.endpoints.as_slice() {
@@ -434,15 +576,38 @@ impl<'a> CodeIndex<'a> {
             for site in sym.calls {
                 self.db
                     .prepare_cached(
-                        "INSERT INTO code_call(caller,name,receiver,line,inference) VALUES(?,?,?,?,?) ON CONFLICT(caller,name,receiver,line) DO NOTHING",
+                        "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type) VALUES(?,?,?,?,?,?,?) ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
                     )?
                     .execute(params![
                         id,
                         site.name,
                         site.receiver,
                         site.line as i64,
-                        site.inference
+                        site.col as i64,
+                        site.inference,
+                        site.inferred_type
                     ])?;
+            }
+            for (kind, sites) in [
+                ("USES_TYPE", &sym.types),
+                ("IMPLEMENTS", &sym.implements),
+                ("READS_FIELD", &sym.fields),
+                ("TESTS", &sym.tests),
+            ] {
+                for site in sites {
+                    self.db
+                        .prepare_cached(
+                            "INSERT INTO code_rel(src,kind,name,receiver,line) VALUES(?,?,?,?,?)
+                             ON CONFLICT(src,kind,name,receiver,line) DO NOTHING",
+                        )?
+                        .execute(params![
+                            id,
+                            kind,
+                            site.name,
+                            site.receiver,
+                            site.line as i64
+                        ])?;
+                }
             }
             let mut body = String::new();
             if doc.is_none()
@@ -495,5 +660,70 @@ impl<'a> CodeIndex<'a> {
         }
 
         Ok(reused)
+    }
+
+    fn file_stable_ids(&self, path: &str) -> Result<std::collections::BTreeSet<String>> {
+        let mut stmt = self.db.prepare(
+            "SELECT COALESCE(NULLIF(s.stable_id,''), s.kind || ':' || s.qualified)
+             FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=? AND f.path=?",
+        )?;
+        let ids = stmt
+            .query_map(params![self.project, path], |r| r.get(0))?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+        Ok(ids)
+    }
+
+    fn file_import_keys(&self, path: &str) -> Result<std::collections::BTreeSet<String>> {
+        let mut stmt = self.db.prepare(
+            "SELECT i.local,i.module,i.original,i.line FROM code_import i
+             JOIN code_file f ON f.id=i.file WHERE f.project=? AND f.path=?",
+        )?;
+        let keys = stmt
+            .query_map(params![self.project, path], |r| {
+                Ok(format!(
+                    "{}:{}:{}:{}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?
+                ))
+            })?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+        Ok(keys)
+    }
+
+    fn file_symbol_names(&self, path: &str) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare(
+            "SELECT s.name FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=? AND f.path=?",
+        )?;
+        let names = stmt
+            .query_map(params![self.project, path], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(names)
+    }
+
+    pub fn commit_change(&self, rev: &str) -> Result<(CommitInfo, ChangeSet)> {
+        revcache::ensure(self.db)?;
+        let repo = GitRepo::open(self.project)?;
+        let info = repo.commit(rev)?;
+        let parent = info
+            .parents
+            .first()
+            .cloned()
+            .unwrap_or_else(|| info.id.clone());
+        let set = if info.parents.is_empty() {
+            diff::diff_root(Some(self.db), &repo, &info.id)?
+        } else {
+            diff::diff_refs(Some(self.db), &repo, &parent, &info.id)?
+        };
+        Ok((info, set))
+    }
+
+    pub fn diff_change(&self, base: &str, head: &str) -> Result<ChangeSet> {
+        revcache::ensure(self.db)?;
+        let repo = GitRepo::open(self.project)?;
+        diff::diff_refs(Some(self.db), &repo, base, head)
     }
 }

@@ -1,0 +1,328 @@
+use anyhow::Result;
+use memora_code::CodeIndex;
+use rusqlite::Connection;
+use std::{fs, path::Path, process::Command};
+
+fn git(root: &Path, args: &[&str]) {
+    assert!(
+        Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn project(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Connection)> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "dev@example.com"]);
+    git(root, &["config", "user.name", "dev"]);
+    for (name, src) in files {
+        fs::create_dir_all(root.join(name).parent().unwrap())?;
+        fs::write(root.join(name), src)?;
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "base"]);
+    Ok((tmp, Connection::open_in_memory()?))
+}
+
+fn count_kind(db: &Connection, kind: &str) -> i64 {
+    db.query_row("SELECT count(*) FROM code_rel WHERE kind=?", [kind], |r| {
+        r.get(0)
+    })
+    .unwrap()
+}
+
+#[test]
+fn rust_persists_type_impl_field_and_test_edges() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        r#"
+pub struct FileChange { pub path: String }
+pub struct RiskScore { pub score: u32 }
+pub trait Scorer { fn score(&self) -> RiskScore; }
+pub struct Engine { pub last: RiskScore }
+impl Scorer for Engine {
+    fn score(&self) -> RiskScore { self.last }
+}
+pub fn score_risk(change: &FileChange) -> RiskScore {
+    let _ = change.path;
+    RiskScore { score: 1 }
+}
+#[test]
+fn test_score_risk() {
+    let change = FileChange { path: "a".into() };
+    let _ = score_risk(&change);
+}
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert!(count_kind(&db, "USES_TYPE") >= 2, "type uses missing");
+    assert!(count_kind(&db, "IMPLEMENTS") >= 1, "impl edge missing");
+    assert!(count_kind(&db, "READS_FIELD") >= 1, "field reads missing");
+    assert!(count_kind(&db, "TESTS") >= 1, "test edges missing");
+
+    let impact = index.impact("score_risk", None, 2)?;
+    assert!(
+        impact
+            .type_uses
+            .iter()
+            .any(|n| n.symbol.name == "FileChange" || n.symbol.name == "RiskScore"),
+        "{impact:?}"
+    );
+    let types = index.impact("FileChange", None, 1)?;
+    assert!(
+        types
+            .type_consumers
+            .iter()
+            .any(|n| n.symbol.name == "score_risk"),
+        "{types:?}"
+    );
+    let neighbors = index.graph_neighbors("score_risk", None, "ALL", "out", 1)?;
+    assert!(
+        neighbors
+            .neighbors
+            .iter()
+            .any(|n| n.relation == "USES_TYPE"),
+        "{neighbors:?}"
+    );
+    assert!(
+        impact
+            .type_uses
+            .iter()
+            .any(|n| n.symbol.name == "FileChange"),
+        "{impact:?}"
+    );
+    assert!(
+        impact
+            .type_uses
+            .iter()
+            .any(|n| n.symbol.name == "RiskScore"),
+        "{impact:?}"
+    );
+    let snapshot = index.snapshot_ndjson()?;
+    assert!(snapshot.contains("USES_TYPE"), "{snapshot}");
+    assert!(snapshot.contains("relation_counts"), "{snapshot}");
+    Ok(())
+}
+
+#[test]
+fn neighbors_accept_every_persisted_relation() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        "trait T {}\nstruct S;\nimpl T for S {}\nfn work(s: S) { let _ = s; }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    for relation in [
+        "CALLS",
+        "IMPORTS",
+        "USES_TYPE",
+        "IMPLEMENTS",
+        "READS_FIELD",
+        "TESTS",
+        "ALL",
+    ] {
+        let result = index.graph_neighbors("S", None, relation, "both", 1)?;
+        assert_eq!(result.definitions.len(), 1, "{relation}");
+    }
+    Ok(())
+}
+
+#[test]
+fn three_same_name_types_stay_unresolved() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("a.rs", "pub struct Item;\n"),
+        ("b.rs", "pub struct Item;\n"),
+        ("c.rs", "pub struct Item;\n"),
+        ("use.rs", "pub fn work(item: Item) { let _ = item; }\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let unresolved: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel WHERE kind='USES_TYPE' AND name='Item' AND target IS NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(unresolved >= 1, "3-way Item tie was resolved");
+    Ok(())
+}
+
+#[test]
+fn tests_deletion_stays_inside_the_current_project() -> Result<()> {
+    let (tmp_a, db) = project(&[(
+        "lib.rs",
+        "fn work() {}\n#[test]\nfn test_work() { work(); }\n",
+    )])?;
+    let root_a = tmp_a.path().canonicalize()?;
+    let index_a = CodeIndex::new(&db, root_a.to_str().unwrap());
+    index_a.refresh()?;
+    let before: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         JOIN code_file f ON f.id=s.file WHERE r.kind='TESTS' AND r.receiver='call' AND f.project=?",
+        [root_a.to_str().unwrap()],
+        |r| r.get(0),
+    )?;
+    assert!(before >= 1, "project A missing call TESTS");
+
+    let tmp_b = tempfile::tempdir()?;
+    let root_b = tmp_b.path();
+    git(root_b, &["init", "-q"]);
+    git(root_b, &["config", "user.email", "dev@example.com"]);
+    git(root_b, &["config", "user.name", "dev"]);
+    fs::write(
+        root_b.join("lib.rs"),
+        "fn other() {}\n#[test]\nfn test_other() { other(); }\n",
+    )?;
+    git(root_b, &["add", "."]);
+    git(root_b, &["commit", "-q", "-m", "base"]);
+    let root_b = root_b.canonicalize()?;
+    let index_b = CodeIndex::new(&db, root_b.to_str().unwrap());
+    index_b.refresh()?;
+    index_a.refresh()?;
+    let kept: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         JOIN code_file f ON f.id=s.file WHERE r.kind='TESTS' AND r.receiver='call' AND f.project=?",
+        [root_b.to_str().unwrap()],
+        |r| r.get(0),
+    )?;
+    assert!(kept >= 1, "refreshing project A deleted project B TESTS");
+    Ok(())
+}
+
+#[test]
+fn go_implicit_interfaces_stay_in_go_and_span_package_files() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "pkg/speak.go",
+            "package pkg\n\ntype Speaker interface {\n\tSpeak()\n}\n",
+        ),
+        (
+            "pkg/dog.go",
+            "package pkg\n\ntype Dog struct{}\n\nfunc (d Dog) Speak() {}\n",
+        ),
+        (
+            "Other.java",
+            "interface Speaker { void Speak(); }\nclass Dog { void Speak() {} }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let go_impl: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r
+         JOIN code_symbol s ON s.id=r.src JOIN code_file f ON f.id=s.file
+         JOIN code_symbol t ON t.id=r.target
+         WHERE r.kind='IMPLEMENTS' AND r.receiver='implicit'
+           AND f.path='pkg/dog.go' AND s.name='Dog' AND t.name='Speaker'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(go_impl, 1, "Go Dog should implement Speaker across files");
+    let java_impl: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r
+         JOIN code_symbol s ON s.id=r.src JOIN code_file f ON f.id=s.file
+         WHERE r.kind='IMPLEMENTS' AND r.receiver='implicit' AND f.path='Other.java'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        java_impl, 0,
+        "Java types must not get Go implicit IMPLEMENTS"
+    );
+
+    fs::write(
+        root.join("pkg/dog.go"),
+        "package pkg\n\ntype Dog struct{}\n\nfunc (d Dog) Sit() {}\n",
+    )?;
+    index.refresh()?;
+    let stale: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r
+         JOIN code_symbol s ON s.id=r.src JOIN code_file f ON f.id=s.file
+         WHERE r.kind='IMPLEMENTS' AND r.receiver='implicit' AND f.path='pkg/dog.go'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(stale, 0, "stale implicit IMPLEMENTS remained after reindex");
+    Ok(())
+}
+
+#[test]
+fn same_line_semantic_edges_keep_distinct_targets() -> Result<()> {
+    let graph = memora_code::RevisionGraph::from_sources(
+        "t",
+        &[(
+            "lib.rs",
+            "struct FileChange;\nstruct RiskScore;\nfn work(a: FileChange, b: RiskScore) {}\n",
+        )],
+    )?;
+    let targets: Vec<_> = graph
+        .relations
+        .iter()
+        .filter(|r| r.kind == "USES_TYPE" && r.from_id.contains("work"))
+        .map(|r| r.to_id.clone())
+        .collect();
+    assert!(
+        targets.iter().any(|id| id.contains("FileChange")),
+        "{targets:?}"
+    );
+    assert!(
+        targets.iter().any(|id| id.contains("RiskScore")),
+        "{targets:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn generic_arguments_and_field_writes_and_test_names() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        r#"
+pub struct FileChange { pub path: String }
+pub fn hold(items: Vec<FileChange>) { let _ = items; }
+pub fn write(change: &mut FileChange) { change.path = "x".into(); }
+pub fn read(change: &FileChange) { let _ = change.path.len(); }
+pub fn Latest() {}
+pub fn Tester() {}
+#[test]
+fn test_hold() { hold(Vec::new()); }
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let hold = index.graph_neighbors("hold", None, "USES_TYPE", "out", 1)?;
+    assert!(
+        hold.neighbors.iter().any(|n| n.symbol.name == "FileChange"),
+        "{hold:?}"
+    );
+    let writes: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         WHERE r.kind='READS_FIELD' AND s.name='write' AND r.name='path'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(writes, 0, "assignment LHS should not count as READS_FIELD");
+    let reads: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         WHERE r.kind='READS_FIELD' AND s.name='read' AND r.name='path'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(reads >= 1, "field read missing");
+    for name in ["Latest", "Tester"] {
+        let is_test: i64 = db.query_row(
+            "SELECT is_test FROM code_symbol WHERE name=?",
+            [name],
+            |r| r.get(0),
+        )?;
+        assert_eq!(is_test, 0, "{name} misclassified as a test");
+    }
+    Ok(())
+}

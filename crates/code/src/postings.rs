@@ -62,8 +62,12 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
                 ON code_symbol(project, coalesce(fts,id));
             CREATE INDEX IF NOT EXISTS code_passage_scope
                 ON code_chunk(project, coalesce(fts,id));
-            CREATE INDEX IF NOT EXISTS code_symbol_project ON code_symbol(project, fts);
-            CREATE INDEX IF NOT EXISTS code_chunk_project ON code_chunk(project, fts);
+            DROP INDEX IF EXISTS code_symbol_project;
+            DROP INDEX IF EXISTS code_chunk_project;
+            CREATE INDEX IF NOT EXISTS code_symbol_foreign
+                ON code_symbol(project) WHERE fts IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS code_chunk_foreign
+                ON code_chunk(project) WHERE fts IS NOT NULL;
         ",
         )?;
     }
@@ -145,7 +149,7 @@ impl CodeIndex<'_> {
     // symbol and chunk still owns its document. Deleting the donor tree leaves
     // the remaining checkout holding foreign fts pointers, so that case stays
     // on the mapped or scoped path.
-    pub(super) fn lookup(&self) -> Result<Lookup> {
+    pub(super) fn document_lookup(&self) -> Result<Lookup> {
         if self.owns_documents()? {
             Ok(Lookup::Local)
         } else if self.has_column("code_symbol", "project")?
