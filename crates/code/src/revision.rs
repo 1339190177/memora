@@ -213,6 +213,8 @@ impl RevisionGraph {
                         resolution: "unresolved".into(),
                         confidence: 0.0,
                         provenance: Provenance::Ambiguous,
+                        call_name: site.name.clone(),
+                        call_receiver: site.receiver.clone(),
                     });
                 }
             }
