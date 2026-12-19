@@ -115,6 +115,12 @@ fn cloud_clone_pushes_and_local_clone_resumes() -> Result<()> {
     let resume = local_service.handoff_resume(&pulled.handoff.portable_id, 230)?;
     assert!(resume.brief.contains("Finish the local resume path"));
     assert_eq!(
+        resume.context_pack.schema_version,
+        "memora.handoff-context/v1"
+    );
+    assert_eq!(resume.context_pack.handoff_id, pulled.handoff.portable_id);
+    assert!(resume.context_pack.sections.contains(&"workspace"));
+    assert_eq!(
         resume.workspace.status,
         memora_runtime::handoff::FreshnessStatus::Aligned
     );

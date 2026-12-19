@@ -31,6 +31,7 @@ local:  memora handoff pull / import
 3. `push` 把 envelope 写到 `refs/memora/handoffs/<portable-id>` 并推到 `origin`。
 4. 本地 `pull` 或 `import` 校验 schema、digest、secret 和路径后，幂等写入本地 SQLite。
 5. `resume` / `accept` 对照本地分支、HEAD 和 `changed_files` 报告 behind / diverged / dirty，并装配可交给 Cursor、Codex 或 Claude Code 的 brief。
+   Runtime 响应同时包含 `memora.handoff-context/v1` 结构化 Context Pack 摘要，列出任务、决策、待办、工作区状态、选中的本地 Memory ID、预算和警告。
 
 ## 使用约束
 
@@ -42,3 +43,5 @@ local:  memora handoff pull / import
 CLI：`memora handoff create|list|show|export|import|push|pull|accept|consume|cancel|resume`
 
 MCP：`session_handoff.create|list|get|accept|consume|cancel|export|import|pull|resume`
+
+`session_handoff.resume` 和 `session_handoff.accept` 返回的 `context_pack` 是当前本地恢复快照。它不包含凭据、原始 transcript 或运行时 token。Context Pack 目前随响应生成，后续版本会增加持久化版本和分页读取。

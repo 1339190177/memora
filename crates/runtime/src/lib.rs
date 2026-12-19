@@ -47,7 +47,7 @@ use memora_memory::MemoryStore;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 
-pub use handoff_ops::{ResumePack, TransferReport};
+pub use handoff_ops::{ResumeContextPack, ResumePack, TransferReport};
 
 /// Unified host entry for a project-bound memory store and context engine.
 ///

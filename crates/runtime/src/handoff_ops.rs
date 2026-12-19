@@ -14,7 +14,32 @@ pub struct ResumePack {
     pub handoff: Handoff,
     pub workspace: WorkspaceReport,
     pub memory_context: Option<Context>,
+    pub context_pack: ResumeContextPack,
     pub brief: String,
+}
+
+/// Structured, bounded handoff context returned to a successor runtime.
+///
+/// This is deliberately assembled at resume time. It contains a stable
+/// handoff reference and the selected local context summary, while credentials,
+/// raw transcripts, and runtime state remain outside the pack.
+#[derive(Clone, Debug, Serialize)]
+pub struct ResumeContextPack {
+    pub schema_version: &'static str,
+    pub handoff_id: String,
+    pub source_content_hash: String,
+    pub sections: Vec<&'static str>,
+    pub objective: String,
+    pub summary: String,
+    pub decisions: Vec<String>,
+    pub pending_steps: Vec<String>,
+    pub blockers: Vec<String>,
+    pub changed_files: Vec<String>,
+    pub artifact_refs: Vec<String>,
+    pub workspace_status: memora_handoff::FreshnessStatus,
+    pub memory_selected: Vec<i64>,
+    pub budget_bytes: usize,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -197,16 +222,58 @@ impl MemoraService {
         let workspace = inspect_workspace(&self.workspace(), &handoff)?;
         let mut request = ContextRequest::new(&handoff.objective, 4096);
         request.files = handoff.changed_files.clone();
-        let memory_context = self.recall(&request, now).ok();
+        let mut warnings = Vec::new();
+        let memory_context = match self.recall(&request, now) {
+            Ok(context) => Some(context),
+            Err(error) => {
+                warnings.push(format!("memory context unavailable: {error}"));
+                None
+            }
+        };
         let memory_text = memory_context
             .as_ref()
             .map(|context| context.text.as_str())
             .unwrap_or("");
         let brief = render_brief(&handoff, &workspace, memory_text);
+        let memory_selected = memory_context
+            .as_ref()
+            .map(|context| context.selected.clone())
+            .unwrap_or_default();
+        let context_pack = ResumeContextPack {
+            schema_version: "memora.handoff-context/v1",
+            handoff_id: handoff.portable_id.clone(),
+            source_content_hash: handoff.content_hash.clone(),
+            sections: vec![
+                "task",
+                "progress",
+                "decisions",
+                "workspace",
+                "memory_context",
+                "safety",
+            ],
+            objective: handoff.objective.clone(),
+            summary: handoff.summary.clone(),
+            decisions: handoff.decisions.clone(),
+            pending_steps: handoff.pending_steps.clone(),
+            blockers: handoff.blockers.clone(),
+            changed_files: handoff.changed_files.clone(),
+            artifact_refs: handoff.artifact_refs.clone(),
+            workspace_status: workspace.status,
+            memory_selected,
+            budget_bytes: request.budget,
+            warnings: {
+                let mut warnings = warnings;
+                if workspace.status != memora_handoff::FreshnessStatus::Aligned {
+                    warnings.extend(workspace.notes.iter().cloned());
+                }
+                warnings
+            },
+        };
         Ok(ResumePack {
             handoff,
             workspace,
             memory_context,
+            context_pack,
             brief,
         })
     }
