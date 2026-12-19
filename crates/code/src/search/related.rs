@@ -126,8 +126,17 @@ impl CodeIndex<'_> {
             let mut tokens = parts.split_whitespace().peekable();
             tokens.peek().is_some() && tokens.all(|w| words.split_whitespace().any(|q| q == w))
         };
+        // As in resolve::lookup, a default import binds the named export in
+        // the target module. Resolve only outbound edges and reject missing,
+        // ambiguous or forwarded bindings. Reverse edges still need "default".
         let mut edges = self.db.prepare_cached(
-            "SELECT a.path,b.path,i.local,i.original,i.file,i.target,a.digest,b.digest
+            "SELECT a.path,b.path,i.local,
+                    CASE WHEN i.file=?1 AND i.original='default' THEN (
+                        SELECT min(d.original) FROM code_import d
+                        WHERE d.file=i.target AND d.local='default'
+                        HAVING min(d.original)=max(d.original) AND max(d.module)=''
+                    ) ELSE i.original END,
+                    i.file,i.target,a.digest,b.digest
              FROM code_import i
              JOIN code_file a ON a.id=i.file JOIN code_file b ON b.id=i.target
              WHERE (i.file=?1 OR i.target=?1) AND i.file!=i.target AND a.project=?2 AND b.project=?2
@@ -151,7 +160,9 @@ impl CodeIndex<'_> {
         let mut rows = edges.query(params![file, self.project])?;
         while let Some(r) = rows.next()? {
             let local = r.get_ref(2)?.as_str()?;
-            let original = r.get_ref(3)?.as_str()?;
+            let Some(original) = r.get_ref(3)?.as_str_or_null()? else {
+                continue;
+            };
             if !relevant(local) && !relevant(original) {
                 continue;
             }
@@ -210,6 +221,55 @@ impl CodeIndex<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_import_follows_the_unique_export_under_its_real_name() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        std::fs::write(
+            root.join("Drawer.ts"),
+            "import resize from './scale'; export function draw(){ resize(); }",
+        )?;
+        std::fs::write(root.join("scale.ts"), "export default function stretch(){}")?;
+        for args in [["init", "-q"], ["add", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        assert_eq!(index.refresh()?.linked_calls, 1);
+        let (seed, file, target, module): (i64, i64, i64, i64) = db.query_row(
+            "SELECT s.id,s.file,t.id,t.file FROM code_call c
+             JOIN code_symbol s ON s.id=c.caller JOIN code_symbol t ON t.id=c.target
+             WHERE s.name='draw' AND t.name='stretch'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let finds = |task: &str| -> Result<bool> {
+            let mut scores = Scores::new();
+            scores.entry(seed).or_default().file = Some(file);
+            let mut ranked = vec![(1., seed)];
+            let mut verified = Verified::new(["Drawer.ts".into(), "scale.ts".into()].into());
+            index.related_implementation(task, &mut ranked, &mut scores, &mut verified)?;
+            Ok(ranked.iter().any(|x| x.1 == target))
+        };
+        assert!(finds("how does the drawer resize?")?);
+        assert!(finds("how does the drawer stretch?")?);
+        assert!(!finds("how does the drawer close?")?);
+        db.execute(
+            "INSERT INTO code_import VALUES(?,'default','','other',2,NULL)",
+            [module],
+        )?;
+        assert!(!finds("how does the drawer resize?")?);
+        db.execute("DELETE FROM code_import WHERE local='default'", [])?;
+        assert!(!finds("how does the drawer resize?")?);
+        Ok(())
+    }
 
     #[test]
     fn one_hop_requires_query_evidence_and_two_fresh_endpoints() -> Result<()> {
