@@ -38,6 +38,11 @@ pub fn language(path: &str) -> &'static str {
         Some("py") => "python",
         Some("ts" | "mts" | "cts" | "tsx") => "typescript",
         Some("js" | "jsx" | "mjs" | "cjs") => "javascript",
+        Some("go") => "go",
+        Some("java") => "java",
+        Some("kt" | "kts") => "kotlin",
+        Some("c" | "h") => "c",
+        Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp") => "cpp",
         _ => "unknown",
     }
 }

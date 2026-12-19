@@ -143,6 +143,94 @@ fn javascript(files: &Files, path: &Path, module: &str) -> Option<i64> {
     one(files, candidates)
 }
 
+fn go_package(files: &Files, path: &Path, module: &str) -> Option<i64> {
+    let last = module.rsplit('/').next().unwrap_or(module);
+    if last.is_empty() {
+        return None;
+    }
+    let mut matches = Vec::new();
+    for (candidate, id) in files {
+        if candidate.extension().and_then(|s| s.to_str()) != Some("go") {
+            continue;
+        }
+        let dir = candidate.parent().unwrap_or(Path::new(""));
+        if (dir.file_name().and_then(|s| s.to_str()) == Some(last)
+            || candidate.file_stem().and_then(|s| s.to_str()) == Some(last))
+            && candidate != path
+        {
+            matches.push(*id);
+        }
+    }
+    matches.sort_unstable();
+    matches.dedup();
+    (matches.len() == 1).then_some(matches[0]).or_else(|| {
+        // Same-package files share a directory; pick any other file in a unique matching dir.
+        let mut dirs = std::collections::BTreeSet::new();
+        for candidate in files.keys() {
+            if candidate.extension().and_then(|s| s.to_str()) != Some("go") {
+                continue;
+            }
+            let dir = candidate.parent().unwrap_or(Path::new(""));
+            if dir.file_name().and_then(|s| s.to_str()) == Some(last) {
+                dirs.insert(dir.to_owned());
+            }
+        }
+        if dirs.len() != 1 {
+            return None;
+        }
+        let dir = dirs.into_iter().next()?;
+        files
+            .iter()
+            .find(|(candidate, _)| {
+                candidate.parent() == Some(dir.as_path())
+                    && candidate.extension().and_then(|s| s.to_str()) == Some("go")
+                    && *candidate != path
+            })
+            .map(|(_, id)| *id)
+    })
+}
+
+fn java_type(files: &Files, module: &str, name: &str, ext: &str) -> Option<i64> {
+    let mut rel = module.replace('.', "/");
+    if name != "*" {
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(name);
+    }
+    let suffix = format!("{rel}.{ext}");
+    let mut matches = files
+        .iter()
+        .filter(|(candidate, _)| {
+            candidate
+                .to_str()
+                .is_some_and(|p| p.ends_with(&suffix) || p.ends_with(&format!("{name}.{ext}")))
+        })
+        .map(|(_, id)| *id)
+        .collect::<Vec<_>>();
+    matches.sort_unstable();
+    matches.dedup();
+    (matches.len() == 1).then_some(matches[0])
+}
+
+fn include_file(files: &Files, path: &Path, module: &str) -> Option<i64> {
+    if let Some(parent) = path.parent()
+        && let Some(base) = normalize(parent, module)
+        && let Some(id) = files.get(&base)
+    {
+        return Some(*id);
+    }
+    let name = Path::new(module).file_name()?;
+    let mut matches = files
+        .iter()
+        .filter(|(candidate, _)| candidate.file_name() == Some(name))
+        .map(|(_, id)| *id)
+        .collect::<Vec<_>>();
+    matches.sort_unstable();
+    matches.dedup();
+    (matches.len() == 1).then_some(matches[0])
+}
+
 fn binding(files: &Files, path: &Path, module: &str, name: &str) -> Option<Binding> {
     let module_binding = |file| Binding {
         file,
@@ -181,6 +269,12 @@ fn binding(files: &Files, path: &Path, module: &str, name: &str) -> Option<Bindi
                 return Some(module_binding(child));
             }
             py(&base)?
+        }
+        "go" => go_package(files, path, module)?,
+        "java" => java_type(files, module, name, "java")?,
+        "kt" | "kts" => java_type(files, module, name, "kt")?,
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => {
+            include_file(files, path, module)?
         }
         _ => javascript(files, path, module)?,
     };

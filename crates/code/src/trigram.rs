@@ -125,8 +125,8 @@ pub(crate) fn legacy(data: &[u8], key: &[u8]) -> BTreeMap<usize, Vec<usize>> {
 fn all_phases_and_unicode_use_byte_positions() {
     for phase in 0..STRIDE {
         let body = format!("{}你好SpecialValue", "x".repeat(phase));
-        let (symbols, imports) = crate::parse::extract(
-            crate::parse::grammar(std::path::Path::new("a.rs")).unwrap(),
+        let (symbols, imports) = crate::parse::extract_path(
+            std::path::Path::new("a.rs"),
             &format!("fn demo() {{ let s=\"{body}\"; }}"),
         )
         .unwrap();

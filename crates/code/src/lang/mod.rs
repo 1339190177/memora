@@ -1,0 +1,331 @@
+//! Language family dispatch and shared tree-sitter helpers. `parse.rs` keeps
+//! the public extract API; each family owns definition, call, import and
+//! semantic-edge rules so new grammars do not grow a single match arm.
+use crate::graph::Site;
+use std::path::Path;
+use tree_sitter::{Language, Node};
+
+pub mod c;
+pub mod cpp;
+pub mod go;
+pub mod java;
+pub mod kotlin;
+pub mod semantic;
+mod walk;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Family {
+    Rust,
+    JavaScript,
+    TypeScript,
+    Python,
+    Go,
+    Java,
+    Kotlin,
+    C,
+    Cpp,
+}
+
+impl Family {
+    pub fn of(path: &Path) -> Option<Self> {
+        Some(match path.extension()?.to_str()? {
+            "rs" => Self::Rust,
+            "js" | "jsx" | "cjs" | "mjs" => Self::JavaScript,
+            "ts" | "mts" | "cts" | "tsx" => Self::TypeScript,
+            "py" => Self::Python,
+            "go" => Self::Go,
+            "java" => Self::Java,
+            "kt" | "kts" => Self::Kotlin,
+            "c" | "h" => Self::C,
+            "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => Self::Cpp,
+            _ => return None,
+        })
+    }
+
+    pub fn id(self) -> u8 {
+        match self {
+            Self::Rust => 1,
+            Self::Python => 2,
+            Self::JavaScript | Self::TypeScript => 3,
+            Self::Go => 4,
+            Self::Java => 5,
+            Self::Kotlin => 6,
+            Self::C => 7,
+            Self::Cpp => 8,
+        }
+    }
+
+    pub fn legacy(self) -> bool {
+        matches!(
+            self,
+            Self::Rust | Self::JavaScript | Self::TypeScript | Self::Python
+        )
+    }
+}
+
+pub fn grammar(path: &Path) -> Option<Language> {
+    Some(match Family::of(path)? {
+        Family::Rust => tree_sitter_rust::LANGUAGE.into(),
+        Family::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
+        Family::TypeScript if path.extension().and_then(|s| s.to_str()) == Some("tsx") => {
+            tree_sitter_typescript::LANGUAGE_TSX.into()
+        }
+        Family::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        Family::Python => tree_sitter_python::LANGUAGE.into(),
+        Family::Go => tree_sitter_go::LANGUAGE.into(),
+        Family::Java => tree_sitter_java::LANGUAGE.into(),
+        Family::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
+        Family::C => tree_sitter_c::LANGUAGE.into(),
+        Family::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+    })
+}
+
+pub fn text<'a>(node: Node, src: &'a str) -> &'a str {
+    &src[node.byte_range()]
+}
+
+pub fn field<'a>(node: Node, key: &str, src: &'a str) -> Option<&'a str> {
+    node.child_by_field_name(key).map(|n| text(n, src))
+}
+
+pub fn ident_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 180
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+}
+
+pub fn simple_receiver(receiver: &str, sep: &str) -> bool {
+    receiver.split(sep).all(ident_ok)
+}
+
+pub fn site(name: &str, receiver: &str, line: usize) -> Option<Site> {
+    if name.len() > 180 || receiver.len() > 180 || name.is_empty() {
+        return None;
+    }
+    Some(Site {
+        inference: None,
+        name: name.into(),
+        receiver: receiver.into(),
+        line,
+    })
+}
+
+pub fn line(node: Node) -> usize {
+    node.start_position().row + 1
+}
+
+/// Walk pointer, reference, generic and qualified type nodes down to a name.
+pub fn type_name(mut node: Node, src: &str) -> Option<String> {
+    for _ in 0..12 {
+        match node.kind() {
+            "pointer_type" | "reference_type" | "array_type" | "slice_type" | "channel_type"
+            | "parenthesized_type" | "nullable_type" | "optional_type" | "generic_type"
+            | "parameterized_type" | "user_type" | "type_arguments" => {
+                node = node
+                    .child_by_field_name("type")
+                    .or_else(|| node.child_by_field_name("name"))
+                    .or_else(|| node.named_child(0))?;
+            }
+            "scoped_type_identifier"
+            | "scoped_identifier"
+            | "qualified_identifier"
+            | "qualified_type"
+            | "dotted_identifier" => {
+                let raw = text(node, src);
+                let name = raw.rsplit([':', '.']).find(|p| !p.is_empty())?;
+                return ident_ok(name).then(|| name.to_owned());
+            }
+            "type_identifier"
+            | "identifier"
+            | "simple_identifier"
+            | "field_identifier"
+            | "primitive_type"
+            | "predefined_type"
+            | "integral_type"
+            | "floating_point_type" => {
+                let name = text(node, src);
+                return ident_ok(name).then(|| name.to_owned());
+            }
+            _ => {
+                if let Some(child) = node.child_by_field_name("name") {
+                    node = child;
+                    continue;
+                }
+                let name = text(node, src);
+                if ident_ok(name) {
+                    return Some(name.to_owned());
+                }
+                node = node.named_child(0)?;
+            }
+        }
+    }
+    None
+}
+
+pub fn primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "bool"
+            | "boolean"
+            | "byte"
+            | "char"
+            | "double"
+            | "float"
+            | "int"
+            | "long"
+            | "short"
+            | "void"
+            | "string"
+            | "str"
+            | "String"
+            | "number"
+            | "any"
+            | "unknown"
+            | "never"
+            | "object"
+            | "undefined"
+            | "null"
+            | "None"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "f32"
+            | "f64"
+            | "usize"
+            | "int8"
+            | "int16"
+            | "int32"
+            | "int64"
+            | "uint"
+            | "uint8"
+            | "uint16"
+            | "uint32"
+            | "uint64"
+            | "uintptr"
+            | "float32"
+            | "float64"
+            | "complex64"
+            | "complex128"
+            | "rune"
+            | "error"
+            | "Self"
+            | "self"
+            | "this"
+            | "auto"
+            | "size_t"
+            | "ssize_t"
+            | "int8_t"
+            | "int16_t"
+            | "int32_t"
+            | "int64_t"
+            | "uint8_t"
+            | "uint16_t"
+            | "uint32_t"
+            | "uint64_t"
+            | "Unit"
+            | "Any"
+            | "Nothing"
+    )
+}
+
+pub fn docs_before<'a>(node: Node, src: &'a str) -> &'a str {
+    let mut start = node;
+    while let Some(prev) = start.prev_named_sibling() {
+        if !matches!(
+            prev.kind(),
+            "comment" | "line_comment" | "block_comment" | "multiline_comment"
+        ) || prev.end_position().row + 1 < start.start_position().row
+        {
+            break;
+        }
+        start = prev;
+    }
+    src[start.start_byte()..node.start_byte()].trim()
+}
+
+pub fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (String, String) {
+    let raw = text(node, src);
+    let signature = declaration(node, src);
+    let start = node.start_byte();
+    let rel = name_node.start_byte().saturating_sub(start);
+    let mut masked = raw.to_owned();
+    if rel + name.len() <= masked.len() && masked.get(rel..rel + name.len()) == Some(name) {
+        masked.replace_range(rel..rel + name.len(), "_");
+    }
+    (
+        signature,
+        blake3::hash(masked.as_bytes()).to_hex().to_string(),
+    )
+}
+
+fn body_node(node: Node) -> Option<Node> {
+    if let Some(body) = node.child_by_field_name("body") {
+        return Some(body);
+    }
+    if node.kind() == "variable_declarator"
+        && let Some(value) = node.child_by_field_name("value")
+    {
+        return value.child_by_field_name("body");
+    }
+    None
+}
+
+pub fn declaration(node: Node, src: &str) -> String {
+    let raw = text(node, src);
+    let header = if let Some(body) = body_node(node) {
+        src[node.start_byte()..body.start_byte()].trim()
+    } else {
+        raw.trim().trim_end_matches(';').trim()
+    };
+    header.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn declarator_name<'a>(node: Node<'a>, src: &'a str) -> Option<(Node<'a>, &'a str)> {
+    let mut current = node;
+    for _ in 0..8 {
+        match current.kind() {
+            "identifier" | "field_identifier" | "type_identifier" | "simple_identifier" => {
+                return Some((current, text(current, src)));
+            }
+            "qualified_identifier" | "scoped_identifier" | "destructor_name" => {
+                if let Some(name) = current.child_by_field_name("name") {
+                    current = name;
+                    continue;
+                }
+                current = current.named_child(current.named_child_count().saturating_sub(1))?;
+            }
+            _ => {
+                current = current
+                    .child_by_field_name("declarator")
+                    .or_else(|| current.child_by_field_name("name"))
+                    .or_else(|| current.named_child(0))?;
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_new(
+    family: Family,
+    root: Node,
+    src: &str,
+) -> (Vec<crate::parse::Symbol>, Vec<crate::imports::Import>) {
+    match family {
+        Family::Go => go::extract(root, src),
+        Family::Java => java::extract(root, src),
+        Family::Kotlin => kotlin::extract(root, src),
+        Family::C => c::extract(root, src),
+        Family::Cpp => cpp::extract(root, src),
+        _ => (Vec::new(), Vec::new()),
+    }
+}

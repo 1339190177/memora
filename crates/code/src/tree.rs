@@ -223,8 +223,7 @@ impl TrackedTree {
                 timer.lap("file.blob_hit", 1);
                 return Ok(Change::Cached(id));
             }
-            let language = parse::grammar(Path::new(path)).context("unsupported tracked source")?;
-            let (symbols, imports) = parse::extract(language, &src)?;
+            let (symbols, imports) = parse::extract_path(Path::new(path), &src)?;
             timer.lap("file.parse", 1);
             Ok(Change::Updated(
                 key,

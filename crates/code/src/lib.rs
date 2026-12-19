@@ -9,12 +9,14 @@ mod graph;
 mod identity;
 mod impact;
 mod imports;
+mod lang;
 mod modules;
 mod parse;
 mod postings;
 mod profile;
 mod provenance;
 mod query;
+mod relations;
 mod resolve;
 mod revision;
 mod search;
@@ -110,8 +112,8 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
         .filter(|s| !s.contains('\0')))
 }
 fn digest(src: &str) -> String {
-    // v5 stores receiver inference, call confidence and HTTP command evidence.
-    format!("v5:{}", blake3::hash(src.as_bytes()).to_hex())
+    // v6 stores type, implements, field and test relations plus extra languages.
+    format!("v6:{}", blake3::hash(src.as_bytes()).to_hex())
 }
 
 fn migrate(db: &Connection) -> Result<()> {
@@ -373,6 +375,7 @@ impl<'a> CodeIndex<'a> {
                     |r| r.get::<_, i64>(0),
                 )? as usize
             };
+            relations::link(&tx, self.project)?;
         }
         report.incremental = incremental;
         timer.lap("refresh.graph", report.updated);
@@ -527,6 +530,27 @@ impl<'a> CodeIndex<'a> {
                         site.line as i64,
                         site.inference
                     ])?;
+            }
+            for (kind, sites) in [
+                ("USES_TYPE", &sym.types),
+                ("IMPLEMENTS", &sym.implements),
+                ("READS_FIELD", &sym.fields),
+                ("TESTS", &sym.tests),
+            ] {
+                for site in sites {
+                    self.db
+                        .prepare_cached(
+                            "INSERT INTO code_rel(src,kind,name,receiver,line) VALUES(?,?,?,?,?)
+                             ON CONFLICT(src,kind,name,receiver,line) DO NOTHING",
+                        )?
+                        .execute(params![
+                            id,
+                            kind,
+                            site.name,
+                            site.receiver,
+                            site.line as i64
+                        ])?;
+                }
             }
             let mut body = String::new();
             if doc.is_none()

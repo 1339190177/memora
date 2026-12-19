@@ -70,7 +70,7 @@ flowchart TB
 
 ## 修订图、语义 diff 与影响分析
 
-`GitRepo` 只读提交、父提交、路径 diff、任意 ref 上的 blob 和共变历史。`compound-v1` 符号 ID 在换行和函数体编辑后保持不变。`commit` 与 `diff` 在内存中解析两个修订的 blob，输出实体级 `ChangeSet`。`impact` 沿已解析调用、导入、HTTP 路由、测试和同文件兄弟符号扩展，默认深度 2，并给出图支持的 `dependents_count` 与风险分。`snapshot` 导出 `file`、`external`、`symbol` 和 `relation` NDJSON。单文件且仅函数体变化时，刷新只重解析该文件并重连受影响边。夹具与真实仓库评测见 [semantic-diff.md](../../eval/graph/semantic-diff.md) 和 `python3 scripts/eval_graph.py`。
+`GitRepo` 只读提交、父提交、路径 diff、任意 ref 上的 blob 和共变历史。`compound-v1` 符号 ID 在换行和函数体编辑后保持不变。`commit` 与 `diff` 在内存中解析两个修订的 blob，输出实体级 `ChangeSet`。解析覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++。索引持久化 `CALLS`、`IMPORTS`、`USES_TYPE`、`IMPLEMENTS`、`READS_FIELD` 和 `TESTS`。`neighbors --relation` 接受上述类型以及 `ALL`。`impact` 沿已解析调用、导入、类型消费、实现者、字段读取、HTTP 路由、测试和同文件兄弟符号扩展，默认深度 2，并给出图支持的 `dependents_count` 与风险分。分析 `score_risk` 时会列出 `FileChange` 与 `RiskScore` 这类类型使用。`snapshot` 导出 `file`、`external`、`symbol` 和 `relation` NDJSON，并在 header 中给出各关系计数。单文件且仅函数体变化时，刷新只重解析该文件并重连受影响边。夹具与真实仓库评测见 [semantic-diff.md](../../eval/graph/semantic-diff.md) 和 `python3 scripts/eval_graph.py`。
 
 详见[宿主架构](../../docs/architecture.md)和[分阶段实测](../../eval/indexing/scheduling.md)。
 

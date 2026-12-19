@@ -193,7 +193,7 @@ impl Server {
 
     #[tool(
         name = "code.neighbors",
-        description = "List resolved callers or callees of one symbol."
+        description = "List resolved neighbors of one symbol for CALLS, IMPORTS, USES_TYPE, IMPLEMENTS, READS_FIELD, TESTS, or ALL."
     )]
     fn code_neighbors(&self, Parameters(p): Parameters<NeighborQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;

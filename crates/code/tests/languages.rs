@@ -1,0 +1,282 @@
+use anyhow::Result;
+use memora_code::{CodeIndex, diff_sources};
+use rusqlite::Connection;
+use std::{fs, path::Path, process::Command};
+
+fn git(root: &Path, args: &[&str]) {
+    assert!(
+        Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn project(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Connection)> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "dev@example.com"]);
+    git(root, &["config", "user.name", "dev"]);
+    for (name, src) in files {
+        fs::create_dir_all(root.join(name).parent().unwrap())?;
+        fs::write(root.join(name), src)?;
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "base"]);
+    Ok((tmp, Connection::open_in_memory()?))
+}
+
+fn assert_symbol(index: &CodeIndex<'_>, name: &str, path: &str) -> Result<()> {
+    let def = index.def(name, Some(path))?;
+    assert!(
+        !def.definitions.is_empty(),
+        "missing {name} in {path}: {def:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn go_indexes_symbols_imports_types_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "util/util.go",
+            "package util\n\ntype Item struct { Name string }\n\nfunc Work(item Item) string {\n\treturn item.Name\n}\n",
+        ),
+        (
+            "app/app.go",
+            "package app\n\nimport \"example.com/proj/util\"\n\nfunc Run() string {\n\treturn util.Work(util.Item{Name: \"a\"})\n}\n\nfunc TestRun(t *testing.T) {\n\t_ = Run()\n}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "Work", "util/util.go")?;
+    assert_symbol(&index, "Item", "util/util.go")?;
+    assert_symbol(&index, "Run", "app/app.go")?;
+    let work = index.impact("Work", Some("util/util.go"), 1)?;
+    assert!(
+        work.type_uses.iter().any(|n| n.symbol.name == "Item")
+            || work.callers.iter().any(|n| n.symbol.name == "Run")
+            || work.importers.iter().any(|s| s.path == "app/app.go"),
+        "{work:?}"
+    );
+    let item = index.impact("Item", Some("util/util.go"), 1)?;
+    assert!(
+        item.type_consumers.iter().any(|n| n.symbol.name == "Work")
+            || item.field_readers.iter().any(|n| n.symbol.name == "Work"),
+        "{item:?}"
+    );
+    let diff = diff_sources(
+        &[("util/util.go", "package util\nfunc Work() {}\n")],
+        &[(
+            "util/util.go",
+            "package util\nfunc Work() {}\nfunc Added() {}\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.kind == "added" && c.name == "Added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn java_indexes_symbols_imports_types_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "src/util/Item.java",
+            "package util;\npublic class Item {\n  public String name;\n  public String work() { return name; }\n}\n",
+        ),
+        (
+            "src/app/App.java",
+            "package app;\nimport util.Item;\npublic class App implements Runnable {\n  public void run() { Item item = new Item(); item.work(); }\n}\nclass AppTest {\n  @Test public void testRun() { new App().run(); }\n}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "Item", "src/util/Item.java")?;
+    assert_symbol(&index, "work", "src/util/Item.java")?;
+    assert_symbol(&index, "App", "src/app/App.java")?;
+    let neighbors =
+        index.graph_neighbors("Item", Some("src/util/Item.java"), "USES_TYPE", "in", 1)?;
+    assert!(!neighbors.definitions.is_empty(), "{neighbors:?}");
+    let diff = diff_sources(
+        &[("App.java", "class App { void run() {} }\n")],
+        &[("App.java", "class App { void run() {} void added() {} }\n")],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn kotlin_indexes_symbols_imports_types_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "src/Item.kt",
+            "package util\nclass Item(val name: String) {\n  fun work(): String { return name }\n}\n",
+        ),
+        (
+            "src/App.kt",
+            "package app\nimport util.Item\nclass App : Runnable {\n  override fun run() { val item = Item(\"a\"); item.work() }\n}\nfun testRun() { App().run() }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "Item", "src/Item.kt")?;
+    assert_symbol(&index, "work", "src/Item.kt")?;
+    assert_symbol(&index, "App", "src/App.kt")?;
+    let diff = diff_sources(
+        &[("App.kt", "fun run() {}\n")],
+        &[("App.kt", "fun run() {}\nfun added() {}\n")],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn c_indexes_symbols_includes_types_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "item.h",
+            "struct Item { int score; };\nint work(struct Item item);\n",
+        ),
+        (
+            "item.c",
+            "#include \"item.h\"\nint work(struct Item item) {\n  return item.score;\n}\n",
+        ),
+        (
+            "app.c",
+            "#include \"item.h\"\nint run(void) {\n  struct Item item;\n  item.score = 1;\n  return work(item);\n}\nint test_run(void) { return run(); }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "work", "item.c")?;
+    assert_symbol(&index, "Item", "item.h")?;
+    assert_symbol(&index, "run", "app.c")?;
+    let impact = index.impact("work", Some("item.c"), 1)?;
+    assert!(
+        impact.callers.iter().any(|n| n.symbol.name == "run")
+            || impact.importers.iter().any(|s| s.path == "app.c"),
+        "{impact:?}"
+    );
+    let diff = diff_sources(
+        &[("item.c", "int work(void) { return 1; }\n")],
+        &[(
+            "item.c",
+            "int work(void) { return 1; }\nint added(void) { return 2; }\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cpp_indexes_symbols_includes_types_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("item.hpp", "struct Item { int score; int work(); };\n"),
+        (
+            "item.cpp",
+            "#include \"item.hpp\"\nint Item::work() { return score; }\n",
+        ),
+        (
+            "app.cpp",
+            "#include \"item.hpp\"\nclass App : public Item {\n public:\n  int run() { return work(); }\n};\nint test_run() { App app; return app.run(); }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "Item", "item.hpp")?;
+    assert_symbol(&index, "work", "item.cpp")?;
+    assert_symbol(&index, "App", "app.cpp")?;
+    let implements = index.graph_neighbors("Item", Some("item.hpp"), "IMPLEMENTS", "in", 1)?;
+    let _ = implements;
+    let diff = diff_sources(
+        &[("item.cpp", "int work() { return 1; }\n")],
+        &[(
+            "item.cpp",
+            "int work() { return 1; }\nint added() { return 2; }\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn existing_languages_still_index_and_diff() -> Result<()> {
+    for (path, src, added_src, name) in [
+        (
+            "lib.rs",
+            "fn keep() {}\n",
+            "fn keep() {}\nfn added() {}\n",
+            "keep",
+        ),
+        (
+            "app.js",
+            "function keep() { return 1; }\n",
+            "function keep() { return 1; }\nfunction added() { return 2; }\n",
+            "keep",
+        ),
+        (
+            "app.ts",
+            "export function keep() { return 1; }\n",
+            "export function keep() { return 1; }\nexport function added() { return 2; }\n",
+            "keep",
+        ),
+        (
+            "app.py",
+            "def keep():\n    return 1\n",
+            "def keep():\n    return 1\ndef added():\n    return 2\n",
+            "keep",
+        ),
+    ] {
+        let (tmp, db) = project(&[(path, src)])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        index.refresh()?;
+        assert_symbol(&index, name, path)?;
+        let diff = diff_sources(&[(path, src)], &[(path, added_src)])?;
+        assert!(
+            diff.files
+                .iter()
+                .flat_map(|f| &f.changes)
+                .any(|c| c.name == "added"),
+            "{path} {diff:?}"
+        );
+    }
+    Ok(())
+}

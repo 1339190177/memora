@@ -27,11 +27,9 @@ struct Definition {
     root: std::path::PathBuf,
 }
 fn language(path: &str) -> u8 {
-    match Path::new(path).extension().and_then(|s| s.to_str()) {
-        Some("rs") => 1,
-        Some("py") => 2,
-        _ => 3,
-    }
+    crate::lang::Family::of(Path::new(path))
+        .map(crate::lang::Family::id)
+        .unwrap_or(3)
 }
 fn owner(name: &str) -> &str {
     name.rsplit_once("::")
