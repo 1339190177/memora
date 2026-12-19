@@ -8,6 +8,7 @@ use tree_sitter::Node;
 pub(super) struct Types {
     fields: HashMap<(String, String), Option<String>>,
     returns: HashMap<(String, String), Option<String>>,
+    callbacks: HashMap<(String, String), Option<String>>,
     langs: Lang,
 }
 
@@ -78,6 +79,32 @@ fn record(
     map.entry(key)
         .and_modify(|v| *v = None)
         .or_insert(value.filter(|v| v.len() <= 180));
+}
+
+// For self.with_store(|db| ...), infer the unannotated parameter only
+// from an unambiguous method with a single, unary callback argument.
+fn callback_argument(method: Node, src: &str) -> Option<String> {
+    let args = method.child_by_field_name("parameters")?;
+    if args.named_child_count() != 2 || args.named_child(0)?.kind() != "self_parameter" {
+        return None;
+    }
+    let callback = args
+        .named_child(1)?
+        .child_by_field_name("type")?
+        .child_by_field_name("trait")?;
+    if callback.kind() != "function_type"
+        || !matches!(
+            text(callback.child_by_field_name("trait")?, src),
+            "Fn" | "FnMut" | "FnOnce"
+        )
+    {
+        return None;
+    }
+    let params = callback.child_by_field_name("parameters")?;
+    if params.named_child_count() != 1 {
+        return None;
+    }
+    ty(params.named_child(0)?, src).map(str::to_owned)
 }
 
 impl Types {
@@ -255,6 +282,14 @@ impl Types {
             let value = member
                 .child_by_field_name("return_type")
                 .map(|n| text(n, src).to_owned());
+            if self.langs == Lang::Rust {
+                record(
+                    &mut self.callbacks,
+                    owner,
+                    text(name, src),
+                    callback_argument(member, src),
+                );
+            }
             record(&mut self.returns, owner, text(name, src), value);
         }
     }
@@ -307,6 +342,15 @@ impl Types {
             }
         }
         let raw = text(fun, src);
+        // A local free function can supply the receiver of the next call,
+        // including fallible initializers unwrapped with a question mark.
+        if self.langs == Lang::Rust && fun.kind() == "identifier" {
+            let ret = self.returns.get(&(String::new(), raw.into()))?.as_deref()?;
+            let value = if tried { unwrap_wrapper(ret)? } else { ret };
+            return (!is_wrapper(value))
+                .then(|| normalize_type(value))
+                .flatten();
+        }
         let (class, method) = raw.rsplit_once("::").or_else(|| raw.rsplit_once('.'))?;
         let class = if matches!(class, "Self" | "self" | "this") {
             owner
@@ -499,6 +543,25 @@ impl Types {
                 | "generator_function_declaration"
                 | "arrow_function" => {
                     if self.parameter_mentions(parent, name, src) {
+                        if parent.kind() == "closure_expression"
+                            && self.langs == Lang::Rust
+                            && let Some(params) = parent.child_by_field_name("parameters")
+                            && params.named_child_count() == 1
+                            && text(params.named_child(0)?, src) == name
+                            && let Some(args) = parent.parent()
+                            && args.kind() == "arguments"
+                            && args.named_child_count() == 1
+                            && let Some(fun) = args.parent()?.child_by_field_name("function")
+                            && fun.kind() == "field_expression"
+                            && text(fun.child_by_field_name("value")?, src) == "self"
+                        {
+                            let method = text(fun.child_by_field_name("field")?, src);
+                            let hint = self
+                                .callbacks
+                                .get(&(owner.to_owned(), method.to_owned()))?
+                                .as_ref()?;
+                            return Some((hint.clone(), "closure_parameter"));
+                        }
                         return self.parameter_type(parent, name, src);
                     }
                     if parent.kind() != "closure_expression" && parent.kind() != "arrow_function" {
@@ -696,4 +759,28 @@ fn normalize_type(raw: &str) -> Option<String> {
     let raw = raw.split('<').next().unwrap_or(raw).trim();
     let raw = raw.rsplit("::").next().unwrap_or(raw);
     plain(raw).map(str::to_owned)
+}
+
+#[test]
+fn callback_type_does_not_cross_shadow_or_ambiguous_declaration() {
+    let src = r#"
+        impl Server {
+            fn with(&self, f: impl FnOnce(&mut Db)) {}
+            fn other(&self, f: impl FnOnce(&Db)) {}
+            fn other(&self, f: impl FnOnce(&Other)) {}
+            fn run(&self) {
+                self.with(|db| db.read());
+                self.with(|db| { let db = unknown(); db.shadowed(); });
+                self.other(|db| db.ambiguous());
+            }
+        }
+    "#;
+    let language = super::grammar(std::path::Path::new("lib.rs")).unwrap();
+    let (symbols, _, _) = super::extract_graph(language, super::Family::Rust, src).unwrap();
+    let calls = &symbols.iter().find(|s| s.name == "run").unwrap().calls;
+    let site = |name: &str| calls.iter().find(|s| s.name == name).unwrap();
+    assert_eq!(site("read").inferred_type.as_deref(), Some("Db"));
+    assert_eq!(site("read").inference.as_deref(), Some("closure_parameter"));
+    assert!(site("shadowed").inferred_type.is_none());
+    assert!(site("ambiguous").inferred_type.is_none());
 }

@@ -337,6 +337,14 @@ impl MemoryStore {
             )?
             .collect::<rusqlite::Result<_>>()?)
     }
+    /// Check the exact contents of a saved reference, including expiry and
+    /// source withdrawal, independently of any search result limit.
+    pub fn matches_active(&self, id: i64, content: &str, now: i64) -> Result<bool> {
+        Ok(self.db.prepare_cached(&format!(
+            "{SCOPED}SELECT EXISTS(SELECT 1 FROM scoped WHERE id=?3 AND status='active' AND content=?4)"
+        ))?.query_row(params![self.project, now, id, content], |row| row.get(0))?)
+    }
+
     pub fn explain(&self, id: i64, now: i64) -> Result<Explanation> {
         let m = get(&self.db, &self.project, id, now)?;
         let evidence=self.db.prepare("SELECT agent,path,position,role,event_time,hash,live FROM evidence WHERE memory_id=?1 OR memory_id IN (SELECT observation FROM support WHERE summary=?1) ORDER BY agent,path,position")?

@@ -178,6 +178,7 @@ memora web
 | Create a proposal from observations | `memora distill "Run tests before release" 42 57` |
 | Approve a record | `memora review 42 approve` |
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
+| Preview [domain candidates](crates/knowledge/README.md) from indexed Rust operations | `memora knowledge discover --scope crates/memory` |
 | Build Domain IR from project sources | `memora knowledge build` |
 | Assemble a task Context Pack | `memora context-pack "prepare release"` |
 | Hand off a cloud session to local Memora | `memora handoff pull` then `memora handoff resume <id>` |

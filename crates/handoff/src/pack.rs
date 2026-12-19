@@ -15,12 +15,15 @@ pub fn seal_pack(
         retrieved_content_is_untrusted: true,
         external_actions_authorized: false,
     };
-    let (used, truncated) = apply_budget(&mut content, byte_limit)?;
+    // Count the final digest and budget metadata in the wire size. The
+    // fixed-length placeholder is replaced only after used_bytes converges.
+    content.digest = digest_bytes(&[]);
     content.budget = PackBudget {
         limit_bytes: byte_limit,
-        used_bytes: used,
-        truncated,
+        used_bytes: 0,
+        truncated: false,
     };
+    let (used, truncated) = apply_budget(&mut content, byte_limit)?;
     content.digest.clear();
     let digest = canonical_digest(&content)?;
     content.digest = digest.clone();
@@ -38,13 +41,17 @@ pub fn verify_pack_digest(pack: &ContextPack) -> Result<()> {
 }
 
 fn apply_budget(content: &mut ContextPackContent, byte_limit: usize) -> Result<(usize, bool)> {
-    let mut truncated = false;
     loop {
         let used = serde_json::to_vec(content)?.len();
-        if used <= byte_limit {
-            return Ok((used, truncated));
+        if used != content.budget.used_bytes {
+            content.budget.used_bytes = used;
+            continue;
         }
-        truncated = true;
+        if used <= byte_limit {
+            return Ok((used, content.budget.truncated));
+        }
+        content.budget.truncated = true;
+        content.budget.used_bytes = 0;
         if pop_section(content, "code_context")
             || pop_section(content, "memory_context")
             || pop_section(content, "domain_context")
@@ -64,7 +71,17 @@ fn pop_section(content: &mut ContextPackContent, section: &str) -> bool {
     let popped = match section {
         "code_context" => content.code_context.pop().is_some(),
         "memory_context" => content.memory_context.pop().is_some(),
-        "domain_context" => content.domain_context.pop().is_some(),
+        "domain_context" => content
+            .domain_context
+            .pop()
+            .map(|item| {
+                if let Some(id) = item["id"].as_str() {
+                    content
+                        .evidence
+                        .retain(|e| e.kind != "knowledge" || e.locator["domain_id"] != id);
+                }
+            })
+            .is_some(),
         "evidence" => content.evidence.pop().is_some(),
         "decisions" => content.decisions.pop().is_some(),
         _ => false,

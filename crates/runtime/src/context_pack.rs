@@ -106,14 +106,21 @@ impl MemoraService {
         let mut domain_ok = !domain_requested;
         if domain_requested {
             requested.push("domain_context".into());
-            match self.recall_domain(&query, now) {
+            match self.recall_domain(&query, &request.context_request, now) {
                 Ok((items, evidence, revision)) => {
                     content.domain_context = items;
                     content.evidence.extend(evidence);
                     content.revision.knowledge_revision = revision;
                     domain_ok = true;
                     if content.domain_context.is_empty() {
-                        warnings.push("domain_provider_unavailable".into());
+                        warnings.push(
+                            if content.revision.knowledge_revision.is_none() {
+                                "domain_not_built"
+                            } else {
+                                "domain_no_match"
+                            }
+                            .into(),
+                        );
                         domain_ok = false;
                     } else {
                         covered.push("domain_context".into());
@@ -121,8 +128,6 @@ impl MemoraService {
                 }
                 Err(_) => warnings.push("domain_provider_unavailable".into()),
             }
-        } else {
-            warnings.push("domain_provider_unavailable".into());
         }
 
         if request.context_request.include_sessions {
@@ -295,10 +300,46 @@ impl MemoraService {
     fn recall_domain(
         &self,
         query: &str,
+        request: &ContextRequestInput,
         now: i64,
     ) -> Result<(Vec<serde_json::Value>, Vec<EvidenceRef>, Option<String>)> {
-        if table_exists(self.store.connection(), "domain_node")? {
-            return self.recall_domain_ir(query);
+        let knowledge = self.knowledge()?;
+        let revision = knowledge.revision()?;
+        if revision > 0 {
+            let mut search = memora_context::PackRequest::new(query);
+            search.include_code = false;
+            search.include_memory = request.include_memory;
+            search.symbols = request.symbols.clone();
+            let mut items = Vec::new();
+            let mut evidence = Vec::new();
+            for node in self.engine().domain_matches(&search, now)? {
+                let mut item = json!({
+                    "id": node.id, "kind": node.kind, "name": node.name, "summary": node.summary,
+                    "review_state": node.provenance.review_state, "provenance": node.provenance.modality,
+                    "source": node.provenance.source, "digest": node.digest,
+                    "origin": node.provenance.origin
+                });
+                if node.is_code_claim() {
+                    let Some(receipt) = knowledge.approval(&node)? else {
+                        continue;
+                    };
+                    item["review"] = json!(receipt);
+                    item["evidence"] = json!(node.provenance.evidence);
+                }
+                items.push(item);
+                evidence.push(EvidenceRef {
+                    kind: "knowledge".into(),
+                    locator: json!({"domain_id":node.id}),
+                    source_digest: Some(node.source_digest),
+                    provenance: node.provenance.modality.as_str().into(),
+                    freshness: "current".into(),
+                    relation: Some("explains".into()),
+                });
+            }
+            return Ok((items, evidence, Some(format!("knowledge:{revision}"))));
+        }
+        if !request.include_memory {
+            return Ok((vec![], vec![], None));
         }
         let memories = self.search(Some(query), Some(State::Active), 12, now)?;
         let mut items = Vec::new();
@@ -332,49 +373,6 @@ impl MemoraService {
             });
         }
         Ok((items, evidence, Some(format!("memory-domain:{now}"))))
-    }
-
-    fn recall_domain_ir(
-        &self,
-        query: &str,
-    ) -> Result<(Vec<serde_json::Value>, Vec<EvidenceRef>, Option<String>)> {
-        let mut stmt = self.store.connection().prepare(
-            "SELECT id, kind, name, summary, review_state FROM domain_node
-             WHERE project=?1 AND review_state='approved' AND (name LIKE ?2 OR summary LIKE ?2)
-             LIMIT 12",
-        )?;
-        let like = format!("%{query}%");
-        let rows = stmt.query_map(rusqlite::params![self.store.project(), like], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })?;
-        let mut items = Vec::new();
-        let mut evidence = Vec::new();
-        for row in rows {
-            let (id, kind, name, summary, review_state) = row?;
-            items.push(json!({
-                "kind": kind,
-                "name": name,
-                "summary": summary,
-                "review_state": review_state,
-                "provenance": "approved",
-                "relations": domain_relations(self.store.connection(), self.store.project(), &id)?,
-            }));
-            evidence.push(EvidenceRef {
-                kind: "document".into(),
-                locator: json!({"domain_id": id}),
-                source_digest: None,
-                provenance: "approved".into(),
-                freshness: "current".into(),
-                relation: Some("explains".into()),
-            });
-        }
-        Ok((items, evidence, Some("domain-ir".into())))
     }
 
     fn recall_sessions(
@@ -547,34 +545,4 @@ fn file_freshness(project: &str, path: &str) -> String {
 
 fn blake3_hex(value: &str) -> String {
     blake3::hash(value.as_bytes()).to_hex().to_string()
-}
-
-fn table_exists(db: &rusqlite::Connection, name: &str) -> Result<bool> {
-    Ok(db
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1")?
-        .exists([name])?)
-}
-
-fn domain_relations(
-    db: &rusqlite::Connection,
-    project: &str,
-    node_id: &str,
-) -> Result<Vec<serde_json::Value>> {
-    if !table_exists(db, "domain_edge")? {
-        return Ok(Vec::new());
-    }
-    let mut stmt = db.prepare(
-        "SELECT rel, target_id, source_kind, source_locator, review_state
-         FROM domain_edge WHERE project=?1 AND source_id=?2 AND review_state='approved' LIMIT 12",
-    )?;
-    let rows = stmt.query_map(rusqlite::params![project, node_id], |row| {
-        Ok(json!({
-            "rel": row.get::<_, String>(0)?,
-            "target_id": row.get::<_, String>(1)?,
-            "source_kind": row.get::<_, String>(2)?,
-            "source_locator": row.get::<_, String>(3)?,
-            "review_state": row.get::<_, String>(4)?,
-        }))
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }

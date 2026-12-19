@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS knowledge_node(
  memory_id INTEGER,
  symbol_id TEXT,
  path TEXT,
+ present INTEGER NOT NULL DEFAULT 1,
  updated_at INTEGER NOT NULL,
  UNIQUE(project, kind, name, source));
 CREATE INDEX IF NOT EXISTS knowledge_node_scope ON knowledge_node(project, kind, review_state);
@@ -38,6 +39,7 @@ CREATE TABLE IF NOT EXISTS knowledge_relation(
  origin TEXT NOT NULL DEFAULT 'explicit_declaration',
  digest TEXT NOT NULL,
  source_digest TEXT NOT NULL DEFAULT '',
+ present INTEGER NOT NULL DEFAULT 1,
  updated_at INTEGER NOT NULL,
  UNIQUE(project, kind, from_id, to_id, source));
 CREATE INDEX IF NOT EXISTS knowledge_rel_from ON knowledge_relation(project, from_id, kind, review_state);
@@ -49,6 +51,7 @@ CREATE TABLE IF NOT EXISTS knowledge_review(
  target_id TEXT NOT NULL,
  action TEXT NOT NULL,
  actor TEXT NOT NULL,
+ target_digest TEXT,
  at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS knowledge_review_target ON knowledge_review(project, target_id, at);
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_terms USING fts5(id UNINDEXED, body);
@@ -57,3 +60,10 @@ CREATE TABLE IF NOT EXISTS knowledge_revision(
  revision INTEGER NOT NULL,
  built_at INTEGER NOT NULL,
  source_digest TEXT NOT NULL);
+-- Untrusted local model proposals. Operation keys include the source version.
+CREATE TABLE IF NOT EXISTS knowledge_inference(
+ project TEXT NOT NULL, operation_key TEXT NOT NULL, model TEXT NOT NULL,
+ candidate TEXT NOT NULL, PRIMARY KEY(project,operation_key,model,candidate));
+CREATE TABLE IF NOT EXISTS knowledge_boundary(
+ project TEXT NOT NULL, target_id TEXT NOT NULL, proof TEXT NOT NULL,
+ PRIMARY KEY(project,target_id));
