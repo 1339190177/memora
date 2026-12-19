@@ -23,6 +23,8 @@ mod indexing;
 #[cfg(feature = "workbench")]
 mod library;
 #[cfg(feature = "workbench")]
+mod local_host;
+#[cfg(feature = "workbench")]
 pub mod models;
 #[cfg(feature = "workbench")]
 pub mod native;

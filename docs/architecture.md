@@ -35,6 +35,7 @@ flowchart TD
     end
     subgraph L2[L2 应用运行时]
         APP[memora-runtime]
+        HARNESS[memora-harness]
     end
     subgraph L1[L1 领域引擎]
         CTX[memora-context]
@@ -58,6 +59,7 @@ flowchart TD
     APP --> HANDOFF
     APP --> SESSION
     APP --> LLM
+    APP --> HARNESS
     CTX --> MEM
     CTX --> CODE
     CTX --> DEC
@@ -81,7 +83,8 @@ flowchart TD
 | L1 | [memora-context](../crates/context/src/lib.rs) | 跨 memory / code / knowledge / decision 的只读检索融合、排序、[字节预算](../crates/context/src/context.rs)、命中解释、试算、[历史会话](../crates/context/src/session.rs) 和任务驱动 Context Pack | `ContextEngine::for_store(&store)` |
 | L1 | [memora-handoff](../crates/handoff/src/lib.rs) | Handoff 领域与持久化：WorkItem、SessionRef、ContextPack、审计事件、原生 work checkpoint 图，以及 session handoff 传输、envelope、工作区新鲜度与 Continue On 落地 | `HandoffStore`、`WorkStore`、`CheckpointStore`、`land_workspace` |
 | L1 | [memora-session](../crates/session/src/lib.rs) | 通用 `memora.session/v1` JSONL，以及 Claude Code、Codex、Cursor、Pi、Omnigent、Orca 的导入导出与脱敏 | `convert_path`、`export_session` |
-| L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；`workbench` 特性下的 sync、indexing、模型进程、ACP 会话、connect 与命令分发 | `MemoraService`、`Workbench` |
+| L2 | [memora-harness](../crates/harness/src/lib.rs) | ACP 进程传输、外部 Agent 发现与启动配置、对话会话编排、ChatDock 形态转换。不依赖 `memora-runtime` 或 `memora-code` | `discover`、`Chat`、`ChatDock` |
+| L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；`workbench` 特性下的 sync、indexing、模型进程、connect 与命令分发。ACP 会话经 `memora-harness` | `MemoraService`、`Workbench` |
 | L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
 | L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、`session.convert` / `session.continue`、`checkpoint.list` / `checkpoint.show` / `checkpoint.correlate` / `checkpoint.for_commit` / `checkpoint.for_pr` / `checkpoint.record` / `checkpoint.export`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
 | L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
@@ -91,7 +94,8 @@ flowchart TD
 
 - L0 不依赖 L1–L3。`memora-storage` 只管连接与共享原语；`memora-model` 收口本机 HTTP 模型协议。
 - L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-code` 不得依赖 `memora-memory`。`memora-handoff` 与 `memora-session` 只依赖 `memora-storage`。`memora-knowledge` 读取 memory 与已建立的代码索引表，不反向写入审核记忆。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索并装配 Context Pack，不写审核状态。
-- L2 `memora-runtime` 依赖 L1 与 L0。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP 与模型进程泄漏进 `--no-default-features` 构建。
+- L2 `memora-harness` 收口 ACP Client 传输、Agent 发现、对话状态和 ChatDock。它不依赖 `memora-runtime`、`memora-code` 或 L3 宿主。本机推理与模型目录通过 `LocalHost` 由 runtime 注入。
+- L2 `memora-runtime` 依赖 L1、L0，并在 `workbench` 特性下可选依赖 `memora-harness`。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP、`memora-harness` 与模型进程泄漏进 `--no-default-features`、`mcp` 或 `cli` 构建。L1 crate 不得依赖 `memora-harness`。
 - L3 只做协议适配。CLI / MCP / Desktop 打开 `MemoraService`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
 - `desktop/` 与 `experiment/liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
 
@@ -341,8 +345,8 @@ Context Lab 先单独计算可注入记忆，再针对人工试算的候选重�
 
 ## ChatDock 和 ACP
 
-`crates/runtime/src/chat_dock.rs` 移植自 Pero 的 `crates/pero-ui/src/chat_dock.rs`。Rust 维护收起、输入、浮窗、侧栏与全屏之间的转换。浏览器使用 `web/chat.js`。桌面由 `desktop/src/native.rs` 在工作台旁挂载 Pero ChatPanel，绑定 HostCommand 和 HostEvent。`crates/runtime/src/native.rs` 只接受本机 Agent，按会话复用 ACP 进程，使用只读连接解析引用，正文不会随跳转传入 URL。
+[`crates/harness/src/dock.rs`](../crates/harness/src/dock.rs) 移植自 Pero 的 `crates/pero-ui/src/chat_dock.rs`。Rust 维护收起、输入、浮窗、侧栏与全屏之间的转换。`memora-runtime` 以 `chat_dock` 再导出该状态机。浏览器使用 `web/chat.js`。桌面由 `desktop/src/native.rs` 在工作台旁挂载 Pero ChatPanel，绑定 HostCommand 和 HostEvent。`crates/runtime/src/native.rs` 只接受本机 Agent，按会话复用 ACP 进程，使用只读连接解析引用，正文不会随跳转传入 URL。
 
-`crates/runtime/src/agents.rs` 只发现已安装的候选命令，首次提问时按所选模式启动进程。`crates/runtime/src/chat.rs` 使用 agent-client-protocol SDK 建立会话、接收增量消息和取消生成。工作台按项目和 Agent 隔离对话。[context.rs](../crates/runtime/src/context.rs) 在宿主侧按用户选择组装资料，ACP 进程只收到选定文本。仅本机模式允许自动召回和显式引用。saved_chat 按项目与 Agent 保存用户手动选择的会话快照。恢复对话时新建 ACP 会话，不依赖供应商会话恢复。外部命令的文件及网络访问由命令本身控制。
+[`crates/harness/src/agents.rs`](../crates/harness/src/agents.rs) 只发现已安装的候选命令，首次提问时按所选模式启动进程。[`crates/harness/src/chat.rs`](../crates/harness/src/chat.rs) 与 [`acp.rs`](../crates/harness/src/acp.rs) 使用 agent-client-protocol SDK 建立会话、接收增量消息和取消生成。工作台按项目和 Agent 隔离对话。[context.rs](../crates/runtime/src/context.rs) 在宿主侧按用户选择组装资料，ACP 进程只收到选定文本。仅本机模式允许自动召回和显式引用。saved_chat 按项目与 Agent 保存用户手动选择的会话快照。恢复对话时新建 ACP 会话，不依赖供应商会话恢复。外部命令的文件及网络访问由命令本身控制。
 
 执行 `cargo build && python3 scripts/check_acp.py` 可在临时数据库上用测试进程检查 stdio 多轮对话、增量消息、拒绝授权与附件隔离。真实推理另需启动本地模型并选择「OpenCode · 本机」。
