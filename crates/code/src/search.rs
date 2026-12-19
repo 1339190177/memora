@@ -96,6 +96,8 @@ pub struct Results {
     #[serde(skip)]
     pub(super) checked: HashMap<String, Option<String>>,
     #[serde(skip)]
+    pub(super) scored_symbols: Vec<i64>,
+    #[serde(skip)]
     pub(super) ranked_symbols: Vec<i64>,
 }
 
@@ -824,6 +826,11 @@ impl CodeIndex<'_> {
             .map(|(&id, c)| (c.score + c.link_score.max(c.route_score), id))
             .collect::<Vec<_>>();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let scored_symbols = if self.trace_ranks {
+            ranked.iter().map(|&(_, id)| id).collect()
+        } else {
+            Vec::new()
+        };
         let mut preferred = None;
         if self.expand {
             let compare = prose
@@ -1088,6 +1095,7 @@ impl CodeIndex<'_> {
             stale,
             project: self.project.to_owned(),
             checked: verified.checked,
+            scored_symbols,
             ranked_symbols,
         })
     }
