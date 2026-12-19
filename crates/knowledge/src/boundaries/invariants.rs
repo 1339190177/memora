@@ -33,6 +33,8 @@ pub struct Observation {
     pub condition: Option<String>,
     pub via: Set<String>,
     pub entries: Set<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applicability: Option<super::applicability::Scope>,
 }
 impl Observation {
     fn with_field(mut self, update: &Update, field: &str) -> Self {
@@ -52,6 +54,7 @@ impl Observation {
             assigned_value: None,
             writes_field: None,
             entries: Set::new(),
+            applicability: None,
             related: Set::new(),
             via: Set::new(),
         }
@@ -231,6 +234,7 @@ pub(super) fn infer(arch: &Architecture, graph: &Graph<'_>) -> Vec<Invariant> {
             }
         }
     }
+    super::applicability::classify(arch, graph, &facts, &mut result);
     result
 }
 

@@ -101,13 +101,27 @@ pub(crate) fn claims(
         let label = "不变量";
         let table = inv.tables.iter().cloned().collect::<Vec<_>>().join(",");
         let name = format!("{table} · {kind} · {} · {}", inv.kind, inv.constraint);
-        let summary = format!(
+        let mut summary = format!(
             "候选约束「{}」。支持 {}，差异 {}，待核实 {}。",
             inv.statement,
             inv.supports.len(),
             inv.exceptions.len(),
             inv.unknown.len()
         );
+        if !inv.exceptions.is_empty() {
+            let count = |kind: &str| {
+                inv.exceptions
+                    .iter()
+                    .filter(|w| w.applicability.as_ref().is_some_and(|s| s.verdict == kind))
+                    .count()
+            };
+            summary.push_str(&format!(
+                "差异中可能合理 {}，疑似绕过 {}，需复核 {}。",
+                count("likely_exception"),
+                count("possible_bypass"),
+                count("needs_review")
+            ));
+        }
         let describe = |items: &[invariants::Observation]| {
             if items.is_empty() {
                 return "无".to_owned();
@@ -123,8 +137,13 @@ pub(crate) fn claims(
                         .find(|f| f.id == w.fact)
                         .expect("write fact")
                         .line;
+                    let label = w.applicability.as_ref().map_or("", |s| match s.verdict {
+                        "likely_exception" => " [可能合理]",
+                        "possible_bypass" => " [疑似绕过]",
+                        _ => " [需复核]",
+                    });
                     format!(
-                        "{} ({}:{line})",
+                        "{} ({}:{line}){label}",
                         arch.symbols[&path.entry].operation, arch.symbols[target].path
                     )
                 })

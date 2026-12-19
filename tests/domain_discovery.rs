@@ -636,3 +636,123 @@ fn cross_table_row_counts_distinguish_discarded_and_unresolved_results() -> Resu
     );
     Ok(())
 }
+
+fn verdict(source: &str, kind: &str, constraint: &str) -> Result<String> {
+    let (_dir, service) = fixture(source)?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    let rule = a
+        .invariants
+        .iter()
+        .find(|i| i.kind == kind && i.constraint == constraint)
+        .unwrap_or_else(|| panic!("missing {constraint}"));
+    assert_eq!(rule.exceptions.len(), 1);
+    Ok(rule.exceptions[0]
+        .applicability
+        .as_ref()
+        .unwrap()
+        .verdict
+        .into())
+}
+
+#[test]
+fn compensation_requires_matching_key_clock_and_conditional_write() -> Result<()> {
+    let source = r#"
+    fn push(db:&Connection,k:i64,v:i64) {
+        db.execute("UPDATE parcel SET phase='moving', rev=rev+1 WHERE refno=? AND rev=?", [k,v])?;
+    }
+    fn pull(db:&Connection,k:i64,v:i64) {
+        db.execute("UPDATE parcel SET phase='held', rev=rev+1 WHERE refno=? AND rev=?", [k,v])?;
+    }
+    fn record(tx:&Transaction, key:i64, principal:&str) {
+        tx.execute("INSERT INTO journal VALUES(?,?)",params![key,principal])?;
+    }
+    fn unwind(db:&Connection,k:i64,cutoff:i64,other:i64) {
+        let tr=db.transaction()?;
+        let n=tr.execute("UPDATE parcel SET phase='held', rev=rev+1 WHERE refno=? AND phase='moving' AND due IS NOT NULL AND due<=?",[k,cutoff])?;
+        if n==1 {record(&tr,k,"fixed")?;}
+        tr.commit()?;
+    }
+    "#;
+    let check = |src: &str| verdict(src, "predicate", "rev:parameter");
+    assert_eq!(check(source)?, "likely_exception");
+    for mutated in [
+        source.replace("due<=?", "due>=?"),
+        source.replace("record(&tr,k", "record(&tr,other"),
+        source.replace("record(&tr,k", "record(&db,k"),
+        source.replace("if n==1", "if other==1"),
+        source.replace("due<=?", "due<=?1"),
+        source.replace("key,principal", "other,principal"),
+    ] {
+        assert_eq!(check(&mutated)?, "possible_bypass");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_projected_record_must_be_bound_to_the_filter_and_companion() -> Result<()> {
+    let source = r#"
+    impl Ticket {
+        fn apply(&self, command: Action)->Result<Phase>{
+            match (self.phase,command){
+                (A,Run)=>Ok(B),
+                (B,Stop)=>Ok(A),
+                _=>anyhow::bail!("invalid")
+            }
+        }
+    }
+    fn load(t:&Transaction,key:i64)->Result<Ticket>{todo!()}
+    fn revise(t:&Transaction,key:i64){
+        let item=load(t,key)?;
+        let dest=item.apply(command)?;
+        if dest==Phase::B {
+            if let Some(prior)=item.predecessor {
+                t.execute("UPDATE ticket SET phase='retired' WHERE code=?1",[prior])?;
+                t.execute("INSERT INTO log VALUES(?)",[prior])?;
+            }
+        }
+        t.execute("UPDATE ticket SET phase=?1 WHERE code=?2",params![encode(dest),key])?;
+    }
+    "#;
+    let check = |src: &str| verdict(src, "transition", "phase:Ticket::apply");
+    assert_eq!(check(source)?, "likely_exception");
+    for mutated in [
+        source.replace("item.predecessor", "other.predecessor"),
+        source.replace("item.predecessor", "item.code"),
+        source.replace("dest==", "unrelated=="),
+        source.replace("VALUES(?)\",[prior]", "VALUES(?)\",[key]"),
+        source.replace("code=?1\",[prior]", "code=?1\",[key]"),
+        source.replace("code=?1\",[prior]", "code=?1\",[prior+1]"),
+    ] {
+        assert_eq!(check(&mutated)?, "possible_bypass");
+    }
+    Ok(())
+}
+
+#[test]
+fn clock_predicate_does_not_excuse_a_missing_partition_filter() -> Result<()> {
+    let source = r#"
+    fn one(db:&Connection, k:i64){
+        db.execute("UPDATE ticket SET stage='off' WHERE zone=? AND code=? AND stage='on'",params![self.zone,k])?;
+    }
+    fn two(db:&Connection,k:i64){
+        db.execute("UPDATE ticket SET stage='on' WHERE zone=? AND code=? AND stage='off'",params![self.zone,k])?;
+    }
+    fn many(db:&Connection,now:i64,k:i64){
+        db.execute("UPDATE ticket SET stage='off' WHERE zone=? AND stage='on' AND due IS NOT NULL AND due<=?",params![self.zone,now])?;
+    }
+    "#;
+    assert_eq!(
+        verdict(source, "predicate", "code:parameter")?,
+        "likely_exception"
+    );
+    let broken = source
+        .replace("zone=? AND stage", "code=? AND stage")
+        .replace("self.zone,now", "k,now");
+    assert_eq!(
+        verdict(&broken, "predicate", "zone:parameter")?,
+        "needs_review"
+    );
+    Ok(())
+}

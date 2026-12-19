@@ -1,6 +1,7 @@
 //! Bounded static paths, physical data access and reviewable boundary hypotheses.
 //! Traverse resolved identities. Neither names of directories nor the number
 //! of expected contexts participate in grouping.
+mod applicability;
 mod grouping;
 pub mod invariants;
 pub(crate) mod proof;
@@ -115,6 +116,8 @@ struct RowCheck {
     check: Position,
     binding: String,
     success_branch: Option<String>,
+    #[serde(default)]
+    branch_end: Option<(usize, usize)>,
 }
 #[derive(Deserialize)]
 struct Site {
@@ -125,6 +128,14 @@ struct Site {
     result: Option<String>,
     #[serde(default)]
     sql_args: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sql_values: Vec<Option<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    literal_args: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receiver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iterator: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sql_start: Option<(usize, usize)>,
     nested: bool,

@@ -104,7 +104,11 @@ def check_renamed(args, tmp, project, original):
         def witness(obs):
             path = view["paths"][obs["path"]]
             steps = [path["entry"], *(s["target"] for s in path["steps"])]
-            return (obs["reason"], tuple(convert(view["symbols"][s]["operation"]) for s in steps))
+            scope = obs.get("applicability", {})
+            actors = sorted((convert(view["symbols"][view["paths"][key]["entry"]]["operation"]), value)
+                            for key, value in scope.get("actor_paths", {}).items())
+            return (obs["reason"], tuple(convert(view["symbols"][s]["operation"]) for s in steps),
+                    tuple(scope.get(k) for k in ("verdict", "operation", "target", "actor", "reason")), actors)
 
         return sorted((rule["kind"], convert(rule["constraint"]), sorted(map(convert, rule["tables"])),
                        [sorted(map(witness, rule[group])) for group in ("supports", "exceptions", "unknown")])
@@ -140,7 +144,10 @@ def check_boundaries(binary, project, db):
             assert source in proof["files"]
             if kind.startswith("invariant"):
                 assert proof["invariant"]["supports"]
-                assert all(o["path"] in proof["paths"] for o in proof["invariant"]["exceptions"])
+                for obs in proof["invariant"]["exceptions"]:
+                    assert obs["path"] in proof["paths"]
+                    assert obs["applicability"]["verdict"]
+                    assert all(k in proof["paths"] for k in obs["applicability"]["actor_paths"])
             def recalled():
                 return target in json.dumps(call("knowledge.recall", query=query))
             assert not recalled()
@@ -191,6 +198,28 @@ def score(reports):
     assert {names[arch["paths"][o["path"]]["entry"]] for o in version["exceptions"]} == {
         "WorkStore::recover_due", "WorkStore::release_expired_lease"}
     assert not invariant("increment", "version", "handoff")["exceptions"]
+    scopes = {}
+    for rule in arch["invariants"]:
+        for item in rule["exceptions"]:
+            scope = item["applicability"]
+            op = names[arch["paths"][item["path"]]["entry"]]
+            scopes.setdefault(op, set()).add((scope["verdict"], scope["operation"]))
+            if op == "WorkStore::release_expired_lease":
+                assert scope["actor"] == "mixed"
+                assert {names[arch["paths"][k]["entry"]]: v for k, v in scope["actor_paths"].items()} == {
+                    "WorkStore::recover": "parameter", "WorkStore::recover_due": "fixed"}
+            if op == "decide":
+                assert scope["projection"] == "m.replaces" and scope["bindings"]["id"] == ["old"]
+    for op, expected in {
+        "WorkStore::release_expired_lease": ("likely_exception", "guarded_recovery"),
+        "WorkStore::recover_due": ("needs_review", "recovery_candidate"),
+        "HandoffStore::expire_due": ("likely_exception", "bulk_expiry"),
+        "WorkStore::link_session_handoff": ("needs_review", "other_fields"),
+        "MemoryStore::publish_brief": ("likely_exception", "fill_missing"),
+        "decide": ("likely_exception", "companion_update"),
+    }.items():
+        assert scopes[op] == {expected}, (op, scopes[op])
+    print("PASS: applicability and actor evidence checked on six divergent writes")
     transition = invariant("transition", "state:Memory::transition", "memory")
     assert any(o["reason"] == "literal_assignment" for o in transition["exceptions"])
     vectors = invariant("affected_rows", "vector", "code_vector")

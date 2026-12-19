@@ -102,6 +102,8 @@ pub(super) fn tables(sql: &str) -> BTreeSet<(String, bool)> {
 #[derive(Default, Debug)]
 pub(super) struct Update {
     pub fields: std::collections::BTreeMap<String, Assignment>,
+    pub bindings: std::collections::BTreeMap<String, Vec<usize>>,
+    pub non_null: BTreeSet<String>,
     pub filters: std::collections::BTreeMap<String, String>,
     pub ambiguous: BTreeSet<String>,
     pub opaque: bool,
@@ -192,6 +194,26 @@ fn predicate(expr: &[&str]) -> Option<&'static str> {
     }
 }
 
+// SQLite allocates anonymous slots after the highest numbered slot so far,
+// including those inside other assignments and subqueries.
+fn slots(words: &[&str], next: &mut usize) -> Option<Vec<usize>> {
+    let mut result = vec![];
+    for (idx, token) in words.iter().enumerate() {
+        if matches!(*token, ":" | "@" | "$") {
+            return None;
+        }
+        if *token == "?" {
+            let n = words
+                .get(idx + 1)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(next.checked_add(1)?);
+            *next = (*next).max(n);
+            result.push(n.checked_sub(1)?);
+        }
+    }
+    Some(result)
+}
+
 pub(super) fn update(sql: &str) -> Option<Update> {
     let words = tokens(sql);
     let words: Vec<_> = words.iter().map(String::as_str).collect();
@@ -210,20 +232,7 @@ pub(super) fn update(sql: &str) -> Option<Update> {
             return None;
         };
         let field = column(name)?;
-        let mut slot = None;
-        for (index, w) in rhs.iter().enumerate() {
-            if matches!(*w, ":" | "@" | "$") {
-                return None;
-            }
-            if *w == "?" {
-                let number = rhs
-                    .get(index + 1)
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .unwrap_or(next.checked_add(1)?);
-                next = next.max(number);
-                slot = number.checked_sub(1);
-            }
-        }
+        let slot = slots(rhs, &mut next)?.first().copied();
         let value = match rhs {
             [id, "+", "1"] if column(id).as_ref() == Some(&field) => Assignment::Increment,
             ["?"] => Assignment::Slot(slot?),
@@ -250,7 +259,10 @@ pub(super) fn update(sql: &str) -> Option<Update> {
             update.opaque = true;
             return Some(update);
         };
+        let mut positional = true;
         for term in terms {
+            let params = slots(term, &mut next);
+            positional &= params.is_some();
             let Some((lhs, expr)) = term.split_first() else {
                 update.opaque = true;
                 continue;
@@ -258,6 +270,16 @@ pub(super) fn update(sql: &str) -> Option<Update> {
             if let Some(field) = column(lhs)
                 && let Some(kind) = predicate(expr)
             {
+                let explicit_set = matches!(expr, ["in","(", members @ .., ")"]
+                    if members.split(|w| *w==",").all(|slot| matches!(slot, ["?"] | ["?", _])));
+                if positional && (matches!(kind, "parameter" | "upper_bound") || explicit_set) {
+                    update
+                        .bindings
+                        .insert(field.clone(), params.unwrap_or_default());
+                }
+                if kind == "not_null" {
+                    update.non_null.insert(field.clone());
+                }
                 if kind == "value" {
                     let values = expr
                         .iter()

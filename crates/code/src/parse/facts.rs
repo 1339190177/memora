@@ -351,6 +351,14 @@ struct Binding {
     result: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sql_args: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sql_values: Vec<Option<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    literal_args: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receiver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iterator: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sql_start: Option<(usize, usize)>,
     nested: bool,
@@ -363,6 +371,8 @@ struct RowCheck {
     binding: String,
     #[serde(default)]
     success_branch: Option<String>,
+    #[serde(default)]
+    branch_end: Option<(usize, usize)>,
 }
 
 // A row-count postcondition must use the result of this write in the
@@ -429,6 +439,10 @@ fn row_check(node: Node, expr: Node, src: &str) -> Option<RowCheck> {
         .filter(|s| s.split_whitespace().collect::<String>() == format!("{binding}==1"))
         .map(str::to_owned);
     Some(RowCheck {
+        branch_end: success_branch.as_ref().map(|_| {
+            let end = branch.end_position();
+            (end.row + 1, end.column + 1)
+        }),
         success_branch,
         write: (a.row + 1, a.column + 1),
         check: (b.row + 1, b.column + 1),
@@ -443,7 +457,7 @@ fn identifier(node: Node, src: &str) -> Option<String> {
 
 // Retain variable references per positional SQL argument, never the
 // argument text. A wrapper such as encode(value) still references value.
-fn sql_arguments(arg: Node, src: &str) -> Vec<Vec<String>> {
+fn sql_arguments(arg: Node, src: &str, values: &mut Vec<Option<String>>) -> Vec<Vec<String>> {
     let list = match arg.kind() {
         "array_expression" => arg,
         "macro_invocation"
@@ -460,7 +474,25 @@ fn sql_arguments(arg: Node, src: &str) -> Vec<Vec<String>> {
     };
     let mut cursor = list.walk();
     let mut slots = vec![vec![]];
+    // Keep exact paths separate from references in arbitrary expressions.
+    // In particular f(key), key + 1 and "key" are not proof of row identity.
+    let mut start = list.start_byte() + 1;
     for child in list.children(&mut cursor) {
+        if matches!(child.kind(), "," | "]" | ")" | "}") {
+            let raw = src[start..child.start_byte()].trim();
+            let path = raw.strip_prefix('&').unwrap_or(raw).trim();
+            values.push(
+                (simple(path)
+                    && !memora_storage::sensitive(path)
+                    && path.split('.').all(|part| {
+                        !part.is_empty()
+                            && !part.as_bytes()[0].is_ascii_digit()
+                            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    }))
+                .then(|| path.to_owned()),
+            );
+            start = child.end_byte();
+        }
         if child.kind() == "," {
             slots.push(vec![]);
             continue;
@@ -504,6 +536,7 @@ fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
         .and_then(|p| p.child_by_field_name("pattern"))
         .and_then(|p| identifier(p, src));
     let arguments = args(node.child_by_field_name("arguments")?);
+    let mut sql_values = vec![];
     let sql_args = if text(name, src) == "execute"
         && arguments
             .first()
@@ -511,11 +544,32 @@ fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
     {
         arguments
             .get(1)
-            .map(|n| sql_arguments(*n, src))
+            .map(|n| sql_arguments(*n, src, &mut sql_values))
             .unwrap_or_default()
     } else {
         vec![]
     };
+    let literal_args = arguments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| literal(*n, src).map(|_| i))
+        .collect();
+    let mut iterator = None;
+    if !sql_args.is_empty() && nested {
+        let mut cursor = node;
+        while let Some(parent) = cursor.parent() {
+            if matches!(parent.kind(), "function_item" | "closure_expression") {
+                break;
+            }
+            if parent.kind() == "for_expression" {
+                iterator = parent
+                    .child_by_field_name("pattern")
+                    .and_then(|n| identifier(n, src));
+                break;
+            }
+            cursor = parent;
+        }
+    }
     let args = arguments
         .into_iter()
         .map(|a| {
@@ -524,7 +578,13 @@ fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
             } else {
                 a
             };
-            identifier(value, src)
+            identifier(value, src).or_else(|| {
+                let path = text(value, src);
+                (value.kind() == "field_expression"
+                    && simple(path)
+                    && !memora_storage::sensitive(path))
+                .then(|| path.to_owned())
+            })
         })
         .collect();
     Some(Binding {
@@ -536,6 +596,12 @@ fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
             )
         }),
         sql_args,
+        sql_values,
+        literal_args,
+        iterator,
+        receiver: f
+            .child_by_field_name("value")
+            .and_then(|n| identifier(n, src)),
         line: site.row + 1,
         col: site.column + 1,
         args,

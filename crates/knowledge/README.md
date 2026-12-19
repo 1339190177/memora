@@ -46,6 +46,21 @@ memora knowledge inspect <id>
 
 构建时按待审 `rule` 保存，详情见 `boundary.invariant`。支持、差异、待核实和对照涉及的文件都参与版本计算。只改差异所在的文件也会阻止旧版本召回。新增写入文件需重新构建。
 
+### 差异的适用范围
+
+`architecture.invariants[].exceptions[].applicability` 按每一条约束和写入路径独立判断。三种结论都会保留在人工审核证据中。审核通过后，摘要依然标出差异及分类。新加调用方需要重建后才能识别。
+
+```sh
+jq '.architecture as $a | $a.invariants[] as $i | $i.exceptions[] |
+    {writer: $a.symbols[($a.paths[.path].steps[-1].target // $a.paths[.path].entry)].operation,
+     kind: $i.kind, constraint: $i.constraint, fact, applicability}' /tmp/discovery.json
+```
+
+- `verdict` 区分 `likely_exception`（有替代性检查或适用对象差异）、`possible_bypass`（发现直接偏离且未见等价检查）、`needs_review`（需要更多证据）。都不能自动放行写入或判断违规。
+- `operation`、`target`、`reason` 概括操作、作用对象和分类依据。结合写入字段 `assignments`、筛选条件 `filters`、位置参数到标识符路径的映射 `bindings` 以及可能的关联来源 `projection` 回查。计算表达式不作为直接对象绑定。
+- `actor` 来自可能代表操作主体的形参或配套写入。它区分 `fixed`、`parameter`、`mixed` 和 `unknown`。用 `actor_paths` 中的路径 ID 查看各直接调用点。固定参数可能代表人工用户，外部参数也可能来自定时任务，不能据此推断权限。
+- 适用范围分析使用有限的 Rust 语法和 SQLite 语句。主体和时钟参数依赖通用命名线索，例如 `principal` 和 `cutoff`。条件分支取词法证据，调用图只有已解析路径，无法证明记录 ID 一定不同或并发下的执行顺序。详见[六个写入点的复测](../../docs/aggregate-invariants.md#约束适用范围复测)。
+
 ## 输出与审核
 
 - `operations[].facts` 包括事实 ID、路径对应的行号、检查、写入、事件、匹配分支等。条件内的事实保留 `nested` 和可识别的 `conditions`。操作带有符号、路径、行区间和文件摘要。
