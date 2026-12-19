@@ -54,18 +54,15 @@ impl Studio {
     }
 
     pub(crate) fn read_brief(&mut self, cx: &mut Context<Self>) {
-        let origin = self.origin.clone();
-        let key = self.key.clone();
+        let host = self.host.clone();
         let project = self.project;
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
                 .spawn(async move {
-                    let brief = client::post(&origin, &key, project, &json!({"op": "brief"}))?;
-                    let timeline =
-                        client::post(&origin, &key, project, &json!({"op": "timeline"}))?;
-                    let projects =
-                        client::post(&origin, &key, project, &json!({"op": "projects"}))?;
+                    let brief = client::post(&host, project, &json!({"op": "brief"}))?;
+                    let timeline = client::post(&host, project, &json!({"op": "timeline"}))?;
+                    let projects = client::post(&host, project, &json!({"op": "projects"}))?;
                     Ok::<_, String>((brief, timeline, projects))
                 })
                 .await;
@@ -892,8 +889,7 @@ impl Studio {
             .cloned()
             .unwrap_or_default();
         let ids: Vec<i64> = sources.iter().filter_map(|item| item.as_i64()).collect();
-        let origin = self.origin.clone();
-        let key = self.key.clone();
+        let host = self.host.clone();
         let project = self.project;
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
@@ -902,8 +898,7 @@ impl Studio {
                     let mut rows = Vec::new();
                     for id in ids {
                         rows.push(client::post(
-                            &origin,
-                            &key,
+                            &host,
                             project,
                             &json!({"op": "detail", "id": id}),
                         )?);
@@ -1019,8 +1014,7 @@ impl Studio {
             self.toast("没有可用的原始出处，请重新引用记忆", cx);
             return;
         }
-        let origin = self.origin.clone();
-        let key = self.key.clone();
+        let host = self.host.clone();
         let project = self.project;
         self.draft
             .update(cx, |state, cx| state.set_value(answer, window, cx));
@@ -1031,8 +1025,7 @@ impl Studio {
                     let mut details = Vec::new();
                     for id in &ids {
                         details.push(client::post(
-                            &origin,
-                            &key,
+                            &host,
                             project,
                             &json!({"op": "detail", "id": id}),
                         )?);
@@ -1090,8 +1083,7 @@ impl Studio {
                     replace: None,
                     error: String::new(),
                 });
-                let origin = this.origin.clone();
-                let key = this.key.clone();
+                let host = this.host.clone();
                 let project = this.project;
                 cx.spawn(async move |this, cx| {
                     let executor = cx.background_executor().clone();
@@ -1100,8 +1092,7 @@ impl Studio {
                             let mut rows = Vec::new();
                             for id in source_ids {
                                 rows.push(client::post(
-                                    &origin,
-                                    &key,
+                                    &host,
                                     project,
                                     &json!({"op": "detail", "id": id}),
                                 )?);

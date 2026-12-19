@@ -8,7 +8,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use memora::web::native::{Request, Scope, Session, Update, agents};
+use memora_runtime::native::{Request, Scope, Session, Update, agents};
 use pero_chat_ui::{AgentChoice, ChatAction, ChatPanel, theme};
 use pero_contracts::{HostCommand, HostEvent};
 use serde_json::{Value, json};

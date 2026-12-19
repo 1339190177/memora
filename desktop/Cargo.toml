@@ -17,10 +17,11 @@ clap = { version = "4", features = ["derive"] }
 gpui-kit = "=0.11.0"
 gpui-webview = "=0.11.0"
 wry = {package = "lb-wry", version = "=0.53.3"}
-# Desktop is a separate workspace. `web` starts the loopback workbench;
-# `cli` keeps the existing MCP subcommand. The UI talks to `/api` through
-# `src/studio/client.rs` and does not open the runtime store itself.
-memora = {path = "..", default-features = false, features = ["web", "cli"]}
+# Desktop is a separate workspace. The UI opens `memora-runtime` in-process.
+# `mcp` keeps the desktop binary's MCP subcommand. `web` serves the loopback
+# URL used only when opening the current session in an external browser.
+memora = { path = "..", default-features = false, features = ["web", "mcp"] }
+memora-runtime = { path = "../crates/runtime" }
 
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }

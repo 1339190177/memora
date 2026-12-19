@@ -252,13 +252,19 @@ pub fn serve(center: Center, actor: String) -> Result<()> {
     serve_with_code(center, actor, false)
 }
 
-/// Compatibility entry used by the CLI and `desktop/`. Internally serves [`MemoraService`].
+/// Compatibility entry used by the CLI. Internally serves [`MemoraService`].
 #[tokio::main]
 pub async fn serve_with_code(center: Center, actor: String, enable_code: bool) -> Result<()> {
-    serve_service(center.into_service(), actor, enable_code).await
+    serve_async(center.into_service(), actor, enable_code).await
 }
 
-async fn serve_service(service: MemoraService, actor: String, enable_code: bool) -> Result<()> {
+/// Serve MCP over stdio from a runtime [`MemoraService`].
+#[tokio::main]
+pub async fn serve_service(service: MemoraService, actor: String, enable_code: bool) -> Result<()> {
+    serve_async(service, actor, enable_code).await
+}
+
+async fn serve_async(service: MemoraService, actor: String, enable_code: bool) -> Result<()> {
     let mut tool_router = Server::tool_router();
     if !enable_code {
         tool_router.remove_route("code.search");

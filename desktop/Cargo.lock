@@ -5003,22 +5003,21 @@ dependencies = [
 name = "memora"
 version = "0.0.2"
 dependencies = [
- "agent-client-protocol",
  "anyhow",
  "blake3",
- "clap",
  "getrandom 0.4.4",
  "memora-context",
  "memora-memory",
+ "memora-model",
+ "memora-runtime",
+ "memora-storage",
  "rmcp",
  "rusqlite",
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "tempfile",
  "tiny_http",
  "tokio",
- "walkdir",
 ]
 
 [[package]]
@@ -5027,7 +5026,8 @@ version = "0.0.2"
 dependencies = [
  "anyhow",
  "blake3",
- "memora-memory",
+ "memora-model",
+ "memora-storage",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5049,10 +5049,10 @@ dependencies = [
  "memora-code",
  "memora-decision",
  "memora-memory",
+ "memora-model",
  "rusqlite",
  "serde",
  "serde_json",
- "ureq",
 ]
 
 [[package]]
@@ -5070,6 +5070,7 @@ dependencies = [
  "gpui-webview",
  "lb-wry",
  "memora",
+ "memora-runtime",
  "pero-chat-ui",
  "pero-contracts",
  "serde_json",
@@ -5083,14 +5084,51 @@ version = "0.0.2"
 dependencies = [
  "anyhow",
  "blake3",
- "clap",
+ "memora-model",
+ "memora-storage",
  "rusqlite",
- "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "walkdir",
+ "zstd",
+]
+
+[[package]]
+name = "memora-model"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "rusqlite",
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "memora-runtime"
+version = "0.0.2"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "blake3",
+ "memora-context",
+ "memora-memory",
+ "memora-model",
+ "memora-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
  "walkdir",
- "zstd",
+]
+
+[[package]]
+name = "memora-storage"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "rusqlite",
 ]
 
 [[package]]
