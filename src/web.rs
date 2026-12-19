@@ -22,22 +22,29 @@ pub struct Workbench {
 
 impl Workbench {
     pub fn bind(center: Center, port: u16) -> Result<Self> {
+        let (server, origin, key) = Self::prepare(port)?;
         let home = std::env::home_dir().context("no home")?;
         let (db, project) = center.0.into_parts();
-        Self::listen(
+        Self::attach(
             App::from_store(crate::MemoryStore::registered(db, project), home)?,
-            port,
+            server,
+            origin,
+            key,
         )
     }
     pub fn open(db: PathBuf, home: PathBuf, project: Option<PathBuf>, port: u16) -> Result<Self> {
-        Self::listen(App::open(db, home, project)?, port)
+        let (server, origin, key) = Self::prepare(port)?;
+        Self::attach(App::open(db, home, project)?, server, origin, key)
     }
-    fn listen(app: App, port: u16) -> Result<Self> {
+    fn prepare(port: u16) -> Result<(Server, String, String)> {
         let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow::anyhow!("{e}"))?;
         let origin = format!("http://{}", server.server_addr());
         let mut bytes = [0u8; 24];
         getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
         let key = blake3::hash(&bytes).to_hex().to_string();
+        Ok((server, origin, key))
+    }
+    fn attach(app: App, server: Server, origin: String, key: String) -> Result<Self> {
         let models = app.models.clone();
         Ok(Self {
             app,

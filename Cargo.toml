@@ -20,7 +20,7 @@ publish = false
 
 [features]
 default = ["cli","web"]
-web = ["code","dep:tiny_http","dep:getrandom","local-model"]
+web = ["code","dep:tiny_http","dep:getrandom","local-model","memora-runtime/workbench"]
 local-model = ["memora-context/local-model", "dep:memora-model"]
 code = ["memora-context/code"]
 cli = ["code","local-model","dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
@@ -34,7 +34,7 @@ memora-memory = { path = "crates/memory" }
 memora-context = { path = "crates/context" }
 memora-storage = { path = "crates/storage" }
 memora-model = { path = "crates/model", optional = true }
-memora-runtime = { path = "crates/runtime" }
+memora-runtime = { path = "crates/runtime", default-features = false }
 anyhow = "1"
 tiny_http = {version="0.12", optional=true}
 getrandom = {version="0.4", optional=true}
