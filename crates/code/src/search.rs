@@ -883,6 +883,12 @@ impl CodeIndex<'_> {
                 }
             }
             recall::reserve_files(&mut ranked, &scores, limit);
+            if self.expand
+                && limit >= 5
+                && self.shared_type(task, &mut ranked, &mut scores, &mut verified)?
+            {
+                recall::reserve_files(&mut ranked, &scores, limit);
+            }
         }
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
