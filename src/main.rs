@@ -2,6 +2,8 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use memora::mcp;
 use memora::{Kind, MemoraService, Proposal, Review, State};
+#[cfg(feature = "p2p")]
+mod p2p_cli;
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum KindArg {
@@ -379,6 +381,39 @@ enum Command {
         #[command(subcommand)]
         action: Box<HandoffCmd>,
     },
+    /// Convert a native agent transcript into the universal session JSONL.
+    SessionConvert {
+        /// Native or universal session JSONL path.
+        from: PathBuf,
+        #[arg(long, default_value = "auto")]
+        provider: String,
+        #[arg(long, default_value = "universal")]
+        to: String,
+        /// Drop absolute workspace paths from the converted session.
+        #[arg(long)]
+        portable: bool,
+    },
+    /// Continue a conversation on this checkout, a worktree, or a portable bundle.
+    Continue {
+        /// Native or universal session JSONL path.
+        #[arg(long)]
+        from: PathBuf,
+        #[arg(long, default_value = "auto")]
+        provider: String,
+        /// local, worktree, or bundle. cloud is accepted as bundle.
+        #[arg(long, default_value = "local")]
+        on: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        branch: Option<String>,
+        /// fail, stash, or keep when a local checkout is dirty.
+        #[arg(long, default_value = "fail")]
+        dirty: String,
+        /// Copy uncommitted changes into a new worktree.
+        #[arg(long)]
+        include_uncommitted: bool,
+    },
     /// Record, correlate and review native work checkpoints.
     Checkpoint {
         #[command(subcommand)]
@@ -614,7 +649,20 @@ enum HandoffCmd {
     /// Cancel an open or accepted handoff.
     Cancel { id: String },
     /// Assemble a local resume context pack without changing status.
-    Resume { id: String },
+    Resume {
+        id: String,
+        /// Land the workspace before resume: local, worktree, or bundle.
+        #[arg(long)]
+        on: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        branch: Option<String>,
+        #[arg(long, default_value = "fail")]
+        dirty: String,
+        #[arg(long)]
+        include_uncommitted: bool,
+    },
     /// Prepare a WorkItem handoff and persist an immutable Context Pack.
     Prepare {
         #[arg(long)]
@@ -689,6 +737,12 @@ enum HandoffCmd {
         id: String,
         #[arg(long, default_value = "local")]
         actor: String,
+    },
+    /// Optional iroh P2P handoff and collaborative session commands.
+    #[cfg(feature = "p2p")]
+    P2p {
+        #[command(subcommand)]
+        action: p2p_cli::P2pCmd,
     },
 }
 
@@ -1327,6 +1381,41 @@ fn main() -> Result<()> {
                 write_export(exported, destination.as_deref())
             }
         },
+        Command::SessionConvert {
+            from,
+            provider,
+            to,
+            portable,
+        } => {
+            let text = std::fs::read_to_string(&from)?;
+            print!(
+                "{}",
+                service.session_convert(
+                    &text,
+                    memora::portable_session::Provider::parse(&provider)?,
+                    portable,
+                    memora::portable_session::ExportTarget::parse(&to)?,
+                )?
+            );
+            Ok(())
+        }
+        Command::Continue {
+            from,
+            provider,
+            on,
+            name,
+            branch,
+            dirty,
+            include_uncommitted,
+        } => output(service.continue_on(&memora::runtime::ContinueRequest {
+            source: memora::runtime::ContinueSource::Path(from),
+            provider: memora::portable_session::Provider::parse(&provider)?,
+            target: memora::handoff::ContinueTarget::parse(&on)?,
+            name,
+            branch,
+            dirty: memora::handoff::DirtyPolicy::parse(&dirty)?,
+            include_uncommitted,
+        })?),
         Command::Handoff { action } => match *action {
             HandoffCmd::Create(create) => {
                 let HandoffCreate {
@@ -1400,7 +1489,26 @@ fn main() -> Result<()> {
                 output(service.handoff_consume(&id, &session, t)?)
             }
             HandoffCmd::Cancel { id } => output(service.handoff_cancel(&id, t)?),
-            HandoffCmd::Resume { id } => output(service.handoff_resume(&id, t)?),
+            HandoffCmd::Resume {
+                id,
+                on,
+                name,
+                branch,
+                dirty,
+                include_uncommitted,
+            } => {
+                let landing = match on {
+                    Some(target) => Some(memora::handoff::LandingRequest {
+                        target: memora::handoff::ContinueTarget::parse(&target)?,
+                        name,
+                        branch,
+                        dirty: memora::handoff::DirtyPolicy::parse(&dirty)?,
+                        include_uncommitted,
+                    }),
+                    None => None,
+                };
+                output(service.handoff_resume_on(&id, t, landing)?)
+            }
             HandoffCmd::Prepare {
                 title,
                 goal,
@@ -1469,6 +1577,8 @@ fn main() -> Result<()> {
             HandoffCmd::Recover { id, actor } => {
                 output(service.work_handoff_recover(&actor, &id, t)?)
             }
+            #[cfg(feature = "p2p")]
+            HandoffCmd::P2p { action } => p2p_cli::run(&service, action, t),
         },
         Command::Verify => output(service.verify("local", t)?),
         Command::Locus {

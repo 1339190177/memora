@@ -299,6 +299,18 @@ struct HandoffId {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct HandoffResume {
+    id: String,
+    /// Optional Continue On target: local, worktree, or bundle.
+    on: Option<String>,
+    name: Option<String>,
+    branch: Option<String>,
+    dirty: Option<String>,
+    include_uncommitted: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct HandoffConsume {
     id: String,
     successor_session_id: String,
@@ -315,6 +327,30 @@ struct HandoffImport {
 struct HandoffPull {
     id: Option<String>,
     remote: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SessionConvert {
+    /// Inline native or universal JSONL. Filesystem transcript paths are rejected.
+    content: String,
+    provider: Option<String>,
+    portable: Option<bool>,
+    export: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SessionContinue {
+    /// Inline native or universal JSONL. Filesystem transcript paths are rejected.
+    content: String,
+    provider: Option<String>,
+    /// local, worktree, or bundle.
+    on: Option<String>,
+    name: Option<String>,
+    branch: Option<String>,
+    dirty: Option<String>,
+    include_uncommitted: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1181,10 +1217,56 @@ impl Server {
 
     #[tool(
         name = "session_handoff.resume",
-        description = "Assemble a local resume context pack with workspace drift, handoff intent and approved Memora context."
+        description = "Assemble a local resume context pack with workspace drift, handoff intent, conversation continuity and optional Continue On landing."
     )]
-    fn handoff_resume(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
-        self.call(|db| db.handoff_resume(&p.id, now()))
+    fn handoff_resume(&self, Parameters(p): Parameters<HandoffResume>) -> Reply {
+        self.call(|db| {
+            let landing = match p.on.as_deref() {
+                Some(target) => Some(memora_handoff::LandingRequest {
+                    target: memora_handoff::ContinueTarget::parse(target)?,
+                    name: p.name.clone(),
+                    branch: p.branch.clone(),
+                    dirty: memora_handoff::DirtyPolicy::parse(
+                        p.dirty.as_deref().unwrap_or("fail"),
+                    )?,
+                    include_uncommitted: p.include_uncommitted.unwrap_or(false),
+                }),
+                None => None,
+            };
+            db.handoff_resume_on(&p.id, now(), landing)
+        })
+    }
+
+    #[tool(
+        name = "session.convert",
+        description = "Convert inline native session JSONL into memora.session/v1 or a supported export. Does not accept a filesystem transcript path."
+    )]
+    fn session_convert(&self, Parameters(p): Parameters<SessionConvert>) -> Reply {
+        self.call(|db| {
+            let provider =
+                memora_session::Provider::parse(p.provider.as_deref().unwrap_or("auto"))?;
+            let export =
+                memora_session::ExportTarget::parse(p.export.as_deref().unwrap_or("universal"))?;
+            db.session_convert(&p.content, provider, p.portable.unwrap_or(true), export)
+        })
+    }
+
+    #[tool(
+        name = "session.continue",
+        description = "Continue an inline session on the local checkout, a worktree, or a portable bundle. Does not accept a filesystem transcript path and does not provision a cloud VM."
+    )]
+    fn session_continue(&self, Parameters(p): Parameters<SessionContinue>) -> Reply {
+        self.call(|db| {
+            db.continue_on(&memora_runtime::ContinueRequest {
+                source: memora_runtime::ContinueSource::Text(p.content),
+                provider: memora_session::Provider::parse(p.provider.as_deref().unwrap_or("auto"))?,
+                target: memora_handoff::ContinueTarget::parse(p.on.as_deref().unwrap_or("bundle"))?,
+                name: p.name,
+                branch: p.branch,
+                dirty: memora_handoff::DirtyPolicy::parse(p.dirty.as_deref().unwrap_or("fail"))?,
+                include_uncommitted: p.include_uncommitted.unwrap_or(false),
+            })
+        })
     }
 
     #[tool(

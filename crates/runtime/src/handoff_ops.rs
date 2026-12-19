@@ -2,9 +2,10 @@ use crate::MemoraService;
 use anyhow::{Context as _, Result};
 use memora_context::{Context, ContextRequest};
 use memora_handoff::{
-    Handoff, HandoffDraft, HandoffEnvelope, HandoffStatus, WorkspaceReport,
-    attach_workspace_metadata, export_envelope, fetch_refs, inspect_workspace, parse_envelope,
-    push_object, read_envelope_file, read_ref, render_brief, write_envelope_file, write_ref_object,
+    ContinueTarget, Handoff, HandoffDraft, HandoffEnvelope, HandoffStatus, LandingReport,
+    LandingRequest, WorkspaceReport, attach_workspace_metadata, detect_branch, detect_head,
+    export_envelope, fetch_refs, inspect_workspace, land_workspace, parse_envelope, push_object,
+    read_envelope_file, read_ref, render_brief, write_envelope_file, write_ref_object,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,11 @@ pub struct ResumePack {
     pub memory_context: Option<Context>,
     pub context_pack: ResumeContextPack,
     pub brief: String,
+    pub landing: LandingReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
 }
 
 /// Structured, bounded handoff context returned to a successor runtime.
@@ -197,7 +203,7 @@ impl MemoraService {
             capabilities,
             now,
         )?;
-        self.handoff_resume_record(accepted, now)
+        self.handoff_resume_record(accepted, now, None)
     }
 
     pub fn handoff_consume(
@@ -217,12 +223,35 @@ impl MemoraService {
     }
 
     pub fn handoff_resume(&self, key: &str, now: i64) -> Result<ResumePack> {
-        let handoff = self.handoff_get(key, now)?;
-        self.handoff_resume_record(handoff, now)
+        self.handoff_resume_on(key, now, None)
     }
 
-    fn handoff_resume_record(&self, handoff: Handoff, now: i64) -> Result<ResumePack> {
-        let workspace = inspect_workspace(&self.workspace(), &handoff)?;
+    pub fn handoff_resume_on(
+        &self,
+        key: &str,
+        now: i64,
+        landing: Option<LandingRequest>,
+    ) -> Result<ResumePack> {
+        let handoff = self.handoff_get(key, now)?;
+        self.handoff_resume_record(handoff, now, landing)
+    }
+
+    fn handoff_resume_record(
+        &self,
+        handoff: Handoff,
+        now: i64,
+        landing: Option<LandingRequest>,
+    ) -> Result<ResumePack> {
+        let landing = match landing {
+            Some(request) => land_workspace(&self.workspace(), &request)?,
+            None => current_landing(&self.workspace())?,
+        };
+        let inspect_root = landing
+            .worktree
+            .as_ref()
+            .map(|worktree| self.workspace().join(worktree))
+            .unwrap_or_else(|| self.workspace());
+        let workspace = inspect_workspace(&inspect_root, &handoff)?;
         let mut request = ContextRequest::new(&handoff.objective, 4096);
         request.files = handoff.changed_files.clone();
         let mut warnings = Vec::new();
@@ -237,7 +266,12 @@ impl MemoraService {
             .as_ref()
             .map(|context| context.text.as_str())
             .unwrap_or("");
-        let brief = render_brief(&handoff, &workspace, memory_text);
+        let mut brief = render_brief(&handoff, &workspace, memory_text);
+        let attached = self.attached_conversation(&handoff.source_session_id);
+        if let Some(conversation) = &attached {
+            brief.push_str("\n## Conversation\n\n");
+            brief.push_str(&conversation.brief);
+        }
         let memory_selected = memory_context
             .as_ref()
             .map(|context| context.selected.clone())
@@ -290,6 +324,9 @@ impl MemoraService {
             memory_context,
             context_pack,
             brief,
+            landing,
+            session_ref: attached.as_ref().map(|item| item.session_ref.clone()),
+            conversation: attached.map(|item| item.brief),
         })
     }
 
@@ -325,4 +362,16 @@ impl MemoraService {
             .persist_session_pack(handoff.id, content, now)?;
         Ok(())
     }
+}
+
+fn current_landing(repo: &Path) -> Result<LandingReport> {
+    Ok(LandingReport {
+        target: ContinueTarget::Local,
+        workspace_ref: ".".into(),
+        branch: detect_branch(repo)?,
+        head: detect_head(repo)?,
+        worktree: None,
+        stash: None,
+        notes: vec!["resume kept the current checkout; pass --on to land elsewhere".into()],
+    })
 }
