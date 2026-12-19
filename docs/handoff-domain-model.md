@@ -819,3 +819,257 @@ P2 验收：
 - Handoff：管理这次工作上下文交接的身份、状态、版本和审计。
 
 **最终产品效果：让新 Agent 从一个 Handoff 找到任务全貌、相关代码、领域规则、历史决策和验证证据；同时明确哪些已知、哪些推断、哪些尚未验证。**
+
+
+## 10. 逻辑字段与 API 契约补充
+
+本节把前面的概念模型进一步落到字段级逻辑结构。字段类型是 SQLite 逻辑类型建议；实现时可按现有 storage / migration helper 调整，但不能改变项目隔离、不可变快照和状态语义。
+
+### 10.1 领域对象字段矩阵
+
+#### WorkSessionLink
+
+| Field | Type | Description |
+| --- | --- | --- |
+| work_item_id | TEXT | WorkItem ID |
+| session_ref_id | TEXT | SessionRef ID |
+| role | TEXT | source / target / contributor / reviewer / observer |
+| linked_by | TEXT | 创建关联的 Actor |
+| linked_at | INTEGER | Unix timestamp |
+| source | TEXT | explicit / handoff / importer |
+| metadata_json | TEXT | 可选 Provider 元数据；不存原始 Transcript |
+
+唯一约束：work_item_id + session_ref_id + role。
+
+#### ContextPack
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | TEXT PRIMARY KEY | 不透明 Pack ID |
+| project | TEXT | 项目范围 |
+| handoff_id | TEXT | 所属 Handoff |
+| parent_pack_id | TEXT NULL | 上一版本 Pack |
+| schema_version | TEXT | Pack schema 版本 |
+| revision_json | TEXT | Code / Memory / Domain / Workspace 快照版本 |
+| manifest_json | TEXT | Sections、来源、coverage 和 omission 清单 |
+| content_json | TEXT | 有界的序列化 Pack 内容 |
+| digest | TEXT | canonical JSON 的 BLAKE3 digest |
+| byte_limit | INTEGER | 最大 UTF-8 bytes |
+| used_bytes | INTEGER | 实际使用 bytes |
+| freshness | TEXT | current / stale / partial / unavailable |
+| created_at | INTEGER | 创建时间 |
+
+Pack 内容创建后只读。刷新时插入新行，parent_pack_id 指向旧 Pack；禁止 UPDATE content_json 或 digest。
+
+#### HandoffEvent
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | INTEGER PRIMARY KEY | 事件内部 ID |
+| project | TEXT | 项目范围 |
+| handoff_id | TEXT | Handoff ID |
+| sequence | INTEGER | Handoff 内单调递增序号 |
+| event_type | TEXT | prepared / accepted / completed / rejected / cancelled / expired / refreshed / lease_renewed |
+| actor | TEXT | 执行事件的 MCP Actor |
+| occurred_at | INTEGER | Unix timestamp |
+| payload_json | TEXT | 有界事件详情，不存秘密或原始 Transcript |
+| payload_digest | TEXT | 事件载荷 digest |
+
+唯一约束：handoff_id + sequence。事件只追加；事件载荷不能覆盖此前事件。
+
+#### EvidenceRef
+
+| Field | Type | Description |
+| --- | --- | --- |
+| kind | TEXT | memory / code_symbol / source_span / document / test / artifact / session |
+| locator_json | TEXT | 类型化 locator；必须由对应 Provider 校验 |
+| source_digest | TEXT | 来源内容或版本 digest |
+| provenance | TEXT | observed / declared / approved / inferred / hypothesis / unknown |
+| freshness | TEXT | current / stale / unavailable |
+| relation | TEXT | supports / implements / enforces / tests / explains / derived_from |
+| included | INTEGER | 是否进入 Pack 内容 |
+| omission_reason | TEXT NULL | not_relevant / stale / unapproved / over_budget / provider_unavailable |
+
+### 10.2 SQLite 逻辑 Schema
+
+以下为逻辑 DDL 草图，供实现时对照，不要求逐字复制：
+
+~~~sql
+CREATE TABLE handoff_work_item (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  title TEXT NOT NULL,
+  goal TEXT NOT NULL,
+  acceptance_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL CHECK (status IN
+    ('open','in_progress','blocked','completed','cancelled')),
+  external_ref_json TEXT,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE handoff_session_ref (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  native_session_id TEXT,
+  imported_session_ref TEXT,
+  agent_label TEXT NOT NULL,
+  workspace_ref TEXT,
+  capture_status TEXT NOT NULL,
+  identity_confidence TEXT NOT NULL,
+  started_at INTEGER,
+  ended_at INTEGER,
+  metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE UNIQUE INDEX handoff_session_native_identity
+ON handoff_session_ref(project, provider, native_session_id)
+WHERE native_session_id IS NOT NULL;
+
+CREATE TABLE handoff_work_session (
+  work_item_id TEXT NOT NULL REFERENCES handoff_work_item(id),
+  session_ref_id TEXT NOT NULL REFERENCES handoff_session_ref(id),
+  role TEXT NOT NULL,
+  linked_by TEXT NOT NULL,
+  linked_at INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY(work_item_id, session_ref_id, role)
+);
+
+CREATE TABLE handoff (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  work_item_id TEXT NOT NULL REFERENCES handoff_work_item(id),
+  from_session_ref_id TEXT REFERENCES handoff_session_ref(id),
+  from_agent TEXT NOT NULL,
+  target_agent TEXT,
+  target_role TEXT,
+  target_session_ref_id TEXT REFERENCES handoff_session_ref(id),
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN
+    ('prepared','accepted','completed','rejected','cancelled','expired')),
+  context_pack_id TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  idempotency_key TEXT,
+  request_digest TEXT,
+  accepted_by TEXT,
+  created_at INTEGER NOT NULL,
+  accepted_at INTEGER,
+  completed_at INTEGER,
+  lease_until INTEGER,
+  result_json TEXT
+);
+
+CREATE UNIQUE INDEX handoff_idempotency
+ON handoff(project, idempotency_key)
+WHERE idempotency_key IS NOT NULL;
+
+CREATE TABLE handoff_context_pack (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  handoff_id TEXT NOT NULL REFERENCES handoff(id),
+  parent_pack_id TEXT,
+  schema_version TEXT NOT NULL,
+  revision_json TEXT NOT NULL,
+  manifest_json TEXT NOT NULL,
+  content_json TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  byte_limit INTEGER NOT NULL,
+  used_bytes INTEGER NOT NULL,
+  freshness TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE handoff_event (
+  id INTEGER PRIMARY KEY,
+  project TEXT NOT NULL,
+  handoff_id TEXT NOT NULL REFERENCES handoff(id),
+  sequence INTEGER NOT NULL,
+  event_type TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  occurred_at INTEGER NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  payload_digest TEXT NOT NULL,
+  UNIQUE(handoff_id, sequence)
+);
+
+CREATE TABLE handoff_evidence (
+  id INTEGER PRIMARY KEY,
+  project TEXT NOT NULL,
+  handoff_id TEXT NOT NULL REFERENCES handoff(id),
+  context_pack_id TEXT,
+  role TEXT NOT NULL,
+  section TEXT,
+  kind TEXT NOT NULL,
+  locator_json TEXT NOT NULL,
+  source_digest TEXT,
+  provenance TEXT NOT NULL,
+  freshness TEXT NOT NULL,
+  included INTEGER NOT NULL DEFAULT 0,
+  omission_reason TEXT
+);
+~~~
+
+实现注意：
+
+- Handoff、ContextPack 和初始 HandoffEvent 必须在同一 SQLite transaction 中创建；先插入 Handoff，再插入 Pack，最后回填 context_pack_id 并写 prepared 事件。
+- 所有查询除主键外都必须附加 project 条件；仅靠全局 ID 不足以授权读取。
+- handoff_session_ref 的 native identity 唯一索引只对非空 native_session_id 生效；unknown Session 不可被合并。
+- handoff_context_pack 的 parent_pack_id 只表达版本链；刷新不能修改旧行。
+- handoff_evidence 只保存类型化引用和 digest，不复制完整源文档或 Transcript。
+- SQLite foreign_keys 必须启用；关键状态更新使用事务和 version 条件更新。
+- 以上表由 runtime 的 Handoff domain 拥有；memora-storage 不应变成 Handoff 业务 Schema 的所有者。
+
+### 10.3 MCP 工具字段契约
+
+| Tool | Required input | Optional input | Output contract |
+| --- | --- | --- | --- |
+| handoff.prepare | work_item.title、work_item.goal、reason | work_item.id、external_ref、acceptance_criteria、target、source_session、progress、decisions、workspace、context_request、idempotency_key | handoff_id、work_item_id、status、version、context_pack 摘要、warnings |
+| handoff.get | handoff_id | 无 | Handoff、WorkItem 摘要、source / target SessionRef、Pack 摘要、最近事件 |
+| handoff.accept | handoff_id、expected_version | target_session | accepted 状态、accepted_by、version、accepted_at |
+| handoff.context | handoff_id | section、cursor、max_bytes | Pack digest、freshness、section content、next_cursor、truncated、warnings |
+| handoff.complete | handoff_id、expected_version、outcome、result.summary | completed、remaining、blockers、evidence_refs、verification | completed Handoff、结果摘要、version、WorkItem 当前状态 |
+
+统一约束：
+
+- 所有字符串和数组都有最大长度；未知字段拒绝，而不是静默忽略。
+- prepare 的 work_item.id 若存在，只能引用当前项目中已有 WorkItem；不能通过 prepare 隐式覆盖已有目标和验收条件。
+- accept 的 Actor 取自服务端 --agent；target_session.provider 必须与当前 Actor 的 Agent 类型相容，无法识别时保留 unknown。
+- context 的 cursor 由服务端签发并绑定 handoff_id + context_pack_id + section；跨 Pack 重用必须失败。
+- complete 的 result.verification 不能仅由自由文本把 not_run 改成 passed；passed 必须关联真实执行记录。
+- 写操作成功后都返回新的 version；重复幂等请求返回原 version 和原结果。
+
+### 10.4 WorkItem 状态转换
+
+~~~mermaid
+stateDiagram-v2
+    [*] --> open
+    open --> in_progress
+    open --> blocked
+    open --> completed
+    open --> cancelled
+    in_progress --> blocked
+    in_progress --> completed
+    in_progress --> cancelled
+    blocked --> in_progress
+    blocked --> cancelled
+    completed --> [*]
+    cancelled --> [*]
+~~~
+
+completed / cancelled 为终态。重新打开需要独立、显式的 WorkItem 操作和审计事件，不由新的 Handoff 自动触发。
+
+### 10.5 MCP Resource 与分页约定
+
+P0 只使用 Tools。P1 如增加 Resources，URI 必须稳定且只读：
+
+- memora://handoffs/{handoff_id}
+- memora://handoffs/{handoff_id}/context/{context_pack_id}
+- memora://work-items/{work_item_id}
+- memora://sessions/{session_ref}/history
+
+资源读取继续使用当前 MCP Server 的 project / actor 边界；Session History 必须按消息窗口分页，默认不公开完整 Transcript。cursor 需包含资源身份、section、快照 digest 和分页位置，不能是可猜测的文件路径或原始 SQL offset。
