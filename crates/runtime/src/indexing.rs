@@ -347,6 +347,7 @@ fn watch(
     } else {
         None
     };
+    let mut checks = memora_context::code::FileChecks::default();
     'scan: while job.active() {
         waiting.store(false, Ordering::Release);
         let check = || {
@@ -354,7 +355,7 @@ fn watch(
             ensure!(!waiting.load(Ordering::Acquire), "foreground write pending");
             Ok(())
         };
-        let refresh = index.refresh_tree(&tree, |done, total| {
+        let refresh = index.refresh_watched(&tree, Some(&mut checks), |done, total| {
             check()?;
             job.update(|s| {
                 s.phase = Phase::Scanning;

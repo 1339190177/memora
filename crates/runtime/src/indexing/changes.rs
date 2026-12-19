@@ -55,6 +55,6 @@ impl Changes {
 fn relevant(path: &Path) -> bool {
     matches!(
         path.file_name().and_then(|s| s.to_str()),
-        Some(".gitignore" | "index" | "exclude")
+        Some(".gitignore" | "index" | "exclude" | "Cargo.toml")
     ) || memora_context::code::TrackedTree::supports(path)
 }

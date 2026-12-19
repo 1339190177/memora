@@ -8,7 +8,7 @@ use anyhow::{Result, ensure};
 #[cfg(feature = "local-model")]
 pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
 use memora_code::{CodeIndex, Hint, Results};
-pub use memora_code::{Hit, Location, Report, Results as CodeResults, TrackedTree};
+pub use memora_code::{FileChecks, Hit, Location, Report, Results as CodeResults, TrackedTree};
 use serde::Serialize;
 use std::collections::BTreeSet;
 

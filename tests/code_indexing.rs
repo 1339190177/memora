@@ -1174,3 +1174,82 @@ fn translated_limits_prefer_the_passage_with_matching_context() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn watched_edits_recheck_replacements_and_fold_only_live_directories() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir_all(root.join("src/a"))?;
+    let source = root.join("src/a/lib.rs");
+    fs::write(&source, "fn before() {}")?;
+    fs::write(root.join("src/other.rs"), "fn sibling() {}")?;
+    fs::write(root.join("Cargo.toml"), "[package]\nname='one'\n")?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let mut checks = memora::code::FileChecks::default();
+    let scan = || TrackedTree::read(db.project());
+    let initial = scan()?;
+    assert_eq!(
+        index
+            .refresh_watched(&initial, Some(&mut checks), |_, _| Ok(()))?
+            .updated,
+        3
+    );
+    let original = fs::metadata(&source)?.modified()?;
+    let tmpfile = root.join("replacement");
+    fs::write(&tmpfile, "fn afterx() {}")?;
+    fs::File::options()
+        .write(true)
+        .open(&tmpfile)?
+        .set_modified(original)?;
+    fs::rename(&tmpfile, &source)?;
+    let next = scan()?;
+    #[cfg(unix)]
+    assert!(initial != next);
+    let cancelled = index.refresh_watched(&next, Some(&mut checks), |done, total| {
+        ensure!(done < total, "cancel before commit");
+        Ok(())
+    });
+    assert!(cancelled.is_err());
+    let report = index.refresh_watched(&next, Some(&mut checks), |_, _| Ok(()))?;
+    assert_eq!((report.updated, report.reused), (1, 2));
+    assert_eq!(
+        index.search("afterx", 1, false, &[])?.hits[0].location.name,
+        "afterx"
+    );
+    fs::write(&source, "// no declarations")?;
+    let empty = scan()?;
+    let report = index.refresh_watched(&empty, Some(&mut checks), |_, _| Ok(()))?;
+    assert_eq!(report.modules, 2);
+    let summary = || -> Result<Vec<(String, String)>> {
+        let mut stmt = db
+            .connection()
+            .prepare("SELECT path,summary FROM code_module ORDER BY path")?;
+        Ok(stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let incremental = summary()?;
+    assert!(
+        incremental
+            .iter()
+            .all(|(_, s)| s.contains("sibling") && !s.contains("afterx"))
+    );
+    fs::write(root.join("Cargo.toml"), "[package]\nname='renamed'\n")?;
+    let manifest = scan()?;
+    assert!(empty != manifest);
+    assert_eq!(
+        index
+            .refresh_watched(&manifest, Some(&mut checks), |_, _| Ok(()))?
+            .updated,
+        1
+    );
+    assert_eq!(incremental, summary()?);
+    fs::write(root.join(".gitignore"), "src/other.rs\n")?;
+    let removed = index.refresh_watched(&scan()?, Some(&mut checks), |_, _| Ok(()))?;
+    assert_eq!((removed.removed, removed.modules), (1, 0));
+    Ok(())
+}

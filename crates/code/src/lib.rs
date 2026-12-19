@@ -15,7 +15,7 @@ mod search;
 mod tree;
 mod trigram;
 pub use profile::IndexTimer;
-pub use tree::TrackedTree;
+pub use tree::{FileChecks, TrackedTree};
 #[cfg(feature = "local-model")]
 mod vectors;
 use anyhow::{Result, ensure};
@@ -174,6 +174,17 @@ impl<'a> CodeIndex<'a> {
     pub fn refresh_tree(
         &self,
         tree: &TrackedTree,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<Report> {
+        self.refresh_watched(tree, None, progress)
+    }
+
+    /// Only a continuous watcher may reuse unchanged file stamps. Explicit
+    /// refreshes always hash the working bytes.
+    pub fn refresh_watched(
+        &self,
+        tree: &TrackedTree,
+        checks: Option<&mut FileChecks>,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<Report> {
         let mut timer = IndexTimer::start();
@@ -215,17 +226,24 @@ impl<'a> CodeIndex<'a> {
             .map(String::as_str)
             .collect::<std::collections::BTreeSet<_>>();
         let mut done = 0;
+        let mut hashes = BTreeMap::new();
         timer.lap("refresh.setup", previous.len());
-        tree.parse_files(&cache, &previous, |path, change| {
+        tree.parse_files(&cache, &previous, checks.as_deref(), |path, change| {
             progress(done, total)?;
             done += 1;
             match change {
                 tree::Change::Skipped => report.skipped += 1,
                 tree::Change::Unchanged => {
+                    if checks.is_some() {
+                        hashes.insert(path.to_owned(), previous[path].clone());
+                    }
                     remaining.remove(path);
                     report.reused += 1;
                 }
                 tree::Change::Document { digest, src } => {
+                    if checks.is_some() {
+                        hashes.insert(path.to_owned(), digest.clone());
+                    }
                     if remaining.remove(path) {
                         tx.execute(
                             "DELETE FROM code_file WHERE project=? AND path=?",
@@ -281,6 +299,9 @@ impl<'a> CodeIndex<'a> {
                         }
                         _ => unreachable!(),
                     };
+                    if checks.is_some() {
+                        hashes.insert(path.to_owned(), parsed.digest.clone());
+                    }
                     let replace = remaining.remove(path);
                     if let Some(delta) = &mut changes
                         && (!replace || !delta.replacing(&tx, self.project, path, &parsed)?)
@@ -301,11 +322,12 @@ impl<'a> CodeIndex<'a> {
         progress(total, total)?;
         // Manifests are digest-only rows. They are not parsed or embedded, but
         // path-dependency edges must be able to prove the tracked file is current.
-        for (manifest, src) in tree::cargo_manifests(root)? {
+        let manifests = tree.cargo_manifests()?;
+        for (manifest, src) in &manifests {
             let Some(path) = manifest.to_str() else {
                 continue;
             };
-            let hash = digest(&src);
+            let hash = digest(src);
             let known = remaining.remove(path);
             if previous.get(path) == Some(&hash) {
                 report.reused += 1;
@@ -332,26 +354,25 @@ impl<'a> CodeIndex<'a> {
             )?;
         }
         timer.lap("refresh.files", total);
-        if report.updated > 0 || report.removed > 0 {
+        let local = changes.is_some();
+        let changed = report.updated > 0 || report.removed > 0;
+        if changed && (!local || !report.changed_paths.is_empty()) {
             tx.execute("DELETE FROM code_blob WHERE NOT EXISTS (SELECT 1 FROM code_blob_ref WHERE blob=code_blob.id)",[])?;
             // Collect only after the new blobs have linked unchanged segments.
             tx.execute("DELETE FROM code_trigram WHERE NOT EXISTS (SELECT 1 FROM code_trigram_ref WHERE segment=code_trigram.id)",[])?;
             let mut paths = resolve::PathDeps::default();
-            for (manifest, src) in tree::cargo_manifests(root)? {
-                paths.collect(&manifest, &src);
+            for (manifest, src) in &manifests {
+                paths.collect(manifest, src);
             }
             graph::link(&tx, self.project, &paths, changes)?;
         }
         timer.lap("refresh.graph", report.updated);
         progress(total, total)?;
-        report.modules = self.refresh_modules(report.updated > 0 || report.removed > 0)?;
+        report.modules = self.refresh_modules(changed, local.then_some(&report.changed_paths))?;
         timer.lap("refresh.modules", report.modules);
         #[cfg(feature = "local-model")]
         {
-            report.cache_hits =
-                self.refresh_bindings(tree, report.updated > 0 || report.removed > 0, || {
-                    progress(total, total)
-                })?;
+            report.cache_hits = self.refresh_bindings(tree, changed, || progress(total, total))?;
         }
         timer.lap("refresh.rebind", report.cache_hits);
         report.linked_imports = tx.query_row(
@@ -380,6 +401,9 @@ impl<'a> CodeIndex<'a> {
         progress(total, total)?;
         timer.lap("refresh.count", report.symbols);
         tx.commit()?;
+        if let Some(checks) = checks {
+            *checks = FileChecks::record(tree, &hashes);
+        }
         timer.lap("refresh.commit", report.updated);
         Ok(report)
     }

@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS code_call(
  declared INTEGER REFERENCES code_file ON DELETE SET NULL,
  PRIMARY KEY(caller,name,receiver,line));
 CREATE INDEX IF NOT EXISTS code_call_by_name ON code_call(name,caller);
+CREATE INDEX IF NOT EXISTS code_linked_callers ON code_call(caller) WHERE target IS NOT NULL;
 CREATE INDEX IF NOT EXISTS code_incoming ON code_call(target);
 CREATE TABLE IF NOT EXISTS code_import(
  file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
