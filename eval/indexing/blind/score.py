@@ -102,7 +102,7 @@ def score(folder):
                     returned=sum(p[provider] > 0 for _, p in subset),
                     symbol12=sum(int(r["symbol12"]) > 0 for r, _ in subset)
                     if provider != "auggie"
-                    else "",
+                    else "NA",
                 )
             )
     write(folder / "scores.tsv", scores)

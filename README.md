@@ -186,7 +186,7 @@ memora web
 
 ## Code search
 
-Code search indexes tracked Rust, Go, JavaScript, TypeScript and Python files in a Git working tree. Markdown, MDX and SQL get a separate text index with source line numbers. These documents do not generate code vectors. Go calls can be resolved within a package and through explicit imports in the same tracked Go module. Dynamic dispatch and external dependencies are not resolved.
+Code search indexes tracked Rust, Go, JavaScript, TypeScript, Python, Java, Kotlin, C and C++ files outside vendor directories in a Git working tree. Markdown, MDX and SQL get a separate text index with source line numbers. These documents do not generate code vectors. Go calls can be resolved within a package and through explicit imports in the same tracked Go module. Dynamic dispatch and external dependencies are not resolved.
 
 The workbench watches for file changes and also polls every two seconds. An unambiguous identifier can return a verified definition without running the embedding model. During the initial scan, the first matching declaration may include a bounded preview even while the response is marked `literal_only`.
 

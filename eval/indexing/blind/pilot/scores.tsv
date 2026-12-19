@@ -1,12 +1,12 @@
 provider	scope	n	p50_ms	p95_ms	file1	file3	file5	returned	symbol12
-auggie	all	48	2049.61	2811.38	29	40	43	46	
-auggie	zh	24	1982.72	2811.38	13	20	21	23	
-auggie	en	24	2135.74	2532.83	16	20	22	23	
-auggie	Rust	12	2215.07	2604.99	6	9	10	12	
-auggie	JS_TS	12	1960.03	2949.04	6	11	12	12	
-auggie	Python	12	1909.84	2811.38	8	9	10	11	
-auggie	Go	12	2074.28	3066.15	9	11	11	11	
-auggie	complete	41	2080.13	2811.38	26	35	38	40	
+auggie	all	48	2049.61	2811.38	29	40	43	46	NA
+auggie	zh	24	1982.72	2811.38	13	20	21	23	NA
+auggie	en	24	2135.74	2532.83	16	20	22	23	NA
+auggie	Rust	12	2215.07	2604.99	6	9	10	12	NA
+auggie	JS_TS	12	1960.03	2949.04	6	11	12	12	NA
+auggie	Python	12	1909.84	2811.38	8	9	10	11	NA
+auggie	Go	12	2074.28	3066.15	9	11	11	11	NA
+auggie	complete	41	2080.13	2811.38	26	35	38	40	NA
 frozen	all	48	217.76	280.17	21	30	36	36	33
 frozen	zh	24	257.02	282.27	6	12	15	15	13
 frozen	en	24	96.4	216.04	15	18	21	21	20
