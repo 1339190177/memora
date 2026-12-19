@@ -89,7 +89,7 @@ flowchart TD
 - L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-code` 不得依赖 `memora-memory`。`memora-knowledge` 读取 memory 与已建立的代码索引表，不反向写入审核记忆。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索并装配 Context Pack，不写审核状态。
 - L2 `memora-runtime` 依赖 L1 与 L0。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP 与模型进程泄漏进 `--no-default-features` 构建。
 - L3 只做协议适配。CLI / MCP / Desktop 打开 `MemoraService`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
-- `desktop/` 与 `liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
+- `desktop/` 与 `experiment/liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
 
 ### 根 crate 特性矩阵
 
@@ -106,7 +106,7 @@ flowchart TD
 
 ### 代码图查询、语义 diff 与影响分析
 
-`memora-code` 在 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。语言覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++，提取器位于 `crates/code/src/lang`。SQLite 持久化 `CALLS`、`IMPORTS`、`USES_TYPE`、`IMPLEMENTS`、`READS_FIELD` 和 `TESTS`。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities|history`，原有 `memora code <query>` 检索保持不变。`memora code history <symbol>` 读取实体到修订的反向索引，按提交返回 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。运行时还可附上同时段导入会话与已批准 Decision。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff`、`code.snapshot`、`code.symbols`、`code.edges`、`code.health`、`code.capabilities` 和 `code.history`，不重复注册 `code.search`。`code.neighbors` 的 `relation` 接受上述关系名以及 `ALL`。
+`memora-code` 在 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。语言覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++，提取器位于 `crates/code/src/lang`。SQLite 持久化 `CALLS`、`CONSTRUCTS`、`ASYNC_CALLS`、`IMPORTS`、`USES_TYPE`、`PARAM_TYPE`、`RETURNS_TYPE`、`IMPLEMENTS`、`EXTENDS`、`INHERITS`、`OVERRIDES`、`READS_FIELD`、`WRITES_FIELD`、`ACCESSES`、`DATA_FLOWS`、`HTTP_CALLS`、`HANDLES_ROUTE`、`EMITS`、`LISTENS_ON`、`HANDLES_TOOL`、`HANDLES_GRPC`、`HANDLES_GRAPHQL`、`HANDLES_TRPC`、`CONFIGURES`、`RESOURCE_DEPENDS_ON`、`FILE_CHANGES_WITH` 和 `TESTS`。参数和返回类型同时保留为 `USES_TYPE`，专用关系用于精确筛选。构造调用、显式 `await` 调用、直接参数转发、字面 HTTP/RPC 操作以及服务边界和事件模式只在明确的语法或字面模式证据下写入。关系提取、持久化、修订图和快照共用 `parse::relation_sites` 与关系注册表，避免工作树和提交视图漂移。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities|history`，原有 `memora code <query>` 检索保持不变。`memora code history <symbol>` 读取实体到修订的反向索引，按提交返回 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。运行时还可附上同时段导入会话与已批准 Decision。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff`、`code.snapshot`、`code.symbols`、`code.edges`、`code.health`、`code.capabilities` 和 `code.history`，不重复注册 `code.search`。`code.neighbors` 的 `relation` 接受上述关系名以及 `ALL`。
 
 稳定 ID 采用 `compound-v1`，由路径、种类和限定名构成，行号不参与。语义 diff 识别 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。关系和变更带有 `extracted`、`inferred` 或 `ambiguous` 来源以及置信度。`dependents_count` 来自已解析的调用图，不是词法扫描。风险分为 `high`、`medium`、`low`，并列出可解释因素。评测入口是 `python3 scripts/eval_graph.py`。
 
