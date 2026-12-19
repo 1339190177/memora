@@ -451,6 +451,23 @@ mod tests {
             assert!((got.action.unwrap() - expected.action.unwrap()).abs() < 1e-5);
             assert!((got.anchor.unwrap() - expected.anchor.unwrap()).abs() < 1e-5);
         }
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS local_models(id INTEGER PRIMARY KEY, settings TEXT NOT NULL)",
+        )?;
+        let encoder = |_: u16, text: &str| {
+            let mut values = vec![0.02; DIM];
+            values[text.len() % DIM] = 1.0;
+            Unit::new(values)
+        };
+        let index = index.with_query_encoder(&encoder);
+        let task = "保存逻辑在哪里实现数据库写入";
+        let goal =
+            super::super::first::Goal::parse(task, super::super::expand::Intent::detect(task));
+        assert!(goal.action.is_some());
+        assert!(goal.anchor.is_none());
+        let results = index.search(task, 8, true, &[])?;
+        assert!(results.semantic);
+        assert!(!results.offline);
         Ok(())
     }
 }

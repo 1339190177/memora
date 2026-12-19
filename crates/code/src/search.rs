@@ -393,8 +393,8 @@ impl CodeIndex<'_> {
             // Action and anchor similarities stay on the full vector set. When the
             // resident matrix already holds that set, score it in memory and only
             // stream the project-local manual vectors that the matrix excludes.
-            let action = has_action.then_some(&extras[0]);
-            let anchor = has_anchor.then_some(&extras[usize::from(has_action)]);
+            let action = has_action.then(|| &extras[0]);
+            let anchor = has_anchor.then(|| &extras[usize::from(has_action)]);
             let matrix_scored = matrix_used
                 && self
                     .cache

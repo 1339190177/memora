@@ -423,25 +423,35 @@ impl CodeIndex<'_> {
         if !self.ensure_df(table)? {
             return Ok(None);
         }
-        let docs = self
-            .db
-            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
-                r.get::<_, i64>(0)
-            })?;
+        let mut frequencies = Vec::new();
+        for term in terms {
+            let Some(stem) = self.stem_term(term)? else {
+                return Ok(None);
+            };
+            let df = self.document_frequency(table, &stem)?;
+            if df > 0 {
+                frequencies.push((term, df));
+            }
+        }
+        // A term below the absolute cutoff cannot be common, so rare-only
+        // queries skip the corpus count and keep the original BM25 scan.
+        if !frequencies.iter().any(|(_, df)| *df >= 256) {
+            return Ok(None);
+        }
+        // FTS5 keeps one docsize row per document, so this count stays current
+        // without scanning the virtual table on every mixed-term query.
+        let docs =
+            self.db
+                .query_row(&format!("SELECT count(*) FROM {table}_docsize"), [], |r| {
+                    r.get::<_, i64>(0)
+                })?;
         if docs <= 0 {
             return Ok(None);
         }
         let mut rare = Vec::new();
         let mut bound = 0.0;
         let mut common = 0usize;
-        for term in terms {
-            let Some(stem) = self.stem_term(term)? else {
-                return Ok(None);
-            };
-            let df = self.document_frequency(table, &stem)?;
-            if df <= 0 {
-                continue;
-            }
+        for (term, df) in frequencies {
             if is_common(df, docs) {
                 common += 1;
                 bound += idf(docs, df) * 2.2;
@@ -639,6 +649,11 @@ mod tests {
         assert_eq!(selected, full);
         assert_eq!(selected.len(), 150);
         assert_eq!(index.definition_ids(lookup, query)?, full);
+        assert!(
+            index
+                .selective_definitions(lookup, "\"rarealpha\" OR \"rarebeta\"")?
+                .is_none()
+        );
 
         let full_passages = {
             let mut stmt = db.prepare(index.passage_sql(lookup))?;
