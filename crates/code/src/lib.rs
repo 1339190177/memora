@@ -90,6 +90,12 @@ pub struct CodeIndex<'a> {
     encoder: Option<&'a QueryEncoder<'a>>,
 }
 
+pub(crate) fn vendored(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .any(|part| part.as_os_str() == "vendor")
+}
+
 fn read(root: &Path, path: &str) -> Result<Option<String>> {
     let rel = Path::new(path);
     ensure!(
@@ -268,10 +274,8 @@ impl<'a> CodeIndex<'a> {
                     if replace {
                         let old_ids = self.file_stable_ids(path)?;
                         let old_imports = self.file_import_keys(path)?;
-                        let new_ids = parsed
-                            .symbols
-                            .iter()
-                            .map(|symbol| identity::symbol_id(path, symbol))
+                        let new_ids = identity::assign_ids(path, &parsed.symbols)
+                            .into_iter()
                             .collect::<std::collections::BTreeSet<_>>();
                         let new_imports = parsed
                             .imports
