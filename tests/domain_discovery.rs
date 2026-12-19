@@ -677,7 +677,10 @@ fn compensation_requires_matching_key_clock_and_conditional_write() -> Result<()
     "#;
     let check = |src: &str| verdict(src, "predicate", "rev:parameter");
     assert_eq!(check(source)?, "likely_exception");
+    let reordered = source.replace("due IS NOT NULL AND due<=?", "due<=? AND due IS NOT NULL");
+    assert_eq!(check(&reordered)?, "likely_exception");
     for mutated in [
+        source.replace("due IS NOT NULL AND ", ""),
         source.replace("due<=?", "due>=?"),
         source.replace("record(&tr,k", "record(&tr,other"),
         source.replace("record(&tr,k", "record(&db,k"),

@@ -278,7 +278,11 @@ pub(super) fn update(sql: &str) -> Option<Update> {
                         .insert(field.clone(), params.unwrap_or_default());
                 }
                 if kind == "not_null" {
+                    // An explicit null check supplements a comparison on the
+                    // same field. Keep the stronger filter in either order.
                     update.non_null.insert(field.clone());
+                    update.filters.entry(field).or_insert_with(|| kind.into());
+                    continue;
                 }
                 if kind == "value" {
                     let values = expr
