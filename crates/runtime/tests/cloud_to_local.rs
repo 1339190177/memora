@@ -177,3 +177,40 @@ fn dirty_workspace_is_reported_on_resume() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn abbreviated_head_commit_is_aligned() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    init_repo(root.path());
+    let head = commit_file(root.path(), "work.rs", "fn work() {}\n", "seed");
+    let service = MemoraService::open(root.path().join("db.sqlite3"), root.path())?;
+    let mut abbreviated = draft(&head);
+    abbreviated.head_commit = Some(head[..8].into());
+    abbreviated.base_commit = Some(head[..8].into());
+    let created = service.handoff_create(abbreviated, 10)?;
+    let resume = service.handoff_resume(&created.id.to_string(), 20)?;
+    assert_eq!(
+        resume.workspace.status,
+        memora_runtime::handoff::FreshnessStatus::Aligned
+    );
+    Ok(())
+}
+
+#[test]
+fn untracked_changed_file_is_dirty() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    init_repo(root.path());
+    let head = commit_file(root.path(), "work.rs", "fn work() {}\n", "seed");
+    fs::write(root.path().join("new.rs"), "fn fresh() {}\n")?;
+    let service = MemoraService::open(root.path().join("db.sqlite3"), root.path())?;
+    let mut untracked = draft(&head);
+    untracked.changed_files = vec!["new.rs".into()];
+    untracked.idempotency_key = Some("untracked-1".into());
+    let created = service.handoff_create(untracked, 10)?;
+    let resume = service.handoff_resume(&created.id.to_string(), 20)?;
+    assert_eq!(
+        resume.workspace.status,
+        memora_runtime::handoff::FreshnessStatus::Dirty
+    );
+    Ok(())
+}

@@ -11,12 +11,20 @@ pub fn git_ref_name(token: &str) -> Result<String> {
 }
 
 pub fn write_ref(repo: &Path, token: &str, envelope: &HandoffEnvelope) -> Result<String> {
+    Ok(write_ref_object(repo, token, envelope)?.0)
+}
+
+pub fn write_ref_object(
+    repo: &Path,
+    token: &str,
+    envelope: &HandoffEnvelope,
+) -> Result<(String, String)> {
     verify_envelope(envelope)?;
     let reference = git_ref_name(token)?;
     let json = serde_json::to_vec_pretty(envelope)?;
     let hash = git_stdin(repo, &["hash-object", "-w", "--stdin"], &json)?;
     git_ok(repo, &["update-ref", &reference, hash.trim()])?;
-    Ok(reference)
+    Ok((reference, hash))
 }
 
 pub fn read_ref(repo: &Path, token: &str) -> Result<HandoffEnvelope> {
@@ -26,19 +34,29 @@ pub fn read_ref(repo: &Path, token: &str) -> Result<HandoffEnvelope> {
 }
 
 pub fn push_ref(repo: &Path, remote: &str, token: &str) -> Result<String> {
-    validate::text(remote, "git remote", 128, true)?;
+    let object = git_stdout(repo, &["rev-parse", &git_ref_name(token)?])?;
+    let object = String::from_utf8(object)?.trim().to_string();
+    push_object(repo, remote, token, &object)
+}
+
+pub fn push_object(repo: &Path, remote: &str, token: &str, object: &str) -> Result<String> {
+    validate_remote(remote)?;
+    validate::git_object_id(Some(object), "handoff object")?;
     let reference = git_ref_name(token)?;
-    git_ok(repo, &["push", remote, &format!("{reference}:{reference}")])?;
+    git_ok(
+        repo,
+        &["push", "--", remote, &format!("{object}:{reference}")],
+    )?;
     Ok(reference)
 }
 
 pub fn fetch_refs(repo: &Path, remote: &str, token: Option<&str>) -> Result<Vec<String>> {
-    validate::text(remote, "git remote", 128, true)?;
+    validate_remote(remote)?;
     if let Some(token) = token {
         let reference = git_ref_name(token)?;
         git_ok(
             repo,
-            &["fetch", remote, &format!("+{reference}:{reference}")],
+            &["fetch", "--", remote, &format!("+{reference}:{reference}")],
         )?;
         return Ok(vec![token.to_string()]);
     }
@@ -46,11 +64,21 @@ pub fn fetch_refs(repo: &Path, remote: &str, token: Option<&str>) -> Result<Vec<
         repo,
         &[
             "fetch",
+            "--",
             remote,
             &format!("+{GIT_REF_PREFIX}*:{GIT_REF_PREFIX}*"),
         ],
     )?;
     list_local_tokens(repo)
+}
+
+fn validate_remote(remote: &str) -> Result<()> {
+    validate::text(remote, "git remote", 128, true)?;
+    ensure!(
+        !remote.starts_with('-'),
+        "git remote must not start with '-'"
+    );
+    Ok(())
 }
 
 pub fn list_local_tokens(repo: &Path) -> Result<Vec<String>> {
@@ -68,7 +96,10 @@ pub fn list_local_tokens(repo: &Path) -> Result<Vec<String>> {
 }
 
 pub fn is_work_tree(repo: &Path) -> bool {
-    git_ok(repo, &["rev-parse", "--is-inside-work-tree"]).is_ok()
+    git_stdout(repo, &["rev-parse", "--is-inside-work-tree"])
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .is_some_and(|value| value.trim() == "true")
 }
 
 pub fn detect_branch(repo: &Path) -> Result<Option<String>> {
@@ -156,8 +187,14 @@ pub(crate) fn git(repo: &Path) -> Command {
     git
 }
 
-pub(crate) fn commit_exists(repo: &Path, commit: &str) -> bool {
-    git_ok(repo, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok()
+pub(crate) fn resolve_commit(repo: &Path, commit: &str) -> Result<Option<String>> {
+    match git_stdout(
+        repo,
+        &["rev-parse", "--verify", &format!("{commit}^{{commit}}")],
+    ) {
+        Ok(bytes) => Ok(Some(String::from_utf8(bytes)?.trim().to_string())),
+        Err(_) => Ok(None),
+    }
 }
 
 pub(crate) fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
@@ -170,21 +207,35 @@ pub(crate) fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Resu
 
 pub(crate) fn dirty_paths(repo: &Path, paths: &[String]) -> Result<Vec<String>> {
     if paths.is_empty() {
-        let output = git_stdout(repo, &["status", "--porcelain", "-uno"])?;
+        let output = git_stdout(
+            repo,
+            &["--literal-pathspecs", "status", "--porcelain", "-uall"],
+        )?;
         return Ok(if output.is_empty() {
             Vec::new()
         } else {
             vec!["<working-tree>".into()]
         });
     }
-    let mut args = vec!["status", "--porcelain", "-uno", "--"];
+    let mut args = vec![
+        "--literal-pathspecs",
+        "status",
+        "--porcelain",
+        "-uall",
+        "--",
+    ];
     let owned: Vec<&str> = paths.iter().map(String::as_str).collect();
     args.extend(owned);
     let output = git_stdout(repo, &args)?;
     let text = String::from_utf8(output)?;
     Ok(text
         .lines()
-        .filter_map(|line| line.get(3..).map(str::trim).filter(|path| !path.is_empty()))
-        .map(ToOwned::to_owned)
+        .filter_map(|line| {
+            let path = line
+                .get(3..)
+                .map(str::trim)
+                .filter(|path| !path.is_empty())?;
+            Some(path.trim_start_matches("-> ").to_string())
+        })
         .collect())
 }

@@ -83,6 +83,19 @@ pub struct HandoffDraft {
 }
 
 impl HandoffDraft {
+    pub fn normalize(&mut self) {
+        self.source_session_id = self.source_session_id.trim().to_string();
+        self.source_agent_id = self.source_agent_id.trim().to_string();
+        self.source_runtime = trim_opt(self.source_runtime.take());
+        self.objective = self.objective.trim().to_string();
+        self.summary = self.summary.trim().to_string();
+        self.source_checkpoint = trim_opt(self.source_checkpoint.take());
+        self.git_branch = trim_opt(self.git_branch.take());
+        self.base_commit = trim_opt(self.base_commit.take());
+        self.head_commit = trim_opt(self.head_commit.take());
+        self.idempotency_key = trim_opt(self.idempotency_key.take());
+    }
+
     pub fn validate(&self) -> Result<()> {
         validate::text(&self.source_session_id, "source session", 512, true)?;
         validate::text(&self.source_agent_id, "source agent", 256, true)?;
@@ -338,6 +351,12 @@ impl<'a> From<&'a HandoffDraft> for CanonicalDraft<'a> {
             expires_at: draft.expires_at,
         }
     }
+}
+
+fn trim_opt(value: Option<String>) -> Option<String> {
+    value
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
 }
 
 pub fn new_portable_id(now: i64, draft: &HandoffDraft, nonce: u64) -> Result<String> {

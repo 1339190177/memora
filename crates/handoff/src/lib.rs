@@ -18,7 +18,7 @@ pub use envelope::{
 pub use freshness::{FreshnessStatus, WorkspaceReport, inspect_workspace};
 pub use git::{
     detect_branch, detect_head, fetch_refs, git_ref_name, is_work_tree, list_local_tokens,
-    push_ref, read_ref, write_ref,
+    push_object, push_ref, read_ref, write_ref, write_ref_object,
 };
 pub use model::{
     ENVELOPE_SCHEMA, GIT_REF_PREFIX, Handoff, HandoffDraft, HandoffEnvelope, HandoffPayload,
@@ -64,6 +64,12 @@ pub fn render_brief(handoff: &Handoff, workspace: &WorkspaceReport, memory_text:
     }
     for note in &workspace.notes {
         brief.push_str(&format!("- {note}\n"));
+    }
+    if !workspace.dirty_files.is_empty() {
+        brief.push_str("Dirty files:\n");
+        for path in &workspace.dirty_files {
+            brief.push_str(&format!("- {path}\n"));
+        }
     }
     if !memory_text.trim().is_empty() {
         brief.push_str("\n## Local Memora context\n\n");
@@ -214,6 +220,21 @@ mod tests {
         let open = store.create(expiring, 120)?;
         let expired = store.get(open.id, 150)?.unwrap();
         assert_eq!(expired.status, HandoffStatus::Expired);
+        Ok(())
+    }
+
+    #[test]
+    fn padded_optional_fields_still_export() -> Result<()> {
+        let db = open_in_memory()?;
+        let store = HandoffStore::new(&db, "/tmp/project")?;
+        let mut padded = draft();
+        padded.source_runtime = Some(" cursor-cloud ".into());
+        padded.source_checkpoint = Some(" checkpoint-7 ".into());
+        padded.git_branch = Some(" cursor/rate-limiter ".into());
+        padded.idempotency_key = Some(" handoff-pad ".into());
+        let created = store.create(padded, 100)?;
+        let envelope = export_envelope(&created)?;
+        parse_envelope(&serde_json::to_vec(&envelope)?)?;
         Ok(())
     }
 }

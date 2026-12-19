@@ -4,7 +4,7 @@ use memora_context::{Context, ContextRequest};
 use memora_handoff::{
     Handoff, HandoffDraft, HandoffEnvelope, HandoffStatus, WorkspaceReport,
     attach_workspace_metadata, export_envelope, fetch_refs, inspect_workspace, parse_envelope,
-    push_ref, read_envelope_file, read_ref, render_brief, write_envelope_file, write_ref,
+    push_object, read_envelope_file, read_ref, render_brief, write_envelope_file, write_ref_object,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,9 @@ pub struct ResumePack {
 #[derive(Clone, Debug, Serialize)]
 pub struct TransferReport {
     pub handoff: Handoff,
+    pub envelope: Option<HandoffEnvelope>,
     pub reference: Option<String>,
+    pub object_id: Option<String>,
     pub path: Option<PathBuf>,
     pub imported: Vec<Handoff>,
 }
@@ -63,17 +65,17 @@ impl MemoraService {
         if let Some(path) = path {
             write_envelope_file(path, &envelope)?;
         }
-        let reference = if memora_handoff::is_work_tree(&self.workspace()) {
-            Some(write_ref(
-                &self.workspace(),
-                &handoff.portable_id,
-                &envelope,
-            )?)
+        let (reference, object_id) = if memora_handoff::is_work_tree(&self.workspace()) {
+            let (reference, object_id) =
+                write_ref_object(&self.workspace(), &handoff.portable_id, &envelope)?;
+            (Some(reference), Some(object_id))
         } else {
-            None
+            (None, None)
         };
         Ok(TransferReport {
+            envelope: Some(envelope),
             reference,
+            object_id,
             path: path.map(Path::to_path_buf),
             imported: vec![],
             handoff,
@@ -95,9 +97,20 @@ impl MemoraService {
 
     pub fn handoff_push(&self, key: &str, remote: &str, now: i64) -> Result<TransferReport> {
         let exported = self.handoff_export(key, None, now)?;
-        let reference = push_ref(&self.workspace(), remote, &exported.handoff.portable_id)?;
+        let object_id = exported
+            .object_id
+            .clone()
+            .context("handoff export did not write a Git object")?;
+        let reference = push_object(
+            &self.workspace(),
+            remote,
+            &exported.handoff.portable_id,
+            &object_id,
+        )?;
         Ok(TransferReport {
+            envelope: exported.envelope,
             reference: Some(reference),
+            object_id: Some(object_id),
             path: None,
             imported: vec![],
             handoff: exported.handoff,
@@ -131,7 +144,9 @@ impl MemoraService {
             .cloned()
             .context("no handoff refs were imported")?;
         Ok(TransferReport {
+            envelope: None,
             reference: Some(memora_handoff::git_ref_name(&handoff.portable_id)?),
+            object_id: None,
             path: None,
             imported,
             handoff,

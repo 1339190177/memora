@@ -31,50 +31,79 @@ impl<'a> HandoffStore<'a> {
         Ok(Self { db, project })
     }
 
-    pub fn create(&self, draft: HandoffDraft, now: i64) -> Result<Handoff> {
+    pub fn create(&self, mut draft: HandoffDraft, now: i64) -> Result<Handoff> {
+        draft.normalize();
         draft.validate()?;
         let hash = content_hash(&draft)?;
-        if let Some(key) = draft.idempotency_key.as_deref().map(str::trim)
+        if let Some(key) = draft.idempotency_key.as_deref()
             && let Some(existing) = self.get_by_idempotency_key(key)?
         {
             ensure!(
                 existing.content_hash == hash,
                 "idempotency key already used with different handoff content"
             );
-            return Ok(existing);
+            return self.expire_if_needed(existing, now);
         }
         let portable_id = new_portable_id(now, &draft, self.next_nonce()?)?;
-        self.insert(&portable_id, &draft, &hash, now, HandoffStatus::Open)?;
-        self.get_by_portable_id(&portable_id)?
-            .context("created handoff disappeared")
+        match self.insert(&portable_id, &draft, &hash, now, HandoffStatus::Open) {
+            Ok(()) => {}
+            Err(error) if unique_conflict(&error) => {
+                if let Some(existing) =
+                    self.recover_existing(&portable_id, draft.idempotency_key.as_deref(), &hash)?
+                {
+                    return self.expire_if_needed(existing, now);
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        }
+        let created = self
+            .get_by_portable_id(&portable_id)?
+            .context("created handoff disappeared")?;
+        self.expire_if_needed(created, now)
     }
 
     pub fn import_payload(&self, payload: HandoffPayload, now: i64) -> Result<Handoff> {
         payload.validate()?;
+        let mut draft = payload.draft();
+        draft.normalize();
+        let hash = content_hash(&draft)?;
         if let Some(existing) = self.get_by_portable_id(&payload.portable_id)? {
             ensure!(
-                existing.content_hash == payload.content_hash,
+                existing.content_hash == hash || existing.content_hash == payload.content_hash,
                 "imported handoff conflicts with an existing portable id"
             );
             return self.expire_if_needed(existing, now);
         }
-        if let Some(key) = payload.idempotency_key.as_deref()
+        if let Some(key) = draft.idempotency_key.as_deref()
             && let Some(existing) = self.get_by_idempotency_key(key)?
         {
             ensure!(
-                existing.content_hash == payload.content_hash,
+                existing.content_hash == hash || existing.content_hash == payload.content_hash,
                 "imported handoff conflicts with an existing idempotency key"
             );
             return self.expire_if_needed(existing, now);
         }
-        let draft = payload.draft();
-        self.insert(
+        match self.insert(
             &payload.portable_id,
             &draft,
-            &payload.content_hash,
+            &hash,
             payload.created_at,
             HandoffStatus::Open,
-        )?;
+        ) {
+            Ok(()) => {}
+            Err(error) if unique_conflict(&error) => {
+                if let Some(existing) = self.recover_existing(
+                    &payload.portable_id,
+                    payload.idempotency_key.as_deref(),
+                    &hash,
+                )? {
+                    return self.expire_if_needed(existing, now);
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        }
         let imported = self
             .get_by_portable_id(&payload.portable_id)?
             .context("imported handoff disappeared")?;
@@ -164,9 +193,12 @@ impl<'a> HandoffStore<'a> {
                     ],
                 )?;
                 let record = self.get(id, now)?.context("accepted handoff disappeared")?;
+                if updated == 1 {
+                    return Ok(record);
+                }
                 ensure!(
-                    updated == 1
-                        || record.successor_session_id.as_deref()
+                    record.status == HandoffStatus::Accepted
+                        && record.successor_session_id.as_deref()
                             == Some(successor_session_id.trim()),
                     "handoff already accepted by another successor"
                 );
@@ -202,11 +234,20 @@ impl<'a> HandoffStore<'a> {
             current.successor_session_id.as_deref() == Some(successor_session_id.trim()),
             "successor session does not match the accepted handoff"
         );
-        self.db.execute(
+        let updated = self.db.execute(
             "UPDATE session_handoff SET status='consumed' WHERE project=?1 AND id=?2 AND status='accepted'",
             params![self.project, id],
         )?;
-        self.get(id, now)?.context("consumed handoff disappeared")
+        let record = self.get(id, now)?.context("consumed handoff disappeared")?;
+        if updated == 1 {
+            return Ok(record);
+        }
+        ensure!(
+            record.status == HandoffStatus::Consumed
+                && record.successor_session_id.as_deref() == Some(successor_session_id.trim()),
+            "handoff changed state before it could be consumed"
+        );
+        Ok(record)
     }
 
     pub fn cancel(&self, id: i64, now: i64) -> Result<Handoff> {
@@ -214,12 +255,18 @@ impl<'a> HandoffStore<'a> {
         match current.status {
             HandoffStatus::Cancelled => Ok(current),
             HandoffStatus::Open | HandoffStatus::Accepted => {
-                self.db.execute(
+                let updated = self.db.execute(
                     "UPDATE session_handoff SET status='cancelled'
                      WHERE project=?1 AND id=?2 AND status IN ('open','accepted')",
                     params![self.project, id],
                 )?;
-                self.get(id, now)?.context("cancelled handoff disappeared")
+                let record = self
+                    .get(id, now)?
+                    .context("cancelled handoff disappeared")?;
+                if updated == 1 || record.status == HandoffStatus::Cancelled {
+                    return Ok(record);
+                }
+                anyhow::bail!("handoff changed state before it could be cancelled")
             }
             HandoffStatus::Consumed => anyhow::bail!("consumed handoff cannot be cancelled"),
             HandoffStatus::Expired => anyhow::bail!("expired handoff cannot be cancelled"),
@@ -264,10 +311,35 @@ impl<'a> HandoffStore<'a> {
                 created_at,
                 draft.expires_at,
                 status.as_str(),
-                draft.idempotency_key.as_deref().map(str::trim),
+                draft.idempotency_key.as_deref(),
             ],
         )?;
         Ok(())
+    }
+
+    fn recover_existing(
+        &self,
+        portable_id: &str,
+        idempotency_key: Option<&str>,
+        hash: &str,
+    ) -> Result<Option<Handoff>> {
+        if let Some(existing) = self.get_by_portable_id(portable_id)? {
+            ensure!(
+                existing.content_hash == hash,
+                "handoff conflicts with an existing portable id"
+            );
+            return Ok(Some(existing));
+        }
+        if let Some(key) = idempotency_key
+            && let Some(existing) = self.get_by_idempotency_key(key)?
+        {
+            ensure!(
+                existing.content_hash == hash,
+                "handoff conflicts with an existing idempotency key"
+            );
+            return Ok(Some(existing));
+        }
+        Ok(None)
     }
 
     fn get_by_portable_id(&self, portable_id: &str) -> Result<Option<Handoff>> {
@@ -394,6 +466,20 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Handoff> {
         accepted_by: row.get(24)?,
         successor_session_id: row.get(25)?,
         idempotency_key: row.get(26)?,
+    })
+}
+
+fn unique_conflict(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<rusqlite::Error>()
+            .is_some_and(|sqlite| {
+                matches!(
+                    sqlite,
+                    rusqlite::Error::SqliteFailure(code, _)
+                        if code.code == rusqlite::ErrorCode::ConstraintViolation
+                )
+            })
     })
 }
 

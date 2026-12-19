@@ -409,7 +409,13 @@ impl Server {
         description = "Export a portable handoff envelope and write refs/memora/handoffs/<id> in the bound Git project."
     )]
     fn handoff_export(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
-        self.call(|db| db.handoff_export(&p.id, None, now()))
+        self.call(|db| {
+            let report = db.handoff_export(&p.id, None, now())?;
+            Ok(serde_json::json!({
+                "envelope": report.envelope,
+                "transfer": report,
+            }))
+        })
     }
 
     #[tool(
