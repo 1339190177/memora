@@ -64,6 +64,9 @@ fn parse_cache() -> &'static Mutex<ParseCache> {
 }
 
 fn cache_grammar(path: &str) -> String {
+    if let Some(kind) = crate::resources::cache_kind(Path::new(path)) {
+        return kind.into();
+    }
     match Path::new(path).extension().and_then(|ext| ext.to_str()) {
         Some("tsx") => "tsx".into(),
         Some("ts" | "mts" | "cts") => "ts".into(),
@@ -86,6 +89,14 @@ fn remember(cache: &mut ParseCache, key: (String, String), unit: Arc<ParsedUnit>
 }
 
 fn parse_one(path: &str, src: &str) -> Result<ParsedUnit> {
+    if parse::grammar(Path::new(path)).is_none() {
+        let (symbols, imports, impls) = parse::extract_path(Path::new(path), src)?;
+        return Ok(ParsedUnit {
+            symbols,
+            imports,
+            impls,
+        });
+    }
     let Some(language) = parse::grammar(Path::new(path)) else {
         anyhow::bail!("unsupported grammar");
     };
@@ -176,7 +187,7 @@ impl RevisionGraph {
             Some(paths) => paths
                 .iter()
                 .filter(|path| !git::skip_revision_path(path))
-                .filter(|path| parse::grammar(Path::new(path)).is_some())
+                .filter(|path| parse::supports(Path::new(path)))
                 .cloned()
                 .collect::<Vec<_>>(),
             None => repo.source_files(&rev)?,
@@ -555,6 +566,7 @@ impl RevisionGraph {
                     | "CONSTRUCTS"
                     | "ASYNC_CALLS"
                     | "DATA_FLOWS"
+                    | "RESOURCE_DEPENDS_ON"
                     | "TESTS"
             ) {
                 continue;
@@ -693,7 +705,7 @@ fn parse_many(
     let mut parsed = BTreeMap::new();
     let mut misses = Vec::new();
     for (path, src) in blobs {
-        if parse::grammar(Path::new(path)).is_none() {
+        if !parse::supports(Path::new(path)) {
             continue;
         }
         let key = cache_key(path, src);

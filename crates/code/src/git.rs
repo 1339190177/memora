@@ -317,7 +317,7 @@ impl GitRepo {
             let Ok(path) = std::str::from_utf8(bytes) else {
                 continue;
             };
-            if !crate::vendored(path) && crate::parse::grammar(Path::new(path)).is_some() {
+            if !crate::vendored(path) && crate::parse::supports(Path::new(path)) {
                 paths.push(path.to_owned());
             }
         }

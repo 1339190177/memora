@@ -92,6 +92,8 @@ struct Def {
     id: i64,
     file: i64,
     kind: String,
+    name: String,
+    qualified: String,
 }
 
 struct GoInterface {
@@ -133,6 +135,8 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
                 id,
                 file,
                 kind: kind.clone(),
+                name: name.clone(),
+                qualified,
             });
         if family == Family::Go.id() && kind == "interface" {
             go_interfaces.push(GoInterface {
@@ -160,6 +164,17 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         let kind: String = row.get(4)?;
         let name: String = row.get(5)?;
         let receiver: String = row.get(6)?;
+        if kind == "RESOURCE_DEPENDS_ON"
+            && let Some((target, confidence)) = resource_target(&definitions, file, &name)
+        {
+            updates.push((
+                row.get::<_, i64>(0)?,
+                Some(target),
+                "resource_resolved",
+                confidence,
+            ));
+            continue;
+        }
         if is_external(&kind) {
             updates.push((row.get::<_, i64>(0)?, None, "pattern", 0.7));
             continue;
@@ -290,6 +305,41 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
     derive_overrides(db, project)?;
     derive_similar(db, project)?;
     Ok(())
+}
+
+fn resource_target(
+    definitions: &HashMap<(u8, String), Vec<Def>>,
+    source_file: i64,
+    reference: &str,
+) -> Option<(i64, f64)> {
+    let mut candidates = definitions
+        .values()
+        .flatten()
+        .filter(|definition| matches!(definition.kind.as_str(), "resource" | "config"))
+        .filter(|definition| {
+            definition.name == reference
+                || definition.qualified == reference
+                || definition.qualified.ends_with(&format!(".{reference}"))
+                || definition.qualified.ends_with(&format!("/{reference}"))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|definition| (definition.file != source_file, definition.id));
+    let first = candidates.first()?;
+    let same_score = candidates
+        .iter()
+        .take_while(|candidate| candidate.file == first.file)
+        .count();
+    if same_score > 1 {
+        return None;
+    }
+    Some((
+        first.id,
+        if first.file == source_file {
+            0.95
+        } else {
+            0.85
+        },
+    ))
 }
 
 /// Emit bounded, high-confidence clone hints for symbols with the same

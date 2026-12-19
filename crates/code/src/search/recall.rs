@@ -254,7 +254,7 @@ impl CodeIndex<'_> {
         for path in task
             .split(|c: char| han(c) || !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/'))
             .map(|s| s.trim_start_matches("./").trim_end_matches('.'))
-            .filter(|s| crate::parse::grammar(std::path::Path::new(s)).is_some())
+            .filter(|s| crate::parse::supports(std::path::Path::new(s)))
             .take(4)
         {
             let mut rows = lookup.query(params![self.project, path])?;

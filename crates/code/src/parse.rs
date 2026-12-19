@@ -12,6 +12,10 @@ pub fn grammar(path: &Path) -> Option<Language> {
     lang::grammar(path)
 }
 
+pub fn supports(path: &Path) -> bool {
+    grammar(path).is_some() || crate::resources::supports(path)
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Symbol {
     #[serde(default)]
@@ -249,6 +253,9 @@ pub fn extract_path(
     path: &Path,
     src: &str,
 ) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
+    if let Some(resources) = crate::resources::extract_path(path, src)? {
+        return Ok(resources);
+    }
     let language = grammar(path).context("unsupported tracked source")?;
     let family = Family::of(path).context("unsupported tracked source")?;
     extract(language, family, src)
