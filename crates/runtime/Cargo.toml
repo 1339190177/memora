@@ -8,7 +8,7 @@ publish = false
 [features]
 default = ["workbench"]
 cli-translation = ["workbench"]
-code = ["memora-context/code"]
+code = ["memora-context/code", "dep:memora-code"]
 workbench = [
     "dep:agent-client-protocol",
     "dep:tempfile",
@@ -26,6 +26,7 @@ agent-client-protocol = { version = "=3.5.0", features = ["process"], optional =
 anyhow = "1"
 blake3 = "1"
 memora-context = { path = "../context" }
+memora-code = { path = "../code", optional = true }
 memora-knowledge = { path = "../knowledge" }
 memora-handoff = { path = "../handoff" }
 memora-memory = { path = "../memory" }
@@ -40,3 +41,5 @@ walkdir = { version = "2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+blake3 = "1"
+memora-context = { path = "../context" }

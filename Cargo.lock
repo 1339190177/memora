@@ -1280,6 +1280,7 @@ dependencies = [
  "agent-client-protocol",
  "anyhow",
  "blake3",
+ "memora-code",
  "memora-context",
  "memora-handoff",
  "memora-knowledge",

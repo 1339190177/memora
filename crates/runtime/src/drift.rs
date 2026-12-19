@@ -1,0 +1,194 @@
+//! Attach recall-time code drift hints without changing review state.
+use crate::MemoraService;
+use anyhow::Result;
+use memora_memory::CodeLocus;
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RecallDrift {
+    pub memory_id: i64,
+    pub hints: Vec<DriftHintView>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DriftHintView {
+    pub path: String,
+    pub stable_id: String,
+    pub symbol_name: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct KnowledgeDrift {
+    pub id: String,
+    pub path: Option<String>,
+    pub symbol_id: Option<String>,
+    pub kind: String,
+}
+
+pub fn memory_hints(service: &MemoraService, ids: &[i64]) -> Result<Vec<RecallDrift>> {
+    let mut out = Vec::new();
+    for id in ids {
+        let loci = service.loci(*id)?;
+        if loci.is_empty() {
+            continue;
+        }
+        let mut hints = Vec::new();
+        for locus in loci {
+            hints.push(detect_locus(service, &locus)?);
+        }
+        out.push(RecallDrift {
+            memory_id: *id,
+            hints,
+        });
+    }
+    Ok(out)
+}
+
+pub fn detect_locus(service: &MemoraService, locus: &CodeLocus) -> Result<DriftHintView> {
+    #[cfg(feature = "code")]
+    {
+        let hint = memora_code::detect_drift(
+            service.connection(),
+            service.project(),
+            &memora_code::LocusRef {
+                path: locus.path.clone(),
+                stable_id: locus.stable_id.clone(),
+                symbol_name: locus.symbol_name.clone(),
+                body_hash: locus.body_hash.clone(),
+                file_digest: locus.file_digest.clone(),
+                signature: locus.signature.clone(),
+            },
+        )?;
+        Ok(DriftHintView {
+            path: hint.path,
+            stable_id: hint.stable_id,
+            symbol_name: hint.symbol_name,
+            kind: hint.kind.as_str().into(),
+            current_path: hint.current_path,
+            current_name: hint.current_name,
+        })
+    }
+    #[cfg(not(feature = "code"))]
+    {
+        Ok(file_only(service.project(), locus))
+    }
+}
+
+#[cfg(not(feature = "code"))]
+fn file_only(project: &str, locus: &CodeLocus) -> DriftHintView {
+    let path = std::path::Path::new(project).join(&locus.path);
+    let kind = if path.is_file() {
+        if locus.file_digest.is_empty() {
+            "current"
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            let digest = format!("v7:{}", blake3::hash(&bytes).to_hex());
+            if digest == locus.file_digest {
+                "current"
+            } else {
+                "body_changed"
+            }
+        } else {
+            "current"
+        }
+    } else {
+        "file_missing"
+    };
+    DriftHintView {
+        path: locus.path.clone(),
+        stable_id: locus.stable_id.clone(),
+        symbol_name: locus.symbol_name.clone(),
+        kind: kind.into(),
+        current_path: None,
+        current_name: None,
+    }
+}
+
+pub fn knowledge_hints(service: &MemoraService, now: i64) -> Result<Vec<KnowledgeDrift>> {
+    let store = service.knowledge()?;
+    let mut out = Vec::new();
+    for node in store.nodes(false, now)? {
+        if node.symbol_id.is_none() && node.path.is_none() {
+            continue;
+        }
+        let locus = CodeLocus {
+            path: node.path.clone().unwrap_or_default(),
+            stable_id: node.symbol_id.clone().unwrap_or_default(),
+            symbol_name: node.name.clone(),
+            body_hash: String::new(),
+            file_digest: node.source_digest.clone(),
+            signature: String::new(),
+        };
+        if locus.path.is_empty() && locus.stable_id.is_empty() {
+            continue;
+        }
+        let hint = if locus.path.is_empty() {
+            detect_symbol_only(service, &locus)?
+        } else {
+            detect_locus(service, &locus)?
+        };
+        if hint.kind != "current" {
+            out.push(KnowledgeDrift {
+                id: node.id,
+                path: node.path,
+                symbol_id: node.symbol_id,
+                kind: hint.kind,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn detect_symbol_only(service: &MemoraService, locus: &CodeLocus) -> Result<DriftHintView> {
+    #[cfg(feature = "code")]
+    {
+        let mut stmt = service.connection().prepare(
+            "SELECT f.path FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=? AND (s.stable_id=? OR s.qualified=? OR s.name=?) LIMIT 1",
+        )?;
+        let path: Option<String> = stmt
+            .query_row(
+                rusqlite::params![
+                    service.project(),
+                    locus.stable_id,
+                    locus.symbol_name,
+                    locus.symbol_name
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(path) = path {
+            let mut filled = locus.clone();
+            filled.path = path;
+            detect_locus(service, &filled)
+        } else {
+            Ok(DriftHintView {
+                path: locus.path.clone(),
+                stable_id: locus.stable_id.clone(),
+                symbol_name: locus.symbol_name.clone(),
+                kind: "symbol_deleted".into(),
+                current_path: None,
+                current_name: None,
+            })
+        }
+    }
+    #[cfg(not(feature = "code"))]
+    {
+        let _ = service;
+        Ok(DriftHintView {
+            path: locus.path.clone(),
+            stable_id: locus.stable_id.clone(),
+            symbol_name: locus.symbol_name.clone(),
+            kind: "current".into(),
+            current_path: None,
+            current_name: None,
+        })
+    }
+}
+
+#[cfg(feature = "code")]
+use rusqlite::OptionalExtension;

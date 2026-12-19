@@ -1,0 +1,224 @@
+//! Silent, budgeted harness hooks. Failures never escape to the caller.
+use crate::MemoraService;
+use crate::drift::memory_hints;
+use memora_context::ContextRequest;
+use memora_memory::{Kind, State};
+use serde::Deserialize;
+use serde_json::Value;
+use std::io::Read;
+
+const DEFAULT_TOKEN_BUDGET: usize = 200;
+
+#[derive(Debug, Default, Deserialize)]
+struct HookInput {
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    file_path: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    symbol: Option<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    tool_input: Option<Value>,
+    #[serde(default)]
+    tool_name: Option<String>,
+}
+
+pub struct HookOutput {
+    pub text: String,
+}
+
+pub fn pre_edit(service: &MemoraService, stdin: &str, now: i64) -> HookOutput {
+    run(service, stdin, now, Mode::PreEdit)
+}
+
+pub fn post_failure(service: &MemoraService, stdin: &str, now: i64) -> HookOutput {
+    run(service, stdin, now, Mode::PostFailure)
+}
+
+enum Mode {
+    PreEdit,
+    PostFailure,
+}
+
+fn run(service: &MemoraService, stdin: &str, now: i64, mode: Mode) -> HookOutput {
+    match run_inner(service, stdin, now, mode) {
+        Ok(text) => HookOutput { text },
+        Err(_) => HookOutput {
+            text: String::new(),
+        },
+    }
+}
+
+fn run_inner(service: &MemoraService, stdin: &str, now: i64, mode: Mode) -> anyhow::Result<String> {
+    let input = parse_input(stdin);
+    let files = hook_files(&input);
+    let symbols = hook_symbols(&input);
+    let task = hook_task(&input, &mode);
+    if task.trim().is_empty() && files.is_empty() && symbols.is_empty() {
+        return Ok(String::new());
+    }
+    let mut request = ContextRequest::new(
+        if task.trim().is_empty() {
+            "hook"
+        } else {
+            &task
+        },
+        4096,
+    );
+    request.files = files.clone();
+    request.symbols = symbols.clone();
+    let context = service.engine().recall(&request, now)?;
+    let mut lines = Vec::new();
+    let mut used = 0usize;
+    for id in context.selected {
+        let memory = service.explain(id, now)?.memory;
+        if memory.state != State::Active {
+            continue;
+        }
+        if matches!(mode, Mode::PostFailure) && !failure_kind(memory.kind, &memory.content) {
+            continue;
+        }
+        if !relevant(&memory.content, &files, &symbols, &task) {
+            continue;
+        }
+        let drift = memory_hints(service, &[id])?;
+        let mut line = format!("[#{}] {}", memory.id, memory.content);
+        if let Some(item) = drift.first() {
+            let kinds: Vec<_> = item
+                .hints
+                .iter()
+                .filter(|h| h.kind != "current")
+                .map(|h| h.kind.as_str())
+                .collect();
+            if !kinds.is_empty() {
+                line.push_str(&format!(" (drift: {})", kinds.join(",")));
+            }
+        }
+        let tokens = token_count(&line);
+        if used + tokens > DEFAULT_TOKEN_BUDGET {
+            break;
+        }
+        used += tokens;
+        lines.push(line);
+        let _ = service.record_vitality(
+            id,
+            match mode {
+                Mode::PreEdit => "hook.pre-edit",
+                Mode::PostFailure => "hook.post-failure",
+            },
+            head_commit(service.project()).as_deref(),
+            &task,
+            now,
+        );
+    }
+    Ok(lines.join("\n"))
+}
+
+fn parse_input(stdin: &str) -> HookInput {
+    let trimmed = stdin.trim();
+    if trimmed.is_empty() {
+        return HookInput::default();
+    }
+    serde_json::from_str(trimmed).unwrap_or_else(|_| HookInput {
+        command: Some(trimmed.to_owned()),
+        ..HookInput::default()
+    })
+}
+
+fn hook_files(input: &HookInput) -> Vec<String> {
+    let mut files = Vec::new();
+    for value in [&input.file, &input.file_path, &input.path] {
+        if let Some(path) = value
+            && !path.is_empty()
+        {
+            files.push(path.clone());
+        }
+    }
+    if let Some(tool) = &input.tool_input {
+        for key in ["file_path", "path", "file"] {
+            if let Some(path) = tool.get(key).and_then(Value::as_str)
+                && !path.is_empty()
+            {
+                files.push(path.to_owned());
+            }
+        }
+    }
+    files
+}
+
+fn hook_symbols(input: &HookInput) -> Vec<String> {
+    input
+        .symbol
+        .clone()
+        .filter(|s| !s.is_empty())
+        .into_iter()
+        .collect()
+}
+
+fn hook_task(input: &HookInput, mode: &Mode) -> String {
+    match mode {
+        Mode::PreEdit => input
+            .symbol
+            .clone()
+            .or_else(|| input.file_path.clone())
+            .or_else(|| input.path.clone())
+            .or_else(|| input.file.clone())
+            .or_else(|| input.tool_name.clone())
+            .unwrap_or_default(),
+        Mode::PostFailure => input
+            .error
+            .clone()
+            .or_else(|| input.command.clone())
+            .unwrap_or_default(),
+    }
+}
+
+fn failure_kind(kind: Kind, content: &str) -> bool {
+    matches!(kind, Kind::Constraint | Kind::ClosedNegative)
+        || content.to_ascii_lowercase().contains("gotcha")
+}
+
+fn relevant(content: &str, files: &[String], symbols: &[String], task: &str) -> bool {
+    if files.iter().any(|f| content.contains(f)) || symbols.iter().any(|s| content.contains(s)) {
+        return true;
+    }
+    if task.trim().is_empty() {
+        return !files.is_empty() || !symbols.is_empty();
+    }
+    task.split_whitespace().filter(|w| w.len() > 2).any(|word| {
+        content
+            .to_ascii_lowercase()
+            .contains(&word.to_ascii_lowercase())
+    })
+}
+
+fn token_count(text: &str) -> usize {
+    text.split_whitespace().count().max(1)
+}
+
+pub fn read_stdin() -> String {
+    let mut buf = String::new();
+    let _ = std::io::stdin().read_to_string(&mut buf);
+    buf
+}
+
+pub fn head_commit(project: &str) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(["--no-optional-locks", "rev-parse", "HEAD"])
+        .current_dir(project)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
