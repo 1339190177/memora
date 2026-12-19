@@ -66,9 +66,19 @@ fn rust_fixture_suite_is_exact() -> Result<()> {
             ("b.rs", "fn stay() {\n    2;\n}\nfn travel() {\n    1;\n}\n"),
         ],
     )?;
-    let moved_kinds = kinds(&moved);
+    assert_exact(
+        &moved,
+        &[
+            ("moved", "function", "travel"),
+            ("added", "function", "stay_placeholder"),
+        ],
+    );
     assert!(
-        moved_kinds.contains(&("moved".into(), "function".into(), "travel".into())),
+        moved.files.iter().flat_map(|f| &f.changes).any(|c| {
+            c.kind == "moved"
+                && c.old_path.as_deref() == Some("a.rs")
+                && c.new_path.as_deref() == Some("b.rs")
+        }),
         "{moved:?}"
     );
 
@@ -167,9 +177,12 @@ fn typescript_and_javascript_fixture_suite_is_exact() -> Result<()> {
             ),
         ],
     )?;
-    assert!(
-        kinds(&moved).contains(&("moved".into(), "function".into(), "travel".into())),
-        "{moved:?}"
+    assert_exact(
+        &moved,
+        &[
+            ("moved", "function", "travel"),
+            ("added", "function", "other"),
+        ],
     );
     Ok(())
 }
@@ -231,9 +244,12 @@ fn python_fixture_suite_is_exact() -> Result<()> {
             ),
         ],
     )?;
-    assert!(
-        kinds(&moved).contains(&("moved".into(), "function".into(), "travel".into())),
-        "{moved:?}"
+    assert_exact(
+        &moved,
+        &[
+            ("moved", "function", "travel"),
+            ("added", "function", "other"),
+        ],
     );
     Ok(())
 }

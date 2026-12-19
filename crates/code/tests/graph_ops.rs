@@ -147,5 +147,19 @@ fn body_only_refresh_reparses_one_file_and_relinks_fewer_calls() -> Result<()> {
         full.linked_calls
     );
     let _ = elapsed;
+    fs::write(
+        root.join("hub.rs"),
+        "fn hub() {\n    2;\n}\nfn added() {\n    hub();\n}\n",
+    )?;
+    let added = index.refresh()?;
+    assert_eq!(added.parsed, 1);
+    assert_eq!(added.updated, 1);
+    let def = index.def("added", None)?;
+    assert_eq!(def.definitions.len(), 1);
+    let impact = index.impact("hub", None, 1)?;
+    assert!(
+        impact.callers.iter().any(|n| n.symbol.name == "added"),
+        "{impact:?}"
+    );
     Ok(())
 }

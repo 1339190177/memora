@@ -226,6 +226,7 @@ impl<'a> CodeIndex<'a> {
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         let incremental = !previous.is_empty();
         let mut body_only = incremental;
+        let mut manifest_changed = false;
         let mut affected_names = std::collections::BTreeSet::new();
         let mut report = Report {
             skipped: tree.skipped,
@@ -317,6 +318,7 @@ impl<'a> CodeIndex<'a> {
                 continue;
             }
             body_only = false;
+            manifest_changed = true;
             if known {
                 tx.execute(
                     "DELETE FROM code_file WHERE project=? AND path=?",
@@ -334,6 +336,9 @@ impl<'a> CodeIndex<'a> {
             for name in self.file_symbol_names(path)? {
                 affected_names.insert(name);
             }
+            if incremental {
+                report.changed_paths.push(path.to_owned());
+            }
             report.removed += tx.execute(
                 "DELETE FROM code_file WHERE project=? AND path=?",
                 params![self.project, path],
@@ -348,13 +353,14 @@ impl<'a> CodeIndex<'a> {
             for (manifest, src) in tree::cargo_manifests(root)? {
                 paths.collect(&manifest, &src);
             }
-            report.relinked_calls = if incremental && body_only {
+            report.relinked_calls = if incremental && !manifest_changed {
                 graph::link_changed(
                     &tx,
                     self.project,
                     &paths,
                     &report.changed_paths,
                     &affected_names,
+                    body_only,
                 )?
             } else {
                 graph::link(&tx, self.project, &paths)?;

@@ -39,7 +39,7 @@ fn owner(name: &str) -> &str {
 }
 
 pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) -> Result<()> {
-    link_scope(db, project, paths, None, None).map(|_| ())
+    link_scope(db, project, paths, None, None, true).map(|_| ())
 }
 
 /// Re-resolve only calls that can change after a subset of files was rewritten.
@@ -50,6 +50,7 @@ pub fn link_changed(
     paths: &crate::resolve::PathDeps,
     changed_paths: &[String],
     affected_names: &std::collections::BTreeSet<String>,
+    body_only: bool,
 ) -> Result<usize> {
     link_scope(
         db,
@@ -57,6 +58,7 @@ pub fn link_changed(
         paths,
         Some(changed_paths),
         Some(affected_names),
+        body_only,
     )
 }
 
@@ -66,6 +68,7 @@ fn link_scope(
     paths: &crate::resolve::PathDeps,
     changed_paths: Option<&[String]>,
     affected_names: Option<&std::collections::BTreeSet<String>>,
+    body_only: bool,
 ) -> Result<usize> {
     let resolver = Resolver::load(db, project, paths)?;
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
@@ -106,6 +109,29 @@ fn link_scope(
         .iter()
         .map(String::as_str)
         .collect();
+    let mut importers = HashSet::new();
+    let mut dirty_crates = HashSet::new();
+    if !changed.is_empty() {
+        let mut stmt = db.prepare(
+            "SELECT DISTINCT f.path FROM code_import i
+             JOIN code_file f ON f.id=i.file
+             JOIN code_file t ON t.id=i.target
+             WHERE f.project=?1 AND t.path=?2",
+        )?;
+        for path in &changed {
+            let mut found = stmt.query(params![project, path])?;
+            while let Some(row) = found.next()? {
+                importers.insert(row.get::<_, String>(0)?);
+            }
+            if !body_only && path.ends_with(".rs") {
+                dirty_crates.insert(
+                    crate::resolve::rust_root(Path::new(path))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
     while let Some(r) = rows.next()? {
         let file: i64 = r.get(1)?;
         let caller: String = r.get(2)?;
@@ -114,7 +140,18 @@ fn link_scope(
         let name = r.get_ref(4)?.as_str()?;
         if let Some(names) = affected_names {
             let target_missing = r.get::<_, Option<i64>>(6)?.is_none();
-            if !changed.contains(path) && !names.contains(name) && !target_missing {
+            let crate_dirty = path.ends_with(".rs")
+                && dirty_crates.contains(
+                    &crate::resolve::rust_root(Path::new(path))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            if !changed.contains(path)
+                && !importers.contains(path)
+                && !names.contains(name)
+                && !target_missing
+                && !crate_dirty
+            {
                 continue;
             }
         }
