@@ -18,10 +18,10 @@ impl MemoraService {
         now: i64,
     ) -> Result<PrepareResult> {
         memora_handoff::validate_prepare(request)?;
-        let resolved = self.resolve_prepare_request(request)?;
-        let built = self.build_handoff_pack(&resolved, code_enabled, now)?;
+        let packed = self.resolve_prepare_request(request)?;
+        let built = self.build_handoff_pack(&packed, code_enabled, now)?;
         self.work_store()?
-            .prepare(actor, &resolved, built.content, now)
+            .prepare(actor, request, built.content, now)
     }
 
     pub fn work_handoff_get(&self, handoff_id: &str, now: i64) -> Result<WorkHandoffView> {
@@ -167,18 +167,15 @@ impl MemoraService {
             progress: progress_from_pack(&previous.content.progress),
             decisions: decisions_from_pack(&previous.content.decisions),
             workspace: workspace_from_pack(&previous.content.workspace),
-            context_request: memora_handoff::ContextRequestInput {
-                query: Some(view.work_item.goal.clone()),
-                include_memory: true,
-                include_code: code_enabled,
-                include_domain: true,
-                budget_bytes: view
-                    .context_pack
+            context_request: context_request_from_pack(
+                &previous.content,
+                &view.work_item.goal,
+                code_enabled,
+                view.context_pack
                     .as_ref()
                     .map(|pack| pack.budget_bytes)
                     .unwrap_or(memora_handoff::DEFAULT_BUDGET_BYTES),
-                ..Default::default()
-            },
+            ),
             idempotency_key: None,
             expires_at: None,
         };
@@ -325,6 +322,13 @@ fn decisions_from_pack(decisions: &[serde_json::Value]) -> Vec<memora_handoff::D
 }
 
 fn workspace_from_pack(workspace: &serde_json::Value) -> Option<memora_handoff::WorkspaceInput> {
+    if workspace
+        .get("capture_source")
+        .and_then(serde_json::Value::as_str)
+        == Some("memora_verified")
+    {
+        return None;
+    }
     let reported = workspace.get("caller_reported").unwrap_or(workspace);
     Some(memora_handoff::WorkspaceInput {
         branch: reported
@@ -348,4 +352,49 @@ fn workspace_from_pack(workspace: &serde_json::Value) -> Option<memora_handoff::
             .collect(),
         capture_source: Some("caller_reported".into()),
     })
+}
+
+fn context_request_from_pack(
+    content: &memora_handoff::ContextPackContent,
+    goal: &str,
+    code_enabled: bool,
+    budget_bytes: usize,
+) -> memora_handoff::ContextRequestInput {
+    if let Ok(saved) =
+        serde_json::from_value::<memora_handoff::ContextRequestInput>(content.retrieval.clone())
+        && (saved.query.is_some()
+            || !saved.files.is_empty()
+            || !saved.symbols.is_empty()
+            || saved.include_sessions)
+    {
+        return memora_handoff::ContextRequestInput {
+            include_code: code_enabled && saved.include_code,
+            budget_bytes,
+            ..saved
+        };
+    }
+    memora_handoff::ContextRequestInput {
+        query: Some(goal.to_string()),
+        files: content
+            .evidence
+            .iter()
+            .filter(|item| item.kind == "document")
+            .filter_map(|item| {
+                item.locator
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+            })
+            .collect(),
+        include_memory: true,
+        include_code: code_enabled,
+        include_domain: true,
+        include_sessions: content
+            .coverage
+            .requested
+            .iter()
+            .any(|item| item == "session_evidence"),
+        budget_bytes,
+        ..Default::default()
+    }
 }

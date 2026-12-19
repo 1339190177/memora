@@ -531,6 +531,8 @@ pub struct ContextPackContent {
     pub safety: PackSafety,
     pub workspace: Value,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub retrieval: Value,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

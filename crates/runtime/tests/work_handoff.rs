@@ -5,6 +5,33 @@ use memora_handoff::{
 };
 use memora_memory::{Kind, Proposal, Review, State};
 use memora_runtime::MemoraService;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn init_repo(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.email", "memora@example.com"]);
+    git(dir, &["config", "user.name", "Memora"]);
+    fs::write(dir.join("work.rs"), "fn work() {}\n").unwrap();
+    git(dir, &["add", "work.rs"]);
+    git(dir, &["commit", "-q", "-m", "seed"]);
+}
 
 fn prepare_request(title: &str) -> PrepareRequest {
     PrepareRequest {
@@ -328,5 +355,91 @@ fn complete_keeps_evidence_refs() -> Result<()> {
         completed.handoff.result.unwrap().evidence_refs[0].kind,
         "memory"
     );
+    Ok(())
+}
+
+#[test]
+fn prepare_rejects_mismatched_goal_on_existing_work_item() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = MemoraService::open(dir.path().join("db.sqlite3"), dir.path())?;
+    let first = service.work_handoff_prepare("claude", &prepare_request("goal-guard"), false, 1)?;
+    let mut mismatched = prepare_request("goal-guard-2");
+    mismatched.work_item.id = Some(first.work_item_id);
+    mismatched.work_item.goal = Some("silently replace the stored goal".into());
+    mismatched.idempotency_key = Some("prep-goal-mismatch".into());
+    let err = service
+        .work_handoff_prepare("claude", &mismatched, false, 2)
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("prepare cannot overwrite an existing work item goal")
+    );
+    Ok(())
+}
+
+#[test]
+fn idempotency_conflict_when_same_key_changes_goal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = MemoraService::open(dir.path().join("db.sqlite3"), dir.path())?;
+    let mut first = prepare_request("idem-goal");
+    first.idempotency_key = Some("same-key".into());
+    let prepared = service.work_handoff_prepare("claude", &first, false, 1)?;
+    let mut replay = first.clone();
+    replay.work_item.goal = Some("a different goal for the same key".into());
+    let _ = prepared;
+    let err = service
+        .work_handoff_prepare("claude", &replay, false, 2)
+        .unwrap_err();
+    assert!(err.to_string().contains("idempotency_conflict"));
+    Ok(())
+}
+
+#[test]
+fn refresh_keeps_memora_verified_workspace() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let service = MemoraService::open(dir.path().join("db.sqlite3"), dir.path())?;
+    let mut request = prepare_request("verified-refresh");
+    request.workspace = None;
+    let prepared = service.work_handoff_prepare("claude", &request, false, 1)?;
+    let before = service.work_handoff_context(&prepared.handoff_id, Some("all"), None, None, 2)?;
+    assert!(
+        before
+            .content
+            .to_string()
+            .contains("\"capture_source\":\"memora_verified\"")
+    );
+    service.work_handoff_refresh("claude", &prepared.handoff_id, prepared.version, false, 3)?;
+    let after = service.work_handoff_context(&prepared.handoff_id, Some("all"), None, None, 4)?;
+    assert!(
+        after
+            .content
+            .to_string()
+            .contains("\"capture_source\":\"memora_verified\"")
+    );
+    Ok(())
+}
+
+#[test]
+fn refresh_preserves_context_request_hints() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = MemoraService::open(dir.path().join("db.sqlite3"), dir.path())?;
+    fs::write(dir.path().join("retry.rs"), "fn retry() {}\n")?;
+    let mut request = prepare_request("refresh-hints");
+    request.context_request.files = vec!["retry.rs".into()];
+    request.context_request.symbols = vec!["PaymentState".into()];
+    request.context_request.include_sessions = true;
+    request.source_session = Some(SessionRefInput {
+        provider: Some("claude_code".into()),
+        native_session_id: Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into()),
+        imported_session_ref: Some("imp_session".into()),
+        previous_native_session_id: None,
+    });
+    let prepared = service.work_handoff_prepare("claude", &request, false, 1)?;
+    service.work_handoff_refresh("claude", &prepared.handoff_id, prepared.version, false, 2)?;
+    let page = service.work_handoff_context(&prepared.handoff_id, Some("all"), None, None, 3)?;
+    let text = page.content.to_string();
+    assert!(text.contains("retry.rs"));
+    assert!(text.contains("PaymentState") || text.contains("session_evidence"));
     Ok(())
 }

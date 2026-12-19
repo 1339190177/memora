@@ -134,6 +134,7 @@ pub fn empty_content(handoff_id: &str, pack_id: &str, created_at: i64) -> Contex
         },
         workspace: json!({ "capture_source": "caller_reported" }),
         warnings: Vec::new(),
+        retrieval: json!({}),
     }
 }
 

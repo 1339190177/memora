@@ -34,6 +34,7 @@ impl MemoraService {
         });
         content.progress = progress_value(&request.progress);
         content.decisions = request.decisions.iter().map(decision_value).collect();
+        content.retrieval = serde_json::to_value(&request.context_request)?;
         content.verification = vec![json!({
             "name": "handoff checks",
             "status": "not_run",
