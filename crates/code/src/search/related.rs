@@ -25,7 +25,13 @@ fn sibling_paths(path: &str) -> Option<(&str, Vec<String>)> {
 
 // Move one representative into the result window. The caller still has
 // to materialize and verify the symbol, its snippet and its references.
-fn include(ranked: &mut Vec<(f32, i64)>, scores: &mut Scores, at: usize, file: i64, id: i64) {
+pub(super) fn include(
+    ranked: &mut Vec<(f32, i64)>,
+    scores: &mut Scores,
+    at: usize,
+    file: i64,
+    id: i64,
+) {
     if let Some(i) = ranked.iter().position(|&(_, symbol)| symbol == id) {
         if i <= at {
             return;
