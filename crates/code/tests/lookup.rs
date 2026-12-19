@@ -341,3 +341,49 @@ fn paths_inside_a_patch_do_not_monopolize_the_report() -> Result<()> {
     assert_eq!(hits(&index, &explicit)?[0].0, "example.rs");
     Ok(())
 }
+
+#[test]
+fn declaration_pair_is_local_unambiguous_and_fresh() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir(root.join("ui"))?;
+    fs::write(
+        root.join("ui/Panel.jsx"),
+        "export function Panel() { return 'collapse drawer'; }",
+    )?;
+    let decl = root.join("ui/Panel.d.ts");
+    let types = "export interface PanelProps { tint: string; }";
+    fs::write(&decl, types)?;
+    fs::write(
+        root.join("Panel.d.ts"),
+        "export interface PanelProps { width: number; }",
+    )?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let h = hits(&index, "collapse drawer")?;
+    assert_eq!(h[0].0, "ui/Panel.jsx");
+    assert_eq!(h[1].0, "ui/Panel.d.ts");
+    assert_eq!(h[1].1, "PanelProps");
+    let reverse = hits(&index, "PanelProps tint")?;
+    assert_eq!(reverse[0].0, "ui/Panel.d.ts");
+    assert_eq!(reverse[1].0, "ui/Panel.jsx");
+    fs::write(&decl, "export interface Gone {}")?;
+    assert!(
+        !hits(&index, "collapse drawer")?
+            .iter()
+            .any(|h| h.0.ends_with(".d.ts"))
+    );
+    fs::write(&decl, types)?;
+    fs::write(root.join("ui/Panel.tsx"), "export function alternate() {}")?;
+    commit(&root);
+    index.refresh()?;
+    assert!(
+        !hits(&index, "collapse drawer")?
+            .iter()
+            .any(|h| h.0.ends_with(".d.ts"))
+    );
+    Ok(())
+}

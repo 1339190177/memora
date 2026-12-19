@@ -16,6 +16,7 @@ pub use matrix::VectorCache;
 mod recall;
 #[cfg(feature = "local-model")]
 mod refine;
+mod related;
 mod routing;
 mod source;
 mod substring;
@@ -859,6 +860,15 @@ impl CodeIndex<'_> {
         }
         // Keep explicit file requests, hints and promoted call pairs together.
         if prose && preferred.is_none() && !scores.values().any(|c| c.named) {
+            if self.expand
+                && limit > 1
+                && matches!(intent, Intent::General | Intent::Implementation)
+            {
+                self.pair_declaration(&mut ranked, &mut scores, &mut verified)?;
+                if limit >= 4 {
+                    self.related_implementation(task, &mut ranked, &mut scores, &mut verified)?;
+                }
+            }
             recall::reserve_files(&mut ranked, &scores, limit);
         }
         let mut stmt = self.db.prepare(
