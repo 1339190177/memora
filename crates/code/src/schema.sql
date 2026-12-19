@@ -6,7 +6,9 @@ CREATE TABLE IF NOT EXISTS code_symbol(
  id INTEGER PRIMARY KEY, file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
  name TEXT NOT NULL, qualified TEXT NOT NULL, kind TEXT NOT NULL,
  first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, snippet TEXT NOT NULL,
- calls TEXT NOT NULL, is_test INTEGER NOT NULL DEFAULT 0);
+ calls TEXT NOT NULL, is_test INTEGER NOT NULL DEFAULT 0,
+ stable_id TEXT NOT NULL DEFAULT '', signature TEXT NOT NULL DEFAULT '',
+ body_hash TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS code_by_file ON code_symbol(file);
 CREATE INDEX IF NOT EXISTS code_by_name ON code_symbol(name);
 CREATE INDEX IF NOT EXISTS code_by_qualified ON code_symbol(qualified);
@@ -25,11 +27,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS code_terms USING fts5(symbol,path,body, token
 CREATE TABLE IF NOT EXISTS code_call(
  caller INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
  name TEXT NOT NULL, receiver TEXT NOT NULL, line INTEGER NOT NULL,
+ col INTEGER NOT NULL DEFAULT 0,
  target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
- inference TEXT, resolution TEXT, confidence REAL,
+ inference TEXT, inferred_type TEXT, resolution TEXT, confidence REAL,
  forwarded INTEGER REFERENCES code_file ON DELETE SET NULL,
  declared INTEGER REFERENCES code_file ON DELETE SET NULL,
- PRIMARY KEY(caller,name,receiver,line));
+ PRIMARY KEY(caller,name,receiver,line,col));
 CREATE INDEX IF NOT EXISTS code_call_by_name ON code_call(name,caller);
 CREATE INDEX IF NOT EXISTS code_incoming ON code_call(target);
 CREATE TABLE IF NOT EXISTS code_import(
@@ -39,6 +42,11 @@ CREATE TABLE IF NOT EXISTS code_import(
  PRIMARY KEY(file,local,module,original,line));
 CREATE INDEX IF NOT EXISTS imports_by_target ON code_import(target);
 CREATE INDEX IF NOT EXISTS imports_by_name ON code_import(local,file);
+CREATE TABLE IF NOT EXISTS code_impl(
+ file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
+ trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,
+ PRIMARY KEY(file,trait_name,type_name,line));
+CREATE INDEX IF NOT EXISTS code_impl_by_trait ON code_impl(trait_name);
 
 -- Extractive symbol summaries use the same row ids as whole definitions.
 CREATE VIRTUAL TABLE IF NOT EXISTS code_purpose USING fts5(

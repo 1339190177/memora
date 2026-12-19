@@ -20,6 +20,39 @@ struct Search {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SymbolQuery {
+    symbol: String,
+    file: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NeighborQuery {
+    symbol: String,
+    file: Option<String>,
+    relation: Option<String>,
+    direction: Option<String>,
+    depth: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImpactQuery {
+    symbol: String,
+    file: Option<String>,
+    depth: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CommitQuery {
+    rev: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DiffQuery {
+    base: String,
+    head: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Recall {
     task: String,
     budget: Option<usize>,
@@ -212,6 +245,77 @@ impl Server {
                 &[],
             )
         })
+    }
+
+    #[tool(
+        name = "code.def",
+        description = "Look up a definition in this Git project. Does not search memory."
+    )]
+    fn code_def(&self, Parameters(p): Parameters<SymbolQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_def(&p.symbol, p.file.as_deref()))
+    }
+
+    #[tool(
+        name = "code.explain",
+        description = "Explain a symbol with callers and callees in this Git project."
+    )]
+    fn code_explain(&self, Parameters(p): Parameters<SymbolQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_explain(&p.symbol, p.file.as_deref()))
+    }
+
+    #[tool(
+        name = "code.neighbors",
+        description = "List resolved callers or callees of one symbol."
+    )]
+    fn code_neighbors(&self, Parameters(p): Parameters<NeighborQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| {
+            db.code_neighbors(
+                &p.symbol,
+                p.file.as_deref(),
+                p.relation.as_deref().unwrap_or("CALLS"),
+                p.direction.as_deref().unwrap_or("both"),
+                p.depth.unwrap_or(1),
+            )
+        })
+    }
+
+    #[tool(
+        name = "code.impact",
+        description = "Report the graph-backed blast radius of changing one symbol."
+    )]
+    fn code_impact(&self, Parameters(p): Parameters<ImpactQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_impact(&p.symbol, p.file.as_deref(), p.depth.unwrap_or(2)))
+    }
+
+    #[tool(
+        name = "code.commit",
+        description = "Entity-level semantic diff for a commit against its first parent."
+    )]
+    fn code_commit(&self, Parameters(p): Parameters<CommitQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_commit(&p.rev))
+    }
+
+    #[tool(
+        name = "code.diff",
+        description = "Entity-level semantic diff between two Git refs."
+    )]
+    fn code_diff(&self, Parameters(p): Parameters<DiffQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_diff(&p.base, &p.head))
+    }
+
+    #[tool(
+        name = "code.snapshot",
+        description = "Export the working-tree graph as NDJSON records."
+    )]
+    fn code_snapshot(&self) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_snapshot())
     }
 
     #[tool(
@@ -475,7 +579,18 @@ pub async fn serve_service(service: MemoraService, actor: String, enable_code: b
 async fn serve_async(service: MemoraService, actor: String, enable_code: bool) -> Result<()> {
     let mut tool_router = Server::tool_router();
     if !enable_code {
-        tool_router.remove_route("code.search");
+        for name in [
+            "code.search",
+            "code.def",
+            "code.explain",
+            "code.neighbors",
+            "code.impact",
+            "code.commit",
+            "code.diff",
+            "code.snapshot",
+        ] {
+            tool_router.remove_route(name);
+        }
     }
     let server = Server {
         service: Mutex::new(service),

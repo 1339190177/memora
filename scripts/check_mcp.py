@@ -31,14 +31,20 @@ def run(binary, root, server=None):
         send("notifications/initialized", {})
         names = {t["name"] for t in send("tools/list", {}, 2)["tools"]}
         if code:
-            names.remove("code.search")
+            for tool in [n for n in names if n.startswith("code.")]:
+                names.remove(tool)
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "dev"], cwd=root, check=True)
             (root / "lib.rs").write_text("fn project_marker() {}")
             subprocess.run(["git", "add", "lib.rs"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "marker"], cwd=root, check=True)
             cli("code-index")
             result = send("tools/call", {"name": "code.search", "arguments": {"query": "project_marker"}}, 3)
             hits = json.loads(result["content"][0]["text"])
             assert hits["hits"][0]["path"] == "lib.rs" and "history" not in hits
+            defined = json.loads(send("tools/call", {"name": "code.def", "arguments": {"symbol": "project_marker"}}, 4)["content"][0]["text"])
+            assert defined["definitions"][0]["name"] == "project_marker"
         handoff_tools = {"session_handoff." + s for s in
                          ("create", "list", "get", "accept", "consume", "cancel",
                           "export", "import", "pull", "resume")}

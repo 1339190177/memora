@@ -87,7 +87,8 @@ pub(super) fn visible(root: &Path) -> Result<Option<(Vec<String>, usize)>> {
             skipped += 1;
             continue;
         };
-        if parse::grammar(Path::new(path)).is_none() {
+        if parse::grammar(Path::new(path)).is_none() || crate::vendored(path) {
+            skipped += usize::from(crate::vendored(path));
             continue;
         }
         if ignored.contains(bytes) {
@@ -190,6 +191,8 @@ pub(super) struct ParsedFile {
     pub digest: String,
     pub symbols: Vec<parse::Symbol>,
     pub imports: Vec<crate::imports::Import>,
+    #[serde(default)]
+    pub impls: Vec<parse::TraitImpl>,
 }
 
 pub(super) enum Change {
@@ -224,7 +227,7 @@ impl TrackedTree {
                 return Ok(Change::Cached(id));
             }
             let language = parse::grammar(Path::new(path)).context("unsupported tracked source")?;
-            let (symbols, imports) = parse::extract(language, &src)?;
+            let (symbols, imports, impls) = parse::extract(language, &src)?;
             timer.lap("file.parse", 1);
             Ok(Change::Updated(
                 key,
@@ -232,6 +235,7 @@ impl TrackedTree {
                     digest,
                     symbols,
                     imports,
+                    impls,
                 },
             ))
         };

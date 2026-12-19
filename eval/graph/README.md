@@ -73,3 +73,5 @@ python3 eval/graph/report.py "$work/out"
 ```
 
 直接运行 `python3 eval/graph/report.py` 可离线核对归档分数和各组的得失题号。
+
+语义 diff、增量刷新和真实提交影响分析见 [semantic-diff.md](semantic-diff.md)。
