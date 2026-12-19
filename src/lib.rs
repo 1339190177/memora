@@ -6,7 +6,7 @@ pub use memora_context::{
     Context, ContextEngine, ContextPack, ContextRequest, PackRequest, RecallTrace, session,
 };
 pub use memora_handoff as handoff;
-pub use memora_memory::{Inventory, MemoryStore, Scan, Source, domain::*};
+pub use memora_memory::{CodeLocus, Inventory, MemoryStore, Scan, Source, domain::*};
 #[cfg(feature = "local-model")]
 pub use memora_memory::{embedding, reflection};
 #[cfg(feature = "local-model")]

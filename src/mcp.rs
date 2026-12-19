@@ -381,7 +381,7 @@ struct WorkVersioned {
 }
 
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 enum KindInput {
     Episodic,
     Semantic,
@@ -389,6 +389,7 @@ enum KindInput {
     Decision,
     Preference,
     Constraint,
+    ClosedNegative,
 }
 
 impl From<KindInput> for Kind {
@@ -400,6 +401,7 @@ impl From<KindInput> for Kind {
             KindInput::Decision => Self::Decision,
             KindInput::Preference => Self::Preference,
             KindInput::Constraint => Self::Constraint,
+            KindInput::ClosedNegative => Self::ClosedNegative,
         }
     }
 }
@@ -604,6 +606,15 @@ impl Server {
     }
 
     #[tool(
+        name = "code.history",
+        description = "Chronological semantic history for one symbol, with co-temporal sessions and approved decisions."
+    )]
+    fn code_history(&self, Parameters(p): Parameters<SymbolQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_history(&p.symbol, now()))
+    }
+
+    #[tool(
         name = "knowledge.build",
         description = "Extract Domain IR from this project's docs, crates, approved memories, and indexed symbols. Heuristic relations stay pending."
     )]
@@ -699,6 +710,14 @@ impl Server {
         request.files = p.files;
         request.symbols = p.symbols;
         self.call(|db| db.context(&request, now()))
+    }
+
+    #[tool(
+        name = "memory.verify",
+        description = "Verify evidence hashes, code loci, and store integrity. Does not change review state."
+    )]
+    fn verify(&self) -> Reply {
+        self.call(|db| db.verify("mcp", now()))
     }
     #[tool(
         name = "memory.explain",
@@ -1160,6 +1179,7 @@ async fn serve_async(service: MemoraService, actor: String, enable_code: bool) -
             "code.edges",
             "code.health",
             "code.capabilities",
+            "code.history",
         ] {
             tool_router.remove_route(name);
         }

@@ -70,7 +70,7 @@ def run(binary, root, server=None):
                       ("prepare", "get", "accept", "context", "complete", "list",
                        "reject", "cancel", "refresh", "renew", "recover")}
         memory_tools = {"memory." + s for s in
-                        ("list", "search", "recall", "explain", "store", "update", "supersede")}
+                        ("list", "search", "recall", "explain", "store", "update", "supersede", "verify")}
         assert names == memory_tools | handoff_tools | work_tools
         seq = 2
 

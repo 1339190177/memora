@@ -11,6 +11,7 @@ enum KindArg {
     Decision,
     Preference,
     Constraint,
+    ClosedNegative,
 }
 
 impl From<KindArg> for Kind {
@@ -22,6 +23,7 @@ impl From<KindArg> for Kind {
             KindArg::Decision => Self::Decision,
             KindArg::Preference => Self::Preference,
             KindArg::Constraint => Self::Constraint,
+            KindArg::ClosedNegative => Self::ClosedNegative,
         }
     }
 }
@@ -143,6 +145,8 @@ enum CodeGraph {
     Health,
     /// Report supported languages, relations, and graph features.
     Capabilities,
+    /// Chronological semantic history for one symbol.
+    History { symbol: String },
 }
 
 #[derive(Subcommand)]
@@ -326,6 +330,37 @@ enum Command {
         #[command(subcommand)]
         action: Box<HandoffCmd>,
     },
+    /// Verify evidence hashes, code loci, and store integrity.
+    Verify,
+    /// Bind an optional code locus to a memory record.
+    Locus {
+        id: i64,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        stable_id: Option<String>,
+        #[arg(long)]
+        symbol: Option<String>,
+        #[arg(long)]
+        body_hash: Option<String>,
+        #[arg(long)]
+        file_digest: Option<String>,
+        #[arg(long)]
+        signature: Option<String>,
+    },
+    /// Silent harness hooks for coding agents.
+    Hook {
+        #[command(subcommand)]
+        action: HookCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum HookCmd {
+    /// Return approved memories relevant to an upcoming edit.
+    PreEdit,
+    /// Return approved failure-related memories after a command fails.
+    PostFailure,
 }
 
 #[derive(Subcommand)]
@@ -659,6 +694,7 @@ fn main() -> Result<()> {
                     }
                     CodeGraph::Health => output(service.code_health()?),
                     CodeGraph::Capabilities => output(service.code_capabilities()),
+                    CodeGraph::History { symbol } => output(service.code_history(&symbol, t)?),
                 };
             }
             let query = query.context("provide a search query or a graph subcommand")?;
@@ -967,6 +1003,40 @@ fn main() -> Result<()> {
                 output(service.work_handoff_recover(&actor, &id, t)?)
             }
         },
+        Command::Verify => output(service.verify("local", t)?),
+        Command::Locus {
+            id,
+            path,
+            stable_id,
+            symbol,
+            body_hash,
+            file_digest,
+            signature,
+        } => {
+            service.bind_locus(
+                id,
+                &memora::CodeLocus {
+                    path,
+                    stable_id: stable_id.unwrap_or_default(),
+                    symbol_name: symbol.unwrap_or_default(),
+                    body_hash: body_hash.unwrap_or_default(),
+                    file_digest: file_digest.unwrap_or_default(),
+                    signature: signature.unwrap_or_default(),
+                },
+            )?;
+            output(service.loci(id)?)
+        }
+        Command::Hook { action } => {
+            let stdin = memora::runtime::read_hook_stdin();
+            let output_hook = match action {
+                HookCmd::PreEdit => service.hook_pre_edit(&stdin, t),
+                HookCmd::PostFailure => service.hook_post_failure(&stdin, t),
+            };
+            if !output_hook.text.is_empty() {
+                println!("{}", output_hook.text);
+            }
+            Ok(())
+        }
     }
 }
 
