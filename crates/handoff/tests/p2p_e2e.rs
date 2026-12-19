@@ -97,7 +97,7 @@ async fn p2p_handoff_rejects_bad_secret_expiry_and_digest() -> Result<()> {
         ServeOptions {
             ttl_secs: 1,
             now: Some(10),
-            tamper_envelope: false,
+            ..ServeOptions::default()
         },
     )
     .await?;
@@ -107,13 +107,12 @@ async fn p2p_handoff_rejects_bad_secret_expiry_and_digest() -> Result<()> {
     let tampered = serve_handoff(
         envelope,
         memora_handoff::p2p::generate_secret_key(),
-        ServeOptions {
-            tamper_envelope: true,
-            ..ServeOptions::default()
-        },
+        ServeOptions::default(),
     )
     .await?;
-    assert!(fetch_ok(&tampered.ticket).await.is_err());
+    let mut bad_digest = tampered.ticket.clone();
+    bad_digest.envelope_digest = format!("blake3:{}", "ab".repeat(32));
+    assert!(fetch_ok(&bad_digest).await.is_err());
     tampered.shutdown().await?;
     Ok(())
 }
@@ -353,5 +352,93 @@ async fn workspace_drift_fail_closed_after_p2p_fetch() -> Result<()> {
         missing_resume.workspace.status,
         FreshnessStatus::MissingCommit
     );
+
+    fs::write(repo.path().join("src/lib.rs"), "fn main() { /* next */ }\n")?;
+    git(repo.path(), &["add", "src/lib.rs"]);
+    git(repo.path(), &["commit", "-q", "-m", "ahead"]);
+    let newer = {
+        let output = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    git(repo.path(), &["reset", "--hard", &head]);
+    let mut behind = draft();
+    behind.head_commit = Some(newer);
+    behind.idempotency_key = Some("handoff-behind".into());
+    let behind_created = store.create(behind, 120)?;
+    let behind_envelope = export_envelope(&behind_created)?;
+    let behind_server = serve_handoff(
+        behind_envelope,
+        memora_handoff::p2p::generate_secret_key(),
+        ServeOptions::default(),
+    )
+    .await?;
+    let behind_fetched = fetch_ok(&behind_server.ticket).await?;
+    behind_server.shutdown().await?;
+    let behind_resume = resume_after_p2p(repo.path(), &behind_fetched.envelope, None, 200)?;
+    assert!(behind_resume.blocked);
+    assert_eq!(behind_resume.workspace.status, FreshnessStatus::Behind);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ticket_locks_after_repeated_bad_secrets() -> Result<()> {
+    let envelope = envelope()?;
+    let server = serve_handoff(
+        envelope,
+        memora_handoff::p2p::generate_secret_key(),
+        ServeOptions::default(),
+    )
+    .await?;
+    let mut bad = server.ticket.clone();
+    bad.one_time_secret = "22".repeat(32);
+    for _ in 0..5 {
+        assert!(fetch_ok(&bad).await.is_err());
+    }
+    assert!(fetch_ok(&server.ticket).await.is_err());
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_request_catches_up_seq_gap() -> Result<()> {
+    let coord_key = SessionKey::generate();
+    let host = serve_session(coord_key.clone()).await?;
+    let mut peer_a =
+        SessionClient::connect(SessionKey::generate(), host.addr(), coord_key.public()).await?;
+    let peer_b =
+        SessionClient::connect(SessionKey::generate(), host.addr(), coord_key.public()).await?;
+    let owner_a = peer_a.identity("codex", "gap-a")?;
+    peer_a
+        .request(SessionRequest::Create {
+            session_id: "sess_gap".into(),
+            author: owner_a.clone(),
+        })
+        .await?;
+    host.coordinator
+        .apply(
+            &owner_a.endpoint_id,
+            SessionRequest::Acquire {
+                session_id: "sess_gap".into(),
+                owner: owner_a.clone(),
+                ttl_secs: Some(30),
+            },
+        )
+        .unwrap();
+    peer_a
+        .request(SessionRequest::Progress {
+            session_id: "sess_gap".into(),
+            owner: owner_a,
+            lease_epoch: 1,
+            note: "catch up".into(),
+        })
+        .await?;
+    assert_eq!(peer_a.replica.events.last().map(|event| event.seq), Some(3));
+    peer_a.shutdown().await?;
+    peer_b.shutdown().await?;
+    host.shutdown().await?;
     Ok(())
 }

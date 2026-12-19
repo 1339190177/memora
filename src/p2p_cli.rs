@@ -2,9 +2,10 @@ use anyhow::{Context as _, Result, ensure};
 use clap::Subcommand;
 use memora::MemoraService;
 use memora::handoff::p2p::{
-    MemoraHandoffTicket, ServeOptions, SessionClient, SessionKey, SessionRequest, fetch_handoff,
-    resume_after_p2p, serve_handoff, serve_session,
+    MemoraHandoffTicket, ServeOptions, SessionClient, SessionKey, SessionRequest,
+    fetch_handoff_with_offline, resume_after_p2p, serve_handoff, serve_session_with_offline,
 };
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 #[derive(Subcommand)]
@@ -14,6 +15,9 @@ pub enum P2pCmd {
         id: String,
         #[arg(long, default_value_t = 600)]
         ttl: i64,
+        /// Bind loopback and disable public relay/discovery.
+        #[arg(long, default_value_t = true)]
+        offline: bool,
     },
     /// Fetch a handoff ticket, verify the envelope, and ack accept/consume.
     Fetch {
@@ -28,6 +32,9 @@ pub enum P2pCmd {
         out: Option<PathBuf>,
         #[arg(long)]
         resume: bool,
+        /// Bind loopback and disable public relay/discovery.
+        #[arg(long, default_value_t = true)]
+        offline: bool,
     },
     /// Collaborative session demo commands against a local coordinator.
     Session {
@@ -39,7 +46,11 @@ pub enum P2pCmd {
 #[derive(Subcommand)]
 pub enum SessionCmd {
     /// Run an in-process coordinator + two-peer lease demo on loopback.
-    Demo,
+    Demo {
+        /// Bind loopback and disable public relay/discovery.
+        #[arg(long, default_value_t = true)]
+        offline: bool,
+    },
 }
 
 pub fn run(service: &MemoraService, action: P2pCmd, now: i64) -> Result<()> {
@@ -52,7 +63,7 @@ pub fn run(service: &MemoraService, action: P2pCmd, now: i64) -> Result<()> {
 
 async fn run_async(service: &MemoraService, action: P2pCmd, now: i64) -> Result<()> {
     match action {
-        P2pCmd::Serve { id, ttl } => {
+        P2pCmd::Serve { id, ttl, offline } => {
             let exported = service.handoff_export(&id, None, now)?;
             let envelope = exported
                 .envelope
@@ -62,6 +73,7 @@ async fn run_async(service: &MemoraService, action: P2pCmd, now: i64) -> Result<
                 memora::handoff::p2p::generate_secret_key(),
                 ServeOptions {
                     ttl_secs: ttl,
+                    offline,
                     ..ServeOptions::default()
                 },
             )
@@ -77,6 +89,7 @@ async fn run_async(service: &MemoraService, action: P2pCmd, now: i64) -> Result<
             capabilities,
             out,
             resume,
+            offline,
         } => {
             let ticket = MemoraHandoffTicket::decode(&ticket)?;
             let capabilities = if capabilities.is_empty() {
@@ -84,19 +97,21 @@ async fn run_async(service: &MemoraService, action: P2pCmd, now: i64) -> Result<
             } else {
                 capabilities
             };
-            let fetched = fetch_handoff(
+            let fetched = fetch_handoff_with_offline(
                 &ticket,
                 memora::handoff::p2p::generate_secret_key(),
                 &actor,
                 &session,
                 &capabilities,
+                offline,
             )
             .await?;
             if let Some(path) = out.as_deref() {
                 write_envelope_out(path, &fetched.envelope)?;
             }
             if resume {
-                let report = resume_after_p2p(Path::new("."), &fetched.envelope, None, now)?;
+                let report =
+                    resume_after_p2p(Path::new(service.project()), &fetched.envelope, None, now)?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 ensure!(
                     !report.blocked,
@@ -108,18 +123,28 @@ async fn run_async(service: &MemoraService, action: P2pCmd, now: i64) -> Result<
             Ok(())
         }
         P2pCmd::Session {
-            action: SessionCmd::Demo,
-        } => session_demo().await,
+            action: SessionCmd::Demo { offline },
+        } => session_demo(offline).await,
     }
 }
 
-async fn session_demo() -> Result<()> {
+async fn session_demo(offline: bool) -> Result<()> {
     let coord = SessionKey::generate();
-    let host = serve_session(coord.clone()).await?;
-    let mut peer_a =
-        SessionClient::connect(SessionKey::generate(), host.addr(), coord.public()).await?;
-    let mut peer_b =
-        SessionClient::connect(SessionKey::generate(), host.addr(), coord.public()).await?;
+    let host = serve_session_with_offline(coord.clone(), offline).await?;
+    let mut peer_a = SessionClient::connect_with_offline(
+        SessionKey::generate(),
+        host.addr(),
+        coord.public(),
+        offline,
+    )
+    .await?;
+    let mut peer_b = SessionClient::connect_with_offline(
+        SessionKey::generate(),
+        host.addr(),
+        coord.public(),
+        offline,
+    )
+    .await?;
     let owner_a = peer_a.identity("codex", "demo-a")?;
     let owner_b = peer_b.identity("codex", "demo-b")?;
     peer_a
@@ -159,12 +184,13 @@ async fn session_demo() -> Result<()> {
 }
 
 fn write_envelope_out(path: &Path, envelope: &memora::handoff::HandoffEnvelope) -> Result<()> {
-    if path.exists() {
-        let meta = std::fs::symlink_metadata(path)?;
-        ensure!(
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => ensure!(
             !meta.file_type().is_symlink(),
             "refusing to overwrite a symlink"
-        );
+        ),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
     memora::handoff::write_envelope_file(path, envelope)
 }

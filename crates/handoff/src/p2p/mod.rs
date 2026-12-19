@@ -18,7 +18,7 @@ pub use endpoint::{
 pub use frame::{MAX_ENVELOPE_BYTES, MAX_FRAME_BYTES, MAX_SYNC_BYTES, MAX_SYNC_EVENTS};
 pub use handoff_rpc::{
     FetchResult, HANDOFF_ALPN, HandoffAck, HandoffAckAction, ServeHandle, ServeOptions,
-    fetch_handoff, import_p2p_envelope, serve_handoff,
+    fetch_handoff, fetch_handoff_with_offline, import_p2p_envelope, serve_handoff,
 };
 pub use resume::{
     P2pResumeReport, resume_after_p2p, untrusted_p2p_safety, verify_p2p_envelope_bytes,
@@ -28,5 +28,7 @@ pub use session::{
     LeaseSnapshot, PeerIdentity, SessionCoordinator, SessionEvent, SessionEventKind, SessionKey,
     SessionReplica, SessionRequest, SessionSyncRequest, verify_event,
 };
-pub use session_sync::{SESSION_ALPN, SessionClient, SessionHost, serve_session};
+pub use session_sync::{
+    SESSION_ALPN, SessionClient, SessionHost, serve_session, serve_session_with_offline,
+};
 pub use ticket::{MemoraHandoffTicket, TICKET_PREFIX};

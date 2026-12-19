@@ -57,17 +57,33 @@ pub struct FetchResult {
     pub lifecycle: HandoffStatus,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ServeOptions {
     pub ttl_secs: i64,
-    pub tamper_envelope: bool,
     pub now: Option<i64>,
+    pub offline: bool,
 }
+
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self {
+            ttl_secs: 600,
+            now: None,
+            offline: true,
+        }
+    }
+}
+
+const MAX_ACKS: usize = 8;
+const MIN_TTL_SECS: i64 = 1;
+const MAX_TTL_SECS: i64 = 86_400;
 
 struct ConsumedHandshake {
     endpoint_id: String,
     idempotency_key: String,
 }
+
+const MAX_SECRET_FAILURES: u32 = 5;
 
 struct OfferState {
     envelope: HandoffEnvelope,
@@ -75,6 +91,7 @@ struct OfferState {
     ticket: MemoraHandoffTicket,
     consumed: Option<ConsumedHandshake>,
     lifecycle: HandoffStatus,
+    failed_secrets: u32,
 }
 
 #[derive(Clone)]
@@ -98,11 +115,13 @@ impl ProtocolHandler for HandoffProtocol {
 impl HandoffProtocol {
     async fn handle(&self, connection: Connection) -> Result<()> {
         let remote = endpoint_id_hex(connection.remote_id());
-        let (mut send, mut recv) = connection
-            .accept_bi()
+        let (mut send, mut recv) = tokio::time::timeout(RPC_TIMEOUT, connection.accept_bi())
             .await
+            .context("accept stream timed out")?
             .map_err(|error| anyhow::anyhow!("accept stream: {error}"))?;
-        let handshake: Handshake = read_json(&mut recv, 4_096).await?;
+        let handshake: Handshake = tokio::time::timeout(RPC_TIMEOUT, read_json(&mut recv, 4_096))
+            .await
+            .context("handshake timed out")??;
         let handshake_result = {
             let mut state = self.state.lock().expect("offer");
             authenticate(&mut state, &handshake, &remote, ids::unix_now())
@@ -111,33 +130,42 @@ impl HandoffProtocol {
         let envelope_bytes = match handshake_result {
             Ok(bytes) => bytes,
             Err(error) => {
-                write_json(
-                    &mut send,
-                    &RpcReply::Error {
-                        message: error.to_string(),
-                    },
+                tokio::time::timeout(
+                    RPC_TIMEOUT,
+                    write_json(
+                        &mut send,
+                        &RpcReply::Error {
+                            message: error.to_string(),
+                        },
+                    ),
                 )
-                .await?;
+                .await
+                .context("handshake error reply timed out")??;
                 send.finish()
                     .map_err(|error| anyhow::anyhow!("finish: {error}"))?;
                 return Ok(());
             }
         };
-        write_json(
-            &mut send,
-            &RpcReply::Envelope {
-                bytes_b64: base64::Engine::encode(
-                    &base64::engine::general_purpose::STANDARD,
-                    envelope_bytes,
-                ),
-            },
+        tokio::time::timeout(
+            RPC_TIMEOUT,
+            write_json(
+                &mut send,
+                &RpcReply::Envelope {
+                    bytes_b64: base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        envelope_bytes,
+                    ),
+                },
+            ),
         )
-        .await?;
-        loop {
-            let ack: HandoffAck = match read_json(&mut recv, 8_192).await {
-                Ok(ack) => ack,
-                Err(_) => break,
-            };
+        .await
+        .context("envelope reply timed out")??;
+        for _ in 0..MAX_ACKS {
+            let ack: HandoffAck =
+                match tokio::time::timeout(RPC_TIMEOUT, read_json(&mut recv, 8_192)).await {
+                    Ok(Ok(ack)) => ack,
+                    _ => break,
+                };
             let reply = {
                 let mut state = self.state.lock().expect("offer");
                 match apply_ack(&mut state, &ack, &remote) {
@@ -147,7 +175,13 @@ impl HandoffProtocol {
                     },
                 }
             };
-            write_json(&mut send, &reply).await?;
+            let failed = matches!(reply, RpcReply::Error { .. });
+            tokio::time::timeout(RPC_TIMEOUT, write_json(&mut send, &reply))
+                .await
+                .context("ack reply timed out")??;
+            if failed {
+                break;
+            }
         }
         send.finish()
             .map_err(|error| anyhow::anyhow!("finish: {error}"))?;
@@ -162,6 +196,7 @@ fn authenticate(
     issuer_now: i64,
 ) -> Result<()> {
     ids::portable_id(&handshake.portable_id)?;
+    crate::validate::text(&handshake.idempotency_key, "idempotency key", 256, true)?;
     ensure!(
         handshake.portable_id == state.ticket.portable_id,
         "portable_id mismatch"
@@ -171,9 +206,13 @@ fn authenticate(
         "handoff ticket expired"
     );
     ensure!(
-        state.ticket.secret_matches(&handshake.one_time_secret),
-        "one-time secret rejected"
+        state.failed_secrets < MAX_SECRET_FAILURES,
+        "one-time secret locked after repeated failures"
     );
+    if !state.ticket.secret_matches(&handshake.one_time_secret) {
+        state.failed_secrets = state.failed_secrets.saturating_add(1);
+        anyhow::bail!("one-time secret rejected");
+    }
     if let Some(consumed) = &state.consumed {
         ensure!(
             consumed.endpoint_id == remote && consumed.idempotency_key == handshake.idempotency_key,
@@ -280,11 +319,7 @@ pub async fn serve_handoff(
 ) -> Result<ServeHandle> {
     verify_envelope(&envelope)?;
     ids::portable_id(&envelope.payload.portable_id)?;
-    let mut served = envelope.clone();
-    if options.tamper_envelope {
-        served.payload.summary.push_str(" tampered");
-    }
-    let envelope_bytes = serde_json::to_vec(&served)?;
+    let envelope_bytes = serde_json::to_vec(&envelope)?;
     ensure!(
         envelope_bytes.len() <= MAX_ENVELOPE_BYTES,
         "envelope exceeds byte limit"
@@ -292,22 +327,24 @@ pub async fn serve_handoff(
     let endpoint = bind_endpoint(EndpointOptions {
         secret_key,
         alpns: vec![HANDOFF_ALPN.to_vec()],
-        offline: true,
+        offline: options.offline,
     })
     .await?;
     let addr = wait_for_direct_addr(&endpoint).await?;
     let now = options.now.unwrap_or_else(ids::unix_now);
-    let ttl = if options.ttl_secs > 0 {
-        options.ttl_secs
-    } else {
-        600
-    };
+    ensure!(
+        (MIN_TTL_SECS..=MAX_TTL_SECS).contains(&options.ttl_secs),
+        "ttl_secs must be between {MIN_TTL_SECS} and {MAX_TTL_SECS}"
+    );
+    let expires_at = now
+        .checked_add(options.ttl_secs)
+        .context("ticket expires_at overflow")?;
     let ticket = MemoraHandoffTicket {
         endpoint_addr: addr,
         portable_id: envelope.payload.portable_id.clone(),
         envelope_digest: envelope.digest.clone(),
         one_time_secret: ids::random_secret()?,
-        expires_at: now + ttl,
+        expires_at,
     };
     let state = Arc::new(Mutex::new(OfferState {
         envelope,
@@ -315,6 +352,7 @@ pub async fn serve_handoff(
         ticket: ticket.clone(),
         consumed: None,
         lifecycle: HandoffStatus::Open,
+        failed_secrets: 0,
     }));
     let router = Router::builder(endpoint.clone())
         .accept(
@@ -339,23 +377,37 @@ pub async fn fetch_handoff(
     session: &str,
     capabilities: &[String],
 ) -> Result<FetchResult> {
+    fetch_handoff_with_offline(ticket, secret_key, actor, session, capabilities, true).await
+}
+
+pub async fn fetch_handoff_with_offline(
+    ticket: &MemoraHandoffTicket,
+    secret_key: SecretKey,
+    actor: &str,
+    session: &str,
+    capabilities: &[String],
+    offline: bool,
+) -> Result<FetchResult> {
     ticket.validate_shape()?;
     crate::validate::text(actor, "actor", 256, true)?;
     crate::validate::text(session, "session", 512, true)?;
     let endpoint = bind_endpoint(EndpointOptions {
         secret_key,
         alpns: vec![],
-        offline: true,
+        offline,
     })
     .await?;
-    let result = tokio::time::timeout(
+    let result = match tokio::time::timeout(
         RPC_TIMEOUT,
         fetch_on_endpoint(&endpoint, ticket, actor, session, capabilities),
     )
     .await
-    .context("fetch timed out")??;
+    {
+        Ok(inner) => inner,
+        Err(_) => Err(anyhow::anyhow!("fetch timed out")),
+    };
     close_endpoint(&endpoint).await;
-    Ok(result)
+    result
 }
 
 async fn fetch_on_endpoint(

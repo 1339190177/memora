@@ -27,6 +27,7 @@ pub fn workspace_blocks_resume(status: FreshnessStatus) -> bool {
     matches!(
         status,
         FreshnessStatus::MissingCommit
+            | FreshnessStatus::Behind
             | FreshnessStatus::Diverged
             | FreshnessStatus::Dirty
             | FreshnessStatus::BranchMismatch
