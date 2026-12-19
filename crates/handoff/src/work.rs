@@ -25,6 +25,7 @@ impl<'a> WorkStore<'a> {
     pub fn ensure_schema(db: &Connection) -> Result<()> {
         apply_sql(db, include_str!("schema.sql"))?;
         add_column_if_missing(db, "session_handoff", "work_item_id", "TEXT")?;
+        crate::checkpoint::CheckpointStore::ensure_schema(db)?;
         Ok(())
     }
 

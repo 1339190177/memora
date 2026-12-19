@@ -5,6 +5,7 @@
 //! raw transcript. Cloud and remote runtimes export a portable envelope; local
 //! Memora imports that envelope from a Git ref or a `.memora-handoff.json` file.
 
+mod checkpoint;
 mod domain;
 mod envelope;
 mod error;
@@ -16,6 +17,15 @@ mod pack;
 mod store;
 mod validate;
 mod work;
+
+pub use checkpoint::{
+    CheckpointAudit, CheckpointChange, CheckpointCommit, CheckpointDraft, CheckpointPr,
+    CheckpointSlice, CheckpointStore, CheckpointValidation, CheckpointView, Confidence,
+    CorrelateReport, CorrelationHit, EntireImportReport, ReviewStatus, SessionCandidate,
+    WorkCheckpoint, commit_files, correlate_commits, extract_paths, import_entire, list_commits,
+    parse_event_time, redact_mcp, scan_trailers, score_correlation, timestamps_overlap,
+    trailer_line,
+};
 
 pub use domain::{
     CONTEXT_SCHEMA, CaptureSource, CaptureStatus, ContextPack, ContextPackContent,

@@ -340,6 +340,11 @@ enum Command {
         #[command(subcommand)]
         action: Box<HandoffCmd>,
     },
+    /// Record, correlate and review native work checkpoints.
+    Checkpoint {
+        #[command(subcommand)]
+        action: CheckpointCmd,
+    },
     /// Verify evidence hashes, code loci, and store integrity.
     Verify,
     /// Bind an optional code locus to a memory record.
@@ -413,6 +418,64 @@ enum KnowledgeCmd {
     },
     /// Review a node or relation. Local only.
     Review { id: String, action: String },
+}
+
+#[derive(Subcommand)]
+enum CheckpointCmd {
+    /// Create a native checkpoint from intent, sessions, files, commits and PRs.
+    Create {
+        intent: String,
+        #[arg(long)]
+        work_item: Option<String>,
+        #[arg(long = "session")]
+        sessions: Vec<String>,
+        #[arg(long = "commit")]
+        commits: Vec<String>,
+        #[arg(long = "pr")]
+        pull_requests: Vec<i64>,
+        #[arg(long = "validation")]
+        validations: Vec<String>,
+        #[arg(long = "file")]
+        files: Vec<String>,
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long)]
+        started: Option<i64>,
+        #[arg(long)]
+        ended: Option<i64>,
+    },
+    /// Correlate recent commits with checkpoints and imported sessions.
+    Correlate {
+        #[arg(long)]
+        range: Option<String>,
+        #[arg(long, default_value_t = 32)]
+        limit: usize,
+    },
+    /// List native checkpoints in the bound project.
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one checkpoint graph.
+    Show { id: String },
+    /// Find checkpoints linked to a commit SHA.
+    ForCommit { sha: String },
+    /// Find checkpoints linked to a pull request number.
+    ForPr { number: i64 },
+    /// Find checkpoints that changed a symbol.
+    ForSymbol { symbol: String },
+    /// Confirm or reject a proposed checkpoint and its links.
+    Review {
+        id: String,
+        #[arg(long, conflicts_with = "reject")]
+        approve: bool,
+        #[arg(long, conflicts_with = "approve")]
+        reject: bool,
+    },
+    /// Import Entire checkpoints from local Git refs without writing Git objects.
+    ImportEntire,
+    /// Print a Memora-Checkpoint trailer for opt-in commit hooks.
+    Trailer { id: String },
 }
 
 #[derive(Subcommand)]
@@ -928,6 +991,57 @@ fn main() -> Result<()> {
             request.include_candidates = candidates;
             output(service.context_pack(&request, t)?)
         }
+        Command::Checkpoint { action } => match action {
+            CheckpointCmd::Create {
+                intent,
+                work_item,
+                sessions,
+                commits,
+                pull_requests,
+                validations,
+                files,
+                prompt,
+                started,
+                ended,
+            } => output(service.checkpoint_create(
+                memora::runtime::CheckpointCreate {
+                    intent,
+                    work_item_id: work_item,
+                    sessions,
+                    commits,
+                    pull_requests,
+                    validations,
+                    files,
+                    prompt,
+                    started_at: started,
+                    ended_at: ended,
+                    ..Default::default()
+                },
+                "local",
+                t,
+            )?),
+            CheckpointCmd::Correlate { range, limit } => {
+                output(service.checkpoint_correlate(range.as_deref(), limit, "local", t)?)
+            }
+            CheckpointCmd::List { limit } => output(service.checkpoint_list(limit)?),
+            CheckpointCmd::Show { id } => output(service.checkpoint_show(&id)?),
+            CheckpointCmd::ForCommit { sha } => output(service.checkpoint_for_commit(&sha)?),
+            CheckpointCmd::ForPr { number } => output(service.checkpoint_for_pr(number)?),
+            CheckpointCmd::ForSymbol { symbol } => output(service.checkpoint_for_symbol(&symbol)?),
+            CheckpointCmd::Review {
+                id,
+                approve,
+                reject,
+            } => {
+                ensure!(approve || reject, "pass --approve or --reject");
+                output(service.checkpoint_review(&id, approve, "local", t)?)
+            }
+            CheckpointCmd::ImportEntire => output(service.checkpoint_import_entire("local", t)?),
+            CheckpointCmd::Trailer { id } => {
+                println!("{}", service.checkpoint_trailer(&id)?);
+                Ok(())
+            }
+        },
         Command::Handoff { action } => match *action {
             HandoffCmd::Create(create) => {
                 let HandoffCreate {
