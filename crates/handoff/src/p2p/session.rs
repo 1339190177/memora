@@ -917,6 +917,11 @@ mod tests {
     use super::*;
     use crate::domain::HandoffResult;
 
+    fn flip_signature_digit(signature: &mut String) {
+        let last = signature.pop().unwrap_or('0');
+        signature.push(if last == '0' { '1' } else { '0' });
+    }
+
     fn identity(key: &SessionKey, label: &str) -> PeerIdentity {
         PeerIdentity::new(key.endpoint_id(), label, format!("sess-{label}")).unwrap()
     }
@@ -1035,7 +1040,7 @@ mod tests {
         let mut replica = SessionReplica::default();
         replica.ingest_one(coord_key.public(), &event).unwrap();
         let mut tampered = event;
-        tampered.signature.replace_range(0..2, "00");
+        flip_signature_digit(&mut tampered.signature);
         assert!(replica.ingest_one(coord_key.public(), &tampered).is_err());
     }
 

@@ -51,18 +51,28 @@ pub fn resume_after_p2p(
     };
     if let Some(handoff) = &imported {
         ensure!(
+            handoff.portable_id == envelope.payload.portable_id,
+            "imported handoff does not match the verified envelope"
+        );
+        ensure!(
             !matches!(
                 handoff.status,
                 HandoffStatus::Cancelled | HandoffStatus::Expired
             ),
             "terminal handoff state is irreversible"
         );
+    } else if envelope
+        .payload
+        .expires_at
+        .is_some_and(|expires_at| now >= expires_at)
+    {
+        anyhow::bail!("handoff envelope expired");
     }
     let probe = imported
         .clone()
         .unwrap_or_else(|| handoff_from_envelope(envelope));
     let workspace = inspect_workspace(repo, &probe)?;
-    let blocked = workspace_blocks_resume(workspace.status);
+    let blocked = workspace_blocks_resume(workspace.status) || !workspace.dirty_files.is_empty();
     Ok(P2pResumeReport {
         envelope: envelope.clone(),
         workspace,

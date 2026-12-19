@@ -253,7 +253,7 @@ fn apply_ack(state: &mut OfferState, ack: &HandoffAck, remote: &str) -> Result<H
             enforce_target(&state.envelope, &ack.actor, &ack.capabilities)?;
             match state.lifecycle {
                 HandoffStatus::Open => state.lifecycle = HandoffStatus::Accepted,
-                HandoffStatus::Accepted => {}
+                HandoffStatus::Accepted | HandoffStatus::Consumed => {}
                 other => anyhow::bail!("cannot accept handoff in {other:?}"),
             }
         }

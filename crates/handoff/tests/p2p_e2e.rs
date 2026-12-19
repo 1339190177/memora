@@ -215,7 +215,8 @@ async fn collaborative_session_sync_and_fencing() -> Result<()> {
     );
 
     let mut tampered = caught_up[0].clone();
-    tampered.signature.replace_range(0..2, "00");
+    let last = tampered.signature.pop().unwrap_or('0');
+    tampered.signature.push(if last == '0' { '1' } else { '0' });
     let mut replica = memora_handoff::p2p::SessionReplica::default();
     assert!(replica.ingest_one(coord_key.public(), &tampered).is_err());
 

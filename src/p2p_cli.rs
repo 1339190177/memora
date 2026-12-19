@@ -107,11 +107,16 @@ async fn run_async(service: &MemoraService, action: P2pCmd, now: i64) -> Result<
             )
             .await?;
             if let Some(path) = out.as_deref() {
+                reject_symlink_out(path)?;
                 write_envelope_out(path, &fetched.envelope)?;
             }
             if resume {
-                let report =
-                    resume_after_p2p(Path::new(service.project()), &fetched.envelope, None, now)?;
+                let report = resume_after_p2p(
+                    Path::new(service.store().project()),
+                    &fetched.envelope,
+                    None,
+                    now,
+                )?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 ensure!(
                     !report.blocked,
@@ -183,7 +188,7 @@ async fn session_demo(offline: bool) -> Result<()> {
     host.shutdown().await
 }
 
-fn write_envelope_out(path: &Path, envelope: &memora::handoff::HandoffEnvelope) -> Result<()> {
+fn reject_symlink_out(path: &Path) -> Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => ensure!(
             !meta.file_type().is_symlink(),
@@ -192,5 +197,10 @@ fn write_envelope_out(path: &Path, envelope: &memora::handoff::HandoffEnvelope) 
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
+    Ok(())
+}
+
+fn write_envelope_out(path: &Path, envelope: &memora::handoff::HandoffEnvelope) -> Result<()> {
+    reject_symlink_out(path)?;
     memora::handoff::write_envelope_file(path, envelope)
 }

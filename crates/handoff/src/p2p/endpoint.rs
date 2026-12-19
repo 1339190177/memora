@@ -34,6 +34,7 @@ pub async fn bind_endpoint(options: EndpointOptions) -> Result<Endpoint> {
         builder = builder
             .relay_mode(RelayMode::Disabled)
             .clear_address_lookup()
+            .clear_ip_transports()
             .bind_addr("127.0.0.1:0")
             .map_err(|error| anyhow::anyhow!("bind loopback: {error}"))?;
     }
