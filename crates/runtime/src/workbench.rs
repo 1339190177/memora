@@ -64,6 +64,8 @@ pub enum Command {
     Connection {
         client: connect::Client,
         install: bool,
+        #[serde(default)]
+        hooks: bool,
     },
     SyncSettings {
         minutes: Option<i64>,
@@ -789,9 +791,11 @@ impl Workbench {
         match cmd {
             Command::AutoSettings { enabled } => self.set_auto(id, enabled, now),
             Command::SyncSettings { minutes } => self.sync_settings(id, minutes, now),
-            Command::Connection { client, install } => {
-                client.setup(&self.library, &project, install)
-            }
+            Command::Connection {
+                client,
+                install,
+                hooks,
+            } => client.setup(&self.library, &project, install, hooks),
             Command::Progress => Ok(serde_json::to_value(progress.lock().unwrap().clone())?),
             Command::AutoOrganize
             | Command::Embed

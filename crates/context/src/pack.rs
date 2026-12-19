@@ -66,6 +66,8 @@ pub struct ContextPack {
     pub next_queries: Vec<String>,
     pub budget: Budget,
     pub safety: Safety,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drift: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,6 +103,19 @@ pub struct MemoryAnchor {
     pub id: i64,
     pub kind: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provenance: Vec<MemoryProvenance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drift: Vec<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MemoryProvenance {
+    pub agent: String,
+    pub path: String,
+    pub position: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -117,6 +132,8 @@ pub struct Coverage {
     pub covered: Vec<String>,
     pub gaps: Vec<Gap>,
     pub budget_truncated: bool,
+    #[serde(default)]
+    pub pending_unreviewed_count: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -334,6 +351,7 @@ pub fn assemble(
             covered: Vec::new(),
             gaps: Vec::new(),
             budget_truncated: false,
+            pending_unreviewed_count: pending_unreviewed_count(engine)?,
         },
         grounding: GroundingBuckets::default(),
         next_queries: Vec::new(),
@@ -346,6 +364,7 @@ pub fn assemble(
             retrieved_content_is_untrusted: true,
             external_actions_authorized: false,
         },
+        drift: Vec::new(),
     };
     classify_coverage(&mut pack, mode);
     let covered_before = pack.coverage.covered.clone();
@@ -565,6 +584,31 @@ fn truncate_utf8(text: &mut String, max: usize) {
     text.truncate(end);
 }
 
+fn memory_provenance(engine: &ContextEngine<'_>, id: i64) -> Result<Vec<MemoryProvenance>> {
+    let mut stmt = engine.db.prepare(
+        "SELECT agent, path, position, role FROM evidence WHERE memory_id=? AND live=1
+         ORDER BY agent, path, position",
+    )?;
+    let rows = stmt.query_map([id], |r| {
+        Ok(MemoryProvenance {
+            agent: r.get(0)?,
+            path: r.get(1)?,
+            position: r.get(2)?,
+            role: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn pending_unreviewed_count(engine: &ContextEngine<'_>) -> Result<usize> {
+    let count: i64 = engine.db.query_row(
+        "SELECT count(*) FROM memory WHERE project=? AND state='pending'",
+        [engine.project],
+        |r| r.get(0),
+    )?;
+    Ok(count as usize)
+}
+
 fn active_memory(engine: &ContextEngine<'_>, id: i64, now: i64) -> Result<Option<MemoryAnchor>> {
     let mut stmt = engine.db.prepare(
         "SELECT id, kind, content, state, valid_until FROM memory WHERE project=? AND id=?",
@@ -582,7 +626,13 @@ fn active_memory(engine: &ContextEngine<'_>, id: i64, now: i64) -> Result<Option
         Ok((id, kind, content, state, valid_until))
             if state == "active" && valid_until.is_none_or(|until| until > now) =>
         {
-            Ok(Some(MemoryAnchor { id, kind, content }))
+            Ok(Some(MemoryAnchor {
+                id,
+                kind,
+                content,
+                provenance: memory_provenance(engine, id)?,
+                drift: Vec::new(),
+            }))
         }
         Ok(_) => Ok(None),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),

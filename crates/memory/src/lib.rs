@@ -1,10 +1,14 @@
 //! Project-scoped storage, import, review and optional local indexing. No UI or agent runtime.
 mod collect;
 pub mod domain;
+mod locus;
 pub mod store;
-pub use collect::{Inventory, Scan, Source};
+mod vitality;
+pub use collect::{Inventory, Scan, Source, extract_evidence_text};
 pub use domain::*;
+pub use locus::CodeLocus;
 pub use store::MemoryStore;
+pub use vitality::VitalityReceipt;
 #[cfg(feature = "local-model")]
 pub mod embedding;
 #[cfg(feature = "local-model")]

@@ -257,7 +257,12 @@ impl MemoraService {
             let root = std::path::Path::new(self.store.project());
             matches!(memora_handoff::detect_head(root), Ok(Some(local)) if local != *head)
         });
-        let freshness = if invalid_memory || invalid_domain || memory_changed || head_changed {
+        let freshness = if invalid_memory
+            || invalid_domain
+            || memory_changed
+            || head_changed
+            || self.pack_file_digest_stale(pack_id, now)?
+        {
             memora_handoff::PackFreshness::Stale
         } else {
             pack.freshness
@@ -279,6 +284,63 @@ impl MemoraService {
             (Some(id), Some(summary)) => self.store.matches_active(id, summary, now),
             _ => Ok(false),
         }
+    }
+
+    fn pack_file_digest_stale(&self, pack_id: &str, now: i64) -> Result<bool> {
+        let content: String = self.store.connection().query_row(
+            "SELECT content_json FROM handoff_context_pack WHERE project=?1 AND id=?2",
+            rusqlite::params![self.store.project(), pack_id],
+            |row| row.get(0),
+        )?;
+        let pack: memora_handoff::ContextPackContent = serde_json::from_str(&content)?;
+        for item in pack.evidence {
+            match item.kind.as_str() {
+                "document" | "file" => {
+                    let Some(path) = item.locator.get("path").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    if path == "proposal" || path.is_empty() {
+                        continue;
+                    }
+                    let Some(recorded) = item.source_digest.as_deref() else {
+                        continue;
+                    };
+                    let live = std::fs::read(std::path::Path::new(self.store.project()).join(path))
+                        .ok()
+                        .map(|bytes| format!("blake3:{}", blake3::hash(&bytes).to_hex()));
+                    match live {
+                        None => return Ok(true),
+                        Some(digest) if !digest_matches(recorded, &digest) => return Ok(true),
+                        Some(_) => {}
+                    }
+                }
+                "memory" => {
+                    let Some(id) = item.locator.get("memory_id").and_then(|v| v.as_i64()) else {
+                        continue;
+                    };
+                    let Some(recorded) = item
+                        .locator
+                        .get("content_digest")
+                        .and_then(|v| v.as_str())
+                        .or(item.source_digest.as_deref())
+                    else {
+                        continue;
+                    };
+                    let Ok(explained) = self.explain(id, now) else {
+                        return Ok(true);
+                    };
+                    let live = format!(
+                        "blake3:{}",
+                        blake3::hash(explained.memory.content.as_bytes()).to_hex()
+                    );
+                    if !digest_matches(recorded, &live) {
+                        return Ok(true);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
     }
 
     fn resolve_prepare_request(&self, request: &PrepareRequest) -> Result<PrepareRequest> {
@@ -329,6 +391,15 @@ impl MemoraService {
         );
         Ok(())
     }
+}
+
+fn digest_matches(expected: &str, live: &str) -> bool {
+    expected == live
+        || expected.trim_start_matches("blake3:") == live.trim_start_matches("blake3:")
+        || expected
+            .rsplit(':')
+            .next()
+            .is_some_and(|hex| live.ends_with(hex))
 }
 
 fn progress_from_pack(progress: &serde_json::Value) -> memora_handoff::ProgressInput {
