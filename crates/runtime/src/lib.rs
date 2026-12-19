@@ -39,7 +39,9 @@ pub use workbench::{Command, Workbench};
 #[cfg(all(test, feature = "workbench"))]
 mod navigation_tests;
 
+mod context_pack;
 mod handoff_ops;
+mod work_ops;
 
 use anyhow::Result;
 use memora_context::{Context, ContextEngine, ContextPack, ContextRequest, PackRequest};

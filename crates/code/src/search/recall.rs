@@ -138,12 +138,8 @@ fn anchors(task: &str) -> (String, bool) {
 
 impl CodeIndex<'_> {
     pub(super) fn passages(&self, task: &str, query: &str, scores: &mut Scores) -> Result<bool> {
-        let mut stmt = self.db.prepare(&format!(
-            "SELECT s.id,c.id,c.body FROM code_passages CROSS JOIN code_chunk c ON {}=+code_passages.rowid
-             CROSS JOIN code_symbol s ON s.id=c.symbol CROSS JOIN code_file f ON f.id=s.file
-             WHERE f.project=? AND code_passages MATCH ?
-             ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600",
-        self.fts_keys()?.1))?;
+        let lookup = self.document_lookup()?;
+        let mut stmt = self.db.prepare_cached(self.passage_sql(lookup))?;
         let (anchor, precise) = anchors(task);
         let literals = clues(task, self.modules);
         for q in [query, anchor.as_str()] {

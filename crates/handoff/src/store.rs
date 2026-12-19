@@ -3,7 +3,7 @@ use crate::model::{
 };
 use crate::validate;
 use anyhow::{Context as _, Result, ensure};
-use memora_storage::{Connection, apply_sql};
+use memora_storage::Connection;
 use rusqlite::{OptionalExtension, params};
 use serde::de::DeserializeOwned;
 
@@ -12,7 +12,7 @@ const SELECT: &str =
         target_constraints,objective,summary,decisions,pending_steps,blockers,changed_files,
         artifact_refs,source_sequence,source_checkpoint,git_branch,base_commit,head_commit,
         content_hash,created_at,expires_at,status,accepted_at,accepted_by,successor_session_id,
-        idempotency_key
+        idempotency_key, work_item_id
      FROM session_handoff";
 
 pub struct HandoffStore<'a> {
@@ -22,7 +22,7 @@ pub struct HandoffStore<'a> {
 
 impl<'a> HandoffStore<'a> {
     pub fn ensure_schema(db: &Connection) -> Result<()> {
-        apply_sql(db, include_str!("schema.sql"))
+        crate::work::WorkStore::ensure_schema(db)
     }
 
     pub fn new(db: &'a Connection, project: &'a str) -> Result<Self> {
@@ -466,6 +466,7 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Handoff> {
         accepted_by: row.get(24)?,
         successor_session_id: row.get(25)?,
         idempotency_key: row.get(26)?,
+        work_item_id: row.get(27).unwrap_or(None),
     })
 }
 

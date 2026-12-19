@@ -22,6 +22,7 @@ struct Completed {
 struct Lane {
     tx: mpsc::SyncSender<(u16, Batch)>,
     active: Option<Priority>,
+    sent: Option<Instant>,
 }
 
 impl Lane {
@@ -44,19 +45,19 @@ impl Lane {
                     let texts = batch.texts();
                     let result = embedding::encode(&client, port, &texts);
                     let elapsed = start.elapsed();
+                    let device = if helper { "cpu" } else { "primary" };
                     timer.record(
                         if helper { "batch.cpu" } else { "batch.primary" },
-                        match batch.priority() {
-                            Priority::Demand => "demand",
-                            Priority::Changed => "changed",
-                            Priority::Recent => "recent",
-                            Priority::Overview => "overview",
-                            Priority::Modules => "modules",
-                            Priority::Brief => "brief",
-                            Priority::Remaining => "remaining",
-                        },
+                        batch.kind(),
                         texts.len(),
-                        texts.iter().map(|t| t.len()).sum(),
+                        batch.bytes(),
+                    );
+                    timer.record("batch.tokens", device, batch.tokens(), batch.copies());
+                    timer.record(
+                        "batch.infer",
+                        device,
+                        texts.len(),
+                        elapsed.as_millis() as usize,
                     );
                     if tx
                         .send(Completed {
@@ -74,11 +75,13 @@ impl Lane {
         Ok(Self {
             tx: sender,
             active: None,
+            sent: None,
         })
     }
 
     fn send(&mut self, port: u16, batch: Batch) -> Result<()> {
         self.active = Some(batch.priority());
+        self.sent = Some(Instant::now());
         self.tx
             .send((port, batch))
             .map_err(|_| anyhow::anyhow!("code worker stopped"))
@@ -214,6 +217,15 @@ impl Pool {
             &mut self.primary
         };
         lane.active = None;
+        if let Some(sent) = lane.sent.take() {
+            let mut timer = IndexTimer::start();
+            timer.record(
+                "batch.wait",
+                if done.helper { "cpu" } else { "primary" },
+                done.batch.texts().len(),
+                sent.elapsed().as_millis() as usize,
+            );
+        }
         if !job.active() {
             return Ok(());
         }
@@ -244,6 +256,13 @@ impl Pool {
                 });
             }
             Err(e) => {
+                let mut timer = IndexTimer::start();
+                timer.record(
+                    "batch.retry",
+                    if done.helper { "cpu" } else { "primary" },
+                    done.batch.texts().len(),
+                    0,
+                );
                 queue.retry(done.batch);
                 eprintln!("Memora code vectors: {e}");
                 if done.helper {

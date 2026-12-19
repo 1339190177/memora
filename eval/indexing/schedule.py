@@ -3,6 +3,7 @@
 import argparse
 import csv
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 from time import perf_counter, sleep
@@ -164,6 +165,27 @@ def run(args, folder):
                 from reuse import check
 
                 linked = check(api, db, root, blocks)
+                extra = []
+                for i in range(1, args.linked_trees):
+                    path = root.parent / f"sibling{i}"
+                    subprocess.run(
+                        [
+                            "git",
+                            "-c",
+                            "core.hooksPath=/dev/null",
+                            "worktree",
+                            "add",
+                            "-q",
+                            "--detach",
+                            path,
+                            "HEAD",
+                        ],
+                        cwd=root,
+                        check=True,
+                    )
+                    extra.append(api("open_folder", path=str(path))["id"])
+                    ready(lambda project=extra[-1]: api(project_id=project), timeout=60)
+                event("worktrees", count=1 + args.linked_trees, extra=len(extra))
                 # One complete, independent replay after all timed lifecycle
                 # checks. Explicitly pass the sibling scope on every request.
                 if args.rotation == 3 and args.bilingual:
@@ -193,6 +215,13 @@ if __name__ == "__main__":
         "--worktrees",
         action="store_true",
         help="Run post-burst linked worktree and edit checks",
+    )
+    p.add_argument(
+        "--linked-trees",
+        type=int,
+        choices=(1, 2, 4),
+        default=1,
+        help="Open this many same-commit worktrees after the main burst",
     )
     args = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="memora-route-") as tmp:

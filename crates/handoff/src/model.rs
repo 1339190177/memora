@@ -159,6 +159,8 @@ pub struct Handoff {
     pub accepted_by: Option<String>,
     pub successor_session_id: Option<String>,
     pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub work_item_id: Option<String>,
 }
 
 impl Handoff {

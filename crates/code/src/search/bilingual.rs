@@ -55,6 +55,7 @@ impl CodeIndex<'_> {
             !text.is_empty() && text.len() <= 4096 && (1..=50).contains(&limit),
             "invalid expansion"
         );
+        let mut timer = crate::IndexTimer::start();
         let english = self.search_inner(
             text,
             limit.max(12),
@@ -64,8 +65,11 @@ impl CodeIndex<'_> {
             #[cfg(feature = "local-model")]
             None,
         )?;
+        timer.lap("query.expand.lexical", english.hits.len());
         ensure!(!english.literal_only, "index unavailable");
-        Ok(fuse(first, english, limit))
+        let fused = fuse(first, english, limit);
+        timer.lap("query.expand.fuse", fused.hits.len());
+        Ok(fused)
     }
 
     pub fn bilingual(
@@ -74,6 +78,7 @@ impl CodeIndex<'_> {
         translated: Results,
         limit: usize,
     ) -> Result<Results> {
+        let mut timer = crate::IndexTimer::start();
         let mut verified = Verified::new(visible(self.project)?);
         self.validate_branch(&original, &mut verified)?;
         self.validate_branch(&translated, &mut verified)?;
@@ -82,7 +87,10 @@ impl CodeIndex<'_> {
                 ensure!(previous == hash, "source changed during expansion");
             }
         }
-        Ok(fuse(original, translated, limit))
+        timer.lap("query.expand.verify", verified.checked.len());
+        let fused = fuse(original, translated, limit);
+        timer.lap("query.expand.fuse", fused.hits.len());
+        Ok(fused)
     }
 }
 

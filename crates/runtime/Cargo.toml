@@ -11,9 +11,6 @@ cli-translation = ["workbench"]
 code = ["memora-context/code"]
 workbench = [
     "dep:agent-client-protocol",
-    "dep:blake3",
-    "dep:rusqlite",
-    "dep:serde_json",
     "dep:tempfile",
     "dep:tokio",
     "dep:walkdir",
@@ -25,16 +22,16 @@ workbench = [
 [dependencies]
 agent-client-protocol = { version = "=3.5.0", features = ["process"], optional = true }
 anyhow = "1"
-blake3 = { version = "1", optional = true }
+blake3 = "1"
 memora-context = { path = "../context" }
 memora-knowledge = { path = "../knowledge" }
 memora-handoff = { path = "../handoff" }
 memora-memory = { path = "../memory" }
 memora-model = { path = "../model" }
 memora-storage = { path = "../storage" }
-rusqlite = { version = "0.41", features = ["bundled"], optional = true }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", optional = true }
+serde_json = "1"
 tempfile = { version = "3", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"], optional = true }
 walkdir = { version = "2", optional = true }
