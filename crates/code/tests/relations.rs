@@ -182,6 +182,88 @@ fn derives_bounded_similar_to_edges_from_exact_body_hashes() -> Result<()> {
 }
 
 #[test]
+fn empty_resource_files_have_no_chunks() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("Dockerfile", ""),
+        ("Chart.yaml", ""),
+        ("kustomization.yaml", ""),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let report = CodeIndex::new(&db, root.to_str().unwrap()).refresh()?;
+    assert_eq!((report.symbols, report.chunks), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn resource_chunks_survive_the_trigram_byte_limit() -> Result<()> {
+    let header = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: example\ndata:\n  value: ";
+    for bytes in [1099, 1100, 1101, 6143, 6144, 6145] {
+        let body = format!("{header}{}", "x".repeat(bytes - header.len()));
+        let (tmp, db) = project(&[("resource.yaml", &body)])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let report = index.refresh()?;
+        assert_eq!(report.symbols, 1);
+        assert_eq!(report.chunks > 1, bytes > 1100);
+        let mut stmt =
+            db.prepare("SELECT first_line,last_line,body FROM code_chunk ORDER BY id")?;
+        let mut rows = stmt.query([])?;
+        let mut restored = String::new();
+        let mut last = 1;
+        while let Some(row) = rows.next()? {
+            let first = row.get::<_, i64>(0)?;
+            let text = row.get::<_, String>(2)?;
+            assert!(text.chars().count() <= 1100);
+            if first != last {
+                assert_eq!(first, last + 1);
+                restored.push('\n');
+            }
+            restored.push_str(&text);
+            last = row.get(1)?;
+            assert_eq!(last, first + text.matches('\n').count() as i64);
+        }
+        assert_eq!(restored, body);
+        assert_eq!(index.refresh()?.updated, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn resource_chunks_keep_unicode_lines_redacted_and_searchable() -> Result<()> {
+    let value = "🌲".repeat(2201);
+    let body = format!(
+        "services:\n  api:\n    environment:\n      - VALUE={value}\n      - password=hiddenfixture\n    image: searchable_tail_image\n"
+    );
+    let (tmp, db) = project(&[("compose.yaml", &body)])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let mut stmt = db.prepare("SELECT first_line,last_line,body FROM code_chunk ORDER BY id")?;
+    let mut rows = stmt.query([])?;
+    let mut trees = 0;
+    let mut redacted = false;
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(2)?;
+        assert!(text.len() <= 4400);
+        assert!(!text.contains("hiddenfixture"));
+        redacted |= text.contains("[redacted]");
+        if text.contains('🌲') {
+            assert!(row.get::<_, i64>(0)? <= 4 && row.get::<_, i64>(1)? >= 4);
+            trees += text.matches('🌲').count();
+        }
+    }
+    assert_eq!(trees, 2201);
+    assert!(redacted);
+    let result = index.search("\"searchable_tail_image\"", 4, false, &[])?;
+    let hit = &result.hits[0];
+    assert_eq!(hit.location.name, "compose.service.api");
+    assert_eq!(hit.location.start, 2);
+    assert!(hit.snippet.contains("searchable_tail_image"));
+    assert!(!hit.snippet.contains("hiddenfixture"));
+    Ok(())
+}
+
+#[test]
 fn indexes_iac_resources_and_resolves_cross_file_dependencies() -> Result<()> {
     let (tmp, db) = project(&[
         (
