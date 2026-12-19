@@ -175,6 +175,45 @@ fn committed_snapshot_uses_revision_graph_and_ignores_worktree_edits() -> Result
 }
 
 #[test]
+fn committed_interactive_queries_use_the_revision_graph() -> Result<()> {
+    let (tmp, db) = project(&[("lib.rs", "fn callee() {}\nfn caller() { callee(); }\n")])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("lib.rs"), "fn working_tree_only() {}\n")?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+
+    let definition = index.def_revision("HEAD", "callee", None)?;
+    assert_eq!(definition.definitions.len(), 1);
+    assert_eq!(definition.definitions[0].path, "lib.rs");
+    assert_eq!(index.def("callee", None)?.definitions.len(), 0);
+
+    let explained = index.explain_revision("HEAD", "callee", None)?;
+    assert!(
+        explained
+            .callers
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "caller")
+    );
+
+    let neighbors = index.graph_neighbors_revision("HEAD", "callee", None, "CALLS", "in", 1)?;
+    assert!(
+        neighbors
+            .neighbors
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "caller")
+    );
+
+    let impact = index.impact_revision("HEAD", "callee", None, 1)?;
+    assert!(
+        impact
+            .callers
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "caller")
+    );
+    assert_eq!(impact.dependents_evidence, "committed_tree_graph");
+    Ok(())
+}
+
+#[test]
 fn snapshot_exports_historical_file_cochange_edges() -> Result<()> {
     let (tmp, db) = project(&[("a.rs", "fn a() {}\n"), ("b.rs", "fn b() {}\n")])?;
     let root = tmp.path().canonicalize()?;

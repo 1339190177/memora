@@ -4,12 +4,15 @@ use crate::{
     git::GitRepo,
     identity::{self, STABLE_ID_VERSION},
     provenance::{self, Provenance},
-    revision::RevisionGraph,
+    revision::{RevSymbol, RevisionGraph},
 };
 use anyhow::{Result, ensure};
 use rusqlite::params;
 use serde::Serialize;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct HealthReport {
@@ -77,6 +80,9 @@ pub struct Neighbor {
 pub struct DefResult {
     pub query: String,
     pub definitions: Vec<SymbolCard>,
+    pub view: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -85,6 +91,9 @@ pub struct ExplainResult {
     pub definitions: Vec<SymbolCard>,
     pub callers: Vec<Neighbor>,
     pub callees: Vec<Neighbor>,
+    pub view: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -92,6 +101,9 @@ pub struct NeighborResult {
     pub query: String,
     pub definitions: Vec<SymbolCard>,
     pub neighbors: Vec<Neighbor>,
+    pub view: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 fn rate(resolved: i64, total: i64) -> f64 {
@@ -108,6 +120,8 @@ impl CodeIndex<'_> {
         Ok(DefResult {
             query: name.into(),
             definitions: self.lookup(name, file)?,
+            view: "working_tree".into(),
+            revision: None,
         })
     }
 
@@ -125,6 +139,8 @@ impl CodeIndex<'_> {
             definitions,
             callers,
             callees,
+            view: "working_tree".into(),
+            revision: None,
         })
     }
 
@@ -146,7 +162,90 @@ impl CodeIndex<'_> {
             query: name.into(),
             definitions,
             neighbors,
+            view: "working_tree".into(),
+            revision: None,
         })
+    }
+
+    /// Look up a definition in a committed revision without refreshing or
+    /// reading the working-tree index.
+    pub fn def_revision(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+    ) -> Result<DefResult> {
+        let graph = self.load_revision(revision)?;
+        Ok(DefResult {
+            query: name.into(),
+            definitions: revision_lookup(&graph, name, file)?,
+            view: "committed_tree".into(),
+            revision: Some(graph.rev),
+        })
+    }
+
+    /// Explain a symbol from a committed revision.
+    pub fn explain_revision(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+    ) -> Result<ExplainResult> {
+        let graph = self.load_revision(revision)?;
+        let definitions = revision_lookup(&graph, name, file)?;
+        let (callers, callees) = if definitions.len() == 1 {
+            (
+                revision_neighbors(&graph, &definitions[0].id, "in", "CALLS", 1),
+                revision_neighbors(&graph, &definitions[0].id, "out", "CALLS", 1),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        Ok(ExplainResult {
+            query: name.into(),
+            definitions,
+            callers,
+            callees,
+            view: "committed_tree".into(),
+            revision: Some(graph.rev),
+        })
+    }
+
+    /// List neighbors from a committed revision.
+    pub fn graph_neighbors_revision(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+        relation: &str,
+        direction: &str,
+        depth: usize,
+    ) -> Result<NeighborResult> {
+        let graph = self.load_revision(revision)?;
+        let definitions = revision_lookup(&graph, name, file)?;
+        let neighbors = if definitions.len() == 1 {
+            revision_neighbors(
+                &graph,
+                &definitions[0].id,
+                direction,
+                relation,
+                depth.max(1),
+            )
+        } else {
+            Vec::new()
+        };
+        Ok(NeighborResult {
+            query: name.into(),
+            definitions,
+            neighbors,
+            view: "committed_tree".into(),
+            revision: Some(graph.rev),
+        })
+    }
+
+    pub(crate) fn load_revision(&self, revision: &str) -> Result<RevisionGraph> {
+        let repo = GitRepo::open(self.project)?;
+        RevisionGraph::load_cached(&repo, revision, Some(self.db))
     }
 
     pub fn snapshot_ndjson(&self) -> Result<String> {
@@ -954,6 +1053,7 @@ impl CodeIndex<'_> {
                 "snapshot".into(),
                 "symbols".into(),
                 "edges".into(),
+                "committed_tree_queries".into(),
                 "health".into(),
                 "iac_resources".into(),
                 "resource_dependencies".into(),
@@ -1227,6 +1327,162 @@ impl CodeIndex<'_> {
         }
         Ok(out)
     }
+}
+
+pub(crate) fn revision_card(symbol: &RevSymbol) -> SymbolCard {
+    SymbolCard {
+        id: symbol.id.clone(),
+        path: symbol.path.clone(),
+        name: symbol.name.clone(),
+        qualified: symbol.qualified.clone(),
+        kind: symbol.kind.clone(),
+        start: symbol.start,
+        end: symbol.end,
+        signature: symbol.signature.clone(),
+        is_test: symbol.is_test,
+        // RevisionGraph deliberately keeps parse products compact. A caller
+        // can request the source through snapshot/symbol records when it needs
+        // the full body, while definition cards still preserve stable identity
+        // and declaration coordinates.
+        snippet: String::new(),
+    }
+}
+
+fn revision_endpoint(graph: &RevisionGraph, id: &str) -> Option<SymbolCard> {
+    if let Some(symbol) = graph.symbol(id) {
+        return Some(revision_card(symbol));
+    }
+    if let Some(path) = id.strip_prefix("file:") {
+        return Some(SymbolCard {
+            id: id.to_owned(),
+            path: path.to_owned(),
+            name: path.to_owned(),
+            qualified: path.to_owned(),
+            kind: "file".into(),
+            start: 1,
+            end: 1,
+            signature: String::new(),
+            is_test: false,
+            snippet: String::new(),
+        });
+    }
+    if id.starts_with("external:") {
+        let value = id.trim_start_matches("external:");
+        return Some(SymbolCard {
+            id: id.to_owned(),
+            path: String::new(),
+            name: value.to_owned(),
+            qualified: id.to_owned(),
+            kind: "external".into(),
+            start: 1,
+            end: 1,
+            signature: String::new(),
+            is_test: false,
+            snippet: String::new(),
+        });
+    }
+    None
+}
+
+pub(crate) fn revision_lookup(
+    graph: &RevisionGraph,
+    name: &str,
+    file: Option<&str>,
+) -> Result<Vec<SymbolCard>> {
+    ensure!(!name.is_empty() && name.len() <= 180, "invalid symbol");
+    let mut found = graph
+        .symbols
+        .iter()
+        .filter(|symbol| {
+            (symbol.name == name || symbol.qualified == name)
+                && file.is_none_or(|path| path == symbol.path)
+        })
+        .map(revision_card)
+        .collect::<Vec<_>>();
+    found.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then(left.start.cmp(&right.start))
+            .then(left.qualified.cmp(&right.qualified))
+    });
+    Ok(found)
+}
+
+pub(crate) fn revision_neighbors(
+    graph: &RevisionGraph,
+    root: &str,
+    direction: &str,
+    relation: &str,
+    depth: usize,
+) -> Vec<Neighbor> {
+    let relation = crate::relations::normalize(relation);
+    if !crate::relations::known(&relation) {
+        return Vec::new();
+    }
+    if direction == "both" {
+        let mut inbound = revision_neighbors(graph, root, "in", &relation, depth);
+        let mut outbound = revision_neighbors(graph, root, "out", &relation, depth);
+        inbound.append(&mut outbound);
+        return inbound;
+    }
+    let kinds: Vec<&str> = if relation == "ALL" {
+        crate::relations::RELATION_TYPES.to_vec()
+    } else {
+        vec![relation.as_str()]
+    };
+    let initial = if relation == "IMPORTS" {
+        graph
+            .symbol(root)
+            .map(|symbol| format!("file:{}", symbol.path))
+            .unwrap_or_else(|| root.to_owned())
+    } else {
+        root.to_owned()
+    };
+    let mut frontier = vec![initial.clone()];
+    let mut seen = BTreeSet::from([(initial, String::new())]);
+    let mut output = Vec::new();
+    for _ in 0..depth.min(4) {
+        let mut next = Vec::new();
+        for current in &frontier {
+            for edge in &graph.relations {
+                if !kinds.contains(&edge.kind.as_str()) {
+                    continue;
+                }
+                let target = if direction == "out" {
+                    if edge.from_id != *current {
+                        continue;
+                    }
+                    &edge.to_id
+                } else {
+                    if edge.to_id != *current {
+                        continue;
+                    }
+                    &edge.from_id
+                };
+                if !seen.insert((target.clone(), edge.kind.clone())) {
+                    continue;
+                }
+                let Some(symbol) = revision_endpoint(graph, target) else {
+                    continue;
+                };
+                next.push(target.clone());
+                output.push(Neighbor {
+                    symbol,
+                    direction: direction.into(),
+                    relation: edge.kind.clone(),
+                    line: edge.line,
+                    resolution: Some(edge.resolution.clone()),
+                    confidence: Some(edge.confidence),
+                    provenance: edge.provenance,
+                });
+            }
+        }
+        frontier = next;
+        if frontier.is_empty() {
+            break;
+        }
+    }
+    output
 }
 
 fn filter_snapshot_records(
