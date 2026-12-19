@@ -5,26 +5,45 @@
 //! raw transcript. Cloud and remote runtimes export a portable envelope; local
 //! Memora imports that envelope from a Git ref or a `.memora-handoff.json` file.
 
+mod domain;
 mod envelope;
+mod error;
 mod freshness;
 mod git;
+mod identity;
 mod model;
+mod pack;
 mod store;
 mod validate;
+mod work;
 
+pub use domain::{
+    CONTEXT_SCHEMA, CaptureSource, CaptureStatus, ContextPack, ContextPackContent,
+    ContextPackSummary, ContextPage, ContextRequestInput, DEFAULT_BUDGET_BYTES, DEFAULT_LEASE_SECS,
+    DecisionInput, EvidenceRef, ExternalRef, HandoffEvent, HandoffReason, HandoffResult,
+    IdentityConfidence, MAX_BUDGET_BYTES, PackBudget, PackCoverage, PackFreshness, PackRevision,
+    PackSafety, PrepareRequest, PrepareResult, ProgressInput, RefreshDiff, SessionRef,
+    SessionRefInput, TargetInput, VerificationItem, WorkHandoff, WorkHandoffStatus,
+    WorkHandoffView, WorkItem, WorkItemInput, WorkItemStatus, WorkSessionLink, WorkspaceInput,
+    bound_budget, canonical_digest, pack_summary, request_digest, validate_prepare,
+};
 pub use envelope::{
     export_envelope, parse_envelope, read_envelope_file, verify_envelope, write_envelope_file,
 };
+pub use error::HandoffError;
 pub use freshness::{FreshnessStatus, WorkspaceReport, inspect_workspace};
 pub use git::{
     detect_branch, detect_head, fetch_refs, git_ref_name, is_work_tree, list_local_tokens,
     push_object, push_ref, read_ref, write_ref, write_ref_object,
 };
+pub use identity::{SessionProvider, imported_session_token, native_id_from_imported};
 pub use model::{
     ENVELOPE_SCHEMA, GIT_REF_PREFIX, Handoff, HandoffDraft, HandoffEnvelope, HandoffPayload,
     HandoffStatus, TargetConstraints, content_hash,
 };
+pub use pack::{empty_content, freshness_from_sources, seal_pack, verify_pack_digest};
 pub use store::HandoffStore;
+pub use work::WorkStore;
 
 use anyhow::Result;
 use std::path::Path;

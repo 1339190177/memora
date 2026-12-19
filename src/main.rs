@@ -367,6 +367,81 @@ enum HandoffCmd {
     Cancel { id: String },
     /// Assemble a local resume context pack without changing status.
     Resume { id: String },
+    /// Prepare a WorkItem handoff and persist an immutable Context Pack.
+    Prepare {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        goal: String,
+        #[arg(long, default_value = "agent_switch")]
+        reason: String,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Show a WorkItem handoff by id.
+    Get { id: String },
+    /// Accept a prepared WorkItem handoff.
+    Claim {
+        id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Read a persisted Context Pack section.
+    Context {
+        id: String,
+        #[arg(long, default_value = "all")]
+        section: String,
+    },
+    /// Complete an accepted WorkItem handoff without closing the WorkItem.
+    Complete {
+        id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "continued")]
+        outcome: String,
+        #[arg(long)]
+        summary: String,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Reject a prepared WorkItem handoff.
+    Reject {
+        id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Refresh a WorkItem handoff Context Pack.
+    Refresh {
+        id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Renew the accepted WorkItem handoff lease.
+    Renew {
+        id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Recover a WorkItem handoff after lease expiry.
+    Recover {
+        id: String,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -745,6 +820,74 @@ fn main() -> Result<()> {
             }
             HandoffCmd::Cancel { id } => output(service.handoff_cancel(&id, t)?),
             HandoffCmd::Resume { id } => output(service.handoff_resume(&id, t)?),
+            HandoffCmd::Prepare {
+                title,
+                goal,
+                reason,
+                target,
+                query,
+                idempotency_key,
+                actor,
+            } => output(service.work_handoff_prepare(
+                &actor,
+                &memora::handoff::PrepareRequest {
+                    work_item: memora::handoff::WorkItemInput {
+                        title: Some(title),
+                        goal: Some(goal),
+                        ..Default::default()
+                    },
+                    reason,
+                    target: target.map(|agent| memora::handoff::TargetInput {
+                        agent: Some(agent),
+                        role: None,
+                    }),
+                    context_request: memora::handoff::ContextRequestInput {
+                        query,
+                        include_memory: true,
+                        ..Default::default()
+                    },
+                    idempotency_key,
+                    ..Default::default()
+                },
+                false,
+                t,
+            )?),
+            HandoffCmd::Get { id } => output(service.work_handoff_get(&id, t)?),
+            HandoffCmd::Claim { id, version, actor } => {
+                output(service.work_handoff_accept(&actor, &id, version, None, t)?)
+            }
+            HandoffCmd::Context { id, section } => {
+                output(service.work_handoff_context(&id, Some(&section), None, None, t)?)
+            }
+            HandoffCmd::Complete {
+                id,
+                version,
+                outcome,
+                summary,
+                actor,
+            } => output(service.work_handoff_complete(
+                &actor,
+                &id,
+                version,
+                &outcome,
+                memora::handoff::HandoffResult {
+                    summary,
+                    ..Default::default()
+                },
+                t,
+            )?),
+            HandoffCmd::Reject { id, version, actor } => {
+                output(service.work_handoff_reject(&actor, &id, version, None, t)?)
+            }
+            HandoffCmd::Refresh { id, version, actor } => {
+                output(service.work_handoff_refresh(&actor, &id, version, false, t)?)
+            }
+            HandoffCmd::Renew { id, version, actor } => {
+                output(service.work_handoff_renew(&actor, &id, version, t)?)
+            }
+            HandoffCmd::Recover { id, actor } => {
+                output(service.work_handoff_recover(&actor, &id, t)?)
+            }
         },
     }
 }
