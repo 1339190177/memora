@@ -288,3 +288,134 @@ fn revision_diff_resolves_cross_file_imported_calls() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn batch_blob_reads_do_not_deadlock_and_skip_oversized_files() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "dev@example.com"]);
+    git(root, &["config", "user.name", "dev"]);
+    let mut paths = Vec::new();
+    for i in 0..240 {
+        let name = format!("f{i}.rs");
+        fs::write(
+            root.join(&name),
+            format!("fn f{i}() {{\n    {}\n}}\n", "x".repeat(2048)),
+        )?;
+        paths.push(name);
+    }
+    fs::write(
+        root.join("huge.rs"),
+        format!("fn huge() {{}}\n{}", "y".repeat(1_200_000)),
+    )?;
+    paths.push("huge.rs".into());
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "many"]);
+    let repo = GitRepo::open(root.canonicalize()?.to_str().unwrap())?;
+    let started = Instant::now();
+    let blobs = repo.blobs("HEAD", &paths)?;
+    assert!(started.elapsed().as_secs() < 20, "batch blob read stalled");
+    assert_eq!(blobs.len(), 240);
+    assert!(blobs.get("f0.rs").unwrap().contains("fn f0"));
+    assert!(!blobs.contains_key("huge.rs"));
+    Ok(())
+}
+
+#[test]
+fn same_line_calls_keep_distinct_revision_targets() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        "fn alpha() {}\nfn beta() {}\nfn caller() { alpha(); beta(); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(
+        root.join("lib.rs"),
+        "fn alpha() { let _ = 1; }\nfn beta() { let _ = 2; }\nfn caller() { alpha(); beta(); }\n",
+    )?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "edit bodies"]);
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let (_, changes) = index.commit_change("HEAD")?;
+    let alpha = changes
+        .files
+        .iter()
+        .flat_map(|f| &f.changes)
+        .find(|c| c.name == "alpha")
+        .expect("alpha");
+    let beta = changes
+        .files
+        .iter()
+        .flat_map(|f| &f.changes)
+        .find(|c| c.name == "beta")
+        .expect("beta");
+    assert_eq!(alpha.dependents_count, 1, "{changes:?}");
+    assert_eq!(beta.dependents_count, 1, "{changes:?}");
+    Ok(())
+}
+
+#[test]
+fn vendor_directories_are_skipped_during_indexing() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("src/lib.rs", "pub fn kept() {}\n"),
+        ("vendor/dep.rs", "pub fn vendored_symbol() {}\n"),
+        ("desktop/vendor/lib.rs", "pub fn nested_vendor() {}\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let snapshot = index.snapshot_ndjson()?;
+    assert!(snapshot.contains("kept"), "{snapshot}");
+    assert!(!snapshot.contains("vendored_symbol"), "{snapshot}");
+    assert!(!snapshot.contains("nested_vendor"), "{snapshot}");
+    let repo = GitRepo::open(root.to_str().unwrap())?;
+    let files = repo.source_files("HEAD")?;
+    assert!(files.iter().any(|p| p == "src/lib.rs"));
+    assert!(files.iter().all(|p| !p.contains("vendor/")));
+    Ok(())
+}
+
+#[test]
+fn duplicate_symbol_body_edit_stays_on_the_incremental_relink_path() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "dup.rs",
+        "fn twin() {\n    1;\n}\nfn twin() {\n    2;\n}\nfn other() {\n    3;\n}\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let full = index.refresh()?;
+    fs::write(
+        root.join("dup.rs"),
+        "fn twin() {\n    1;\n}\nfn twin() {\n    4;\n}\nfn other() {\n    3;\n}\n",
+    )?;
+    let incremental = index.refresh()?;
+    assert_eq!(incremental.parsed, 1, "{incremental:?}");
+    assert!(incremental.incremental);
+    assert!(
+        incremental.relinked_calls <= full.linked_calls,
+        "duplicate IDs forced a wider relink: {incremental:?} vs {full:?}"
+    );
+    let twin = index.def("twin", Some("dup.rs"))?;
+    assert_eq!(twin.definitions.len(), 2, "{twin:?}");
+    assert!(twin.definitions.iter().any(|d| d.id.ends_with("#2")));
+    Ok(())
+}
+
+#[test]
+fn ts_and_tsx_with_the_same_bytes_keep_separate_parses() -> Result<()> {
+    let src = "function view() { return <div>hi</div>; }\n";
+    let tsx = memora_code::RevisionGraph::from_sources("tsx", &[("view.tsx", src)])?;
+    assert!(
+        tsx.symbols.iter().any(|s| s.name == "view"),
+        "{:?}",
+        tsx.symbols
+    );
+    let ts = memora_code::RevisionGraph::from_sources("ts", &[("view.ts", src)]);
+    assert!(
+        ts.as_ref()
+            .map(|graph| graph.symbols.iter().all(|s| s.name != "view"))
+            .unwrap_or(true),
+        "tsx parse was reused for .ts: {ts:?}"
+    );
+    Ok(())
+}

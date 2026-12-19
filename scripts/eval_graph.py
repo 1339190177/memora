@@ -14,14 +14,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target" / "release" / "memora"
 
-# Wall-clock numbers from the pre-optimization PR head 32318a3
-# (`python3 scripts/eval_graph.py` on a debug binary).
+# Release-vs-release baseline from PR head 32318a3, measured with
+# `target/release/memora` on the same machine as the current run.
 BASELINE = {
-    "full_index_ms": 6076.35,
-    "single_file_update_ms": 688.83,
-    "impact_ms": 174.0,
-    "commit_21905dd_ms": 16709.0,
-    "diff_21905dd_ms": 16606.0,
+    "profile": "release",
+    "commit": "32318a3",
+    "full_index_ms": 1809.03,
+    "single_file_update_ms": 248.56,
+    "impact_ms": 98.13,
+    "commit_21905dd_ms": 6016.64,
+    "diff_21905dd_ms": 6043.41,
 }
 
 
@@ -197,6 +199,7 @@ def main() -> int:
         impact_samples = [c["impact_ms"] for c in report["commits"] if "impact_ms" in c]
         report["latency"] = {
             "binary": "target/release/memora",
+            "profile": "release",
             "before": BASELINE,
             "after": {
                 "full_index_ms": report["incremental"].get("full_index_ms"),
