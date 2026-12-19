@@ -491,6 +491,31 @@ impl RevisionGraph {
         }
         graph::link(db, project, &paths)?;
         crate::relations::link(db, project)?;
+        let mut similar = db.prepare(
+            "SELECT s.stable_id,s.name,t.stable_id,t.name,c.resolution,c.confidence
+             FROM code_rel c
+             JOIN code_symbol s ON s.id=c.src
+             JOIN code_symbol t ON t.id=c.target
+             WHERE c.kind='SIMILAR_TO'",
+        )?;
+        let mut similar_rows = similar.query([])?;
+        while let Some(row) = similar_rows.next()? {
+            let resolution = row
+                .get::<_, Option<String>>(4)?
+                .unwrap_or_else(|| "body_hash".into());
+            let confidence = row.get::<_, Option<f64>>(5)?.unwrap_or(0.95);
+            self.relations.push(RevRelation {
+                from_id: row.get(0)?,
+                to_id: row.get(2)?,
+                kind: "SIMILAR_TO".into(),
+                line: 0,
+                resolution: resolution.clone(),
+                confidence,
+                provenance: provenance::from_resolution(Some(&resolution), Some(confidence)),
+                call_name: row.get(1)?,
+                call_receiver: "body_hash".into(),
+            });
+        }
         let mut resolved_rel = BTreeMap::new();
         let mut stmt = db.prepare(
             "SELECT s.stable_id,c.kind,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
