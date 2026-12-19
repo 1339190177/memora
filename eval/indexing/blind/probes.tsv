@@ -1,0 +1,15 @@
+id	indexed	first	first_symbol	hybrid12	hybrid50	original50	lexical50
+3	1	apps/control-lab/backend/control_lab/experiments.py	Invalid	0	16	15	0
+8	1	agent/harness/go/harness/subagents_lifecycle.go	agentDisposalMaySelfWait	0	0	0	0
+16	1	crates/pero-chat-ui/src/inline_images.rs	InlineImage::from_content::Content	0	0	0	0
+18	1	crates/pero-agent-ui/src/voice_session_view.rs	status_row	0	20	20	0
+19	1	tests/runtime/app-plugin-harness.mjs	json	0	20	20	38
+20	1	crates/pero-contracts/src/research_project/run_lifecycle.rs	observe	0	15	15	31
+22	1	packages/pero-design/catalog/main.tsx	Catalog	0	0	0	0
+29	1	crates/pero-agent-ui/src/decision_table.rs	is_quoted	10	10	10	0
+34	1	packages/connectors/src/control.mjs	ConnectorManager::providerLink	10	10	10	34
+36	1	packages/app-sdk/src/host-client/core.ts	createScopedApi::readFile	0	17	17	11
+37	1	apps/paper-agent/ui-src/numeric-values.tsx	OptionalDoclingRuntime::cancel	0	0	0	0
+43	1	apps/paper-agent/backend/paper_agent/pcgym_sources.py	SourceFile	0	21	20	0
+45	1	packages/app-sdk/src/pages/components/media.tsx	AudioPlayer	0	0	0	0
+46	1	crates/pero-agent-ui/convert/src/native/translation.rs	Distance::css	0	0	0	0

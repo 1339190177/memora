@@ -54,8 +54,24 @@ def run(binary, root, server=None):
             assert "go" in capabilities["semantic_languages"]
             for kind in ("CALLS", "IMPORTS", "USES_TYPE", "IMPLEMENTS", "READS_FIELD", "TESTS"):
                 assert kind in capabilities["relation_types"], capabilities
-        assert names == {"memory." + s for s in
-                         ("list", "search", "recall", "explain", "store", "update", "supersede")}
+        knowledge = {n for n in names if n.startswith("knowledge.")}
+        names -= knowledge
+        assert knowledge == {"knowledge." + s for s in
+                             ("build", "query", "inspect", "expand", "recall")}
+        built = json.loads(send("tools/call", {"name": "knowledge.build", "arguments": {}}, 8)["content"][0]["text"])
+        assert built["revision"] >= 1
+        packed = json.loads(send("tools/call", {"name": "knowledge.recall", "arguments": {"query": "project memory review"}}, 9)["content"][0]["text"])
+        assert packed["schema_version"] == "memora.context-pack/v1"
+        assert packed["safety"]["retrieved_content_is_untrusted"] is True
+        handoff_tools = {"session_handoff." + s for s in
+                         ("create", "list", "get", "accept", "consume", "cancel",
+                          "export", "import", "pull", "resume")}
+        work_tools = {"handoff." + s for s in
+                      ("prepare", "get", "accept", "context", "complete", "list",
+                       "reject", "cancel", "refresh", "renew", "recover")}
+        memory_tools = {"memory." + s for s in
+                        ("list", "search", "recall", "explain", "store", "update", "supersede")}
+        assert names == memory_tools | handoff_tools | work_tools
         seq = 2
 
         def call(name, expect_error=False, **args):
@@ -66,13 +82,30 @@ def run(binary, root, server=None):
             if not expect_error:
                 return json.loads(result["content"][0]["text"])
 
-        return proc, call
+        def handoff(name, expect_error=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "session_handoff." + name, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if not expect_error:
+                return json.loads(result["content"][0]["text"])
 
-    enabled, _ = client("project", code=True)
+        def work(name, expect_error=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "handoff." + name, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if not expect_error:
+                return json.loads(result["content"][0]["text"])
+            return result["content"][0]["text"]
+
+        return proc, call, handoff, work
+
+    enabled, _, _, _ = client("project", code=True)
     enabled.stdin.close()
     assert enabled.wait(timeout=5) == 0
-    writer, write = client("writer")
-    reader, read = client("reader")
+    writer, write, write_handoff, write_work = client("writer")
+    reader, read, read_handoff, read_work = client("reader")
     try:
         first = write("store", kind="decision", topic="cache", content="Cache uses oak")
         assert read("list") == []
@@ -102,6 +135,71 @@ def run(binary, root, server=None):
         read("recall", True, include_pending=True, **hints)
         cli("review", rule, "revoke")
         assert read("recall", **hints)["selected"] == []
+        created = write_handoff(
+            "create",
+            source_session_id="cloud-session",
+            source_agent_id="cursor",
+            source_runtime="cursor-cloud",
+            objective="Resume the review inbox",
+            summary="Inbox filters are drafted",
+            pending_steps=["Add empty-state copy"],
+            changed_files=["src/mcp.rs"],
+            source_sequence=3,
+            idempotency_key="mcp-handoff-1",
+        )
+        assert created["status"] == "open"
+        listed = read_handoff("list")
+        assert listed[0]["id"] == created["id"]
+        fetched = read_handoff("get", id=str(created["id"]))
+        assert fetched["objective"] == "Resume the review inbox"
+        write_handoff("create", True, source_session_id="cloud-session", source_agent_id="cursor",
+                      objective="Resume the review inbox", summary="Authorization: Bearer abc",
+                      source_sequence=3)
+        write_handoff("create", True, source_session_id="cloud-session", source_agent_id="cursor",
+                      objective="Resume the review inbox", summary="Inbox filters are drafted",
+                      changed_files=["../secret"], source_sequence=4)
+        prepared = write_work(
+            "prepare",
+            work_item={
+                "title": "Continue the review inbox",
+                "goal": "Finish empty-state copy for the review inbox",
+                "acceptance_criteria": ["empty inbox has copy"],
+            },
+            reason="agent_switch",
+            target={"agent": "reader", "role": "implementer"},
+            source_session={"provider": "claude_code", "native_session_id": "writer-session-1"},
+            progress={"next_steps": ["Add empty-state copy"]},
+            context_request={"query": "review inbox", "include_memory": True, "budget_bytes": 8192},
+            idempotency_key="mcp-work-1",
+        )
+        assert prepared["status"] == "prepared"
+        fetched = read_work("get", handoff_id=prepared["handoff_id"])
+        assert fetched["handoff"]["id"] == prepared["handoff_id"]
+        write_work("accept", True, handoff_id=prepared["handoff_id"], expected_version=prepared["version"])
+        accepted = read_work(
+            "accept",
+            handoff_id=prepared["handoff_id"],
+            expected_version=prepared["version"],
+            target_session={"provider": "other", "native_session_id": "reader-session-1"},
+        )
+        assert accepted["status"] == "accepted"
+        context = read_work("context", handoff_id=prepared["handoff_id"], section="task")
+        assert context["section"] == "task" and context["digest"]
+        completed = read_work(
+            "complete",
+            handoff_id=prepared["handoff_id"],
+            expected_version=accepted["version"],
+            outcome="continued",
+            result={"summary": "Read the pack and continued", "evidence_refs": [
+                {"kind": "memory", "locator": {"memory_id": 1}, "provenance": "approved"}
+            ], "verification": [
+                {"name": "unit tests", "status": "not_run"}
+            ]},
+        )
+        assert completed["handoff"]["status"] == "completed"
+        assert completed["work_item"]["status"] == "open"
+        write_work("prepare", True, work_item={"title": "bad", "goal": "Authorization: Bearer abc"},
+                   reason="agent_switch")
     finally:
         for proc in (writer, reader):
             proc.stdin.close()
@@ -112,4 +210,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         run(sys.argv[1] if len(sys.argv) > 1 else "target/debug/memora", pathlib.Path(folder),
             sys.argv[2] if len(sys.argv) > 2 else None)
-    print("Default memory tools, opt-in code search, review and revocation passed")
+    print("Default memory and handoff tools, opt-in code search, review and revocation passed")

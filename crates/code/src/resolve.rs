@@ -76,7 +76,7 @@ impl PathDeps {
     }
 }
 
-fn parse_go_module(src: &str) -> Option<String> {
+pub(super) fn parse_go_module(src: &str) -> Option<String> {
     for line in src.lines() {
         let line = line.split("//").next().unwrap_or(line).trim();
         let Some(rest) = line.strip_prefix("module") else {
@@ -94,6 +94,7 @@ fn parse_go_module(src: &str) -> Option<String> {
 }
 
 pub struct Resolver {
+    go: crate::go::Packages,
     modules: HashMap<(i64, String), Option<(i64, i64)>>,
     files: Files,
     parents: HashMap<i64, i64>,
@@ -237,12 +238,20 @@ fn go_stdlib(import: &str, module: Option<&str>) -> bool {
 }
 
 fn go_dir_file(files: &Files, path: &Path, dir: &Path) -> Option<i64> {
+    // An import names a package. Give its file edge a stable representative
+    // across hash seeds and refreshes. Calls still point at the actual definition.
     files
         .iter()
-        .find(|(candidate, _)| {
+        .filter(|(candidate, _)| {
             candidate.parent().unwrap_or(Path::new("")) == dir
                 && candidate.extension().and_then(|s| s.to_str()) == Some("go")
-                && *candidate != path
+                && candidate.as_path() != path
+        })
+        .min_by_key(|(candidate, _)| {
+            (
+                candidate.to_string_lossy().ends_with("_test.go"),
+                *candidate,
+            )
         })
         .map(|(_, id)| *id)
 }
@@ -473,6 +482,7 @@ impl Resolver {
             .collect::<rusqlite::Result<_>>()?;
         let mut modules = HashMap::new();
         let mut parents = HashMap::new();
+        let mut go = crate::go::Packages::load(db, project)?;
         let mut bindings: HashMap<i64, HashMap<String, Option<Binding>>> = HashMap::new();
         let mut stmt = db.prepare(
             "SELECT i.rowid,i.file,f.path,i.local,i.module,i.original,i.target
@@ -484,6 +494,9 @@ impl Resolver {
             let file = row.get(1)?;
             let module = row.get_ref(4)?.as_str()?;
             let original = row.get_ref(5)?.as_str()?;
+            if row.get_ref(2)?.as_str()?.ends_with(".go") {
+                go.import(file, row.get(3)?, module);
+            }
             let value = if module.is_empty() {
                 Some(Binding {
                     file,
@@ -540,6 +553,7 @@ impl Resolver {
             update.execute(params![target, id])?;
         }
         Ok(Self {
+            go,
             modules,
             files,
             bindings,
@@ -577,6 +591,9 @@ impl Resolver {
     // No binding permits the existing heuristic. An explicit but unresolved
     // import blocks fallback, including after its target is removed.
     pub fn lookup(&self, file: i64, path: &str, receiver: &str, name: &str) -> Lookup {
+        if path.ends_with(".go") && (receiver.is_empty() || self.go.has_module(Path::new(path))) {
+            return self.go.lookup(file, Path::new(path), receiver, name);
+        }
         let local = if receiver.is_empty() { name } else { receiver };
         if let Some(slot) = self.bindings.get(&file).and_then(|m| m.get(local)) {
             let Some(b) = slot else {

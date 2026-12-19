@@ -2,7 +2,9 @@
 //!
 //! Host adapters open [`MemoraService`] from `memora-runtime`. [`Center`] remains
 //! the compatibility facade for existing Rust callers and tests.
-pub use memora_context::{Context, ContextEngine, ContextRequest, RecallTrace, session};
+pub use memora_context::{
+    Context, ContextEngine, ContextPack, ContextRequest, PackRequest, RecallTrace, session,
+};
 pub use memora_handoff as handoff;
 pub use memora_knowledge as knowledge;
 pub use memora_memory::{Inventory, MemoryStore, Scan, Source, domain::*};
@@ -13,6 +15,7 @@ pub use memora_model as model;
 #[cfg(feature = "web")]
 pub use memora_runtime::WorkbenchHandle;
 pub use memora_runtime::{self as runtime, MemoraService};
+pub use memora_runtime::{ResumePack, TransferReport};
 pub use memora_storage as storage;
 use std::path::Path;
 

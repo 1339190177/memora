@@ -1,94 +1,59 @@
-CREATE TABLE IF NOT EXISTS domain_ir_evidence(
-    project TEXT NOT NULL,
-    id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    path TEXT NOT NULL,
-    line_start INTEGER,
-    line_end INTEGER,
-    symbol TEXT,
-    revision TEXT,
-    digest TEXT,
-    excerpt TEXT,
-    created_at INTEGER NOT NULL,
-    PRIMARY KEY(project, id)
-);
-
-CREATE TABLE IF NOT EXISTS domain_ir_node(
-    project TEXT NOT NULL,
-    id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    label TEXT,
-    epistemic TEXT NOT NULL,
-    revision TEXT,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY(project, id)
-);
-CREATE INDEX IF NOT EXISTS domain_ir_node_kind
-    ON domain_ir_node(project, kind, id);
-
-CREATE TABLE IF NOT EXISTS domain_ir_claim(
-    id INTEGER PRIMARY KEY,
-    project TEXT NOT NULL,
-    subject TEXT NOT NULL,
-    predicate TEXT NOT NULL,
-    object TEXT NOT NULL,
-    epistemic TEXT NOT NULL,
-    confidence REAL,
-    revision TEXT,
-    created_at INTEGER NOT NULL,
-    UNIQUE(project, subject, predicate, object),
-    FOREIGN KEY(project, subject) REFERENCES domain_ir_node(project, id),
-    FOREIGN KEY(project, object) REFERENCES domain_ir_node(project, id)
-);
-CREATE INDEX IF NOT EXISTS domain_ir_claim_subject
-    ON domain_ir_claim(project, subject, predicate);
-CREATE TABLE IF NOT EXISTS domain_ir_claim_evidence(
-    project TEXT NOT NULL,
-    claim_id INTEGER NOT NULL REFERENCES domain_ir_claim(id) ON DELETE CASCADE,
-    evidence_id TEXT NOT NULL,
-    PRIMARY KEY(project, claim_id, evidence_id),
-    FOREIGN KEY(project, evidence_id) REFERENCES domain_ir_evidence(project, id)
-);
-
-CREATE TABLE IF NOT EXISTS domain_ir_behavior(
-    project TEXT NOT NULL,
-    id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    operation TEXT,
-    subject TEXT,
-    from_state TEXT,
-    to_state TEXT,
-    state_kind TEXT,
-    condition TEXT,
-    description TEXT,
-    epistemic TEXT NOT NULL,
-    confidence REAL,
-    revision TEXT,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY(project, id),
-    FOREIGN KEY(project, operation) REFERENCES domain_ir_node(project, id),
-    FOREIGN KEY(project, subject) REFERENCES domain_ir_node(project, id),
-    FOREIGN KEY(project, from_state) REFERENCES domain_ir_node(project, id),
-    FOREIGN KEY(project, to_state) REFERENCES domain_ir_node(project, id)
-);
-CREATE INDEX IF NOT EXISTS domain_ir_behavior_operation
-    ON domain_ir_behavior(project, operation, kind);
-CREATE TABLE IF NOT EXISTS domain_ir_behavior_link(
-    project TEXT NOT NULL,
-    behavior_id TEXT NOT NULL,
-    relation TEXT NOT NULL,
-    target_id TEXT NOT NULL,
-    PRIMARY KEY(project, behavior_id, relation, target_id),
-    FOREIGN KEY(project, behavior_id) REFERENCES domain_ir_behavior(project, id) ON DELETE CASCADE,
-    FOREIGN KEY(project, target_id) REFERENCES domain_ir_node(project, id)
-);
-CREATE TABLE IF NOT EXISTS domain_ir_behavior_evidence(
-    project TEXT NOT NULL,
-    behavior_id TEXT NOT NULL,
-    evidence_id TEXT NOT NULL,
-    PRIMARY KEY(project, behavior_id, evidence_id),
-    FOREIGN KEY(project, behavior_id) REFERENCES domain_ir_behavior(project, id) ON DELETE CASCADE,
-    FOREIGN KEY(project, evidence_id) REFERENCES domain_ir_evidence(project, id)
-);
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS knowledge_node(
+ id TEXT PRIMARY KEY,
+ project TEXT NOT NULL,
+ kind TEXT NOT NULL,
+ name TEXT NOT NULL,
+ summary TEXT NOT NULL,
+ aliases TEXT NOT NULL DEFAULT '[]',
+ source TEXT NOT NULL,
+ evidence TEXT NOT NULL,
+ scope TEXT NOT NULL,
+ modality TEXT NOT NULL,
+ confidence REAL NOT NULL,
+ review_state TEXT NOT NULL,
+ origin TEXT NOT NULL DEFAULT 'explicit_declaration',
+ digest TEXT NOT NULL,
+ source_digest TEXT NOT NULL DEFAULT '',
+ memory_id INTEGER,
+ symbol_id TEXT,
+ path TEXT,
+ updated_at INTEGER NOT NULL,
+ UNIQUE(project, kind, name, source));
+CREATE INDEX IF NOT EXISTS knowledge_node_scope ON knowledge_node(project, kind, review_state);
+CREATE INDEX IF NOT EXISTS knowledge_node_symbol ON knowledge_node(project, symbol_id);
+CREATE INDEX IF NOT EXISTS knowledge_node_memory ON knowledge_node(project, memory_id);
+CREATE TABLE IF NOT EXISTS knowledge_relation(
+ id TEXT PRIMARY KEY,
+ project TEXT NOT NULL,
+ kind TEXT NOT NULL,
+ from_id TEXT NOT NULL REFERENCES knowledge_node(id),
+ to_id TEXT NOT NULL REFERENCES knowledge_node(id),
+ source TEXT NOT NULL,
+ evidence TEXT NOT NULL,
+ scope TEXT NOT NULL,
+ modality TEXT NOT NULL,
+ confidence REAL NOT NULL,
+ review_state TEXT NOT NULL,
+ origin TEXT NOT NULL DEFAULT 'explicit_declaration',
+ digest TEXT NOT NULL,
+ source_digest TEXT NOT NULL DEFAULT '',
+ updated_at INTEGER NOT NULL,
+ UNIQUE(project, kind, from_id, to_id, source));
+CREATE INDEX IF NOT EXISTS knowledge_rel_from ON knowledge_relation(project, from_id, kind, review_state);
+CREATE INDEX IF NOT EXISTS knowledge_rel_to ON knowledge_relation(project, to_id, kind, review_state);
+CREATE TABLE IF NOT EXISTS knowledge_review(
+ id INTEGER PRIMARY KEY,
+ project TEXT NOT NULL,
+ target_kind TEXT NOT NULL,
+ target_id TEXT NOT NULL,
+ action TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS knowledge_review_target ON knowledge_review(project, target_id, at);
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_terms USING fts5(id UNINDEXED, body);
+CREATE TABLE IF NOT EXISTS knowledge_revision(
+ project TEXT PRIMARY KEY,
+ revision INTEGER NOT NULL,
+ built_at INTEGER NOT NULL,
+ source_digest TEXT NOT NULL);

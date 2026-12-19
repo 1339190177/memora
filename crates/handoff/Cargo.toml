@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+blake3 = "1"
 memora-storage = { path = "../storage" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

@@ -38,37 +38,43 @@ impl CodeIndex<'_> {
         if dense.len() < 2 {
             return Ok(());
         }
-        let mut stmt = self.db.prepare(
-            "SELECT f.id,v.vector,f.path FROM code_module m
-             JOIN code_file f ON m.project=f.project AND m.path=f.path
-             JOIN code_ref r ON r.module=m.id JOIN code_vector v ON v.id=r.input
-             WHERE m.project=? AND v.vector IS NOT NULL",
+        // Only score files represented in the dense shortlist. Look up
+        // each file once, regardless of how many definitions it contributes.
+        let mut stmt = self.db.prepare_cached(
+            "SELECT s.id,s.file FROM json_each(?) j CROSS JOIN code_symbol s ON s.id=j.value",
         )?;
-        let mut rows = stmt.query([self.project])?;
-        let mut files = HashMap::<i64, f32>::new();
+        let mut rows = stmt.query([serde_json::to_string(
+            &dense.iter().map(|r| r.0).collect::<Vec<_>>(),
+        )?])?;
+        let mut owners = HashMap::<i64, i64>::new();
+        let mut files = HashSet::<i64>::new();
+        while let Some(row) = rows.next()? {
+            let file = row.get(1)?;
+            owners.insert(row.get(0)?, file);
+            files.insert(file);
+        }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT f.id,v.vector,f.path FROM json_each(?) j
+             CROSS JOIN code_file f ON f.id=j.value
+             CROSS JOIN code_module m ON m.project=f.project AND m.path=f.path
+             CROSS JOIN code_ref r ON r.module=m.id CROSS JOIN code_vector v ON v.id=r.input
+             WHERE f.project=? AND v.vector IS NOT NULL",
+        )?;
+        let mut rows = stmt.query(params![serde_json::to_string(&files)?, self.project])?;
+        let mut prior = HashMap::<i64, f32>::new();
         while let Some(row) = rows.next()? {
             if visible.allowed.contains(row.get_ref(2)?.as_str()?)
                 && let Some(sim) = query.similarity(row.get_ref(1)?.as_blob()?)
             {
-                files.insert(row.get(0)?, sim);
+                prior.insert(row.get(0)?, sim);
             }
         }
-        if files.is_empty() {
+        if prior.is_empty() {
             return Ok(());
-        }
-        let mut stmt = self.db.prepare(
-            "SELECT s.id,s.file FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?"
-        )?;
-        let mut rows = stmt.query([self.project])?;
-        let mut prior = HashMap::<i64, f32>::new();
-        while let Some(row) = rows.next()? {
-            if let Some(&file) = files.get(&row.get::<_, i64>(1)?) {
-                prior.insert(row.get(0)?, file);
-            }
         }
         let mut context = dense.clone();
         for (id, score) in &mut context {
-            if let Some(file) = prior.get(id) {
+            if let Some(file) = owners.get(id).and_then(|owner| prior.get(owner)) {
                 *score = (*score + file) / 2.;
             }
         }

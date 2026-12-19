@@ -1,8 +1,13 @@
 # Pero 项目自动索引与查询
 
+[新一轮 Pero 独立盲测](blind/README.md)对比 Memora 和 Auggie 的端到端延迟、文件首位命中率和前五召回，并逐题核查漏召回。
+
+[完整范围上的检索与增量优化](expanded/README.md)比较候选裁剪、跨语言排序和连续保存。[首轮三项 P0 实测](p0/README.md)包含新增 Go、Markdown 和 SQL 以及限制回原范围的对照。下文保留扩展范围之前的实验数据。
+
 在 Apple M4 Max（16 核 CPU、40 核 GPU、64 GB 内存）上用 release 工作台、本机 llama-server b12973 和 Qwen3-Embedding-0.6B Q8_0 测量。所有实验在[同一 Pero 提交](https://github.com/phodal/pero/tree/bab5d83356144475b18861f72b718d992dbc7770)的独立 Git 副本上执行。6,171 个跟踪文件中有 3,307 个受支持源码文件、40,675 个符号、3,340 条文件和目录摘要、58,663 个正文片段。索引库与个人记忆库分离。
 
 - [完整复盘，从 Auggie 冷启动到本地调度与召回取舍](../../docs/pero-indexing-retrospective.md)
+- [首屏、多工作树、中文预算与冷启动计量的统一验收](perf/README.md)
 - [双路检索共享、工作树复用、Trigram 分段和调用表索引对照](shared/README.md)
 - [四项优化的工作台对照、增量一致性与子串检索](combined/README.md)
 - [按覆盖率对比查询、召回和总索引耗时](scheduling.md)

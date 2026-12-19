@@ -30,3 +30,14 @@ python3 eval/indexing/cold_probes.py "${args[@]}" --server "$SERVER" --model "$M
 unset MEMORA_INDEX_PROFILE
 python3 eval/indexing/storage_check.py "${args[@]}"
 python3 eval/indexing/structure_check.py "${args[@]}"
+# Lexical 1/2/4 worktree timings do not start a model. They complement the
+# paired workbench numbers when SERVER/MODEL are reserved for hybrid runs.
+if [[ -n ${LEXICAL_OUT:-} ]]; then
+    mkdir -p "$LEXICAL_OUT"
+    for trees in 1 2 4; do
+        python3 eval/indexing/lexical_bench.py --binary "$AFTER" --source "$PERO" \
+            --trees "$trees" --out "$LEXICAL_OUT/after-$trees.json"
+        python3 eval/indexing/lexical_bench.py --binary "$BEFORE" --source "$PERO" \
+            --trees "$trees" --out "$LEXICAL_OUT/before-$trees.json"
+    done
+fi

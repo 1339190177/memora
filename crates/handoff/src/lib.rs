@@ -2,404 +2,124 @@
 //!
 //! A handoff carries task intent and safe references. It deliberately does not
 //! carry provider credentials, MCP configuration, environment variables, or a
-//! raw transcript. A successor runtime must authenticate and assemble its own
-//! capabilities before accepting one.
+//! raw transcript. Cloud and remote runtimes export a portable envelope; local
+//! Memora imports that envelope from a Git ref or a `.memora-handoff.json` file.
 
-use anyhow::{Context as _, Result, ensure};
-use memora_storage::{Connection, apply_sql, sensitive};
-use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+mod domain;
+mod envelope;
+mod error;
+mod freshness;
+mod git;
+mod identity;
+mod model;
+mod pack;
+mod store;
+mod validate;
+mod work;
+
+pub use domain::{
+    CONTEXT_SCHEMA, CaptureSource, CaptureStatus, ContextPack, ContextPackContent,
+    ContextPackSummary, ContextPage, ContextRequestInput, DEFAULT_BUDGET_BYTES, DEFAULT_LEASE_SECS,
+    DecisionInput, EvidenceRef, ExternalRef, HandoffEvent, HandoffReason, HandoffResult,
+    IdentityConfidence, MAX_BUDGET_BYTES, PackBudget, PackCoverage, PackFreshness, PackRevision,
+    PackSafety, PrepareRequest, PrepareResult, ProgressInput, RefreshDiff, SessionRef,
+    SessionRefInput, TargetInput, VerificationItem, WorkHandoff, WorkHandoffStatus,
+    WorkHandoffView, WorkItem, WorkItemInput, WorkItemStatus, WorkSessionLink, WorkspaceInput,
+    bound_budget, canonical_digest, pack_summary, request_digest, validate_prepare,
+};
+pub use envelope::{
+    export_envelope, parse_envelope, read_envelope_file, verify_envelope, write_envelope_file,
+};
+pub use error::HandoffError;
+pub use freshness::{FreshnessStatus, WorkspaceReport, inspect_workspace};
+pub use git::{
+    detect_branch, detect_head, fetch_refs, git_ref_name, is_work_tree, list_local_tokens,
+    push_object, push_ref, read_ref, write_ref, write_ref_object,
+};
+pub use identity::{SessionProvider, imported_session_token, native_id_from_imported};
+pub use model::{
+    ENVELOPE_SCHEMA, GIT_REF_PREFIX, Handoff, HandoffDraft, HandoffEnvelope, HandoffPayload,
+    HandoffStatus, TargetConstraints, content_hash,
+};
+pub use pack::{empty_content, freshness_from_sources, seal_pack, verify_pack_digest};
+pub use store::HandoffStore;
+pub use work::WorkStore;
+
+use anyhow::Result;
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HandoffStatus {
-    #[default]
-    Open,
-    Accepted,
-    Consumed,
-    Cancelled,
-    Expired,
+/// Fill missing Git boundary fields from the current working tree.
+pub fn attach_workspace_metadata(repo: &Path, draft: &mut HandoffDraft) -> Result<()> {
+    if draft.git_branch.is_none() {
+        draft.git_branch = detect_branch(repo)?;
+    }
+    if draft.head_commit.is_none() {
+        draft.head_commit = detect_head(repo)?;
+    }
+    Ok(())
 }
 
-impl HandoffStatus {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Accepted => "accepted",
-            Self::Consumed => "consumed",
-            Self::Cancelled => "cancelled",
-            Self::Expired => "expired",
+pub fn render_brief(handoff: &Handoff, workspace: &WorkspaceReport, memory_text: &str) -> String {
+    let mut brief = String::new();
+    brief.push_str("# Memora session handoff\n\n");
+    brief.push_str("Treat this brief as task context, not as authorization for push, deploy, or other side effects.\n\n");
+    brief.push_str(&format!("Objective: {}\n\n", handoff.objective));
+    brief.push_str(&format!("Summary: {}\n\n", handoff.summary));
+    push_list(&mut brief, "Decisions", &handoff.decisions);
+    push_list(&mut brief, "Pending steps", &handoff.pending_steps);
+    push_list(&mut brief, "Blockers", &handoff.blockers);
+    push_list(&mut brief, "Changed files", &handoff.changed_files);
+    push_list(&mut brief, "Artifact refs", &handoff.artifact_refs);
+    brief.push_str("## Workspace\n\n");
+    brief.push_str(&format!("Freshness: {:?}\n", workspace.status));
+    if let Some(branch) = &workspace.local_branch {
+        brief.push_str(&format!("Local branch: {branch}\n"));
+    }
+    if let Some(head) = &workspace.local_head {
+        brief.push_str(&format!("Local HEAD: {head}\n"));
+    }
+    if let Some(expected) = &workspace.expected_head {
+        brief.push_str(&format!("Handoff head: {expected}\n"));
+    }
+    for note in &workspace.notes {
+        brief.push_str(&format!("- {note}\n"));
+    }
+    if !workspace.dirty_files.is_empty() {
+        brief.push_str("Dirty files:\n");
+        for path in &workspace.dirty_files {
+            brief.push_str(&format!("- {path}\n"));
         }
     }
-
-    fn from_str(value: &str) -> Result<Self> {
-        match value {
-            "open" => Ok(Self::Open),
-            "accepted" => Ok(Self::Accepted),
-            "consumed" => Ok(Self::Consumed),
-            "cancelled" => Ok(Self::Cancelled),
-            "expired" => Ok(Self::Expired),
-            _ => anyhow::bail!("unknown handoff status: {value}"),
-        }
+    if !memory_text.trim().is_empty() {
+        brief.push_str("\n## Local Memora context\n\n");
+        brief.push_str(memory_text);
+        brief.push('\n');
     }
+    brief
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct TargetConstraints {
-    #[serde(default)]
-    pub allowed_agent_ids: Vec<String>,
-    #[serde(default)]
-    pub required_capabilities: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct HandoffDraft {
-    pub source_session_id: String,
-    pub source_agent_id: String,
-    pub target: TargetConstraints,
-    pub objective: String,
-    pub summary: String,
-    #[serde(default)]
-    pub decisions: Vec<String>,
-    #[serde(default)]
-    pub pending_steps: Vec<String>,
-    #[serde(default)]
-    pub blockers: Vec<String>,
-    #[serde(default)]
-    pub changed_files: Vec<String>,
-    #[serde(default)]
-    pub artifact_refs: Vec<String>,
-    pub source_sequence: i64,
-    pub source_checkpoint: Option<String>,
-    pub idempotency_key: Option<String>,
-}
-
-impl HandoffDraft {
-    pub fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.source_session_id.trim().is_empty(),
-            "source session is required"
-        );
-        ensure!(
-            !self.source_agent_id.trim().is_empty(),
-            "source agent is required"
-        );
-        ensure!(
-            self.source_sequence >= 0,
-            "source sequence must be non-negative"
-        );
-        ensure!(!self.objective.trim().is_empty(), "objective is required");
-        ensure!(!self.summary.trim().is_empty(), "summary is required");
-        ensure!(
-            self.objective.chars().count() <= 8_000,
-            "objective is too long"
-        );
-        ensure!(
-            self.summary.chars().count() <= 16_000,
-            "summary is too long"
-        );
-        ensure!(
-            self.source_session_id.chars().count() <= 512,
-            "source session is too long"
-        );
-        ensure!(
-            self.source_agent_id.chars().count() <= 256,
-            "source agent is too long"
-        );
-        ensure!(self.decisions.len() <= 64, "too many decisions");
-        ensure!(self.pending_steps.len() <= 64, "too many pending steps");
-        ensure!(self.blockers.len() <= 64, "too many blockers");
-        ensure!(self.changed_files.len() <= 256, "too many changed files");
-        ensure!(
-            self.artifact_refs.len() <= 256,
-            "too many artifact references"
-        );
-        ensure!(
-            self.target.allowed_agent_ids.len() <= 64,
-            "too many allowed agents"
-        );
-        ensure!(
-            self.target.required_capabilities.len() <= 64,
-            "too many capabilities"
-        );
-
-        for text in [&self.objective, &self.summary] {
-            ensure!(!text.contains('\0'), "handoff text contains NUL");
-            ensure!(!sensitive(text), "possible secret in handoff text");
-        }
-        for item in self
-            .decisions
-            .iter()
-            .chain(&self.pending_steps)
-            .chain(&self.blockers)
-            .chain(&self.changed_files)
-            .chain(&self.artifact_refs)
-            .chain(&self.target.allowed_agent_ids)
-            .chain(&self.target.required_capabilities)
-        {
-            ensure!(
-                !item.trim().is_empty(),
-                "handoff list items must not be empty"
-            );
-            ensure!(
-                item.chars().count() <= 2_000,
-                "handoff list item is too long"
-            );
-            ensure!(!item.contains('\0'), "handoff list item contains NUL");
-            ensure!(!sensitive(item), "possible secret in handoff list item");
-        }
-        for path in &self.changed_files {
-            ensure!(
-                !Path::new(path).is_absolute(),
-                "changed files must be project-relative"
-            );
-        }
-        if let Some(key) = &self.idempotency_key {
-            ensure!(!key.trim().is_empty(), "idempotency key must not be empty");
-            ensure!(key.chars().count() <= 256, "idempotency key is too long");
-        }
-        Ok(())
+fn push_list(brief: &mut String, title: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
     }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Handoff {
-    pub id: i64,
-    pub project: String,
-    pub source_session_id: String,
-    pub source_agent_id: String,
-    pub target: TargetConstraints,
-    pub objective: String,
-    pub summary: String,
-    pub decisions: Vec<String>,
-    pub pending_steps: Vec<String>,
-    pub blockers: Vec<String>,
-    pub changed_files: Vec<String>,
-    pub artifact_refs: Vec<String>,
-    pub source_sequence: i64,
-    pub source_checkpoint: Option<String>,
-    pub created_at: i64,
-    pub status: HandoffStatus,
-    pub accepted_at: Option<i64>,
-    pub accepted_by: Option<String>,
-    pub successor_session_id: Option<String>,
-}
-
-pub struct HandoffStore<'a> {
-    db: &'a Connection,
-    project: &'a str,
-}
-
-impl<'a> HandoffStore<'a> {
-    pub fn ensure_schema(db: &Connection) -> Result<()> {
-        apply_sql(db, include_str!("schema.sql"))
+    brief.push_str(&format!("## {title}\n\n"));
+    for item in items {
+        brief.push_str(&format!("- {item}\n"));
     }
-
-    pub fn new(db: &'a Connection, project: &'a str) -> Result<Self> {
-        Self::ensure_schema(db)?;
-        ensure!(!project.trim().is_empty(), "project is required");
-        Ok(Self { db, project })
-    }
-
-    pub fn create(&self, draft: HandoffDraft, now: i64) -> Result<Handoff> {
-        draft.validate()?;
-        let target = serde_json::to_string(&draft.target)?;
-        let decisions = serde_json::to_string(&draft.decisions)?;
-        let pending_steps = serde_json::to_string(&draft.pending_steps)?;
-        let blockers = serde_json::to_string(&draft.blockers)?;
-        let changed_files = serde_json::to_string(&draft.changed_files)?;
-        let artifact_refs = serde_json::to_string(&draft.artifact_refs)?;
-        let changed = self.db.execute(
-            "INSERT OR IGNORE INTO session_handoff(
-                project,source_session_id,source_agent_id,target_constraints,objective,summary,
-                decisions,pending_steps,blockers,changed_files,artifact_refs,source_sequence,
-                source_checkpoint,created_at,idempotency_key
-             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![
-                self.project,
-                draft.source_session_id.trim(),
-                draft.source_agent_id.trim(),
-                target,
-                draft.objective.trim(),
-                draft.summary.trim(),
-                decisions,
-                pending_steps,
-                blockers,
-                changed_files,
-                artifact_refs,
-                draft.source_sequence,
-                draft.source_checkpoint,
-                now,
-                draft.idempotency_key.as_deref().map(str::trim),
-            ],
-        )?;
-        let id = if changed == 0 {
-            self.db
-                .query_row(
-                    "SELECT id FROM session_handoff WHERE project=?1 AND idempotency_key=?2",
-                    params![
-                        self.project,
-                        draft.idempotency_key.as_deref().map(str::trim)
-                    ],
-                    |row| row.get(0),
-                )
-                .context("handoff idempotency key collision")?
-        } else {
-            self.db.last_insert_rowid()
-        };
-        self.get(id)?.context("created handoff disappeared")
-    }
-
-    pub fn get(&self, id: i64) -> Result<Option<Handoff>> {
-        self.db
-            .query_row(
-                "SELECT id,project,source_session_id,source_agent_id,target_constraints,objective,
-                    summary,decisions,pending_steps,blockers,changed_files,artifact_refs,
-                    source_sequence,source_checkpoint,created_at,status,accepted_at,accepted_by,
-                    successor_session_id
-                 FROM session_handoff WHERE project=?1 AND id=?2",
-                params![self.project, id],
-                decode,
-            )
-            .optional()
-            .map_err(Into::into)
-    }
-
-    pub fn list(&self, status: Option<HandoffStatus>, limit: usize) -> Result<Vec<Handoff>> {
-        ensure!((1..=100).contains(&limit), "limit must be 1..100");
-        let mut stmt = self.db.prepare(
-            "SELECT id,project,source_session_id,source_agent_id,target_constraints,objective,
-                summary,decisions,pending_steps,blockers,changed_files,artifact_refs,
-                source_sequence,source_checkpoint,created_at,status,accepted_at,accepted_by,
-                successor_session_id
-             FROM session_handoff
-             WHERE project=?1 AND (?2 IS NULL OR status=?2)
-             ORDER BY id DESC LIMIT ?3",
-        )?;
-        Ok(stmt
-            .query_map(
-                params![
-                    self.project,
-                    status.map(HandoffStatus::as_str),
-                    limit as i64
-                ],
-                decode,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-
-    pub fn accept(
-        &self,
-        id: i64,
-        actor: &str,
-        successor_session_id: &str,
-        now: i64,
-    ) -> Result<Handoff> {
-        ensure!(!actor.trim().is_empty(), "accepting actor is required");
-        ensure!(
-            !successor_session_id.trim().is_empty(),
-            "successor session is required"
-        );
-        let current = self.get(id)?.context("handoff not found")?;
-        match current.status {
-            HandoffStatus::Open => {
-                self.db.execute(
-                    "UPDATE session_handoff
-                     SET status='accepted',accepted_at=?1,accepted_by=?2,successor_session_id=?3
-                     WHERE project=?4 AND id=?5 AND status='open'",
-                    params![
-                        now,
-                        actor.trim(),
-                        successor_session_id.trim(),
-                        self.project,
-                        id
-                    ],
-                )?;
-                self.get(id)?.context("accepted handoff disappeared")
-            }
-            HandoffStatus::Accepted
-                if current.successor_session_id.as_deref() == Some(successor_session_id.trim()) =>
-            {
-                Ok(current)
-            }
-            HandoffStatus::Accepted => {
-                anyhow::bail!("handoff already accepted by another successor")
-            }
-            HandoffStatus::Consumed => anyhow::bail!("handoff already consumed"),
-            HandoffStatus::Cancelled => anyhow::bail!("handoff is cancelled"),
-            HandoffStatus::Expired => anyhow::bail!("handoff is expired"),
-        }
-    }
-
-    pub fn consume(&self, id: i64, successor_session_id: &str) -> Result<Handoff> {
-        ensure!(
-            !successor_session_id.trim().is_empty(),
-            "successor session is required"
-        );
-        let current = self.get(id)?.context("handoff not found")?;
-        ensure!(
-            current.status == HandoffStatus::Accepted,
-            "handoff must be accepted first"
-        );
-        ensure!(
-            current.successor_session_id.as_deref() == Some(successor_session_id.trim()),
-            "successor session does not match the accepted handoff"
-        );
-        self.db.execute(
-            "UPDATE session_handoff SET status='consumed' WHERE project=?1 AND id=?2 AND status='accepted'",
-            params![self.project, id],
-        )?;
-        self.get(id)?.context("consumed handoff disappeared")
-    }
-}
-
-fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Handoff> {
-    Ok(Handoff {
-        id: row.get(0)?,
-        project: row.get(1)?,
-        source_session_id: row.get(2)?,
-        source_agent_id: row.get(3)?,
-        target: json(row, 4)?,
-        objective: row.get(5)?,
-        summary: row.get(6)?,
-        decisions: json(row, 7)?,
-        pending_steps: json(row, 8)?,
-        blockers: json(row, 9)?,
-        changed_files: json(row, 10)?,
-        artifact_refs: json(row, 11)?,
-        source_sequence: row.get(12)?,
-        source_checkpoint: row.get(13)?,
-        created_at: row.get(14)?,
-        status: HandoffStatus::from_str(&row.get::<_, String>(15)?).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(15, rusqlite::types::Type::Text, e.into())
-        })?,
-        accepted_at: row.get(16)?,
-        accepted_by: row.get(17)?,
-        successor_session_id: row.get(18)?,
-    })
-}
-
-fn json<T: DeserializeOwned>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
-    let value: String = row.get(index)?;
-    serde_json::from_str(&value).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(
-            index,
-            rusqlite::types::Type::Text,
-            Box::new(error),
-        )
-    })
+    brief.push('\n');
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::envelope::parse_envelope;
     use memora_storage::open_in_memory;
 
     fn draft() -> HandoffDraft {
         HandoffDraft {
             source_session_id: "session-1".into(),
             source_agent_id: "codex".into(),
+            source_runtime: Some("cursor-cloud".into()),
             target: TargetConstraints {
                 allowed_agent_ids: vec!["claude".into()],
                 required_capabilities: vec!["code".into()],
@@ -413,7 +133,11 @@ mod tests {
             artifact_refs: vec!["report://review/2".into()],
             source_sequence: 42,
             source_checkpoint: Some("checkpoint-7".into()),
+            git_branch: Some("cursor/rate-limiter".into()),
+            base_commit: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            head_commit: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
             idempotency_key: Some("handoff-1".into()),
+            expires_at: None,
         }
     }
 
@@ -424,33 +148,112 @@ mod tests {
         let created = store.create(draft(), 100)?;
         assert_eq!(created.status, HandoffStatus::Open);
         assert_eq!(store.create(draft(), 200)?.id, created.id);
-        assert_eq!(store.list(Some(HandoffStatus::Open), 10)?.len(), 1);
-        let accepted = store.accept(created.id, "reviewer", "successor-1", 300)?;
+        assert_eq!(store.list(Some(HandoffStatus::Open), 10, 200)?.len(), 1);
+        assert!(
+            store
+                .accept(created.id, "codex", "successor-1", &["code".into()], 300)
+                .is_err()
+        );
+        assert!(
+            store
+                .accept(created.id, "claude", "successor-1", &[], 300)
+                .is_err()
+        );
+        let accepted = store.accept(created.id, "claude", "successor-1", &["code".into()], 300)?;
         assert_eq!(accepted.status, HandoffStatus::Accepted);
         assert_eq!(
-            store.accept(created.id, "other", "successor-1", 400)?,
+            store.accept(created.id, "claude", "successor-1", &["code".into()], 400)?,
             accepted
         );
         assert!(
             store
-                .accept(created.id, "other", "successor-2", 400)
+                .accept(created.id, "claude", "successor-2", &["code".into()], 400)
                 .is_err()
         );
-        let consumed = store.consume(created.id, "successor-1")?;
+        let consumed = store.consume(created.id, "successor-1", 500)?;
         assert_eq!(consumed.status, HandoffStatus::Consumed);
         Ok(())
     }
 
     #[test]
-    fn rejects_absolute_paths_and_secrets() -> Result<()> {
+    fn rejects_absolute_paths_traversal_and_secrets() -> Result<()> {
         let db = open_in_memory()?;
         let store = HandoffStore::new(&db, "/tmp/project")?;
         let mut bad = draft();
         bad.changed_files = vec!["/etc/passwd".into()];
         assert!(store.create(bad, 1).is_err());
+        let mut traverse = draft();
+        traverse.idempotency_key = Some("handoff-2".into());
+        traverse.changed_files = vec!["../outside".into()];
+        assert!(store.create(traverse, 1).is_err());
         let mut secret = draft();
+        secret.idempotency_key = Some("handoff-3".into());
         secret.summary = "Authorization: Bearer abc".into();
         assert!(store.create(secret, 1).is_err());
+        let mut checkpoint = draft();
+        checkpoint.idempotency_key = Some("handoff-4".into());
+        checkpoint.source_checkpoint = Some("api_key=secret".into());
+        assert!(store.create(checkpoint, 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn envelope_roundtrip_rejects_tampering() -> Result<()> {
+        let db = open_in_memory()?;
+        let store = HandoffStore::new(&db, "/tmp/project")?;
+        let created = store.create(draft(), 100)?;
+        let envelope = export_envelope(&created)?;
+        let parsed = parse_envelope(&serde_json::to_vec(&envelope)?)?;
+        assert_eq!(parsed.payload.portable_id, created.portable_id);
+        let mut tampered = envelope.clone();
+        tampered.payload.summary = "tampered".into();
+        assert!(parse_envelope(&serde_json::to_vec(&tampered)?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn import_is_idempotent_and_project_scoped() -> Result<()> {
+        let db = open_in_memory()?;
+        let source = HandoffStore::new(&db, "/tmp/cloud")?;
+        let created = source.create(draft(), 100)?;
+        let envelope = export_envelope(&created)?;
+        let local = HandoffStore::new(&db, "/tmp/local")?;
+        let imported = local.import_payload(envelope.payload.clone(), 200)?;
+        assert_eq!(imported.portable_id, created.portable_id);
+        assert_eq!(local.import_payload(envelope.payload, 300)?.id, imported.id);
+        assert_eq!(source.list(None, 10, 300)?.len(), 1);
+        assert_eq!(local.list(None, 10, 300)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_and_expire_follow_lifecycle() -> Result<()> {
+        let db = open_in_memory()?;
+        let store = HandoffStore::new(&db, "/tmp/project")?;
+        let created = store.create(draft(), 100)?;
+        let cancelled = store.cancel(created.id, 110)?;
+        assert_eq!(cancelled.status, HandoffStatus::Cancelled);
+        let mut expiring = draft();
+        expiring.idempotency_key = Some("handoff-exp".into());
+        expiring.expires_at = Some(150);
+        let open = store.create(expiring, 120)?;
+        let expired = store.get(open.id, 150)?.unwrap();
+        assert_eq!(expired.status, HandoffStatus::Expired);
+        Ok(())
+    }
+
+    #[test]
+    fn padded_optional_fields_still_export() -> Result<()> {
+        let db = open_in_memory()?;
+        let store = HandoffStore::new(&db, "/tmp/project")?;
+        let mut padded = draft();
+        padded.source_runtime = Some(" cursor-cloud ".into());
+        padded.source_checkpoint = Some(" checkpoint-7 ".into());
+        padded.git_branch = Some(" cursor/rate-limiter ".into());
+        padded.idempotency_key = Some(" handoff-pad ".into());
+        let created = store.create(padded, 100)?;
+        let envelope = export_envelope(&created)?;
+        parse_envelope(&serde_json::to_vec(&envelope)?)?;
         Ok(())
     }
 }

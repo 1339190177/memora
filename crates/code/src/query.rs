@@ -754,6 +754,9 @@ impl CodeIndex<'_> {
         let mut diagnostics = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for (path, _) in &tree.files {
+            if crate::parse::grammar(Path::new(path)).is_none() {
+                continue;
+            }
             source_files += 1;
             seen.insert(path.clone());
             let Some(src) = crate::read(root, path)? else {
@@ -766,16 +769,6 @@ impl CodeIndex<'_> {
                 });
                 continue;
             };
-            if crate::parse::grammar(Path::new(path)).is_none() {
-                parse_failed_files += 1;
-                diagnostics.push(HealthDiagnostic {
-                    code: "W_UNSUPPORTED_LANGUAGE".into(),
-                    path: path.clone(),
-                    message: "no semantic grammar is registered for this file".into(),
-                    effect_scope: "file".into(),
-                });
-                continue;
-            }
             match indexed.get(path) {
                 None => {
                     if crate::parse::extract_path(Path::new(path), &src).is_err() {

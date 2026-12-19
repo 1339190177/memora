@@ -8,8 +8,9 @@ use anyhow::{Result, ensure};
 #[cfg(feature = "local-model")]
 pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
 pub use memora_code::{
-    Capabilities, ChangeSet, CommitInfo, DefResult, ExplainResult, HealthReport, Hit, ImpactReport,
-    Location, NeighborResult, Report, Results as CodeResults, SymbolCard, TrackedTree,
+    Capabilities, ChangeSet, CommitInfo, DefResult, ExplainResult, FileChecks, HealthReport, Hit,
+    ImpactReport, Location, NeighborResult, Report, Results as CodeResults, SymbolCard,
+    TrackedTree,
 };
 use memora_code::{CodeIndex, Hint, Results};
 use serde::Serialize;

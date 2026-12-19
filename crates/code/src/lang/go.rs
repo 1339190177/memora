@@ -37,6 +37,20 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
                 owner,
             })
         }
+        "const_spec" | "type_alias" => {
+            let (name_node, name) = walk::name_field(node, src)?;
+            let kind = if node.kind() == "const_spec" {
+                "constant"
+            } else {
+                "alias"
+            };
+            Some(Def {
+                kind,
+                name_node,
+                name,
+                owner: None,
+            })
+        }
         "type_spec" => {
             let (name_node, name) = walk::name_field(node, src)?;
             let kind = match node.child_by_field_name("type").map(|n| n.kind()) {

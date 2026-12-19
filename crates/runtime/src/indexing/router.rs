@@ -7,6 +7,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn query_tokens(text: &str) -> usize {
+    let mut n = 0;
+    let mut in_word = false;
+    for c in text.chars() {
+        if ('\u{3400}'..='\u{9fff}').contains(&c) {
+            n += 1;
+            in_word = false;
+        } else if c.is_alphanumeric() || c == '_' {
+            if !in_word {
+                n += 1;
+                in_word = true;
+            }
+        } else {
+            in_word = false;
+        }
+    }
+    n
+}
+
 #[derive(Default)]
 pub(crate) struct Router(Mutex<State>);
 
@@ -98,7 +117,8 @@ impl Router {
                 );
                 self.0.lock().unwrap().querying = false;
                 if let Ok(mut values) = result {
-                    timer.record("query.encode", "cpu", 1, 0);
+                    timer.record("query.encode", "cpu", 1, text.len());
+                    timer.record("query.tokens", "cpu", query_tokens(text), 0);
                     return Ok(values.remove(0));
                 }
                 timer.record("query.failed", "cpu", 1, 0);
@@ -110,7 +130,8 @@ impl Router {
         let _guard = foreground();
         timer.record("query.route", lane, 1, 0);
         let mut values = embedding::encode(&embedding::client(5), primary, &[text])?;
-        timer.record("query.encode", lane, 1, 0);
+        timer.record("query.encode", lane, 1, text.len());
+        timer.record("query.tokens", lane, query_tokens(text), 0);
         Ok(values.remove(0))
     }
 }

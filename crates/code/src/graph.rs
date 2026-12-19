@@ -108,37 +108,90 @@ fn typed_receiver(receiver: &str, inference: Option<&str>) -> bool {
             .is_some_and(|c| c.is_uppercase() || c == '_')
 }
 
+/// Restrict small edits to their new callers and possible incoming edges.
+/// A path or import change can alter module resolution anywhere, so in
+/// those cases discard the filter and link the entire project.
+#[derive(Default)]
+pub(crate) struct Changes {
+    names: HashSet<String>,
+    paths: Vec<String>,
+}
+
+impl Changes {
+    pub(crate) fn replacing(
+        &mut self,
+        db: &Connection,
+        project: &str,
+        path: &str,
+        next: &crate::tree::ParsedFile,
+    ) -> Result<bool> {
+        if self.paths.len() >= 32 {
+            return Ok(false);
+        }
+        let file: i64 = db.query_row(
+            "SELECT id FROM code_file WHERE project=? AND path=?",
+            params![project, path],
+            |r| r.get(0),
+        )?;
+        let mut bindings =
+            db.prepare_cached("SELECT local,module,original FROM code_import WHERE file=?")?;
+        let old = bindings
+            .query_map([file], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        let new = next
+            .imports
+            .iter()
+            .map(|i| (i.local.clone(), i.module.clone(), i.original.clone()))
+            .collect();
+        if old != new {
+            return Ok(false);
+        }
+        let mut implementations =
+            db.prepare_cached("SELECT trait_name,type_name FROM code_impl WHERE file=?")?;
+        let old = implementations
+            .query_map([file], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        if old
+            != next
+                .impls
+                .iter()
+                .map(|i| (i.trait_name.clone(), i.type_name.clone()))
+                .collect()
+        {
+            return Ok(false);
+        }
+        // Capture references before ON DELETE SET NULL clears their evidence.
+        let mut names = db.prepare_cached(
+            "SELECT name FROM code_symbol WHERE file=?1
+             UNION SELECT name FROM code_call WHERE forwarded=?1
+             UNION SELECT name FROM code_call WHERE declared=?1",
+        )?;
+        for n in names.query_map([file], |r| r.get::<_, String>(0))? {
+            self.names.insert(n?);
+        }
+        self.names
+            .extend(next.symbols.iter().map(|s| s.name.clone()));
+        self.paths.push(path.to_owned());
+        Ok(true)
+    }
+}
+
 pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) -> Result<()> {
-    link_scope(db, project, paths, None, None, true).map(|_| ())
+    link_scope(db, project, paths, None).map(|_| ())
 }
-
-/// Re-resolve only calls that can change after a subset of files was rewritten.
-/// Unchanged callers whose names and targets were untouched keep their edges.
-pub fn link_changed(
+pub(crate) fn link_scope(
     db: &Connection,
     project: &str,
     paths: &crate::resolve::PathDeps,
-    changed_paths: &[String],
-    affected_names: &std::collections::BTreeSet<String>,
-    body_only: bool,
-) -> Result<usize> {
-    link_scope(
-        db,
-        project,
-        paths,
-        Some(changed_paths),
-        Some(affected_names),
-        body_only,
-    )
-}
-
-fn link_scope(
-    db: &Connection,
-    project: &str,
-    paths: &crate::resolve::PathDeps,
-    changed_paths: Option<&[String]>,
-    affected_names: Option<&std::collections::BTreeSet<String>>,
-    body_only: bool,
+    changes: Option<Changes>,
 ) -> Result<usize> {
     let resolver = Resolver::load(db, project, paths)?;
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
@@ -200,63 +253,38 @@ fn link_scope(
             }
         }
     }
-    let mut calls = db.prepare(
+    let mut query = String::from(
         "SELECT c.rowid,s.file,s.qualified,f.path,c.name,c.receiver,c.target,c.resolution,c.confidence,c.forwarded,c.declared,c.inference,c.inferred_type FROM code_call c
-        JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=?",
-    )?;
-    let mut updates = Vec::new();
-    let mut rows = calls.query([project])?;
-    let changed: HashSet<&str> = changed_paths
-        .unwrap_or(&[])
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let mut importers = HashSet::new();
-    let mut dirty_crates = HashSet::new();
-    if !changed.is_empty() {
-        let mut stmt = db.prepare(
-            "SELECT DISTINCT f.path FROM code_import i
-             JOIN code_file f ON f.id=i.file
-             JOIN code_file t ON t.id=i.target
-             WHERE f.project=?1 AND t.path=?2",
-        )?;
-        for path in &changed {
-            let mut found = stmt.query(params![project, path])?;
-            while let Some(row) = found.next()? {
-                importers.insert(row.get::<_, String>(0)?);
-            }
-            if !body_only && path.ends_with(".rs") {
-                dirty_crates.insert(
-                    crate::resolve::rust_root(Path::new(path))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-        }
+        JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=?1",
+    );
+    let mut args = vec![project.to_owned()];
+    if let Some(changes) = changes {
+        // Renamed and default imports may call a definition by a different
+        // name. Include these sites even when the old target was ambiguous.
+        query.push_str(
+            " AND c.rowid IN (
+                SELECT rowid FROM code_call WHERE name IN (SELECT value FROM json_each(?2))
+                UNION ALL SELECT e.rowid FROM code_file p CROSS JOIN code_symbol d ON d.file=p.id
+                  CROSS JOIN code_call e ON e.caller=d.id
+                  WHERE p.project=?1 AND p.path IN (SELECT value FROM json_each(?3))
+                UNION ALL SELECT rowid FROM code_call WHERE receiver='' AND name IN (
+                    SELECT i.local FROM code_import i JOIN code_file p ON p.id=i.file
+                    WHERE p.project=?1 AND i.original!=i.local AND i.original!='*'
+                )
+            )",
+        );
+        args.push(serde_json::to_string(&changes.names)?);
+        args.push(serde_json::to_string(&changes.paths)?);
     }
+    let mut calls = db.prepare(&query)?;
+    let mut updates = Vec::new();
+    let mut rows = calls.query(rusqlite::params_from_iter(args))?;
     while let Some(r) = rows.next()? {
         let file: i64 = r.get(1)?;
         let caller: String = r.get(2)?;
         let receiver: String = r.get(5)?;
         let path = r.get_ref(3)?.as_str()?;
         let name = r.get_ref(4)?.as_str()?;
-        if let Some(names) = affected_names {
-            let target_missing = r.get::<_, Option<i64>>(6)?.is_none();
-            let crate_dirty = path.ends_with(".rs")
-                && dirty_crates.contains(
-                    &crate::resolve::rust_root(Path::new(path))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            if !changed.contains(path)
-                && !importers.contains(path)
-                && !names.contains(name)
-                && !target_missing
-                && !crate_dirty
-            {
-                continue;
-            }
-        }
         let inference = r.get_ref(11)?.as_str_or_null()?;
         let inferred_type = r.get_ref(12)?.as_str_or_null()?;
         let receiver_for_lookup = inferred_type.unwrap_or(receiver.as_str());
@@ -298,7 +326,11 @@ fn link_scope(
             // Priority breaks resolution ties. Confidence only controls retrieval.
             let matched = match receiver_norm {
                 _ if matches!(&lookup,Lookup::Bound(t) if d.file==t.file && d.owner==t.owner) => {
-                    if bound.unwrap().manifest.is_some() {
+                    if path.ends_with(".go") && bound.unwrap().manifest.is_some() {
+                        Some((8, "go_import", 0.95))
+                    } else if path.ends_with(".go") && !bound.unwrap().imported {
+                        Some((8, "go_package", 0.9))
+                    } else if bound.unwrap().manifest.is_some() {
                         Some((8, "path_dependency", 0.85))
                     } else if bound.unwrap().imported {
                         Some((8, "explicit_import", 1.0))
@@ -442,7 +474,10 @@ fn link_scope(
         }
         let target = link.map(|l| l.0);
         let basis = link.map(|l| {
-            if matches!(l.1, "trait_dispatch" | "imported_impl" | "explicit_import") {
+            if matches!(
+                l.1,
+                "go_import" | "go_package" | "trait_dispatch" | "imported_impl" | "explicit_import"
+            ) {
                 l.1
             } else {
                 inference.unwrap_or(l.1)

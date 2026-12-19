@@ -1,9 +1,10 @@
 # Memora Handoff：Domain Model 与 MCP API Specification
 
-> Status: Proposed  
-> Date: 2026-12-19  
-> Repository: https://github.com/phodal/memora  
+> Status: Implemented
+> Date: 2026-12-19
+> Repository: https://github.com/phodal/memora
 > Related: #12 Memora Knowledge / Domain IR / Context Graph
+> Implementation note: `memora-handoff` is the Handoff domain and persistence crate. It owns WorkItem, SessionRef, ContextPack, HandoffEvent, EvidenceRef, and the existing `session_handoff` transport table. `memora-runtime` owns orchestration and ContextEngine integration. `session_handoff.*` remains the cross-device transport API.
 
 ## 0. 摘要与设计决策
 
@@ -44,8 +45,9 @@ Memora Handoff 解决跨 Agent、跨 Session 的工作连续性问题：把一�
 | memora-memory | Memory、Evidence、审核状态、来源与审计 | 提供已批准知识、决策、规则和来源证据 |
 | memora-code | 文件、Symbol、调用与依赖索引 | 提供代码定位和结构关系 |
 | memora-context | Memory / Session / Code 检索和字节预算装配 | 提供 Context Pack 的召回基础 |
-| memora-runtime | MemoraService 与应用编排 | 承载 HandoffService、ContextPackBuilder 和生命周期 |
-| src/mcp.rs | 当前 stdio MCP 工具适配 | 暴露 handoff.* 工具；不承载领域规则 |
+| memora-handoff | Handoff 领域模型、SQLite 持久化、状态机与审计 | 拥有 WorkItem / SessionRef / ContextPack / Event / Evidence 表，以及 `session_handoff` 传输记录 |
+| memora-runtime | MemoraService 与应用编排 | 承载 ContextPackBuilder、ContextEngine 召回、Git freshness 和生命周期编排 |
+| src/mcp.rs | 当前 stdio MCP 工具适配 | 暴露 handoff.* 与 session_handoff.* 工具；不承载领域规则 |
 
 当前 MCP Server 已有 memory.list/search/recall/explain/store/update/supersede，并可选择启用 code.search。新增 Handoff 工具应继续使用项目绑定的 MemoraService 和现有 Agent Label，不引入任意 SQL 或文件访问工具。
 
@@ -60,17 +62,16 @@ crates/context/src/session.rs 当前提供 SessionQuery、SessionHit、SessionWi
 
 因此，Handoff 第一阶段定义独立的 SessionRef（外部 Session 身份引用），允许关联已有导入记录，但不要求先重写 Session Import。后续再增加稳定的导入身份映射。
 
-### 1.2 建议的代码放置
+### 1.2 代码放置
 
-第一阶段不新建 memora-handoff crate。Handoff 会协调 Memory、Code、Context 和 Workspace Snapshot，属于 L2 应用编排：
+`memora-handoff` 是 Handoff 领域与持久化 crate，取代早期“不新建独立 crate”的草案说明。`memora-runtime` 负责编排与 ContextEngine 集成：
 
-- 在 memora-runtime 增加 handoff 模块和 HandoffService。
-- Handoff 的表由 runtime 领域模块拥有；storage 继续只负责通用连接与迁移。
-- ContextPackBuilder 通过只读 Provider 接口访问 Memory、Code 和 Domain Context。
+- `memora-handoff` 拥有 WorkItem、SessionRef、WorkSessionLink、Handoff、ContextPack、EvidenceRef、HandoffEvent 类型，以及对应 SQLite 表。
+- 既有 `session_handoff` 表继续服务跨设备传输；新增可空 `work_item_id`，兼容 #39 记录与 `session_handoff.*` 工具。
+- `memora-runtime` 通过只读 Provider 访问 Memory、Code 和可选 Domain Context，装配不可变 Context Pack。
 - MCP adapter 只做参数校验、Actor 传递、调用服务和序列化。
 - Code Provider 仅在 MCP Server 显式启用 code 能力时注入；不可绕过现有 opt-in 边界。
-
-当 Domain Model 稳定并有独立复用需求时，再考虑拆 crate。
+- `memora-storage` 继续只负责通用连接与迁移，不拥有 Handoff 业务 Schema。
 
 
 ## 2. Domain Model
@@ -348,7 +349,7 @@ ContextPack 与 Handoff 在创建时一对一；刷新后可以形成版本序�
 
 ## 3. SQLite 持久化建议
 
-第一阶段在 runtime 领域模块拥有以下表，表名仅为建议，最终按现有 migration 约定调整：
+这些表由 `memora-handoff` 拥有。`session_handoff` 继续保存跨设备传输记录，并通过可空 `work_item_id` 关联 WorkItem：
 
 | Table | Purpose | Key constraints |
 | --- | --- | --- |
@@ -1022,7 +1023,7 @@ CREATE TABLE handoff_evidence (
 - handoff_context_pack 的 parent_pack_id 只表达版本链；刷新不能修改旧行。
 - handoff_evidence 只保存类型化引用和 digest，不复制完整源文档或 Transcript。
 - SQLite foreign_keys 必须启用；关键状态更新使用事务和 version 条件更新。
-- 以上表由 runtime 的 Handoff domain 拥有；memora-storage 不应变成 Handoff 业务 Schema 的所有者。
+- 以上表由 `memora-handoff` 拥有；`memora-runtime` 负责编排；`memora-storage` 不应变成 Handoff 业务 Schema 的所有者。
 
 ### 10.3 MCP 工具字段契约
 

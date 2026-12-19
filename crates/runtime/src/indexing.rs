@@ -1,5 +1,6 @@
 //! One SQLite writer per workbench. A project switch supersedes queued work;
 //! independently committed vector batches survive a switch or process exit.
+mod changes;
 mod pool;
 mod router;
 pub(crate) mod translate;
@@ -306,6 +307,7 @@ fn watch(
     models: &Weak<Mutex<Models>>,
     waiting: &AtomicBool,
 ) -> Result<()> {
+    let mut changes = changes::Changes::new(&job.project);
     let Some(mut tree) = TrackedTree::discover(&job.project)? else {
         job.update(|s| s.phase = Phase::Unavailable);
         return Ok(());
@@ -345,6 +347,7 @@ fn watch(
     } else {
         None
     };
+    let mut checks = memora_context::code::FileChecks::default();
     'scan: while job.active() {
         waiting.store(false, Ordering::Release);
         let check = || {
@@ -352,7 +355,7 @@ fn watch(
             ensure!(!waiting.load(Ordering::Acquire), "foreground write pending");
             Ok(())
         };
-        let refresh = index.refresh_tree(&tree, |done, total| {
+        let refresh = index.refresh_watched(&tree, Some(&mut checks), |done, total| {
             check()?;
             job.update(|s| {
                 s.phase = Phase::Scanning;
@@ -422,7 +425,8 @@ fn watch(
             let mut verified = false;
             let mut next_demand = Instant::now();
             while job.active() {
-                if Instant::now() >= next_scan {
+                if Instant::now() >= changes.next(next_scan) {
+                    changes.scanned();
                     let next = TrackedTree::read(&job.project)?;
                     if tree != next {
                         tree = next;
@@ -489,7 +493,11 @@ fn watch(
                     pool.collect(&mut queue, job)?;
                 } else {
                     thread::park_timeout(
-                        delay.min(next_scan.saturating_duration_since(Instant::now())),
+                        delay.min(
+                            changes
+                                .next(next_scan)
+                                .saturating_duration_since(Instant::now()),
+                        ),
                     );
                 }
             }
@@ -537,10 +545,19 @@ mod tests {
     }
 
     fn wait(app: &mut Workbench, id: i64, phase: &str) -> Result<Value> {
+        wait_until(app, id, phase, |_| true)
+    }
+
+    fn wait_until(
+        app: &mut Workbench,
+        id: i64,
+        phase: &str,
+        check: impl Fn(&Value) -> bool,
+    ) -> Result<Value> {
         let start = Instant::now();
         loop {
             let s = app.dispatch(Command::CodeStatus { activate: false }, Some(id), 0)?;
-            if s["phase"] == phase {
+            if s["phase"] == phase && check(&s) {
                 return Ok(s);
             }
             ensure!(
@@ -564,7 +581,7 @@ mod tests {
         let s = wait(&mut app, a, "waiting_model")?;
         assert_eq!(
             (s["files"].as_u64(), s["chunk_vectors"].as_u64()),
-            (Some(3), Some(0))
+            (Some(4), Some(0))
         );
         assert_eq!(app.library.projects()?["projects"][0]["records"], 0);
         let a_center = MemoryStore::open(&db, &first)?;
@@ -575,11 +592,13 @@ mod tests {
         };
         assert_eq!(search("item1")?.hits[0].location.path, "source1.rs");
         assert!(search("private_copy")?.hits.is_empty());
+        assert_eq!(search("Run all tests")?.hits[0].location.path, "AGENTS.md");
         let foreground = foreground();
         fs::write(first.join("source1.rs"), "fn different_name() {}\n")?;
         fs::remove_file(first.join("source0.rs"))?;
-        let changed = wait(&mut app, a, "yielding")?;
-        assert_eq!(changed["files"], 2);
+        // A wakeup can publish Yielding before the coalesced scan commits.
+        let changed = wait_until(&mut app, a, "yielding", |s| s["removed"] == 1)?;
+        assert_eq!(changed["files"], 3);
         assert_eq!(changed["priority"], "changed");
         assert_eq!(
             search("different_name")?.hits[0].location.path,
@@ -596,7 +615,7 @@ mod tests {
         )?["id"]
             .as_i64()
             .unwrap();
-        assert_eq!(wait(&mut app, b, "waiting_model")?["files"], 1);
+        assert_eq!(wait(&mut app, b, "waiting_model")?["files"], 2);
         let search = || Command::CodeSearch {
             query: "item0".into(),
             limit: Some(1),
@@ -616,7 +635,7 @@ mod tests {
                 .is_err()
         );
         app.dispatch(Command::CodeStatus { activate: true }, Some(a), 0)?;
-        assert_eq!(wait(&mut app, a, "waiting_model")?["files"], 2);
+        assert_eq!(wait(&mut app, a, "waiting_model")?["files"], 3);
         assert_eq!(
             app.library
                 .db
@@ -638,7 +657,7 @@ mod tests {
         wait(&mut app, id, "unavailable")?;
         fixture(&folder, 2)?;
         app.dispatch(Command::CodeStatus { activate: true }, Some(id), 0)?;
-        assert_eq!(wait(&mut app, id, "waiting_model")?["files"], 2);
+        assert_eq!(wait(&mut app, id, "waiting_model")?["files"], 3);
         let external = rusqlite::Connection::open(&db)?;
         for table in ["code_chunk", "code_module"] {
             external.execute(
@@ -691,15 +710,15 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         let b = open(&mut app, "~/small")?;
-        assert_eq!(wait(&mut app, b, "waiting_model")?["files"], 1);
+        assert_eq!(wait(&mut app, b, "waiting_model")?["files"], 2);
         assert_eq!(open(&mut app, "~/large")?, a);
-        assert_eq!(wait(&mut app, a, "waiting_model")?["files"], 256);
+        assert_eq!(wait(&mut app, a, "waiting_model")?["files"], 257);
         assert_eq!(
             memora_context::ContextEngine::for_store(&MemoryStore::open(&db, home.join("large"))?)
                 .code_index()
                 .refresh()?
                 .reused,
-            256
+            257
         );
         Ok(())
     }
