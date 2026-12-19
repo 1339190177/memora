@@ -46,6 +46,8 @@ jobs:
           python3 scripts/check_code_modules.py
           python3 scripts/check_acp.py
           python3 scripts/check_mcp.py
+          python3 scripts/check_handoff_rules.py
+          python3 scripts/check_domain_discovery.py
       - name: Test the browser workbench
         run: |
           npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit --no-fund playwright@1.57.0

@@ -40,8 +40,8 @@ impl<'a> KnowledgeStore<'a> {
         let existing: Option<(String, String)> = self
             .db
             .query_row(
-                "SELECT digest, review_state FROM knowledge_node WHERE id=?",
-                [&node.id],
+                "SELECT digest, review_state FROM knowledge_node WHERE id=? AND project=?",
+                params![node.id, self.project],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
@@ -72,7 +72,7 @@ impl<'a> KnowledgeStore<'a> {
                 modality=excluded.modality, confidence=excluded.confidence,
                 review_state=excluded.review_state, origin=excluded.origin, digest=excluded.digest,
                 source_digest=excluded.source_digest, memory_id=excluded.memory_id,
-                symbol_id=excluded.symbol_id, path=excluded.path, updated_at=excluded.updated_at",
+                symbol_id=excluded.symbol_id, path=excluded.path, updated_at=excluded.updated_at, present=1",
             params![
                 node.id,
                 self.project,
@@ -108,8 +108,8 @@ impl<'a> KnowledgeStore<'a> {
         let existing: Option<(String, String)> = self
             .db
             .query_row(
-                "SELECT digest, review_state FROM knowledge_relation WHERE id=?",
-                [&relation.id],
+                "SELECT digest, review_state FROM knowledge_relation WHERE id=? AND project=?",
+                params![relation.id, self.project],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
@@ -136,7 +136,7 @@ impl<'a> KnowledgeStore<'a> {
                 source=excluded.source, evidence=excluded.evidence, scope=excluded.scope,
                 modality=excluded.modality, confidence=excluded.confidence,
                 review_state=excluded.review_state, origin=excluded.origin, digest=excluded.digest,
-                source_digest=excluded.source_digest, updated_at=excluded.updated_at",
+                source_digest=excluded.source_digest, updated_at=excluded.updated_at, present=1",
             params![
                 relation.id,
                 self.project,
@@ -163,7 +163,7 @@ impl<'a> KnowledgeStore<'a> {
             .query_row(
                 "SELECT id,kind,name,summary,aliases,source,evidence,scope,modality,confidence,
                         review_state,origin,digest,source_digest,memory_id,symbol_id,path,updated_at
-                 FROM knowledge_node WHERE project=? AND id=?",
+                 FROM knowledge_node WHERE present=1 AND project=? AND id=?",
                 params![self.project, id],
                 read_node,
             )
@@ -172,20 +172,9 @@ impl<'a> KnowledgeStore<'a> {
     }
 
     pub fn node_at(&self, id: &str, now: i64) -> Result<Option<Node>> {
-        let node = self
-            .db
-            .query_row(
-                "SELECT id,kind,name,summary,aliases,source,evidence,scope,modality,confidence,
-                        review_state,origin,digest,source_digest,memory_id,symbol_id,path,updated_at
-                 FROM knowledge_node WHERE project=? AND id=?",
-                params![self.project, id],
-                read_node,
-            )
-            .optional()?;
-        match node {
-            Some(node) => Ok(Some(self.revalidate_node(node, now)?)),
-            None => Ok(None),
-        }
+        self.node(id)?
+            .map(|node| self.revalidate_node(node, now))
+            .transpose()
     }
 
     pub fn relation(&self, id: &str) -> Result<Option<Relation>> {
@@ -193,7 +182,7 @@ impl<'a> KnowledgeStore<'a> {
             .query_row(
                 "SELECT id,kind,from_id,to_id,source,evidence,scope,modality,confidence,
                         review_state,origin,digest,source_digest,updated_at
-                 FROM knowledge_relation WHERE project=? AND id=?",
+                 FROM knowledge_relation WHERE present=1 AND project=? AND id=?",
                 params![self.project, id],
                 read_relation,
             )
@@ -205,11 +194,11 @@ impl<'a> KnowledgeStore<'a> {
         let sql = if include_ineligible {
             "SELECT id,kind,name,summary,aliases,source,evidence,scope,modality,confidence,
                     review_state,origin,digest,source_digest,memory_id,symbol_id,path,updated_at
-             FROM knowledge_node WHERE project=? ORDER BY kind, name"
+             FROM knowledge_node WHERE present=1 AND project=? ORDER BY kind, name"
         } else {
             "SELECT id,kind,name,summary,aliases,source,evidence,scope,modality,confidence,
                     review_state,origin,digest,source_digest,memory_id,symbol_id,path,updated_at
-             FROM knowledge_node WHERE project=? AND review_state='approved' ORDER BY kind, name"
+             FROM knowledge_node WHERE present=1 AND project=? AND review_state='approved' ORDER BY kind, name"
         };
         let mut stmt = self.db.prepare(sql)?;
         let rows = stmt.query_map([self.project], read_node)?;
@@ -227,11 +216,11 @@ impl<'a> KnowledgeStore<'a> {
         let sql = if include_ineligible {
             "SELECT id,kind,from_id,to_id,source,evidence,scope,modality,confidence,
                     review_state,origin,digest,source_digest,updated_at
-             FROM knowledge_relation WHERE project=? ORDER BY kind, id"
+             FROM knowledge_relation WHERE present=1 AND project=? ORDER BY kind, id"
         } else {
             "SELECT id,kind,from_id,to_id,source,evidence,scope,modality,confidence,
                     review_state,origin,digest,source_digest,updated_at
-             FROM knowledge_relation WHERE project=? AND review_state='approved' ORDER BY kind, id"
+             FROM knowledge_relation WHERE present=1 AND project=? AND review_state='approved' ORDER BY kind, id"
         };
         let mut stmt = self.db.prepare(sql)?;
         let rows = stmt.query_map([self.project], read_relation)?;
@@ -262,15 +251,15 @@ impl<'a> KnowledgeStore<'a> {
                     n.confidence,n.review_state,n.origin,n.digest,n.source_digest,n.memory_id,n.symbol_id,
                     n.path,n.updated_at
              FROM knowledge_terms t JOIN knowledge_node n ON n.id=t.id
-             WHERE n.project=? AND knowledge_terms MATCH ?
-             ORDER BY rank LIMIT ?"
+             WHERE n.present=1 AND n.project=? AND knowledge_terms MATCH ?
+             ORDER BY CASE WHEN n.source LIKE 'claim:%' THEN 0 ELSE 1 END, rank LIMIT ?"
         } else {
             "SELECT n.id,n.kind,n.name,n.summary,n.aliases,n.source,n.evidence,n.scope,n.modality,
                     n.confidence,n.review_state,n.origin,n.digest,n.source_digest,n.memory_id,n.symbol_id,
                     n.path,n.updated_at
              FROM knowledge_terms t JOIN knowledge_node n ON n.id=t.id
-             WHERE n.project=? AND n.review_state='approved' AND knowledge_terms MATCH ?
-             ORDER BY rank LIMIT ?"
+             WHERE n.present=1 AND n.project=? AND n.review_state='approved' AND knowledge_terms MATCH ?
+             ORDER BY CASE WHEN n.source LIKE 'claim:%' THEN 0 ELSE 1 END, rank LIMIT ?"
         };
         let mut stmt = self.db.prepare(sql)?;
         let rows = stmt.query_map(params![self.project, match_query, limit as i64], read_node)?;
@@ -292,7 +281,7 @@ impl<'a> KnowledgeStore<'a> {
             .query_row(
                 "SELECT id,kind,name,summary,aliases,source,evidence,scope,modality,confidence,
                         review_state,origin,digest,source_digest,memory_id,symbol_id,path,updated_at
-                 FROM knowledge_node WHERE project=? AND symbol_id=?",
+                 FROM knowledge_node WHERE present=1 AND project=? AND symbol_id=?",
                 params![self.project, symbol_id],
                 read_node,
             )
@@ -305,7 +294,7 @@ impl<'a> KnowledgeStore<'a> {
             "SELECT id,kind,name,summary,aliases,source,evidence,scope,modality,confidence,
                     review_state,origin,digest,source_digest,memory_id,symbol_id,path,updated_at
              FROM knowledge_node
-             WHERE project=? AND path=? AND (name=? OR aliases LIKE ?)
+             WHERE present=1 AND project=? AND path=? AND (name=? OR aliases LIKE ?)
              ORDER BY kind, name",
         )?;
         let like = format!("%\"{name}\"%");
@@ -333,40 +322,67 @@ impl<'a> KnowledgeStore<'a> {
         now: i64,
     ) -> Result<ReviewState> {
         ensure!(!actor.trim().is_empty(), "missing actor");
-        if let Some(node) = self.node(target_id)? {
-            let next = action.apply(node.provenance.review_state)?;
-            self.db.execute(
-                "UPDATE knowledge_node SET review_state=?, updated_at=? WHERE project=? AND id=?",
-                params![next.as_str(), now, self.project, target_id],
-            )?;
-            self.db.execute(
-                "INSERT INTO knowledge_review(project,target_kind,target_id,action,actor,at)
-                 VALUES(?,?,?,?,?,?)",
-                params![self.project, "node", target_id, action.as_str(), actor, now],
-            )?;
-            return Ok(next);
-        }
-        if let Some(relation) = self.relation(target_id)? {
-            let next = action.apply(relation.provenance.review_state)?;
-            self.db.execute(
-                "UPDATE knowledge_relation SET review_state=?, updated_at=? WHERE project=? AND id=?",
-                params![next.as_str(), now, self.project, target_id],
-            )?;
-            self.db.execute(
-                "INSERT INTO knowledge_review(project,target_kind,target_id,action,actor,at)
-                 VALUES(?,?,?,?,?,?)",
-                params![
-                    self.project,
-                    "relation",
-                    target_id,
-                    action.as_str(),
-                    actor,
-                    now
-                ],
-            )?;
-            return Ok(next);
-        }
-        anyhow::bail!("unknown knowledge target")
+        let tx = self.db.unchecked_transaction()?;
+        let (kind, table, previous, digest) = if let Some(node) = self.node(target_id)? {
+            if action == ReviewAction::Approve {
+                ensure!(
+                    crate::discovery::current(self, &node),
+                    "code evidence changed; rebuild knowledge before review"
+                );
+            }
+            (
+                "node",
+                "knowledge_node",
+                node.provenance.review_state,
+                node.digest,
+            )
+        } else if let Some(rel) = self.relation(target_id)? {
+            if action == ReviewAction::Approve && rel.provenance.source.starts_with("test:") {
+                ensure!(
+                    self.node(&rel.to_id)?
+                        .is_some_and(|n| crate::discovery::test_current(self.project, &rel, &n))
+                        && self
+                            .node(&rel.from_id)?
+                            .is_some_and(|n| crate::discovery::current(self, &n)),
+                    "code evidence changed; rebuild knowledge before review"
+                );
+            }
+            (
+                "relation",
+                "knowledge_relation",
+                rel.provenance.review_state,
+                rel.digest,
+            )
+        } else {
+            anyhow::bail!("unknown or superseded knowledge target");
+        };
+        let next = action.apply(previous)?;
+        let changed = tx.execute(
+            &format!(
+                "UPDATE {table} SET review_state=?, updated_at=?
+                 WHERE project=? AND id=? AND digest=? AND present=1 AND review_state=?"
+            ),
+            params![
+                next.as_str(),
+                now,
+                self.project,
+                target_id,
+                digest,
+                previous.as_str()
+            ],
+        )?;
+        ensure!(changed == 1, "knowledge changed during review");
+        tx.execute(
+            "INSERT INTO knowledge_review(project,target_kind,target_id,action,actor,at,target_digest)
+             VALUES(?,?,?,?,?,?,?)",
+            params![self.project, kind, target_id, action.as_str(), actor, now, digest],
+        )?;
+        tx.execute(
+            "UPDATE knowledge_revision SET revision=revision+1 WHERE project=?",
+            [self.project],
+        )?;
+        tx.commit()?;
+        Ok(next)
     }
 
     pub fn inspect(&self, id: &str, now: i64) -> Result<Inspection> {
@@ -375,6 +391,7 @@ impl<'a> KnowledgeStore<'a> {
                 outgoing: self.adjacent(&node.id, true, true, now)?,
                 incoming: self.adjacent(&node.id, false, true, now)?,
                 reviews: self.reviews(id)?,
+                boundary: crate::boundaries::proof::inspect(self, &node)?,
                 node: Some(node),
                 relation: None,
                 from: None,
@@ -386,10 +403,38 @@ impl<'a> KnowledgeStore<'a> {
                 from: self.node_at(&relation.from_id, now)?,
                 to: self.node_at(&relation.to_id, now)?,
                 reviews: self.reviews(id)?,
+                boundary: None,
                 node: None,
                 relation: Some(relation),
                 outgoing: Vec::new(),
                 incoming: Vec::new(),
+            });
+        }
+        // An old receipt stays inspectable by exact id, but it cannot seed
+        // graph traversal, a new approval, or a current context pack.
+        let retired = self
+            .db
+            .query_row(
+                "SELECT id,kind,name,summary,aliases,source,evidence,scope,modality,confidence,
+                    review_state,origin,digest,source_digest,memory_id,symbol_id,path,updated_at
+             FROM knowledge_node WHERE present=0 AND project=? AND id=? AND source LIKE 'claim:%'",
+                params![self.project, id],
+                read_node,
+            )
+            .optional()?;
+        if let Some(mut node) = retired {
+            node.provenance.review_state = ReviewState::Revoked;
+            node.provenance.modality = Modality::Unknown;
+            node.provenance.confidence = 0.0;
+            return Ok(Inspection {
+                boundary: crate::boundaries::proof::inspect(self, &node)?,
+                node: Some(node),
+                relation: None,
+                from: None,
+                to: None,
+                incoming: vec![],
+                outgoing: vec![],
+                reviews: self.reviews(id)?,
             });
         }
         anyhow::bail!("unknown knowledge target")
@@ -407,13 +452,13 @@ impl<'a> KnowledgeStore<'a> {
             format!(
                 "SELECT id,kind,from_id,to_id,source,evidence,scope,modality,confidence,
                         review_state,origin,digest,source_digest,updated_at
-                 FROM knowledge_relation WHERE project=? AND {column}=?"
+                 FROM knowledge_relation WHERE present=1 AND project=? AND {column}=?"
             )
         } else {
             format!(
                 "SELECT id,kind,from_id,to_id,source,evidence,scope,modality,confidence,
                         review_state,origin,digest,source_digest,updated_at
-                 FROM knowledge_relation WHERE project=? AND {column}=? AND review_state='approved'"
+                 FROM knowledge_relation WHERE present=1 AND project=? AND {column}=? AND review_state='approved'"
             )
         };
         let mut stmt = self.db.prepare(&sql)?;
@@ -428,32 +473,40 @@ impl<'a> KnowledgeStore<'a> {
         Ok(relations)
     }
 
-    pub fn mark_missing(&self, live_ids: &[String], now: i64) -> Result<usize> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT id FROM knowledge_node WHERE project=? AND review_state!='revoked'")?;
-        let ids = stmt
-            .query_map([self.project], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut revoked = 0;
-        for id in ids {
-            if !live_ids.iter().any(|live| live == &id) {
-                self.db.execute(
-                    "UPDATE knowledge_node SET review_state='revoked', updated_at=? WHERE id=?",
-                    params![now, id],
-                )?;
-                revoked += 1;
+    // Availability belongs to the current projection. Preserve decisions when
+    // a source is missing or outside the materialization budget. In particular
+    // an edge can disappear even while both of its endpoints remain present.
+    pub(crate) fn reconcile(
+        &self,
+        nodes: &std::collections::BTreeMap<String, Node>,
+        relations: &std::collections::BTreeMap<String, Relation>,
+    ) -> Result<()> {
+        for table in ["knowledge_node", "knowledge_relation"] {
+            let mut stmt = self.db.prepare(&format!(
+                "SELECT id FROM {table} WHERE project=? AND present=1"
+            ))?;
+            let mut hide = self.db.prepare(if table == "knowledge_node" {
+                "UPDATE knowledge_node SET present=0,
+                 review_state=CASE WHEN source LIKE 'claim:%' AND review_state='approved'
+                 THEN 'pending' ELSE review_state END WHERE project=? AND id=?"
+            } else {
+                "UPDATE knowledge_relation SET present=0 WHERE project=? AND id=?"
+            })?;
+            let rows = stmt
+                .query_map([self.project], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for id in rows {
+                let live = if table == "knowledge_node" {
+                    nodes.contains_key(&id)
+                } else {
+                    relations.contains_key(&id)
+                };
+                if !live {
+                    hide.execute(params![self.project, id])?;
+                }
             }
         }
-        self.db.execute(
-            "UPDATE knowledge_relation SET review_state='revoked', updated_at=?
-             WHERE project=? AND review_state!='revoked' AND (
-                from_id IN (SELECT id FROM knowledge_node WHERE project=? AND review_state='revoked')
-                OR to_id IN (SELECT id FROM knowledge_node WHERE project=? AND review_state='revoked')
-             )",
-            params![now, self.project, self.project, self.project],
-        )?;
-        Ok(revoked)
+        Ok(())
     }
 
     pub fn publish_revision(&self, now: i64, source_digest: &str) -> Result<i64> {
@@ -504,6 +557,19 @@ impl<'a> KnowledgeStore<'a> {
     }
 
     fn revalidate_node(&self, mut node: Node, now: i64) -> Result<Node> {
+        if !crate::discovery::current(self, &node) {
+            node.provenance.modality = Modality::Unknown;
+            node.provenance.review_state = ReviewState::Revoked;
+            node.provenance.confidence = 0.0;
+            return Ok(node);
+        }
+        if node.is_code_claim() && node.provenance.review_state.eligible() {
+            if self.approval(&node)?.is_some() {
+                node.provenance.modality = Modality::Approved;
+            } else {
+                node.provenance.review_state = ReviewState::Pending;
+            }
+        }
         let Some(memory_id) = node.memory_id else {
             return Ok(node);
         };
@@ -522,6 +588,13 @@ impl<'a> KnowledgeStore<'a> {
         }
         let from = self.node_at(&relation.from_id, now)?;
         let to = self.node_at(&relation.to_id, now)?;
+        if relation.provenance.source.starts_with("test:")
+            && !to
+                .as_ref()
+                .is_some_and(|n| crate::discovery::test_current(self.project, relation, n))
+        {
+            return Ok(false);
+        }
         Ok(from.is_some_and(|n| n.provenance.review_state.eligible())
             && to.is_some_and(|n| n.provenance.review_state.eligible()))
     }
@@ -575,9 +648,16 @@ impl<'a> KnowledgeStore<'a> {
         })
     }
 
+    /// A receipt pertains to one exact version, including its evidence.
+    pub fn approval(&self, node: &Node) -> Result<Option<ReviewEvent>> {
+        Ok(self.reviews(&node.id)?.pop().filter(|r| {
+            r.action == "approve" && r.target_digest.as_deref() == Some(node.digest.as_str())
+        }))
+    }
+
     fn reviews(&self, id: &str) -> Result<Vec<ReviewEvent>> {
         let mut stmt = self.db.prepare(
-            "SELECT at, actor, action FROM knowledge_review
+            "SELECT at, actor, action, target_digest FROM knowledge_review
              WHERE project=? AND target_id=? ORDER BY id",
         )?;
         let rows = stmt.query_map(params![self.project, id], |r| {
@@ -585,6 +665,7 @@ impl<'a> KnowledgeStore<'a> {
                 at: r.get(0)?,
                 actor: r.get(1)?,
                 action: r.get(2)?,
+                target_digest: r.get(3)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -593,6 +674,10 @@ impl<'a> KnowledgeStore<'a> {
 
 pub fn ensure_schema(db: &Connection) -> Result<()> {
     memora_storage::apply_sql(db, include_str!("schema.sql"))?;
+    for table in ["knowledge_node", "knowledge_relation"] {
+        memora_storage::add_column_if_missing(db, table, "present", "INTEGER NOT NULL DEFAULT 1")?;
+    }
+    memora_storage::add_column_if_missing(db, "knowledge_review", "target_digest", "TEXT")?;
     Ok(())
 }
 

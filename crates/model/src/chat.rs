@@ -91,16 +91,40 @@ impl Catalog for LlamaChat {
 
 impl Chat for LlamaChat {
     fn complete(&self, messages: &[ChatMessage], max_tokens: u32) -> Result<String> {
+        self.request(messages, max_tokens, None)
+    }
+}
+
+impl LlamaChat {
+    pub fn complete_json(
+        &self,
+        messages: &[ChatMessage],
+        max_tokens: u32,
+        schema: serde_json::Value,
+    ) -> Result<String> {
+        self.request(messages, max_tokens, Some(schema))
+    }
+
+    fn request(
+        &self,
+        messages: &[ChatMessage],
+        max_tokens: u32,
+        schema: Option<serde_json::Value>,
+    ) -> Result<String> {
+        let mut payload = serde_json::json!({
+            "model":self.model,
+            "temperature":0,
+            "seed":42,
+            "max_tokens":max_tokens,
+            "chat_template_kwargs":{"enable_thinking":false},
+            "messages":messages,
+        });
+        if let Some(schema) = schema {
+            payload["response_format"] = serde_json::json!({"type":"json_object","schema":schema});
+        }
         let reply: Completion = self.client.post_json_auth(
             &loopback(self.port, "/v1/chat/completions"),
-            serde_json::json!({
-                "model": self.model,
-                "temperature": 0,
-                "seed": 42,
-                "max_tokens": max_tokens,
-                "chat_template_kwargs": {"enable_thinking": false},
-                "messages": messages,
-            }),
+            payload,
             self.key.as_deref(),
             0,
         )?;

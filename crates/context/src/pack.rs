@@ -3,7 +3,7 @@ use crate::{ContextEngine, ContextRequest};
 use anyhow::{Result, ensure};
 use memora_knowledge::{
     DEFAULT_BUDGET, Direction, Grounding, MAX_BUDGET, Modality, Node, NodeKind, PACK_SCHEMA,
-    QueryMode, Relation, ReviewState, expand, templates,
+    QueryMode, Relation, ReviewState, expand_filtered, templates,
 };
 use serde::{Deserialize, Serialize};
 
@@ -151,6 +151,32 @@ impl ContextEngine<'_> {
         memora_knowledge::open_store(self.db, self.project)
     }
 
+    /// Shared, ranked domain seeds. Filter before expansion and preserve
+    /// ranking when truncating rather than ordering by the hash of the id.
+    pub fn domain_matches(&self, request: &PackRequest, now: i64) -> Result<Vec<Node>> {
+        let store = self.knowledge_store()?;
+        let mut hits = Vec::new();
+        for q in std::iter::once(&request.query)
+            .chain(&request.concepts)
+            .chain(&request.symbols)
+        {
+            if q.trim().is_empty() {
+                continue;
+            }
+            for node in store.search(q, request.include_candidates, 50, now)? {
+                if (request.include_memory || node.memory_id.is_none())
+                    && (request.include_code || node.kind != NodeKind::CodeSymbol)
+                    && !hits.iter().any(|n: &Node| n.id == node.id)
+                {
+                    hits.push(node);
+                }
+            }
+        }
+        hits.sort_by_key(|n| !n.is_code_claim());
+        hits.truncate(12);
+        Ok(hits)
+    }
+
     pub fn context_pack(&self, request: &PackRequest, now: i64) -> Result<ContextPack> {
         assemble(self, request, now)
     }
@@ -189,19 +215,12 @@ pub fn assemble(
 
     let mut seeds = Vec::new();
     if request.include_domain {
-        for hit in store.search(&request.query, include_candidates, 12, now)? {
-            seeds.push(hit.id);
-        }
-        for concept in &request.concepts {
-            for hit in store.search(concept, include_candidates, 4, now)? {
-                seeds.push(hit.id);
-            }
-        }
-        for symbol in &request.symbols {
-            for hit in store.search(symbol, include_candidates, 4, now)? {
-                seeds.push(hit.id);
-            }
-        }
+        seeds.extend(
+            engine
+                .domain_matches(request, now)?
+                .into_iter()
+                .map(|node| node.id),
+        );
     }
 
     #[cfg_attr(not(feature = "code"), allow(unused_mut))]
@@ -214,7 +233,14 @@ pub fn assemble(
                 let nodes = store
                     .by_path_and_name_at(&hit.location.path, &hit.location.name, now)
                     .unwrap_or_default();
-                let knowledge_id = nodes.first().map(|n| n.id.clone());
+                let knowledge_id = nodes
+                    .iter()
+                    .find(|n| {
+                        request.include_domain
+                            && n.kind == NodeKind::CodeSymbol
+                            && (include_candidates || n.provenance.review_state.eligible())
+                    })
+                    .map(|n| n.id.clone());
                 if let Some(id) = &knowledge_id {
                     seeds.push(id.clone());
                 }
@@ -232,11 +258,11 @@ pub fn assemble(
         let _ = now;
     }
 
-    seeds.sort();
-    seeds.dedup();
+    let mut seen = std::collections::HashSet::new();
+    seeds.retain(|id| seen.insert(id.clone()));
 
-    let expansion = if request.include_domain && !seeds.is_empty() {
-        expand(
+    let mut expansion = if request.include_domain && !seeds.is_empty() {
+        expand_filtered(
             &store,
             &seeds,
             templates(mode),
@@ -244,6 +270,10 @@ pub fn assemble(
             2,
             include_candidates,
             now,
+            |node| {
+                (request.include_memory || node.memory_id.is_none())
+                    && (request.include_code || node.kind != NodeKind::CodeSymbol)
+            },
         )?
     } else {
         memora_knowledge::Expansion {
@@ -253,6 +283,8 @@ pub fn assemble(
         }
     };
 
+    // Preserve reviewed claims when the final byte budget trims the tail.
+    expansion.nodes.sort_by_key(|n| !n.is_code_claim());
     let mut findings = Vec::new();
     for node in &expansion.nodes {
         findings.push(finding_from_node(
@@ -260,12 +292,6 @@ pub fn assemble(
             "typed semantic expansion from the task anchors",
         ));
     }
-    if findings.is_empty() && request.include_domain {
-        for node in store.search(&request.query, include_candidates, 8, now)? {
-            findings.push(finding_from_node(&node, "direct Domain IR match"));
-        }
-    }
-
     let mut memory_context = Vec::new();
     if request.include_memory {
         let mut recall = ContextRequest::new(&request.query, budget.min(4096));
@@ -278,17 +304,6 @@ pub fn assemble(
                 }
             }
         }
-    }
-
-    if request.include_domain {
-        fill_gaps(
-            &store,
-            mode,
-            include_candidates,
-            now,
-            &mut findings,
-            &expansion.relations,
-        )?;
     }
 
     let mut pack = ContextPack {
@@ -309,7 +324,7 @@ pub fn assemble(
             .collect(),
         code_context,
         memory_context,
-        evidence: evidence_from(&findings, &expansion.relations),
+        evidence: evidence_from(&expansion.nodes, &expansion.relations),
         coverage: Coverage {
             required: mode
                 .required_facets()
@@ -388,14 +403,18 @@ fn grounding_of(node: &Node) -> Grounding {
     }
 }
 
-fn evidence_from(findings: &[Finding], relations: &[Relation]) -> Vec<EvidenceItem> {
+fn evidence_from(nodes: &[Node], relations: &[Relation]) -> Vec<EvidenceItem> {
     let mut items = Vec::new();
-    for finding in findings {
+    for node in nodes {
         items.push(EvidenceItem {
-            source: finding.source_refs.first().cloned().unwrap_or_default(),
-            excerpt: finding.statement.clone(),
-            modality: finding.modality,
-            grounding: finding.grounding,
+            source: node.provenance.source.clone(),
+            excerpt: if node.is_code_claim() {
+                node.provenance.evidence.clone()
+            } else {
+                node.summary.clone()
+            },
+            modality: node.provenance.modality,
+            grounding: grounding_of(node),
         });
     }
     for relation in relations {
@@ -411,69 +430,6 @@ fn evidence_from(findings: &[Finding], relations: &[Relation]) -> Vec<EvidenceIt
         });
     }
     items
-}
-
-fn fill_gaps(
-    store: &memora_knowledge::KnowledgeStore<'_>,
-    mode: QueryMode,
-    include_candidates: bool,
-    now: i64,
-    findings: &mut Vec<Finding>,
-    relations: &[Relation],
-) -> Result<()> {
-    let present =
-        |kind: NodeKind, findings: &[Finding]| findings.iter().any(|f| f.kind == kind.as_str());
-    for facet in mode.required_facets() {
-        let missing = match *facet {
-            "implementation" | "neighbors" | "consumers" => {
-                !present(NodeKind::CodeSymbol, findings) && !present(NodeKind::Component, findings)
-            }
-            "rules" => !present(NodeKind::Rule, findings),
-            "rationale" => !present(NodeKind::Decision, findings),
-            "workflow" => !present(NodeKind::Workflow, findings),
-            "verification" => {
-                !findings.iter().any(|f| {
-                    f.kind == NodeKind::CodeSymbol.as_str() && f.statement.contains(" test")
-                }) && !relations
-                    .iter()
-                    .any(|r| r.kind == memora_knowledge::RelationKind::AssertedByTest)
-            }
-            "capabilities" | "domain" => !present(NodeKind::Capability, findings),
-            "workflows" => !present(NodeKind::Workflow, findings),
-            "components" => !present(NodeKind::Component, findings),
-            _ => false,
-        };
-        if !missing {
-            continue;
-        }
-        let kind = match *facet {
-            "rules" => Some(NodeKind::Rule),
-            "rationale" => Some(NodeKind::Decision),
-            "workflow" | "workflows" => Some(NodeKind::Workflow),
-            "capabilities" | "domain" => Some(NodeKind::Capability),
-            "components" => Some(NodeKind::Component),
-            "implementation" | "neighbors" | "consumers" | "verification" => {
-                Some(NodeKind::CodeSymbol)
-            }
-            _ => None,
-        };
-        if let Some(kind) = kind {
-            for node in store.nodes(include_candidates, now)? {
-                if node.kind == kind && findings.iter().all(|f| f.id != node.id) {
-                    findings.push(finding_from_node(
-                        &node,
-                        &format!("gap fill for missing {facet}"),
-                    ));
-                    if findings.len() >= 24 {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    findings.sort_by(|a, b| a.id.cmp(&b.id));
-    findings.dedup_by(|a, b| a.id == b.id);
-    Ok(())
 }
 
 fn classify_coverage(pack: &mut ContextPack, mode: QueryMode) {
@@ -552,11 +508,25 @@ fn apply_budget(pack: &mut ContextPack, budget: usize) -> Result<()> {
         }
     }
     encoded = serde_json::to_vec(pack)?;
-    while encoded.len() > budget && !pack.evidence.is_empty() {
+    // A reviewed rule and its evidence travel together. The rule evidence
+    // comes first, followed by ordinary node and path excerpts.
+    let protected = pack
+        .findings
+        .iter()
+        .take_while(|f| f.source_refs.iter().any(|s| s.starts_with("claim:")))
+        .count();
+    while encoded.len() > budget && pack.evidence.len() > protected {
         pack.evidence.pop();
         encoded = serde_json::to_vec(pack)?;
     }
+    while encoded.len() > budget && !pack.paths.is_empty() {
+        pack.paths.pop();
+        encoded = serde_json::to_vec(pack)?;
+    }
     while encoded.len() > budget && !pack.findings.is_empty() {
+        if pack.findings.len() <= protected {
+            pack.evidence.pop();
+        }
         pack.findings.pop();
         pack.domain_context = pack
             .findings
@@ -576,10 +546,6 @@ fn apply_budget(pack: &mut ContextPack, budget: usize) -> Result<()> {
     }
     while encoded.len() > budget && !pack.next_queries.is_empty() {
         pack.next_queries.pop();
-        encoded = serde_json::to_vec(pack)?;
-    }
-    while encoded.len() > budget && !pack.paths.is_empty() {
-        pack.paths.pop();
         encoded = serde_json::to_vec(pack)?;
     }
     pack.budget.used_bytes = encoded.len();

@@ -206,6 +206,23 @@ fn lease_expiry_allows_reclaim_and_blocks_late_complete() -> Result<()> {
 }
 
 #[test]
+fn same_second_refresh_preserves_the_whole_pack_chain() -> Result<()> {
+    let db = open_in_memory()?;
+    let store = WorkStore::new(&db, "/tmp/project")?;
+    let first = store.prepare("claude", &request("Refresh", None), pack_for(1), 1)?;
+    let mut parent = first.context_pack.id;
+    for version in 1..=3 {
+        let (view, _) = store.refresh("claude", &first.handoff_id, version, pack_for(1), 1)?;
+        let id = view.handoff.context_pack_id.unwrap();
+        assert_ne!(id, parent);
+        assert_eq!(store.pack(&id)?.parent_pack_id, Some(parent));
+        assert_eq!(view.handoff.version, version + 1);
+        parent = id;
+    }
+    Ok(())
+}
+
+#[test]
 fn refresh_keeps_old_pack_and_events_are_append_only() -> Result<()> {
     let db = open_in_memory()?;
     let store = WorkStore::new(&db, "/tmp/project")?;
@@ -412,5 +429,44 @@ fn passed_verification_requires_execution_and_commit() -> Result<()> {
         )
         .unwrap_err();
     assert!(err.to_string().contains("execution_ref"));
+    Ok(())
+}
+
+#[test]
+fn same_second_identical_requests_in_two_projects_are_isolated() -> Result<()> {
+    let db = open_in_memory()?;
+    let a = WorkStore::new(&db, "/tmp/a")?;
+    let b = WorkStore::new(&db, "/tmp/b")?;
+    let input = request("Shared title", Some("same-key"));
+    let first = a.prepare("claude", &input, pack_for(1), 1)?;
+    let second = b.prepare("claude", &input, pack_for(1), 1)?;
+    assert_ne!(first.handoff_id, second.handoff_id);
+    assert_ne!(first.context_pack.id, second.context_pack.id);
+    assert!(a.get(&second.handoff_id, 1).is_err());
+    assert!(b.pack(&first.context_pack.id).is_err());
+    Ok(())
+}
+
+#[test]
+fn budget_counts_the_sealed_digest_and_drops_paired_knowledge_evidence() -> Result<()> {
+    let mut content = empty_content("h", "c", 1);
+    content
+        .domain_context
+        .push(json!({"id":"rule","summary":"工作项保持原状态".repeat(50)}));
+    content.evidence.push(memora_handoff::EvidenceRef {
+        kind: "knowledge".into(),
+        locator: json!({"domain_id":"rule"}),
+        source_digest: None,
+        provenance: "approved".into(),
+        freshness: "current".into(),
+        relation: None,
+    });
+    let (sealed, _, used, truncated) = memora_handoff::seal_pack(content.clone(), 9999)?;
+    assert!(!truncated);
+    assert_eq!(used, serde_json::to_vec(&sealed)?.len());
+    let (small, _, bytes, truncated) = memora_handoff::seal_pack(content, used - 1)?;
+    assert!(truncated && bytes < used);
+    assert_eq!(bytes, serde_json::to_vec(&small)?.len());
+    assert!(small.domain_context.is_empty() && small.evidence.is_empty());
     Ok(())
 }
