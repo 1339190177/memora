@@ -31,6 +31,8 @@ mod workbench;
 
 #[cfg(feature = "workbench")]
 pub use host::WorkbenchHandle;
+#[cfg(feature = "cli-translation")]
+pub use indexing::translate::CliTranslation;
 #[cfg(feature = "workbench")]
 pub use workbench::{Command, Workbench};
 

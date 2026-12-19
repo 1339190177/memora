@@ -15,6 +15,7 @@ pub enum Decision {
 pub struct DecisionLoop {
     head: Vec<f32>,
     expand: bool,
+    wide: bool,
     done: bool,
 }
 
@@ -23,7 +24,16 @@ impl DecisionLoop {
         Self {
             head: Vec::new(),
             expand,
+            wide: false,
             done: false,
+        }
+    }
+
+    /// For Noul, consult the next window only when all head scores are weak.
+    pub fn noul() -> Self {
+        Self {
+            wide: true,
+            ..Self::new(true)
         }
     }
 
@@ -34,7 +44,7 @@ impl DecisionLoop {
         }
         self.done = true;
         let first = self.head.is_empty();
-        let limit = if first { WINDOW } else { FRONTIER };
+        let limit = if first || self.wide { WINDOW } else { FRONTIER };
         if scores.is_empty()
             || scores.len() > limit
             || scores.iter().any(|p| !(0.0..=1.0).contains(p))
@@ -47,7 +57,12 @@ impl DecisionLoop {
             seeds.sort_by(|&i, &j| scores[j].total_cmp(&scores[i]));
             let best = scores[seeds[0]];
             let margin = best - seeds.get(1).map_or(0., |&i| scores[i]);
-            if self.expand && !(best >= 0.75 && margin >= 0.25) {
+            let uncertain = if self.wide {
+                best < 0.35
+            } else {
+                !(best >= 0.75 && margin >= 0.25)
+            };
+            if self.expand && uncertain {
                 self.done = false;
                 seeds.truncate(3);
                 return Decision::Expand(seeds);
@@ -116,5 +131,24 @@ mod tests {
         for vals in [&[0.01, 0.02], &[0.1, f32::NAN], &[-0.1, 1.1]] {
             assert_eq!(DecisionLoop::new(false).observe(vals), Decision::Keep);
         }
+    }
+
+    #[test]
+    fn noul_consults_at_most_one_additional_window() {
+        let mut policy = DecisionLoop::noul();
+        assert_eq!(policy.observe(&[0.35, 0.34]), Decision::Order(vec![0, 1]));
+        assert_eq!(policy.observe(&[0.99]), Decision::Keep);
+        let mut policy = DecisionLoop::noul();
+        assert!(matches!(policy.observe(&[0.; WINDOW]), Decision::Expand(_)));
+        let mut next = [0.; WINDOW];
+        next[WINDOW - 1] = 1.;
+        let Decision::Order(order) = policy.observe(&next) else {
+            panic!("strong second window")
+        };
+        assert_eq!(order[0], WINDOW * 2 - 1);
+        assert_eq!(policy.observe(&next), Decision::Keep);
+        let mut policy = DecisionLoop::noul();
+        assert!(matches!(policy.observe(&[0.02]), Decision::Expand(_)));
+        assert_eq!(policy.no_progress(), Decision::Keep);
     }
 }

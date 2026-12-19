@@ -188,6 +188,9 @@ memora code-deps src/main.rs
 
 `code` returns definitions, matching code and likely callers or callees with line ranges. Use `--lexical` to skip model calls, `--no-expand` to disable graph expansion, `--history` to include imported conversations and `--rerank` to opt into local reranking. `code-deps` lists resolved local imports and reverse dependencies.
 
+Build with `--features jev` for two optional CLI modes. `--rerank=bilingual` fuses the original query with an offline English translation. `--rerank=jev` can send uncertain queries, translations, file paths and code excerpts to TypeSafe. See [setup and Pero measurements](eval/decision/routing.md).
+
+
 Semantic search requires a local embedding service. Re-run `code-index` after changing source or upgrading the index format. See the [code index guide](crates/code/README.md) and [evaluation notes](eval/README.md).
 
 ## Local models

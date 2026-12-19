@@ -19,6 +19,7 @@ license = "MIT"
 publish = false
 
 [features]
+jev = ["cli", "web", "dep:ureq", "dep:memora-decision", "memora-runtime/cli-translation"]
 default = ["cli", "web"]
 # Loopback HTTP adapter. Pulls workbench orchestration from memora-runtime.
 web = ["code", "dep:tiny_http", "dep:getrandom", "local-model", "memora-runtime/workbench"]
@@ -36,6 +37,8 @@ name = "memora"
 required-features = ["cli"]
 
 [dependencies]
+ureq = { version="3.5", default-features=false, features=["json","rustls"], optional=true }
+memora-decision = { path = "crates/decision", optional=true }
 memora-memory = { path = "crates/memory" }
 memora-context = { path = "crates/context" }
 memora-storage = { path = "crates/storage" }

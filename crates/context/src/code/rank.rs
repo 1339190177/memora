@@ -109,7 +109,7 @@ impl ContextEngine<'_> {
 // The hybrid winner must beat every other vector in the pool. The next
 // result in hybrid order is not necessarily the closest semantic rival.
 // Avoid deciding between parallel implementations by similarity alone.
-fn clear_lead(pool: &[Hit]) -> Option<f32> {
+pub fn clear_lead(pool: &[Hit]) -> Option<f32> {
     let (first, others) = pool.split_first()?;
     let lead = first.similarity?
         - others

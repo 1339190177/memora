@@ -62,6 +62,8 @@ impl From<Center> for MemoraService {
     }
 }
 
+#[cfg(feature = "jev")]
+pub mod jev;
 #[cfg(feature = "web")]
 pub mod web;
 

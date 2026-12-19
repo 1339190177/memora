@@ -77,6 +77,11 @@ impl CodeIndex<'_> {
         let mut verified = Verified::new(visible(self.project)?);
         self.validate_branch(&original, &mut verified)?;
         self.validate_branch(&translated, &mut verified)?;
+        for (path, hash) in &translated.checked {
+            if let Some(previous) = original.checked.get(path) {
+                ensure!(previous == hash, "source changed during expansion");
+            }
+        }
         Ok(fuse(original, translated, limit))
     }
 }
