@@ -136,12 +136,48 @@ fn neighbors_accept_every_persisted_relation() -> Result<()> {
         "ACCESSES",
         "DATA_FLOWS",
         "HTTP_CALLS",
+        "SIMILAR_TO",
         "TESTS",
         "ALL",
     ] {
         let result = index.graph_neighbors("S", None, relation, "both", 1)?;
         assert_eq!(result.definitions.len(), 1, "{relation}");
     }
+    Ok(())
+}
+
+#[test]
+fn derives_bounded_similar_to_edges_from_exact_body_hashes() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("a.rs", "fn first() { let value = 1; let _ = value; }\n"),
+        ("b.rs", "fn second() { let value = 1; let _ = value; }\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert!(count_kind(&db, "SIMILAR_TO") >= 2);
+    let neighbors = index.graph_neighbors("first", None, "SIMILAR_TO", "out", 1)?;
+    assert!(
+        neighbors
+            .neighbors
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "second"),
+        "{neighbors:?}"
+    );
+    let revision = memora_code::RevisionGraph::from_sources(
+        "similar-revision",
+        &[
+            ("a.rs", "fn first() { let value = 1; let _ = value; }\n"),
+            ("b.rs", "fn second() { let value = 1; let _ = value; }\n"),
+        ],
+    )?;
+    assert!(
+        revision
+            .relations
+            .iter()
+            .any(|relation| relation.kind == "SIMILAR_TO"),
+        "revision graph omitted SIMILAR_TO"
+    );
     Ok(())
 }
 

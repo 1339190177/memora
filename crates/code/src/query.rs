@@ -1095,6 +1095,7 @@ impl CodeIndex<'_> {
                 "HANDLES_TRPC",
                 "CONFIGURES",
                 "RESOURCE_DEPENDS_ON",
+                "SIMILAR_TO",
                 "TESTS",
             ]
         } else {

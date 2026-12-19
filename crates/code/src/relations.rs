@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-pub const RELATION_TYPES: [&str; 27] = [
+pub const RELATION_TYPES: [&str; 28] = [
     "CALLS",
     "CONSTRUCTS",
     "ASYNC_CALLS",
@@ -32,6 +32,7 @@ pub const RELATION_TYPES: [&str; 27] = [
     "HANDLES_TOOL",
     "CONFIGURES",
     "RESOURCE_DEPENDS_ON",
+    "SIMILAR_TO",
     "FILE_CHANGES_WITH",
     "TESTS",
 ];
@@ -287,6 +288,61 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         }
     }
     derive_overrides(db, project)?;
+    derive_similar(db, project)?;
+    Ok(())
+}
+
+/// Emit bounded, high-confidence clone hints for symbols with the same
+/// non-trivial body hash and kind. Exact body equality is deliberately used so
+/// this relation remains evidence-backed and cheap to recompute.
+fn derive_similar(db: &Connection, project: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM code_rel WHERE kind='SIMILAR_TO'
+         AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
+        [project],
+    )?;
+    let mut stmt = db.prepare(
+        "SELECT s.id,s.name,s.kind,s.body_hash
+         FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.project=? AND length(s.body_hash) >= 16
+           AND s.kind IN ('function','type','class','interface','enum','macro')
+         ORDER BY s.body_hash,s.id",
+    )?;
+    let rows = stmt
+        .query_map([project], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut insert = db.prepare(
+        "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
+         VALUES(?,'SIMILAR_TO',?,'body_hash',0,?,'body_hash',0.95)",
+    )?;
+    let mut start = 0;
+    while start < rows.len() {
+        let hash = &rows[start].3;
+        let mut end = start + 1;
+        while end < rows.len() && rows[end].3 == *hash {
+            end += 1;
+        }
+        // Avoid a quadratic explosion from generated or boilerplate-heavy
+        // repositories while retaining the first stable 32 candidates.
+        let group = &rows[start..end.min(start + 32)];
+        for (index, source) in group.iter().enumerate() {
+            for target in group.iter().skip(index + 1) {
+                if source.0 == target.0 || source.2 != target.2 {
+                    continue;
+                }
+                insert.execute(params![source.0, target.1, target.0])?;
+                insert.execute(params![target.0, source.1, source.0])?;
+            }
+        }
+        start = end;
+    }
     Ok(())
 }
 
