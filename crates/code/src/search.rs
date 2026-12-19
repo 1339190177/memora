@@ -865,6 +865,15 @@ impl CodeIndex<'_> {
                 }
             }
         }
+        // A quoted type or a strong passage can outweigh the soft path bonus.
+        // Keep the best definition from the requested file first. The ordinary
+        // result loop still rejects hidden and stale definitions.
+        if prose
+            && preferred.is_none()
+            && let Some(&(_, id)) = ranked.iter().find(|(_, id)| scores[id].named)
+        {
+            first::promote(&mut ranked, id);
+        }
         // Keep explicit file requests, hints and promoted call pairs together.
         if prose && preferred.is_none() && !scores.values().any(|c| c.named) {
             if self.expand {
