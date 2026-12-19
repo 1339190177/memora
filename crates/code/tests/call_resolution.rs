@@ -78,19 +78,20 @@ fn test_impact() {
     let index = CodeIndex::new(&db, root.to_str().unwrap());
     index.refresh()?;
     let impact = edges(&db, "impact")?;
-    assert!(
-        impact
-            .iter()
-            .any(|(_, target, _)| target.as_deref() == Some("CodeIndex::impact")),
-        "{impact:?}"
+    let resolved: Vec<_> = impact
+        .iter()
+        .filter(|(_, target, _)| target.as_deref() == Some("CodeIndex::impact"))
+        .collect();
+    assert_eq!(
+        resolved.len(),
+        3,
+        "test, param, and chained callers: {impact:?}"
     );
     assert!(
-        impact
-            .iter()
-            .filter(|(_, target, _)| target.as_deref() == Some("CodeIndex::impact"))
-            .count()
-            >= 3,
-        "expected method, test, and chained callers: {impact:?}"
+        impact.iter().any(|(receiver, target, _)| {
+            receiver == "index" && target.as_deref() == Some("CodeIndex::impact")
+        }),
+        "{impact:?}"
     );
     let report = index.impact("impact", Some("src/lib.rs"), 2)?;
     assert!(
@@ -171,17 +172,21 @@ function run(store: Store) {
     let index = CodeIndex::new(&db, root.to_str().unwrap());
     index.refresh()?;
     let impact = edges(&db, "impact")?;
-    assert!(
+    assert_eq!(
         impact
             .iter()
-            .any(|(_, target, _)| target.as_deref() == Some("CodeIndex::impact")),
+            .filter(|(_, target, _)| target.as_deref() == Some("CodeIndex::impact"))
+            .count(),
+        2,
         "{impact:?}"
     );
     let commit = edges(&db, "commit")?;
-    assert!(
+    assert_eq!(
         commit
             .iter()
-            .any(|(_, target, _)| target.as_deref() == Some("Store::commit")),
+            .filter(|(_, target, _)| target.as_deref() == Some("Store::commit"))
+            .count(),
+        2,
         "{commit:?}"
     );
     Ok(())
@@ -248,7 +253,146 @@ fn snapshot_exports_only_resolved_calls() -> Result<()> {
         }
     }
     assert_eq!(unresolved_edges, 0, "{snapshot}");
-    assert!(calls >= 1, "{snapshot}");
+    assert_eq!(calls, 1, "{snapshot}");
     assert!(saw_header, "{snapshot}");
+    assert!(
+        snapshot.contains("internal_resolution_rate") && snapshot.contains("external_calls_total"),
+        "{snapshot}"
+    );
+    Ok(())
+}
+
+#[test]
+fn qualified_impl_paths_and_return_types_resolve() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "src/store.rs",
+            "pub struct Store;\nimpl Store { pub fn commit(&self) {} }\n",
+        ),
+        (
+            "src/lib.rs",
+            r#"
+pub mod store;
+pub struct Holder { inner: store::Store }
+impl crate::store::Store {
+    pub fn open() -> Arc<Self> { todo!() }
+}
+impl Holder {
+    pub fn store(&self) -> &store::Store { &self.inner }
+    pub fn run(&self) { self.inner.commit(); self.store().commit(); }
+}
+use std::sync::Arc;
+pub fn make() -> Arc<store::Store> { store::Store::open() }
+pub fn go() { make().commit(); }
+"#,
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let commit = edges(&db, "commit")?;
+    assert_eq!(
+        commit
+            .iter()
+            .filter(|(_, target, _)| target.as_deref() == Some("Store::commit"))
+            .count(),
+        3,
+        "{commit:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn inheritance_walks_up_not_down() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "app.py",
+            r#"
+class Parent:
+    def ping(self):
+        return 1
+class Child(Parent):
+    def only_child(self):
+        return 2
+    def run(self):
+        self.ping()
+def via_parent(item: Parent):
+    item.only_child()
+def via_child(item: Child):
+    item.ping()
+"#,
+        ),
+        (
+            "app.ts",
+            r#"
+class Parent {
+  ping() {}
+}
+class Child extends Parent {
+  onlyChild() {}
+  run() { this.ping(); }
+}
+function viaParent(item: Parent) { item.onlyChild(); }
+function viaChild(item: Child) { item.ping(); }
+"#,
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let ping = edges(&db, "ping")?;
+    assert!(
+        ping.iter()
+            .filter(|(_, target, _)| target.as_deref() == Some("Parent::ping"))
+            .count()
+            >= 4,
+        "subclass receivers should resolve parent methods: {ping:?}"
+    );
+    let child_only = edges(&db, "only_child")?;
+    assert!(
+        child_only
+            .iter()
+            .all(|(_, target, _)| target.as_deref() != Some("Child::only_child")),
+        "parent-typed receiver linked to subclass method: {child_only:?}"
+    );
+    let only_child_ts = edges(&db, "onlyChild")?;
+    assert!(
+        only_child_ts
+            .iter()
+            .all(|(_, target, _)| target.as_deref() != Some("Child::onlyChild")),
+        "parent-typed receiver linked to subclass method: {only_child_ts:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn same_line_same_type_calls_stay_distinct() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        r#"
+struct Index;
+impl Index { fn impact(&self) {} }
+fn run(left: &Index, right: &Index) { left.impact(); right.impact(); }
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let impact = edges(&db, "impact")?;
+    assert_eq!(impact.len(), 2, "{impact:?}");
+    assert!(
+        impact
+            .iter()
+            .all(|(_, target, _)| target.as_deref() == Some("Index::impact")),
+        "{impact:?}"
+    );
+    let receivers: Vec<_> = impact
+        .iter()
+        .map(|(receiver, _, _)| receiver.as_str())
+        .collect();
+    assert!(
+        receivers.contains(&"left") && receivers.contains(&"right"),
+        "{impact:?}"
+    );
     Ok(())
 }

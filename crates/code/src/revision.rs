@@ -330,15 +330,17 @@ impl RevisionGraph {
                 symbol_ids.insert(stable, id);
                 for site in symbol.calls {
                     db.prepare_cached(
-                        "INSERT INTO code_call(caller,name,receiver,line,inference) VALUES(?,?,?,?,?)
-                         ON CONFLICT(caller,name,receiver,line) DO NOTHING",
+                        "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type) VALUES(?,?,?,?,?,?,?)
+                         ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
                     )?
                     .execute(params![
                         id,
                         site.name,
                         site.receiver,
                         site.line as i64,
-                        site.inference
+                        site.col as i64,
+                        site.inference,
+                        site.inferred_type
                     ])?;
                 }
             }

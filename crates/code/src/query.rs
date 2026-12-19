@@ -54,6 +54,14 @@ pub struct NeighborResult {
     pub neighbors: Vec<Neighbor>,
 }
 
+fn rate(resolved: i64, total: i64) -> f64 {
+    if total == 0 {
+        1.0
+    } else {
+        resolved as f64 / total as f64
+    }
+}
+
 impl CodeIndex<'_> {
     pub fn def(&self, name: &str, file: Option<&str>) -> Result<DefResult> {
         self.refresh()?;
@@ -117,6 +125,8 @@ impl CodeIndex<'_> {
         } else {
             calls_resolved as f64 / calls_total as f64
         };
+        let (internal_total, internal_resolved) = self.call_scope_counts(true)?;
+        let (external_total, external_resolved) = self.call_scope_counts(false)?;
         lines.push(serde_json::json!({
             "record_type": "header",
             "schema_version": "1.0",
@@ -126,6 +136,12 @@ impl CodeIndex<'_> {
             "calls_resolved": calls_resolved,
             "calls_unresolved": calls_unresolved,
             "resolution_rate": resolution_rate,
+            "internal_calls_total": internal_total,
+            "internal_calls_resolved": internal_resolved,
+            "internal_resolution_rate": rate(internal_resolved, internal_total),
+            "external_calls_total": external_total,
+            "external_calls_resolved": external_resolved,
+            "external_resolution_rate": rate(external_resolved, external_total),
         }));
         let mut files = self
             .db
@@ -279,6 +295,67 @@ impl CodeIndex<'_> {
             .collect::<Vec<_>>()
             .join("\n")
             + "\n")
+    }
+
+    fn call_scope_counts(&self, internal: bool) -> Result<(i64, i64)> {
+        let mut types = std::collections::BTreeSet::new();
+        let mut functions = std::collections::BTreeSet::new();
+        let mut stmt = self.db.prepare(
+            "SELECT s.name, s.qualified, s.kind FROM code_symbol s
+             JOIN code_file f ON f.id=s.file WHERE f.project=?",
+        )?;
+        let mut rows = stmt.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            let qualified: String = row.get(1)?;
+            let kind: String = row.get(2)?;
+            if matches!(kind.as_str(), "type" | "interface" | "enum" | "alias") {
+                types.insert(name.clone());
+            }
+            if kind == "function" {
+                if let Some((owner, _)) = qualified.rsplit_once("::") {
+                    types.insert(owner.split('<').next().unwrap_or(owner).to_string());
+                } else {
+                    functions.insert(name);
+                }
+            }
+        }
+        let mut total = 0;
+        let mut resolved = 0;
+        let mut calls = self.db.prepare(
+            "SELECT c.name, c.receiver, COALESCE(c.inferred_type,''), c.target
+             FROM code_call c JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file WHERE f.project=?",
+        )?;
+        let mut rows = calls.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            let receiver: String = row.get(1)?;
+            let inferred: String = row.get(2)?;
+            let target: Option<i64> = row.get(3)?;
+            let tip = if inferred.is_empty() {
+                receiver.as_str()
+            } else {
+                inferred.as_str()
+            };
+            let tip = tip
+                .split('<')
+                .next()
+                .unwrap_or(tip)
+                .rsplit("::")
+                .next()
+                .unwrap_or(tip);
+            let is_internal = types.contains(tip)
+                || matches!(tip, "self" | "Self" | "this")
+                || (receiver.is_empty() && functions.contains(&name));
+            if is_internal == internal {
+                total += 1;
+                if target.is_some() {
+                    resolved += 1;
+                }
+            }
+        }
+        Ok((total, resolved))
     }
 
     pub(crate) fn lookup(&self, name: &str, file: Option<&str>) -> Result<Vec<SymbolCard>> {

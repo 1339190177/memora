@@ -29,7 +29,7 @@ fn plain(s: &str) -> Option<&str> {
 fn ty<'a>(mut n: Node, src: &'a str) -> Option<&'a str> {
     while matches!(
         n.kind(),
-        "reference_type" | "pointer_type" | "borrowed_type" | "optional_type"
+        "reference_type" | "pointer_type" | "borrowed_type" | "optional_type" | "type_annotation"
     ) {
         n = n.child_by_field_name("type").or_else(|| n.named_child(0))?;
     }
@@ -41,7 +41,15 @@ fn ty<'a>(mut n: Node, src: &'a str) -> Option<&'a str> {
         return ty(n, src);
     }
     if n.kind() == "generic_type" {
-        n = n.child_by_field_name("type")?;
+        let inner = n.child_by_field_name("type")?;
+        let name = text(inner, src).rsplit("::").next().unwrap_or("");
+        if matches!(name, "Arc" | "Rc" | "Box")
+            && let Some(args) = n.child_by_field_name("type_arguments")
+            && let Some(first) = args.named_child(0)
+        {
+            return ty(first, src);
+        }
+        n = inner;
     }
     if n.kind() == "scoped_type_identifier" {
         let raw = text(n, src);
@@ -101,6 +109,18 @@ impl Types {
                         result.collect_returns(item, src, owner);
                     }
                 }
+                "function_item"
+                | "function_definition"
+                | "function_declaration"
+                | "generator_function_declaration" => {
+                    if let Some(name) = item.child_by_field_name("name") {
+                        let value = item
+                            .child_by_field_name("return_type")
+                            .or_else(|| item.child_by_field_name("result"))
+                            .map(|n| text(n, src).to_owned());
+                        record(&mut result.returns, "", text(name, src), value);
+                    }
+                }
                 _ => {}
             }
             let mut cursor = item.walk();
@@ -137,7 +157,7 @@ impl Types {
                     let value = member
                         .child_by_field_name("return_type")
                         .or_else(|| member.child_by_field_name("result"))
-                        .and_then(|n| ty(n, src).map(str::to_owned));
+                        .map(|n| text(n, src).to_owned());
                     record(&mut self.returns, owner, text(name, src), value);
                 }
                 "expression_statement" | "assignment" => {
@@ -327,7 +347,7 @@ impl Types {
                 .unwrap_or(value);
             value = value.strip_prefix("Mutex<")?.strip_suffix('>')?;
         }
-        Some(plain(value)?.into())
+        normalize_type(value)
     }
 
     fn call_return(
@@ -383,11 +403,9 @@ impl Types {
                 };
                 (class, text(name, src).to_string())
             }
+            "identifier" => (String::new(), text(fun, src).to_string()),
             _ => return None,
         };
-        if class.is_empty() {
-            return None;
-        }
         if let Some(ret) = self.returns.get(&(class.clone(), method.clone())) {
             let mut ret = ret.as_deref()?;
             if tried && let Some(inner) = unwrap_wrapper(ret) {
@@ -403,17 +421,14 @@ impl Types {
             };
             return Some((ret, "constructor"));
         }
+        if class.is_empty() {
+            return None;
+        }
         (matches!(
             method.as_str(),
-            "new" | "open" | "default" | "connect" | "load" | "code_index"
+            "new" | "open" | "default" | "connect" | "load"
         ) && class.starts_with(char::is_uppercase))
-        .then(|| {
-            if method == "code_index" {
-                ("CodeIndex".into(), "constructor")
-            } else {
-                (class, "constructor")
-            }
-        })
+        .then_some((class, "constructor"))
     }
 
     pub(super) fn receiver(
@@ -664,8 +679,20 @@ fn is_wrapper(ret: &str) -> bool {
 }
 
 fn normalize_type(raw: &str) -> Option<String> {
-    let raw = raw.trim().trim_start_matches('&').trim();
-    let raw = raw.strip_prefix("mut ").unwrap_or(raw).trim();
+    let mut raw = raw.trim();
+    loop {
+        raw = raw.trim_start_matches('&').trim();
+        raw = raw.strip_prefix("mut ").unwrap_or(raw).trim();
+        let peeled = ["Arc<", "Rc<", "Box<"].into_iter().find_map(|prefix| {
+            raw.strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix('>'))
+        });
+        if let Some(inner) = peeled {
+            raw = inner.split(',').next().unwrap_or(inner).trim();
+            continue;
+        }
+        break;
+    }
     let raw = raw.split('<').next().unwrap_or(raw).trim();
     let raw = raw.rsplit("::").next().unwrap_or(raw);
     plain(raw).map(str::to_owned)

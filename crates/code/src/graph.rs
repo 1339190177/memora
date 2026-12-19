@@ -13,10 +13,17 @@ pub struct Site {
     pub name: String,
     pub receiver: String,
     pub line: usize,
+    /// Start column of the call site. Distinguishes two calls on one line.
+    #[serde(default)]
+    pub col: usize,
     /// Parser label such as `constructor` or `field_type`. Owned so blob caches
     /// can round-trip it.
     #[serde(default)]
     pub inference: Option<String>,
+    /// Inferred receiver type. The `receiver` field keeps the original site
+    /// text so two same-type variables on one line stay distinct.
+    #[serde(default)]
+    pub inferred_type: Option<String>,
 }
 
 struct Definition {
@@ -35,8 +42,10 @@ fn language(path: &str) -> u8 {
     }
 }
 fn owner(name: &str) -> &str {
-    name.rsplit_once("::")
-        .map_or("", |(scope, _)| scope.split('<').next().unwrap_or_default())
+    let scope = name
+        .rsplit_once("::")
+        .map_or("", |(scope, _)| scope.split('<').next().unwrap_or_default());
+    type_name(scope)
 }
 fn type_name(raw: &str) -> &str {
     raw.split('<')
@@ -170,7 +179,8 @@ fn link_scope(
         }
         definitions.entry((lang, name)).or_default().push(def);
     }
-    let mut impls: HashMap<(u8, String), Vec<String>> = HashMap::new();
+    let mut trait_impls: HashMap<(u8, String), Vec<String>> = HashMap::new();
+    let mut parents: HashMap<(u8, String), Vec<String>> = HashMap::new();
     if db
         .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_impl'")?
         .exists([])?
@@ -182,14 +192,18 @@ fn link_scope(
         let mut rows = stmt.query([project])?;
         while let Some(r) = rows.next()? {
             let path: String = r.get(0)?;
-            impls
-                .entry((language(&path), r.get(1)?))
-                .or_default()
-                .push(r.get(2)?);
+            let lang = language(&path);
+            let head = type_name(&r.get::<_, String>(1)?).to_string();
+            let child = type_name(&r.get::<_, String>(2)?).to_string();
+            if lang == 1 {
+                trait_impls.entry((lang, head)).or_default().push(child);
+            } else {
+                parents.entry((lang, child)).or_default().push(head);
+            }
         }
     }
     let mut calls = db.prepare(
-        "SELECT c.rowid,s.file,s.qualified,f.path,c.name,c.receiver,c.target,c.resolution,c.confidence,c.forwarded,c.declared,c.inference FROM code_call c
+        "SELECT c.rowid,s.file,s.qualified,f.path,c.name,c.receiver,c.target,c.resolution,c.confidence,c.forwarded,c.declared,c.inference,c.inferred_type FROM code_call c
         JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=?",
     )?;
     let mut updates = Vec::new();
@@ -246,14 +260,18 @@ fn link_scope(
             }
         }
         let inference = r.get_ref(11)?.as_str_or_null()?;
-        let lookup = resolver.lookup(file, path, &receiver, name);
-        let typed = typed_receiver(&receiver, inference);
+        let inferred_type = r.get_ref(12)?.as_str_or_null()?;
+        let receiver_for_lookup = inferred_type.unwrap_or(receiver.as_str());
+        let lookup = resolver.lookup(file, path, receiver_for_lookup, name);
+        let typed = typed_receiver(receiver_for_lookup, inference);
         let candidates = match &lookup {
             Lookup::Missing => None,
             Lookup::Bound(target) => definitions.get(&(language(path), target.name.clone())),
             Lookup::Unbound => definitions.get(&(language(path), name.to_string())),
         };
-        let receiver_norm = if !path.ends_with(".rs")
+        let receiver_norm = if let Some(ty) = inferred_type {
+            ty
+        } else if !path.ends_with(".rs")
             && receiver.starts_with(char::is_lowercase)
             && !matches!(receiver.as_str(), "self" | "this")
             && inference.is_none()
@@ -349,8 +367,29 @@ fn link_scope(
             if matches!(receiver_norm, "self" | "Self" | "this") && !caller_owner.is_empty() {
                 owners.push(caller_owner.to_string());
             }
-            if let Some(types) = impls.get(&(lang, recv_ty.to_string())) {
+            if lang == 1
+                && let Some(types) = trait_impls.get(&(lang, recv_ty.to_string()))
+            {
                 owners.extend(types.iter().cloned());
+            }
+            let start =
+                if matches!(receiver_norm, "self" | "Self" | "this") && !caller_owner.is_empty() {
+                    caller_owner.to_string()
+                } else {
+                    recv_ty.to_string()
+                };
+            let mut walk = vec![start];
+            let mut seen_parent = HashSet::new();
+            while let Some(current) = walk.pop() {
+                if !seen_parent.insert(current.clone()) {
+                    continue;
+                }
+                if let Some(bases) = parents.get(&(lang, current)) {
+                    for base in bases {
+                        owners.push(base.clone());
+                        walk.push(base.clone());
+                    }
+                }
             }
             let mut seen = HashSet::new();
             for own in owners {

@@ -104,11 +104,7 @@ fn called(
                         .chars()
                         .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
             });
-            let scope = if simple && (kind != "field_expression" || receiver == "self") {
-                receiver
-            } else {
-                "*"
-            };
+            let scope = if simple { receiver } else { "*" };
             (function.child_by_field_name(method)?, scope)
         }
     };
@@ -132,10 +128,23 @@ fn called(
     }
     Some(Site {
         inference: inference.as_ref().map(|i| i.1.to_owned()),
+        inferred_type: inference.as_ref().map(|i| i.0.clone()),
         name: ident.into(),
-        receiver: inference.map_or_else(|| receiver.into(), |i| i.0),
+        receiver: receiver.into(),
         line: name.start_position().row + 1,
+        col: name.start_position().column + 1,
     })
+}
+
+fn short_type(raw: &str) -> String {
+    raw.split('<')
+        .next()
+        .unwrap_or(raw)
+        .rsplit("::")
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_owned()
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TraitImpl {
@@ -175,7 +184,7 @@ pub fn extract(
         if node.kind() == "impl_item"
             && let Some(ty) = node.child_by_field_name("type")
         {
-            owner = text(ty, src).to_owned();
+            owner = short_type(text(ty, src));
         }
         if let Some(kind) = definition(node)
             && let Some(id) = node.child_by_field_name("name")
