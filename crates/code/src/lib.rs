@@ -120,6 +120,12 @@ fn migrate(db: &Connection) -> Result<()> {
             db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"))?;
         }
     }
+    // Replacing a file triggers both SET NULL checks. Install only after
+    // older graph schemas have acquired the two evidence columns.
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS code_forwarded_file ON code_call(forwarded) WHERE forwarded IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS code_declared_file ON code_call(declared) WHERE declared IS NOT NULL;"
+    )?;
     Ok(())
 }
 
