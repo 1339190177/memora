@@ -507,6 +507,18 @@ impl<'a> CheckpointStore<'a> {
         ids.into_iter().map(|id| self.show(&id)).collect()
     }
 
+    pub fn for_branch(&self, branch: &str) -> Result<Vec<CheckpointView>> {
+        validate::optional_text(Some(branch), "branch", 256)?;
+        let mut stmt = self.db.prepare(
+            "SELECT id FROM work_checkpoint
+             WHERE project=? AND branch=? ORDER BY updated_at DESC, id DESC",
+        )?;
+        let ids = stmt
+            .query_map(params![self.project, branch], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ids.into_iter().map(|id| self.show(&id)).collect()
+    }
+
     pub fn find_by_external(&self, source: &str, external_id: &str) -> Result<Option<String>> {
         Ok(self
             .db
@@ -975,12 +987,14 @@ pub fn redact_mcp(mut view: CheckpointView) -> CheckpointView {
     view
 }
 
-fn looks_like_local_path(value: &str) -> bool {
+pub(crate) fn looks_like_local_path(value: &str) -> bool {
     value.contains("/tmp/")
         || value.contains("/home/")
         || value.contains("/Users/")
+        || value.contains("/var/")
         || value.contains(":\\")
         || value.starts_with('/')
+        || value.starts_with("~/")
 }
 
 fn import_entire_ref(

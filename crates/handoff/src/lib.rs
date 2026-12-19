@@ -6,6 +6,8 @@
 //! Memora imports that envelope from a Git ref or a `.memora-handoff.json` file.
 
 mod checkpoint;
+mod checkpoint_export;
+mod checkpoint_hook;
 mod domain;
 mod envelope;
 mod error;
@@ -25,6 +27,15 @@ pub use checkpoint::{
     WorkCheckpoint, commit_files, correlate_commits, extract_paths, import_entire, list_commits,
     parse_event_time, redact_mcp, scan_trailers, score_correlation, timestamps_overlap,
     trailer_line,
+};
+pub use checkpoint_export::{
+    IntentCorrelationPacket, PACKET_SCHEMA, PacketAudit, PacketCheckpoint, PacketCommit,
+    PacketSession, packet_from_views, redact_export, render_markdown,
+};
+pub use checkpoint_hook::{
+    HOOK_BEGIN, HOOK_END, HookFileStatus, HookInstallRequest, HookStatus,
+    has_harness_session_trailer, hook_status, insert_harness_session_trailer, install_hooks,
+    resolve_hooks_dir, skip_commit_source, uninstall_hooks,
 };
 
 pub use domain::{

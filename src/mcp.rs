@@ -223,6 +223,18 @@ struct CheckpointRecord {
     started_at: Option<i64>,
     ended_at: Option<i64>,
 }
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CheckpointExport {
+    id: Option<String>,
+    commit: Option<String>,
+    pr: Option<String>,
+    branch: Option<String>,
+    limit: Option<usize>,
+    #[serde(default)]
+    include_proposed: bool,
+    format: Option<String>,
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1331,6 +1343,36 @@ impl Server {
                 now(),
             )?;
             Ok(crate::handoff::redact_mcp(view))
+        })
+    }
+
+    #[tool(
+        name = "checkpoint.export",
+        description = "Export a portable evidence packet of confirmed checkpoints. Proposed checkpoints require include_proposed. Rejected checkpoints, local paths and raw transcripts are omitted."
+    )]
+    fn checkpoint_export(&self, Parameters(p): Parameters<CheckpointExport>) -> Reply {
+        self.call(|db| {
+            let exported = db.checkpoint_export(
+                crate::runtime::CheckpointExport {
+                    id: p.id,
+                    commit: p.commit,
+                    pr: p.pr,
+                    branch: p.branch,
+                    limit: p.limit.unwrap_or(20),
+                    include_proposed: p.include_proposed,
+                    format: p.format.unwrap_or_else(|| "json".into()),
+                },
+                now(),
+            )?;
+            if exported.format == "markdown" {
+                Ok(serde_json::json!({
+                    "schema_version": crate::handoff::PACKET_SCHEMA,
+                    "format": "markdown",
+                    "markdown": exported.markdown.unwrap_or_default(),
+                }))
+            } else {
+                Ok(serde_json::to_value(exported.packet)?)
+            }
         })
     }
 }

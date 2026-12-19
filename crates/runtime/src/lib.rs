@@ -57,7 +57,7 @@ use memora_memory::MemoryStore;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 
-pub use checkpoint_ops::CheckpointCreate;
+pub use checkpoint_ops::{CheckpointCreate, CheckpointExport, CheckpointExportOutput};
 pub use drift::{DriftHintView, KnowledgeDrift, RecallDrift};
 pub use handoff_ops::{ResumeContextPack, ResumePack, TransferReport};
 pub use history::EnrichedHistory;

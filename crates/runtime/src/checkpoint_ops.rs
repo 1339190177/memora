@@ -4,17 +4,43 @@
 //! the `code` feature is enabled. Heuristic commit links stay `proposed`.
 
 use crate::MemoraService;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use memora_handoff::{
     CheckpointChange, CheckpointCommit, CheckpointDraft, CheckpointPr, CheckpointSlice,
     CheckpointStore, CheckpointValidation, CheckpointView, CorrelateReport, EntireImportReport,
-    SessionCandidate, WorkCheckpoint, commit_files, correlate_commits, extract_paths,
-    import_entire, parse_event_time, redact_mcp, trailer_line,
+    HookInstallRequest, HookStatus, IntentCorrelationPacket, SessionCandidate, WorkCheckpoint,
+    commit_files, correlate_commits, extract_paths, has_harness_session_trailer, hook_status,
+    import_entire, insert_harness_session_trailer, install_hooks, packet_from_views,
+    parse_event_time, redact_mcp, render_markdown, skip_commit_source, trailer_line,
+    uninstall_hooks,
 };
 use rusqlite::params;
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+const SESSION_RECENCY_SECS: i64 = 86_400;
+
+#[derive(Clone, Debug, Default)]
+pub struct CheckpointExport {
+    pub id: Option<String>,
+    pub commit: Option<String>,
+    pub pr: Option<String>,
+    pub branch: Option<String>,
+    pub limit: usize,
+    pub include_proposed: bool,
+    pub format: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct CheckpointExportOutput {
+    pub format: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packet: Option<IntentCorrelationPacket>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct CheckpointCreate {
@@ -134,6 +160,227 @@ impl MemoraService {
     pub fn checkpoint_trailer(&self, id: &str) -> Result<String> {
         let view = self.checkpoint_store()?.show(id)?;
         trailer_line(&view.checkpoint.id)
+    }
+
+    pub fn checkpoint_hook_install(&self, executable: &Path, db: &Path) -> Result<HookStatus> {
+        install_hooks(
+            &self.project_path(),
+            &HookInstallRequest {
+                executable: executable.to_path_buf(),
+                project: self.project_path(),
+                db: db.to_path_buf(),
+            },
+        )
+    }
+
+    pub fn checkpoint_hook_uninstall(&self) -> Result<HookStatus> {
+        uninstall_hooks(&self.project_path())
+    }
+
+    pub fn checkpoint_hook_status(&self) -> Result<HookStatus> {
+        hook_status(&self.project_path())
+    }
+
+    pub fn checkpoint_prepare_commit_msg(
+        &self,
+        message_file: &Path,
+        source: Option<&str>,
+        now: i64,
+    ) -> Result<()> {
+        if skip_commit_source(source) {
+            return Ok(());
+        }
+        let original = fs::read_to_string(message_file)?;
+        if has_harness_session_trailer(&original) {
+            return Ok(());
+        }
+        let Some(session_id) = self.resolve_harness_session(now)? else {
+            return Ok(());
+        };
+        let updated = insert_harness_session_trailer(&original, &session_id)?;
+        if updated != original {
+            fs::write(message_file, updated)?;
+        }
+        Ok(())
+    }
+
+    pub fn checkpoint_post_commit(&self, actor: &str, now: i64) -> Result<CorrelateReport> {
+        let sessions = self.imported_session_candidates()?;
+        correlate_commits(
+            &self.checkpoint_store()?,
+            &self.project_path(),
+            &sessions,
+            Some("HEAD"),
+            1,
+            actor,
+            now,
+        )
+    }
+
+    pub fn checkpoint_export(
+        &self,
+        request: CheckpointExport,
+        now: i64,
+    ) -> Result<CheckpointExportOutput> {
+        let format = if request.format.trim().is_empty() {
+            "json".to_string()
+        } else {
+            request.format.trim().to_ascii_lowercase()
+        };
+        ensure!(
+            matches!(format.as_str(), "json" | "markdown"),
+            "format must be json or markdown"
+        );
+        let views = self.export_views(&request)?;
+        let packet = packet_from_views(views, request.include_proposed, now);
+        if format == "markdown" {
+            Ok(CheckpointExportOutput {
+                format,
+                markdown: Some(render_markdown(&packet)),
+                packet: None,
+            })
+        } else {
+            Ok(CheckpointExportOutput {
+                format,
+                packet: Some(packet),
+                markdown: None,
+            })
+        }
+    }
+
+    fn export_views(&self, request: &CheckpointExport) -> Result<Vec<CheckpointView>> {
+        let store = self.checkpoint_store()?;
+        let mut views = if let Some(id) = request.id.as_deref().filter(|value| !value.is_empty()) {
+            vec![store.show(id)?]
+        } else if let Some(commit) = request.commit.as_deref().filter(|value| !value.is_empty()) {
+            let sha =
+                resolve_sha(&self.project_path(), commit).unwrap_or_else(|| commit.to_string());
+            store.for_commit(&sha)?
+        } else if let Some(pr) = request.pr.as_deref().filter(|value| !value.is_empty()) {
+            store.for_pr(parse_pr(pr)?)?
+        } else {
+            store
+                .list_all()?
+                .into_iter()
+                .map(|item| store.show(&item.id))
+                .collect::<Result<Vec<_>>>()?
+        };
+        if request.id.is_some() {
+            if let Some(commit) = request.commit.as_deref().filter(|value| !value.is_empty()) {
+                let sha =
+                    resolve_sha(&self.project_path(), commit).unwrap_or_else(|| commit.to_string());
+                views.retain(|view| {
+                    view.commits
+                        .iter()
+                        .any(|item| item.commit_sha == sha || item.commit_sha.starts_with(&sha))
+                });
+            }
+            if let Some(pr) = request.pr.as_deref().filter(|value| !value.is_empty()) {
+                let number = parse_pr(pr)?;
+                views.retain(|view| {
+                    view.pull_requests
+                        .iter()
+                        .any(|item| item.pr_number == number)
+                });
+            }
+        } else if request.commit.is_some()
+            && let Some(pr) = request.pr.as_deref().filter(|value| !value.is_empty())
+        {
+            let number = parse_pr(pr)?;
+            views.retain(|view| {
+                view.pull_requests
+                    .iter()
+                    .any(|item| item.pr_number == number)
+            });
+        }
+        if let Some(branch) = request.branch.as_deref().filter(|value| !value.is_empty()) {
+            views.retain(|view| view.checkpoint.branch.as_deref() == Some(branch));
+        }
+        views.retain(|view| match view.checkpoint.review_status.as_str() {
+            "confirmed" => true,
+            "proposed" => request.include_proposed,
+            _ => false,
+        });
+        let limit = if request.limit == 0 {
+            20
+        } else {
+            request.limit.clamp(1, 100)
+        };
+        views.truncate(limit);
+        Ok(views)
+    }
+
+    fn resolve_harness_session(&self, now: i64) -> Result<Option<String>> {
+        for key in ["MEMORA_HARNESS_SESSION", "HARNESS_SESSION"] {
+            if let Ok(value) = std::env::var(key) {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    return Ok(Some(trimmed.to_string()));
+                }
+            }
+        }
+        let project = self.store.project().to_string();
+        let branch = memora_handoff::detect_branch(&self.project_path())
+            .ok()
+            .flatten();
+        let mut best: Option<(i64, String)> = None;
+        let store = self.checkpoint_store()?;
+        for checkpoint in store.list_all()? {
+            if checkpoint.review_status == "rejected" {
+                continue;
+            }
+            if let (Some(expected), Some(actual)) =
+                (branch.as_deref(), checkpoint.branch.as_deref())
+                && expected != actual
+            {
+                continue;
+            }
+            if let Some(cwd) = checkpoint.cwd.as_deref()
+                && cwd != project
+            {
+                continue;
+            }
+            let view = store.show(&checkpoint.id)?;
+            if view.slices.is_empty() {
+                consider_session(
+                    &mut best,
+                    &SessionCandidate {
+                        checkpoint_id: Some(checkpoint.id.clone()),
+                        session_id: checkpoint.id.clone(),
+                        started_at: Some(checkpoint.created_at),
+                        ended_at: Some(checkpoint.updated_at),
+                        cwd: checkpoint.cwd.clone(),
+                        files: Vec::new(),
+                        intent: checkpoint.intent.clone(),
+                        agent: None,
+                    },
+                    &project,
+                    now,
+                );
+                continue;
+            }
+            for slice in view.slices {
+                consider_session(
+                    &mut best,
+                    &SessionCandidate {
+                        checkpoint_id: Some(checkpoint.id.clone()),
+                        session_id: slice.session_id,
+                        started_at: slice.started_at.or(Some(checkpoint.created_at)),
+                        ended_at: slice.ended_at.or(Some(checkpoint.updated_at)),
+                        cwd: slice.cwd.clone().or(checkpoint.cwd.clone()),
+                        files: Vec::new(),
+                        intent: checkpoint.intent.clone(),
+                        agent: slice.agent,
+                    },
+                    &project,
+                    now,
+                );
+            }
+        }
+        for candidate in self.imported_session_candidates()? {
+            consider_session(&mut best, &candidate, &project, now);
+        }
+        Ok(best.map(|(_, session_id)| session_id))
     }
 
     fn draft_from_request(&self, request: CheckpointCreate, now: i64) -> Result<CheckpointDraft> {
@@ -454,6 +701,60 @@ fn push_change(changes: &mut Vec<CheckpointChange>, change: CheckpointChange) {
     }) {
         changes.push(change);
     }
+}
+
+fn consider_session(
+    best: &mut Option<(i64, String)>,
+    candidate: &SessionCandidate,
+    project: &str,
+    now: i64,
+) {
+    if !session_matches_worktree(candidate, project) {
+        return;
+    }
+    let stamp = candidate.ended_at.or(candidate.started_at).unwrap_or(0);
+    if stamp <= 0 || now.saturating_sub(stamp) > SESSION_RECENCY_SECS || stamp > now + 300 {
+        return;
+    }
+    match best {
+        Some((existing, _)) if *existing >= stamp => {}
+        _ => *best = Some((stamp, candidate.session_id.clone())),
+    }
+}
+
+fn session_matches_worktree(candidate: &SessionCandidate, project: &str) -> bool {
+    match candidate.cwd.as_deref() {
+        Some(cwd) => cwd == project || Path::new(cwd) == Path::new(project),
+        None => true,
+    }
+}
+
+fn parse_pr(value: &str) -> Result<i64> {
+    let trimmed = value.trim();
+    if let Ok(number) = trimmed.parse::<i64>() {
+        ensure!(number > 0, "pull request number must be positive");
+        return Ok(number);
+    }
+    if let Some(index) = trimmed.rfind("/pull/") {
+        let rest = &trimmed[index + 6..];
+        let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+        if let Ok(number) = digits.parse::<i64>() {
+            ensure!(number > 0, "pull request number must be positive");
+            return Ok(number);
+        }
+    }
+    let digits: String = trimmed
+        .rsplit(['/', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    let number: i64 = digits
+        .parse()
+        .map_err(|_| anyhow::anyhow!("pull request must be a number or URL"))?;
+    ensure!(number > 0, "pull request number must be positive");
+    Ok(number)
 }
 
 fn session_name(agent: &str, path: &str, position: &str) -> String {

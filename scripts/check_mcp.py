@@ -72,7 +72,7 @@ def run(binary, root, server=None):
         memory_tools = {"memory." + s for s in
                         ("list", "search", "recall", "explain", "store", "update", "supersede", "verify")}
         checkpoint_tools = {"checkpoint." + s for s in
-                            ("list", "show", "correlate", "for_commit", "for_pr", "record")}
+                            ("list", "show", "correlate", "for_commit", "for_pr", "record", "export")}
         assert names == memory_tools | handoff_tools | work_tools | checkpoint_tools
         seq = 2
 
@@ -225,6 +225,15 @@ def run(binary, root, server=None):
         assert shown["intent"] == "Keep checkpoint links proposed until review"
         assert str(root) not in json.dumps(shown)
         write_checkpoint("record", True, intent="Authorization: Bearer abc")
+        exported = read_checkpoint("export")
+        assert exported["schema_version"] == "memora.checkpoint.packet.v1"
+        assert exported["checkpoints"] == []
+        proposed = read_checkpoint("export", include_proposed=True)
+        assert proposed["checkpoints"][0]["id"] == recorded["id"]
+        assert str(root) not in json.dumps(proposed)
+        markdown = read_checkpoint("export", include_proposed=True, format="markdown")
+        assert markdown["format"] == "markdown"
+        assert "Keep checkpoint links proposed until review" in markdown["markdown"]
     finally:
         for proc in (writer, reader):
             proc.stdin.close()
