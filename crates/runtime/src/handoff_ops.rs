@@ -38,7 +38,10 @@ pub struct ResumeContextPack {
     pub artifact_refs: Vec<String>,
     pub workspace_status: memora_handoff::FreshnessStatus,
     pub memory_selected: Vec<i64>,
+    pub memory_bytes: usize,
+    pub memory_over_budget: Vec<i64>,
     pub budget_bytes: usize,
+    pub truncated: bool,
     pub warnings: Vec<String>,
 }
 
@@ -239,6 +242,14 @@ impl MemoraService {
             .as_ref()
             .map(|context| context.selected.clone())
             .unwrap_or_default();
+        let memory_bytes = memory_context
+            .as_ref()
+            .map(|context| context.bytes)
+            .unwrap_or_default();
+        let memory_over_budget = memory_context
+            .as_ref()
+            .map(|context| context.over_budget.clone())
+            .unwrap_or_default();
         let context_pack = ResumeContextPack {
             schema_version: "memora.handoff-context/v1",
             handoff_id: handoff.portable_id.clone(),
@@ -260,7 +271,10 @@ impl MemoraService {
             artifact_refs: handoff.artifact_refs.clone(),
             workspace_status: workspace.status,
             memory_selected,
+            memory_bytes,
+            memory_over_budget: memory_over_budget.clone(),
             budget_bytes: request.budget,
+            truncated: !memory_over_budget.is_empty(),
             warnings: {
                 let mut warnings = warnings;
                 if workspace.status != memora_handoff::FreshnessStatus::Aligned {
