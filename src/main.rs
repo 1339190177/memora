@@ -306,6 +306,109 @@ enum Command {
         #[arg(long)]
         code: bool,
     },
+    /// Create, transfer and resume structured session handoffs.
+    Handoff {
+        #[command(subcommand)]
+        action: Box<HandoffCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum HandoffCmd {
+    /// Create a project-scoped handoff from the current session.
+    Create(Box<HandoffCreate>),
+    /// List handoffs in the bound project.
+    List {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one handoff by local id, portable id, or idempotency key.
+    Show { id: String },
+    /// Export a portable envelope and write the Git handoff ref.
+    Export {
+        id: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Import a `.memora-handoff.json` envelope.
+    Import { path: PathBuf },
+    /// Push a handoff Git ref to a remote.
+    Push {
+        id: String,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+    },
+    /// Fetch handoff Git refs and import them idempotently.
+    Pull {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+    },
+    /// Accept a handoff and return the local resume pack.
+    Accept {
+        id: String,
+        #[arg(long, default_value = "local")]
+        actor: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long = "capability")]
+        capabilities: Vec<String>,
+    },
+    /// Mark an accepted handoff as consumed.
+    Consume {
+        id: String,
+        #[arg(long)]
+        session: String,
+    },
+    /// Cancel an open or accepted handoff.
+    Cancel { id: String },
+    /// Assemble a local resume context pack without changing status.
+    Resume { id: String },
+}
+
+#[derive(clap::Args)]
+struct HandoffCreate {
+    #[arg(long)]
+    source_session_id: String,
+    #[arg(long)]
+    source_agent_id: String,
+    #[arg(long)]
+    source_runtime: Option<String>,
+    #[arg(long)]
+    objective: String,
+    #[arg(long)]
+    summary: String,
+    #[arg(long = "decision")]
+    decisions: Vec<String>,
+    #[arg(long = "pending")]
+    pending_steps: Vec<String>,
+    #[arg(long = "blocker")]
+    blockers: Vec<String>,
+    #[arg(long = "file")]
+    changed_files: Vec<String>,
+    #[arg(long = "artifact")]
+    artifact_refs: Vec<String>,
+    #[arg(long = "allow-agent")]
+    allowed_agent_ids: Vec<String>,
+    #[arg(long = "require-capability")]
+    required_capabilities: Vec<String>,
+    #[arg(long, default_value_t = 0)]
+    source_sequence: i64,
+    #[arg(long)]
+    source_checkpoint: Option<String>,
+    #[arg(long)]
+    git_branch: Option<String>,
+    #[arg(long)]
+    base_commit: Option<String>,
+    #[arg(long)]
+    head_commit: Option<String>,
+    #[arg(long)]
+    idempotency_key: Option<String>,
+    #[arg(long)]
+    expires_at: Option<i64>,
 }
 fn now() -> i64 {
     SystemTime::now()
@@ -568,5 +671,84 @@ fn main() -> Result<()> {
         ),
         Command::Reindex => service.reindex(),
         Command::Mcp { agent, code } => mcp::serve_with_code(service.into(), agent, code),
+        Command::Handoff { action } => match *action {
+            HandoffCmd::Create(create) => {
+                let HandoffCreate {
+                    source_session_id,
+                    source_agent_id,
+                    source_runtime,
+                    objective,
+                    summary,
+                    decisions,
+                    pending_steps,
+                    blockers,
+                    changed_files,
+                    artifact_refs,
+                    allowed_agent_ids,
+                    required_capabilities,
+                    source_sequence,
+                    source_checkpoint,
+                    git_branch,
+                    base_commit,
+                    head_commit,
+                    idempotency_key,
+                    expires_at,
+                } = *create;
+                output(service.handoff_create(
+                    memora::handoff::HandoffDraft {
+                        source_session_id,
+                        source_agent_id,
+                        source_runtime,
+                        target: memora::handoff::TargetConstraints {
+                            allowed_agent_ids,
+                            required_capabilities,
+                        },
+                        objective,
+                        summary,
+                        decisions,
+                        pending_steps,
+                        blockers,
+                        changed_files,
+                        artifact_refs,
+                        source_sequence,
+                        source_checkpoint,
+                        git_branch,
+                        base_commit,
+                        head_commit,
+                        idempotency_key,
+                        expires_at,
+                    },
+                    t,
+                )?)
+            }
+            HandoffCmd::List { status, limit } => {
+                let status = status.as_deref().map(parse_handoff_status).transpose()?;
+                output(service.handoff_list(status, limit.min(100), t)?)
+            }
+            HandoffCmd::Show { id } => output(service.handoff_get(&id, t)?),
+            HandoffCmd::Export { id, out } => {
+                output(service.handoff_export(&id, out.as_deref(), t)?)
+            }
+            HandoffCmd::Import { path } => output(service.handoff_import_file(&path, t)?),
+            HandoffCmd::Push { id, remote } => output(service.handoff_push(&id, &remote, t)?),
+            HandoffCmd::Pull { id, remote } => {
+                output(service.handoff_pull(&remote, id.as_deref(), t)?)
+            }
+            HandoffCmd::Accept {
+                id,
+                actor,
+                session,
+                capabilities,
+            } => output(service.handoff_accept(&id, &actor, &session, &capabilities, t)?),
+            HandoffCmd::Consume { id, session } => {
+                output(service.handoff_consume(&id, &session, t)?)
+            }
+            HandoffCmd::Cancel { id } => output(service.handoff_cancel(&id, t)?),
+            HandoffCmd::Resume { id } => output(service.handoff_resume(&id, t)?),
+        },
     }
+}
+
+fn parse_handoff_status(value: &str) -> Result<memora::handoff::HandoffStatus> {
+    memora::handoff::HandoffStatus::parse(value)
 }
