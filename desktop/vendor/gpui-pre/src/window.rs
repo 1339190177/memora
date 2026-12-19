@@ -3743,6 +3743,17 @@ impl Window {
         }
     }
 
+    fn glass_content_mask(&self) -> ContentMask<ScaledPixels> {
+        let mask = if self.content_mask_stack.len() >= 2 {
+            self.content_mask_stack[self.content_mask_stack.len() - 2].clone()
+        } else {
+            self.content_mask()
+        };
+        ContentMask {
+            bounds: self.cover_bounds(mask.bounds),
+        }
+    }
+
     /// Call to prevent the default action of an event. Currently only used to prevent
     /// parent elements from becoming focused on mouse down.
     pub fn prevent_default(&mut self) {
@@ -5145,7 +5156,10 @@ impl Window {
             regular: regular.into(),
             dark: dark.into(),
             bounds: self.snap_bounds(bounds),
-            content_mask: self.snapped_content_mask(),
+            // The pane clips its children to its own box. Glassloom and
+            // liquid-rust draw the rim and the outer shadow past that box, so
+            // the glass keeps the ancestor clip and lets the shader own the edge.
+            content_mask: self.glass_content_mask(),
             corner_radius: corner_radius.scale(self.scale_factor()),
             scale: self.scale_factor(),
         };

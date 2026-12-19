@@ -276,7 +276,7 @@ fragment float4 glass_fragment(GlassVaryings in [[stage_in]],
   float cov = clamp(0.5 - d, 0.0, 1.0);
 
   bool regular = glass.regular != 0u;
-  float frost = (regular ? 4.0 : 2.0) * 0.5 * pt;
+  float frost = (regular ? 11.0 : 2.0) * 0.5 * pt;
   float bend = (regular ? 14.0 : 11.0) * pt;
   float depth = max((regular ? 16.0 : 14.0) * pt, 1.0);
   float refraction = regular ? 0.55 : 0.75;
@@ -311,7 +311,11 @@ fragment float4 glass_fragment(GlassVaryings in [[stage_in]],
     float edge_dark = 0.0;
     if (edge > 0.0 && d < 2.5 * pt) {
       float3 under = src.sample(samp, clamp(p / globals.viewport, float2(0.0), float2(1.0))).rgb;
-      float burn = edge * clamp(1.0 - d / (1.25 * pt), 0.0, 1.0);
+      // liquid-rust keeps this hairline at least one device pixel wide so the
+      // outer edge antialiases instead of breaking into a second outline.
+      float line_w = max(0.5 * pt, 1.0);
+      float ring = clamp((0.5 - (d - line_w)) - cov, 0.0, 1.0);
+      float burn = edge * (ring + clamp(1.0 - d / (1.25 * pt), 0.0, 1.0) * (1.0 - cov));
       float3 burnt = max(under - float3(burn), float3(0.0));
       float darkening = 1.0 - glass_luminance(glass_decode(burnt)) /
                                   max(glass_luminance(glass_decode(under)), 1e-4);
@@ -346,6 +350,11 @@ fragment float4 glass_fragment(GlassVaryings in [[stage_in]],
   float flip = mix(scheme_edge, 0.36, adapt);
   float lightness = smoothstep(flip - 0.06, flip + 0.06, bg);
   g = mix(glass_tone(g, dark_a, dark_b), glass_tone(g, light_a, light_b), lightness);
+  // Workbench panes need a calm ground for text. The rim still carries the bend.
+  if (regular) {
+    float3 veil = glass.dark != 0u ? float3(0.07, 0.11, 0.17) : float3(0.965, 0.978, 0.988);
+    g = mix(g, veil, glass.dark != 0u ? 0.50 : 0.62);
+  }
 
   float2 light = float2(0.34, -0.94);
   float facing = dot(n, light);

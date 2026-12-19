@@ -22,13 +22,13 @@ impl Studio {
         let p = self.palette();
         let welcome = self.projects.is_empty();
         let term = self.folder_filter.read(cx).value().to_lowercase();
-        let mut sidebar = theme::v(10.).w(px(268.)).flex_shrink_0().min_h(px(0.));
+        let mut sidebar = theme::v(10.).w_full().flex_1().min_h(px(0.));
         if !welcome {
             sidebar = sidebar
                 .child(
                     theme::h(6.)
                         .px(px(10.))
-                        .child(theme::heading("全部项目", 21., p))
+                        .child(theme::heading("全部项目", 21., p).flex_1().pl(px(28.)))
                         .child(
                             div()
                                 .text_size(px(15.))
@@ -64,7 +64,7 @@ impl Studio {
                         .id(format!("folder-{id}"))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(10.))
                         .px(px(10.))
                         .py(px(8.))
                         .rounded(px(theme::Radius::ROW))
@@ -80,7 +80,7 @@ impl Studio {
                                 this.open_project(id, None, cx);
                             }
                         }))
-                        .child(theme::icon("folder", p.accent_hex(), 16.))
+                        .child(theme::icon_slot("folder", p.accent_hex(), 16., 18.))
                         .child(
                             theme::v(2.)
                                 .flex_1()
@@ -88,7 +88,7 @@ impl Studio {
                                 .child(theme::heading(label, 14., p))
                                 .child(theme::muted(meta, p)),
                         )
-                        .child(theme::icon("right", p.soft_hex(), 14.)),
+                        .child(theme::icon_slot("right", p.soft_hex(), 14., 18.)),
                 );
             }
             sidebar = sidebar
@@ -102,8 +102,9 @@ impl Studio {
                 )
                 .child(
                     theme::h(6.)
-                        .px(px(12.))
-                        .child(theme::icon("lock", p.soft_hex(), 14.))
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .child(theme::icon_slot("lock", p.soft_hex(), 14., 18.))
                         .child(theme::muted("仅此设备", p)),
                 );
         }
@@ -118,7 +119,16 @@ impl Studio {
             .gap(px(18.))
             .max_w(px(1230.))
             .mx_auto()
-            .when(!welcome, |row| row.child(sidebar))
+            .when(!welcome, |row| {
+                row.child(
+                    theme::pane(false, p)
+                        .w(px(284.))
+                        .flex_shrink_0()
+                        .min_h(px(0.))
+                        .p(px(12.))
+                        .child(sidebar),
+                )
+            })
             .child(div().flex_1().min_w(px(0.)).min_h(px(0.)).child(feed))
             .into_any_element()
     }

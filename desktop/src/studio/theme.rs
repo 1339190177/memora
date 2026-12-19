@@ -31,6 +31,16 @@ impl Metric {
     pub const ICON: f32 = 16.;
 }
 
+/// Memory sidebar. Title, shelves, and actions share one icon column and one label column.
+pub struct Side;
+
+impl Side {
+    pub const PAD: f32 = 14.;
+    pub const GAP: f32 = 12.;
+    pub const SLOT: f32 = 22.;
+    pub const LABEL: f32 = Self::PAD + Self::SLOT + Self::GAP;
+}
+
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
@@ -85,10 +95,10 @@ impl Palette {
         self.c(0xf7fbfdf2, 0x101c2cf2)
     }
     pub fn canvas(self) -> Hsla {
-        self.c(0xf4f8fc18, 0x070f1880)
+        self.c(0xf4f8fcc8, 0x070f18d0)
     }
     pub fn bar(self) -> Hsla {
-        self.c(0xffffff2e, 0x00000028)
+        self.c(0xffffffc4, 0x0b1828c8)
     }
     pub fn bar_line(self) -> Hsla {
         self.c(0xffffff66, 0xffffff18)
@@ -222,11 +232,35 @@ pub fn stroke_icon(name: &str) -> Icon {
     Icon::default().data(icon_svg(name, "currentColor").as_bytes())
 }
 
+fn ink(color: &str) -> Hsla {
+    let hex = color.strip_prefix('#').unwrap_or(color);
+    let value = u32::from_str_radix(hex, 16).unwrap_or(0x142b45);
+    let packed = match hex.len() {
+        8 => value,
+        6 => (value << 8) | 0xff,
+        _ => 0x142b45ff,
+    };
+    rgba(packed).into()
+}
+
 pub fn icon(name: &str, color: &str, size: f32) -> AnyElement {
     svg()
         .data(icon_svg(name, color).as_bytes())
         .size(px(size))
+        .flex_shrink_0()
+        .text_color(ink(color))
         .into_any_element()
+}
+
+pub fn icon_slot(name: &str, color: &str, size: f32, slot: f32) -> Div {
+    div()
+        .w(px(slot))
+        .h(px(slot))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(name, color, size))
 }
 
 pub fn agent_mark(agent: &str, size: f32) -> Div {
@@ -285,7 +319,7 @@ pub fn button(
     kind: Btn,
     p: Palette,
 ) -> Stateful<Div> {
-    control(id, None, label, kind, p)
+    control(id, None, label, kind, p, Metric::ICON)
 }
 
 pub fn icon_button(
@@ -295,7 +329,22 @@ pub fn icon_button(
     kind: Btn,
     p: Palette,
 ) -> Stateful<Div> {
-    control(id, Some(symbol), label, kind, p)
+    control(id, Some(symbol), label, kind, p, Metric::ICON)
+}
+
+/// Full-width sidebar action. Icon and label share the shelf columns.
+pub fn side_button(
+    id: impl Into<ElementId>,
+    symbol: &str,
+    label: impl Into<String>,
+    kind: Btn,
+    p: Palette,
+) -> Stateful<Div> {
+    control(id, Some(symbol), label, kind, p, Side::SLOT)
+        .w_full()
+        .justify_start()
+        .px(px(Side::PAD))
+        .gap(px(Side::GAP))
 }
 
 fn control(
@@ -304,6 +353,7 @@ fn control(
     label: impl Into<String>,
     kind: Btn,
     p: Palette,
+    icon_slot_size: f32,
 ) -> Stateful<Div> {
     let label = label.into();
     let mut el = div()
@@ -329,14 +379,22 @@ fn control(
             .border_color(rgba(0xffffff55))
             .shadow(capsule(p)),
         Btn::Secondary => el
-            .bg(p.glass())
+            .bg(p.surface())
             .border(px(1.))
             .border_color(p.edge())
             .text_color(p.strong())
             .shadow(capsule(p)),
         Btn::Danger => el.text_color(p.danger()),
-        Btn::Quiet => el.text_color(p.strong()),
-        Btn::Ghost => el.text_color(p.muted()),
+        Btn::Quiet => el
+            .bg(p.glass())
+            .border(px(1.))
+            .border_color(p.line())
+            .text_color(p.strong()),
+        Btn::Ghost => el
+            .bg(p.glass())
+            .border(px(1.))
+            .border_color(p.line())
+            .text_color(p.text()),
     };
     let el = el.hover(move |style| {
         if matches!(kind, Btn::Ghost | Btn::Danger | Btn::Quiet) {
@@ -348,7 +406,7 @@ fn control(
                     p.ink()
                 })
         } else {
-            style
+            style.bg(p.hover())
         }
     });
     let color = if matches!(kind, Btn::Primary) {
@@ -357,7 +415,13 @@ fn control(
         p.strong_hex()
     };
     if let Some(symbol) = symbol {
-        el.child(icon(symbol, color, Metric::ICON)).child(label)
+        el.child(icon_slot(
+            symbol,
+            color,
+            Metric::ICON.min(icon_slot_size),
+            icon_slot_size,
+        ))
+        .child(label)
     } else {
         el.child(label)
     }
@@ -482,27 +546,30 @@ pub fn shelf_row(
         .id(id)
         .flex()
         .items_center()
-        .gap(px(12.))
-        .px(px(14.))
+        .gap(px(Side::GAP))
+        .px(px(Side::PAD))
         .py(px(12.))
         .rounded(px(Radius::CARD))
         .cursor_pointer()
+        .hover(move |style| style.bg(p.hover()))
         .text_size(px(15.))
-        .text_color(if on { p.strong() } else { p.muted() })
+        .text_color(if on { p.strong() } else { p.text() })
         .font_weight(if on {
             FontWeight::BOLD
         } else {
             FontWeight::NORMAL
+        })
+        .border_1()
+        .border_color(if on {
+            p.edge()
+        } else {
+            rgba(0x00000000).into()
         });
     if on {
-        row = row
-            .bg(p.glass())
-            .border_1()
-            .border_color(p.edge())
-            .shadow(capsule(p));
+        row = row.bg(p.surface()).shadow(capsule(p));
     }
     row = row
-        .child(icon(symbol, p.accent_hex(), 18.))
+        .child(icon_slot(symbol, p.accent_hex(), 18., Side::SLOT))
         .child(title.into());
     if let Some(count) = count {
         row = row
@@ -653,10 +720,10 @@ pub fn lights(dark: bool) -> Div {
         div()
             .absolute()
             .size(px(size))
-            .child(ring(if dark { 0x16 } else { 0x0e }, 1.))
-            .child(ring(if dark { 0x2a } else { 0x1c }, 0.74))
-            .child(ring(if dark { 0x44 } else { 0x30 }, 0.5))
-            .child(ring(if dark { 0x22 } else { 0x16 }, 0.3))
+            .child(ring(if dark { 0x10 } else { 0x08 }, 1.))
+            .child(ring(if dark { 0x18 } else { 0x10 }, 0.74))
+            .child(ring(if dark { 0x24 } else { 0x16 }, 0.5))
+            .child(ring(if dark { 0x14 } else { 0x0c }, 0.3))
     };
     div()
         .absolute()

@@ -82,48 +82,54 @@ impl Studio {
             self.busy || self.checking || chat_error.is_some() || self.model_status.is_null();
         let embed_blocked = self.busy || self.checking || !embed_ready;
         let sidebar = theme::v(12.)
-            .w(px(if narrow { 1000. } else { 220. }))
-            .flex_shrink_0()
+            .w_full()
+            .flex_1()
             .min_h(px(0.))
             .child(
                 div()
                     .id("back-home")
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(theme::Side::GAP))
+                    .px(px(theme::Side::PAD))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.go_home(cx)))
-                    .child(theme::icon("folder", p.accent_hex(), 24.))
+                    .child(theme::icon_slot(
+                        "folder",
+                        p.accent_hex(),
+                        22.,
+                        theme::Side::SLOT,
+                    ))
                     .child(theme::heading(label, 21., p).flex_1().line_clamp(1))
-                    .child(theme::icon("right", p.soft_hex(), 14.)),
+                    .child(theme::icon_slot(
+                        "right",
+                        p.soft_hex(),
+                        14.,
+                        theme::Side::SLOT,
+                    )),
             )
             .child(shelves)
             .child(div().flex_1())
             .when(!self.code_status.is_empty(), |column| {
                 column.child(
                     theme::muted(self.code_status.clone(), p)
-                        .px(px(8.))
+                        .pl(px(theme::Side::LABEL))
+                        .pr(px(4.))
                         .text_size(px(12.)),
                 )
             })
             .child(self.stats_line(&run, p))
             .child(
-                theme::icon_button("connections", "clock", "同步与接入", Btn::Ghost, p)
-                    .w_full()
-                    .justify_start()
+                theme::side_button("connections", "clock", "同步与接入", Btn::Ghost, p)
                     .on_click(cx.listener(|this, _, _, cx| this.open_connect(cx))),
             )
             .child(
-                theme::icon_button("model-settings", "filter", "模型设置", Btn::Ghost, p)
-                    .w_full()
-                    .justify_start()
+                theme::side_button("model-settings", "filter", "模型设置", Btn::Ghost, p)
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
             )
             .when(show_embed, |column| {
                 column.child(
-                    theme::icon_button("embed", "search", "更新向量索引", Btn::Ghost, p)
-                        .w_full()
-                        .justify_start()
+                    theme::side_button("embed", "search", "更新向量索引", Btn::Ghost, p)
                         .when(embed_blocked, |button| button.opacity(0.45))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !embed_blocked {
@@ -134,9 +140,7 @@ impl Studio {
             })
             .when(show_rescan, |column| {
                 column.child(
-                    theme::icon_button("rescan", "inbox", "更新项目记录", Btn::Ghost, p)
-                        .w_full()
-                        .justify_start()
+                    theme::side_button("rescan", "inbox", "更新项目记录", Btn::Ghost, p)
                         .when(self.busy, |button| button.opacity(0.45))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if !this.busy {
@@ -147,9 +151,7 @@ impl Studio {
             })
             .when(show_organize, |column| {
                 column.child(
-                    theme::icon_button("organize", "refresh", "重新整理", Btn::Secondary, p)
-                        .w_full()
-                        .justify_start()
+                    theme::side_button("organize", "refresh", "重新整理", Btn::Secondary, p)
                         .when(chat_blocked, |button| button.opacity(0.45))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !chat_blocked {
@@ -161,7 +163,8 @@ impl Studio {
             .child(
                 theme::muted(self.model_line(), p)
                     .w_full()
-                    .text_center()
+                    .pl(px(theme::Side::LABEL))
+                    .pr(px(4.))
                     .text_size(px(12.)),
             );
         let intro = self.brief["notes"]
@@ -198,7 +201,14 @@ impl Studio {
             .gap(px(16.))
             .max_w(px(1200.))
             .mx_auto()
-            .child(sidebar)
+            .child(
+                theme::pane(false, p)
+                    .w(px(if narrow { 1000. } else { 256. }))
+                    .flex_shrink_0()
+                    .min_h(px(0.))
+                    .p(px(12.))
+                    .child(sidebar),
+            )
             .child(
                 theme::pane(true, p)
                     .flex_1()
@@ -385,6 +395,8 @@ impl Studio {
             ),
             p,
         )
+        .pl(px(theme::Side::LABEL))
+        .pr(px(4.))
     }
 
     fn start_card(
