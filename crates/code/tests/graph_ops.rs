@@ -112,18 +112,14 @@ fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
     assert_eq!(health.flagged_files, 0);
     let capabilities = memora_code::CodeIndex::capabilities();
     assert!(capabilities.features.iter().any(|f| f == "symbols"));
-    assert!(
-        !capabilities
-            .relation_types
-            .iter()
-            .any(|kind| kind == "HANDLES_ROUTE")
-    );
     for kind in [
         "CALLS",
         "IMPORTS",
         "USES_TYPE",
         "IMPLEMENTS",
         "READS_FIELD",
+        "WRITES_FIELD",
+        "HANDLES_ROUTE",
         "TESTS",
     ] {
         assert!(
@@ -141,6 +137,10 @@ fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
         snapshot.contains("\"record_type\":\"relation\"")
             || snapshot.contains("\"record_type\": \"relation\"")
     );
+    assert!(
+        snapshot.contains("\"record_type\":\"summary\""),
+        "{snapshot}"
+    );
     let (info, changes) = index.commit_change("HEAD")?;
     assert_eq!(info.subject, "base");
     assert!(
@@ -151,6 +151,116 @@ fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
             .any(|c| c.kind == "added"),
         "root commit must report introduced symbols: {changes:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn committed_snapshot_uses_revision_graph_and_ignores_worktree_edits() -> Result<()> {
+    let (tmp, db) = project(&[("lib.rs", "fn committed() {}\n")])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("lib.rs"), "fn working_tree_only() {}\n")?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let snapshot = index.snapshot_revision_ndjson("HEAD")?;
+    assert!(
+        snapshot.contains("\"view\":\"committed_tree\""),
+        "{snapshot}"
+    );
+    assert!(snapshot.contains("committed"), "{snapshot}");
+    assert!(!snapshot.contains("working_tree_only"), "{snapshot}");
+    assert!(
+        snapshot.contains("\"record_type\":\"summary\""),
+        "{snapshot}"
+    );
+    Ok(())
+}
+
+#[test]
+fn committed_interactive_queries_use_the_revision_graph() -> Result<()> {
+    let (tmp, db) = project(&[("lib.rs", "fn callee() {}\nfn caller() { callee(); }\n")])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("lib.rs"), "fn working_tree_only() {}\n")?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+
+    let definition = index.def_revision("HEAD", "callee", None)?;
+    assert_eq!(definition.definitions.len(), 1);
+    assert_eq!(definition.definitions[0].path, "lib.rs");
+    assert_eq!(index.def("callee", None)?.definitions.len(), 0);
+
+    let explained = index.explain_revision("HEAD", "callee", None)?;
+    assert!(
+        explained
+            .callers
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "caller")
+    );
+
+    let neighbors = index.graph_neighbors_revision("HEAD", "callee", None, "CALLS", "in", 1)?;
+    assert!(
+        neighbors
+            .neighbors
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "caller")
+    );
+
+    let impact = index.impact_revision("HEAD", "callee", None, 1)?;
+    assert!(
+        impact
+            .callers
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "caller")
+    );
+    assert_eq!(impact.dependents_evidence, "committed_tree_graph");
+    Ok(())
+}
+
+#[test]
+fn snapshot_profiles_declare_and_filter_relation_families() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        "struct Item { value: i32 }\nfn callee() {}\nfn caller() { callee(); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+
+    let full = index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::Full)?;
+    let fast = index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::Fast)?;
+    let syntax =
+        index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::SyntaxOnly)?;
+
+    let full_header: serde_json::Value = serde_json::from_str(full.lines().next().unwrap())?;
+    let fast_header: serde_json::Value = serde_json::from_str(fast.lines().next().unwrap())?;
+    let syntax_header: serde_json::Value = serde_json::from_str(syntax.lines().next().unwrap())?;
+    assert_eq!(full_header["profile"], "full");
+    assert_eq!(fast_header["profile"], "fast");
+    assert_eq!(syntax_header["profile"], "syntax-only");
+    assert!(fast.contains("\"type\":\"CALLS\"") || fast.contains("\"type\": \"CALLS\""));
+    assert!(
+        !fast.contains("\"type\":\"READS_FIELD\"") && !fast.contains("\"type\": \"READS_FIELD\"")
+    );
+    assert!(
+        !syntax.contains("\"record_type\":\"relation\"")
+            && !syntax.contains("\"record_type\": \"relation\"")
+    );
+    assert!(
+        syntax.contains("\"record_type\":\"symbol\"")
+            || syntax.contains("\"record_type\": \"symbol\"")
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_exports_historical_file_cochange_edges() -> Result<()> {
+    let (tmp, db) = project(&[("a.rs", "fn a() {}\n"), ("b.rs", "fn b() {}\n")])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("a.rs"), "fn a() { 1; }\n")?;
+    fs::write(root.join("b.rs"), "fn b() { 1; }\n")?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "paired edit"]);
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let snapshot = index.snapshot_ndjson()?;
+    assert!(snapshot.contains("FILE_CHANGES_WITH"), "{snapshot}");
+    assert!(snapshot.contains("file:a.rs"), "{snapshot}");
+    assert!(snapshot.contains("file:b.rs"), "{snapshot}");
     Ok(())
 }
 
@@ -451,6 +561,12 @@ fn health_reports_an_unindexed_eligible_source_file() -> Result<()> {
     assert_eq!(health.unindexed_files, 1);
     assert!(health.flagged_files >= 1);
     assert_eq!(health.status, "degraded");
+    assert!(
+        health
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "W_INDEX_MISSING" && diagnostic.path == "extra.rs")
+    );
     Ok(())
 }
 

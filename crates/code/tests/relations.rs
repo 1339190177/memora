@@ -121,16 +121,274 @@ fn neighbors_accept_every_persisted_relation() -> Result<()> {
     let index = CodeIndex::new(&db, root.to_str().unwrap());
     for relation in [
         "CALLS",
+        "CONSTRUCTS",
+        "ASYNC_CALLS",
         "IMPORTS",
         "USES_TYPE",
+        "PARAM_TYPE",
+        "RETURNS_TYPE",
         "IMPLEMENTS",
+        "EXTENDS",
+        "INHERITS",
+        "OVERRIDES",
         "READS_FIELD",
+        "WRITES_FIELD",
+        "ACCESSES",
+        "DATA_FLOWS",
+        "HTTP_CALLS",
+        "SIMILAR_TO",
         "TESTS",
         "ALL",
     ] {
         let result = index.graph_neighbors("S", None, relation, "both", 1)?;
         assert_eq!(result.definitions.len(), 1, "{relation}");
     }
+    Ok(())
+}
+
+#[test]
+fn derives_bounded_similar_to_edges_from_exact_body_hashes() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("a.rs", "fn first() { let value = 1; let _ = value; }\n"),
+        ("b.rs", "fn second() { let value = 1; let _ = value; }\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert!(count_kind(&db, "SIMILAR_TO") >= 2);
+    let neighbors = index.graph_neighbors("first", None, "SIMILAR_TO", "out", 1)?;
+    assert!(
+        neighbors
+            .neighbors
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "second"),
+        "{neighbors:?}"
+    );
+    let revision = memora_code::RevisionGraph::from_sources(
+        "similar-revision",
+        &[
+            ("a.rs", "fn first() { let value = 1; let _ = value; }\n"),
+            ("b.rs", "fn second() { let value = 1; let _ = value; }\n"),
+        ],
+    )?;
+    assert!(
+        revision
+            .relations
+            .iter()
+            .any(|relation| relation.kind == "SIMILAR_TO"),
+        "revision graph omitted SIMILAR_TO"
+    );
+    Ok(())
+}
+
+#[test]
+fn empty_resource_files_have_no_chunks() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("Dockerfile", ""),
+        ("Chart.yaml", ""),
+        ("kustomization.yaml", ""),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let report = CodeIndex::new(&db, root.to_str().unwrap()).refresh()?;
+    assert_eq!((report.symbols, report.chunks), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn resource_chunks_survive_the_trigram_byte_limit() -> Result<()> {
+    let header = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: example\ndata:\n  value: ";
+    for bytes in [1099, 1100, 1101, 6143, 6144, 6145] {
+        let body = format!("{header}{}", "x".repeat(bytes - header.len()));
+        let (tmp, db) = project(&[("resource.yaml", &body)])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let report = index.refresh()?;
+        assert_eq!(report.symbols, 1);
+        assert_eq!(report.chunks > 1, bytes > 1100);
+        let mut stmt =
+            db.prepare("SELECT first_line,last_line,body FROM code_chunk ORDER BY id")?;
+        let mut rows = stmt.query([])?;
+        let mut restored = String::new();
+        let mut last = 1;
+        while let Some(row) = rows.next()? {
+            let first = row.get::<_, i64>(0)?;
+            let text = row.get::<_, String>(2)?;
+            assert!(text.chars().count() <= 1100);
+            if first != last {
+                assert_eq!(first, last + 1);
+                restored.push('\n');
+            }
+            restored.push_str(&text);
+            last = row.get(1)?;
+            assert_eq!(last, first + text.matches('\n').count() as i64);
+        }
+        assert_eq!(restored, body);
+        assert_eq!(index.refresh()?.updated, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn resource_chunks_keep_unicode_lines_redacted_and_searchable() -> Result<()> {
+    let value = "🌲".repeat(2201);
+    let body = format!(
+        "services:\n  api:\n    environment:\n      - VALUE={value}\n      - password=hiddenfixture\n    image: searchable_tail_image\n"
+    );
+    let (tmp, db) = project(&[("compose.yaml", &body)])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let mut stmt = db.prepare("SELECT first_line,last_line,body FROM code_chunk ORDER BY id")?;
+    let mut rows = stmt.query([])?;
+    let mut trees = 0;
+    let mut redacted = false;
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(2)?;
+        assert!(text.len() <= 4400);
+        assert!(!text.contains("hiddenfixture"));
+        redacted |= text.contains("[redacted]");
+        if text.contains('🌲') {
+            assert!(row.get::<_, i64>(0)? <= 4 && row.get::<_, i64>(1)? >= 4);
+            trees += text.matches('🌲').count();
+        }
+    }
+    assert_eq!(trees, 2201);
+    assert!(redacted);
+    let result = index.search("\"searchable_tail_image\"", 4, false, &[])?;
+    let hit = &result.hits[0];
+    assert_eq!(hit.location.name, "compose.service.api");
+    assert_eq!(hit.location.start, 2);
+    assert!(hit.snippet.contains("searchable_tail_image"));
+    assert!(!hit.snippet.contains("hiddenfixture"));
+    Ok(())
+}
+
+#[test]
+fn indexes_iac_resources_and_resolves_cross_file_dependencies() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "infra/main.tf",
+            r#"resource "aws_s3_bucket" "data" {
+  bucket = "example"
+}
+
+resource "aws_iam_role" "writer" {
+  depends_on = [aws_s3_bucket.data]
+}
+"#,
+        ),
+        (
+            "deploy/k8s.yaml",
+            r#"apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          envFrom:
+            - configMapRef:
+                name: app-config
+"#,
+        ),
+        (
+            "compose.yaml",
+            "services:\n  api:\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n",
+        ),
+        (
+            "Dockerfile",
+            "FROM rust:1.85 AS build\nWORKDIR /src\nCOPY . .\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    let resources: i64 = db.query_row(
+        "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.project=? AND s.kind='resource'",
+        [root.to_str().unwrap()],
+        |row| row.get(0),
+    )?;
+    assert!(resources >= 5, "resource symbols missing: {resources}");
+
+    let terraform_target: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         WHERE r.kind='RESOURCE_DEPENDS_ON' AND s.name='writer'
+           AND r.target IS NOT NULL AND r.resolution='resource_resolved'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(terraform_target, 1, "Terraform dependency was not resolved");
+
+    let kubernetes = index.graph_neighbors(
+        "app",
+        Some("deploy/k8s.yaml"),
+        "RESOURCE_DEPENDS_ON",
+        "out",
+        1,
+    )?;
+    assert!(
+        kubernetes
+            .neighbors
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "app-config"),
+        "Kubernetes dependency missing: {kubernetes:?}"
+    );
+
+    let compose =
+        index.graph_neighbors("api", Some("compose.yaml"), "RESOURCE_DEPENDS_ON", "out", 1)?;
+    assert!(
+        compose
+            .neighbors
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "db"),
+        "Compose dependency missing: {compose:?}"
+    );
+
+    let snapshot = index.snapshot_ndjson()?;
+    assert!(snapshot.contains("terraform.resource.aws_s3_bucket.data"));
+    assert!(snapshot.contains("dockerfile:Dockerfile"));
+    let capabilities = memora_code::CodeIndex::capabilities();
+    assert!(
+        capabilities
+            .inventory_only_languages
+            .iter()
+            .any(|language| language == "terraform")
+    );
+    assert!(
+        capabilities
+            .features
+            .iter()
+            .any(|feature| feature == "iac_resources")
+    );
+
+    let revision = memora_code::RevisionGraph::from_sources(
+        "iac-revision",
+        &[
+            (
+                "main.tf",
+                "resource \"aws_s3_bucket\" \"data\" {}\nresource \"aws_iam_role\" \"writer\" { depends_on = [aws_s3_bucket.data] }\n",
+            ),
+            (
+                "k8s.yaml",
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app-config\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  template:\n    spec:\n      containers:\n        - name: app\n          envFrom:\n            - configMapRef:\n                name: app-config\n",
+            ),
+        ],
+    )?;
+    assert!(revision.symbols.iter().any(|symbol| symbol.name == "app"));
+    assert!(revision.relations.iter().any(|relation| {
+        relation.kind == "RESOURCE_DEPENDS_ON"
+            && relation.resolution == "resource_resolved"
+            && relation.to_id.contains("app-config")
+    }));
     Ok(())
 }
 
@@ -302,13 +560,23 @@ fn test_hold() { hold(Vec::new()); }
         hold.neighbors.iter().any(|n| n.symbol.name == "FileChange"),
         "{hold:?}"
     );
-    let writes: i64 = db.query_row(
+    let reads_from_write: i64 = db.query_row(
         "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
          WHERE r.kind='READS_FIELD' AND s.name='write' AND r.name='path'",
         [],
         |r| r.get(0),
     )?;
-    assert_eq!(writes, 0, "assignment LHS should not count as READS_FIELD");
+    assert_eq!(
+        reads_from_write, 0,
+        "assignment LHS should not count as READS_FIELD"
+    );
+    let writes: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         WHERE r.kind='WRITES_FIELD' AND s.name='write' AND r.name='path'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(writes >= 1, "field write missing");
     let reads: i64 = db.query_row(
         "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
          WHERE r.kind='READS_FIELD' AND s.name='read' AND r.name='path'",
@@ -324,5 +592,204 @@ fn test_hold() { hold(Vec::new()); }
         )?;
         assert_eq!(is_test, 0, "{name} misclassified as a test");
     }
+    Ok(())
+}
+
+#[test]
+fn emits_construct_async_type_inheritance_access_and_override_edges() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "service.ts",
+        r#"
+interface Input { value: string }
+class Output { value = "" }
+class Base {
+    run(value: Input): Output { return new Output(); }
+}
+class Child extends Base {
+    async run(value: Input): Promise<Output> {
+        const result = new Output();
+        await load(result);
+        result.value = value.value;
+        return result;
+    }
+}
+function caller(value: Input): Output {
+    const child = new Child();
+    return child.run(value);
+}
+async function load(value: Output): Promise<Output> { return value; }
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for kind in [
+        "CONSTRUCTS",
+        "ASYNC_CALLS",
+        "PARAM_TYPE",
+        "RETURNS_TYPE",
+        "EXTENDS",
+        "OVERRIDES",
+        "ACCESSES",
+        "DATA_FLOWS",
+    ] {
+        assert!(count_kind(&db, kind) >= 1, "{kind} edge missing");
+    }
+    let snapshot = index.snapshot_ndjson()?;
+    for kind in [
+        "CONSTRUCTS",
+        "ASYNC_CALLS",
+        "PARAM_TYPE",
+        "RETURNS_TYPE",
+        "EXTENDS",
+        "OVERRIDES",
+        "ACCESSES",
+        "DATA_FLOWS",
+    ] {
+        assert!(snapshot.contains(kind), "{kind} absent from snapshot");
+    }
+    let revision = memora_code::RevisionGraph::from_sources(
+        "test-revision",
+        &[(
+            "service.ts",
+            r#"
+interface Input { value: string }
+class Output {}
+class Base {
+    run(value: Input): Output { return new Output(); }
+}
+class Child extends Base {
+    run(value: Input): Output { return new Output(); }
+}
+"#,
+        )],
+    )?;
+    assert!(
+        revision
+            .relations
+            .iter()
+            .any(|relation| relation.kind == "OVERRIDES"),
+        "committed revision graph omitted OVERRIDES: {:?}",
+        revision.relations
+    );
+    Ok(())
+}
+
+#[test]
+fn emits_http_call_edges_with_external_targets() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "client.js",
+        "// serde marker keeps the narrow request extractor active\nfunction send(value) { rpc(\"save\", value); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert!(
+        count_kind(&db, "HTTP_CALLS") >= 1,
+        "HTTP_CALLS edge missing"
+    );
+    let snapshot = index.snapshot_ndjson()?;
+    assert!(snapshot.contains("external:http:save"), "{snapshot}");
+    Ok(())
+}
+
+#[test]
+fn emits_service_boundary_and_event_edges_with_external_targets() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "boundaries.ts",
+        r#"
+@tool("search")
+function searchTool() { return "ok"; }
+
+@GrpcMethod("Greeter", "SayHello")
+function sayHello() { return "ok"; }
+
+function publish(bus: any) {
+    bus.emit("order.created", {});
+    bus.on("order.created", handle);
+    configure("DATABASE_URL");
+    dependsOn("redis");
+}
+
+const router = {
+    list: publicProcedure.query(() => "ok"),
+};
+
+const viewer = gql`query Viewer { viewer { id } }`;
+function handle() {}
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for kind in [
+        "EMITS",
+        "LISTENS_ON",
+        "HANDLES_TOOL",
+        "HANDLES_GRPC",
+        "HANDLES_GRAPHQL",
+        "HANDLES_TRPC",
+        "CONFIGURES",
+        "RESOURCE_DEPENDS_ON",
+    ] {
+        assert!(count_kind(&db, kind) >= 1, "{kind} edge missing");
+    }
+    let snapshot = index.snapshot_ndjson()?;
+    for external in [
+        "external:channel:order.created",
+        "external:tool:search",
+        "external:grpc:Greeter",
+        "external:graphql:query Viewer",
+        "external:trpc:query list",
+        "external:config:DATABASE_URL",
+        "external:resource:redis",
+    ] {
+        assert!(
+            snapshot.contains(external),
+            "{external} absent from snapshot\n{snapshot}"
+        );
+    }
+    let revision = memora_code::RevisionGraph::from_sources(
+        "boundary-revision",
+        &[(
+            "boundaries.ts",
+            r#"
+@tool("search")
+function searchTool() { return "ok"; }
+function publish(bus: any) {
+    bus.emit("order.created", {});
+    bus.on("order.created", handle);
+}
+const router = { list: publicProcedure.query(() => "ok") };
+const viewer = gql`query Viewer { viewer { id } }`;
+function handle() {}
+"#,
+        )],
+    )?;
+    for kind in [
+        "EMITS",
+        "LISTENS_ON",
+        "HANDLES_TOOL",
+        "HANDLES_GRAPHQL",
+        "HANDLES_TRPC",
+    ] {
+        assert!(
+            revision
+                .relations
+                .iter()
+                .any(|relation| relation.kind == kind),
+            "revision graph omitted {kind}: {:?}",
+            revision.relations
+        );
+    }
+    assert!(
+        revision
+            .relations
+            .iter()
+            .any(|relation| relation.to_id == "external:channel:order.created"),
+        "revision graph omitted channel external"
+    );
     Ok(())
 }

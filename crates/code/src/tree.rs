@@ -29,6 +29,16 @@ fn git(root: &Path) -> Command {
 /// hits. Git normally keeps tracked files even if an ignore rule now matches.
 /// Explicitly subtract those, including force-added files. No untracked reads.
 pub(super) fn visible(root: &Path, manifests: bool) -> Result<Option<(Vec<String>, usize)>> {
+    list_visible(root, |path| {
+        TrackedTree::supports(path)
+            || manifests && (path.ends_with("Cargo.toml") || path.ends_with("go.mod"))
+    })
+}
+
+pub(super) fn list_visible(
+    root: &Path,
+    accept: impl Fn(&Path) -> bool,
+) -> Result<Option<(Vec<String>, usize)>> {
     let list = |extra: &[&str]| {
         git(root)
             .args(["ls-files", "--cached", "-z", "--deduplicate"])
@@ -65,10 +75,7 @@ pub(super) fn visible(root: &Path, manifests: bool) -> Result<Option<(Vec<String
             skipped += 1;
             continue;
         }
-        if !(TrackedTree::supports(Path::new(path))
-            || manifests
-                && (Path::new(path).ends_with("Cargo.toml") || Path::new(path).ends_with("go.mod")))
-        {
+        if !accept(Path::new(path)) {
             continue;
         }
         if ignored.contains(bytes) {
@@ -162,7 +169,7 @@ impl FileChecks {
 
 impl TrackedTree {
     pub fn supports(path: &Path) -> bool {
-        parse::grammar(path).is_some() || text_file(path)
+        parse::supports(path) || text_file(path)
     }
 
     pub fn read(project: &str) -> Result<Self> {
@@ -260,7 +267,7 @@ pub(super) struct ParsedFile {
 pub(super) fn text_file(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
-        Some("md" | "mdx" | "markdown" | "sql")
+        Some("md" | "mdx" | "markdown")
     )
 }
 

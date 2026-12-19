@@ -4,7 +4,7 @@ use crate::{
     diff::{self, RiskScore},
     git::GitRepo,
     provenance::{self, Provenance},
-    query::{Neighbor, SymbolCard},
+    query::{Neighbor, SymbolCard, revision_lookup, revision_neighbors},
 };
 use anyhow::Result;
 use rusqlite::params;
@@ -13,6 +13,9 @@ use serde::Serialize;
 #[derive(Clone, Debug, Serialize)]
 pub struct ImpactReport {
     pub query: String,
+    pub view: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     pub definitions: Vec<SymbolCard>,
     pub depth: usize,
     pub callers: Vec<Neighbor>,
@@ -23,6 +26,7 @@ pub struct ImpactReport {
     pub type_consumers: Vec<Neighbor>,
     pub implementors: Vec<Neighbor>,
     pub field_readers: Vec<Neighbor>,
+    pub field_writers: Vec<Neighbor>,
     pub type_uses: Vec<Neighbor>,
     pub siblings: Vec<SymbolCard>,
     pub cochange: Vec<CochangeHit>,
@@ -55,6 +59,8 @@ impl CodeIndex<'_> {
         let definitions = self.lookup(name, file)?;
         let mut report = ImpactReport {
             query: name.into(),
+            view: "working_tree".into(),
+            revision: None,
             definitions: definitions.clone(),
             depth,
             callers: Vec::new(),
@@ -65,6 +71,7 @@ impl CodeIndex<'_> {
             type_consumers: Vec::new(),
             implementors: Vec::new(),
             field_readers: Vec::new(),
+            field_writers: Vec::new(),
             type_uses: Vec::new(),
             siblings: Vec::new(),
             cochange: Vec::new(),
@@ -97,6 +104,9 @@ impl CodeIndex<'_> {
             .neighbors;
         report.field_readers = self
             .graph_neighbors(name, file, "READS_FIELD", "in", 1)?
+            .neighbors;
+        report.field_writers = self
+            .graph_neighbors(name, file, "WRITES_FIELD", "in", 1)?
             .neighbors;
         let mut tests = report
             .callers
@@ -174,6 +184,9 @@ impl CodeIndex<'_> {
         if !report.type_consumers.is_empty() {
             factors.push(format!("{} type consumers", report.type_consumers.len()));
         }
+        if !report.field_writers.is_empty() {
+            factors.push(format!("{} field writers", report.field_writers.len()));
+        }
         if !report.cochange.is_empty() {
             factors.push(format!(
                 "{} files historically change with {}",
@@ -186,6 +199,190 @@ impl CodeIndex<'_> {
         }
         report.risk = RiskScore {
             level: if score >= 8 || !report.routes.is_empty() && report.dependents_count >= 2 {
+                "high".into()
+            } else if score >= 3 {
+                "medium".into()
+            } else {
+                "low".into()
+            },
+            score,
+            factors,
+        };
+        Ok(report)
+    }
+
+    /// Compute impact against a committed revision without consulting the
+    /// mutable working-tree index.
+    pub fn impact_revision(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+        depth: usize,
+    ) -> Result<ImpactReport> {
+        let graph = self.load_revision(revision)?;
+        let depth = if depth == 0 { 2 } else { depth.min(4) };
+        let definitions = revision_lookup(&graph, name, file)?;
+        let mut report = ImpactReport {
+            query: name.into(),
+            view: "committed_tree".into(),
+            revision: Some(graph.rev.clone()),
+            definitions: definitions.clone(),
+            depth,
+            callers: Vec::new(),
+            callees: Vec::new(),
+            importers: Vec::new(),
+            routes: Vec::new(),
+            tests: Vec::new(),
+            type_consumers: Vec::new(),
+            implementors: Vec::new(),
+            field_readers: Vec::new(),
+            field_writers: Vec::new(),
+            type_uses: Vec::new(),
+            siblings: Vec::new(),
+            cochange: Vec::new(),
+            dependents_count: 0,
+            dependents_evidence: "committed_tree_graph".into(),
+            provenance: Provenance::Ambiguous,
+            confidence: 0.0,
+            risk: diff::score_risk(&[]),
+        };
+        if definitions.len() != 1 {
+            return Ok(report);
+        }
+        let symbol = &definitions[0];
+        report.callers = revision_neighbors(&graph, &symbol.id, "in", "CALLS", depth);
+        report.callees = revision_neighbors(&graph, &symbol.id, "out", "CALLS", depth);
+        report.type_uses = revision_neighbors(&graph, &symbol.id, "out", "USES_TYPE", 1);
+        report.type_consumers = revision_neighbors(&graph, &symbol.id, "in", "USES_TYPE", depth);
+        report.implementors = revision_neighbors(&graph, &symbol.id, "in", "IMPLEMENTS", 1);
+        report.field_readers = revision_neighbors(&graph, &symbol.id, "in", "READS_FIELD", 1);
+        report.field_writers = revision_neighbors(&graph, &symbol.id, "in", "WRITES_FIELD", 1);
+        report.tests = report
+            .callers
+            .iter()
+            .filter(|neighbor| neighbor.symbol.is_test)
+            .map(|neighbor| neighbor.symbol.clone())
+            .collect();
+        for neighbor in revision_neighbors(&graph, &symbol.id, "in", "TESTS", 1) {
+            if !report
+                .tests
+                .iter()
+                .any(|test| test.id == neighbor.symbol.id)
+            {
+                report.tests.push(neighbor.symbol);
+            }
+        }
+        report.siblings = graph
+            .symbols
+            .iter()
+            .filter(|candidate| candidate.path == symbol.path && candidate.id != symbol.id)
+            .map(crate::query::revision_card)
+            .take(32)
+            .collect();
+        for relation in &graph.relations {
+            if relation.from_id != symbol.id || relation.kind != "HANDLES_ROUTE" {
+                continue;
+            }
+            if let Some(route) = relation.to_id.strip_prefix("external:route:") {
+                report.routes.push(RouteHit {
+                    path: symbol.path.clone(),
+                    name: symbol.qualified.clone(),
+                    route: route.to_owned(),
+                    provenance: relation.provenance,
+                });
+            }
+        }
+        for relation in &graph.relations {
+            if relation.kind != "IMPORTS" || relation.to_id != format!("file:{}", symbol.path) {
+                continue;
+            }
+            let Some(path) = relation.from_id.strip_prefix("file:") else {
+                continue;
+            };
+            if !report
+                .importers
+                .iter()
+                .any(|existing| existing.path == path)
+            {
+                report.importers.push(SymbolCard {
+                    id: relation.from_id.clone(),
+                    path: path.to_owned(),
+                    name: path.to_owned(),
+                    qualified: path.to_owned(),
+                    kind: "file".into(),
+                    start: 1,
+                    end: 1,
+                    signature: String::new(),
+                    is_test: false,
+                    snippet: String::new(),
+                });
+            }
+        }
+        if let Ok(repo) = GitRepo::open(self.project)
+            && let Ok(pairs) = repo.cochange(&graph.rev, &symbol.path, 128)
+        {
+            report.cochange = pairs
+                .into_iter()
+                .map(|(path, count)| CochangeHit {
+                    path,
+                    count,
+                    provenance: provenance::cochange(),
+                })
+                .collect();
+        }
+        report.dependents_count = report.callers.len() + report.importers.len();
+        let extracted = report
+            .callers
+            .iter()
+            .filter(|neighbor| neighbor.provenance == Provenance::Extracted)
+            .count();
+        report.provenance = if report.callers.is_empty() || extracted * 2 >= report.callers.len() {
+            Provenance::Extracted
+        } else {
+            Provenance::Inferred
+        };
+        report.confidence = if report.callers.is_empty() {
+            1.0
+        } else {
+            extracted as f64 / report.callers.len() as f64
+        };
+        let mut factors = Vec::new();
+        let mut score = report.dependents_count as u32;
+        if !report.routes.is_empty() {
+            score += 4;
+            factors.push(format!(
+                "{} HTTP routes reach this symbol",
+                report.routes.len()
+            ));
+        }
+        if !report.tests.is_empty() {
+            factors.push(format!("{} tests call this symbol", report.tests.len()));
+        }
+        if report.dependents_count > 0 {
+            factors.push(format!(
+                "{} committed-tree dependents (callers + importers)",
+                report.dependents_count
+            ));
+        }
+        if !report.type_consumers.is_empty() {
+            factors.push(format!("{} type consumers", report.type_consumers.len()));
+        }
+        if !report.field_writers.is_empty() {
+            factors.push(format!("{} field writers", report.field_writers.len()));
+        }
+        if !report.cochange.is_empty() {
+            factors.push(format!(
+                "{} files historically change with {}",
+                report.cochange.len(),
+                symbol.path
+            ));
+        }
+        if factors.is_empty() {
+            factors.push("no resolved dependents".into());
+        }
+        report.risk = RiskScore {
+            level: if score >= 8 || (!report.routes.is_empty() && report.dependents_count >= 2) {
                 "high".into()
             } else if score >= 3 {
                 "medium".into()

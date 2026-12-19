@@ -1,10 +1,14 @@
+mod behavior;
 mod bilingual;
 mod dispatch;
 mod documents;
 mod expand;
 mod first;
+mod focus;
+mod frames;
 #[cfg(feature = "local-model")]
 mod frontier;
+mod heading;
 mod importers;
 mod language;
 mod literal;
@@ -15,7 +19,9 @@ pub use matrix::VectorCache;
 mod recall;
 #[cfg(feature = "local-model")]
 mod refine;
+mod related;
 mod routing;
+mod source;
 mod substring;
 use super::{CodeIndex, digest, read};
 use anyhow::{Result, ensure};
@@ -89,7 +95,11 @@ pub struct Results {
     #[serde(skip)]
     project: String,
     #[serde(skip)]
-    checked: HashMap<String, Option<String>>,
+    pub(super) checked: HashMap<String, Option<String>>,
+    #[serde(skip)]
+    pub(super) scored_symbols: Vec<i64>,
+    #[serde(skip)]
+    pub(super) ranked_symbols: Vec<i64>,
 }
 
 /// A reference found in a local message, not proof the code is unchanged since that message.
@@ -176,6 +186,8 @@ fn query(task: &str) -> String {
 
 #[derive(Default)]
 struct Candidate {
+    file: Option<i64>,
+    focus: f32,
     score: f32,
     link_score: f32,
     route_score: f32,
@@ -222,6 +234,8 @@ type Pending<'a> = std::thread::ScopedJoinHandle<'a, Result<memora_model::Unit>>
 
 #[cfg(feature = "local-model")]
 fn prompt(task: &str) -> String {
+    let compact = focus::Focus::parse(task).map(|f| f.dense());
+    let task = compact.as_deref().unwrap_or(task);
     format!(
         "Instruct: Given a programming question, retrieve the source code that implements the requested behavior.\nQuery: {task}"
     )
@@ -337,8 +351,13 @@ impl CodeIndex<'_> {
             unit
         };
         let mut briefs = 0;
-        if automatic && let Some(n) = self.cache.and_then(|cache| cache.scan(self, &q, scores)) {
-            briefs = n;
+        let matrix_used = automatic
+            && self
+                .cache
+                .and_then(|cache| cache.scan(self, &q, scores))
+                .inspect(|&n| briefs = n)
+                .is_some();
+        if matrix_used {
             // Explicit full vectors without a content fingerprint stay local
             // to the project and are never put in the shared matrix.
             stmt = self.db.prepare(manual)?;
@@ -373,9 +392,17 @@ impl CodeIndex<'_> {
                     .collect::<Result<Vec<_>>>()?,
                 None => embedding::encode(&embedding::client(5), port, &texts)?,
             };
-            // Action and anchor similarities stay on the full vector set, including
-            // rows served from the resident matrix for the primary query.
-            let mut extra_stmt = self.db.prepare(&sql)?;
+            // Action and anchor similarities stay on the full vector set. When the
+            // resident matrix already holds that set, score it in memory and only
+            // stream the project-local manual vectors that the matrix excludes.
+            let action = has_action.then(|| &extras[0]);
+            let anchor = has_anchor.then(|| &extras[usize::from(has_action)]);
+            let matrix_scored = matrix_used
+                && self
+                    .cache
+                    .is_some_and(|cache| cache.score_goals(self, action, anchor, scores).is_some());
+            let extra_sql = if matrix_scored { manual } else { sql.as_str() };
+            let mut extra_stmt = self.db.prepare(extra_sql)?;
             let mut extra_rows = extra_stmt.query(args)?;
             while let Some(r) = extra_rows.next()? {
                 let blob = r.get_ref(1)?.as_blob()?;
@@ -431,7 +458,14 @@ impl CodeIndex<'_> {
             .take(12)
             .map(|s| s.to_ascii_lowercase())
             .collect::<BTreeSet<_>>();
-        if tokens.is_empty() {
+        let mut stems = BTreeSet::new();
+        if !scores.values().any(|c| c.exact)
+            && let Some(focus) = focus::Focus::parse(task)
+        {
+            focus.retrieve(self, scores)?;
+            stems = focus.stems();
+        }
+        if tokens.is_empty() && stems.is_empty() {
             return Ok(());
         }
         // Tokens are ASCII. Probe a case-insensitive name index rather than
@@ -450,19 +484,32 @@ impl CodeIndex<'_> {
             c.identifier = Some(name);
             c.identifier_score = 1.25;
         }
-        // File names only boost existing candidates, never introduce all
-        // definitions from a potentially very large file.
+        // Reuse the file scan for heading terms. Include a bounded number
+        // of definitions even if the original body drowned out the heading.
         let mut files = self
             .db
-            .prepare_cached("SELECT id,path FROM code_file WHERE project=?")?;
+            .prepare_cached("SELECT id,path FROM code_file WHERE project=? ORDER BY path")?;
         let mut defs = self.db.prepare_cached("SELECT id FROM code_symbol WHERE file=? AND kind IN ('function','type','enum','interface','macro')")?;
+        let mut seeds = self
+            .db
+            .prepare_cached("SELECT id FROM code_symbol WHERE file=? ORDER BY id LIMIT 8")?;
         let mut rows = files.query([self.project])?;
+        let mut budget = 8;
         while let Some(row) = rows.next()? {
-            if let Some(stem) = Path::new(row.get_ref(1)?.as_str()?)
+            let Some(stem) = Path::new(row.get_ref(1)?.as_str()?)
                 .file_stem()
                 .and_then(|s| s.to_str())
-                && tokens.contains(&stem.to_ascii_lowercase())
-            {
+            else {
+                continue;
+            };
+            let lower = stem.to_ascii_lowercase();
+            if budget > 0 && stems.contains(&lower) {
+                budget -= 1;
+                for id in seeds.query_map([row.get::<_, i64>(0)?], |r| r.get::<_, i64>(0))? {
+                    scores.entry(id?).or_default().focus += 1.5;
+                }
+            }
+            if tokens.contains(&lower) {
                 for id in defs.query_map([row.get::<_, i64>(0)?], |r| r.get::<_, i64>(0))? {
                     if let Some(c) = scores.get_mut(&id?)
                         && c.identifier_score != 1.25
@@ -637,12 +684,8 @@ impl CodeIndex<'_> {
             timer.record("search.lookup", lookup.label(), 1, 0);
             if !q.is_empty() {
                 // Full definitions and individual passages have separate rankings.
-                let mut symbols = self.db.prepare_cached(self.definition_sql(lookup))?;
-                for (i, id) in symbols
-                    .query_map(params![self.project, q], |r| r.get::<_, i64>(0))?
-                    .enumerate()
-                {
-                    scores.entry(id?).or_default().lexical = Some(i + 1);
+                for (i, id) in self.definition_ids(lookup, &q)?.into_iter().enumerate() {
+                    scores.entry(id).or_default().lexical = Some(i + 1);
                 }
             }
             timer.lap("search.definitions", scores.len());
@@ -793,9 +836,23 @@ impl CodeIndex<'_> {
             .map(|(&id, c)| (c.score + c.link_score.max(c.route_score), id))
             .collect::<Vec<_>>();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let scored_symbols = if self.trace_ranks {
+            ranked.iter().map(|&(_, id)| id).collect()
+        } else {
+            Vec::new()
+        };
         let mut preferred = None;
+        let mut behavior = None;
         if self.expand {
-            self.diversify_shortlist(&mut ranked, &scores, &mut verified)?;
+            let compare = prose
+                && semantic
+                && !scores.values().any(|c| c.named)
+                && !matches!(intent, Intent::Callers | Intent::Impact)
+                && goal.anchor.is_none();
+            self.diversify_shortlist(&mut ranked, &scores, &mut verified, compare.then_some(task))?;
+            if compare && matches!(intent, Intent::General | Intent::Implementation) {
+                behavior = self.prefer_behavior(task, &mut ranked, &mut verified)?;
+            }
             if goal.anchor.is_some() {
                 if let Some((seed, target)) = self.test_callee(&mut scores, &mut verified)? {
                     preferred = Some((target, "test_callee"));
@@ -831,6 +888,40 @@ impl CodeIndex<'_> {
                 }
             }
         }
+        // A quoted type or a strong passage can outweigh the soft path bonus.
+        // Keep the best definition from the requested file first. The ordinary
+        // result loop still rejects hidden and stale definitions.
+        if prose
+            && preferred.is_none()
+            && let Some(&(_, id)) = ranked.iter().find(|(_, id)| scores[id].named)
+        {
+            first::promote(&mut ranked, id);
+        }
+        // Keep explicit file requests, hints and promoted call pairs together.
+        if prose && preferred.is_none() && !scores.values().any(|c| c.named) {
+            if self.expand {
+                self.traceback(task, &mut ranked, &mut scores, &mut verified)?;
+            }
+            if self.expand && !matches!(intent, Intent::Callers | Intent::Impact) {
+                self.heading_types(task, &mut ranked, &mut scores, &mut verified)?;
+            }
+            if self.expand
+                && limit > 1
+                && matches!(intent, Intent::General | Intent::Implementation)
+            {
+                self.pair_declaration(&mut ranked, &mut scores, &mut verified)?;
+                if limit >= 4 {
+                    self.related_implementation(task, &mut ranked, &mut scores, &mut verified)?;
+                }
+            }
+            recall::reserve_files(&mut ranked, &scores, limit);
+            if self.expand
+                && limit >= 5
+                && self.shared_type(task, &mut ranked, &mut scores, &mut verified)?
+            {
+                recall::reserve_files(&mut ranked, &scores, limit);
+            }
+        }
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
             FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=? AND s.id=?",
@@ -857,6 +948,11 @@ impl CodeIndex<'_> {
         let mut refs = Vec::new();
         let root = Path::new(self.project);
         let mut hits = Vec::new();
+        let ranked_symbols = if self.trace_ranks {
+            ranked.iter().map(|&(_, id)| id).collect()
+        } else {
+            Vec::new()
+        };
         for (_, id) in ranked {
             let mut rows = stmt.query(params![self.project, id])?;
             let Some(row) = rows.next()? else { continue };
@@ -950,6 +1046,7 @@ impl CodeIndex<'_> {
                 expanded_from: c.via.take(),
                 imported_from: c.imported_from.take(),
                 implementation_basis: preferred
+                    .or(behavior.map(|id| (id, "behavior")))
                     .filter(|(target, _)| *target == id)
                     .map(|(_, basis)| basis),
                 identifier: c.identifier.take(),
@@ -987,6 +1084,16 @@ impl CodeIndex<'_> {
         if !scores.values().any(|c| c.exact) {
             self.add_documents(task, limit, &mut verified, &mut hits)?;
         }
+        if self.expand
+            && prose
+            && preferred.is_none()
+            && !scores.values().any(|c| c.named)
+            && matches!(intent, Intent::General | Intent::Implementation)
+            && let Some(hit) = self.default_assignment(task, &mut verified)?
+        {
+            hits.insert(0, hit);
+            hits.truncate(limit);
+        }
         let mut stale = verified
             .checked
             .iter()
@@ -1003,6 +1110,8 @@ impl CodeIndex<'_> {
             stale,
             project: self.project.to_owned(),
             checked: verified.checked,
+            scored_symbols,
+            ranked_symbols,
         })
     }
 }
@@ -1111,7 +1220,7 @@ impl CodeIndex<'_> {
             return Ok(false);
         }
         let current = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v7:%')",
+            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v8:%')",
             [self.project],
             |r| r.get::<_, bool>(0),
         )?;

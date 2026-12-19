@@ -15,6 +15,10 @@ pub enum Client {
     Cursor,
 }
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 impl Client {
     fn target(self) -> (&'static str, &'static str) {
         match self {
@@ -47,7 +51,53 @@ impl Client {
         Ok(text + "\n")
     }
 
-    pub(crate) fn setup(self, library: &Library, project: &str, install: bool) -> Result<Value> {
+    fn hook_snippet(self, executable: &str, project: &str, db: &str) -> Result<Value> {
+        let pre = format!(
+            "{} --project {} --db {} hook pre-edit",
+            shell_quote(executable),
+            shell_quote(project),
+            shell_quote(db)
+        );
+        let post = format!(
+            "{} --project {} --db {} hook post-failure",
+            shell_quote(executable),
+            shell_quote(project),
+            shell_quote(db)
+        );
+        Ok(match self {
+            Self::Claude => json!({
+                "hooks": {
+                    "PreToolUse": [{
+                        "matcher": "Edit|Write",
+                        "hooks": [{"type": "command", "command": pre}]
+                    }],
+                    "PostToolUseFailure": [{
+                        "hooks": [{"type": "command", "command": post}]
+                    }]
+                }
+            }),
+            Self::Codex => json!({
+                "hooks": {
+                    "pre_edit": pre,
+                    "post_failure": post
+                }
+            }),
+            Self::Cursor => json!({
+                "hooks": {
+                    "pre_edit": pre,
+                    "post_failure": post
+                }
+            }),
+        })
+    }
+
+    pub(crate) fn setup(
+        self,
+        library: &Library,
+        project: &str,
+        install: bool,
+        hooks: bool,
+    ) -> Result<Value> {
         let (agent, relative) = self.target();
         let root = Path::new(project);
         ensure!(
@@ -94,7 +144,16 @@ impl Client {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(json!({"file":relative,"config":text,"state":state,"last_call":last_call}))
+        let mut payload =
+            json!({"file":relative,"config":text,"state":state,"last_call":last_call});
+        if hooks {
+            payload["hook_config"] = self.hook_snippet(
+                executable.to_str().context("无效的程序路径")?,
+                project,
+                db.to_str().context("无效的数据库路径")?,
+            )?;
+        }
+        Ok(payload)
     }
 }
 
@@ -112,10 +171,10 @@ fn configuration_is_project_scoped_and_preserves_existing_files() -> Result<()> 
     )?;
     for client in [Client::Codex, Client::Claude, Client::Cursor] {
         let (name, relative) = client.target();
-        let preview = client.setup(&lib, &project, false)?;
+        let preview = client.setup(&lib, &project, false, false)?;
         assert_eq!(preview["state"], "missing");
         assert!(!root.join(relative).exists());
-        let installed = client.setup(&lib, &project, true)?;
+        let installed = client.setup(&lib, &project, true, false)?;
         assert_eq!(installed["state"], "matching");
         let text = fs::read_to_string(root.join(relative))?;
         assert_eq!(preview["config"], text);
@@ -125,8 +184,13 @@ fn configuration_is_project_scoped_and_preserves_existing_files() -> Result<()> 
             assert_eq!(json["mcpServers"]["memora"]["args"][1], project);
         }
         fs::write(root.join(relative), "private settings")?;
-        assert!(client.setup(&lib, &project, true).is_err());
-        let info = client.setup(&lib, &project, false)?;
+        assert!(client.setup(&lib, &project, true, false).is_err());
+        let info = client.setup(&lib, &project, false, false)?;
+        let hooked = client.setup(&lib, &project, false, true)?;
+        assert!(hooked["hook_config"]["hooks"].is_object());
+        let snippet = hooked["hook_config"].to_string();
+        assert!(snippet.contains('\''), "{snippet}");
+        assert_eq!(info["state"], "existing");
         assert_eq!(info["state"], "existing");
         assert!(!info.to_string().contains("private settings"));
         assert_eq!(fs::read_to_string(root.join(relative))?, "private settings");

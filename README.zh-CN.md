@@ -152,6 +152,10 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 ## MCP 与库接入
 
+每次连接首轮列出三个常用工具和 `tool.search`。默认是 `memory.search`、`memory.recall`、`memory.store`，启用 `--code` 后换成 `code.search`、`code.context`、`code.read`。
+
+向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或英文关键词，每页最多返回八份工具定义。用 `next_offset` 作为下次的 `offset` 翻页。新发现的工具在当前连接内保持可见，服务端会发送 `notifications/tools/list_changed`。已知名称的客户端仍能直接调用已启用的工具。搜索不会开启代码访问。
+
 给各客户端配置相同的绝对项目目录、相同的本地数据库和不同的 `--agent` 标签。stdio 进程不会主动扫描。示例参数用实际绝对路径替换。
 
 ```json
@@ -168,6 +172,8 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 Rust 宿主可以单独使用 [memora-memory](crates/memory) 做采集和审核，或用 [memora-context](crates/context) 的 `ContextEngine::for_store(&store)` 做任务召回与历史查询。应用编排走 [memora-runtime](crates/runtime) 的 `MemoraService`。这些 crate 默认都不依赖 UI 或模型服务。见[架构说明](docs/architecture.md)和[上下文测试](tests/context.rs)。
 
 云端或远端 Agent 可通过 `memora handoff export/push` 把结构化交接单写到 `refs/memora/handoffs/<id>` 或 `.memora-handoff.json`。本地执行 `memora handoff pull/import` 后，用 `resume` 查看工作区漂移并生成接手 brief。MCP 对应工具为 `session_handoff.*`。同一项目内的 WorkItem 交接使用 `memora handoff prepare|get|claim|context|complete` 和 MCP `handoff.*`。详见 [memora-handoff](crates/handoff)。
+
+要对齐 Cursor Continue On，先用 `memora session-convert` 把 Claude Code、Codex、Cursor、Pi、Omnigent 或 Orca 的 transcript 转成 `memora.session/v1`，再用 `memora continue --on local|worktree|bundle` 落到当前检出、隔离 worktree 或可移植包。MCP 对应 `session.convert` 与 `session.continue`，只接受内联 JSONL。格式见 [session JSONL](docs/session-jsonl.md)。
 
 Rust 消费方可用 `cargo add memora --path ../memora --no-default-features` 跳过 CLI、MCP 与 Web 依赖。`Center::open(db_path, project_dir)` 与 `MemoraService::open(db_path, project_dir)` 绑定项目。调用时传入 Unix 秒，示例见 [生命周期测试](tests/lifecycle.rs)。桌面端进程内调用 `MemoraService` 与 `WorkbenchHandle`，命令入口见 `desktop/src/studio/client.rs`。在浏览器打开当前会话时，仍使用回环工作台 URL。
 
@@ -252,7 +258,9 @@ Rust 方法会参考局部类型标注、构造调用、参数和字段推断接
 
 工作台向量就绪后可试用扩展的模块召回，运行 `memora code "草稿的来源在哪里检查" --modules --limit 12`。每个命中的 `purpose` 包含从源码抽取的名称、注释、调用词或主题词。查询会参考文件与上级目录的语义，补充项目内的相关词。`--modules --lexical` 只加用途词项检索及标识符匹配。扩展模式在 [Pero 和 Entrix 的盲测](eval/modules/README.md)中降低了文件首位命中数，默认关闭。
 
-`--history` 会显示未审核的本地会话和引用位置，可用 `memora session <occurrence>` 复核。默认 MCP 只提供记忆工具。显式启动 `memora --project . mcp --code` 后，客户端可通过 `code.search` 读取绑定项目的源码片段，可能将它们转发给模型服务。该工具不返回会话历史。需要所有正文的向量时，可显式运行 `memora code-index --embed`。它沿用独立的全量索引路径。会话向量仍需手动运行 `memora embed --history`。
+启用 `memora mcp --code` 后，可用 `code.context` 在字节预算内获取关联文件、签名和位置，再用 `code.read` 按需读取经校验的源码区间。详见[代码导航与检索诊断](docs/code-navigation.md)。
+
+`--history` 会显示未审核的本地会话和引用位置，可用 `memora session <occurrence>` 复核。默认 MCP 不开放代码工具。显式启动 `memora --project . mcp --code` 后，客户端可通过 `code.search` 读取绑定项目的源码片段，可能将它们转发给模型服务。该工具不返回会话历史。需要所有正文的向量时，可显式运行 `memora code-index --embed`。它沿用独立的全量索引路径。会话向量仍需手动运行 `memora embed --history`。
 
 查找实际实现时，`implementation_basis` 会标出首位选择所依据的命令路径、测试调用的方法或与问题动作匹配的被调用方。语义查询可以分别编码测试描述和目标行为。可用 `--no-expand` 关闭这些图排序规则。
 

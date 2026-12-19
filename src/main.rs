@@ -2,6 +2,8 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use memora::mcp;
 use memora::{Kind, MemoraService, Proposal, Review, State};
+#[cfg(feature = "p2p")]
+mod p2p_cli;
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum KindArg {
@@ -11,6 +13,7 @@ enum KindArg {
     Decision,
     Preference,
     Constraint,
+    ClosedNegative,
 }
 
 impl From<KindArg> for Kind {
@@ -22,6 +25,7 @@ impl From<KindArg> for Kind {
             KindArg::Decision => Self::Decision,
             KindArg::Preference => Self::Preference,
             KindArg::Constraint => Self::Constraint,
+            KindArg::ClosedNegative => Self::ClosedNegative,
         }
     }
 }
@@ -65,6 +69,24 @@ enum RerankMode {
     Jev,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ProfileArg {
+    Full,
+    Fast,
+    #[value(name = "syntax-only")]
+    SyntaxOnly,
+}
+
+impl From<ProfileArg> for memora::code::IndexProfile {
+    fn from(value: ProfileArg) -> Self {
+        match value {
+            ProfileArg::Full => Self::Full,
+            ProfileArg::Fast => Self::Fast,
+            ProfileArg::SyntaxOnly => Self::SyntaxOnly,
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(
     version,
@@ -87,12 +109,18 @@ enum CodeGraph {
         symbol: String,
         #[arg(long)]
         file: Option<String>,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// Explain a symbol with its callers and callees.
     Explain {
         symbol: String,
         #[arg(long)]
         file: Option<String>,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// List callers or callees of one symbol.
     Neighbors {
@@ -105,6 +133,9 @@ enum CodeGraph {
         direction: String,
         #[arg(long, default_value_t = 1)]
         depth: usize,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// Blast radius for changing one symbol.
     Impact {
@@ -113,6 +144,9 @@ enum CodeGraph {
         file: Option<String>,
         #[arg(long, default_value_t = 2)]
         depth: usize,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// Entity-level semantic diff for a commit against its first parent.
     Commit { rev: String },
@@ -124,11 +158,22 @@ enum CodeGraph {
         head: String,
     },
     /// Export the working-tree graph as NDJSON.
-    Snapshot,
+    Snapshot {
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
+        #[arg(long, value_enum, default_value = "full")]
+        profile: ProfileArg,
+    },
     /// Export symbol records as NDJSON.
     Symbols {
         #[arg(long)]
         file: Option<String>,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
+        #[arg(long, value_enum, default_value = "full")]
+        profile: ProfileArg,
     },
     /// Export relation records as NDJSON.
     Edges {
@@ -138,11 +183,18 @@ enum CodeGraph {
         to: Option<String>,
         #[arg(long)]
         relation: Option<String>,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
+        #[arg(long, value_enum, default_value = "full")]
+        profile: ProfileArg,
     },
     /// Report working-tree index coverage.
     Health,
     /// Report supported languages, relations, and graph features.
     Capabilities,
+    /// Chronological semantic history for one symbol.
+    History { symbol: String },
 }
 
 #[derive(Subcommand)]
@@ -168,6 +220,9 @@ enum Command {
     Sources,
     /// Index tracked source files in the current Git working tree.
     CodeIndex {
+        /// Merge definition and passage FTS segments across this database.
+        #[arg(long)]
+        optimize: bool,
         /// Also compute vectors with the configured local embedding model.
         #[arg(long)]
         embed: bool,
@@ -329,10 +384,95 @@ enum Command {
         #[command(subcommand)]
         action: Box<HandoffCmd>,
     },
+    /// Convert a native agent transcript into the universal session JSONL.
+    SessionConvert {
+        /// Native or universal session JSONL path.
+        from: PathBuf,
+        #[arg(long, default_value = "auto")]
+        provider: String,
+        #[arg(long, default_value = "universal")]
+        to: String,
+        /// Drop absolute workspace paths from the converted session.
+        #[arg(long)]
+        portable: bool,
+    },
+    /// Continue a conversation on this checkout, a worktree, or a portable bundle.
+    Continue {
+        /// Native or universal session JSONL path.
+        #[arg(long)]
+        from: PathBuf,
+        #[arg(long, default_value = "auto")]
+        provider: String,
+        /// local, worktree, or bundle. cloud is accepted as bundle.
+        #[arg(long, default_value = "local")]
+        on: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        branch: Option<String>,
+        /// fail, stash, or keep when a local checkout is dirty.
+        #[arg(long, default_value = "fail")]
+        dirty: String,
+        /// Copy uncommitted changes into a new worktree.
+        #[arg(long)]
+        include_uncommitted: bool,
+    },
+    /// Record, correlate and review native work checkpoints.
+    Checkpoint {
+        #[command(subcommand)]
+        action: CheckpointCmd,
+    },
+    /// Verify evidence hashes, code loci, and store integrity.
+    Verify,
+    /// Bind an optional code locus to a memory record.
+    Locus {
+        id: i64,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        stable_id: Option<String>,
+        #[arg(long)]
+        symbol: Option<String>,
+        #[arg(long)]
+        body_hash: Option<String>,
+        #[arg(long)]
+        file_digest: Option<String>,
+        #[arg(long)]
+        signature: Option<String>,
+    },
+    /// Silent harness hooks for coding agents.
+    Hook {
+        #[command(subcommand)]
+        action: HookCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum HookCmd {
+    /// Return approved memories relevant to an upcoming edit.
+    PreEdit,
+    /// Return approved failure-related memories after a command fails.
+    PostFailure,
 }
 
 #[derive(Subcommand)]
 enum KnowledgeCmd {
+    /// Preview indexed Rust operation facts and domain candidates. Only --stage writes model proposals.
+    Discover {
+        /// Project-relative directory or file. Defaults to the whole project.
+        #[arg(long, default_value = "")]
+        scope: String,
+        /// Opt into local model inference over extracted facts only.
+        #[arg(long)]
+        llm_port: Option<u16>,
+        #[arg(long, requires = "llm_port", default_value = "")]
+        model: String,
+        /// Maximum model calls. Static output always covers the entire scope.
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+        #[arg(long, requires = "llm_port")]
+        stage: bool,
+    },
     /// Extract Domain IR from docs, crates, memories, and indexed symbols.
     Build,
     /// Search eligible Domain IR nodes.
@@ -355,6 +495,108 @@ enum KnowledgeCmd {
     },
     /// Review a node or relation. Local only.
     Review { id: String, action: String },
+}
+
+#[derive(Subcommand)]
+enum CheckpointCmd {
+    /// Create a native checkpoint from intent, sessions, files, commits and PRs.
+    Create {
+        intent: String,
+        #[arg(long)]
+        work_item: Option<String>,
+        #[arg(long = "session")]
+        sessions: Vec<String>,
+        #[arg(long = "commit")]
+        commits: Vec<String>,
+        #[arg(long = "pr")]
+        pull_requests: Vec<i64>,
+        #[arg(long = "validation")]
+        validations: Vec<String>,
+        #[arg(long = "file")]
+        files: Vec<String>,
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long)]
+        started: Option<i64>,
+        #[arg(long)]
+        ended: Option<i64>,
+    },
+    /// Correlate recent commits with checkpoints and imported sessions.
+    Correlate {
+        #[arg(long)]
+        range: Option<String>,
+        #[arg(long, default_value_t = 32)]
+        limit: usize,
+    },
+    /// List native checkpoints in the bound project.
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one checkpoint graph.
+    Show { id: String },
+    /// Find checkpoints linked to a commit SHA.
+    ForCommit { sha: String },
+    /// Find checkpoints linked to a pull request number.
+    ForPr { number: i64 },
+    /// Find checkpoints that changed a symbol.
+    ForSymbol { symbol: String },
+    /// Confirm or reject a proposed checkpoint and its links.
+    Review {
+        id: String,
+        #[arg(long, conflicts_with = "reject")]
+        approve: bool,
+        #[arg(long, conflicts_with = "approve")]
+        reject: bool,
+    },
+    /// Import Entire checkpoints from local Git refs without writing Git objects.
+    ImportEntire,
+    /// Print a Memora-Checkpoint trailer for opt-in commit hooks.
+    Trailer { id: String },
+    /// Install, inspect or run optional Git capture hooks.
+    Hook {
+        #[command(subcommand)]
+        action: CheckpointHookCmd,
+    },
+    /// Export a portable evidence packet for confirmed checkpoints.
+    Export {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        commit: Option<String>,
+        #[arg(long)]
+        pr: Option<String>,
+        #[arg(long)]
+        branch: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        include_proposed: bool,
+        #[arg(long, default_value = "json")]
+        format: String,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CheckpointHookCmd {
+    /// Install managed prepare-commit-msg, commit-msg and post-commit hooks.
+    Install,
+    /// Remove only the Memora-managed hook block.
+    Uninstall,
+    /// Show the resolved hooks path and installation state.
+    Status,
+    /// Insert a Harness-Session trailer. Never fails a commit.
+    PrepareCommitMsg {
+        message_file: PathBuf,
+        source: Option<String>,
+        commit: Option<String>,
+    },
+    /// Insert a Harness-Session trailer after the user message exists.
+    CommitMsg { message_file: PathBuf },
+    /// Correlate only the newly created HEAD commit. Never fails a commit.
+    PostCommit,
 }
 
 #[derive(Subcommand)]
@@ -410,7 +652,20 @@ enum HandoffCmd {
     /// Cancel an open or accepted handoff.
     Cancel { id: String },
     /// Assemble a local resume context pack without changing status.
-    Resume { id: String },
+    Resume {
+        id: String,
+        /// Land the workspace before resume: local, worktree, or bundle.
+        #[arg(long)]
+        on: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        branch: Option<String>,
+        #[arg(long, default_value = "fail")]
+        dirty: String,
+        #[arg(long)]
+        include_uncommitted: bool,
+    },
     /// Prepare a WorkItem handoff and persist an immutable Context Pack.
     Prepare {
         #[arg(long)]
@@ -492,6 +747,12 @@ enum HandoffCmd {
         #[arg(long, default_value = "local")]
         actor: String,
     },
+    /// Optional iroh P2P handoff and collaborative session commands.
+    #[cfg(feature = "p2p")]
+    P2p {
+        #[command(subcommand)]
+        action: p2p_cli::P2pCmd,
+    },
 }
 
 #[derive(clap::Args)]
@@ -545,6 +806,60 @@ fn output(data: impl serde::Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&data)?);
     Ok(())
 }
+fn env_harness_session() -> Option<String> {
+    for key in ["MEMORA_HARNESS_SESSION", "HARNESS_SESSION"] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+fn insert_env_trailer(
+    message_file: &std::path::Path,
+    source: Option<&str>,
+    session: &str,
+) -> Result<()> {
+    if memora::handoff::skip_commit_source(source)
+        || memora::handoff::skip_commit_msg(std::path::Path::new("."))
+        || session.trim().is_empty()
+        || session.trim().eq_ignore_ascii_case("native")
+    {
+        return Ok(());
+    }
+    let original = std::fs::read_to_string(message_file)?;
+    if memora::handoff::has_harness_session_trailer(&original)
+        || !memora::handoff::commit_message_has_user_content(&original)
+    {
+        return Ok(());
+    }
+    let updated = memora::handoff::insert_harness_session_trailer(&original, session)?;
+    if updated != original {
+        std::fs::write(message_file, updated)?;
+    }
+    Ok(())
+}
+fn write_export(
+    exported: memora::runtime::CheckpointExportOutput,
+    destination: Option<&std::path::Path>,
+) -> Result<()> {
+    let body = if exported.format == "markdown" {
+        exported.markdown.unwrap_or_default()
+    } else {
+        serde_json::to_string_pretty(&exported.packet)?
+    };
+    if let Some(path) = destination {
+        std::fs::write(path, body)?;
+    } else {
+        print!("{body}");
+        if !body.ends_with('\n') {
+            println!();
+        }
+    }
+    Ok(())
+}
 fn main() -> Result<()> {
     let args = Args::parse();
     let home = args.home.or_else(std::env::home_dir).context("no home")?;
@@ -580,6 +895,76 @@ fn main() -> Result<()> {
         app.run();
         return Ok(());
     }
+    if let Command::Hook { action } = &args.command {
+        let stdin = memora::runtime::read_hook_stdin();
+        let project = args.project.clone().unwrap_or_else(|| PathBuf::from("."));
+        if let Ok(service) = MemoraService::open(&db, project) {
+            let output_hook = match action {
+                HookCmd::PreEdit => service.hook_pre_edit(&stdin, now()),
+                HookCmd::PostFailure => service.hook_post_failure(&stdin, now()),
+            };
+            if !output_hook.text.is_empty() {
+                println!("{}", output_hook.text);
+            }
+        }
+        return Ok(());
+    }
+    if let Command::Checkpoint {
+        action:
+            CheckpointCmd::Hook {
+                action:
+                    CheckpointHookCmd::PrepareCommitMsg {
+                        message_file,
+                        source,
+                        ..
+                    },
+            },
+    } = &args.command
+    {
+        if db.exists() {
+            let project = args.project.clone().unwrap_or_else(|| PathBuf::from("."));
+            if let Ok(service) = MemoraService::open(&db, project) {
+                let _ =
+                    service.checkpoint_prepare_commit_msg(message_file, source.as_deref(), now());
+            }
+        } else if let Some(session) = env_harness_session() {
+            let _ = insert_env_trailer(message_file, source.as_deref(), &session);
+        }
+        return Ok(());
+    }
+    if let Command::Checkpoint {
+        action:
+            CheckpointCmd::Hook {
+                action: CheckpointHookCmd::CommitMsg { message_file },
+            },
+    } = &args.command
+    {
+        if db.exists() {
+            let project = args.project.clone().unwrap_or_else(|| PathBuf::from("."));
+            if let Ok(service) = MemoraService::open(&db, project) {
+                let _ = service.checkpoint_commit_msg(message_file, now());
+            }
+        } else if let Some(session) = env_harness_session()
+            && !memora::handoff::skip_commit_msg(std::path::Path::new("."))
+        {
+            let _ = insert_env_trailer(message_file, None, &session);
+        }
+        return Ok(());
+    }
+    if let Command::Checkpoint {
+        action: CheckpointCmd::Hook {
+            action: CheckpointHookCmd::PostCommit,
+        },
+    } = &args.command
+    {
+        if db.exists() {
+            let project = args.project.clone().unwrap_or_else(|| PathBuf::from("."));
+            if let Ok(service) = MemoraService::open(&db, project) {
+                let _ = service.checkpoint_post_commit("hook", now());
+            }
+        }
+        return Ok(());
+    }
     let mut service = MemoraService::open(&db, args.project.unwrap_or_else(|| PathBuf::from(".")))?;
     let t = now();
     match args.command {
@@ -598,10 +983,14 @@ fn main() -> Result<()> {
             std::thread::sleep(Duration::from_secs(seconds));
         },
         Command::CodeDeps { path } => output(service.engine().code_index().dependencies(&path)?),
-        Command::CodeIndex { embed } => {
+        Command::CodeIndex { embed, optimize } => {
             let engine = service.engine();
             let index = engine.code_index();
-            let mut report = index.refresh()?;
+            let mut report = if optimize {
+                index.refresh_and_optimize()?
+            } else {
+                index.refresh()?
+            };
             if embed {
                 report.embedded = index.embed()?;
             }
@@ -621,11 +1010,23 @@ fn main() -> Result<()> {
         } => {
             if let Some(graph) = graph {
                 return match graph {
-                    CodeGraph::Def { symbol, file } => {
-                        output(service.code_def(&symbol, file.as_deref())?)
+                    CodeGraph::Def { symbol, file, head } => {
+                        let result = match head {
+                            Some(revision) => {
+                                service.code_def_head(&revision, &symbol, file.as_deref())?
+                            }
+                            None => service.code_def(&symbol, file.as_deref())?,
+                        };
+                        output(result)
                     }
-                    CodeGraph::Explain { symbol, file } => {
-                        output(service.code_explain(&symbol, file.as_deref())?)
+                    CodeGraph::Explain { symbol, file, head } => {
+                        let result = match head {
+                            Some(revision) => {
+                                service.code_explain_head(&revision, &symbol, file.as_deref())?
+                            }
+                            None => service.code_explain(&symbol, file.as_deref())?,
+                        };
+                        output(result)
                     }
                     CodeGraph::Neighbors {
                         symbol,
@@ -633,41 +1034,103 @@ fn main() -> Result<()> {
                         relation,
                         direction,
                         depth,
-                    } => output(service.code_neighbors(
-                        &symbol,
-                        file.as_deref(),
-                        &relation,
-                        &direction,
-                        depth,
-                    )?),
+                        head,
+                    } => {
+                        let result = match head {
+                            Some(revision) => service.code_neighbors_head(
+                                &revision,
+                                &symbol,
+                                file.as_deref(),
+                                &relation,
+                                &direction,
+                                depth,
+                            )?,
+                            None => service.code_neighbors(
+                                &symbol,
+                                file.as_deref(),
+                                &relation,
+                                &direction,
+                                depth,
+                            )?,
+                        };
+                        output(result)
+                    }
                     CodeGraph::Impact {
                         symbol,
                         file,
                         depth,
-                    } => output(service.code_impact(&symbol, file.as_deref(), depth)?),
+                        head,
+                    } => {
+                        let result = match head {
+                            Some(revision) => service.code_impact_head(
+                                &revision,
+                                &symbol,
+                                file.as_deref(),
+                                depth,
+                            )?,
+                            None => service.code_impact(&symbol, file.as_deref(), depth)?,
+                        };
+                        output(result)
+                    }
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
-                    CodeGraph::Snapshot => {
-                        print!("{}", service.code_snapshot()?);
+                    CodeGraph::Snapshot { head, profile } => {
+                        let profile = profile.into();
+                        let snapshot = match head {
+                            Some(revision) => {
+                                service.code_snapshot_head_profile(&revision, profile)?
+                            }
+                            None => service.code_snapshot_profile(profile)?,
+                        };
+                        print!("{snapshot}");
                         Ok(())
                     }
-                    CodeGraph::Symbols { file } => {
-                        print!("{}", service.code_symbols(file.as_deref())?);
+                    CodeGraph::Symbols {
+                        file,
+                        head,
+                        profile,
+                    } => {
+                        let profile = profile.into();
+                        let symbols = match head {
+                            Some(revision) => service.code_symbols_head_profile(
+                                &revision,
+                                file.as_deref(),
+                                profile,
+                            )?,
+                            None => service.code_symbols_profile(file.as_deref(), profile)?,
+                        };
+                        print!("{symbols}");
                         Ok(())
                     }
-                    CodeGraph::Edges { from, to, relation } => {
-                        print!(
-                            "{}",
-                            service.code_edges(
+                    CodeGraph::Edges {
+                        from,
+                        to,
+                        relation,
+                        head,
+                        profile,
+                    } => {
+                        let profile = profile.into();
+                        let edges = match head {
+                            Some(revision) => service.code_edges_head_profile(
+                                &revision,
                                 from.as_deref(),
                                 to.as_deref(),
-                                relation.as_deref()
-                            )?
-                        );
+                                relation.as_deref(),
+                                profile,
+                            )?,
+                            None => service.code_edges_profile(
+                                from.as_deref(),
+                                to.as_deref(),
+                                relation.as_deref(),
+                                profile,
+                            )?,
+                        };
+                        print!("{edges}");
                         Ok(())
                     }
                     CodeGraph::Health => output(service.code_health()?),
                     CodeGraph::Capabilities => output(service.code_capabilities()),
+                    CodeGraph::History { symbol } => output(service.code_history(&symbol, t)?),
                 };
             }
             let query = query.context("provide a search query or a graph subcommand")?;
@@ -801,6 +1264,13 @@ fn main() -> Result<()> {
             code,
         } => mcp::serve_with_code_and_session(service.into(), agent, code, session),
         Command::Knowledge { command } => match command {
+            KnowledgeCmd::Discover {
+                scope,
+                llm_port,
+                model,
+                limit,
+                stage,
+            } => output(service.knowledge_discover(&scope, llm_port, &model, limit, stage, t)?),
             KnowledgeCmd::Build => output(service.knowledge_build(t)?),
             KnowledgeCmd::Query {
                 query,
@@ -837,6 +1307,128 @@ fn main() -> Result<()> {
             request.include_candidates = candidates;
             output(service.context_pack(&request, t)?)
         }
+        Command::Checkpoint { action } => match action {
+            CheckpointCmd::Create {
+                intent,
+                work_item,
+                sessions,
+                commits,
+                pull_requests,
+                validations,
+                files,
+                prompt,
+                started,
+                ended,
+            } => output(service.checkpoint_create(
+                memora::runtime::CheckpointCreate {
+                    intent,
+                    work_item_id: work_item,
+                    sessions,
+                    commits,
+                    pull_requests,
+                    validations,
+                    files,
+                    prompt,
+                    started_at: started,
+                    ended_at: ended,
+                    ..Default::default()
+                },
+                "local",
+                t,
+            )?),
+            CheckpointCmd::Correlate { range, limit } => {
+                output(service.checkpoint_correlate(range.as_deref(), limit, "local", t)?)
+            }
+            CheckpointCmd::List { limit } => output(service.checkpoint_list(limit)?),
+            CheckpointCmd::Show { id } => output(service.checkpoint_show(&id)?),
+            CheckpointCmd::ForCommit { sha } => output(service.checkpoint_for_commit(&sha)?),
+            CheckpointCmd::ForPr { number } => output(service.checkpoint_for_pr(number)?),
+            CheckpointCmd::ForSymbol { symbol } => output(service.checkpoint_for_symbol(&symbol)?),
+            CheckpointCmd::Review {
+                id,
+                approve,
+                reject,
+            } => {
+                ensure!(approve || reject, "pass --approve or --reject");
+                output(service.checkpoint_review(&id, approve, "local", t)?)
+            }
+            CheckpointCmd::ImportEntire => output(service.checkpoint_import_entire("local", t)?),
+            CheckpointCmd::Trailer { id } => {
+                println!("{}", service.checkpoint_trailer(&id)?);
+                Ok(())
+            }
+            CheckpointCmd::Hook { action } => match action {
+                CheckpointHookCmd::Install => {
+                    let executable =
+                        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("memora"));
+                    output(service.checkpoint_hook_install(&executable, &db)?)
+                }
+                CheckpointHookCmd::Uninstall => output(service.checkpoint_hook_uninstall()?),
+                CheckpointHookCmd::Status => output(service.checkpoint_hook_status()?),
+                CheckpointHookCmd::PrepareCommitMsg { .. }
+                | CheckpointHookCmd::CommitMsg { .. }
+                | CheckpointHookCmd::PostCommit => Ok(()),
+            },
+            CheckpointCmd::Export {
+                id,
+                commit,
+                pr,
+                branch,
+                limit,
+                include_proposed,
+                format,
+                output: destination,
+            } => {
+                let exported = service.checkpoint_export(
+                    memora::runtime::CheckpointExport {
+                        id,
+                        commit,
+                        pr,
+                        branch,
+                        limit,
+                        include_proposed,
+                        format,
+                    },
+                    t,
+                )?;
+                write_export(exported, destination.as_deref())
+            }
+        },
+        Command::SessionConvert {
+            from,
+            provider,
+            to,
+            portable,
+        } => {
+            let text = std::fs::read_to_string(&from)?;
+            print!(
+                "{}",
+                service.session_convert(
+                    &text,
+                    memora::portable_session::Provider::parse(&provider)?,
+                    portable,
+                    memora::portable_session::ExportTarget::parse(&to)?,
+                )?
+            );
+            Ok(())
+        }
+        Command::Continue {
+            from,
+            provider,
+            on,
+            name,
+            branch,
+            dirty,
+            include_uncommitted,
+        } => output(service.continue_on(&memora::runtime::ContinueRequest {
+            source: memora::runtime::ContinueSource::Path(from),
+            provider: memora::portable_session::Provider::parse(&provider)?,
+            target: memora::handoff::ContinueTarget::parse(&on)?,
+            name,
+            branch,
+            dirty: memora::handoff::DirtyPolicy::parse(&dirty)?,
+            include_uncommitted,
+        })?),
         Command::Handoff { action } => match *action {
             HandoffCmd::Create(create) => {
                 let HandoffCreate {
@@ -910,7 +1502,26 @@ fn main() -> Result<()> {
                 output(service.handoff_consume(&id, &session, t)?)
             }
             HandoffCmd::Cancel { id } => output(service.handoff_cancel(&id, t)?),
-            HandoffCmd::Resume { id } => output(service.handoff_resume(&id, t)?),
+            HandoffCmd::Resume {
+                id,
+                on,
+                name,
+                branch,
+                dirty,
+                include_uncommitted,
+            } => {
+                let landing = match on {
+                    Some(target) => Some(memora::handoff::LandingRequest {
+                        target: memora::handoff::ContinueTarget::parse(&target)?,
+                        name,
+                        branch,
+                        dirty: memora::handoff::DirtyPolicy::parse(&dirty)?,
+                        include_uncommitted,
+                    }),
+                    None => None,
+                };
+                output(service.handoff_resume_on(&id, t, landing)?)
+            }
             HandoffCmd::Prepare {
                 title,
                 goal,
@@ -988,7 +1599,33 @@ fn main() -> Result<()> {
             HandoffCmd::Recover { id, actor } => {
                 output(service.work_handoff_recover(&actor, &id, t)?)
             }
+            #[cfg(feature = "p2p")]
+            HandoffCmd::P2p { action } => p2p_cli::run(&service, action, t),
         },
+        Command::Verify => output(service.verify("local", t)?),
+        Command::Locus {
+            id,
+            path,
+            stable_id,
+            symbol,
+            body_hash,
+            file_digest,
+            signature,
+        } => {
+            service.bind_locus(
+                id,
+                &memora::CodeLocus {
+                    path,
+                    stable_id: stable_id.unwrap_or_default(),
+                    symbol_name: symbol.unwrap_or_default(),
+                    body_hash: body_hash.unwrap_or_default(),
+                    file_digest: file_digest.unwrap_or_default(),
+                    signature: signature.unwrap_or_default(),
+                },
+            )?;
+            output(service.loci(id)?)
+        }
+        Command::Hook { .. } => Ok(()),
     }
 }
 

@@ -30,9 +30,29 @@ pub fn assign_ids(path: &str, symbols: &[Symbol]) -> Vec<String> {
 }
 
 pub fn language(path: &str) -> &'static str {
-    match std::path::Path::new(path)
+    let path_ref = std::path::Path::new(path);
+    let name = path_ref.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if name == "Dockerfile" || name.to_ascii_lowercase().ends_with(".dockerfile") {
+        return "dockerfile";
+    }
+    let lower_name = name.to_ascii_lowercase();
+    if matches!(
+        lower_name.as_str(),
+        "kustomization.yaml" | "kustomization.yml"
+    ) {
+        return "kustomize";
+    }
+    if lower_name == "chart.yaml" {
+        return "helm";
+    }
+    if lower_name.contains("compose") {
+        return "docker-compose";
+    }
+    match path_ref
         .extension()
         .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
     {
         Some("rs") => "rust",
         Some("py") => "python",
@@ -43,6 +63,13 @@ pub fn language(path: &str) -> &'static str {
         Some("kt" | "kts") => "kotlin",
         Some("c" | "h") => "c",
         Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp") => "cpp",
+        Some("sql" | "ddl" | "dml") => "sql",
+        Some("cob" | "cbl" | "cpy" | "cobol") => "cobol",
+        Some("graphql" | "gql") => "graphql",
+        Some("proto") => "protobuf",
+        Some("tf" | "tfvars") => "terraform",
+        Some("hcl") => "hcl",
+        Some("yaml" | "yml") => "yaml",
         _ => "unknown",
     }
 }

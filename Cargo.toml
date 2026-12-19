@@ -8,9 +8,11 @@ members = [
     "crates/storage",
     "crates/model",
     "crates/runtime",
+    "crates/knowledge",
     "crates/handoff",
+    "crates/session",
 ]
-exclude = ["desktop", "liquid-glass"]
+exclude = ["desktop", "experiment/liquid-glass"]
 resolver = "3"
 
 [package]
@@ -33,6 +35,8 @@ code = ["memora-context/code", "memora-runtime/code"]
 mcp = ["code", "local-model", "dep:rmcp", "dep:tokio", "dep:schemars"]
 # CLI binary, including the MCP subcommand.
 cli = ["mcp", "dep:clap"]
+# Optional iroh P2P handoff and collaborative session transport.
+p2p = ["memora-handoff/p2p"]
 
 [[bin]]
 name = "memora"
@@ -46,6 +50,7 @@ memora-knowledge = { path = "crates/knowledge" }
 memora-context = { path = "crates/context" }
 memora-storage = { path = "crates/storage" }
 memora-handoff = { path = "crates/handoff" }
+memora-session = { path = "crates/session" }
 memora-model = { path = "crates/model", optional = true }
 # Keep workbench, ACP, and local-model orchestration off unless `web` enables them.
 memora-runtime = { path = "crates/runtime", default-features = false }

@@ -1,6 +1,64 @@
 //! Opt-in measurements for eval/indexing. Emit only fixed stage names,
 //! process-relative microseconds and counts, never paths, text or vectors.
-use std::{io::Write, sync::OnceLock, time::Instant};
+use serde::{Deserialize, Serialize};
+use std::{io::Write, str::FromStr, sync::OnceLock, time::Instant};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndexProfile {
+    #[default]
+    Full,
+    Fast,
+    SyntaxOnly,
+}
+
+impl IndexProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Fast => "fast",
+            Self::SyntaxOnly => "syntax-only",
+        }
+    }
+
+    pub fn relation_set(self) -> Vec<&'static str> {
+        match self {
+            Self::Full => crate::relations::RELATION_TYPES.to_vec(),
+            Self::Fast => vec![
+                "CALLS",
+                "IMPORTS",
+                "CONSTRUCTS",
+                "CONFIGURES",
+                "HANDLES_ROUTE",
+                "HANDLES_TOOL",
+                "RESOURCE_DEPENDS_ON",
+            ],
+            Self::SyntaxOnly => Vec::new(),
+        }
+    }
+
+    pub fn skipped_relation_families(self) -> Vec<String> {
+        let allowed = self.relation_set();
+        crate::relations::RELATION_TYPES
+            .iter()
+            .filter(|kind| !allowed.contains(kind))
+            .map(|kind| (*kind).into())
+            .collect()
+    }
+}
+
+impl FromStr for IndexProfile {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "full" => Ok(Self::Full),
+            "fast" => Ok(Self::Fast),
+            "syntax-only" | "syntax_only" => Ok(Self::SyntaxOnly),
+            _ => Err(format!("unknown indexing profile: {value}")),
+        }
+    }
+}
 
 static START: OnceLock<Option<Instant>> = OnceLock::new();
 

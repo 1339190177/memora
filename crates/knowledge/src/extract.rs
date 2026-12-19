@@ -13,26 +13,37 @@ const MAX_DOC_NODES: usize = 200;
 pub fn build(store: &KnowledgeStore<'_>, now: i64) -> Result<BuildReport> {
     let root = Path::new(store.project());
     ensure!(root.is_dir(), "project directory is unavailable");
+    let tx = store.connection().unchecked_transaction()?;
     let mut extracted = Extracted::default();
     read_docs(root, store.project(), &mut extracted)?;
     read_crates(root, store.project(), &mut extracted)?;
     read_memories(store, now, &mut extracted)?;
-    read_symbols(store, &mut extracted)?;
+    let operations = crate::discovery::operations(store, "")?;
+    read_symbols(store, &mut extracted, &operations)?;
     link_relations(store.project(), &mut extracted);
+    for claim in crate::discovery::discover(store, &extracted.nodes, &operations)? {
+        extracted.add_relation(claim.implementation);
+        for test in claim.tests {
+            extracted.add_relation(test);
+        }
+        extracted.add_node(claim.rule);
+    }
 
-    let mut live = Vec::new();
+    for (boundary, relations) in
+        crate::boundaries::proof::claims(store, &extracted.nodes, &operations)?
+    {
+        for rel in relations {
+            extracted.add_relation(rel);
+        }
+        extracted.add_node(boundary);
+    }
     for node in extracted.nodes.values() {
         store.upsert_node(node, now)?;
-        live.push(node.id.clone());
     }
-    store.mark_missing(&live, now)?;
     for relation in extracted.relations.values() {
-        if live.iter().any(|id| id == &relation.from_id)
-            && live.iter().any(|id| id == &relation.to_id)
-        {
-            store.upsert_relation(relation, now)?;
-        }
+        store.upsert_relation(relation, now)?;
     }
+    store.reconcile(&extracted.nodes, &extracted.relations)?;
     let revision = store.publish_revision(now, &extracted.source_digest())?;
     let pending = store
         .nodes(true, now)?
@@ -44,6 +55,7 @@ pub fn build(store: &KnowledgeStore<'_>, now: i64) -> Result<BuildReport> {
             .iter()
             .filter(|r| r.provenance.review_state == ReviewState::Pending)
             .count();
+    tx.commit()?;
     Ok(BuildReport {
         nodes: extracted.nodes.len(),
         relations: extracted.relations.len(),
@@ -415,12 +427,12 @@ fn read_memories(store: &KnowledgeStore<'_>, now: i64, extracted: &mut Extracted
     let sql = if has_supported {
         "SELECT m.id, m.kind, m.content, m.state, m.valid_until, m.sources, m.missing_support
          FROM supported_memory m
-         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural')
+         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural','closed_negative')
          ORDER BY m.id"
     } else {
         "SELECT m.id, m.kind, m.content, m.state, m.valid_until, 1, 0
          FROM memory m
-         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural')
+         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural','closed_negative')
          ORDER BY m.id"
     };
     let mut stmt = db.prepare(sql)?;
@@ -443,7 +455,7 @@ fn read_memories(store: &KnowledgeStore<'_>, now: i64, extracted: &mut Extracted
         }
         extracted.sources += 1;
         let node_kind = match kind.as_str() {
-            "constraint" => NodeKind::Rule,
+            "constraint" | "closed_negative" => NodeKind::Rule,
             "procedural" => NodeKind::Workflow,
             _ => NodeKind::Decision,
         };
@@ -499,7 +511,11 @@ fn read_memories(store: &KnowledgeStore<'_>, now: i64, extracted: &mut Extracted
     Ok(())
 }
 
-fn read_symbols(store: &KnowledgeStore<'_>, extracted: &mut Extracted) -> Result<()> {
+fn read_symbols(
+    store: &KnowledgeStore<'_>,
+    extracted: &mut Extracted,
+    operations: &[crate::discovery::Operation],
+) -> Result<()> {
     let db = store.connection();
     let has_code: bool = db
         .query_row(
@@ -513,15 +529,54 @@ fn read_symbols(store: &KnowledgeStore<'_>, extracted: &mut Extracted) -> Result
         return Ok(());
     }
     let mut stmt = db.prepare(
-        "SELECT f.path, f.digest, s.name, s.qualified, s.kind, s.first_line, s.last_line,
+        // Domain evidence is independent of the general 400-symbol sample. Interleave files and
+        // test/implementation slots (one test per four non-tests).
+        "WITH anchors AS (
+           SELECT c.caller AS id FROM code_call c JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND
+             c.inference='closure_parameter'
+           UNION
+           SELECT c.target FROM code_call c JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND c.target IS NOT NULL AND
+             c.inference='closure_parameter'
+         ), ranked AS (
+           SELECT s.id,s.is_test, f.path,s.first_line,
+             CASE WHEN a.id IS NOT NULL THEN 0
+                  WHEN s.is_test AND EXISTS (SELECT 1 FROM code_call c JOIN anchors at ON c.target=at.id WHERE c.caller=s.id) THEN 1
+                  ELSE 2 END AS priority,
+             row_number() OVER (PARTITION BY f.id,s.is_test ORDER BY s.first_line,s.id) AS position
+           FROM code_symbol s JOIN code_file f ON f.id=s.file
+           LEFT JOIN anchors a ON a.id=s.id WHERE f.project=?1
+         ), slots AS (
+           SELECT id,is_test,priority,row_number() OVER (
+              PARTITION BY is_test ORDER BY priority,position,path,first_line,id) AS slot FROM ranked
+         )
+         SELECT f.path, f.digest, s.name, s.qualified, s.kind, s.first_line, s.last_line,
                 s.is_test, s.snippet, COALESCE(s.stable_id, '')
-         FROM code_symbol s JOIN code_file f ON f.id=s.file
-         WHERE f.project=?
-         ORDER BY s.is_test DESC, f.path, s.first_line
-         LIMIT ?",
+         FROM slots r JOIN code_symbol s ON r.id=s.id JOIN code_file f ON f.id=s.file
+         WHERE s.id IN (SELECT value FROM json_each(?3))
+            OR s.id IN (SELECT c.caller FROM code_call c JOIN code_symbol t ON t.id=c.caller
+                WHERE t.is_test=1 AND c.target IN (SELECT value FROM json_each(?3)))
+            OR s.id IN (SELECT id FROM slots ORDER BY slot * (1 + 3*is_test), is_test LIMIT ?2)
+         ORDER BY r.slot * (1 + 3*r.is_test), r.is_test",
     )?;
     let rows = stmt.query_map(
-        rusqlite::params![store.project(), MAX_SYMBOLS as i64],
+        rusqlite::params![
+            store.project(),
+            MAX_SYMBOLS as i64,
+            serde_json::to_string(
+                &operations
+                    .iter()
+                    .filter(|op| !op.candidates.is_empty()
+                        || !op.diagnostics.is_empty()
+                        || op
+                            .facts
+                            .iter()
+                            .any(|f| matches!(f.kind.as_str(), "begin" | "write")))
+                    .map(|op| op.row_id)
+                    .collect::<Vec<_>>()
+            )?
+        ],
         |r| {
             Ok(SymbolRow {
                 path: r.get(0)?,
@@ -751,9 +806,11 @@ fn link_relations(project: &str, extracted: &mut Extracted) {
             continue;
         }
         for symbol in &symbols {
-            if symbol.path.as_deref().is_some_and(|path| {
-                path.starts_with(&marker) || marker == "src" && path.starts_with("src/")
-            }) {
+            if symbol
+                .path
+                .as_deref()
+                .is_some_and(|path| Path::new(path).starts_with(&marker))
+            {
                 extracted.add_relation(make_relation(
                     project,
                     RelationKind::RealizedBy,
@@ -795,6 +852,11 @@ fn realize_capabilities(extracted: &mut Extracted) {
         let Some(capability) = extracted.nodes.get(&id).cloned() else {
             continue;
         };
+        // A bullet mentioning multiple crates (possibly in a negative
+        // statement) is not an explicit capability-to-implementation binding.
+        if capability.provenance.modality != Modality::Declared {
+            continue;
+        }
         let realized = components.iter().any(|component| {
             mentions(&capability.summary, &component.name)
                 || mentions(&capability.provenance.evidence, &component.name)
@@ -880,7 +942,7 @@ fn heuristic_relation(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_relation(
+pub(crate) fn make_relation(
     project: &str,
     kind: RelationKind,
     from_id: &str,
@@ -950,7 +1012,11 @@ fn doc_node(
                 Origin::StaticAnalysis
             },
         },
-        digest: content_digest(&[kind.as_str(), &name, evidence, digest]),
+        digest: if kind == NodeKind::Capability && modality == Modality::Hypothesis {
+            content_digest(&[kind.as_str(), &name, evidence, digest, "hypothesis"])
+        } else {
+            content_digest(&[kind.as_str(), &name, evidence, digest])
+        },
         source_digest: digest.into(),
         memory_id: None,
         symbol_id: None,
@@ -990,7 +1056,7 @@ fn capability_from_binding(
         rel,
         digest,
         line_no,
-        Modality::Declared,
+        Modality::Hypothesis,
         ReviewState::Pending,
     ))
 }
@@ -1131,7 +1197,13 @@ fn mentions(haystack: &str, needle: &str) -> bool {
     if needle.len() < 3 {
         return false;
     }
-    haystack.to_lowercase().contains(&needle.to_lowercase())
+    let lower = haystack.to_lowercase();
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    let needle = needle.to_lowercase();
+    lower.match_indices(&needle).any(|(i, m)| {
+        !lower[..i].chars().next_back().is_some_and(word)
+            && !lower[i + m.len()..].chars().next().is_some_and(word)
+    })
 }
 
 fn is_adr(path: &str) -> bool {
@@ -1160,7 +1232,7 @@ fn relative(root: &Path, path: &Path) -> Result<String> {
     Ok(rel.to_string_lossy().replace('\\', "/"))
 }
 
-fn read_project_file(root: &Path, path: &Path) -> Result<Option<String>> {
+pub(crate) fn read_project_file(root: &Path, path: &Path) -> Result<Option<String>> {
     if !path.is_file() {
         return Ok(None);
     }

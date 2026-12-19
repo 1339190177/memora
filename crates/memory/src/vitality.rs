@@ -1,0 +1,78 @@
+//! Recording-only receipts for approved memories that were served to a caller.
+//! Raw task text is never persisted.
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, params};
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct VitalityReceipt {
+    pub id: i64,
+    pub memory_id: i64,
+    pub surface: String,
+    pub head_commit: Option<String>,
+    pub task_sha256: String,
+    pub served_at: i64,
+}
+
+pub fn task_sha256(task: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(task.as_bytes()))
+}
+
+pub fn record(
+    db: &Connection,
+    memory_id: i64,
+    surface: &str,
+    head_commit: Option<&str>,
+    task: &str,
+    now: i64,
+) -> Result<()> {
+    ensure!(!surface.trim().is_empty(), "surface is required");
+    let digest = task_sha256(task);
+    db.execute(
+        "INSERT INTO memory_vitality(memory_id,surface,head_commit,task_sha256,served_at)
+         VALUES(?1,?2,?3,?4,?5)",
+        params![memory_id, surface, head_commit, digest, now],
+    )?;
+    Ok(())
+}
+
+pub fn list(db: &Connection, memory_id: i64) -> Result<Vec<VitalityReceipt>> {
+    let mut stmt = db.prepare(
+        "SELECT id,memory_id,surface,head_commit,task_sha256,served_at
+         FROM memory_vitality WHERE memory_id=? ORDER BY id",
+    )?;
+    let rows = stmt.query_map([memory_id], |r| {
+        Ok(VitalityReceipt {
+            id: r.get(0)?,
+            memory_id: r.get(1)?,
+            surface: r.get(2)?,
+            head_commit: r.get(3)?,
+            task_sha256: r.get(4)?,
+            served_at: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+#[cfg(test)]
+pub fn contains_raw_task(db: &Connection, task: &str) -> Result<bool> {
+    if task.trim().is_empty() {
+        return Ok(false);
+    }
+    let tables = [
+        "SELECT task_sha256 FROM memory_vitality",
+        "SELECT surface FROM memory_vitality",
+        "SELECT COALESCE(head_commit,'') FROM memory_vitality",
+    ];
+    for sql in tables {
+        let mut stmt = db.prepare(sql)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            if row?.contains(task) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}

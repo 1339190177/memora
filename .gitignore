@@ -6,9 +6,12 @@
 *.sqlite*
 *.json
 *.jsonl*
+!crates/**/testdata/
+!crates/**/testdata/**
 *.log
 *.zst
 *.ndjson
+.memora/
 .DS_Store
 /memories/
 /exports/
@@ -16,7 +19,7 @@
 MEMORY.md
 
 /desktop/target/
-/liquid-glass/target/
+/experiment/liquid-glass/target/
 *.png
 *.webp
 *.har

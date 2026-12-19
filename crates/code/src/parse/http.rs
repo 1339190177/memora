@@ -203,9 +203,6 @@ impl Server {
                 }
             }
         }
-        if server.tags.is_empty() {
-            return server;
-        }
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
             if n.kind() == "match_arm"

@@ -4,14 +4,18 @@ mod automatic;
 mod blob;
 mod chunk;
 mod diff;
+mod drift;
 mod git;
 mod go;
 mod graph;
+mod history;
 mod identity;
 mod impact;
 mod imports;
 mod lang;
 mod modules;
+mod navigation;
+pub use navigation::{Navigation, NavigationOptions, NavigationSession, SourceSlice};
 mod parse;
 mod postings;
 mod profile;
@@ -19,6 +23,7 @@ mod provenance;
 mod query;
 mod relations;
 mod resolve;
+mod resources;
 mod revcache;
 mod revision;
 mod search;
@@ -27,13 +32,16 @@ mod trigram;
 pub use diff::{
     ChangeSet, EntityChange, FileChange, ProvenanceBreakdown, RiskScore, diff_root, diff_sources,
 };
+pub use drift::{DriftHint, DriftKind, LocusRef, detect as detect_drift};
 pub use git::{ChangedFile, CommitInfo, GitRepo};
+pub use history::{HistoryEvent, HistoryReport};
 pub use identity::STABLE_ID_VERSION;
 pub use impact::{CochangeHit, ImpactReport, RouteHit};
-pub use profile::IndexTimer;
+pub use profile::{IndexProfile, IndexTimer};
 pub use provenance::Provenance;
 pub use query::{
-    Capabilities, DefResult, ExplainResult, HealthReport, Neighbor, NeighborResult, SymbolCard,
+    Capabilities, DefResult, ExplainResult, HealthDiagnostic, HealthReport, Neighbor,
+    NeighborResult, SymbolCard,
 };
 pub use revision::{RevRelation, RevSymbol, RevisionGraph};
 pub use tree::{FileChecks, TrackedTree};
@@ -87,6 +95,7 @@ pub struct CodeIndex<'a> {
     db: &'a Connection,
     project: &'a str,
     expand: bool,
+    trace_ranks: bool,
     modules: bool,
     #[cfg(feature = "local-model")]
     cache: Option<&'a VectorCache>,
@@ -122,14 +131,16 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
         .filter(|s| !s.contains('\0')))
 }
 fn digest(src: &str) -> String {
-    // v7 adds tracked documents and Go module evidence to the typed graph.
-    format!("v7:{}", blake3::hash(src.as_bytes()).to_hex())
+    // v8 indexes Rust operation facts alongside the call graph.
+    format!("v8:{}", blake3::hash(src.as_bytes()).to_hex())
 }
 
 fn migrate(db: &Connection) -> Result<()> {
     // CREATE TABLE IF NOT EXISTS cannot add columns to an index written by an
     // earlier parser. Other projects stay readable until their own refresh.
     for (table, column, ty) in [
+        ("code_symbol", "facts", "TEXT NOT NULL DEFAULT '[]'"),
+        ("code_symbol", "flow", "TEXT NOT NULL DEFAULT '{}'"),
         ("code_symbol", "is_test", "INTEGER NOT NULL DEFAULT 0"),
         ("code_symbol", "stable_id", "TEXT NOT NULL DEFAULT ''"),
         ("code_symbol", "signature", "TEXT NOT NULL DEFAULT ''"),
@@ -200,6 +211,7 @@ impl<'a> CodeIndex<'a> {
             db,
             project,
             expand: true,
+            trace_ranks: false,
             modules: false,
             #[cfg(feature = "local-model")]
             cache: None,
@@ -254,7 +266,22 @@ impl<'a> CodeIndex<'a> {
         &self,
         tree: &TrackedTree,
         checks: Option<&mut FileChecks>,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<Report> {
+        self.refresh_inner(tree, checks, progress, false)
+    }
+
+    /// Explicit maintenance also compacts existing and shared FTS indexes.
+    pub fn refresh_and_optimize(&self) -> Result<Report> {
+        self.refresh_inner(&TrackedTree::read(self.project)?, None, |_, _| Ok(()), true)
+    }
+
+    fn refresh_inner(
+        &self,
+        tree: &TrackedTree,
+        checks: Option<&mut FileChecks>,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
+        optimize: bool,
     ) -> Result<Report> {
         let mut timer = IndexTimer::start();
         let root = Path::new(self.project);
@@ -273,7 +300,7 @@ impl<'a> CodeIndex<'a> {
         postings::migrate(&tx)?;
         let cache = blob::Cache::open(&tx, &tree.repository)?;
         // A legacy row or changed parser is re-extracted and re-bound.
-        let previous = tx
+        let mut previous = tx
             .prepare(
                 "SELECT f.path,CASE WHEN r.file IS NULL OR (b.version=?2 AND b.repository=?3) THEN f.digest ELSE '' END
               FROM code_file f LEFT JOIN code_blob_ref r ON r.file=f.id
@@ -284,6 +311,21 @@ impl<'a> CodeIndex<'a> {
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+        // Reparse supported source files without a blob reference, including
+        // former SQL documents and legacy symbols missing behavior summaries.
+        let document_rows = tx
+            .prepare(
+                "SELECT f.path FROM code_file f
+                 LEFT JOIN code_blob_ref r ON r.file=f.id
+                 WHERE f.project=? AND r.file IS NULL",
+            )?
+            .query_map([self.project], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for path in document_rows {
+            if parse::supports(Path::new(&path)) && !tree::text_file(Path::new(&path)) {
+                previous.insert(path, String::new());
+            }
+        }
         let incremental = !previous.is_empty();
         let mut changes = incremental.then(graph::Changes::default);
         let mut report = Report {
@@ -458,6 +500,32 @@ impl<'a> CodeIndex<'a> {
         )? as usize;
         progress(total, total)?;
         timer.lap("refresh.count", report.symbols);
+        // A parser upgrade replaces the old postings with deletes + inserts.
+        // Merge once at the end, never on ordinary saves or watcher polls.
+        // FTS tables span projects, so shared databases require explicit opt-in.
+        // The workbench watcher must yield to foreground writes. SQLite
+        // cannot call its progress callback inside a full segment merge.
+        let bulk_reparse = checks.is_none()
+            && report.updated > 32
+            && previous.len() > 32
+            && previous.values().filter(|digest| digest.is_empty()).count() > previous.len() / 2;
+        // A first build writes every posting in parser order and leaves the
+        // same fragmented segments as a bulk reparse. Compact those two tables
+        // once, still skipping ordinary saves and shared databases.
+        let first_build = checks.is_none() && previous.is_empty() && report.updated > 32;
+        if optimize
+            || ((bulk_reparse || first_build)
+                && !tx
+                    .prepare("SELECT 1 FROM code_file WHERE project<>? LIMIT 1")?
+                    .exists([self.project])?)
+        {
+            tx.execute_batch(
+                "INSERT INTO code_terms(code_terms) VALUES('optimize');
+                 INSERT INTO code_passages(code_passages) VALUES('optimize');",
+            )?;
+            timer.lap("refresh.fts_optimize", report.chunks);
+            progress(total, total)?;
+        }
         tx.commit()?;
         if let Some(checks) = checks {
             *checks = FileChecks::record(tree, &hashes);
@@ -534,13 +602,18 @@ impl<'a> CodeIndex<'a> {
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project,facts,flow)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
                 file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
-                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project
+                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project, serde_json::to_string(&sym.facts)?, serde_json::to_string(&sym.flow)?
             ])?;
             let id = self.db.last_insert_rowid();
+            if !sym.behavior.is_empty() {
+                self.db
+                    .prepare_cached("INSERT INTO code_behavior(symbol,summary) VALUES(?,?)")?
+                    .execute(params![id, sym.behavior])?;
+            }
             if let [(route, tag)] = sym.http.endpoints.as_slice() {
                 self.db
                     .prepare_cached("INSERT INTO code_endpoint VALUES(?,?,?)")?
@@ -577,7 +650,7 @@ impl<'a> CodeIndex<'a> {
                     .prepare_cached("INSERT INTO code_names3(rowid,qualified) VALUES(?,?)")?
                     .execute(params![id, sym.qualified])?;
             }
-            for site in sym.calls {
+            for site in &sym.calls {
                 self.db
                     .prepare_cached(
                         "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type) VALUES(?,?,?,?,?,?,?) ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
@@ -592,12 +665,7 @@ impl<'a> CodeIndex<'a> {
                         site.inferred_type
                     ])?;
             }
-            for (kind, sites) in [
-                ("USES_TYPE", &sym.types),
-                ("IMPLEMENTS", &sym.implements),
-                ("READS_FIELD", &sym.fields),
-                ("TESTS", &sym.tests),
-            ] {
+            for (kind, sites) in parse::relation_sites(&sym) {
                 for site in sites {
                     self.db
                         .prepare_cached(

@@ -15,7 +15,9 @@ def run(binary, root, server=None):
         proc = subprocess.Popen([server or binary, *base[1:], "mcp", "--agent", agent, *(["--code"] if code else [])], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, text=True)
 
-        def send(method, params, seq=None):
+        changes = []
+
+        def send(method, params, seq=None, *, expect_unknown=False):
             msg = {"jsonrpc": "2.0", "method": method, "params": params}
             if seq is not None:
                 msg["id"] = seq
@@ -23,16 +25,62 @@ def run(binary, root, server=None):
             proc.stdin.flush()
             if seq is not None:
                 reply = json.loads(proc.stdout.readline())
+                while reply.get("method") == "notifications/tools/list_changed":
+                    changes.append(reply)
+                    reply = json.loads(proc.stdout.readline())
+                if expect_unknown:
+                    assert reply["id"] == seq and ("error" in reply or
+                            reply["result"].get("isError")), reply
+                    return
                 assert reply["id"] == seq and "result" in reply, reply
                 return reply["result"]
 
         send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                             "clientInfo": {"name": agent, "version": "1"}}, 1)
         send("notifications/initialized", {})
-        names = {t["name"] for t in send("tools/list", {}, 2)["tools"]}
+        initial = send("tools/list", {}, 2)["tools"]
+        core = {"code.search", "code.context", "code.read"} if code else {
+            "memory.search", "memory.recall", "memory.store"}
+        assert {t["name"] for t in initial} == core | {"tool.search"}
+
+        def discover(query):
+            found = set()
+            offset = 0
+            while offset is not None:
+                result = send("tools/call", {"name": "tool.search", "arguments": {
+                    "query": query, "offset": offset}}, 200)
+                page = json.loads(result["content"][0]["text"])
+                assert len(page["tools"]) <= 8
+                for tool in page["tools"]:
+                    assert tool["inputSchema"] and tool["name"] not in found
+                    found.add(tool["name"])
+                offset = page["next_offset"]
+                assert offset is None or offset == len(found)
+            return found
+
         if code:
-            for tool in [n for n in names if n.startswith("code.")]:
-                names.remove(tool)
+            assert discover("code.def") == {"code.def"}
+            assert len(changes) == 1
+            assert discover("code.def") == {"code.def"}
+            assert len(changes) == 1
+            assert "code.def" in {t["name"] for t in send("tools/list", {}, 201)["tools"]}
+            assert len(discover("code.")) >= 15
+        else:
+            assert not discover("code.") and not changes
+            send("tools/call", {"name": "code.search", "arguments": {"query": "project_marker"}},
+                 203, expect_unknown=True)
+        assert "knowledge.build" in discover("build knowledge")
+        names = set()
+        for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint."):
+            names.update(discover(prefix))
+        expanded = send("tools/list", {}, 202)["tools"]
+        assert names == {t["name"] for t in expanded
+                         if not t["name"].startswith("code.") and t["name"] != "tool.search"}
+        def size(tools):
+            return len(json.dumps(tools, separators=(",", ":"), ensure_ascii=False).encode())
+        print(agent, "initial / expanded tools and bytes", len(initial), size(initial),
+              len(expanded), size(expanded))
+        if code:
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=root, check=True)
             subprocess.run(["git", "config", "user.name", "dev"], cwd=root, check=True)
@@ -52,6 +100,23 @@ def run(binary, root, server=None):
             capabilities = json.loads(send("tools/call", {"name": "code.capabilities", "arguments": {}}, 7)["content"][0]["text"])
             assert "rust" in capabilities["semantic_languages"]
             assert "go" in capabilities["semantic_languages"]
+            def navigate(tool, args, seq):
+                return send("tools/call", {"name": "code." + tool, "arguments": args}, seq)
+
+            plan = json.loads(navigate("context", {"query": "project_marker", "lexical": True,
+                                                   "inspect": ["lib.rs"]}, 101)["content"][0]["text"])
+            trace = plan["diagnostics"][0]
+            assert all(trace[k] == 1 for k in ("score_rank", "best_symbol_rank", "first_pass",
+                                                "candidate_rank", "delivered")), trace
+            assert "scored_symbols" not in hits and "ranked_symbols" not in hits
+            marker = plan["entries"][0]
+            assert marker["path"] == "lib.rs" and "excerpt" not in marker
+            args = {"handle": marker["handle"]}
+            source = json.loads(navigate("read", args, 102)["content"][0]["text"])
+            assert source["text"] == "fn project_marker() {}"
+            (root / "lib.rs").write_text("fn project_marker() { changed(); }")
+            assert navigate("read", args, 103)["isError"]
+            (root / "lib.rs").write_text("fn project_marker() {}")
             for kind in ("CALLS", "IMPORTS", "USES_TYPE", "IMPLEMENTS", "READS_FIELD", "TESTS"):
                 assert kind in capabilities["relation_types"], capabilities
         knowledge = {n for n in names if n.startswith("knowledge.")}
@@ -70,8 +135,11 @@ def run(binary, root, server=None):
                       ("prepare", "get", "accept", "context", "complete", "list",
                        "reject", "cancel", "refresh", "renew", "recover")}
         memory_tools = {"memory." + s for s in
-                        ("list", "search", "recall", "explain", "store", "update", "supersede")}
-        assert names == memory_tools | handoff_tools | work_tools
+                        ("list", "search", "recall", "explain", "store", "update", "supersede", "verify")}
+        checkpoint_tools = {"checkpoint." + s for s in
+                            ("list", "show", "correlate", "for_commit", "for_pr", "record", "export")}
+        session_tools = {"session.convert", "session.continue"}
+        assert names == memory_tools | handoff_tools | work_tools | checkpoint_tools | session_tools
         seq = 2
 
         def call(name, expect_error=False, **args):
@@ -99,13 +167,32 @@ def run(binary, root, server=None):
                 return json.loads(result["content"][0]["text"])
             return result["content"][0]["text"]
 
-        return proc, call, handoff, work
+        def checkpoint(name, expect_error=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "checkpoint." + name, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if not expect_error:
+                return json.loads(result["content"][0]["text"])
+            return result["content"][0]["text"]
 
-    enabled, _, _, _ = client("project", code=True)
+        def session_tool(tool, expect_error=False, raw=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "session." + tool, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if expect_error:
+                return result["content"][0]["text"]
+            text = result["content"][0]["text"]
+            return text if raw else json.loads(text)
+
+        return proc, call, handoff, work, checkpoint, session_tool
+
+    enabled, _, _, _, _, _ = client("project", code=True)
     enabled.stdin.close()
     assert enabled.wait(timeout=5) == 0
-    writer, write, write_handoff, write_work = client("writer")
-    reader, read, read_handoff, read_work = client("reader")
+    writer, write, write_handoff, write_work, write_checkpoint, write_session = client("writer")
+    reader, read, read_handoff, read_work, read_checkpoint, read_session = client("reader")
     try:
         first = write("store", kind="decision", topic="cache", content="Cache uses oak")
         assert read("list") == []
@@ -200,6 +287,53 @@ def run(binary, root, server=None):
         assert completed["work_item"]["status"] == "open"
         write_work("prepare", True, work_item={"title": "bad", "goal": "Authorization: Bearer abc"},
                    reason="agent_switch")
+        recorded = write_checkpoint(
+            "record",
+            intent="Keep checkpoint links proposed until review",
+            sessions=["writer-session-1"],
+            files=["src/mcp.rs"],
+        )
+        assert recorded["review_status"] == "proposed"
+        assert recorded["project"] == ""
+        listed = read_checkpoint("list")
+        assert listed[0]["id"] == recorded["id"]
+        shown = read_checkpoint("show", id=recorded["id"])
+        assert shown["intent"] == "Keep checkpoint links proposed until review"
+        assert str(root) not in json.dumps(shown)
+        write_checkpoint("record", True, intent="Authorization: Bearer abc")
+        exported = read_checkpoint("export")
+        assert exported["schema_version"] == "memora.checkpoint.packet.v1"
+        assert exported["checkpoints"] == []
+        proposed = read_checkpoint("export", include_proposed=True)
+        assert proposed["checkpoints"][0]["id"] == recorded["id"]
+        assert str(root) not in json.dumps(proposed)
+        markdown = read_checkpoint("export", include_proposed=True, format="markdown")
+        assert markdown["format"] == "markdown"
+        assert "Keep checkpoint links proposed until review" in markdown["markdown"]
+        claude = (
+            '{"type":"user","uuid":"u1","sessionId":"claude-1","cwd":"/repo",'
+            '"message":{"role":"user","content":"inspect TODO.md"}}\n'
+            '{"type":"assistant","uuid":"a1","message":{"role":"assistant",'
+            '"content":[{"type":"text","text":"Done."}]}}\n'
+        )
+        converted = json.loads(write_session("convert", raw=True, content=claude, portable=True))
+        assert '"schema":"memora.session/v1"' in converted
+        assert "inspect TODO.md" in converted
+        assert "/repo" not in converted
+        write_session("convert", True, content=claude, transcript_path="/tmp/secret.jsonl")
+        continued = write_session("continue", content=claude, on="bundle", name="todo")
+        assert continued["schema_version"] == "memora.continue/v1"
+        assert continued["landing"]["target"] == "bundle"
+        assert "inspect TODO.md" in continued["brief"]
+        escaped = (
+            '{"schema":"memora.session/v1","record":"session","id":"../../../../pr69-mcp-escape","provider":"universal"}\n'
+            '{"schema":"memora.session/v1","record":"item","id":"itm_1","seq":1,"kind":"message","role":"user","text":"escape"}\n'
+        )
+        rejected = write_session("continue", True, content=escaped, on="bundle")
+        assert "session id" in rejected
+        assert not (root / "pr69-mcp-escape.jsonl").exists()
+        resumed = json.loads(read_session("convert", raw=True, content=converted, provider="universal"))
+        assert "Done." in resumed
     finally:
         for proc in (writer, reader):
             proc.stdin.close()

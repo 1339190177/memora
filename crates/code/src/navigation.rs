@@ -1,0 +1,504 @@
+//! Opt-in, working-tree-only navigation. Keep source bytes out of the session.
+mod supplement;
+use crate::{CodeIndex, Results, TrackedTree, digest, read, tree};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::Path,
+};
+
+pub struct NavigationOptions {
+    pub limit: usize,
+    pub budget_bytes: usize,
+    pub excerpt_bytes: usize,
+    pub semantic: bool,
+    pub supplement: bool,
+    /// Diagnostic paths never affect ranking. Only currently visible paths are inspected.
+    pub inspect: Vec<String>,
+}
+
+impl Default for NavigationOptions {
+    fn default() -> Self {
+        Self {
+            limit: 8,
+            budget_bytes: 8192,
+            excerpt_bytes: 0,
+            semantic: true,
+            supplement: true,
+            inspect: vec![],
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Navigation {
+    pub entries: Vec<Entry>,
+    pub omitted: usize,
+    pub semantic: bool,
+    pub literal_only: bool,
+    pub offline: bool,
+    pub stale_count: usize,
+    pub scanned_text_files: usize,
+    pub text_scan_limited: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<Trace>,
+}
+
+#[derive(Serialize)]
+pub struct Trace {
+    path: String,
+    stage: &'static str,
+    score_rank: Option<usize>,
+    best_symbol_rank: Option<usize>,
+    candidate_rank: Option<usize>,
+    first_pass: Option<usize>,
+    delivered: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct Entry {
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+    pub handle: String,
+    pub via: String,
+    pub outline: Vec<Declaration>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub excerpt: String,
+    pub excerpt_truncated: bool,
+}
+
+#[derive(Serialize)]
+pub struct Declaration {
+    name: String,
+    kind: String,
+    start: usize,
+    end: usize,
+    signature: String,
+}
+
+#[derive(Serialize)]
+pub struct SourceSlice {
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+    pub offset: usize,
+    pub next_offset: Option<usize>,
+    pub text: String,
+}
+
+#[derive(Default)]
+pub struct NavigationSession {
+    issued: VecDeque<Locator>,
+}
+
+struct Locator {
+    handle: String,
+    project: String,
+    path: String,
+    hash: String,
+    start: usize,
+    end: usize,
+}
+
+struct Candidate {
+    path: String,
+    start: usize,
+    end: usize,
+    via: String,
+    hash: Option<String>,
+}
+
+// Preserve the top hit and only its connected component, regardless of rank order.
+fn anchor_range(anchor: usize, mut ranges: Vec<(usize, usize)>) -> (usize, usize) {
+    ranges.sort_unstable();
+    let mut current = ranges[0];
+    for (start, end) in ranges.into_iter().skip(1) {
+        if start <= current.1.saturating_add(1) {
+            current.1 = current.1.max(end);
+        } else if current.1 >= anchor {
+            break;
+        } else {
+            current = (start, end);
+        }
+    }
+    current
+}
+
+#[test]
+fn bridge_connects_out_of_order_hits_without_crossing_gaps() {
+    assert_eq!(
+        anchor_range(12, vec![(12, 15), (2, 4), (20, 30), (7, 9), (9, 11)]),
+        (7, 15)
+    );
+}
+
+fn visible(project: &str) -> Result<HashSet<String>> {
+    let root = Path::new(project);
+    ensure!(
+        root.is_absolute() && root.canonicalize()? == root,
+        "project directory changed"
+    );
+    Ok(tree::list_visible(root, |p| {
+        TrackedTree::supports(p) || supplement::text_path(p)
+    })?
+    .context("Git project required")?
+    .0
+    .into_iter()
+    .collect())
+}
+
+fn section(src: &str, start: usize, end: usize) -> String {
+    src.lines()
+        .skip(start - 1)
+        .take(end - start + 1)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn admissible(path: &str, src: &str) -> bool {
+    !memora_storage::sensitive(path)
+        && !memora_storage::sensitive(src)
+        && (!supplement::text_path(Path::new(path)) || supplement::safe_text(src))
+}
+
+impl NavigationSession {
+    pub fn read(
+        &self,
+        index: &CodeIndex<'_>,
+        handle: &str,
+        offset: usize,
+        bytes: usize,
+    ) -> Result<SourceSlice> {
+        ensure!((4..=65536).contains(&bytes), "expected 4..65536 bytes");
+        let loc = self
+            .issued
+            .iter()
+            .find(|l| l.handle == handle && l.project == index.project)
+            .context("unknown or expired context handle")?;
+        ensure!(
+            visible(index.project)?.contains(&loc.path),
+            "stale context: file no longer visible"
+        );
+        let src = read(Path::new(index.project), &loc.path)?
+            .context("stale context: file unavailable")?;
+        ensure!(
+            digest(&src) == loc.hash && admissible(&loc.path, &src),
+            "stale context: rerun code.context"
+        );
+        let body = section(&src, loc.start, loc.end);
+        ensure!(body.is_char_boundary(offset), "invalid source byte offset");
+        let next = body.floor_char_boundary((offset + bytes).min(body.len()));
+        Ok(SourceSlice {
+            path: loc.path.clone(),
+            start: loc.start,
+            end: loc.end,
+            offset,
+            next_offset: (next < body.len()).then_some(next),
+            text: body[offset..next].into(),
+        })
+    }
+
+    pub fn navigate(
+        &mut self,
+        mut index: CodeIndex<'_>,
+        query: &str,
+        o: NavigationOptions,
+    ) -> Result<Navigation> {
+        ensure!(
+            (1..=24).contains(&o.limit)
+                && (512..=65536).contains(&o.budget_bytes)
+                && o.excerpt_bytes <= o.budget_bytes,
+            "invalid navigation limit or byte budget"
+        );
+        ensure!(
+            o.inspect.len() <= 32 && o.inspect.iter().all(|p| p.len() <= 512),
+            "invalid diagnostic paths"
+        );
+        let q = query.trim();
+        ensure!(
+            !q.is_empty() && q.len() <= 4096 && !memora_storage::sensitive(q),
+            "invalid or sensitive query"
+        );
+        index.trace_ranks = !o.inspect.is_empty();
+        let allowed = visible(index.project)?;
+        let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
+            Some(index.search(q, o.limit.max(12), o.semantic, &[])?)
+        } else {
+            None
+        };
+        let mut nav = Navigation {
+            entries: vec![],
+            omitted: 0,
+            semantic: result.as_ref().is_some_and(|r| r.semantic),
+            literal_only: result.as_ref().is_none_or(|r| r.literal_only),
+            offline: result.as_ref().is_some_and(|r| r.offline),
+            stale_count: result.as_ref().map_or(0, |r| r.stale.len()),
+            scanned_text_files: 0,
+            text_scan_limited: false,
+            diagnostics: vec![],
+        };
+        let mut pool = Vec::<Candidate>::new();
+        let mut paths = HashSet::new();
+        if let Some(r) = &result {
+            for h in &r.hits {
+                let path = &h.location.path;
+                if !paths.insert(path.clone()) {
+                    continue;
+                }
+                let (start, end) = anchor_range(
+                    h.snippet_start,
+                    r.hits
+                        .iter()
+                        .filter(|other| other.location.path == *path)
+                        .map(|other| (other.snippet_start, other.snippet_end))
+                        .collect(),
+                );
+                pool.push(Candidate {
+                    path: path.clone(),
+                    start,
+                    end,
+                    via: "search".into(),
+                    hash: r.checked.get(path).cloned().flatten(),
+                });
+            }
+        }
+        if o.supplement {
+            supplement::extend(&index, q, result.as_ref(), &allowed, &mut pool, &mut nav)?;
+        }
+        let mut bodies = vec![];
+        let mut pending = vec![];
+        let mut rejected = HashMap::new();
+        nav.omitted = pool.len();
+        for c in &pool {
+            if nav.entries.len() >= o.limit {
+                break;
+            }
+            if !allowed.contains(&c.path) || c.start == 0 || c.end < c.start {
+                continue;
+            }
+            let Some(src) = read(Path::new(index.project), &c.path)? else {
+                rejected.insert(&c.path, "unavailable");
+                continue;
+            };
+            let hash = digest(&src);
+            if c.hash.as_ref().is_some_and(|h| *h != hash) {
+                nav.stale_count += 1;
+                rejected.insert(&c.path, "stale");
+                continue;
+            }
+            if !admissible(&c.path, &src) {
+                rejected.insert(&c.path, "filtered");
+                continue;
+            }
+            let handle = blake3::hash(&serde_json::to_vec(&(
+                index.project,
+                &c.path,
+                &hash,
+                c.start,
+                c.end,
+            ))?)
+            .to_hex()
+            .to_string();
+            let outline = if nav.literal_only || supplement::text_path(Path::new(&c.path)) {
+                vec![]
+            } else {
+                index.outline(&c.path, &hash, c.start, c.end)?
+            };
+            let mut entry = Entry {
+                path: c.path.clone(),
+                start: c.start,
+                end: c.end,
+                handle: handle.clone(),
+                via: c.via.clone(),
+                outline,
+                excerpt: String::new(),
+                excerpt_truncated: false,
+            };
+            // Reserve room for later files before spending spare bytes on declarations.
+            let per_file = (o.budget_bytes / o.limit.min(pool.len())).max(384);
+            while entry.outline.len() > 1 && serde_json::to_vec(&entry)?.len() > per_file {
+                entry.outline.pop();
+            }
+            nav.entries.push(entry);
+            while serde_json::to_vec(&nav)?.len() > o.budget_bytes {
+                if nav.entries.last_mut().unwrap().outline.pop().is_none() {
+                    nav.entries.pop();
+                    rejected.insert(&c.path, "budget");
+                    break;
+                }
+            }
+            if rejected.contains_key(&c.path) {
+                continue;
+            }
+            nav.omitted -= 1;
+            if o.excerpt_bytes > 0 {
+                bodies.push(section(&src, c.start, c.end))
+            }
+            pending.push(Locator {
+                handle,
+                project: index.project.to_owned(),
+                path: c.path.clone(),
+                hash,
+                start: c.start,
+                end: c.end,
+            });
+        }
+        if !bodies.is_empty() {
+            nav.fill(&bodies, o.excerpt_bytes, o.budget_bytes)?;
+        }
+        if !o.inspect.is_empty() {
+            for path in o.inspect {
+                let delivered = nav
+                    .entries
+                    .iter()
+                    .position(|e| e.path == path)
+                    .map(|n| n + 1);
+                let mut trace = index.trace(path, result.as_ref(), &allowed)?;
+                trace.candidate_rank = pool
+                    .iter()
+                    .position(|c| c.path == trace.path)
+                    .map(|i| i + 1);
+                trace.delivered = delivered;
+                if delivered.is_some() {
+                    trace.stage = "navigation"
+                } else if let Some(reason) = rejected.get(&trace.path) {
+                    trace.stage = reason
+                } else if trace.candidate_rank.is_some() {
+                    trace.stage = "limit"
+                }
+                nav.diagnostics.push(trace);
+            }
+        }
+        self.issued.extend(pending);
+        while self.issued.len() > 256 {
+            self.issued.pop_front();
+        }
+        Ok(nav)
+    }
+}
+
+impl Navigation {
+    fn fill(&mut self, bodies: &[String], mut remaining: usize, budget: usize) -> Result<()> {
+        // Allocate short bodies first. Count escaped JSON bytes against the outer cap.
+        let mut order = (0..bodies.len()).collect::<Vec<_>>();
+        order.sort_by_key(|&i| bodies[i].len());
+        for (n, i) in order.into_iter().enumerate() {
+            let body = &bodies[i];
+            let mut size = (remaining / (bodies.len() - n)).min(body.len());
+            loop {
+                size = body.floor_char_boundary(size);
+                self.entries[i].excerpt = body[..size].into();
+                self.entries[i].excerpt_truncated = size < body.len();
+                let over = serde_json::to_vec(self)?.len().saturating_sub(budget);
+                if over == 0 || size == 0 {
+                    break;
+                }
+                size = size.saturating_sub(over);
+            }
+            remaining -= size;
+        }
+        Ok(())
+    }
+}
+
+impl CodeIndex<'_> {
+    fn outline(
+        &self,
+        path: &str,
+        hash: &str,
+        start: usize,
+        end: usize,
+    ) -> Result<Vec<Declaration>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT s.qualified,s.kind,s.first_line,s.last_line,s.signature
+            FROM code_file f JOIN code_symbol s ON s.file=f.id
+            WHERE f.project=?1 AND f.path=?2 AND f.digest=?3
+            ORDER BY (s.first_line<=?5 AND s.last_line>=?4) DESC,abs(s.first_line-?4),s.id LIMIT 6",
+        )?;
+        let rows = stmt.query_map(
+            params![self.project, path, hash, start as i64, end as i64],
+            |r| {
+                let signature: String = r.get(4)?;
+                Ok(Declaration {
+                    name: r.get(0)?,
+                    kind: r.get(1)?,
+                    start: r.get::<_, i64>(2)? as usize,
+                    end: r.get::<_, i64>(3)? as usize,
+                    signature: signature.chars().take(160).collect(),
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn trace(&self, path: String, r: Option<&Results>, allowed: &HashSet<String>) -> Result<Trace> {
+        let mut trace = Trace {
+            path,
+            stage: "not_visible_or_unsupported",
+            score_rank: None,
+            best_symbol_rank: None,
+            candidate_rank: None,
+            first_pass: None,
+            delivered: None,
+        };
+        if !allowed.contains(&trace.path) {
+            return Ok(trace);
+        }
+        let Some(r) = r else {
+            trace.stage = "text_only";
+            return Ok(trace);
+        };
+        trace.first_pass = r
+            .hits
+            .iter()
+            .position(|h| h.location.path == trace.path)
+            .map(|n| n + 1);
+        if r.literal_only {
+            trace.stage = "literal";
+            return Ok(trace);
+        }
+        let row = self
+            .db
+            .query_row(
+                "SELECT id,digest FROM code_file WHERE project=? AND path=?",
+                params![self.project, trace.path],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((file, hash)) = row else {
+            trace.stage = "unindexed";
+            return Ok(trace);
+        };
+        if read(Path::new(self.project), &trace.path)?.is_none_or(|src| digest(&src) != hash) {
+            trace.stage = "stale";
+            return Ok(trace);
+        }
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT id FROM code_symbol WHERE file=?")?;
+        let ids = stmt
+            .query_map([file], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        trace.score_rank = r
+            .scored_symbols
+            .iter()
+            .position(|id| ids.contains(id))
+            .map(|n| n + 1);
+        trace.best_symbol_rank = r
+            .ranked_symbols
+            .iter()
+            .position(|id| ids.contains(id))
+            .map(|n| n + 1);
+        trace.stage = if ids.is_empty() {
+            "no_symbol"
+        } else if trace.best_symbol_rank.is_none() {
+            "not_ranked"
+        } else {
+            "ranked_out"
+        };
+        Ok(trace)
+    }
+}

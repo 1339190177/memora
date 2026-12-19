@@ -358,6 +358,66 @@ fn include_file(files: &Files, path: &Path, module: &str, system: bool) -> Optio
     unique_id(&matches)
 }
 
+fn cobol_copy(files: &Files, path: &Path, module: &str) -> Option<i64> {
+    let book = module
+        .trim()
+        .trim_matches(['"', '\''])
+        .trim_end_matches(['.', ' ']);
+    if book.is_empty() {
+        return None;
+    }
+    if let Some(id) = include_file(files, path, book, false) {
+        return Some(id);
+    }
+    let stem = Path::new(book)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(book);
+    let parent = path.parent().unwrap_or(Path::new(""));
+    let extensions = ["cpy", "cob", "cbl", "cobol"];
+    let mut candidates = Vec::new();
+    for ext in extensions {
+        candidates.push(parent.join(format!("{stem}.{ext}")));
+        candidates.push(parent.join(format!("{}.{ext}", stem.to_ascii_uppercase())));
+        candidates.push(PathBuf::from(format!("{stem}.{ext}")));
+    }
+    if let Some(id) = one(files, candidates) {
+        return Some(id);
+    }
+    let suffix = stem.to_ascii_lowercase();
+    let mut matches = files
+        .iter()
+        .filter(|(candidate, _)| {
+            let name = candidate
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let ext = candidate
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            name == suffix && matches!(ext.as_str(), "cpy" | "cob" | "cbl" | "cobol")
+        })
+        .map(|(_, id)| *id)
+        .collect::<Vec<_>>();
+    matches.sort_unstable();
+    matches.dedup();
+    unique_id(&matches)
+}
+
+fn proto_import(files: &Files, path: &Path, module: &str) -> Option<i64> {
+    let module = module.trim().trim_matches(['"', '\'']);
+    if module.is_empty() {
+        return None;
+    }
+    if module.starts_with("google/protobuf/") {
+        return None;
+    }
+    include_file(files, path, module, false)
+}
+
 fn unique_id(matches: &[i64]) -> Option<i64> {
     if matches.len() == 1 {
         Some(matches[0])
@@ -416,7 +476,8 @@ fn binding(
         file,
         original: "*".into(),
     };
-    let file = match path.extension()?.to_str()? {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let file = match extension.as_str() {
         "rs" => {
             if let Some((krate, rest)) = module.split_once("::")
                 && let Some(src) = crates.crate_src(krate)
@@ -464,6 +525,8 @@ fn binding(
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => {
             include_file(files, path, module, name == "system")?
         }
+        "cob" | "cbl" | "cpy" | "cobol" => cobol_copy(files, path, module)?,
+        "proto" => proto_import(files, path, module)?,
         _ => javascript(files, path, module)?,
     };
     Some(Binding {

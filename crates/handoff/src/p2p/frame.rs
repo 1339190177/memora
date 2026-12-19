@@ -1,0 +1,53 @@
+use anyhow::{Context as _, Result, ensure};
+use iroh::endpoint::{RecvStream, SendStream};
+
+pub const MAX_FRAME_BYTES: usize = 1_048_576;
+pub const MAX_ENVELOPE_BYTES: usize = 524_288;
+pub const MAX_SYNC_EVENTS: usize = 256;
+pub const MAX_SYNC_BYTES: usize = 1_048_576;
+pub const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+pub async fn write_frame(send: &mut SendStream, bytes: &[u8]) -> Result<()> {
+    ensure!(
+        bytes.len() <= MAX_FRAME_BYTES,
+        "outgoing frame exceeds {MAX_FRAME_BYTES} bytes"
+    );
+    let len = u32::try_from(bytes.len()).context("frame length overflow")?;
+    send.write_all(&len.to_be_bytes())
+        .await
+        .map_err(|error| anyhow::anyhow!("write frame length: {error}"))?;
+    send.write_all(bytes)
+        .await
+        .map_err(|error| anyhow::anyhow!("write frame body: {error}"))?;
+    Ok(())
+}
+
+pub async fn read_frame(recv: &mut RecvStream, max_bytes: usize) -> Result<Vec<u8>> {
+    let mut len_buf = [0u8; 4];
+    recv.read_exact(&mut len_buf)
+        .await
+        .map_err(|error| anyhow::anyhow!("read frame length: {error}"))?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    ensure!(len > 0, "empty frame");
+    ensure!(
+        len <= max_bytes && len <= MAX_FRAME_BYTES,
+        "incoming frame exceeds limit"
+    );
+    let mut body = vec![0u8; len];
+    recv.read_exact(&mut body)
+        .await
+        .map_err(|error| anyhow::anyhow!("read frame body: {error}"))?;
+    Ok(body)
+}
+
+pub async fn write_json<T: serde::Serialize>(send: &mut SendStream, value: &T) -> Result<()> {
+    write_frame(send, &serde_json::to_vec(value)?).await
+}
+
+pub async fn read_json<T: serde::de::DeserializeOwned>(
+    recv: &mut RecvStream,
+    max_bytes: usize,
+) -> Result<T> {
+    let bytes = read_frame(recv, max_bytes).await?;
+    serde_json::from_slice(&bytes).context("frame is not valid JSON")
+}

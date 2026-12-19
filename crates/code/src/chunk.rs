@@ -33,13 +33,71 @@ pub fn split(node: Node, src: &str, docs: &str) -> Vec<Chunk> {
         }
     }
     let first = node.start_position().row + 1;
-    let mut lines = Vec::new();
-    for (offset, line) in src[node.byte_range()].lines().enumerate() {
-        let line = if memora_storage::sensitive(line) {
+    let source = src[node.byte_range()].lines().map(|line| {
+        if memora_storage::sensitive(line) {
             "[redacted]"
         } else {
             line
-        };
+        }
+    });
+    let mut chunks = pack_lines(source, first, &boundaries);
+    // Keep documentation for retrieval but not in the displayed source range.
+    if let Some((first, tail)) = chunks.split_first_mut() {
+        let signature = first
+            .body
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect::<String>();
+        for c in tail {
+            c.prefix = signature.clone();
+        }
+        let comment = docs
+            .lines()
+            .filter(|s| !memora_storage::sensitive(s))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let start = comment.char_indices().rev().nth(319).map_or(0, |(i, _)| i);
+        first.prefix = comment[start..].to_string();
+    }
+    chunks
+}
+
+/// Resource bodies have already been redacted and joined with LF. Preserve
+/// empty trailing lines and use the symbol's absolute line numbers.
+pub(super) fn resource(body: &str, first: usize) -> Vec<Chunk> {
+    pack_lines(body.split('\n'), first, &BTreeSet::new())
+}
+
+pub(crate) fn from_lines(src: &str, first: usize, last: usize) -> Vec<Chunk> {
+    let lines = src.lines().collect::<Vec<_>>();
+    if lines.is_empty() || first == 0 || first > lines.len() {
+        return Vec::new();
+    }
+    let last = last.min(lines.len()).max(first);
+    let body = lines[first - 1..last]
+        .iter()
+        .map(|line| {
+            if memora_storage::sensitive(line) {
+                "[redacted]"
+            } else {
+                *line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    resource(&body, first)
+}
+
+fn pack_lines<'a>(
+    source: impl Iterator<Item = &'a str>,
+    first: usize,
+    boundaries: &BTreeSet<usize>,
+) -> Vec<Chunk> {
+    let mut lines = Vec::new();
+    for (offset, line) in source.enumerate() {
         let mut rest = line;
         while let Some((end, _)) = rest.char_indices().nth(SIZE) {
             lines.push((first + offset, &rest[..end], SIZE));
@@ -79,27 +137,6 @@ pub fn split(node: Node, src: &str, docs: &str) -> Vec<Chunk> {
             prefix: String::new(),
         });
         start = end;
-    }
-    // Keep documentation for retrieval but not in the displayed source range.
-    if let Some((first, tail)) = chunks.split_first_mut() {
-        let signature = first
-            .body
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .take(160)
-            .collect::<String>();
-        for c in tail {
-            c.prefix = signature.clone();
-        }
-        let comment = docs
-            .lines()
-            .filter(|s| !memora_storage::sensitive(s))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let start = comment.char_indices().rev().nth(319).map_or(0, |(i, _)| i);
-        first.prefix = comment[start..].to_string();
     }
     chunks
 }

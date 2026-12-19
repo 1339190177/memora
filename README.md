@@ -30,6 +30,7 @@ Everything runs locally. Memora includes a Rust library, CLI, MCP server, browse
 - [MCP integration](#mcp-integration)
 - [CLI reference](#cli-reference)
 - [Code search](#code-search)
+- [Code search benchmarks (中文)](docs/code-search-benchmarks.md)
 - [Local models](#local-models)
 - [Architecture](#architecture)
 - [Privacy](#privacy)
@@ -57,7 +58,7 @@ The workspace is a four-layer stack. Dependencies point downward only.
 | Layer | Crates | Responsibility |
 | --- | --- | --- |
 | L0 Foundation | [`memora-storage`](crates/storage), [`memora-model`](crates/model) | Shared SQLite access and local model clients |
-| L1 Domain engines | [`memora-memory`](crates/memory), [`memora-code`](crates/code), [`memora-decision`](crates/decision), [`memora-knowledge`](crates/knowledge), [`memora-context`](crates/context), [`memora-handoff`](crates/handoff) | Import and review, code index and search, decision rules, Domain IR, retrieval and byte-budget packing, structured session handoff |
+| L1 Domain engines | [`memora-memory`](crates/memory), [`memora-code`](crates/code), [`memora-decision`](crates/decision), [`memora-knowledge`](crates/knowledge), [`memora-context`](crates/context), [`memora-handoff`](crates/handoff), [`memora-session`](crates/session) | Import and review, code index and search, decision rules, Domain IR, retrieval and byte-budget packing, structured session handoff, universal session JSONL |
 | L2 Application runtime | [`memora-runtime`](crates/runtime) | `MemoraService` plus workbench orchestration |
 | L3 Host adapters | [`memora`](src/lib.rs), [`desktop/`](desktop) | CLI, MCP, Web HTTP, and the native desktop app |
 
@@ -141,19 +142,29 @@ Configure one stdio server per project. Use an absolute project path and give ea
 }
 ```
 
-The server does not scan or approve records. It exposes these tools.
+Each new session lists three core tools plus `tool.search`. The default set is `memory.search`, `memory.recall` and `memory.store`. With `--code` the core set becomes `code.search`, `code.context` and `code.read`.
+
+Call `tool.search` with `{"query":"handoff."}`, an exact name or keywords. Each page returns up to eight definitions. Pass `next_offset` as `offset` for more. Newly discovered tools stay listed for this connection and trigger `notifications/tools/list_changed`. Clients can also call enabled tools by name directly. Discovery never enables code access.
+
+The server does not scan or approve records. The available operations include the following.
 
 | Tool | Purpose |
 | --- | --- |
 | `memory.search`, `memory.list` | Read approved memories for the bound project |
-| `memory.recall` | Assemble approved context within a UTF-8 byte budget |
+| `memory.recall` | Assemble approved context within a UTF-8 byte budget, with optional code-locus drift hints |
+| `memory.verify` | Check evidence hashes, code loci and store integrity without changing review state |
 | `memory.explain` | Show an approved memory and its contributing agent labels |
 | `memory.store`, `memory.update`, `memory.supersede` | Submit proposals that stay pending until review |
 | `knowledge.build` | Extract Domain IR from project docs, crates, memories and indexed symbols |
 | `knowledge.query`, `knowledge.inspect`, `knowledge.expand` | Search and inspect eligible Domain IR nodes and typed paths |
 | `knowledge.recall` | Assemble a task Context Pack with coverage gaps and grounding |
 | `session_handoff.*` | Create, transfer, accept and resume structured session handoffs |
+| `session.convert`, `session.continue` | Convert inline transcripts and continue them on local, worktree, or a portable bundle |
 | `handoff.*` | Prepare, accept, read and complete WorkItem handoffs with immutable Context Packs. `handoff.context` supports cursor-based UTF-8 paging |
+| `checkpoint.list`, `checkpoint.show` | Read native work checkpoints as an intent → session → change → validation → commit/PR graph |
+| `checkpoint.record`, `checkpoint.correlate` | Record a proposed checkpoint or correlate commits; heuristic links stay proposed until review |
+| `checkpoint.for_commit`, `checkpoint.for_pr` | Open the same graph from a commit SHA or pull request number |
+| `checkpoint.export` | Export a redacted evidence packet of confirmed checkpoints |
 
 ## CLI reference
 
@@ -178,13 +189,27 @@ memora web
 | Create a proposal from observations | `memora distill "Run tests before release" 42 57` |
 | Approve a record | `memora review 42 approve` |
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
+| Verify evidence hashes and store integrity | `memora verify` |
+| Show semantic history for a symbol | `memora code history retry_payment` |
+| Preview [domain candidates](crates/knowledge/README.md) from indexed Rust operations | `memora knowledge discover --scope crates/memory` |
 | Build Domain IR from project sources | `memora knowledge build` |
 | Assemble a task Context Pack | `memora context-pack "prepare release"` |
 | Hand off a cloud session to local Memora | `memora handoff pull` then `memora handoff resume <id>` |
+| Continue a conversation on a worktree | `memora continue --from session.jsonl --on worktree --name review` |
+| Convert a native transcript | `memora session-convert session.jsonl --to universal --portable` |
+| Record a native work checkpoint | `memora checkpoint create "Add retry helper" --session sess-1 --file src/retry.rs` |
+| Correlate commits with sessions | `memora checkpoint correlate --limit 32` |
+| Review a proposed checkpoint | `memora checkpoint review <id> --approve` |
+| Import local Entire checkpoints | `memora checkpoint import-entire` |
+| Print a commit trailer | `memora checkpoint trailer <id>` |
+| Install optional capture hooks | `memora checkpoint hook install` |
+| Export confirmed checkpoint evidence | `memora checkpoint export --format markdown` |
 | Propose summaries with a local model | `memora consolidate` |
 | Build the vector index | `memora embed` |
 
 ## Code search
+
+With `memora mcp --code`, use `code.context` to locate related files and signatures within a byte budget. Pass a returned handle to `code.read` in the same session to read verified source. See the [navigation guide](docs/code-navigation.md).
 
 Code search indexes tracked Rust, Go, JavaScript, TypeScript, Python, Java, Kotlin, C and C++ files outside vendor directories in a Git working tree. Markdown, MDX and SQL get a separate text index with source line numbers. These documents do not generate code vectors. Go calls can be resolved within a package and through explicit imports in the same tracked Go module. Dynamic dispatch and external dependencies are not resolved.
 
@@ -196,12 +221,14 @@ memora code "ContextEngine::simulate"
 memora code-deps src/main.rs
 ```
 
-`code` returns definitions, matching code and likely callers or callees with line ranges. Use `--lexical` to skip model calls, `--no-expand` to disable graph expansion, `--history` to include imported conversations and `--rerank` to opt into local reranking. `code-deps` lists resolved local imports and reverse dependencies.
+`code` returns definitions, matching code and likely callers or callees with line ranges. Use `--lexical` to skip model calls, `--no-expand` to disable graph expansion, `--history` to include imported conversations and `--rerank` to opt into local reranking. `code-deps` lists resolved local imports and reverse dependencies. `memora code history <symbol>` lists chronological semantic changes for that symbol.
 
 Build with `--features jev` for two optional CLI modes. `--rerank=bilingual` fuses the original query with an offline English translation. `--rerank=jev` can send uncertain queries, translations, file paths and code excerpts to TypeSafe. See [setup and Pero measurements](eval/decision/routing.md).
 
 
 Semantic search requires a local embedding service. Re-run `code-index` after changing source or upgrading the index format. See the [code index guide](crates/code/README.md) and [evaluation notes](eval/README.md).
+
+The [code search benchmark report (中文)](docs/code-search-benchmarks.md) tracks ranking quality, multi-file coverage and latency across versions. It separates regression results from blind tests.
 
 The [Pero indexing retrospective](docs/pero-indexing-retrospective.md) compares cold starts, CPU/GPU scheduling, worktree reuse, retrieval quality and latency.
 
@@ -224,7 +251,8 @@ Memora does not download model weights. Configure trusted local `llama-server` i
 - [`memora-code`](crates/code) builds a local source index and resolves code relationships. It does not depend on `memora-memory`.
 - [`memora-knowledge`](crates/knowledge) stores Domain IR nodes and typed relations with provenance and review state.
 - [`memora-context`](crates/context) retrieves approved memories and packs them into a byte budget.
-- [`memora-handoff`](crates/handoff) stores structured session handoffs and moves portable envelopes through Git refs.
+- [`memora-handoff`](crates/handoff) stores structured session handoffs, native work checkpoints, and portable envelopes through Git refs.
+- [`memora-session`](crates/session) converts Claude Code, Codex, Cursor, Pi, Omnigent and Orca transcripts into `memora.session/v1`. See [session JSONL](docs/session-jsonl.md).
 - [`memora-runtime`](crates/runtime) owns `MemoraService` and workbench orchestration.
 - [`src/lib.rs`](src/lib.rs) keeps the `Center` facade. CLI, MCP, the web adapter and the desktop app call `MemoraService`.
 - [`desktop/`](desktop) is a separate workspace. The native UI dispatches workbench commands in-process through [`desktop/src/studio/client.rs`](desktop/src/studio/client.rs). Opening the current session in a browser still starts the loopback HTTP adapter on the same runtime handle.

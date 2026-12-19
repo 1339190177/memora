@@ -6,9 +6,13 @@ CREATE TABLE IF NOT EXISTS code_symbol(
  id INTEGER PRIMARY KEY, file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
  name TEXT NOT NULL, qualified TEXT NOT NULL, kind TEXT NOT NULL,
  first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, snippet TEXT NOT NULL,
- calls TEXT NOT NULL, is_test INTEGER NOT NULL DEFAULT 0,
+ calls TEXT NOT NULL, facts TEXT NOT NULL DEFAULT '[]', flow TEXT NOT NULL DEFAULT '{}', is_test INTEGER NOT NULL DEFAULT 0,
  stable_id TEXT NOT NULL DEFAULT '', signature TEXT NOT NULL DEFAULT '',
  body_hash TEXT NOT NULL DEFAULT '');
+-- Keep long behavior records out of the symbol rows scanned by ordinary queries.
+CREATE TABLE IF NOT EXISTS code_behavior(
+ symbol INTEGER PRIMARY KEY REFERENCES code_symbol ON DELETE CASCADE,
+ summary TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS code_by_file ON code_symbol(file);
 CREATE INDEX IF NOT EXISTS code_by_name ON code_symbol(name);
 CREATE INDEX IF NOT EXISTS code_by_folded_name ON code_symbol(name COLLATE NOCASE);

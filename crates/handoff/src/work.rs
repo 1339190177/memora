@@ -3,8 +3,7 @@ use crate::domain::{
     HandoffReason, HandoffResult, IdentityConfidence, PackFreshness, PackRevision, PrepareRequest,
     PrepareResult, SessionRef, SessionRefInput, WorkHandoff, WorkHandoffStatus, WorkHandoffView,
     WorkItem, WorkItemInput, WorkItemStatus, WorkSessionLink, bound_budget, canonical_digest,
-    new_id, pack_summary, request_digest, validate_prepare, validate_result,
-    validate_session_input,
+    pack_summary, request_digest, validate_prepare, validate_result, validate_session_input,
 };
 use crate::error::{actor_mismatch, invalid, not_found, state_conflict};
 use crate::identity::{SessionProvider, native_id_from_imported};
@@ -26,6 +25,7 @@ impl<'a> WorkStore<'a> {
     pub fn ensure_schema(db: &Connection) -> Result<()> {
         apply_sql(db, include_str!("schema.sql"))?;
         add_column_if_missing(db, "session_handoff", "work_item_id", "TEXT")?;
+        crate::checkpoint::CheckpointStore::ensure_schema(db)?;
         Ok(())
     }
 
@@ -74,9 +74,8 @@ impl<'a> WorkStore<'a> {
             self.link_session(&tx, &work_item.id, &session.id, "source", actor, now)?;
         }
 
-        let nonce = self.next_nonce(&tx)?;
-        let handoff_id = new_id("ho_", now, nonce, &digest);
-        let pack_id = new_id("cp_", now, nonce + 1, &handoff_id);
+        let handoff_id = self.new_id("ho_")?;
+        let pack_id = self.new_id("cp_")?;
         let mut pack = pack;
         pack.id = pack_id.clone();
         pack.handoff_id = handoff_id.clone();
@@ -468,8 +467,7 @@ impl<'a> WorkStore<'a> {
             .as_deref()
             .map(|id| self.load_pack(id))
             .transpose()?;
-        let nonce = self.next_nonce_plain()?;
-        let pack_id = new_id("cp_", now, nonce, handoff_id);
+        let pack_id = self.new_id("cp_")?;
         let mut pack = pack;
         pack.id = pack_id.clone();
         pack.handoff_id = handoff_id.into();
@@ -598,8 +596,7 @@ impl<'a> WorkStore<'a> {
         pack: ContextPackContent,
         now: i64,
     ) -> Result<ContextPack> {
-        let nonce = self.next_nonce_plain()?;
-        let pack_id = new_id("cp_", now, nonce, &session_handoff_id.to_string());
+        let pack_id = self.new_id("cp_")?;
         let handoff_id = format!("sh_{session_handoff_id}");
         let mut pack = pack;
         pack.id = pack_id.clone();
@@ -716,7 +713,7 @@ impl<'a> WorkStore<'a> {
         }
         let title = input.title.clone().unwrap_or_default();
         let goal = input.goal.clone().unwrap_or_default();
-        let id = new_id("wi_", now, self.next_nonce(tx)?, &format!("{title}:{goal}"));
+        let id = self.new_id("wi_")?;
         tx.execute(
             "INSERT INTO handoff_work_item(
                 id,project,title,goal,acceptance_json,status,external_ref_json,created_by,created_at,updated_at,version
@@ -788,12 +785,7 @@ impl<'a> WorkStore<'a> {
                 .map(|session| session.id),
             None => None,
         };
-        let id = new_id(
-            "sr_",
-            now,
-            self.next_nonce(tx)?,
-            native.as_deref().unwrap_or(actor),
-        );
+        let id = self.new_id("sr_")?;
         tx.execute(
             "INSERT INTO handoff_session_ref(
                 id,project,provider,native_session_id,imported_session_ref,agent_label,workspace_ref,
@@ -1358,22 +1350,14 @@ impl<'a> WorkStore<'a> {
             .map_err(Into::into)
     }
 
-    fn next_nonce(&self, tx: &Transaction<'_>) -> Result<u64> {
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM handoff WHERE project=?1",
-            params![self.project],
-            |row| row.get(0),
-        )?;
-        Ok(count as u64 + 1)
-    }
-
-    fn next_nonce_plain(&self) -> Result<u64> {
-        let count: i64 = self.db.query_row(
-            "SELECT COUNT(*) FROM handoff_context_pack WHERE project=?1",
-            params![self.project],
-            |row| row.get(0),
-        )?;
-        Ok(count as u64 + 1)
+    // Primary keys are global across projects. Per-project row counts
+    // and second-resolution timestamps can collide even in one transaction.
+    fn new_id(&self, prefix: &str) -> Result<String> {
+        Ok(self
+            .db
+            .query_row("SELECT ?1 || lower(hex(randomblob(16)))", [prefix], |r| {
+                r.get(0)
+            })?)
     }
 }
 

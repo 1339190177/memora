@@ -42,6 +42,7 @@ flowchart TD
         CODE[memora-code]
         DEC[memora-decision]
         HANDOFF[memora-handoff]
+        SESSION[memora-session]
     end
     subgraph L0[L0 基础设施]
         STORE[memora-storage]
@@ -55,6 +56,7 @@ flowchart TD
     APP --> MEM
     APP --> CODE
     APP --> HANDOFF
+    APP --> SESSION
     APP --> LLM
     CTX --> MEM
     CTX --> CODE
@@ -63,6 +65,7 @@ flowchart TD
     MEM --> STORE
     CODE --> STORE
     HANDOFF --> STORE
+    SESSION --> STORE
     MEM -.-> LLM
     CODE -.-> LLM
 ```
@@ -76,20 +79,25 @@ flowchart TD
 | L1 | [memora-decision](../crates/decision/src/lib.rs) | 无存储与运行时依赖的决策 / GAR 规则内核 | `DecisionLoop` |
 | L1 | [memora-knowledge](../crates/knowledge/src/lib.rs) | Domain IR 节点与有向关系、来源与审核状态、从文档 / crate / 记忆 / 符号确定性抽取 | `KnowledgeStore` |
 | L1 | [memora-context](../crates/context/src/lib.rs) | 跨 memory / code / knowledge / decision 的只读检索融合、排序、[字节预算](../crates/context/src/context.rs)、命中解释、试算、[历史会话](../crates/context/src/session.rs) 和任务驱动 Context Pack | `ContextEngine::for_store(&store)` |
-| L1 | [memora-handoff](../crates/handoff/src/lib.rs) | Handoff 领域与持久化：WorkItem、SessionRef、ContextPack、审计事件，以及 session handoff 传输、envelope 与工作区新鲜度 | `HandoffStore`、`WorkStore` |
+| L1 | [memora-handoff](../crates/handoff/src/lib.rs) | Handoff 领域与持久化：WorkItem、SessionRef、ContextPack、审计事件、原生 work checkpoint 图，以及 session handoff 传输、envelope、工作区新鲜度与 Continue On 落地 | `HandoffStore`、`WorkStore`、`CheckpointStore`、`land_workspace` |
+| L1 | [memora-session](../crates/session/src/lib.rs) | 通用 `memora.session/v1` JSONL，以及 Claude Code、Codex、Cursor、Pi、Omnigent、Orca 的导入导出与脱敏 | `convert_path`、`export_session` |
 | L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；`workbench` 特性下的 sync、indexing、模型进程、ACP 会话、connect 与命令分发 | `MemoraService`、`Workbench` |
 | L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
-| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
+| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、`session.convert` / `session.continue`、`checkpoint.list` / `checkpoint.show` / `checkpoint.correlate` / `checkpoint.for_commit` / `checkpoint.for_pr` / `checkpoint.record` / `checkpoint.export`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
 | L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
 | L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，进程内调用 `MemoraService` 与 `WorkbenchHandle` | `desktop/src/studio/client.rs` |
 
 ### crate 依赖规则
 
 - L0 不依赖 L1–L3。`memora-storage` 只管连接与共享原语；`memora-model` 收口本机 HTTP 模型协议。
-- L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-code` 不得依赖 `memora-memory`。`memora-knowledge` 读取 memory 与已建立的代码索引表，不反向写入审核记忆。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索并装配 Context Pack，不写审核状态。
+- L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-code` 不得依赖 `memora-memory`。`memora-handoff` 与 `memora-session` 只依赖 `memora-storage`。`memora-knowledge` 读取 memory 与已建立的代码索引表，不反向写入审核记忆。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索并装配 Context Pack，不写审核状态。
 - L2 `memora-runtime` 依赖 L1 与 L0。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP 与模型进程泄漏进 `--no-default-features` 构建。
 - L3 只做协议适配。CLI / MCP / Desktop 打开 `MemoraService`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
-- `desktop/` 与 `liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
+- `desktop/` 与 `experiment/liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
+
+### 原生 Checkpoint 与 Episode 关联
+
+Memora 把一次工作记成 SQLite 证据图：intent / prompt → session → changes → validation → commit / PR。表名使用 `work_checkpoint*`，避免与采集进度表 `checkpoint` 冲突。检查点默认 `review_status = proposed`，确认或拒绝后才改变关联主张。提交关联分四档：提交说明中的 `Memora-Checkpoint` / `Harness-Session` / `Entire-Checkpoint` trailer 为 `explicit`；时间重叠且至少一条变更路径重合为 `high`；时间重叠且工作树 cwd 匹配为 `medium`；仅时间重叠为 `low`。启发式链接保持 proposed。启用 `code` 时，`memora-runtime` 用 `memora-code` 语义 diff 填充符号变更；`--no-default-features` 下降为文件级。`memora checkpoint import-entire` 只读本地 `entire/checkpoints/v1` 与 `refs/entire/checkpoints/*`，导入 metadata、prompt 摘录、`files_touched` 与 summary，不保存完整 transcript，也不改写 Git ref。可选的 `memora checkpoint hook install` 通过 `git rev-parse --git-path hooks` 写入带分隔标记的 `prepare-commit-msg` / `commit-msg` / `post-commit` 块：仅在已有非空提交说明、非 merge/squash 且尚无 trailer 时写入 `Harness-Session`，空说明仍按 Git 默认取消提交；`post-commit` 只关联当前工作树新建的 `HEAD`；数据库缺失或出错时以 0 退出。`memora checkpoint export` 与 MCP `checkpoint.export` 默认只导出已确认检查点，生成 `memora.checkpoint.packet.v1` JSON 或 Markdown，并去掉本地路径与原始 transcript。
 
 ### 根 crate 特性矩阵
 
@@ -101,12 +109,13 @@ flowchart TD
 | `mcp` | `code`、`local-model`、`rmcp`、`tokio`、`schemars` | stdio MCP，不依赖 clap |
 | `cli` | `mcp`、`clap` | `memora` 二进制 |
 | `web` | `code`、`local-model`、`tiny_http`、`getrandom`、`memora-runtime/workbench` | 回环工作台 |
+| `p2p` | `memora-handoff/p2p`（`iroh`、`tokio`） | 可选的 iroh 点对点交接与协同 session；默认关闭 |
 
 `cargo tree --no-default-features -e features` 不得启用 `local-model` 或 `code`。`cargo tree -p memora-code` 不得出现 `memora-memory`。
 
 ### 代码图查询、语义 diff 与影响分析
 
-`memora-code` 在 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。语言覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++，提取器位于 `crates/code/src/lang`。SQLite 持久化 `CALLS`、`IMPORTS`、`USES_TYPE`、`IMPLEMENTS`、`READS_FIELD` 和 `TESTS`。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities`，原有 `memora code <query>` 检索保持不变。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff`、`code.snapshot`、`code.symbols`、`code.edges`、`code.health` 和 `code.capabilities`，不重复注册 `code.search`。`code.neighbors` 的 `relation` 接受上述关系名以及 `ALL`。
+`memora-code` 在 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。语言覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++，提取器位于 `crates/code/src/lang`。SQLite 持久化 `CALLS`、`CONSTRUCTS`、`ASYNC_CALLS`、`IMPORTS`、`USES_TYPE`、`PARAM_TYPE`、`RETURNS_TYPE`、`IMPLEMENTS`、`EXTENDS`、`INHERITS`、`OVERRIDES`、`READS_FIELD`、`WRITES_FIELD`、`ACCESSES`、`DATA_FLOWS`、`HTTP_CALLS`、`HANDLES_ROUTE`、`EMITS`、`LISTENS_ON`、`HANDLES_TOOL`、`HANDLES_GRPC`、`HANDLES_GRAPHQL`、`HANDLES_TRPC`、`CONFIGURES`、`RESOURCE_DEPENDS_ON`、`SIMILAR_TO`、`FILE_CHANGES_WITH` 和 `TESTS`。参数和返回类型同时保留为 `USES_TYPE`，专用关系用于精确筛选。构造调用、显式 `await` 调用、直接参数转发、字面 HTTP/RPC 操作以及服务边界和事件模式只在明确的语法或字面模式证据下写入。`SIMILAR_TO` 只对同种类且 body hash 完全相同的符号生成有界克隆提示。 Terraform/HCL、Kubernetes/Compose YAML、Kustomize、Helm Chart 和 Dockerfile 由统一资源提取器写入 `resource` 或 `config` 符号，并用 `RESOURCE_DEPENDS_ON` 连接同一项目内可识别的资源，未解析的引用保留为 external resource endpoint。资源文件同时出现在 working-tree、revision graph、health 和 snapshot 视图中。关系提取、持久化、修订图和快照共用 `parse::relation_sites` 与关系注册表，避免工作树和提交视图漂移。交互式 `def`、`explain`、`neighbors` 和 `impact` 也可通过 `--head <revision>` 直接读取提交图，并在结果中标明 `committed_tree` 与解析后的 revision，不刷新工作树索引。`snapshot`、`symbols` 和 `edges` 支持 `--profile full|fast|syntax-only`，header 与 summary 会声明关系集合和跳过的关系族。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities|history`，原有 `memora code <query>` 检索保持不变。`memora code history <symbol>` 读取实体到修订的反向索引，按提交返回 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。运行时还可附上同时段导入会话与已批准 Decision。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff`、`code.snapshot`、`code.symbols`、`code.edges`、`code.health`、`code.capabilities` 和 `code.history`，不重复注册 `code.search`。`code.neighbors` 的 `relation` 接受上述关系名以及 `ALL`。
 
 稳定 ID 采用 `compound-v1`，由路径、种类和限定名构成，行号不参与。语义 diff 识别 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。关系和变更带有 `extracted`、`inferred` 或 `ambiguous` 来源以及置信度。`dependents_count` 来自已解析的调用图，不是词法扫描。风险分为 `high`、`medium`、`low`，并列出可解释因素。评测入口是 `python3 scripts/eval_graph.py`。
 
@@ -242,10 +251,16 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 | evidence | Agent、文件、位置、角色、原始事件时间、提取文本摘要、是否仍在快照中。会话通常由文件名标识，OpenCode 用 session 与 part ID |
 | support | 人工摘要到一条或多条原始观察的引用。避免摘要互相引用 |
 | checkpoint | 每个项目、Agent、来源的摘要、偏移与最后 cwd |
+| work_checkpoint | 原生工作检查点：意图、分支、审核状态与来源。与扫描偏移表 checkpoint 分开 |
+| work_checkpoint_slice | 检查点内的会话 / 提示切片，支持一场会话多轮提示 |
+| work_checkpoint_change | 文件与可选符号级变更 |
+| work_checkpoint_validation | 测试、构建、lint、verify、review 记录 |
+| work_checkpoint_commit | 提交链接与 explicit / high / medium / low 置信度 |
+| work_checkpoint_pr | 一等 PR 链接，不只从分支推断 |
 | audit | 提议、批准、拒绝、撤回、替代事件及执行者和记录时间 |
 | terms | FTS5 派生索引。清空后可以由正文重建 |
 
-`Kind` 分为 episodic、semantic、procedural、decision、preference、constraint。会话用有限关键词分类，原始文本仍需审核。相同项目、来源类别、正文与属性的提议按指纹复用 ID，多条证据独立保存。相近表达和不同条件不能靠字面去重解决。
+`Kind` 分为 episodic、semantic、procedural、decision、preference、constraint、closed_negative。`closed_negative` 记录已否决方案及重新考虑条件。会话用有限关键词分类，原始文本仍需审核。相同项目、来源类别、正文与属性的提议按指纹复用 ID，多条证据独立保存。相近表达和不同条件不能靠字面去重解决。记忆可绑定可选代码位点（路径、`stable_id`、符号名、`body_hash`、文件摘要）。`memory.recall` 与 `knowledge.recall` 只把位点漂移作为结构化提示返回，不改审核状态。`memora verify` 把证据锚点分成 `verified`、`stale`、`orphaned`、`unverifiable_here`，并做存储完整性核对后写入 audit。`memora hook pre-edit` 与 `memora hook post-failure` 只返回已批准记忆，空结果保持沉默，失败也以 0 退出。
 
 - 扫描或写入产生 pending。人可以拒绝、直接批准，或用 distill 写一个新的候选。审核发生在本机工作台或 CLI。
 - 一个主题表达一个可替代属性。已存在 active 值时，必须指向当前 ID。批准替代项的事务同时关闭旧项有效期并激活新项。审核旧提案时再次核对当前版本。无 topic 的自然语言冲突仍靠人判断。
@@ -260,7 +275,8 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 |---|---|---|
 | memory.list | limit | 已批准的当前记录，最多 50 条 |
 | memory.search | query、limit | 按 BM25 排序的当前记录 |
-| memory.recall | task，可选 budget、files、symbols | text、selected、over_budget、bytes |
+| memory.recall | task，可选 budget、files、symbols | text、selected、over_budget、bytes，以及可选 drift 提示 |
+| memory.verify | 无 | 四态核验计数、逐条结论与存储完整性 |
 | memory.explain | id | 当前记录及去重后的 Agent 标签，不返回源路径字段 |
 | memory.store | kind、content，可选 topic、valid_until | 新建或复用候选 |
 | memory.update | id、content | 保留原类型、主题和失效时间的修订候选 |

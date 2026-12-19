@@ -5,17 +5,42 @@
 //! raw transcript. Cloud and remote runtimes export a portable envelope; local
 //! Memora imports that envelope from a Git ref or a `.memora-handoff.json` file.
 
+mod checkpoint;
+mod checkpoint_export;
+mod checkpoint_hook;
 mod domain;
 mod envelope;
 mod error;
 mod freshness;
 mod git;
 mod identity;
+mod landing;
 mod model;
+#[cfg(feature = "p2p")]
+pub mod p2p;
 mod pack;
 mod store;
 mod validate;
 mod work;
+
+pub use checkpoint::{
+    CheckpointAudit, CheckpointChange, CheckpointCommit, CheckpointDraft, CheckpointPr,
+    CheckpointSlice, CheckpointStore, CheckpointValidation, CheckpointView, Confidence,
+    CorrelateReport, CorrelationHit, EntireImportReport, ReviewStatus, SessionCandidate,
+    WorkCheckpoint, commit_files, correlate_commits, extract_paths, import_entire, list_commits,
+    parse_event_time, redact_mcp, scan_trailers, score_correlation, timestamps_overlap,
+    trailer_line,
+};
+pub use checkpoint_export::{
+    IntentCorrelationPacket, PACKET_SCHEMA, PacketAudit, PacketCheckpoint, PacketCommit,
+    PacketSession, packet_from_views, redact_export, render_markdown,
+};
+pub use checkpoint_hook::{
+    HOOK_BEGIN, HOOK_END, HookFileStatus, HookInstallRequest, HookStatus, absolutize_path,
+    commit_message_has_user_content, has_harness_session_trailer, hook_status,
+    insert_harness_session_trailer, install_hooks, resolve_hooks_dir, skip_commit_msg,
+    skip_commit_source, uninstall_hooks,
+};
 
 pub use domain::{
     CONTEXT_SCHEMA, CaptureSource, CaptureStatus, ContextPack, ContextPackContent,
@@ -37,6 +62,7 @@ pub use git::{
     push_object, push_ref, read_ref, write_ref, write_ref_object,
 };
 pub use identity::{SessionProvider, imported_session_token, native_id_from_imported};
+pub use landing::{ContinueTarget, DirtyPolicy, LandingReport, LandingRequest, land_workspace};
 pub use model::{
     ENVELOPE_SCHEMA, GIT_REF_PREFIX, Handoff, HandoffDraft, HandoffEnvelope, HandoffPayload,
     HandoffStatus, TargetConstraints, content_hash,

@@ -10,6 +10,10 @@ pub const DEFAULT_BUDGET_BYTES: usize = 8_192;
 pub const MAX_BUDGET_BYTES: usize = 32_768;
 pub const DEFAULT_LEASE_SECS: i64 = 1_800;
 
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkItemStatus {
@@ -494,6 +498,8 @@ pub struct PackCoverage {
     pub covered: Vec<String>,
     pub missing: Vec<String>,
     pub omitted_by_budget: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pending_unreviewed_count: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -643,15 +649,6 @@ pub struct RefreshDiff {
     pub removed: Vec<String>,
     pub stale: Vec<String>,
     pub omitted_by_budget: Vec<String>,
-}
-
-pub fn new_id(prefix: &str, now: i64, nonce: u64, material: &str) -> String {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(prefix.as_bytes());
-    hasher.update(&now.to_le_bytes());
-    hasher.update(&nonce.to_le_bytes());
-    hasher.update(material.as_bytes());
-    format!("{prefix}{}", &hasher.finalize().to_hex()[..32])
 }
 
 pub fn digest_bytes(bytes: &[u8]) -> String {
