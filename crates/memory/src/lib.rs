@@ -11,3 +11,5 @@ pub mod embedding;
 pub mod models;
 #[cfg(feature = "local-model")]
 pub mod reflection;
+#[cfg(feature = "local-model")]
+pub use memora_model;

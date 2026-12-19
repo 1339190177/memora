@@ -1,5 +1,13 @@
 [workspace]
-members = ["crates/memory", "crates/context", "crates/code", "crates/decision"]
+members = [
+    "crates/memory",
+    "crates/context",
+    "crates/code",
+    "crates/decision",
+    "crates/storage",
+    "crates/model",
+    "crates/runtime",
+]
 exclude = ["desktop", "liquid-glass"]
 resolver = "3"
 
@@ -13,9 +21,9 @@ publish = false
 [features]
 default = ["cli","web"]
 web = ["code","dep:tempfile","dep:agent-client-protocol","dep:tokio","dep:tiny_http","dep:getrandom","local-model"]
-local-model = ["memora-context/local-model"]
+local-model = ["memora-context/local-model", "dep:memora-model"]
 code = ["memora-context/code"]
-cli = ["code","memora-memory/cli","local-model","dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
+cli = ["code","local-model","dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
 
 [[bin]]
 name = "memora"
@@ -24,6 +32,9 @@ required-features = ["cli"]
 [dependencies]
 memora-memory = { path = "crates/memory" }
 memora-context = { path = "crates/context" }
+memora-storage = { path = "crates/storage" }
+memora-model = { path = "crates/model", optional = true }
+memora-runtime = { path = "crates/runtime" }
 tempfile = {version="3", optional=true}
 agent-client-protocol = {version="=3.5.0",features=["process"],optional=true}
 anyhow = "1"

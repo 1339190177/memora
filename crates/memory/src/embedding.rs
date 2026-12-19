@@ -2,22 +2,12 @@
 use crate::{MemoryStore, domain::sensitive, store::SCOPED};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, time::Duration};
+use serde::Serialize;
+use std::collections::HashMap;
 
 pub const MODEL: &str = "Qwen3-Embedding-0.6B-Q8_0";
 pub const DIM: usize = 1024;
 
-#[derive(Deserialize)]
-struct Row {
-    index: usize,
-    embedding: Vec<f32>,
-}
-#[derive(Deserialize)]
-struct Response {
-    model: String,
-    data: Vec<Row>,
-}
 pub struct Unit(Vec<f32>);
 impl Unit {
     fn new(mut values: Vec<f32>) -> Result<Self> {
@@ -50,36 +40,11 @@ impl Unit {
         score.is_finite().then(|| score.clamp(-1., 1.))
     }
 }
-pub fn client(timeout: u64) -> ureq::Agent {
-    client_with_timeout(Duration::from_secs(timeout))
-}
-pub fn client_with_timeout(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent()
-}
-pub fn encode(agent: &ureq::Agent, port: u16, texts: &[&str]) -> Result<Vec<Unit>> {
-    let mut response: Response = agent
-        .post(format!("http://127.0.0.1:{port}/v1/embeddings"))
-        .send_json(serde_json::json!({"model":MODEL,"input":texts}))?
-        .body_mut()
-        .read_json()?;
-    ensure!(
-        response.model == MODEL && response.data.len() == texts.len(),
-        "unexpected embedding response"
-    );
-    response.data.sort_by_key(|e| e.index);
-    response
-        .data
+pub use memora_model::{Client, client, client_with_timeout};
+pub fn encode(agent: &Client, port: u16, texts: &[&str]) -> Result<Vec<Unit>> {
+    memora_model::Embed::embed(&memora_model::LlamaEmbed::new(agent.clone(), port), texts)?
         .into_iter()
-        .enumerate()
-        .map(|(i, row)| {
-            ensure!(i == row.index, "invalid response order");
-            Unit::new(row.embedding)
-        })
+        .map(Unit::new)
         .collect()
 }
 #[derive(Serialize, Default)]

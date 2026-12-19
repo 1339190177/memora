@@ -7,20 +7,18 @@ publish = false
 
 [features]
 default = []
-cli = ["dep:clap", "dep:schemars"]
-local-model = ["dep:ureq"]
+local-model = ["dep:memora-model"]
 
 [dependencies]
+memora-storage = { path = "../storage" }
+memora-model = { path = "../model", optional = true }
 anyhow = "1"
-ureq = { version="3.5", default-features=false, features=["json"], optional=true }
 blake3 = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir = "2"
 zstd = "0.13"
-clap = {version = "4", features = ["derive"], optional = true}
-schemars = {version = "1", optional = true}
 
 [dev-dependencies]
 tempfile = "3"

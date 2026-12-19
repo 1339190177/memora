@@ -72,42 +72,8 @@ pub(crate) fn key(port: u16) -> Result<Option<String>> {
     Ok(Some(key.to_owned()))
 }
 
-#[derive(Deserialize)]
-struct Catalog {
-    data: Vec<Model>,
-}
-#[derive(Deserialize)]
-struct Model {
-    id: String,
-}
-
 pub fn catalog(port: u16, key: Option<&str>, requested: &str) -> Result<String> {
-    let agent = crate::embedding::client(2);
-    let mut request = agent.get(format!("http://127.0.0.1:{port}/v1/models"));
-    if let Some(key) = key {
-        request = request.header("Authorization", format!("Bearer {key}"));
-    }
-    let mut response = match request.call() {
-        Err(ureq::Error::StatusCode(401 | 403)) => anyhow::bail!("需要认证"),
-        result => result.context("无法连接模型服务")?,
-    };
-    ensure!(response.status().is_success(), "模型服务响应异常");
-    let catalog: Catalog = response
-        .body_mut()
-        .with_config()
-        .limit(512 * 1024)
-        .read_json()
-        .context("模型目录格式不正确")?;
-    let mut ids = catalog
-        .data
-        .into_iter()
-        .map(|m| m.id)
-        .filter(|id| !id.trim().is_empty());
-    if requested.is_empty() {
-        ids.next().context("没有可用模型")
-    } else {
-        ids.find(|id| id == requested).context("未找到指定模型")
-    }
+    memora_model::catalog(&crate::embedding::client(2), port, key, requested)
 }
 
 pub fn status(settings: &Settings) -> serde_json::Value {
@@ -149,21 +115,12 @@ impl Settings {
             "response_format":{"type":"json_schema","json_schema":{"name":"selection","strict":true,
                 "schema":{"type":"object","additionalProperties":false,"required":["id"],
                     "properties":{"id":{"type":"integer","enum":(1..=documents.len()).collect::<Vec<_>>()}}}}}});
-        let agent = crate::embedding::client(20);
-        let mut request = agent.post(format!(
-            "http://127.0.0.1:{}/v1/chat/completions",
-            self.chat
-        ));
-        if let Some(key) = key {
-            request = request.header("Authorization", format!("Bearer {key}"));
-        }
-        let mut response = request.send_json(body)?;
-        ensure!(response.status().is_success(), "selection failed");
-        let reply: serde_json::Value = response
-            .body_mut()
-            .with_config()
-            .limit(32 * 1024)
-            .read_json()?;
+        let reply: serde_json::Value = crate::embedding::client(20).post_json_auth(
+            &format!("http://127.0.0.1:{}/v1/chat/completions", self.chat),
+            body,
+            key.as_deref(),
+            32 * 1024,
+        )?;
         parse_choice(&reply, documents.len())
     }
 }

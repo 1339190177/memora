@@ -9,6 +9,10 @@ pub use memora_memory::{Inventory, MemoryStore, Scan, Source, domain::*};
 use memora_memory::{domain, store};
 #[cfg(feature = "local-model")]
 pub use memora_memory::{embedding, reflection};
+#[cfg(feature = "local-model")]
+pub use memora_model as model;
+pub use memora_runtime::{self as runtime, MemoraService};
+pub use memora_storage as storage;
 use std::path::Path;
 
 /// Compatibility facade for existing hosts. Both crates use the same connection.

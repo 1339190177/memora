@@ -105,14 +105,17 @@ fn english_documents(
     Ok((indices, translated))
 }
 
-fn score(agent: &ureq::Agent, query: &str, documents: &[String]) -> Result<Vec<f32>> {
+fn score(
+    agent: &memora_memory::embedding::Client,
+    query: &str,
+    documents: &[String],
+) -> Result<Vec<f32>> {
     let mut scores = Vec::with_capacity(documents.len());
     for batch in documents.chunks(8) {
-        let response: Response = agent
-            .post("http://127.0.0.1:18886/v1/rerank")
-            .send_json(serde_json::json!({"model":MODEL,"query":query,"documents":batch}))?
-            .body_mut()
-            .read_json()?;
+        let response: Response = agent.post_json(
+            "http://127.0.0.1:18886/v1/rerank",
+            serde_json::json!({"model":MODEL,"query":query,"documents":batch}),
+        )?;
         scores.extend(response.ordered(batch.len())?);
     }
     Ok(scores)

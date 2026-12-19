@@ -2,6 +2,48 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use memora::mcp;
 use memora::{Center, Kind, Proposal, Review, State};
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum KindArg {
+    Episodic,
+    Semantic,
+    Procedural,
+    Decision,
+    Preference,
+    Constraint,
+}
+
+impl From<KindArg> for Kind {
+    fn from(value: KindArg) -> Self {
+        match value {
+            KindArg::Episodic => Self::Episodic,
+            KindArg::Semantic => Self::Semantic,
+            KindArg::Procedural => Self::Procedural,
+            KindArg::Decision => Self::Decision,
+            KindArg::Preference => Self::Preference,
+            KindArg::Constraint => Self::Constraint,
+        }
+    }
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ReviewArg {
+    Approve,
+    Reject,
+    Revoke,
+    Reopen,
+}
+
+impl From<ReviewArg> for Review {
+    fn from(value: ReviewArg) -> Self {
+        match value {
+            ReviewArg::Approve => Self::Approve,
+            ReviewArg::Reject => Self::Reject,
+            ReviewArg::Revoke => Self::Revoke,
+            ReviewArg::Reopen => Self::Reopen,
+        }
+    }
+}
 use std::{
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -141,7 +183,7 @@ enum Command {
     Store {
         content: String,
         #[arg(long, value_enum, default_value = "semantic")]
-        kind: Kind,
+        kind: KindArg,
         #[arg(long)]
         topic: Option<String>,
         #[arg(long)]
@@ -151,7 +193,7 @@ enum Command {
     },
     Review {
         id: i64,
-        action: Review,
+        action: ReviewArg,
     },
     /// Propose a concise summary grounded in one or more imported observations.
     Distill {
@@ -159,7 +201,7 @@ enum Command {
         #[arg(required = true)]
         observations: Vec<i64>,
         #[arg(long, value_enum, default_value = "procedural")]
-        kind: Kind,
+        kind: KindArg,
     },
     /// Propose a brief from imported evidence with a local llama.cpp model.
     Consolidate {
@@ -367,19 +409,19 @@ fn main() -> Result<()> {
             "local",
             Proposal {
                 content,
-                kind,
+                kind: kind.into(),
                 topic,
                 replaces,
                 valid_until,
             },
             t,
         )?),
-        Command::Review { id, action } => output(center.review(id, action, "local", t)?),
+        Command::Review { id, action } => output(center.review(id, action.into(), "local", t)?),
         Command::Distill {
             content,
             observations,
             kind,
-        } => output(center.distill("local", observations, content, kind, t)?),
+        } => output(center.distill("local", observations, content, kind.into(), t)?),
         #[cfg(feature = "web")]
         Command::Web { .. } => unreachable!(),
         Command::Consolidate { port } => {

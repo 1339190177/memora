@@ -66,14 +66,7 @@ impl Role {
     fn online(self) -> Option<String> {
         let url = format!("http://127.0.0.1:{}/v1/models", self.config().1);
         let response: Value = crate::embedding::client(1)
-            .get(url)
-            .config()
-            .timeout_global(Some(Duration::from_millis(350)))
-            .build()
-            .call()
-            .ok()?
-            .body_mut()
-            .read_json()
+            .get_json_timeout(&url, Duration::from_millis(350))
             .ok()?;
         response["data"][0]["id"].as_str().map(str::to_owned)
     }

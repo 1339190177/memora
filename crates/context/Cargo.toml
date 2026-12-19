@@ -8,14 +8,14 @@ publish = false
 [features]
 default = []
 code = ["dep:memora-code"]
-local-model = ["memora-code?/local-model", "memora-memory/local-model", "dep:ureq", "dep:memora-decision"]
+local-model = ["memora-code?/local-model", "memora-memory/local-model", "dep:memora-model", "dep:memora-decision"]
 
 [dependencies]
 memora-decision = {path = "../decision", optional = true}
 memora-code = { path = "../code", optional = true }
 memora-memory = { path = "../memory" }
+memora-model = { path = "../model", optional = true }
 anyhow = "1"
-ureq = { version="3.5", default-features=false, features=["json"], optional=true }
 blake3 = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

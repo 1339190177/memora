@@ -1103,6 +1103,9 @@ dependencies = [
  "getrandom",
  "memora-context",
  "memora-memory",
+ "memora-model",
+ "memora-runtime",
+ "memora-storage",
  "rmcp",
  "rusqlite",
  "schemars 1.2.3",
@@ -1144,11 +1147,11 @@ dependencies = [
  "memora-code",
  "memora-decision",
  "memora-memory",
+ "memora-model",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
- "ureq",
 ]
 
 [[package]]
@@ -1161,15 +1164,45 @@ version = "0.0.2"
 dependencies = [
  "anyhow",
  "blake3",
- "clap",
+ "memora-model",
+ "memora-storage",
  "rusqlite",
- "schemars 1.2.3",
  "serde",
  "serde_json",
  "tempfile",
- "ureq",
  "walkdir",
  "zstd",
+]
+
+[[package]]
+name = "memora-model"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "memora-runtime"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "memora-context",
+ "memora-memory",
+ "memora-model",
+ "memora-storage",
+ "tempfile",
+]
+
+[[package]]
+name = "memora-storage"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "rusqlite",
+ "tempfile",
 ]
 
 [[package]]

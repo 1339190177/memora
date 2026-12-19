@@ -46,14 +46,12 @@ fn predict(query: &str, states: &[String], deadline: Instant) -> Result<Vec<f32>
     let left = deadline
         .checked_duration_since(Instant::now())
         .ok_or_else(|| anyhow::anyhow!("budget"))?;
-    let response: Prediction = embedding::client_with_timeout(left)
-        .post("http://127.0.0.1:18887/score")
-        .header("X-Memora-Model", "laya-code-r2")
-        .send_json(serde_json::json!({"snapshot":snapshot,"query":query,"states":states}))?
-        .body_mut()
-        .with_config()
-        .limit(8192)
-        .read_json()?;
+    let response: Prediction = embedding::client_with_timeout(left).post_json_header(
+        "http://127.0.0.1:18887/score",
+        serde_json::json!({"snapshot":snapshot,"query":query,"states":states}),
+        ("X-Memora-Model", "laya-code-r2"),
+        8192,
+    )?;
     ensure!(Instant::now() < deadline, "late response");
     response.validate(&snapshot, states.len())
 }
