@@ -59,6 +59,7 @@ jq '.architecture as $a | $a.invariants[] as $i | $i.exceptions[] |
 - `verdict` 区分 `likely_exception`（有替代性检查或适用对象差异）、`possible_bypass`（发现直接偏离且未见等价检查）、`needs_review`（需要更多证据）。都不能自动放行写入或判断违规。
 - `operation`、`target`、`reason` 概括操作、作用对象和分类依据。结合写入字段 `assignments`、筛选条件 `filters`、位置参数到标识符路径的映射 `bindings` 以及可能的关联来源 `projection` 回查。计算表达式不作为直接对象绑定。
 - `actor` 来自可能代表操作主体的形参或配套写入。它区分 `fixed`、`parameter`、`mixed` 和 `unknown`。用 `actor_paths` 中的路径 ID 查看各直接调用点。固定参数可能代表人工用户，外部参数也可能来自定时任务，不能据此推断权限。
+- 恢复操作的配套调用须直接出现在更新一行成功分支的第一条语句中，并用 `?` 传播失败。额外分支、闭包或前置语句可能使其无法执行，匹配到的写入证据保留为 `companion_execution_unresolved`。时钟上界和非空条件的先后顺序不影响判断。
 - 适用范围分析使用有限的 Rust 语法和 SQLite 语句。主体和时钟参数依赖通用命名线索，例如 `principal` 和 `cutoff`。条件分支取词法证据，调用图只有已解析路径，无法证明记录 ID 一定不同或并发下的执行顺序。详见[六个写入点的复测](../../docs/aggregate-invariants.md#约束适用范围复测)。
 
 ## 输出与审核

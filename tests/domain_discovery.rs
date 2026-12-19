@@ -679,6 +679,14 @@ fn compensation_requires_matching_key_clock_and_conditional_write() -> Result<()
     assert_eq!(check(source)?, "likely_exception");
     let reordered = source.replace("due IS NOT NULL AND due<=?", "due<=? AND due IS NOT NULL");
     assert_eq!(check(&reordered)?, "likely_exception");
+    let call = r#"record(&tr,k,"fixed")?;"#;
+    for body in [
+        format!("if should_log {{ {call} }}"),
+        format!("let later = || {{ {call} Ok(()) }};"),
+        format!("if skip {{ return Ok(()); }} {call}"),
+    ] {
+        assert_eq!(check(&source.replace(call, &body))?, "needs_review");
+    }
     for mutated in [
         source.replace("due IS NOT NULL AND ", ""),
         source.replace("due<=?", "due>=?"),

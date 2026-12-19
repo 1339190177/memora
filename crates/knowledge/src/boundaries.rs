@@ -118,6 +118,8 @@ struct RowCheck {
     success_branch: Option<String>,
     #[serde(default)]
     branch_end: Option<(usize, usize)>,
+    #[serde(default)]
+    direct_call: Option<Position>,
 }
 #[derive(Deserialize)]
 struct Site {

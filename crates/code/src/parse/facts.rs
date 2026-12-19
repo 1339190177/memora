@@ -373,6 +373,8 @@ struct RowCheck {
     success_branch: Option<String>,
     #[serde(default)]
     branch_end: Option<(usize, usize)>,
+    #[serde(default)]
+    direct_call: Option<(usize, usize)>,
 }
 
 // A row-count postcondition must use the result of this write in the
@@ -438,7 +440,26 @@ fn row_check(node: Node, expr: Node, src: &str) -> Option<RowCheck> {
         .map(|c| text(c, src))
         .filter(|s| s.split_whitespace().collect::<String>() == format!("{binding}==1"))
         .map(str::to_owned);
+    // A call anywhere inside the branch may be conditional or deferred.
+    // Only a direct first statement with error propagation is a witness.
+    let direct_call = success_branch.as_ref().and_then(|_| {
+        let block = branch.child_by_field_name("consequence")?;
+        let statement = args(block).into_iter().next()?;
+        let expr = if statement.kind() == "expression_statement" {
+            statement.named_child(0)?
+        } else {
+            statement
+        };
+        if expr.kind() != "try_expression" {
+            return None;
+        }
+        let call = expr.named_child(0)?;
+        let (_, name) = call_parts(call)?;
+        let at = name.start_position();
+        Some((at.row + 1, at.column + 1))
+    });
     Some(RowCheck {
+        direct_call,
         branch_end: success_branch.as_ref().map(|_| {
             let end = branch.end_position();
             (end.row + 1, end.column + 1)
@@ -515,7 +536,7 @@ fn sql_arguments(arg: Node, src: &str, values: &mut Vec<Option<String>>) -> Vec<
     slots
 }
 
-fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
+fn call_parts(node: Node) -> Option<(Node, Node)> {
     let mut f = node.child_by_field_name("function")?;
     while f.kind() == "generic_function" {
         f = f.child_by_field_name("function")?;
@@ -524,6 +545,11 @@ fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
         .child_by_field_name("field")
         .or_else(|| f.child_by_field_name("name"))
         .unwrap_or(f);
+    Some((f, name))
+}
+
+fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
+    let (f, name) = call_parts(node)?;
     let site = name.start_position();
     let result = node
         .parent()

@@ -120,9 +120,16 @@ fn bindings(u: &Update, call: &Site) -> Map<String, Vec<String>> {
         .collect()
 }
 
-fn branch_result(func: &Function<'_>, f: &Fact) -> Option<Position> {
+fn branch_result(func: &Function<'_>, f: &Fact) -> Option<(Position, Option<Position>)> {
     let check = func.flow.row_checks.iter().find(|c| c.write == pos(f))?;
-    check.branch_end
+    Some((check.branch_end?, check.direct_call))
+}
+
+#[derive(PartialEq)]
+enum Companion {
+    Direct,
+    Unresolved,
+    Missing,
 }
 
 // Only associate a companion reached inside this UPDATE's success branch,
@@ -134,16 +141,16 @@ fn companion(
     f: &Fact,
     obs: &mut Observation,
     scope: &mut Scope,
-) -> bool {
+) -> Companion {
     let func = &graph[symbol];
-    let Some(end) = branch_result(func, f) else {
-        return false;
+    let Some((end, direct)) = branch_result(func, f) else {
+        return Companion::Missing;
     };
     let Some((handle, _)) = f.detail.split_once(' ') else {
-        return false;
+        return Companion::Missing;
     };
     if handle == "_" || func.flow.shadowed.contains(handle) {
-        return false;
+        return Companion::Missing;
     }
     let begin = func
         .facts
@@ -155,11 +162,12 @@ fn companion(
         .iter()
         .find(|item| item.kind == "commit" && item.detail == handle && pos(item) > pos(f));
     let (Some(begin), Some(commit)) = (begin, commit) else {
-        return false;
+        return Companion::Missing;
     };
     if pos(commit) < end {
-        return false;
+        return Companion::Missing;
     }
+    let mut result = Companion::Missing;
     for edge in &func.edges {
         let call = &func.flow.sites[edge.site];
         let at = (call.line, call.col);
@@ -212,15 +220,19 @@ fn companion(
         obs.via.insert(key.clone());
         obs.related
             .extend([write.id.clone(), begin.id.clone(), commit.id.clone()]);
+        if direct != Some(at) {
+            result = Companion::Unresolved;
+            continue;
+        }
         if let Some(idx) = role(&dest.flow) {
             let source = origin(&func.flow, call, idx);
             if source != "parameter" || scope.actor == "unknown" {
                 scope.actor = source
             }
         }
-        return true;
+        return Companion::Direct;
     }
-    false
+    result
 }
 
 fn related_target(
@@ -451,9 +463,11 @@ pub(super) fn classify(
                 }
                 _ => false,
             };
-            let has_pair = version_policy
-                && state_change
-                && companion(arch, graph, symbol, f, obs, &mut scope);
+            let pair = if version_policy && state_change {
+                companion(arch, graph, symbol, f, obs, &mut scope)
+            } else {
+                Companion::Missing
+            };
             let loop_key = call.and_then(|c| c.iterator.as_ref()).is_some_and(|x| {
                 scope
                     .bindings
@@ -464,14 +478,21 @@ pub(super) fn classify(
             let limited =
                 rule.kind == "predicate" && pattern == "parameter" && !u.fields.contains_key(field);
             let constrained = u.filters.values().any(|k| k == "parameter");
-            if has_pair && bound && constrained {
+            if pair == Companion::Unresolved {
+                scope.decide(
+                    "needs_review",
+                    "recovery_candidate",
+                    "filtered_row",
+                    "companion_execution_unresolved",
+                );
+            } else if pair == Companion::Direct && bound && constrained {
                 scope.decide(
                     "likely_exception",
                     "guarded_recovery",
                     "filtered_row",
                     "clock_rechecked_and_conditional_companion",
                 );
-            } else if has_pair && loop_key {
+            } else if pair == Companion::Direct && loop_key {
                 scope.decide(
                     "needs_review",
                     "recovery_candidate",
