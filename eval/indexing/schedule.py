@@ -12,6 +12,7 @@ from bench import elapsed, event, prepare, workbench
 
 N = 40675
 STAGES = (0, 25, 50, 80)
+LINKED = 101  # separate post-restore workload, never a coverage percentage
 
 
 def groups():
@@ -162,7 +163,17 @@ def run(args, folder):
             if args.worktrees:
                 from reuse import check
 
-                check(api, db, root, blocks)
+                linked = check(api, db, root, blocks)
+                # One complete, independent replay after all timed lifecycle
+                # checks. Explicitly pass the sibling scope on every request.
+                if args.rotation == 3 and args.bilingual:
+
+                    def sibling(*ops, **params):
+                        return api(*ops, project_id=linked, **params)
+
+                    for block in blocks:
+                        burst(sibling, start, block, LINKED, True)
+                    event("linked_done", queries=sum(map(len, blocks)))
 
 
 if __name__ == "__main__":

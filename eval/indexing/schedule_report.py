@@ -8,7 +8,7 @@ import statistics
 from pathlib import Path
 
 from profile_trace import read
-from schedule import STAGES, N
+from schedule import LINKED, STAGES, N
 
 
 def quantiles(series):
@@ -38,7 +38,10 @@ def load(path):
     name = meta["policy"]
     run = {"policy": name, "rotation": meta["rotation"]}
     queries = [e for e in records if e["event"] == "query"]
-    if len(queries) != (0 if name == "idle" else 125):
+    linked = [e for e in queries if e["stage"] == LINKED]
+    if linked and (len(linked) != 100 or records[-1]["event"] != "linked_done"):
+        raise ValueError(path)
+    if len(queries) - len(linked) != (0 if name == "idle" else 125):
         raise ValueError(path)
 
     def stage(s):
@@ -51,6 +54,26 @@ def load(path):
     encoded = stage("query.encode") or [
         s._replace(kind="fixed") for s in stage("dense.encode")
     ]
+    # Requests in this workload are serial. The graph-first ranker may
+    # encode another action and/or anchor inside dense.scan. Do not align
+    # those encodes to subsequent HTTP requests.
+    extras = [[] for _ in queries]
+    if len(encoded) != len(queries):
+        encoded, group = [], []
+        for span in spans:
+            if span.stage == "query.encode":
+                group.append(span)
+            if span.stage == "dense.scan":
+                first, *rest = group
+                if len(rest) > 2 or any(
+                    s.start < span.start or s.end > span.end for s in rest
+                ):
+                    raise ValueError("Unmatched extra encoding")
+                extras[len(encoded)] = rest
+                encoded.append(first)
+                group = []
+        if group:
+            raise ValueError("Incomplete encoding trace")
     waits = stage("dense.wait") or stage("dense.encode")
     for e, encode, scan, cover, wait in zip(
         queries,
@@ -67,6 +90,7 @@ def load(path):
             for b in (batches if encode.kind != "cpu" else stage("batch.cpu"))
         )
         data = {k: v for k, v in e.items() if k != "event"}
+        more = extras[len(rows)]
         rows.append(
             dict(
                 **run,
@@ -74,6 +98,8 @@ def load(path):
                 coverage=round(100 * cover.count / N, 3),
                 device=encode.kind,
                 encode_ms=encode.us / 1000,
+                extra_devices=",".join(s.kind for s in more),
+                extra_encode_ms=sum(s.us for s in more) / 1000,
                 wait_ms=wait.us / 1000,
                 overlap_ms=overlap / 1000,
                 scan_ms=scan.us / 1000,

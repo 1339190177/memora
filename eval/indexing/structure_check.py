@@ -57,7 +57,15 @@ def fingerprint(db, root):
     with closing(sqlite3.connect(db)) as c:
         if c.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("broken foreign key")
+        shared = c.execute(
+            "SELECT 1 FROM pragma_table_info('code_symbol') WHERE name='fts'"
+        ).fetchone()
         for name, sql in CHECKS.items():
+            if shared and name in ("terms", "passages"):
+                alias = "s" if name == "terms" else "c"
+                sql = sql.replace(
+                    f"x.rowid={alias}.id", f"x.rowid=coalesce({alias}.fts,{alias}.id)"
+                )
             rows = c.execute("SELECT " + sql + " WHERE f.project=?", (str(root),))
             hashes = sorted(
                 hashlib.sha256(json.dumps(row, ensure_ascii=False).encode()).digest()

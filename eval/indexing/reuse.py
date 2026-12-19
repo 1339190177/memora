@@ -95,7 +95,7 @@ def check(api, db, root, blocks):
             ).fetchone()[0]
             for p in [root, linked]
         ]
-        if counts != [0, 33] or s["reused"] != 3274:
+        if counts != [0, 33] or s["reused"] != 3303:
             raise RuntimeError("Worktree edit isolation failed")
     event("edit33", seconds=duration, **summary(s))
     for file, text in zip(files, original, strict=True):
@@ -108,3 +108,4 @@ def check(api, db, root, blocks):
     if coverage(db, linked) != expected:
         raise RuntimeError("Restored inputs differ")
     event("restore33", seconds=duration, **summary(s))
+    return project

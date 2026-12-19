@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from schedule import STAGES, groups
+from schedule import LINKED, STAGES, groups
 from schedule_report import load, quantiles, write
 
 
@@ -101,7 +101,7 @@ def report(old, new, out, cold=None):
             times.append({"build": build, **t})
             if cold:
                 data = list(map(json.loads, path.read_text().splitlines()))
-                assert data[-1]["event"] == "restore33"
+                assert data[-1]["event"] in ("restore33", "linked_done")
                 lifecycle(data, build, t["rotation"], phases, reach)
             for q in qs:
                 q["language"] = lang[q["suite"], q["id"]]
@@ -109,7 +109,13 @@ def report(old, new, out, cold=None):
                 rows.append(q)
         results[label] = sorted(rows, key=key)
     assert list(map(key, results["before"])) == list(map(key, results["first"]))
-    assert len(set(map(key, results["first"]))) == 500
+    stages = [*STAGES, 100]
+    if any(r["stage"] == LINKED for r in results["first"]):
+        stages.append(LINKED)
+    assert len(set(map(key, results["first"]))) == 100 * len(stages)
+    views = ["before", "first", "final"]
+    if "final_ms" in results["before"][0]:
+        views.insert(1, "before_final")
     out.mkdir(parents=True, exist_ok=True)
     write(out / "runs.tsv", times)
     write(out / "queries.tsv", results["first"])
@@ -118,24 +124,26 @@ def report(old, new, out, cold=None):
         write(out / "lifecycle.tsv", phases)
         write(out / "reach.tsv", reach)
     for view, records in results.items():
-        for stage in [*STAGES, 100]:
+        for stage in stages:
             assert {
                 (r["suite"], r["id"]) for r in records if r["stage"] == stage
             } == set(lang)
-        if view == "first":
+        if "expanded" in records[0]:
             assert all(
                 r["expanded"]
                 or (r["file"], r["symbol"]) == (r["final_file"], r["final_symbol"])
                 for r in records
             )
     scores = []
-    for stage in [*STAGES, "building", 100]:
+    for stage in [*STAGES, "building", *stages[len(STAGES) :]]:
         for split in ["all", "previous", "holdout"]:
             for language in ["all", "zh", "en"]:
-                for view in ["before", "first", "final"]:
+                for view in views:
                     rows = [
                         r
-                        for r in results["before" if view == "before" else "first"]
+                        for r in results[
+                            "before" if view.startswith("before") else "first"
+                        ]
                         if (
                             stage == r["stage"]
                             or (stage == "building" and r["stage"] < 100)
@@ -147,11 +155,11 @@ def report(old, new, out, cold=None):
                         continue
                     scores.append(
                         dict(
-                            stage=stage,
+                            stage="linked" if stage == LINKED else stage,
                             split=split,
                             language=language,
                             view=view,
-                            **score(rows, "final_" if view == "final" else ""),
+                            **score(rows, "final_" if view.endswith("final") else ""),
                         )
                     )
     write(out / "scores.tsv", scores)
