@@ -52,3 +52,40 @@ fn graph_migrates_and_relinks_without_leaving_old_evidence() -> Result<()> {
     assert!(db.prepare("SELECT 1 FROM code_call WHERE name='remote' AND target IS NULL AND resolution IS NULL AND confidence IS NULL")?.exists([])?);
     Ok(())
 }
+
+#[test]
+fn behavior_is_scoped_to_the_function_and_follows_refresh() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let file = root.join("access.ts");
+    let original = "function check(user: User) {
+        function nested() { if (user.suspended) throw new Denied('private'); }
+        if (user.expired) throw new Expired('private');
+        save(user);
+    }";
+    fs::write(&file, original)?;
+    git(&root, &["add", "."]);
+    let db = rusqlite::Connection::open_in_memory()?;
+    let index = memora_code::CodeIndex::new(&db, root.to_str().unwrap());
+    let summary = || {
+        db.query_row(
+            "SELECT summary FROM code_symbol JOIN code_behavior ON symbol=id WHERE name='check'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+    };
+    index.refresh()?;
+    let initial = summary()?;
+    assert!(initial.contains("guard user expired"));
+    assert!(initial.contains("throw Expired"));
+    assert!(initial.contains("call save"));
+    assert!(!initial.contains("suspended") && !initial.contains("private"));
+    fs::write(&file, "function check(user: User) { notify(user); }")?;
+    index.refresh()?;
+    assert_eq!(summary()?, "1 call notify\n");
+    fs::write(&file, original)?;
+    index.refresh()?;
+    assert_eq!(summary()?, initial);
+    Ok(())
+}

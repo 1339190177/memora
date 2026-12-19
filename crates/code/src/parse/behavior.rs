@@ -1,0 +1,107 @@
+//! Bounded syntax evidence, in source order. This records co-occurrence,
+//! not control-flow reachability. Never copy comments or literal payloads.
+use super::{Symbol, identifier_token, text};
+
+use tree_sitter::Node;
+
+impl Symbol {
+    pub(crate) fn observe_behavior(&mut self, node: Node, src: &str) {
+        if self.kind != "function" || self.behavior.len() >= 1024 {
+            return;
+        }
+        let (event, target) = match node.kind() {
+            "if_statement" | "if_expression" | "guard_statement" | "while_statement"
+            | "while_expression" => ("guard", node.child_by_field_name("condition")),
+            "raise_statement" | "throw_statement" | "throw_expression" => ("throw", Some(node)),
+            "call" | "call_expression" | "method_invocation" | "macro_invocation" => {
+                let callee = node
+                    .child_by_field_name("function")
+                    .or_else(|| node.child_by_field_name("name"))
+                    .or_else(|| node.child_by_field_name("macro"));
+                let event = match callee.map(|n| text(n, src)) {
+                    Some("Err" | "panic" | "reject" | "fail" | "abort") => "throw",
+                    _ => "call",
+                };
+                (event, callee)
+            }
+            _ => return,
+        };
+        let Some(root) = target else { return };
+        let mut names = String::new();
+        let mut cursor = root.walk();
+        for _ in 0..64 {
+            let part = cursor.node();
+            if identifier_token(part.kind()) || matches!(part.kind(), "name" | "simple_identifier")
+            {
+                let name = text(part, src);
+                if name.len() <= 64 && !name.is_empty() {
+                    names.push(' ');
+                    names.push_str(name);
+                }
+            }
+            if names.len() >= 128 {
+                break;
+            }
+            // A nested call in the receiver gets its own event in the outer walk.
+            if !part.kind().contains("string")
+                && !part.kind().contains("comment")
+                && !matches!(
+                    part.kind(),
+                    "arguments" | "argument_list" | "lambda" | "arrow_function"
+                )
+                && cursor.goto_first_child()
+            {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break;
+                }
+            }
+            if cursor.node() == root {
+                break;
+            }
+        }
+        if !names.is_empty() {
+            let entry = format!("{} {event}{names}\n", node.start_position().row + 1);
+            if self.behavior.len() + entry.len() <= 1024 {
+                self.behavior.push_str(&entry);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    #[test]
+    fn shared_walker_records_conditions_and_calls() {
+        for (path, src) in [
+            (
+                "a.ts",
+                "function check(user: User) { if (user.locked) throw new Denied('secret'); save(user); }",
+            ),
+            (
+                "a.rs",
+                "fn check(user: User) { if user.locked { return Err(Denied); } save(user); }",
+            ),
+            (
+                "a.go",
+                "package app\nfunc check(user User) { if user.locked { panic(\"secret\") }; save(user) }",
+            ),
+            (
+                "a.py",
+                "def check(user):\n    if user.locked: raise Denied('secret')\n    save(user)",
+            ),
+        ] {
+            let (syms, _, _) = crate::parse::extract_path(Path::new(path), src).unwrap();
+            let summary = &syms.iter().find(|s| s.name == "check").unwrap().behavior;
+            assert!(
+                summary.contains("guard user locked") && summary.contains("call save"),
+                "{path} {summary}"
+            );
+            assert!(summary.contains("throw "), "{path} {summary}");
+            assert!(!summary.contains("secret"));
+        }
+    }
+}

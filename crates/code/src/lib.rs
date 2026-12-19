@@ -549,6 +549,11 @@ impl<'a> CodeIndex<'a> {
                 snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project, serde_json::to_string(&sym.facts)?, serde_json::to_string(&sym.flow)?
             ])?;
             let id = self.db.last_insert_rowid();
+            if !sym.behavior.is_empty() {
+                self.db
+                    .prepare_cached("INSERT INTO code_behavior(symbol,summary) VALUES(?,?)")?
+                    .execute(params![id, sym.behavior])?;
+            }
             if let [(route, tag)] = sym.http.endpoints.as_slice() {
                 self.db
                     .prepare_cached("INSERT INTO code_endpoint VALUES(?,?,?)")?

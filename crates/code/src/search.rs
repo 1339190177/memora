@@ -1,3 +1,4 @@
+mod behavior;
 mod bilingual;
 mod dispatch;
 mod documents;
@@ -823,6 +824,7 @@ impl CodeIndex<'_> {
             .collect::<Vec<_>>();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut preferred = None;
+        let mut behavior = None;
         if self.expand {
             let compare = prose
                 && semantic
@@ -830,6 +832,9 @@ impl CodeIndex<'_> {
                 && !matches!(intent, Intent::Callers | Intent::Impact)
                 && goal.anchor.is_none();
             self.diversify_shortlist(&mut ranked, &scores, &mut verified, compare.then_some(task))?;
+            if compare && matches!(intent, Intent::General | Intent::Implementation) {
+                behavior = self.prefer_behavior(task, &mut ranked, &mut verified)?;
+            }
             if goal.anchor.is_some() {
                 if let Some((seed, target)) = self.test_callee(&mut scores, &mut verified)? {
                     preferred = Some((target, "test_callee"));
@@ -1018,6 +1023,7 @@ impl CodeIndex<'_> {
                 expanded_from: c.via.take(),
                 imported_from: c.imported_from.take(),
                 implementation_basis: preferred
+                    .or(behavior.map(|id| (id, "behavior")))
                     .filter(|(target, _)| *target == id)
                     .map(|(_, basis)| basis),
                 identifier: c.identifier.take(),
