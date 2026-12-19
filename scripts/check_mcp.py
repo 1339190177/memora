@@ -31,6 +31,7 @@ def run(binary, root, server=None):
         send("notifications/initialized", {})
         names = {t["name"] for t in send("tools/list", {}, 2)["tools"]}
         if code:
+            assert {"code.context", "code.read"} <= names
             for tool in [n for n in names if n.startswith("code.")]:
                 names.remove(tool)
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -52,6 +53,20 @@ def run(binary, root, server=None):
             capabilities = json.loads(send("tools/call", {"name": "code.capabilities", "arguments": {}}, 7)["content"][0]["text"])
             assert "rust" in capabilities["semantic_languages"]
             assert "go" in capabilities["semantic_languages"]
+            def navigate(tool, args, seq):
+                return send("tools/call", {"name": "code." + tool, "arguments": args}, seq)
+
+            plan = json.loads(navigate("context", {"query": "project_marker", "lexical": True,
+                                                   "inspect": ["lib.rs"]}, 101)["content"][0]["text"])
+            assert plan["diagnostics"][0]["delivered"] == 1
+            marker = plan["entries"][0]
+            assert marker["path"] == "lib.rs" and "excerpt" not in marker
+            args = {"handle": marker["handle"]}
+            source = json.loads(navigate("read", args, 102)["content"][0]["text"])
+            assert source["text"] == "fn project_marker() {}"
+            (root / "lib.rs").write_text("fn project_marker() { changed(); }")
+            assert navigate("read", args, 103)["isError"]
+            (root / "lib.rs").write_text("fn project_marker() {}")
             for kind in ("CALLS", "IMPORTS", "USES_TYPE", "IMPLEMENTS", "READS_FIELD", "TESTS"):
                 assert kind in capabilities["relation_types"], capabilities
         knowledge = {n for n in names if n.startswith("knowledge.")}

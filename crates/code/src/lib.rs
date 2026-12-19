@@ -14,6 +14,8 @@ mod impact;
 mod imports;
 mod lang;
 mod modules;
+mod navigation;
+pub use navigation::{Navigation, NavigationOptions, NavigationSession, SourceSlice};
 mod parse;
 mod postings;
 mod profile;
@@ -93,6 +95,7 @@ pub struct CodeIndex<'a> {
     db: &'a Connection,
     project: &'a str,
     expand: bool,
+    trace_ranks: bool,
     modules: bool,
     #[cfg(feature = "local-model")]
     cache: Option<&'a VectorCache>,
@@ -208,6 +211,7 @@ impl<'a> CodeIndex<'a> {
             db,
             project,
             expand: true,
+            trace_ranks: false,
             modules: false,
             #[cfg(feature = "local-model")]
             cache: None,

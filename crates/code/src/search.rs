@@ -94,7 +94,9 @@ pub struct Results {
     #[serde(skip)]
     project: String,
     #[serde(skip)]
-    checked: HashMap<String, Option<String>>,
+    pub(super) checked: HashMap<String, Option<String>>,
+    #[serde(skip)]
+    pub(super) ranked_symbols: Vec<i64>,
 }
 
 /// A reference found in a local message, not proof the code is unchanged since that message.
@@ -925,6 +927,11 @@ impl CodeIndex<'_> {
         let mut refs = Vec::new();
         let root = Path::new(self.project);
         let mut hits = Vec::new();
+        let ranked_symbols = if self.trace_ranks {
+            ranked.iter().map(|&(_, id)| id).collect()
+        } else {
+            Vec::new()
+        };
         for (_, id) in ranked {
             let mut rows = stmt.query(params![self.project, id])?;
             let Some(row) = rows.next()? else { continue };
@@ -1081,6 +1088,7 @@ impl CodeIndex<'_> {
             stale,
             project: self.project.to_owned(),
             checked: verified.checked,
+            ranked_symbols,
         })
     }
 }
