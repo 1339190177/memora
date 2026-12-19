@@ -9,6 +9,25 @@ fn rr(rank: usize) -> f32 {
     10. / (9. + rank as f32)
 }
 
+// Some test descriptions describe the assertion rather than naming a test.
+// An assertion in a reproducer alone is not a request for a test.
+fn describes_test(task: &str) -> bool {
+    let intro = task
+        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !intro
+        .split(|c: char| !c.is_alphabetic())
+        .any(|s| matches!(s, "verify" | "verifies" | "validate" | "validates"))
+    {
+        return false;
+    }
+    task.split(|c: char| !c.is_alphabetic())
+        .any(|s| s.eq_ignore_ascii_case("asserts") || s.eq_ignore_ascii_case("assertions"))
+}
+
 // Count different code clues in the same passage, ignoring repetitions.
 // A quoted key and a qualified access are stronger together than either alone.
 fn clues(task: &str, modules: bool) -> BTreeSet<&str> {
@@ -332,13 +351,17 @@ impl CodeIndex<'_> {
         // every (file, candidate) pair even for a tiny list of identifiers.
         let ids = serde_json::to_string(&shortlist.keys().collect::<Vec<_>>())?;
         let mut stmt = self.db.prepare(
-            "SELECT s.id,f.id,f.path,s.name FROM json_each(?1) a
+            "SELECT s.id,f.id,f.path,s.name,s.is_test FROM json_each(?1) a
              CROSS JOIN code_symbol s ON s.id=a.value
              CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2",
         )?;
         let mut files = HashMap::<i64, [f32; 4]>::new();
         let mut members = Vec::new();
         let language = super::language::Language::request(task);
+        let testing = describes_test(task)
+            && !scores
+                .values()
+                .any(|c| c.named || c.exact || !c.references.is_empty());
         let mut rows = stmt.query(params![ids, self.project])?;
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
@@ -348,6 +371,9 @@ impl CodeIndex<'_> {
                 && !scores[&id].exact
             {
                 scores.get_mut(&id).unwrap().score *= 1.5;
+            }
+            if testing && row.get::<_, bool>(4)? {
+                scores.get_mut(&id).unwrap().score *= 1.75;
             }
             let evidence = shortlist[&id];
             let pool = files.entry(file).or_default();
@@ -431,6 +457,20 @@ pub(super) fn reserve_files(ranked: &mut [(f32, i64)], scores: &Scores, limit: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assertions_need_verification_intent() {
+        assert!(describes_test(
+            "Verify consistency across configurations.\nAsserts that counts match."
+        ));
+        assert!(!describes_test("Verify an incoming request token."));
+        assert!(!describes_test(
+            "Fix the import crash.\nThe test asserts that counts match."
+        ));
+        assert!(!describes_test(
+            "Validate user input. Handle an AssertionError."
+        ));
+    }
 
     #[test]
     fn distinct_files_share_a_bounded_window_then_repeats_keep_rank() {

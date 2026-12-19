@@ -100,3 +100,119 @@ impl CodeIndex<'_> {
         Ok(())
     }
 }
+
+// Module-level assignments can lie outside every indexed function. Return
+// the verified text line itself, never a nearby, unrelated definition.
+fn default_key(task: &str) -> Option<&str> {
+    let title = task.trim_start().lines().next()?;
+    let tokens = || title.split(|c: char| !c.is_alphanumeric() && c != '_');
+    if !tokens().any(|w| w.eq_ignore_ascii_case("default") || w.eq_ignore_ascii_case("defaults"))
+        && !title.contains("默认")
+    {
+        return None;
+    }
+    let mut keys = tokens().filter(|w| {
+        (5..=80).contains(&w.len())
+            && w.starts_with(|c: char| c.is_ascii_uppercase())
+            && w.contains('_')
+            && w.bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    });
+    let key = keys.next()?;
+    keys.all(|k| k == key).then_some(key)
+}
+
+impl CodeIndex<'_> {
+    pub(super) fn default_assignment(
+        &self,
+        task: &str,
+        verified: &mut Verified,
+    ) -> Result<Option<Hit>> {
+        let Some(key) = default_key(task) else {
+            return Ok(None);
+        };
+        if memora_storage::sensitive(task) {
+            return Ok(None);
+        }
+        let source = super::source::SourcePreference::new(task);
+        let paths = verified
+            .allowed
+            .iter()
+            .filter(|p| {
+                p.strip_suffix(".py")
+                    .and_then(|s| s.rsplit(['/', '_']).next())
+                    .is_some_and(|s| matches!(s, "config" | "settings" | "defaults"))
+                    && source.weight(p) == 1.
+            })
+            .take(9)
+            .cloned()
+            .collect::<Vec<_>>();
+        if paths.len() > 8 {
+            return Ok(None);
+        }
+        let mut lookup = self
+            .db
+            .prepare_cached("SELECT digest FROM code_file WHERE project=? AND path=?")?;
+        let mut found = None;
+        for path in paths {
+            let mut rows = lookup.query(params![self.project, path])?;
+            let Some(row) = rows.next()? else { continue };
+            let Some(src) = verified_source(verified, Path::new(self.project), &path, row.get(0)?)?
+            else {
+                continue;
+            };
+            for (n, line) in src.lines().enumerate() {
+                let Some(value) = line
+                    .strip_prefix(key)
+                    .and_then(|s| s.trim_start().strip_prefix('='))
+                else {
+                    continue;
+                };
+                if value.starts_with('=') || value.trim().is_empty() {
+                    continue;
+                }
+                if found.is_some() || memora_storage::sensitive(line) {
+                    return Ok(None);
+                }
+                found = Some(literal::line_hit(
+                    &path,
+                    key,
+                    n + 1,
+                    line.chars().take(400).collect(),
+                ));
+            }
+        }
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_visible_current_assignment_not_a_reference_or_comparison() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let task = "Change the default LOG_LEVEL";
+        assert_eq!(default_key("Read LOG_LEVEL"), None);
+        assert_eq!(default_key("default LOG_LEVEL and LOG_PATH"), None);
+        let find = |paths: Vec<String>| index.default_assignment(task, &mut Verified::new(paths));
+        for path in ["settings.py", "defaults.py"] {
+            let src = "LOG_LEVEL == 2\nLOG_LEVEL_MAX = 3\nLOG_LEVEL = 1";
+            std::fs::write(root.join(path), src)?;
+            db.execute(
+                "INSERT INTO code_file(project,path,digest) VALUES(?,?,?)",
+                params![index.project, path, crate::digest(src)],
+            )?;
+        }
+        assert!(find(vec![])?.is_none());
+        assert!(find(vec!["settings.py".into(), "defaults.py".into()])?.is_none());
+        assert_eq!(find(vec!["settings.py".into()])?.unwrap().location.start, 3);
+        std::fs::write(root.join("settings.py"), "LOG_LEVEL = 2")?;
+        assert!(find(vec!["settings.py".into()])?.is_none());
+        Ok(())
+    }
+}

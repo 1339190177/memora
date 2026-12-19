@@ -387,3 +387,39 @@ fn declaration_pair_is_local_unambiguous_and_fresh() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn issue_evidence_respects_explicit_paths_exact_names_and_live_visibility() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("settings.py"), "MAX_RETRIES = 4\n")?;
+    fs::write(
+        root.join("client.py"),
+        "def retries(): return MAX_RETRIES\n",
+    )?;
+    fs::write(root.join("queue.py"), "class RetryQueue: pass\n")?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    let default = "Change the default MAX_RETRIES";
+    let issue = "Fix `RetryQueue` failures\nRetry count differs from the client";
+    assert_eq!(hits(&index, default)?[0].0, "settings.py");
+    assert_eq!(hits(&index, issue)?[0].0, "queue.py");
+    assert_eq!(hits(&index, "retries")?[0].1, "retries");
+    for query in [
+        format!("{default} in client.py"),
+        format!("Find retries in client.py\n{issue}"),
+    ] {
+        let found = hits(&index, &query)?;
+        assert_eq!(found[0].0, "client.py");
+        assert!(!found.iter().any(|h| h.0 == "settings.py"));
+    }
+    fs::write(root.join("settings.py"), "MAX_RETRIES = 1\n")?;
+    assert!(!hits(&index, default)?.iter().any(|h| h.0 == "settings.py"));
+    git(&root, &["rm", "-q", "--cached", "queue.py"]);
+    assert!(!hits(&index, issue)?.iter().any(|h| h.0 == "queue.py"));
+    Ok(())
+}

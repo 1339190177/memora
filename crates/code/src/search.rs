@@ -4,8 +4,10 @@ mod documents;
 mod expand;
 mod first;
 mod focus;
+mod frames;
 #[cfg(feature = "local-model")]
 mod frontier;
+mod heading;
 mod importers;
 mod language;
 mod literal;
@@ -822,7 +824,12 @@ impl CodeIndex<'_> {
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut preferred = None;
         if self.expand {
-            self.diversify_shortlist(&mut ranked, &scores, &mut verified)?;
+            let compare = prose
+                && semantic
+                && !scores.values().any(|c| c.named)
+                && !matches!(intent, Intent::Callers | Intent::Impact)
+                && goal.anchor.is_none();
+            self.diversify_shortlist(&mut ranked, &scores, &mut verified, compare.then_some(task))?;
             if goal.anchor.is_some() {
                 if let Some((seed, target)) = self.test_callee(&mut scores, &mut verified)? {
                     preferred = Some((target, "test_callee"));
@@ -858,8 +865,23 @@ impl CodeIndex<'_> {
                 }
             }
         }
+        // A quoted type or a strong passage can outweigh the soft path bonus.
+        // Keep the best definition from the requested file first. The ordinary
+        // result loop still rejects hidden and stale definitions.
+        if prose
+            && preferred.is_none()
+            && let Some(&(_, id)) = ranked.iter().find(|(_, id)| scores[id].named)
+        {
+            first::promote(&mut ranked, id);
+        }
         // Keep explicit file requests, hints and promoted call pairs together.
         if prose && preferred.is_none() && !scores.values().any(|c| c.named) {
+            if self.expand {
+                self.traceback(task, &mut ranked, &mut scores, &mut verified)?;
+            }
+            if self.expand && !matches!(intent, Intent::Callers | Intent::Impact) {
+                self.heading_types(task, &mut ranked, &mut scores, &mut verified)?;
+            }
             if self.expand
                 && limit > 1
                 && matches!(intent, Intent::General | Intent::Implementation)
@@ -870,6 +892,12 @@ impl CodeIndex<'_> {
                 }
             }
             recall::reserve_files(&mut ranked, &scores, limit);
+            if self.expand
+                && limit >= 5
+                && self.shared_type(task, &mut ranked, &mut scores, &mut verified)?
+            {
+                recall::reserve_files(&mut ranked, &scores, limit);
+            }
         }
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
@@ -1026,6 +1054,16 @@ impl CodeIndex<'_> {
         timer.lap("search.request", requests.len());
         if !scores.values().any(|c| c.exact) {
             self.add_documents(task, limit, &mut verified, &mut hits)?;
+        }
+        if self.expand
+            && prose
+            && preferred.is_none()
+            && !scores.values().any(|c| c.named)
+            && matches!(intent, Intent::General | Intent::Implementation)
+            && let Some(hit) = self.default_assignment(task, &mut verified)?
+        {
+            hits.insert(0, hit);
+            hits.truncate(limit);
         }
         let mut stale = verified
             .checked

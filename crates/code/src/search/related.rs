@@ -25,7 +25,13 @@ fn sibling_paths(path: &str) -> Option<(&str, Vec<String>)> {
 
 // Move one representative into the result window. The caller still has
 // to materialize and verify the symbol, its snippet and its references.
-fn include(ranked: &mut Vec<(f32, i64)>, scores: &mut Scores, at: usize, file: i64, id: i64) {
+pub(super) fn include(
+    ranked: &mut Vec<(f32, i64)>,
+    scores: &mut Scores,
+    at: usize,
+    file: i64,
+    id: i64,
+) {
     if let Some(i) = ranked.iter().position(|&(_, symbol)| symbol == id) {
         if i <= at {
             return;
@@ -218,9 +224,161 @@ impl CodeIndex<'_> {
     }
 }
 
+// Two independently retrieved files may use the same implementation type.
+// Only spend the fifth slot when the title or the next five files corroborates it.
+impl CodeIndex<'_> {
+    pub(super) fn shared_type(
+        &self,
+        task: &str,
+        ranked: &mut Vec<(f32, i64)>,
+        scores: &mut Scores,
+        verified: &mut Verified,
+    ) -> Result<bool> {
+        let Some((title, _)) = task.trim().split_once('\n') else {
+            return Ok(false);
+        };
+        // Incidental wording in reproduction steps should not change the heading's intent.
+        if title.len() > 240
+            || !matches!(
+                super::Intent::detect(title),
+                super::Intent::General | super::Intent::Implementation
+            )
+        {
+            return Ok(false);
+        }
+        let top = ranked
+            .iter()
+            .take(5)
+            .filter_map(|&(_, id)| scores[&id].file)
+            .collect::<Vec<_>>();
+        if top.len() < 2 {
+            return Ok(false);
+        }
+        let preference = super::source::SourcePreference::new(title);
+        let mut edges = self.db.prepare_cached(
+            "SELECT a.path,a.digest,i.target,i.local FROM code_import i
+             JOIN code_file a ON a.id=i.file
+             WHERE i.file=?1 AND a.project=?2 AND i.target IS NOT NULL AND i.target<>i.file
+             AND length(i.local)>=4 AND i.local GLOB '[A-Z]*'
+             AND (i.original=i.local OR (i.original='default' AND
+                  (SELECT min(d.original) FROM code_import d WHERE d.file=i.target AND d.local='default'
+                   HAVING min(d.original)=max(d.original) AND max(d.module)='')=i.local))
+             AND NOT EXISTS (SELECT 1 FROM code_import j WHERE j.file=i.file AND j.local=i.local
+                  AND (j.target IS NOT i.target OR j.original!=i.original))
+             ORDER BY i.local,i.module,i.original,i.line LIMIT 64")?;
+        let mut votes = std::collections::BTreeMap::new();
+        for &file in &top {
+            let mut rows = edges.query(params![file, self.project])?;
+            while let Some(row) = rows.next()? {
+                let target = row.get::<_, i64>(2)?;
+                if top.contains(&target) {
+                    continue;
+                }
+                let name = row.get_ref(3)?.as_str()?;
+                let named = title
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|s| {
+                        s.eq_ignore_ascii_case(name)
+                            || s.strip_suffix('s')
+                                .is_some_and(|w| w.eq_ignore_ascii_case(name))
+                    });
+                let nearby = ranked
+                    .iter()
+                    .take(10)
+                    .any(|&(_, id)| scores[&id].file == Some(target));
+                if !named && !nearby {
+                    continue;
+                }
+                let path = row.get_ref(0)?.as_str()?;
+                if preference.weight(path) < 1.
+                    || !verify(verified, Path::new(self.project), path, row.get(1)?)?
+                {
+                    break;
+                }
+                votes
+                    .entry((target, name.to_owned()))
+                    .or_insert_with(super::BTreeSet::new)
+                    .insert(file);
+            }
+        }
+        let mut shared = votes.into_iter().filter(|(_, sources)| sources.len() >= 2);
+        let Some(((target, name), _)) = shared.next() else {
+            return Ok(false);
+        };
+        if shared.next().is_some() {
+            return Ok(false);
+        }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT s.id,f.path,f.digest FROM code_file f JOIN code_symbol s ON s.file=f.id
+             WHERE f.id=?1 AND f.project=?2 AND s.name=?3 AND s.kind='type' LIMIT 2",
+        )?;
+        let mut rows = stmt.query(params![target, self.project, name])?;
+        if let Some(row) = rows.next()? {
+            let path = row.get_ref(1)?.as_str()?;
+            if preference.weight(path) == 1.
+                && verify(verified, Path::new(self.project), path, row.get(2)?)?
+            {
+                let id = row.get(0)?;
+                if rows.next()?.is_none() {
+                    include(ranked, scores, 4, target, id);
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_type_needs_two_fresh_importers_and_query_support() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let paths = ["a.ts", "b.ts", "Panel.ts"];
+        for path in paths {
+            std::fs::write(root.join(path), path)?;
+            db.execute(
+                "INSERT INTO code_file(project,path,digest) VALUES(?,?,?)",
+                params![index.project, path, crate::digest(path)],
+            )?;
+        }
+        db.execute_batch("INSERT INTO code_symbol(id,file,name,qualified,kind,first_line,last_line,snippet,calls)
+            VALUES(3,3,'Panel','Panel','type',1,1,'','[]');
+            INSERT INTO code_import VALUES(1,'Panel','./Panel','default',1,3),
+            (2,'Panel','./Panel','default',1,3),(3,'default','','Panel',1,NULL);")?;
+        let found = |title: &str| {
+            let mut verified = Verified::new(paths.map(str::to_owned).to_vec());
+            let mut scores = Scores::new();
+            for id in [1, 2] {
+                scores.entry(id).or_default().file = Some(id);
+            }
+            index.shared_type(
+                &format!("{title}\nSteps to reproduce"),
+                &mut vec![(2., 1), (1., 2)],
+                &mut scores,
+                &mut verified,
+            )
+        };
+        assert!(found("Panels are blank")?);
+        assert!(!found("Windows are blank")?);
+        for path in paths {
+            std::fs::write(root.join(path), "changed")?;
+            assert!(!found("Panels are blank")?);
+            std::fs::write(root.join(path), path)?;
+        }
+        db.execute(
+            "INSERT INTO code_import VALUES(2,'Panel','./Other','default',2,NULL)",
+            [],
+        )?;
+        assert!(!found("Panels are blank")?);
+        Ok(())
+    }
 
     #[test]
     fn default_import_follows_the_unique_export_under_its_real_name() -> Result<()> {
