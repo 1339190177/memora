@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/memory", "crates/context", "crates/code", "crates/decision"]
-exclude = ["desktop"]
+exclude = ["desktop", "liquid-glass"]
 resolver = "3"
 
 [package]

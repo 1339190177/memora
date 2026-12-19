@@ -6,8 +6,9 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, BoxShadow, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, ParentElement,
-    Stateful, Styled, div, linear_color_stop, linear_gradient, px, rgba, svg,
+    AnyElement, Bounds, BoxShadow, Div, ElementId, Entity, FontWeight, Hsla, IntoElement,
+    ParentElement, Pixels, Stateful, Styled, Window, canvas, div, linear_color_stop, linear_gradient,
+    px, rgba, svg,
 };
 
 /// Corner radii. Panes and sheets share one step, inner cards another.
@@ -79,6 +80,7 @@ impl Palette {
     pub fn read(self) -> Hsla {
         self.c(0xffffffeb, 0x101c2cf0)
     }
+    #[allow(dead_code)]
     pub fn sheet(self) -> Hsla {
         self.c(0xf7fbfdf2, 0x101c2cf2)
     }
@@ -97,6 +99,7 @@ impl Palette {
     pub fn track_line(self) -> Hsla {
         self.c(0xffffffaa, 0xffffff28)
     }
+    #[allow(dead_code)]
     pub fn dock(self) -> Hsla {
         self.c(0xffffffcc, 0x101c2ccc)
     }
@@ -369,10 +372,7 @@ pub fn pane(read: bool, p: Palette) -> Div {
         .min_w(px(0.))
         .overflow_hidden()
         .rounded(px(Radius::PANE))
-        .bg(material(read, p))
-        .border(px(1.))
-        .border_color(p.edge())
-        .shadow(frost(p))
+        .child(glass_fill(Radius::PANE, read, p.dark))
 }
 
 pub fn empty(symbol: &str, title: &str, hint: &str, p: Palette) -> Div {
@@ -556,16 +556,14 @@ pub fn search_field(state: &Entity<InputState>, symbol: &str, p: Palette) -> Div
 
 pub fn search_box(state: &Entity<InputState>, symbol: &str, p: Palette) -> Div {
     div()
+        .relative()
         .flex()
         .items_center()
         .gap(px(8.))
         .px(px(14.))
         .h(px(42.))
         .rounded_full()
-        .bg(p.glass())
-        .border_1()
-        .border_color(p.edge())
-        .shadow(capsule(p))
+        .child(glass_fill(21., false, p.dark))
         .child(icon(symbol, p.soft_hex(), 16.))
         .child(Input::new(state).appearance(false).bordered(false).w_full())
 }
@@ -577,8 +575,21 @@ pub fn text_box(state: &Entity<TextareaState>, height: f32) -> Textarea {
         .h(px(height))
 }
 
-/// Specular rim and a soft drop. GPUI cannot blur pixels behind an element,
-/// so this is the stand-in for a liquid-glass material.
+/// A glass surface behind the children painted after it.
+pub fn glass_fill(radius: f32, regular: bool, dark: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+            window.paint_glass(bounds, px(radius), regular, dark);
+        },
+    )
+    .absolute()
+    .top(px(0.))
+    .left(px(0.))
+    .size_full()
+}
+
+/// Specular rim and a soft drop. Used where a control still paints a flat fill.
 pub fn frost(p: Palette) -> Vec<BoxShadow> {
     let highlight = rgba(if p.dark { 0xffffff38 } else { 0xffffffd0 }).into();
     let shade = rgba(if p.dark { 0x00000066 } else { 0x3d7ea018 }).into();
@@ -607,6 +618,7 @@ fn capsule(p: Palette) -> Vec<BoxShadow> {
     ]
 }
 
+#[allow(dead_code)]
 pub fn material(thick: bool, p: Palette) -> gpui_kit::Background {
     let (top, bottom) = if p.dark {
         if thick {

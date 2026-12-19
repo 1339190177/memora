@@ -19,5 +19,9 @@ gpui-webview = "=0.11.0"
 wry = {package = "lb-wry", version = "=0.53.3"}
 memora = {path = "..", default-features = false, features = ["web", "cli"]}
 
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
+
 [profile.dev]
 debug = 0

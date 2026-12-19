@@ -52,7 +52,9 @@ struct DownParams {
 struct Backdrop {
     size: [f32; 2],
     shift: f32,
-    pad: f32,
+    scene: f32,
+    scale: f32,
+    _pad: f32,
 }
 
 struct Pyramid {
@@ -203,8 +205,9 @@ impl Renderer {
         }
     }
 
-    /// Paints the survey chart into `target`. The chart is the stand-in backdrop
-    /// until a GPUI color target can be sampled directly.
+    /// Paints a backdrop into `target`. Scene `0` is the survey chart. Scenes `1`–`3`
+    /// are desktop screens. This stands in until a GPUI color target can be sampled.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_backdrop(
         &self,
         device: &wgpu::Device,
@@ -212,12 +215,16 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         size: (u32, u32),
+        scale: f32,
         shift: f32,
+        scene: u32,
     ) {
         let params = Backdrop {
             size: [size.0 as f32, size.1 as f32],
             shift,
-            pad: 0.0,
+            scene: scene as f32,
+            scale,
+            _pad: 0.0,
         };
         queue.write_buffer(&self.backdrop, 0, bytemuck::bytes_of(&params));
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -870,6 +877,7 @@ pub fn render_rgba(
     scale: f32,
     shift: f32,
     dark: bool,
+    scene: u32,
     groups: &[Group],
 ) -> Option<Vec<u8>> {
     let (device, queue) = pollster::block_on(adapter())?;
@@ -880,7 +888,16 @@ pub fn render_rgba(
     let content_view = content.create_view(&Default::default());
     let output_view = output.create_view(&Default::default());
     let mut encoder = device.create_command_encoder(&Default::default());
-    renderer.draw_backdrop(&device, &queue, &mut encoder, &content_view, size, shift);
+    renderer.draw_backdrop(
+        &device,
+        &queue,
+        &mut encoder,
+        &content_view,
+        size,
+        scale,
+        shift,
+        scene,
+    );
     renderer.render(
         &device,
         &queue,

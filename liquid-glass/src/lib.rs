@@ -177,6 +177,275 @@ pub fn sample_scene(size: (u32, u32), scale: f32) -> Vec<Group> {
     ]
 }
 
+/// Desktop chrome at the sizes used in `desktop`: a search pill, toolbar buttons,
+/// a menu card, and the chat dock.
+///
+/// Search is the 42 pt capsule from `search_box`. Toolbar buttons are 32 pt tall.
+/// The card uses the 16 pt corner, and the dock uses the 28 pt pane corner.
+pub fn desktop_components(size: (u32, u32), scale: f32) -> Vec<Group> {
+    let width = size.0 as f32 / scale.max(0.5);
+    let height = size.1 as f32 / scale.max(0.5);
+    let search_w = (width * 0.42).clamp(220.0, 360.0);
+    let mut search = Shape::rounded([28.0 + search_w * 0.5, 30.0], [search_w, 42.0], 21.0);
+    search.finish = Finish::Clear;
+    search.frost = 3.0;
+    search.bend = 14.0;
+    search.depth = 16.0;
+    search.dispersion = 0.15;
+    search.specular = 0.28;
+    search.shadow = 0.04;
+    search.edge = 0.14;
+
+    let mut open = Shape::rounded([0.0, 30.0], [132.0, 32.0], 16.0);
+    open.finish = Finish::Clear;
+    open.frost = 2.5;
+    open.bend = 10.0;
+    open.depth = 14.0;
+    open.dispersion = 0.18;
+    open.specular = 0.34;
+    open.shadow = 0.04;
+    open.edge = 0.12;
+    let icon = |center: [f32; 2]| {
+        let mut shape = Shape::rounded(center, [36.0, 32.0], 16.0);
+        shape.finish = Finish::Clear;
+        shape.frost = 2.5;
+        shape.bend = 10.0;
+        shape.depth = 14.0;
+        shape.dispersion = 0.18;
+        shape.specular = 0.36;
+        shape.shadow = 0.035;
+        shape.edge = 0.12;
+        shape
+    };
+    let icons_w = 132.0 + 8.0 + 4.0 * 36.0 + 4.0 * 8.0;
+    let icons_left = width - 24.0 - icons_w;
+    open.center[0] = icons_left + 66.0;
+    let tools = vec![
+        open,
+        icon([icons_left + 132.0 + 8.0 + 18.0, 30.0]),
+        icon([icons_left + 132.0 + 8.0 + 18.0 + 44.0, 30.0]),
+        icon([icons_left + 132.0 + 8.0 + 18.0 + 88.0, 30.0]),
+        icon([icons_left + 132.0 + 8.0 + 18.0 + 132.0, 30.0]),
+    ];
+
+    let mut card = Shape::rounded([136.0, 168.0], [200.0, 132.0], 16.0);
+    card.frost = 8.0;
+    card.bend = 12.0;
+    card.depth = 18.0;
+
+    let pane_w = (width * 0.34).clamp(200.0, 280.0);
+    let pane_h = (height - 108.0).clamp(160.0, 420.0);
+    let pane = Shape::rounded(
+        [width - 24.0 - pane_w * 0.5, 84.0 + pane_h * 0.5],
+        [pane_w, pane_h],
+        28.0,
+    );
+
+    vec![
+        Group {
+            spacing: 0.0,
+            shapes: tools,
+        },
+        Group {
+            spacing: 0.0,
+            shapes: vec![search],
+        },
+        Group {
+            spacing: 0.0,
+            shapes: vec![card],
+        },
+        Group {
+            spacing: 0.0,
+            shapes: vec![pane],
+        },
+    ]
+}
+
+/// Name of a preview scene. `0` is the survey chart. `1`–`3` are desktop screens.
+pub fn scene_name(scene: u32) -> &'static str {
+    match scene {
+        1 => "资料库",
+        2 => "项目与侧栏",
+        3 => "筛选菜单",
+        _ => "色带",
+    }
+}
+
+/// Glass for one desktop screen. Scene `0` is the survey chart.
+///
+/// The rectangles match the backdrop shader, so a pane sits on the content it
+/// is supposed to frost.
+pub fn desktop_scene(scene: u32, size: (u32, u32), scale: f32) -> Vec<Group> {
+    match scene {
+        1 => library_scene(size, scale),
+        2 => workspace_scene(size, scale),
+        3 => menu_scene(size, scale),
+        _ => sample_scene(size, scale),
+    }
+}
+
+fn points(size: (u32, u32), scale: f32) -> (f32, f32) {
+    let scale = scale.max(0.5);
+    (size.0 as f32 / scale, size.1 as f32 / scale)
+}
+
+fn clear_control(center: [f32; 2], size: [f32; 2], radius: f32) -> Shape {
+    let mut shape = Shape::rounded(center, size, radius);
+    shape.finish = Finish::Clear;
+    shape.frost = 2.0;
+    shape.bend = 11.0;
+    shape.depth = 14.0;
+    shape.refraction = 0.75;
+    shape.dispersion = 0.1;
+    shape.specular = 0.22;
+    shape.splay = 0.18;
+    shape.rim = 0.1;
+    shape.rim_shade = 0.03;
+    shape.edge = 0.05;
+    shape.shadow = 0.07;
+    shape
+}
+
+fn content_pane(center: [f32; 2], size: [f32; 2], radius: f32) -> Shape {
+    let mut shape = Shape::rounded(center, size, radius);
+    shape.frost = 4.0;
+    shape.bend = 14.0;
+    shape.depth = 16.0;
+    shape.refraction = 0.55;
+    shape.dispersion = 0.05;
+    shape.specular = 0.24;
+    shape.splay = 0.16;
+    shape.rim = 0.11;
+    shape.rim_shade = 0.04;
+    shape.edge = 0.06;
+    shape.shadow = 0.11;
+    shape
+}
+
+fn library_scene(size: (u32, u32), scale: f32) -> Vec<Group> {
+    let (width, height) = points(size, scale);
+    let search = clear_control([152.0, 100.0], [248.0, 42.0], 21.0);
+    let pane_w = (width - 334.0).max(120.0);
+    let pane_h = (height - 40.0).max(140.0);
+    let pane = content_pane(
+        [314.0 + pane_w * 0.5, 20.0 + pane_h * 0.5],
+        [pane_w, pane_h],
+        28.0,
+    );
+    vec![
+        Group {
+            spacing: 0.0,
+            shapes: vec![search],
+        },
+        Group {
+            spacing: 0.0,
+            shapes: vec![pane],
+        },
+    ]
+}
+
+fn workspace_scene(size: (u32, u32), scale: f32) -> Vec<Group> {
+    let (width, height) = points(size, scale);
+    let mut tools = vec![clear_control([184.0, 30.0], [176.0, 32.0], 16.0)];
+    let tools_w = 148.0 + 8.0 + 4.0 * 36.0 + 4.0 * 8.0;
+    let tools_left = width - 24.0 - tools_w;
+    if tools_left - 280.0 > 180.0 {
+        let track_w = (tools_left - 280.0 - 24.0).min(240.0);
+        let track_x = 280.0 + (tools_left - 280.0 - track_w) * 0.5;
+        let mut track = clear_control([track_x + track_w * 0.5, 30.0], [track_w, 36.0], 18.0);
+        track.frost = 1.2;
+        track.bend = 8.0;
+        track.specular = 0.14;
+        track.shadow = 0.03;
+        tools.push(track);
+    }
+    tools.push(clear_control(
+        [tools_left + 74.0, 30.0],
+        [148.0, 32.0],
+        16.0,
+    ));
+    for index in 0..4 {
+        let x = tools_left + 148.0 + 8.0 + 18.0 + index as f32 * 44.0;
+        tools.push(clear_control([x, 30.0], [36.0, 32.0], 16.0));
+    }
+    let pane_w = (width * 0.36).clamp(240.0, 380.0);
+    let pane_h = (height - 108.0).max(160.0).min(height - 104.0);
+    let dock_x = width - 20.0 - pane_w;
+    let dock = content_pane(
+        [dock_x + pane_w * 0.5, 84.0 + pane_h * 0.5],
+        [pane_w, pane_h],
+        28.0,
+    );
+    let input = clear_control(
+        [dock_x + pane_w * 0.5, 84.0 + pane_h - 37.0],
+        [pane_w - 32.0, 42.0],
+        21.0,
+    );
+    vec![
+        Group {
+            spacing: 0.0,
+            shapes: tools,
+        },
+        Group {
+            spacing: 0.0,
+            shapes: vec![dock],
+        },
+        Group {
+            spacing: 0.0,
+            shapes: vec![input],
+        },
+    ]
+}
+
+fn menu_scene(size: (u32, u32), scale: f32) -> Vec<Group> {
+    let (width, height) = points(size, scale);
+    let pane_w = (width * 0.48).min(380.0);
+    let pane_h = (height - 48.0).max(160.0);
+    let pane = content_pane(
+        [28.0 + pane_w * 0.5, 24.0 + pane_h * 0.5],
+        [pane_w, pane_h],
+        28.0,
+    );
+    let search = clear_control(
+        [44.0 + (pane_w - 32.0) * 0.5, 101.0],
+        [pane_w - 32.0, 42.0],
+        21.0,
+    );
+    let menu_w = 196.0;
+    let menu_h = 188.0;
+    let menu_x = 28.0 + pane_w - 16.0;
+    let mut menu = Shape::rounded(
+        [menu_x + menu_w * 0.5, 132.0 + menu_h * 0.5],
+        [menu_w, menu_h],
+        16.0,
+    );
+    menu.frost = 2.4;
+    menu.bend = 10.0;
+    menu.depth = 14.0;
+    menu.refraction = 0.6;
+    menu.dispersion = 0.06;
+    menu.specular = 0.2;
+    menu.splay = 0.16;
+    menu.rim = 0.09;
+    menu.rim_shade = 0.03;
+    menu.edge = 0.05;
+    menu.shadow = 0.09;
+    vec![
+        Group {
+            spacing: 0.0,
+            shapes: vec![pane],
+        },
+        Group {
+            spacing: 0.0,
+            shapes: vec![search],
+        },
+        Group {
+            spacing: 0.0,
+            shapes: vec![menu],
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::smooth_corner;

@@ -266,13 +266,15 @@ impl Render for Desktop {
                                     .pb(px(24.))
                                     .child(
                                         div()
+                                            .relative()
                                             .size_full()
                                             .rounded(px(studio::Radius::PANE))
                                             .overflow_hidden()
-                                            .bg(glass.dock())
-                                            .border_1()
-                                            .border_color(glass.edge())
-                                            .shadow(studio::frost(glass))
+                                            .child(studio::glass_fill(
+                                                studio::Radius::PANE,
+                                                true,
+                                                glass.dark,
+                                            ))
                                             .child(dock),
                                     ),
                             )

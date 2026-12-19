@@ -1,17 +1,23 @@
-//! Opens a window with a moving chart under three fused buttons, a panel, and a lens.
+//! Opens a window on one desktop scene at a time.
 //!
-//! Space pauses the chart. The blur pyramid is kept while the chart holds still.
+//! 1 资料库, 2 项目与侧栏, 3 筛选菜单, 0 the survey chart.
+//! Left and right move between the three screens. Space pauses the motion.
 //! Esc closes the window.
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use liquid_glass::{Renderer, sample_scene};
+use liquid_glass::{Renderer, desktop_scene, scene_name};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
+
+fn step_scene(gpu: Option<&Gpu>, delta: i32) -> u32 {
+    let current = gpu.map(|gpu| gpu.scene).unwrap_or(1).clamp(1, 3) as i32;
+    ((current - 1 + delta).rem_euclid(3) + 1) as u32
+}
 
 fn main() {
     let event_loop = EventLoop::new().expect("event loop");
@@ -35,6 +41,9 @@ struct Gpu {
     paused: bool,
     last: Instant,
     shift: f32,
+    scene: u32,
+    scene_changed: bool,
+    titled: bool,
 }
 
 impl Gpu {
@@ -102,6 +111,9 @@ impl Gpu {
             paused: false,
             last: Instant::now(),
             shift: 0.0,
+            scene: 1,
+            scene_changed: true,
+            titled: false,
         }
     }
 
@@ -137,13 +149,22 @@ impl Gpu {
         self.last = now;
         let content = self.content.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if self.scene_changed || !self.titled {
+            window.set_title(&format!("Liquid Glass · {}", scene_name(self.scene)));
+            self.titled = true;
+        }
+        let scene = self.scene;
+        let changed = !self.paused || self.scene_changed;
+        self.scene_changed = false;
         self.renderer.draw_backdrop(
             &self.device,
             &self.queue,
             &mut encoder,
             &content,
             size,
+            window.scale_factor() as f32,
             self.shift,
+            scene,
         );
         let frame = match self.surface.get_current_texture() {
             Ok(frame) => frame,
@@ -167,8 +188,8 @@ impl Gpu {
             size,
             scale,
             false,
-            !self.paused,
-            &sample_scene(size, scale),
+            changed,
+            &desktop_scene(scene, size, scale),
         );
         self.queue.submit([encoder.finish()]);
         frame.present();
@@ -191,7 +212,7 @@ impl ApplicationHandler for App {
         );
         self.gpu = Some(Gpu::new(window.clone()));
         self.window = Some(window);
-        eprintln!("Space pauses the chart and keeps the blur pyramid. Esc closes the window.");
+        eprintln!("1 资料库  2 项目与侧栏  3 筛选菜单  0 色带  ←→ 切换  空格暂停  Esc 关闭");
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -218,6 +239,25 @@ impl ApplicationHandler for App {
                         if let Some(gpu) = &mut self.gpu {
                             gpu.paused = !gpu.paused;
                             gpu.last = Instant::now();
+                        }
+                    }
+                    PhysicalKey::Code(key) => {
+                        let next = match key {
+                            KeyCode::Digit0 => Some(0),
+                            KeyCode::Digit1 => Some(1),
+                            KeyCode::Digit2 => Some(2),
+                            KeyCode::Digit3 => Some(3),
+                            KeyCode::ArrowRight => Some(step_scene(self.gpu.as_ref(), 1)),
+                            KeyCode::ArrowLeft => Some(step_scene(self.gpu.as_ref(), -1)),
+                            _ => None,
+                        };
+                        if let Some(scene) = next
+                            && let Some(gpu) = &mut self.gpu
+                            && gpu.scene != scene
+                        {
+                            gpu.scene = scene;
+                            gpu.scene_changed = true;
+                            eprintln!("{}", scene_name(scene));
                         }
                     }
                     _ => {}

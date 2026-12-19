@@ -257,13 +257,11 @@ impl Studio {
     ) -> gpui_kit::Div {
         let open = self.menu == Some(id);
         let mut menu = theme::v(2.)
+            .relative()
             .mt(px(4.))
             .p(px(6.))
             .rounded(px(theme::Radius::CARD))
-            .bg(p.sheet())
-            .border_1()
-            .border_color(p.edge())
-            .shadow(theme::frost(p));
+            .child(theme::glass_fill(theme::Radius::CARD, true, p.dark));
         for (index, (value, label)) in options.into_iter().enumerate() {
             let menu_id = id;
             let chosen = value.clone();

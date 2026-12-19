@@ -71,10 +71,7 @@ impl Studio {
                     .flex()
                     .flex_col()
                     .rounded(px(theme::Radius::PANE))
-                    .bg(theme::material(true, p))
-                    .border_1()
-                    .border_color(p.edge())
-                    .shadow(theme::frost(p))
+                    .child(theme::glass_fill(theme::Radius::PANE, true, p.dark))
                     .p(px(24.))
                     .child(
                         div()
