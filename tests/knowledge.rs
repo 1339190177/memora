@@ -21,7 +21,7 @@ fn write_project(root: &std::path::Path) {
     .unwrap();
     fs::write(
         root.join("README.md"),
-        "# Payment retry\n\n`Ledger` records a charge.\n\n## How it works\n\n1. Accept a retry request\n2. Reuse the original idempotency key\n3. Persist the payment state\n4. 支付重试必须复用原来的幂等键并保持状态可恢复\n\n## Rules\n\n- Retries must not double charge a payment\n- Pending records must not enter default recall\n",
+        "# Payment retry\n\n`Ledger` records a charge.\n\n## Capability: payment retry\n\n`ledger` realizes payment retry through `retry_payment`.\n\n## How it works\n\n1. Accept a retry request\n2. Reuse the original idempotency key\n3. Persist the payment state\n4. 支付重试必须复用原来的幂等键并保持状态可恢复\n\n## Rules\n\n- Retries must not double charge a payment\n- Pending records must not enter default recall\n- `ledger` records charges and retries payments.\n",
     )
     .unwrap();
     fs::create_dir_all(root.join("docs")).unwrap();
@@ -67,14 +67,14 @@ fn knowledge_build_pack_and_review_round_trip() -> Result<()> {
 
     let report = service.knowledge_build(3)?;
     assert!(report.nodes >= 5, "{report:?}");
-    let hits = service.knowledge_query("retry", false, 12)?;
+    let hits = service.knowledge_query("retry", false, 12, 3)?;
     assert!(hits.iter().any(|n| n.kind == NodeKind::Capability
         || n.kind == NodeKind::Workflow
         || n.kind == NodeKind::Rule));
 
     let pending = service
         .knowledge()?
-        .relations(true)?
+        .relations(true, 4)?
         .into_iter()
         .find(|r| r.provenance.review_state == ReviewState::Pending);
     let mut request = PackRequest::new("How does payment retry work?");
@@ -101,7 +101,7 @@ fn knowledge_build_pack_and_review_round_trip() -> Result<()> {
                 .all(|step| step.review_state == ReviewState::Approved)
         );
         service.knowledge_review(&relation.id, ReviewAction::Approve, "local", 5)?;
-        let inspected = service.knowledge_inspect(&relation.id)?;
+        let inspected = service.knowledge_inspect(&relation.id, 5)?;
         assert_eq!(
             inspected.relation.unwrap().provenance.review_state,
             ReviewState::Approved
@@ -110,12 +110,12 @@ fn knowledge_build_pack_and_review_round_trip() -> Result<()> {
 
     let symbol = service
         .knowledge()?
-        .nodes(false)?
+        .nodes(false, 4)?
         .into_iter()
         .find(|n| n.kind == NodeKind::CodeSymbol && n.name.contains("retry_payment"));
     if let Some(symbol) = symbol {
         let expanded =
-            service.knowledge_expand(&symbol.id, memora::knowledge::QueryMode::Locate, false)?;
+            service.knowledge_expand(&symbol.id, memora::knowledge::QueryMode::Locate, false, 4)?;
         assert!(expanded.nodes.iter().any(|n| n.id == symbol.id));
         assert!(
             pack.code_context
@@ -135,7 +135,7 @@ fn pending_candidates_stay_out_of_the_default_pack() -> Result<()> {
     service.knowledge_build(1)?;
     let pending_nodes: Vec<_> = service
         .knowledge()?
-        .nodes(true)?
+        .nodes(true, 1)?
         .into_iter()
         .filter(|n| n.provenance.review_state != ReviewState::Approved)
         .collect();
@@ -154,5 +154,122 @@ fn pending_candidates_stay_out_of_the_default_pack() -> Result<()> {
     tight.budget = Some(1200);
     let bounded = service.context_pack(&tight, 4)?;
     assert!(bounded.budget.used_bytes <= 1200);
+    Ok(())
+}
+
+#[test]
+fn expired_memory_is_not_served_as_verified_after_build() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    write_project(tmp.path());
+    let mut service = MemoraService::open(":memory:", tmp.path())?;
+    let id = service.propose(
+        "local",
+        memora::Proposal {
+            kind: memora::Kind::Decision,
+            content: "Temporary retry window stays current only until expiry".into(),
+            topic: None,
+            valid_until: Some(10),
+            replaces: None,
+        },
+        1,
+    )?;
+    service.review(id, Review::Approve, "local", 2)?;
+    service.knowledge_build(3)?;
+    let live = service.knowledge_query("Temporary retry window", false, 8, 4)?;
+    assert!(live.iter().any(|n| {
+        n.memory_id == Some(id)
+            && n.provenance.review_state == ReviewState::Approved
+            && n.provenance.modality == memora::knowledge::Modality::Approved
+    }));
+    let later = service.knowledge_query("Temporary retry window", false, 8, 11)?;
+    assert!(later.iter().all(|n| n.memory_id != Some(id)));
+    let pack = service.context_pack(&PackRequest::new("Temporary retry window"), 11)?;
+    assert!(pack.findings.iter().all(|f| {
+        f.review_state != ReviewState::Approved
+            || f.grounding != memora::knowledge::Grounding::VerifiedCurrent
+            || !f.statement.contains("Temporary retry window")
+    }));
+    assert!(pack.grounding.verified_current.iter().all(|finding_id| {
+        pack.findings
+            .iter()
+            .any(|f| &f.id == finding_id && !f.statement.contains("Temporary retry window"))
+    }));
+    Ok(())
+}
+
+#[test]
+fn generic_markdown_headings_are_not_approved_capabilities() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    write_project(tmp.path());
+    let service = MemoraService::open(":memory:", tmp.path())?;
+    service.knowledge_build(1)?;
+    let heading = service
+        .knowledge()?
+        .nodes(true, 1)?
+        .into_iter()
+        .find(|n| n.name == "Payment retry")
+        .expect("generic heading extracted");
+    assert_ne!(heading.kind, NodeKind::Capability);
+    assert_eq!(heading.provenance.review_state, ReviewState::Pending);
+    assert_eq!(
+        heading.provenance.modality,
+        memora::knowledge::Modality::Intended
+    );
+    let approved = service.knowledge()?.nodes(false, 1)?;
+    assert!(
+        approved
+            .iter()
+            .all(|n| { !(n.kind == NodeKind::Capability && n.name == "Payment retry") })
+    );
+    Ok(())
+}
+
+#[test]
+fn capability_realized_by_traverses_to_implementation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    write_project(root);
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "dev@example.com"]);
+    git(root, &["config", "user.name", "dev"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "init"]);
+    let service = MemoraService::open(":memory:", root)?;
+    #[cfg(feature = "code")]
+    service.engine().code_index().refresh()?;
+    service.knowledge_build(1)?;
+    let capability = service
+        .knowledge()?
+        .nodes(false, 1)?
+        .into_iter()
+        .find(|n| n.kind == NodeKind::Capability && n.name.contains("payment retry"))
+        .expect("evidenced capability");
+    let expanded = service.knowledge_expand(
+        &capability.id,
+        memora::knowledge::QueryMode::Locate,
+        false,
+        1,
+    )?;
+    assert!(expanded.relations.iter().any(|r| {
+        r.kind == memora::knowledge::RelationKind::RealizedBy && r.from_id == capability.id
+    }));
+    assert!(
+        expanded
+            .nodes
+            .iter()
+            .any(|n| { n.kind == NodeKind::Component || n.kind == NodeKind::CodeSymbol })
+    );
+    #[cfg(feature = "code")]
+    assert!(
+        expanded
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::CodeSymbol && n.name.contains("retry_payment"))
+            || expanded
+                .paths
+                .iter()
+                .flatten()
+                .any(|step| { step.relation == memora::knowledge::RelationKind::RealizedBy })
+    );
     Ok(())
 }

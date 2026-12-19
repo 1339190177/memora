@@ -718,8 +718,8 @@ fn main() -> Result<()> {
                 query,
                 limit,
                 candidates,
-            } => output(service.knowledge_query(&query, candidates, limit)?),
-            KnowledgeCmd::Inspect { id } => output(service.knowledge_inspect(&id)?),
+            } => output(service.knowledge_query(&query, candidates, limit, t)?),
+            KnowledgeCmd::Inspect { id } => output(service.knowledge_inspect(&id, t)?),
             KnowledgeCmd::Expand {
                 id,
                 mode,
@@ -728,6 +728,7 @@ fn main() -> Result<()> {
                 &id,
                 memora::knowledge::QueryMode::parse(&mode)?,
                 candidates,
+                t,
             )?),
             KnowledgeCmd::Review { id, action } => output(service.knowledge_review(
                 &id,

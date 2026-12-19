@@ -120,12 +120,14 @@ impl MemoraService {
         query: &str,
         include_candidates: bool,
         limit: usize,
+        now: i64,
     ) -> Result<Vec<memora_knowledge::Node>> {
-        self.knowledge()?.search(query, include_candidates, limit)
+        self.knowledge()?
+            .search(query, include_candidates, limit, now)
     }
 
-    pub fn knowledge_inspect(&self, id: &str) -> Result<memora_knowledge::Inspection> {
-        self.knowledge()?.inspect(id)
+    pub fn knowledge_inspect(&self, id: &str, now: i64) -> Result<memora_knowledge::Inspection> {
+        self.knowledge()?.inspect(id, now)
     }
 
     pub fn knowledge_review(
@@ -147,6 +149,7 @@ impl MemoraService {
         id: &str,
         mode: QueryMode,
         include_candidates: bool,
+        now: i64,
     ) -> Result<memora_knowledge::Expansion> {
         memora_knowledge::expand(
             &self.knowledge()?,
@@ -155,6 +158,7 @@ impl MemoraService {
             memora_knowledge::Direction::Both,
             2,
             include_candidates,
+            now,
         )
     }
 

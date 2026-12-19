@@ -29,6 +29,7 @@ pub fn expand(
     direction: Direction,
     hops: usize,
     include_ineligible: bool,
+    now: i64,
 ) -> Result<Expansion> {
     ensure!(hops <= MAX_HOPS, "semantic expansion is limited to 3 hops");
     let hops = hops.max(1);
@@ -40,7 +41,7 @@ pub fn expand(
     let mut queue = VecDeque::new();
 
     for seed in seeds.iter().take(MAX_SEEDS) {
-        if let Some(node) = store.node(seed)?
+        if let Some(node) = store.node_at(seed, now)?
             && eligible_node(&node, include_ineligible)
             && seen_nodes.insert(node.id.clone())
         {
@@ -55,10 +56,10 @@ pub fn expand(
         }
         let mut edges = Vec::new();
         if matches!(direction, Direction::Out | Direction::Both) {
-            edges.extend(store.adjacent(&current.id, true, include_ineligible)?);
+            edges.extend(store.adjacent(&current.id, true, include_ineligible, now)?);
         }
         if matches!(direction, Direction::In | Direction::Both) {
-            edges.extend(store.adjacent(&current.id, false, include_ineligible)?);
+            edges.extend(store.adjacent(&current.id, false, include_ineligible, now)?);
         }
         let mut taken = 0usize;
         for edge in edges {
@@ -73,7 +74,7 @@ pub fn expand(
             } else {
                 edge.from_id.clone()
             };
-            let Some(next) = store.node(&next_id)? else {
+            let Some(next) = store.node_at(&next_id, now)? else {
                 continue;
             };
             // Ineligible nodes cannot act as hidden bridges.
@@ -89,10 +90,13 @@ pub fn expand(
                 from_id: edge.from_id.clone(),
                 to_id: edge.to_id.clone(),
                 from_name: store
-                    .node(&edge.from_id)?
+                    .node_at(&edge.from_id, now)?
                     .map(|n| n.name)
                     .unwrap_or_default(),
-                to_name: store.node(&edge.to_id)?.map(|n| n.name).unwrap_or_default(),
+                to_name: store
+                    .node_at(&edge.to_id, now)?
+                    .map(|n| n.name)
+                    .unwrap_or_default(),
                 modality: edge.provenance.modality,
                 review_state: edge.provenance.review_state,
                 evidence: edge.provenance.evidence.clone(),

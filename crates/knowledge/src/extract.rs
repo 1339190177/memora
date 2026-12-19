@@ -35,12 +35,12 @@ pub fn build(store: &KnowledgeStore<'_>, now: i64) -> Result<BuildReport> {
     }
     let revision = store.publish_revision(now, &extracted.source_digest())?;
     let pending = store
-        .nodes(true)?
+        .nodes(true, now)?
         .iter()
         .filter(|n| n.provenance.review_state == ReviewState::Pending)
         .count()
         + store
-            .relations(true)?
+            .relations(true, now)?
             .iter()
             .filter(|r| r.provenance.review_state == ReviewState::Pending)
             .count();
@@ -162,18 +162,21 @@ fn ingest_markdown(
     let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
     let adr = is_adr(&rel);
     let mut heading = String::new();
+    let mut heading_id = None;
     let mut section = String::new();
     let mut steps = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let trimmed = line.trim();
         if let Some(title) = markdown_heading(trimmed) {
+            flush_section(extracted, heading_id.as_deref(), &section);
             flush_workflow(project, &rel, &digest, &heading, &steps, extracted);
             heading = title;
+            heading_id = None;
             section.clear();
             steps.clear();
             if heading.len() >= 3 {
-                let kind = classify_heading(&heading, adr);
-                extracted.add_node(doc_node(
+                let (kind, modality, review_state) = classify_heading(&heading, adr);
+                let node = doc_node(
                     project,
                     kind,
                     &heading,
@@ -181,7 +184,11 @@ fn ingest_markdown(
                     &rel,
                     &digest,
                     index + 1,
-                ));
+                    modality,
+                    review_state,
+                );
+                heading_id = Some(node.id.clone());
+                extracted.add_node(node);
             }
             continue;
         }
@@ -202,6 +209,8 @@ fn ingest_markdown(
                 &rel,
                 &digest,
                 index + 1,
+                Modality::Declared,
+                ReviewState::Approved,
             ));
         }
         if is_concept_line(trimmed)
@@ -215,9 +224,17 @@ fn ingest_markdown(
                 &rel,
                 &digest,
                 index + 1,
+                Modality::Declared,
+                ReviewState::Approved,
             ));
         }
+        if let Some(capability) =
+            capability_from_binding(project, trimmed, &rel, &digest, index + 1)
+        {
+            extracted.add_node(capability);
+        }
     }
+    flush_section(extracted, heading_id.as_deref(), &section);
     flush_workflow(project, &rel, &digest, &heading, &steps, extracted);
     if adr && !heading.is_empty() {
         extracted.add_node(doc_node(
@@ -228,9 +245,31 @@ fn ingest_markdown(
             &rel,
             &digest,
             1,
+            Modality::Declared,
+            ReviewState::Approved,
         ));
     }
     Ok(())
+}
+
+fn flush_section(extracted: &mut Extracted, heading_id: Option<&str>, section: &str) {
+    let Some(id) = heading_id else {
+        return;
+    };
+    if section.trim().is_empty() {
+        return;
+    }
+    if let Some(node) = extracted.nodes.get_mut(id) {
+        let text = clip(section, 400);
+        node.summary = text.clone();
+        node.provenance.evidence = clip(&text, 240);
+        node.digest = content_digest(&[
+            node.kind.as_str(),
+            &node.name,
+            &node.summary,
+            &node.source_digest,
+        ]);
+    }
 }
 
 fn flush_workflow(
@@ -252,6 +291,8 @@ fn flush_workflow(
         rel,
         digest,
         steps[0].0,
+        Modality::Declared,
+        ReviewState::Approved,
     );
     let workflow_id = workflow.id.clone();
     extracted.add_node(workflow);
@@ -264,6 +305,8 @@ fn flush_workflow(
             rel,
             digest,
             *line,
+            Modality::Declared,
+            ReviewState::Approved,
         );
         let step_id = node.id.clone();
         extracted.add_node(node);
@@ -629,17 +672,19 @@ fn link_relations(project: &str, extracted: &mut Extracted) {
         for symbol in &symbols {
             if mentions(&capability.name, &symbol.name)
                 || mentions(&capability.summary, &symbol.name)
+                || mentions(&capability.provenance.evidence, &symbol.name)
             {
-                extracted.add_relation(heuristic_relation(
+                extracted.add_relation(declared_or_heuristic(
                     project,
                     RelationKind::RealizedBy,
                     capability,
                     symbol,
-                    0.55,
                 ));
             }
         }
     }
+
+    realize_capabilities(extracted);
 
     for workflow in &workflows {
         for symbol in &symbols {
@@ -727,6 +772,66 @@ fn link_relations(project: &str, extracted: &mut Extracted) {
     }
 }
 
+fn realize_capabilities(extracted: &mut Extracted) {
+    let components: Vec<_> = extracted
+        .nodes
+        .values()
+        .filter(|n| n.kind == NodeKind::Component)
+        .cloned()
+        .collect();
+    let symbols: Vec<_> = extracted
+        .nodes
+        .values()
+        .filter(|n| n.kind == NodeKind::CodeSymbol)
+        .cloned()
+        .collect();
+    let capability_ids: Vec<_> = extracted
+        .nodes
+        .values()
+        .filter(|n| n.kind == NodeKind::Capability)
+        .map(|n| n.id.clone())
+        .collect();
+    for id in capability_ids {
+        let Some(capability) = extracted.nodes.get(&id).cloned() else {
+            continue;
+        };
+        let realized = components.iter().any(|component| {
+            mentions(&capability.summary, &component.name)
+                || mentions(&capability.provenance.evidence, &component.name)
+                || component
+                    .aliases
+                    .iter()
+                    .any(|alias| mentions(&capability.summary, alias))
+        }) || symbols.iter().any(|symbol| {
+            mentions(&capability.summary, &symbol.name)
+                || mentions(&capability.provenance.evidence, &symbol.name)
+        });
+        if !realized {
+            continue;
+        }
+        if let Some(node) = extracted.nodes.get_mut(&id) {
+            node.provenance.review_state = ReviewState::Approved;
+            node.provenance.modality = Modality::Declared;
+            node.provenance.confidence = 0.86;
+            node.provenance.origin = Origin::ExplicitDeclaration;
+        }
+        let relation_ids: Vec<_> = extracted
+            .relations
+            .values()
+            .filter(|relation| relation.kind == RelationKind::RealizedBy && relation.from_id == id)
+            .map(|relation| relation.id.clone())
+            .collect();
+        for relation_id in relation_ids {
+            if let Some(relation) = extracted.relations.get_mut(&relation_id) {
+                relation.provenance.review_state = ReviewState::Approved;
+                relation.provenance.modality = Modality::Declared;
+                relation.provenance.confidence = 0.82;
+                relation.provenance.origin = Origin::ExplicitDeclaration;
+            }
+        }
+    }
+}
+
 fn declared_or_heuristic(project: &str, kind: RelationKind, from: &Node, to: &Node) -> Relation {
     let declared = from.provenance.modality == Modality::Declared
         && (from.provenance.evidence.contains(&to.name) || from.summary.contains(&to.name));
@@ -809,6 +914,7 @@ fn make_relation(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn doc_node(
     project: &str,
     kind: NodeKind,
@@ -817,6 +923,8 @@ fn doc_node(
     rel: &str,
     digest: &str,
     line: usize,
+    modality: Modality,
+    review_state: ReviewState,
 ) -> Node {
     let name = canonical_name(name);
     Node {
@@ -829,10 +937,18 @@ fn doc_node(
             source: format!("doc:{rel}:{line}"),
             evidence: clip(evidence, 240),
             scope: project.into(),
-            modality: Modality::Declared,
-            confidence: 0.84,
-            review_state: ReviewState::Approved,
-            origin: Origin::ExplicitDeclaration,
+            modality,
+            confidence: if review_state == ReviewState::Approved {
+                0.84
+            } else {
+                0.45
+            },
+            review_state,
+            origin: if review_state == ReviewState::Approved {
+                Origin::ExplicitDeclaration
+            } else {
+                Origin::StaticAnalysis
+            },
         },
         digest: content_digest(&[kind.as_str(), &name, evidence, digest]),
         source_digest: digest.into(),
@@ -841,6 +957,42 @@ fn doc_node(
         path: Some(rel.into()),
         updated_at: 0,
     }
+}
+
+fn capability_from_binding(
+    project: &str,
+    line: &str,
+    rel: &str,
+    digest: &str,
+    line_no: usize,
+) -> Option<Node> {
+    let bullet = line.starts_with('-') || line.starts_with('*');
+    if !bullet {
+        return None;
+    }
+    let token = concept_name(line)?;
+    let looks_like_component = token.contains("memora")
+        || token.contains('/')
+        || token.contains("::")
+        || line.contains("crates/");
+    if !looks_like_component {
+        return None;
+    }
+    let name = clip(strip_bullet(line), 120);
+    if name.len() < 8 {
+        return None;
+    }
+    Some(doc_node(
+        project,
+        NodeKind::Capability,
+        &name,
+        line,
+        rel,
+        digest,
+        line_no,
+        Modality::Declared,
+        ReviewState::Pending,
+    ))
 }
 
 fn component_node(project: &str, name: &str, path: &str, digest: &str, summary: &str) -> Node {
@@ -868,9 +1020,13 @@ fn component_node(project: &str, name: &str, path: &str, digest: &str, summary: 
     }
 }
 
-fn classify_heading(heading: &str, adr: bool) -> NodeKind {
+fn classify_heading(heading: &str, adr: bool) -> (NodeKind, Modality, ReviewState) {
     if adr {
-        return NodeKind::Decision;
+        return (
+            NodeKind::Decision,
+            Modality::Declared,
+            ReviewState::Approved,
+        );
     }
     let lower = heading.to_ascii_lowercase();
     if lower.contains("workflow")
@@ -879,19 +1035,33 @@ fn classify_heading(heading: &str, adr: bool) -> NodeKind {
         || heading.contains("流程")
         || heading.contains("步骤")
     {
-        NodeKind::Workflow
+        (
+            NodeKind::Workflow,
+            Modality::Declared,
+            ReviewState::Approved,
+        )
     } else if lower.contains("rule")
         || lower.contains("constraint")
         || heading.contains("规则")
         || heading.contains("约束")
     {
-        NodeKind::Rule
+        (NodeKind::Rule, Modality::Declared, ReviewState::Approved)
     } else if lower.contains("decision") || heading.contains("决策") || lower.contains("adr") {
-        NodeKind::Decision
+        (
+            NodeKind::Decision,
+            Modality::Declared,
+            ReviewState::Approved,
+        )
     } else if lower.contains("concept") || heading.contains("概念") {
-        NodeKind::Concept
+        (NodeKind::Concept, Modality::Declared, ReviewState::Approved)
+    } else if lower.contains("capability") || heading.contains("能力") {
+        (
+            NodeKind::Capability,
+            Modality::Declared,
+            ReviewState::Pending,
+        )
     } else {
-        NodeKind::Capability
+        (NodeKind::Concept, Modality::Intended, ReviewState::Pending)
     }
 }
 

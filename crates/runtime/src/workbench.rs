@@ -452,12 +452,12 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
         } => {
             json!(
                 memora_knowledge::KnowledgeStore::new(store.connection(), store.project())?
-                    .search(&query, include_candidates, limit.unwrap_or(12).min(50))?
+                    .search(&query, include_candidates, limit.unwrap_or(12).min(50), now,)?
             )
         }
         Command::KnowledgeInspect { id } => json!(
             memora_knowledge::KnowledgeStore::new(store.connection(), store.project())?
-                .inspect(&id)?
+                .inspect(&id, now)?
         ),
         Command::KnowledgePack {
             query,

@@ -418,6 +418,7 @@ impl Server {
                 &p.query,
                 p.include_candidates,
                 p.limit.unwrap_or(12).min(50),
+                now(),
             )
         })
     }
@@ -427,7 +428,7 @@ impl Server {
         description = "Inspect one Domain IR node or relation, including provenance and review history."
     )]
     fn knowledge_inspect(&self, Parameters(p): Parameters<KnowledgeId>) -> Reply {
-        self.call(|db| db.knowledge_inspect(&p.id))
+        self.call(|db| db.knowledge_inspect(&p.id, now()))
     }
 
     #[tool(
@@ -440,7 +441,7 @@ impl Server {
                 Some(value) => crate::knowledge::QueryMode::parse(value)?,
                 None => crate::knowledge::QueryMode::Auto,
             };
-            db.knowledge_expand(&p.id, mode, p.include_candidates)
+            db.knowledge_expand(&p.id, mode, p.include_candidates, now())
         })
     }
 

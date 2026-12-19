@@ -171,6 +171,23 @@ impl<'a> KnowledgeStore<'a> {
             .map_err(Into::into)
     }
 
+    pub fn node_at(&self, id: &str, now: i64) -> Result<Option<Node>> {
+        let node = self
+            .db
+            .query_row(
+                "SELECT id,kind,name,summary,aliases,source,evidence,scope,modality,confidence,
+                        review_state,origin,digest,source_digest,memory_id,symbol_id,path,updated_at
+                 FROM knowledge_node WHERE project=? AND id=?",
+                params![self.project, id],
+                read_node,
+            )
+            .optional()?;
+        match node {
+            Some(node) => Ok(Some(self.revalidate_node(node, now)?)),
+            None => Ok(None),
+        }
+    }
+
     pub fn relation(&self, id: &str) -> Result<Option<Relation>> {
         self.db
             .query_row(
@@ -184,7 +201,7 @@ impl<'a> KnowledgeStore<'a> {
             .map_err(Into::into)
     }
 
-    pub fn nodes(&self, include_ineligible: bool) -> Result<Vec<Node>> {
+    pub fn nodes(&self, include_ineligible: bool, now: i64) -> Result<Vec<Node>> {
         let sql = if include_ineligible {
             "SELECT id,kind,name,summary,aliases,source,evidence,scope,modality,confidence,
                     review_state,origin,digest,source_digest,memory_id,symbol_id,path,updated_at
@@ -196,10 +213,17 @@ impl<'a> KnowledgeStore<'a> {
         };
         let mut stmt = self.db.prepare(sql)?;
         let rows = stmt.query_map([self.project], read_node)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut nodes = Vec::new();
+        for node in rows {
+            let node = self.revalidate_node(node?, now)?;
+            if include_ineligible || node.provenance.review_state.eligible() {
+                nodes.push(node);
+            }
+        }
+        Ok(nodes)
     }
 
-    pub fn relations(&self, include_ineligible: bool) -> Result<Vec<Relation>> {
+    pub fn relations(&self, include_ineligible: bool, now: i64) -> Result<Vec<Relation>> {
         let sql = if include_ineligible {
             "SELECT id,kind,from_id,to_id,source,evidence,scope,modality,confidence,
                     review_state,origin,digest,source_digest,updated_at
@@ -211,10 +235,23 @@ impl<'a> KnowledgeStore<'a> {
         };
         let mut stmt = self.db.prepare(sql)?;
         let rows = stmt.query_map([self.project], read_relation)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut relations = Vec::new();
+        for relation in rows {
+            let relation = relation?;
+            if include_ineligible || self.relation_live(&relation, now)? {
+                relations.push(relation);
+            }
+        }
+        Ok(relations)
     }
 
-    pub fn search(&self, query: &str, include_ineligible: bool, limit: usize) -> Result<Vec<Node>> {
+    pub fn search(
+        &self,
+        query: &str,
+        include_ineligible: bool,
+        limit: usize,
+        now: i64,
+    ) -> Result<Vec<Node>> {
         ensure!(
             !query.trim().is_empty() && (1..=50).contains(&limit),
             "invalid knowledge query"
@@ -237,9 +274,15 @@ impl<'a> KnowledgeStore<'a> {
         };
         let mut stmt = self.db.prepare(sql)?;
         let rows = stmt.query_map(params![self.project, match_query, limit as i64], read_node)?;
-        let mut hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut hits = Vec::new();
+        for node in rows {
+            let node = self.revalidate_node(node?, now)?;
+            if include_ineligible || node.provenance.review_state.eligible() {
+                hits.push(node);
+            }
+        }
         if hits.is_empty() {
-            hits = self.fallback_search(query, include_ineligible, limit)?;
+            hits = self.fallback_search(query, include_ineligible, limit, now)?;
         }
         Ok(hits)
     }
@@ -267,7 +310,19 @@ impl<'a> KnowledgeStore<'a> {
         )?;
         let like = format!("%\"{name}\"%");
         let rows = stmt.query_map(params![self.project, path, name, like], read_node)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut nodes = Vec::new();
+        for node in rows {
+            nodes.push(node?);
+        }
+        Ok(nodes)
+    }
+
+    pub fn by_path_and_name_at(&self, path: &str, name: &str, now: i64) -> Result<Vec<Node>> {
+        let mut nodes = Vec::new();
+        for node in self.by_path_and_name(path, name)? {
+            nodes.push(self.revalidate_node(node, now)?);
+        }
+        Ok(nodes)
     }
 
     pub fn review(
@@ -314,11 +369,11 @@ impl<'a> KnowledgeStore<'a> {
         anyhow::bail!("unknown knowledge target")
     }
 
-    pub fn inspect(&self, id: &str) -> Result<Inspection> {
-        if let Some(node) = self.node(id)? {
+    pub fn inspect(&self, id: &str, now: i64) -> Result<Inspection> {
+        if let Some(node) = self.node_at(id, now)? {
             return Ok(Inspection {
-                outgoing: self.adjacent(&node.id, true, true)?,
-                incoming: self.adjacent(&node.id, false, true)?,
+                outgoing: self.adjacent(&node.id, true, true, now)?,
+                incoming: self.adjacent(&node.id, false, true, now)?,
                 reviews: self.reviews(id)?,
                 node: Some(node),
                 relation: None,
@@ -328,8 +383,8 @@ impl<'a> KnowledgeStore<'a> {
         }
         if let Some(relation) = self.relation(id)? {
             return Ok(Inspection {
-                from: self.node(&relation.from_id)?,
-                to: self.node(&relation.to_id)?,
+                from: self.node_at(&relation.from_id, now)?,
+                to: self.node_at(&relation.to_id, now)?,
                 reviews: self.reviews(id)?,
                 node: None,
                 relation: Some(relation),
@@ -345,6 +400,7 @@ impl<'a> KnowledgeStore<'a> {
         id: &str,
         outgoing: bool,
         include_ineligible: bool,
+        now: i64,
     ) -> Result<Vec<Relation>> {
         let column = if outgoing { "from_id" } else { "to_id" };
         let sql = if include_ineligible {
@@ -362,7 +418,14 @@ impl<'a> KnowledgeStore<'a> {
         };
         let mut stmt = self.db.prepare(&sql)?;
         let rows = stmt.query_map(params![self.project, id], read_relation)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut relations = Vec::new();
+        for relation in rows {
+            let relation = relation?;
+            if include_ineligible || self.relation_live(&relation, now)? {
+                relations.push(relation);
+            }
+        }
+        Ok(relations)
     }
 
     pub fn mark_missing(&self, live_ids: &[String], now: i64) -> Result<usize> {
@@ -411,10 +474,11 @@ impl<'a> KnowledgeStore<'a> {
         query: &str,
         include_ineligible: bool,
         limit: usize,
+        now: i64,
     ) -> Result<Vec<Node>> {
         let needle = query.to_lowercase();
         Ok(self
-            .nodes(include_ineligible)?
+            .nodes(include_ineligible, now)?
             .into_iter()
             .filter(|node| {
                 node.name.to_lowercase().contains(&needle)
@@ -437,6 +501,78 @@ impl<'a> KnowledgeStore<'a> {
             params![id, tokenize(&body)],
         )?;
         Ok(())
+    }
+
+    fn revalidate_node(&self, mut node: Node, now: i64) -> Result<Node> {
+        let Some(memory_id) = node.memory_id else {
+            return Ok(node);
+        };
+        if self.memory_currently_valid(memory_id, now)? {
+            return Ok(node);
+        }
+        node.provenance.review_state = ReviewState::Pending;
+        node.provenance.modality = Modality::Unknown;
+        node.provenance.confidence = node.provenance.confidence.min(0.2);
+        Ok(node)
+    }
+
+    fn relation_live(&self, relation: &Relation, now: i64) -> Result<bool> {
+        if !relation.provenance.review_state.eligible() {
+            return Ok(false);
+        }
+        let from = self.node_at(&relation.from_id, now)?;
+        let to = self.node_at(&relation.to_id, now)?;
+        Ok(from.is_some_and(|n| n.provenance.review_state.eligible())
+            && to.is_some_and(|n| n.provenance.review_state.eligible()))
+    }
+
+    fn memory_currently_valid(&self, memory_id: i64, now: i64) -> Result<bool> {
+        let has_supported: bool = self
+            .db
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='view' AND name='supported_memory'",
+                [],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if has_supported {
+            let row = self.db.query_row(
+                "SELECT state, valid_until, sources, missing_support
+                 FROM supported_memory WHERE project=? AND id=?",
+                params![self.project, memory_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            );
+            return Ok(match row {
+                Ok((state, valid_until, sources, missing)) => {
+                    state == "active"
+                        && valid_until.is_none_or(|until| until > now)
+                        && sources > 0
+                        && missing == 0
+                }
+                Err(rusqlite::Error::QueryReturnedNoRows) => false,
+                Err(err) => return Err(err.into()),
+            });
+        }
+        let row = self.db.query_row(
+            "SELECT state, valid_until FROM memory WHERE project=? AND id=?",
+            params![self.project, memory_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+        );
+        Ok(match row {
+            Ok((state, valid_until)) => {
+                state == "active" && valid_until.is_none_or(|until| until > now)
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => false,
+            Err(err) => return Err(err.into()),
+        })
     }
 
     fn reviews(&self, id: &str) -> Result<Vec<ReviewEvent>> {

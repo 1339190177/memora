@@ -189,16 +189,16 @@ pub fn assemble(
 
     let mut seeds = Vec::new();
     if request.include_domain {
-        for hit in store.search(&request.query, include_candidates, 12)? {
+        for hit in store.search(&request.query, include_candidates, 12, now)? {
             seeds.push(hit.id);
         }
         for concept in &request.concepts {
-            for hit in store.search(concept, include_candidates, 4)? {
+            for hit in store.search(concept, include_candidates, 4, now)? {
                 seeds.push(hit.id);
             }
         }
         for symbol in &request.symbols {
-            for hit in store.search(symbol, include_candidates, 4)? {
+            for hit in store.search(symbol, include_candidates, 4, now)? {
                 seeds.push(hit.id);
             }
         }
@@ -212,7 +212,7 @@ pub fn assemble(
         if let Ok(results) = engine.code(&request.query, 8, true, false, now) {
             for hit in results.results.hits {
                 let nodes = store
-                    .by_path_and_name(&hit.location.path, &hit.location.name)
+                    .by_path_and_name_at(&hit.location.path, &hit.location.name, now)
                     .unwrap_or_default();
                 let knowledge_id = nodes.first().map(|n| n.id.clone());
                 if let Some(id) = &knowledge_id {
@@ -243,6 +243,7 @@ pub fn assemble(
             Direction::Both,
             2,
             include_candidates,
+            now,
         )?
     } else {
         memora_knowledge::Expansion {
@@ -260,7 +261,7 @@ pub fn assemble(
         ));
     }
     if findings.is_empty() && request.include_domain {
-        for node in store.search(&request.query, include_candidates, 8)? {
+        for node in store.search(&request.query, include_candidates, 8, now)? {
             findings.push(finding_from_node(&node, "direct Domain IR match"));
         }
     }
@@ -284,6 +285,7 @@ pub fn assemble(
             &store,
             mode,
             include_candidates,
+            now,
             &mut findings,
             &expansion.relations,
         )?;
@@ -415,6 +417,7 @@ fn fill_gaps(
     store: &memora_knowledge::KnowledgeStore<'_>,
     mode: QueryMode,
     include_candidates: bool,
+    now: i64,
     findings: &mut Vec<Finding>,
     relations: &[Relation],
 ) -> Result<()> {
@@ -455,7 +458,7 @@ fn fill_gaps(
             _ => None,
         };
         if let Some(kind) = kind {
-            for node in store.nodes(include_candidates)? {
+            for node in store.nodes(include_candidates, now)? {
                 if node.kind == kind && findings.iter().all(|f| f.id != node.id) {
                     findings.push(finding_from_node(
                         &node,
