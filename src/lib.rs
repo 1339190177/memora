@@ -1,4 +1,7 @@
 //! Local, project-bound memory. Time is supplied by the caller in Unix seconds.
+//!
+//! Host adapters open [`MemoraService`] from `memora-runtime`. [`Center`] remains
+//! the compatibility facade for existing Rust callers, tests, and `desktop/`.
 pub use memora_context::{Context, ContextEngine, ContextRequest, RecallTrace, session};
 pub use memora_memory::{Inventory, MemoryStore, Scan, Source, domain::*};
 #[cfg(feature = "local-model")]
@@ -9,32 +12,51 @@ pub use memora_runtime::{self as runtime, MemoraService};
 pub use memora_storage as storage;
 use std::path::Path;
 
-/// Compatibility facade for existing hosts. Both crates use the same connection.
-pub struct Center(MemoryStore);
+/// Compatibility facade for existing hosts. Opens through [`MemoraService`].
+pub struct Center(MemoraService);
 
 impl std::ops::Deref for Center {
     type Target = MemoryStore;
     fn deref(&self) -> &MemoryStore {
-        &self.0
+        self.0.store()
     }
 }
 impl std::ops::DerefMut for Center {
     fn deref_mut(&mut self) -> &mut MemoryStore {
-        &mut self.0
+        self.0.store_mut()
     }
 }
 impl Center {
     pub fn open(path: impl AsRef<Path>, project: impl AsRef<Path>) -> anyhow::Result<Self> {
-        Ok(Self(MemoryStore::open(path, project)?))
+        Ok(Self(MemoraService::open(path, project)?))
     }
     pub fn engine(&self) -> ContextEngine<'_> {
-        ContextEngine::for_store(self)
+        self.0.engine()
     }
     pub fn context(&self, request: &ContextRequest, now: i64) -> anyhow::Result<Context> {
-        self.engine().recall(request, now)
+        self.0.context(request, now)
     }
     pub fn recall(&self, task: &str, budget: usize, now: i64) -> anyhow::Result<Context> {
         self.context(&ContextRequest::new(task, budget), now)
+    }
+    /// Runtime service backing this compatibility facade.
+    pub fn service(&self) -> &MemoraService {
+        &self.0
+    }
+    /// Consume the facade and return the runtime service.
+    pub fn into_service(self) -> MemoraService {
+        self.0
+    }
+}
+
+impl From<MemoraService> for Center {
+    fn from(service: MemoraService) -> Self {
+        Self(service)
+    }
+}
+impl From<Center> for MemoraService {
+    fn from(center: Center) -> Self {
+        center.0
     }
 }
 
@@ -54,7 +76,7 @@ pub fn default_database(home: &std::path::Path) -> std::io::Result<std::path::Pa
     Ok(dir.join("center.sqlite3"))
 }
 
-#[cfg(feature = "cli")]
+#[cfg(feature = "mcp")]
 pub mod mcp;
 
 #[cfg(feature = "code")]

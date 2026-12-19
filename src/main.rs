@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use memora::mcp;
-use memora::{Center, Kind, Proposal, Review, State};
+use memora::{Kind, MemoraService, Proposal, Review, State};
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum KindArg {
@@ -278,12 +278,12 @@ fn main() -> Result<()> {
         app.run();
         return Ok(());
     }
-    let mut center = Center::open(&db, args.project.unwrap_or_else(|| PathBuf::from(".")))?;
+    let mut service = MemoraService::open(&db, args.project.unwrap_or_else(|| PathBuf::from(".")))?;
     let t = now();
     match args.command {
-        Command::Discover { archives } => output(center.discover(&home, archives)),
+        Command::Discover { archives } => output(service.discover(&home, archives)),
         Command::Scan { archives } => {
-            let report = center.scan(&home, archives, t)?;
+            let report = service.scan(&home, archives, t)?;
             output(&report)?;
             ensure!(
                 report.errors.is_empty(),
@@ -292,12 +292,12 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Watch { seconds, archives } => loop {
-            output(center.scan(&home, archives, now())?)?;
+            output(service.scan(&home, archives, now())?)?;
             std::thread::sleep(Duration::from_secs(seconds));
         },
-        Command::CodeDeps { path } => output(center.engine().code_index().dependencies(&path)?),
+        Command::CodeDeps { path } => output(service.engine().code_index().dependencies(&path)?),
         Command::CodeIndex { embed } => {
-            let engine = center.engine();
+            let engine = service.engine();
             let index = engine.code_index();
             let mut report = index.refresh()?;
             if embed {
@@ -316,7 +316,7 @@ fn main() -> Result<()> {
             rerank,
             rerank_full,
         } => {
-            let engine = center.engine();
+            let engine = service.engine();
             let options = memora::code::CodeOptions {
                 limit,
                 semantic: !lexical,
@@ -344,20 +344,20 @@ fn main() -> Result<()> {
             query,
             limit,
             active,
-        } => output(center.search(Some(&query), active.then_some(State::Active), limit, t)?),
+        } => output(service.search(Some(&query), active.then_some(State::Active), limit, t)?),
         Command::Embed { history, english } => {
-            let coverage = center.embed(history, t, |done, total| {
+            let coverage = service.embed(history, t, |done, total| {
                 eprintln!("Embedding {done}/{total}")
             })?;
             if english {
-                let changed = center
+                let changed = service
                     .index_english(t, |n, total| eprintln!("English summaries {n}/{total}"))?;
                 eprintln!("English summaries updated: {changed}");
             }
             output(coverage)
         }
-        Command::Sources => output(center.counts()?),
-        Command::Inbox { limit } => output(center.inbox(limit, t)?),
+        Command::Sources => output(service.counts()?),
+        Command::Inbox { limit } => output(service.inbox(limit, t)?),
         Command::Recall {
             task,
             budget,
@@ -373,9 +373,9 @@ fn main() -> Result<()> {
                 limit: None,
             };
             if trace {
-                output(center.engine().inspect(&request, t)?)
+                output(service.engine().inspect(&request, t)?)
             } else {
-                output(center.context(&request, t)?)
+                output(service.context(&request, t)?)
             }
         }
         Command::Sessions {
@@ -383,7 +383,7 @@ fn main() -> Result<()> {
             agent,
             limit,
             offset,
-        } => output(center.engine().search_sessions(
+        } => output(service.engine().search_sessions(
             &memora::session::SessionQuery {
                 query: &query,
                 agent: agent.as_deref(),
@@ -397,15 +397,15 @@ fn main() -> Result<()> {
             occurrence,
             before,
             after,
-        } => output(center.engine().session_window(occurrence, before, after)?),
-        Command::Explain { id } => output(center.explain(id, t)?),
+        } => output(service.engine().session_window(occurrence, before, after)?),
+        Command::Explain { id } => output(service.explain(id, t)?),
         Command::Store {
             content,
             kind,
             topic,
             replaces,
             valid_until,
-        } => output(center.propose(
+        } => output(service.propose(
             "local",
             Proposal {
                 content,
@@ -416,18 +416,18 @@ fn main() -> Result<()> {
             },
             t,
         )?),
-        Command::Review { id, action } => output(center.review(id, action.into(), "local", t)?),
+        Command::Review { id, action } => output(service.review(id, action.into(), "local", t)?),
         Command::Distill {
             content,
             observations,
             kind,
-        } => output(center.distill("local", observations, content, kind.into(), t)?),
+        } => output(service.distill("local", observations, content, kind.into(), t)?),
         #[cfg(feature = "web")]
         Command::Web { .. } => unreachable!(),
-        Command::Consolidate { port } => {
-            output(center.consolidate_with_port(port, |i, n| eprintln!("Local inference {i}/{n}"))?)
-        }
-        Command::Reindex => center.reindex(),
-        Command::Mcp { agent, code } => mcp::serve_with_code(center, agent, code),
+        Command::Consolidate { port } => output(
+            service.consolidate_with_port(port, |i, n| eprintln!("Local inference {i}/{n}"))?,
+        ),
+        Command::Reindex => service.reindex(),
+        Command::Mcp { agent, code } => mcp::serve_with_code(service.into(), agent, code),
     }
 }

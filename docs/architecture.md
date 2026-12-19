@@ -2,7 +2,7 @@
 
 ## 一个项目，两种读者
 
-人需要查找原始历史，判断证据是否充分。Agent 只需要获得这次任务可以使用的片段。两者共用一个绑定项目的 `Center`，开放的读取范围不同。多客户端只需各自运行 stdio 进程，使用同一 SQLite 文件。嵌入其他宿主时直接使用 Rust 库。
+人需要查找原始历史，判断证据是否充分。Agent 只需要获得这次任务可以使用的片段。两者共用一个绑定项目的运行时服务，开放的读取范围不同。多客户端只需各自运行 stdio 进程，使用同一 SQLite 文件。嵌入其他宿主时直接使用 Rust 库：兼容入口是 `Center`，统一入口是 `MemoraService`。
 
 ```mermaid
 flowchart LR
@@ -21,22 +21,96 @@ flowchart LR
     L --> J
 ```
 
-## 核心 crate 和宿主
+## 四层单向依赖
 
-宿主 `memora` 调用 `memora-context` 和 `memora-memory`。启用 `code` 后，Context Engine 还会调用 `memora-code`。`memora-code` 与 `memora-memory` 是并列的 L1 crate：二者共用 `memora-storage` 的连接、迁移和敏感内容过滤，以及 `memora-model` 的向量与本机配置，彼此没有直接依赖。它们按项目共用 SQLite 连接，桌面应用继续独立构建。Phase 1 增加了 L0 的 `memora-storage` / `memora-model` 与 L2 的 `memora-runtime` 骨架。Phase 2 把工作台的 sync、indexing、模型进程、ACP 与 connect 迁入 `memora-runtime`；`src/web.rs` 只保留 HTTP、鉴权与静态资源。Phase 3 切断了 `memora-code` 对 `memora-memory` 的依赖。`Center` 兼容门面保持不变。
+依赖只允许从高层指向低层。L1 的 `memora-code` 不依赖 `memora-memory`。L3 宿主不直接编排 sync、indexing、模型进程或 ACP。
 
-| 层 | 职责 | 对外入口 |
+```mermaid
+flowchart TD
+    subgraph L3[L3 宿主适配]
+        CLI[CLI]
+        MCP[MCP Server]
+        WEB[Web HTTP]
+        DESK[Desktop GPUI]
+    end
+    subgraph L2[L2 应用运行时]
+        APP[memora-runtime]
+    end
+    subgraph L1[L1 领域引擎]
+        CTX[memora-context]
+        MEM[memora-memory]
+        CODE[memora-code]
+        DEC[memora-decision]
+    end
+    subgraph L0[L0 基础设施]
+        STORE[memora-storage]
+        LLM[memora-model]
+    end
+    CLI --> APP
+    MCP --> APP
+    WEB --> APP
+    DESK --> WEB
+    APP --> CTX
+    APP --> MEM
+    APP --> CODE
+    APP --> LLM
+    CTX --> MEM
+    CTX --> CODE
+    CTX --> DEC
+    CTX --> LLM
+    MEM --> STORE
+    CODE --> STORE
+    MEM -.-> LLM
+    CODE -.-> LLM
+```
+
+| 层 | crate / 入口 | 职责 | 对外入口 |
+|---|---|---|---|
+| L0 | [memora-storage](../crates/storage/src/lib.rs) | 共享 SQLite 连接、schema 应用、通用 ID、时间戳与敏感内容过滤 | `open` / `apply_sql` / `sensitive` |
+| L0 | [memora-model](../crates/model/src/lib.rs) | 本机 llama-server 的 chat / embedding / rerank 客户端、归一化向量与本机端口配置 | `Client`、`Chat`、`Embed`、`Rerank`、`Unit`、`Settings` |
+| L1 | [memora-memory](../crates/memory/src/lib.rs) | [采集](../crates/memory/src/collect.rs)、[领域规则](../crates/memory/src/domain.rs)、[证据与审核](../crates/memory/src/store.rs)、可选的本机整理和索引 | `MemoryStore` |
+| L1 | [memora-code](../crates/code/src/lib.rs) | [语法解析](../crates/code/src/parse.rs)、增量索引、[符号与调用搜索](../crates/code/src/search.rs) | `CodeIndex` |
+| L1 | [memora-decision](../crates/decision/src/lib.rs) | 无存储与运行时依赖的决策 / GAR 规则内核 | `DecisionLoop` |
+| L1 | [memora-context](../crates/context/src/lib.rs) | 跨 memory / code / decision 的只读检索融合、排序、[字节预算](../crates/context/src/context.rs)、命中解释、试算和[历史会话](../crates/context/src/session.rs) | `ContextEngine::for_store(&store)` |
+| L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；`workbench` 特性下的 sync、indexing、模型进程、ACP 会话、connect 与命令分发 | `MemoraService`、`Workbench` |
+| L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
+| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、可选 `code.search` |
+| L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
+| L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，经回环 `/api` 调用同一工作台 | `desktop/src/studio/client.rs` |
+
+### crate 依赖规则
+
+- L0 不依赖 L1–L3。`memora-storage` 只管连接与共享原语；`memora-model` 收口本机 HTTP 模型协议。
+- L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索，不写审核状态。
+- L2 `memora-runtime` 依赖 L1 与 L0。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP 与模型进程泄漏进 `--no-default-features` 构建。
+- L3 只做协议适配。CLI / MCP 打开 `MemoraService`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
+- `desktop/` 与 `liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
+
+### 根 crate 特性矩阵
+
+| 特性 | 启用内容 | 说明 |
 |---|---|---|
-| [memora-storage](../crates/storage/src/lib.rs) | 共享 SQLite 连接、schema 应用、通用 ID、时间戳与敏感内容过滤 | `open` / `apply_sql` / `sensitive` |
-| [memora-model](../crates/model/src/lib.rs) | 本机 llama-server 的 chat / embedding / rerank 客户端、归一化向量与本机端口配置 | `Client`、`Chat`、`Embed`、`Rerank`、`Unit`、`Settings` |
-| [memora-memory](../crates/memory/src/lib.rs) | [采集](../crates/memory/src/collect.rs)、[领域规则](../crates/memory/src/domain.rs)、[证据与审核](../crates/memory/src/store.rs)、可选的本机整理和索引 | `MemoryStore` |
-| [memora-code](../crates/code/src/lib.rs) | [语法解析](../crates/code/src/parse.rs)、增量索引、[符号与调用搜索](../crates/code/src/search.rs) | `CodeIndex` |
-| [memora-context](../crates/context/src/lib.rs) | 跨 memory / code / decision 的只读检索融合、排序、[字节预算](../crates/context/src/context.rs)、命中解释、试算和[历史会话](../crates/context/src/session.rs) | `ContextEngine::for_store(&store)` |
-| [memora-decision](../crates/decision/src/lib.rs) | 无存储与运行时依赖的决策 / GAR 规则内核 | `DecisionLoop` |
-| [memora-runtime](../crates/runtime/src/lib.rs) | 有状态应用编排：sync、indexing、模型进程、ACP 会话与 connect | `MemoraService`、`Workbench` |
-| [memora](../src/lib.rs) | 兼容原有 `Center`，绑定时间、项目、MCP 权限和 UI 协议 | [CLI](../src/main.rs)、[MCP](../src/mcp.rs)、[工作台](../src/web.rs) |
+| 默认 | `cli`、`web` | `cargo build` 得到带工作台的 CLI |
+| `code` | `memora-context/code` | 代码索引与检索 |
+| `local-model` | `memora-context/local-model`、`memora-model` | 本机向量、重排与整理 |
+| `mcp` | `code`、`local-model`、`rmcp`、`tokio`、`schemars` | stdio MCP，不依赖 clap |
+| `cli` | `mcp`、`clap` | `memora` 二进制 |
+| `web` | `code`、`local-model`、`tiny_http`、`getrandom`、`memora-runtime/workbench` | 回环工作台 |
 
-核心 crate 默认都无 UI、MCP 和模型服务依赖。`memora-code` 负责代码索引与图检索原语；跨来源的历史关联、重排和决策调度留在 `memora-context`。启用 `memora-context/local-model` 时通过 `memora-model` 读取向量和本机配置。浏览器和 GPUI 通过相同的工作台命令读取结果。将来拆出记忆 UI 时，可以保留这套命令，单独移动视图与交互状态。
+`cargo tree --no-default-features -e features` 不得启用 `local-model` 或 `code`。`cargo tree -p memora-code` 不得出现 `memora-memory`。
+
+### 桌面与外部宿主契约
+
+`desktop/` 以 `default-features = false` 依赖根 crate，并打开 `web` 与 `cli`：前者启动回环工作台，后者保留桌面二进制的 `mcp` 子命令。原生页面不直接打开 SQLite。所有资料读写走 [`desktop/src/studio/client.rs`](../desktop/src/studio/client.rs) 记录的契约：
+
+- 工作台 URL 形如 `http://127.0.0.1:<port>/#<key>`。
+- `POST /api`，JSON 体为 runtime `Command`（`op` 字段）。
+- 请求头：`Host`、`Origin`、`X-Memora`（会话密钥）、`X-Memora-Project`（工作区 scope）。
+- 成功返回 HTTP 200 JSON；鉴权失败 HTTP 403 `{"error":"Access denied"}`；命令失败 HTTP 422 `{"error":"..."}`。
+
+外部 MCP 客户端只使用 stdio，不访问 `/api`。其他 Rust 宿主可调用 `Center` 或 `MemoraService`，或在启用 `web` 后自行实现同一 HTTP 契约。浏览器与 GPUI 通过相同的工作台命令读取结果。
+
+核心 crate 默认都无 UI、MCP 和模型服务依赖。`memora-code` 负责代码索引与图检索原语；跨来源的历史关联、重排和决策调度留在 `memora-context`。启用 `memora-context/local-model` 时通过 `memora-model` 读取向量和本机配置。将来拆出记忆 UI 时，可以保留这套命令，单独移动视图与交互状态。
 
 ### 任务上下文
 
@@ -216,7 +290,7 @@ Context Lab 先单独计算可注入记忆，再针对人工试算的候选重�
 | adopt / revise | 原子采纳普通摘要，或用相同出处生成修改稿并采纳 |
 | inbox | 每页 40 条，按状态、类型、来源及全文交叉过滤。优先展示提炼摘要与带主题的候选，其余按类型交错。列表只给出正文摘录 |
 | detail | 当前项目下的完整记忆、来源定位、支持关系、版本和审核历史 |
-| distill / review | 直接调用 Center 的提炼与审核事务。确认采纳前检查整段正文是否适合给 Agent 使用 |
+| distill / review | 经 runtime 工作台调用提炼与审核事务。确认采纳前检查整段正文是否适合给 Agent 使用 |
 | lab | 使用 MCP 的有效项检索和 Context::assemble，另外读取最多 100 条跨状态命中作为诊断样本。试算将勾选的待审样本临时纳入相关性排序，仍只对前 100 项分配预算。它不会执行冲突覆盖或版本替代，也不改变可见性 |
 
 ## 完整产品的下一步设计

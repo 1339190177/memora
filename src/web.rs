@@ -1,6 +1,8 @@
-//! Memora local workspace.
-//! The loopback workbench is the human review surface. MCP has no access to this API.
-use crate::Center;
+//! Memora local workspace HTTP adapter.
+//! Loopback routing, session auth, and static assets live here. Application
+//! lifecycle and command dispatch go through `memora-runtime`. MCP has no access
+//! to this API. Desktop and other local hosts use the same `/api` contract.
+use crate::{Center, MemoraService};
 use anyhow::{Context as _, Result};
 pub use memora_runtime::models;
 pub use memora_runtime::native;
@@ -22,9 +24,12 @@ pub struct Workbench {
 
 impl Workbench {
     pub fn bind(center: Center, port: u16) -> Result<Self> {
+        Self::bind_service(center.into_service(), port)
+    }
+    pub fn bind_service(service: MemoraService, port: u16) -> Result<Self> {
         let (server, origin, key) = Self::prepare(port)?;
         let home = std::env::home_dir().context("no home")?;
-        let (db, project) = center.0.into_parts();
+        let (db, project) = service.into_store().into_parts();
         Self::attach(
             App::from_store(crate::MemoryStore::registered(db, project), home)?,
             server,
