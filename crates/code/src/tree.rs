@@ -1,9 +1,9 @@
 //! A cheap change detector for an open Git project. Metadata only wakes the
-//! indexer. The content digest remains authoritative whenever we refresh.
+//! indexer. Reuse only previously checked digests during a continuous watch.
 use crate::parse;
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Command,
     time::SystemTime,
@@ -25,40 +25,10 @@ fn git(root: &Path) -> Command {
     git
 }
 
-/// Tracked Cargo manifests and go.mod files are not source files. Their path
-/// dependencies and module paths are resolved during linking and their text
-/// is never indexed.
-pub(super) fn cargo_manifests(root: &Path) -> Result<Vec<(PathBuf, String)>> {
-    let out = git(root)
-        .args(["ls-files", "--cached", "-z", "--deduplicate", "--", "."])
-        .output()
-        .context("git ls-files")?;
-    ensure!(
-        out.status.success(),
-        "code-index requires a Git working tree"
-    );
-    let mut found = Vec::new();
-    for bytes in out.stdout.split(|&b| b == 0).filter(|p| !p.is_empty()) {
-        let Ok(path) = std::str::from_utf8(bytes) else {
-            continue;
-        };
-        let name = Path::new(path);
-        if !name.ends_with("Cargo.toml")
-            && name.file_name().and_then(|s| s.to_str()) != Some("go.mod")
-        {
-            continue;
-        }
-        if let Some(src) = crate::read(root, path)? {
-            found.push((PathBuf::from(path), src));
-        }
-    }
-    Ok(found)
-}
-
 /// Use the same allowlist for opening, watching, literal search and validating
 /// hits. Git normally keeps tracked files even if an ignore rule now matches.
 /// Explicitly subtract those, including force-added files. No untracked reads.
-pub(super) fn visible(root: &Path) -> Result<Option<(Vec<String>, usize)>> {
+pub(super) fn visible(root: &Path, manifests: bool) -> Result<Option<(Vec<String>, usize)>> {
     let list = |extra: &[&str]| {
         git(root)
             .args(["ls-files", "--cached", "-z", "--deduplicate"])
@@ -91,8 +61,14 @@ pub(super) fn visible(root: &Path) -> Result<Option<(Vec<String>, usize)>> {
             skipped += 1;
             continue;
         };
-        if parse::grammar(Path::new(path)).is_none() || crate::vendored(path) {
-            skipped += usize::from(crate::vendored(path));
+        if crate::vendored(path) {
+            skipped += 1;
+            continue;
+        }
+        if !(TrackedTree::supports(Path::new(path))
+            || manifests
+                && (Path::new(path).ends_with("Cargo.toml") || Path::new(path).ends_with("go.mod")))
+        {
             continue;
         }
         if ignored.contains(bytes) {
@@ -123,15 +99,72 @@ fn repository_key(root: &Path) -> Result<[u8; 32]> {
     Ok(*hash.finalize().as_bytes())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stamp {
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
 #[derive(PartialEq, Eq)]
 pub struct TrackedTree {
     pub(super) root: PathBuf,
     pub(super) repository: [u8; 32],
-    pub(super) files: Vec<(String, Option<(SystemTime, u64)>)>,
+    pub(super) files: Vec<(String, Option<Stamp>)>,
+    manifests: Vec<(String, Option<Stamp>)>,
     pub(super) skipped: usize,
 }
 
+/// Ephemeral evidence for a single workbench watch. Never persisted across
+/// opens. A different database digest or parser forces a fresh read.
+#[derive(Default)]
+pub struct FileChecks {
+    root: PathBuf,
+    repository: [u8; 32],
+    checked: HashMap<String, (Stamp, String)>,
+}
+
+impl Stamp {
+    fn reusable(self) -> bool {
+        #[cfg(unix)]
+        {
+            // Do not reuse whole-second change times on coarse filesystems.
+            self.identity.3 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+}
+
+impl FileChecks {
+    pub(super) fn record(
+        tree: &TrackedTree,
+        hashes: &std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        let checked = tree
+            .files
+            .iter()
+            .filter_map(|(path, stamp)| {
+                let stamp = (*stamp).filter(|s| s.reusable())?;
+                Some((path.clone(), (stamp, hashes.get(path)?.clone())))
+            })
+            .collect();
+        Self {
+            root: tree.root.clone(),
+            repository: tree.repository,
+            checked,
+        }
+    }
+}
+
 impl TrackedTree {
+    pub fn supports(path: &Path) -> bool {
+        parse::grammar(path).is_some() || text_file(path)
+    }
+
     pub fn read(project: &str) -> Result<Self> {
         Self::discover(project)?.context("code-index requires a Git working tree")
     }
@@ -144,28 +177,53 @@ impl TrackedTree {
             root.is_absolute() && root.canonicalize()? == root,
             "expected canonical project"
         );
-        let Some((paths, skipped)) = visible(root)? else {
+        let Some((paths, skipped)) = visible(root, true)? else {
             return Ok(None);
         };
         let repository = repository_key(root)?;
         timer.lap("tree.git", paths.len());
         let mut files = Vec::with_capacity(paths.len());
+        let mut manifests = Vec::new();
         for path in paths {
             let stamp = match root.join(&path).symlink_metadata() {
-                Ok(m) if m.is_file() => Some((m.modified()?, m.len())),
+                Ok(m) if m.is_file() => {
+                    #[cfg(unix)]
+                    use std::os::unix::fs::MetadataExt;
+                    Some(Stamp {
+                        modified: m.modified()?,
+                        len: m.len(),
+                        #[cfg(unix)]
+                        identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+                    })
+                }
                 Ok(_) => None,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),
             };
-            files.push((path, stamp));
+            if Path::new(&path).ends_with("Cargo.toml") || Path::new(&path).ends_with("go.mod") {
+                manifests.push((path, stamp));
+            } else {
+                files.push((path, stamp));
+            }
         }
         timer.lap("tree.stat", files.len());
         Ok(Some(Self {
             root: root.into(),
             repository,
             files,
+            manifests,
             skipped,
         }))
+    }
+
+    pub(super) fn manifests(&self) -> Result<Vec<(PathBuf, String)>> {
+        let mut found = Vec::new();
+        for (path, _) in &self.manifests {
+            if let Some(src) = crate::read(&self.root, path)? {
+                found.push((PathBuf::from(path), src));
+            }
+        }
+        Ok(found)
     }
 
     pub fn file_count(&self) -> usize {
@@ -178,7 +236,7 @@ impl TrackedTree {
             .files
             .iter()
             .filter_map(|(path, stamp)| {
-                stamp.map(|(time, _)| (std::cmp::Reverse(time), path.as_str()))
+                stamp.map(|s| (std::cmp::Reverse(s.modified), path.as_str()))
             })
             .collect::<Vec<_>>();
         files.sort_unstable();
@@ -199,7 +257,15 @@ pub(super) struct ParsedFile {
     pub impls: Vec<parse::TraitImpl>,
 }
 
+pub(super) fn text_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("md" | "mdx" | "markdown" | "sql")
+    )
+}
+
 pub(super) enum Change {
+    Document { digest: String, src: String },
     Skipped,
     Unchanged,
     Updated(crate::blob::Key, ParsedFile),
@@ -213,6 +279,7 @@ impl TrackedTree {
         &self,
         cache: &crate::blob::Cache,
         previous: &std::collections::BTreeMap<String, String>,
+        checks: Option<&FileChecks>,
         mut accept: impl FnMut(&str, Change) -> Result<()>,
     ) -> Result<()> {
         let parse_one = |path: &str| -> Result<Change> {
@@ -224,6 +291,9 @@ impl TrackedTree {
             timer.lap("file.read_hash", 1);
             if previous.get(path) == Some(&digest) {
                 return Ok(Change::Unchanged);
+            }
+            if text_file(Path::new(path)) {
+                return Ok(Change::Document { digest, src });
             }
             let key = crate::blob::Key::new(path, &src, digest.clone());
             if let Some(id) = cache.lookup(&key) {
@@ -242,11 +312,24 @@ impl TrackedTree {
                 },
             ))
         };
+        let checks = checks.filter(|c| self.root == c.root && self.repository == c.repository);
+        let mut pending = Vec::new();
+        for (path, stamp) in &self.files {
+            if let Some(stamp) = stamp
+                && let Some((old, digest)) = checks.and_then(|c| c.checked.get(path))
+                && old == stamp
+                && previous.get(path) == Some(digest)
+            {
+                accept(path, Change::Unchanged)?;
+            } else {
+                pending.push(path.as_str());
+            }
+        }
         let lanes = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .min(4);
-        if lanes == 1 || self.files.len() < 32 {
-            for (path, _) in &self.files {
+        if lanes == 1 || pending.len() < 32 {
+            for path in pending {
                 accept(path, parse_one(path)?)?;
             }
             return Ok(());
@@ -256,15 +339,16 @@ impl TrackedTree {
             for i in 0..lanes {
                 let (tx, rx) = std::sync::mpsc::sync_channel(2);
                 receivers.push(rx);
+                let pending = &pending;
                 scope.spawn(move || {
-                    for (path, _) in self.files.iter().skip(i).step_by(lanes) {
+                    for path in pending.iter().skip(i).step_by(lanes) {
                         if tx.send(parse_one(path)).is_err() {
                             break;
                         }
                     }
                 });
             }
-            for (i, (path, _)) in self.files.iter().enumerate() {
+            for (i, path) in pending.iter().enumerate() {
                 accept(path, receivers[i % lanes].recv()??)?;
             }
             Ok(())

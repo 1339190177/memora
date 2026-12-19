@@ -378,7 +378,9 @@ impl RevisionGraph {
             }
             db.prepare_cached("INSERT INTO code_file(project,path,digest) VALUES(?,?,?)")?
                 .execute(params![project, path, src.len().to_string()])?;
-            file_ids.insert(path.to_owned(), db.last_insert_rowid());
+            let file = db.last_insert_rowid();
+            file_ids.insert(path.to_owned(), file);
+            crate::go::record_module(db, file, manifest, src)?;
         }
         let mut symbol_ids = BTreeMap::new();
         for path in self.files.keys() {

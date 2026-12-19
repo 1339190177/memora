@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS code_symbol(
  body_hash TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS code_by_file ON code_symbol(file);
 CREATE INDEX IF NOT EXISTS code_by_name ON code_symbol(name);
+CREATE INDEX IF NOT EXISTS code_by_folded_name ON code_symbol(name COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS code_by_qualified ON code_symbol(qualified);
 CREATE TABLE IF NOT EXISTS code_chunk(
  id INTEGER PRIMARY KEY, symbol INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
@@ -34,6 +35,7 @@ CREATE TABLE IF NOT EXISTS code_call(
  declared INTEGER REFERENCES code_file ON DELETE SET NULL,
  PRIMARY KEY(caller,name,receiver,line,col));
 CREATE INDEX IF NOT EXISTS code_call_by_name ON code_call(name,caller);
+CREATE INDEX IF NOT EXISTS code_linked_callers ON code_call(caller) WHERE target IS NOT NULL;
 CREATE INDEX IF NOT EXISTS code_incoming ON code_call(target);
 CREATE TABLE IF NOT EXISTS code_import(
  file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
@@ -181,3 +183,11 @@ CREATE TABLE IF NOT EXISTS code_arm(
  site INTEGER NOT NULL, name TEXT NOT NULL, receiver TEXT NOT NULL,
  PRIMARY KEY(dispatcher,branch,site,name,receiver));
 CREATE INDEX IF NOT EXISTS code_arm_by_route ON code_arm(route,tag,op_hash);
+
+-- Non-code text is never scheduled for symbol or passage embedding.
+CREATE VIRTUAL TABLE IF NOT EXISTS code_text USING fts5(path,body);
+CREATE TABLE IF NOT EXISTS code_go_module(
+ file INTEGER PRIMARY KEY REFERENCES code_file ON DELETE CASCADE, module TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS remove_code_text AFTER DELETE ON code_file
+ WHEN old.path GLOB '*.md' OR old.path GLOB '*.markdown' OR old.path GLOB '*.mdx' OR old.path GLOB '*.sql'
+ BEGIN DELETE FROM code_text WHERE rowid=old.id; END;

@@ -14,12 +14,14 @@ workbench = [
     "dep:tempfile",
     "dep:tokio",
     "dep:walkdir",
+    "dep:notify",
     "code",
     "memora-context/local-model",
     "memora-memory/local-model",
 ]
 
 [dependencies]
+notify = { version = "8.2", optional = true }
 agent-client-protocol = { version = "=3.5.0", features = ["process"], optional = true }
 anyhow = "1"
 blake3 = "1"

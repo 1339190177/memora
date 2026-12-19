@@ -336,6 +336,8 @@ fn go_stdlib_import_does_not_match_local_package_dir() -> Result<()> {
 fn go_root_package_import_resolves_via_go_mod() -> Result<()> {
     let (tmp, db) = project(&[
         ("go.mod", "module example.com/proj\n\ngo 1.22\n"),
+        ("util/a_test.go", "package util\nfunc TestWork() {}\n"),
+        ("util/z.go", "package util\nfunc Extra() {}\n"),
         (
             "root.go",
             "package proj\nfunc Root() string { return \"ok\" }\n",

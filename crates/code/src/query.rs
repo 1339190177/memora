@@ -501,16 +501,15 @@ impl CodeIndex<'_> {
         let mut stale_files = 0usize;
         let mut seen = std::collections::BTreeSet::new();
         for (path, _) in &tree.files {
+            if crate::parse::grammar(Path::new(path)).is_none() {
+                continue;
+            }
             source_files += 1;
             seen.insert(path.clone());
             let Some(src) = crate::read(root, path)? else {
                 parse_failed_files += 1;
                 continue;
             };
-            if crate::parse::grammar(Path::new(path)).is_none() {
-                parse_failed_files += 1;
-                continue;
-            }
             match indexed.get(path) {
                 None => {
                     if crate::parse::extract_path(Path::new(path), &src).is_err() {

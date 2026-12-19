@@ -1,10 +1,12 @@
 mod bilingual;
 mod dispatch;
+mod documents;
 mod expand;
 mod first;
 #[cfg(feature = "local-model")]
 mod frontier;
 mod importers;
+mod language;
 mod literal;
 #[cfg(feature = "local-model")]
 mod matrix;
@@ -432,30 +434,43 @@ impl CodeIndex<'_> {
         if tokens.is_empty() {
             return Ok(());
         }
-        let mut stmt = self.db.prepare(
-            "SELECT s.id,s.name,f.path FROM code_file f JOIN code_symbol s ON s.file=f.id
-            WHERE f.project=? AND s.kind IN ('function','type','enum','interface','macro')",
+        // Tokens are ASCII. Probe a case-insensitive name index rather than
+        // transferring and folding every definition in the project.
+        let mut stmt = self.db.prepare_cached(
+            "SELECT s.id,s.name FROM code_symbol s CROSS JOIN code_file f ON s.file=f.id
+             WHERE s.name COLLATE NOCASE IN (SELECT value FROM json_each(?1))
+             AND f.project=?2 AND s.kind IN ('function','type','enum','interface','macro')",
         )?;
-        let mut rows = stmt.query([self.project])?;
+        let mut rows = stmt.query(params![serde_json::to_string(&tokens)?, self.project])?;
         let mut counts = HashMap::new();
         while let Some(r) = rows.next()? {
-            let id = r.get(0)?;
             let name = r.get_ref(1)?.as_str()?.to_ascii_lowercase();
-            if tokens.contains(&name) {
-                let c = scores.entry(id).or_default();
-                if self.modules {
-                    *counts.entry(name.clone()).or_insert(0usize) += 1;
-                }
-                c.identifier = Some(name);
-                c.identifier_score = 1.25;
-            } else if let Some(c) = scores.get_mut(&id)
-                && let Some(stem) = Path::new(r.get_ref(2)?.as_str()?)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
+            let c = scores.entry(r.get(0)?).or_default();
+            *counts.entry(name.clone()).or_insert(0usize) += 1;
+            c.identifier = Some(name);
+            c.identifier_score = 1.25;
+        }
+        // File names only boost existing candidates, never introduce all
+        // definitions from a potentially very large file.
+        let mut files = self
+            .db
+            .prepare_cached("SELECT id,path FROM code_file WHERE project=?")?;
+        let mut defs = self.db.prepare_cached("SELECT id FROM code_symbol WHERE file=? AND kind IN ('function','type','enum','interface','macro')")?;
+        let mut rows = files.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            if let Some(stem) = Path::new(row.get_ref(1)?.as_str()?)
+                .file_stem()
+                .and_then(|s| s.to_str())
                 && tokens.contains(&stem.to_ascii_lowercase())
             {
-                c.identifier = Some(stem.to_string());
-                c.identifier_score = 0.55;
+                for id in defs.query_map([row.get::<_, i64>(0)?], |r| r.get::<_, i64>(0))? {
+                    if let Some(c) = scores.get_mut(&id?)
+                        && c.identifier_score != 1.25
+                    {
+                        c.identifier = Some(stem.to_string());
+                        c.identifier_score = 0.55;
+                    }
+                }
             }
         }
         // Repeated names provide weaker module clues than unique identifiers.
@@ -466,10 +481,34 @@ impl CodeIndex<'_> {
             if c.identifier_score == 1.25
                 && let Some(n) = c.identifier.as_ref().and_then(|s| counts.get(s))
             {
-                c.identifier_score /= (*n as f32).sqrt();
+                if self.modules {
+                    c.identifier_score /= (*n as f32).sqrt();
+                } else if *n == 1 {
+                    c.identifier_score += 0.5;
+                }
             }
         }
         Ok(())
+    }
+
+    /// A bare, unambiguous definition already outranks dense candidates.
+    /// Never decide visibility here. The ordinary lexical path still checks
+    /// Git, digests, imports and neighbors before we accept its first hit.
+    #[cfg(feature = "local-model")]
+    fn unique_definition(&self, task: &str) -> Result<Option<String>> {
+        if !literal::identifier(task) || !self.has_index()? {
+            return Ok(None);
+        }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT f.path FROM code_symbol s CROSS JOIN code_file f ON f.id=s.file
+             WHERE s.name=?1 AND f.project=?2 LIMIT 2",
+        )?;
+        let mut rows = stmt.query(params![task, self.project])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let path: String = row.get(0)?;
+        Ok((!generated(&path) && rows.next()?.is_none()).then_some(path))
     }
 
     pub fn search(
@@ -484,6 +523,20 @@ impl CodeIndex<'_> {
             !task.is_empty() && task.len() <= 4096 && (1..=50).contains(&limit),
             "expected a query (1..4096 bytes) and limit 1..50"
         );
+        #[cfg(feature = "local-model")]
+        if semantic
+            && hints.is_empty()
+            && !self.modules
+            && !self.refine
+            && let Some(path) = self.unique_definition(task)?
+        {
+            let lexical = self.search_inner(task, limit, false, hints, None, None)?;
+            if lexical.hits.first().is_some_and(|hit| {
+                hit.location.path == path && hit.location.name.rsplit("::").next() == Some(task)
+            }) {
+                return Ok(lexical);
+            }
+        }
         // Overlap only the query embedding with Git and full-text retrieval.
         // SQLite stays on the caller, and all results still pass live checks.
         #[cfg(feature = "local-model")]
@@ -536,7 +589,7 @@ impl CodeIndex<'_> {
     ) -> Result<Results> {
         let mut timer = crate::IndexTimer::start();
         if !self.has_index()? {
-            let paths = visible(self.project)?;
+            let paths = visible_sources(self.project, false)?;
             timer.lap("search.visible", paths.len());
             let result = literal::search(Path::new(self.project), &paths, task, limit);
             timer.lap("search.literal", paths.len());
@@ -606,12 +659,6 @@ impl CodeIndex<'_> {
             timer.lap("search.visibility_wait", paths.len());
             Ok((paths, q, precise))
         })?;
-        let mut paths = paths;
-        for (manifest, _) in crate::tree::cargo_manifests(Path::new(self.project))? {
-            if let Some(path) = manifest.to_str() {
-                paths.push(path.to_owned());
-            }
-        }
         let mut verified = Verified::new(paths);
         if let Some(first) = original {
             // A ticket crosses HTTP requests. Re-read the original evidence
@@ -725,6 +772,12 @@ impl CodeIndex<'_> {
         }
         timer.lap("search.routing", ranks.len());
         self.fuse(task, &mut scores, &ranks, precise, confidence)?;
+        let prose = (!literal::identifier(task) || task.chars().any(han))
+            && hints.is_empty()
+            && !scores.values().any(|c| c.exact);
+        if prose {
+            self.support_enclosing_functions(&mut scores)?;
+        }
         timer.lap("search.fusion", scores.len());
         if self.expand {
             self.expand_calls(&mut scores, &mut verified, intent)?;
@@ -931,6 +984,9 @@ impl CodeIndex<'_> {
             let _ = self.request_bodies(&requests);
         }
         timer.lap("search.request", requests.len());
+        if !scores.values().any(|c| c.exact) {
+            self.add_documents(task, limit, &mut verified, &mut hits)?;
+        }
         let mut stale = verified
             .checked
             .iter()
@@ -969,13 +1025,19 @@ fn generated(path: &str) -> bool {
         .any(|p| matches!(p, "generated" | "__generated__"))
 }
 
+// Include tracked manifest paths as graph evidence only. Read and verify
+// a manifest on demand, never return it as a literal search result.
 fn visible(project: &str) -> Result<Vec<String>> {
+    visible_sources(project, true)
+}
+
+fn visible_sources(project: &str, manifests: bool) -> Result<Vec<String>> {
     let root = Path::new(project);
     ensure!(
         root.is_absolute() && root.canonicalize()? == root,
         "project directory changed"
     );
-    Ok(crate::tree::visible(root)?
+    Ok(crate::tree::visible(root, manifests)?
         .map(|(paths, _)| paths)
         .unwrap_or_default())
 }
@@ -1003,10 +1065,23 @@ fn verify(cache: &mut Verified, root: &Path, path: &str, hash: String) -> Result
     if let Some(src) = cache.checked.get(path) {
         return Ok(src.as_ref() == Some(&hash));
     }
+    Ok(verified_source(cache, root, path, hash)?.is_some())
+}
+
+fn verified_source(
+    cache: &mut Verified,
+    root: &Path,
+    path: &str,
+    hash: String,
+) -> Result<Option<String>> {
+    if !cache.allowed.contains(path) {
+        return Ok(None);
+    }
     let src = read(root, path)?.filter(|s| digest(s) == hash);
-    let valid = src.is_some();
-    cache.checked.insert(path.into(), valid.then_some(hash));
-    Ok(valid)
+    cache
+        .checked
+        .insert(path.into(), src.as_ref().map(|_| hash));
+    Ok(src)
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -1036,7 +1111,7 @@ impl CodeIndex<'_> {
             return Ok(false);
         }
         let current = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v6:%')",
+            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v7:%')",
             [self.project],
             |r| r.get::<_, bool>(0),
         )?;
@@ -1082,12 +1157,24 @@ impl CodeIndex<'_> {
             result.stale.push(path.into());
             return Ok(result);
         }
-        let mut stmt = self.db.prepare(
-            "SELECT f.path,f.digest,i.line,i.local,i.original,t.path,t.digest
-            FROM code_import i JOIN code_file f ON f.id=i.file JOIN code_file t ON t.id=i.target
-            WHERE f.project=?1 AND t.project=?1 AND (i.file=?2 OR i.target=?2)
-            ORDER BY f.path,i.line,i.local,t.path",
-        )?;
+        // A Go import is a package, not a file. Report only files with a
+        // resolved call and require the matching module manifest to be live.
+        let mut stmt = self.db.prepare(if path.ends_with(".go") {
+            "SELECT DISTINCT f.path,f.digest,i.line,i.local,c.name,t.path,t.digest,m.path,m.digest
+             FROM code_import i JOIN code_file f ON f.id=i.file
+             JOIN code_symbol s ON s.file=i.file JOIN code_call c ON c.caller=s.id AND c.receiver=i.local
+             JOIN code_symbol d ON d.id=c.target JOIN code_file t ON t.id=d.file
+             LEFT JOIN code_file m ON m.id=c.declared
+             WHERE ((c.resolution='go_import' AND m.project=?1)
+                OR (c.resolution='explicit_import' AND c.declared IS NULL AND i.target=t.id))
+             AND f.project=?1 AND t.project=?1
+             AND (i.file=?2 OR t.id=?2) ORDER BY f.path,i.line,i.local,c.name"
+        } else {
+            "SELECT f.path,f.digest,i.line,i.local,i.original,t.path,t.digest,NULL,NULL
+             FROM code_import i JOIN code_file f ON f.id=i.file JOIN code_file t ON t.id=i.target
+             WHERE f.project=?1 AND t.project=?1 AND (i.file=?2 OR i.target=?2)
+             ORDER BY f.path,i.line,i.local,t.path"
+        })?;
         let mut rows = stmt.query(params![self.project, file])?;
         while let Some(r) = rows.next()? {
             let edge = Dependency {
@@ -1099,6 +1186,11 @@ impl CodeIndex<'_> {
             };
             if !verify(&mut cache, root, &edge.source, r.get(1)?)?
                 || !verify(&mut cache, root, &edge.target, r.get(6)?)?
+            {
+                continue;
+            }
+            if let Some(manifest) = r.get_ref(7)?.as_str_or_null()?
+                && !verify(&mut cache, root, manifest, r.get(8)?)?
             {
                 continue;
             }

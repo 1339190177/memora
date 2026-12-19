@@ -4,6 +4,36 @@ use super::{Hit, Location, Results};
 use anyhow::{Result, ensure};
 use std::{path::Path, thread};
 
+pub(super) fn identifier(task: &str) -> bool {
+    task.len() <= 180
+        && task.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && task.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+// Enhance only the winning line, without publishing a partial index or
+// pretending that callers and callees have already been resolved.
+fn preview(root: &Path, hit: &mut Hit) -> Result<()> {
+    let path = &hit.location.path;
+    if crate::parse::grammar(Path::new(path)).is_none() {
+        return Ok(());
+    }
+    let Some(src) = crate::read(root, path)? else {
+        return Ok(());
+    };
+    if let Some(symbol) = crate::parse::extract_path(Path::new(path), &src)?
+        .0
+        .into_iter()
+        .find(|s| s.name == hit.location.name && s.start == hit.location.start)
+        && let Some(chunk) = symbol.chunks.into_iter().next()
+    {
+        hit.snippet = chunk.body;
+        hit.snippet_start = chunk.first;
+        hit.snippet_end = chunk.last;
+        hit.location.end = symbol.end;
+    }
+    Ok(())
+}
+
 pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) -> Result<Results> {
     ensure!(
         !paths.is_empty(),
@@ -39,7 +69,8 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
                             .is_some_and(|word| {
                                 matches!(
                                     word,
-                                    "fn" | "struct"
+                                    "fn" | "func"
+                                        | "struct"
                                         | "enum"
                                         | "type"
                                         | "trait"
@@ -80,36 +111,16 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
         Ok(all)
     })?;
     lines.sort_unstable_by_key(|(key, _)| *key);
-    let hits = lines
+    let mut hits: Vec<Hit> = lines
         .into_iter()
         .take(limit)
-        .map(|((_, _, path, n), snippet)| Hit {
-            location: Location {
-                path: path.clone(),
-                name: task.into(),
-                kind: "text".into(),
-                start: n,
-                end: n,
-                call_line: None,
-                resolution: None,
-                confidence: None,
-            },
-            snippet,
-            snippet_start: n,
-            snippet_end: n,
-            purpose: None,
-            calls: vec![],
-            callers: vec![],
-            callees: vec![],
-            expanded_from: None,
-            imported_from: None,
-            implementation_basis: None,
-            identifier: None,
-            lexical_rank: None,
-            similarity: None,
-            references: vec![],
-        })
+        .map(|((_, _, path, n), snippet)| line_hit(path, task, n, snippet))
         .collect();
+    if identifier(task)
+        && let Some(first) = hits.first_mut()
+    {
+        preview(root, first)?;
+    }
     Ok(Results {
         hits,
         literal_only: true,
@@ -120,4 +131,33 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
         project: root.to_string_lossy().into_owned(),
         checked: Default::default(),
     })
+}
+
+pub(super) fn line_hit(path: &str, task: &str, n: usize, snippet: String) -> Hit {
+    Hit {
+        location: Location {
+            path: path.into(),
+            name: task.into(),
+            kind: "text".into(),
+            start: n,
+            end: n,
+            call_line: None,
+            resolution: None,
+            confidence: None,
+        },
+        snippet,
+        snippet_start: n,
+        snippet_end: n,
+        purpose: None,
+        calls: vec![],
+        callers: vec![],
+        callees: vec![],
+        expanded_from: None,
+        imported_from: None,
+        implementation_basis: None,
+        identifier: None,
+        lexical_rank: None,
+        similarity: None,
+        references: vec![],
+    }
 }

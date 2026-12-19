@@ -50,17 +50,19 @@ fn matches_clue(body: &str, clue: &str) -> bool {
 }
 
 // Only quoted tokenizer output can enter an FTS expression.
-fn anchors(task: &str) -> (String, bool) {
+fn anchors(task: &str) -> (String, bool, bool) {
+    let mut byte_limit = false;
     let mut constraints = BTreeSet::new();
     let mut phrases = BTreeSet::new();
     let mut words = Vec::new();
     let mixed = task.chars().any(han);
-    for token in task
+    let mut tokens = task
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.'))
         .map(|w| w.trim_matches('.'))
         .filter(|w| !w.is_empty())
         .take(48)
-    {
+        .peekable();
+    while let Some(token) = tokens.next() {
         let normalized = terms(token)
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -70,13 +72,32 @@ fn anchors(task: &str) -> (String, bool) {
         }
         let digits = token.bytes().take_while(u8::is_ascii_digit).count();
         if let Ok(n) = token[..digits].parse::<u64>() {
-            let power = match token[digits..].to_ascii_lowercase().as_str() {
+            // An integral decimal in prose can be written as 100., 100.0
+            // or 100 in different languages.
+            if n > 0
+                && let Some(frac) = token[digits..].strip_prefix('.')
+                && !frac.is_empty()
+                && frac.bytes().all(|b| b == b'0')
+            {
+                constraints.insert(format!("\"{n}\""));
+            }
+            // Translators commonly split a quantity from its unit.
+            let suffix = if digits == token.len() {
+                tokens.peek().copied().unwrap_or("")
+            } else {
+                &token[digits..]
+            };
+            let power = match suffix.to_ascii_lowercase().as_str() {
                 "kb" | "kib" => 1,
                 "mb" | "mib" => 2,
                 "gb" | "gib" => 3,
                 _ => continue,
             };
+            if digits == token.len() {
+                tokens.next();
+            }
             if let Some(bytes) = n.checked_mul(1024u64.pow(power)) {
+                byte_limit = true;
                 constraints.insert(format!("\"{bytes}\""));
                 constraints.insert(format!("\"{n}{}\"", " 1024".repeat(power as usize)));
             }
@@ -121,7 +142,7 @@ fn anchors(task: &str) -> (String, bool) {
         phrases = constraints;
     }
     if phrases.is_empty() {
-        return (String::new(), false);
+        return (String::new(), false, false);
     }
     (
         format!(
@@ -133,15 +154,35 @@ fn anchors(task: &str) -> (String, bool) {
                 .join(" OR ")
         ),
         precise,
+        byte_limit,
     )
 }
 
 impl CodeIndex<'_> {
     pub(super) fn passages(&self, task: &str, query: &str, scores: &mut Scores) -> Result<bool> {
-        let lookup = self.document_lookup()?;
-        let mut stmt = self.db.prepare_cached(self.passage_sql(lookup))?;
-        let (anchor, precise) = anchors(task);
+        // Do not fetch passage bodies for the top-k sorter unless we need
+        // to verify literals, qualified access or byte-limit context.
         let literals = clues(task, self.modules);
+        let (anchor, precise, byte_limit) = anchors(task);
+        let context = if byte_limit {
+            terms(task)
+                .split_whitespace()
+                .filter(|word| word.len() >= 4 && word.bytes().all(|b| b.is_ascii_alphabetic()))
+                .map(|w| w.trim_end_matches('s').to_owned())
+                .take(16)
+                .collect::<BTreeSet<_>>()
+        } else {
+            BTreeSet::new()
+        };
+        let sql = self.passage_sql(self.document_lookup()?);
+        let light;
+        let sql = if literals.is_empty() && context.is_empty() {
+            light = sql.replacen("c.id,c.body FROM", "c.id,NULL FROM", 1);
+            light.as_str()
+        } else {
+            sql
+        };
+        let mut stmt = self.db.prepare_cached(sql)?;
         for q in [query, anchor.as_str()] {
             if q.is_empty() {
                 continue;
@@ -160,6 +201,25 @@ impl CodeIndex<'_> {
                         .count();
                     if matched > c.literal {
                         c.literal = matched;
+                        c.lexical_chunk = Some(r.get(1)?);
+                    }
+                }
+                // The same byte limit may occur across unrelated languages.
+                // Prefer a passage containing multiple distinct query terms too.
+                if q == anchor && !context.is_empty() && c.literal < 2 {
+                    let text = terms(r.get_ref(2)?.as_str()?);
+                    let words = text
+                        .split_whitespace()
+                        .map(|w| w.trim_end_matches('s'))
+                        .collect::<BTreeSet<_>>();
+                    if context
+                        .iter()
+                        .filter(|w| words.contains(w.as_str()))
+                        .take(2)
+                        .count()
+                        == 2
+                    {
+                        c.literal = 2;
                         c.lexical_chunk = Some(r.get(1)?);
                     }
                 }
@@ -271,6 +331,7 @@ impl CodeIndex<'_> {
         )?;
         let mut files = HashMap::<i64, [f32; 4]>::new();
         let mut members = Vec::new();
+        let language = super::language::Language::request(task);
         let mut rows = stmt.query(params![ids, self.project])?;
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
@@ -280,6 +341,11 @@ impl CodeIndex<'_> {
             // bare, exact identifier. A named path still wins explicitly.
             if super::generated(path) && scores[&id].exact && !scores[&id].named {
                 scores.get_mut(&id).unwrap().score -= 2.;
+            }
+            if language.is_some_and(|l| Some(l) == super::language::Language::of(path.as_ref()))
+                && !scores[&id].exact
+            {
+                scores.get_mut(&id).unwrap().score *= 1.5;
             }
             let evidence = shortlist[&id];
             let pool = files.entry(file).or_default();

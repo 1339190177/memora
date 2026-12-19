@@ -681,7 +681,12 @@ fn cached_matrix_applies_new_bodies_and_forgets_rebound_projects() -> Result<()>
         })
         .collect::<Vec<u8>>();
     sql.execute("UPDATE code_vector SET vector=? WHERE id IN (SELECT input FROM code_ref WHERE symbol IS NOT NULL)",[weak])?;
-    let lookup = || index.search("calculate", 1, true, &[]);
+    // Bare unique names need no embedding or on-demand body. A behavior
+    // question must still exercise the matrix, including invalidation.
+    let exact = index.search("calculate", 1, true, &[])?;
+    assert!(!exact.semantic && !exact.offline);
+    assert_eq!(exact.hits[0].location.name, "calculate");
+    let lookup = || index.search("calculate value", 1, true, &[]);
     assert!(!index.search("ghp_probe", 1, true, &[])?.semantic);
     assert_eq!(lookup()?.hits[0].similarity, Some(0.5));
     queue.poll_requests()?;
@@ -930,5 +935,321 @@ fn repeated_calls_on_one_line_keep_distinct_graph_sites() -> Result<()> {
         )?,
         2
     );
+    Ok(())
+}
+
+#[test]
+fn cold_identifier_preview_is_bounded_redacted_and_not_a_graph_hit() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("item.rs"),
+        "pub struct Record {\n pub app: String,\n pub panel: String,\n // ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n}\nfn unrelated() {}",
+    )?;
+    git(&root, &["add", "item.rs"]);
+    let center = Center::open(":memory:", &root)?;
+    let result = center
+        .engine()
+        .code_index()
+        .search("Record", 1, true, &[])?;
+    let hit = &result.hits[0];
+    assert!(result.literal_only);
+    assert_eq!((hit.snippet_start, hit.snippet_end), (1, 5));
+    assert!(hit.snippet.contains("pub panel"));
+    assert!(!hit.snippet.contains("ghp_") && !hit.snippet.contains("unrelated"));
+    Ok(())
+}
+
+#[test]
+fn edit_relinks_unchanged_callers_aliases_and_ambiguous_names() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("other.ts"), "export function task() {}")?;
+    fs::write(
+        root.join("caller.ts"),
+        "import { actual as alias } from './service'; function run() { alias(); task(); }",
+    )?;
+    let file = root.join("service.ts");
+    fs::write(&file, "export function actual() {}")?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    assert_eq!(index.refresh()?.linked_calls, 2);
+    for (src, count) in [
+        ("export function task() {}", 0),
+        ("export function actual() { task(); }", 3),
+        ("export function actual() { missing(); }", 2),
+    ] {
+        fs::write(&file, src)?;
+        let changed = index.refresh()?;
+        assert_eq!((changed.updated, changed.linked_calls), (1, count));
+        let hit = index.search("run", 1, false, &[])?.hits.remove(0);
+        assert_eq!(hit.callees.len(), if count == 0 { 0 } else { 2 });
+    }
+    Ok(())
+}
+
+#[test]
+fn go_definitions_calls_and_module_scope_follow_working_bytes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir(root.join("plan"))?;
+    fs::write(root.join("go.mod"), "module example.org/demo\n")?;
+    fs::write(
+        root.join("main.go"),
+        r#"package main
+import (
+    p "example.org/demo/plan"
+    "external/other"
+)
+func Start() { p.Build(); other.Build(); local() }
+"#,
+    )?;
+    fs::write(root.join("local.go"), "package main\nfunc local() {}\n")?;
+    fs::write(
+        root.join("plan/build.go"),
+        "package plan\ntype Plan struct{}\nfunc Build() {}\nfunc (p *Plan) Save() {}\n",
+    )?;
+    fs::write(root.join("bad.ts"), "export function Build() {}")?;
+    git(&root, &["add", "."]);
+    let center = Center::open(":memory:", &root)?;
+    let engine = center.engine();
+    let index = engine.code_index();
+    let search = |q| index.search(q, 5, false, &[]);
+    assert_eq!(search("Start")?.hits[0].location.path, "main.go");
+    assert_eq!(index.refresh()?.linked_calls, 2);
+    assert_eq!(
+        index.dependencies("main.go")?.imports[0].target,
+        "plan/build.go"
+    );
+    let caller = &search("Start")?.hits[0];
+    assert_eq!(caller.callees.len(), 2);
+    assert!(caller.callees.iter().any(|l| l.path == "plan/build.go"
+        && l.start == 3
+        && l.resolution.as_deref() == Some("go_import")));
+    assert_eq!(search("Plan::Save")?.hits[0].location.start, 4);
+    fs::write(root.join("go.mod"), "module unrelated.org/demo\n")?;
+    assert_eq!(search("Start")?.hits[0].callees.len(), 1);
+    assert!(index.dependencies("main.go")?.imports.is_empty());
+    assert_eq!(index.refresh()?.linked_calls, 1);
+    Ok(())
+}
+
+#[test]
+fn tracked_documents_have_no_symbols_and_recheck_digest_and_visibility() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("intro.md"),
+        "# 入门\n纸张索引说明\napi_key=private_marker\n",
+    )?;
+    fs::write(
+        root.join("data.sql"),
+        "-- example\nCREATE TABLE invoice_rows (id INT);\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let report = index.refresh()?;
+    assert_eq!((report.symbols, report.chunks, report.modules), (0, 0, 0));
+    let find = |q| index.search(q, 3, false, &[]);
+    assert_eq!(find("索引说明")?.hits[0].location.start, 2);
+    let doc = &find("纸张索引")?.hits[0];
+    assert_eq!(
+        (doc.location.kind.as_str(), doc.location.start),
+        ("text", 2)
+    );
+    assert_eq!(find("intro.md")?.hits[0].location.path, "intro.md");
+    assert!(find("private_marker")?.hits.is_empty());
+    assert_eq!(find("invoice_rows")?.hits[0].location.start, 2);
+    fs::write(root.join("intro.md"), "NewGuideName")?;
+    assert!(find("纸张索引")?.hits.is_empty());
+    fs::write(root.join(".gitignore"), "data.sql\n")?;
+    assert!(find("invoice_rows")?.hits.is_empty());
+    assert_eq!(index.refresh()?.removed, 1);
+    assert_eq!(find("NewGuideName")?.hits.len(), 1);
+    assert_eq!(
+        db.connection()
+            .query_row("SELECT count(*) FROM code_text", [], |r| r.get::<_, i64>(0))?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn mixed_query_finds_folded_identifiers_but_respects_live_visibility() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("event.rs"), "fn PublishNotice() {}")?;
+    fs::write(
+        root.join("publishnotice.go"),
+        "package notice\nfunc Other() {}",
+    )?;
+    fs::write(root.join("Cargo.toml"), "# ManifestOnlyMarker\n")?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    assert!(
+        index
+            .search("ManifestOnlyMarker", 4, false, &[])?
+            .hits
+            .is_empty()
+    );
+    index.refresh()?;
+    let lookup = || index.search("谁调用 publishnotice", 4, false, &[]);
+    let result = lookup()?;
+    assert_eq!(result.hits[0].location.name, "PublishNotice");
+    assert!(
+        result
+            .hits
+            .iter()
+            .any(|hit| hit.location.name == "PublishNotice"
+                && hit.identifier.as_deref() == Some("publishnotice"))
+    );
+    fs::write(root.join(".gitignore"), "event.rs\n")?;
+    assert!(lookup()?.hits.iter().all(|h| h.location.path != "event.rs"));
+    Ok(())
+}
+
+#[test]
+fn prose_prefers_the_requested_language_across_duplicate_definitions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("bridge.rs"), "fn ParseEnvelope() {}")?;
+    fs::write(
+        root.join("bridge.go"),
+        "package bridge\nfunc ParseEnvelope() {}",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    for (lang, ext) in [("Rust", "rs"), ("Go", "go")] {
+        let results = index.search(&format!("{lang} 中如何实现 ParseEnvelope"), 5, false, &[])?;
+        assert_eq!(results.hits[0].location.path, format!("bridge.{ext}"));
+        assert!(
+            results
+                .hits
+                .iter()
+                .any(|h| h.location.path != results.hits[0].location.path)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn translated_limits_prefer_the_passage_with_matching_context() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("parser.go"),
+        "package parser\nconst ArchiveSize = 8 * 1024 * 1024\n",
+    )?;
+    fs::write(
+        root.join("transport.ts"),
+        "function send() { if (packet.length > 8 * 1024 * 1024) flushBuffer(); }",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    for size in ["8MB", "8 MB", "8 MiB"] {
+        let q = format!("Which packet buffer is limited to {size}?");
+        assert_eq!(
+            index.search(&q, 3, false, &[])?.hits[0].location.name,
+            "send"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn watched_edits_recheck_replacements_and_fold_only_live_directories() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir_all(root.join("src/a"))?;
+    let source = root.join("src/a/lib.rs");
+    fs::write(&source, "fn before() {}")?;
+    fs::write(root.join("src/other.rs"), "fn sibling() {}")?;
+    fs::write(root.join("Cargo.toml"), "[package]\nname='one'\n")?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let mut checks = memora::code::FileChecks::default();
+    let scan = || TrackedTree::read(db.project());
+    let initial = scan()?;
+    assert_eq!(
+        index
+            .refresh_watched(&initial, Some(&mut checks), |_, _| Ok(()))?
+            .updated,
+        3
+    );
+    let original = fs::metadata(&source)?.modified()?;
+    let tmpfile = root.join("replacement");
+    fs::write(&tmpfile, "fn afterx() {}")?;
+    fs::File::options()
+        .write(true)
+        .open(&tmpfile)?
+        .set_modified(original)?;
+    fs::rename(&tmpfile, &source)?;
+    let next = scan()?;
+    #[cfg(unix)]
+    assert!(initial != next);
+    let cancelled = index.refresh_watched(&next, Some(&mut checks), |done, total| {
+        ensure!(done < total, "cancel before commit");
+        Ok(())
+    });
+    assert!(cancelled.is_err());
+    let report = index.refresh_watched(&next, Some(&mut checks), |_, _| Ok(()))?;
+    assert_eq!((report.updated, report.reused), (1, 2));
+    assert_eq!(
+        index.search("afterx", 1, false, &[])?.hits[0].location.name,
+        "afterx"
+    );
+    fs::write(&source, "// no declarations")?;
+    let empty = scan()?;
+    let report = index.refresh_watched(&empty, Some(&mut checks), |_, _| Ok(()))?;
+    assert_eq!(report.modules, 2);
+    let summary = || -> Result<Vec<(String, String)>> {
+        let mut stmt = db
+            .connection()
+            .prepare("SELECT path,summary FROM code_module ORDER BY path")?;
+        Ok(stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let incremental = summary()?;
+    assert!(
+        incremental
+            .iter()
+            .all(|(_, s)| s.contains("sibling") && !s.contains("afterx"))
+    );
+    fs::write(root.join("Cargo.toml"), "[package]\nname='renamed'\n")?;
+    let manifest = scan()?;
+    assert!(empty != manifest);
+    assert_eq!(
+        index
+            .refresh_watched(&manifest, Some(&mut checks), |_, _| Ok(()))?
+            .updated,
+        1
+    );
+    assert_eq!(incremental, summary()?);
+    fs::write(root.join(".gitignore"), "src/other.rs\n")?;
+    let removed = index.refresh_watched(&scan()?, Some(&mut checks), |_, _| Ok(()))?;
+    assert_eq!((removed.removed, removed.modules), (1, 0));
     Ok(())
 }

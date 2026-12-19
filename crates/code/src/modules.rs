@@ -91,9 +91,13 @@ impl CodeIndex<'_> {
 
     // Backfill on the first refresh of an existing v3 index. Subsequent
     // refreshes only summarize new definitions. Deletions cascade via trigger.
-    pub(crate) fn refresh_modules(&self, changed: bool) -> Result<usize> {
+    pub(crate) fn refresh_modules(
+        &self,
+        changed: bool,
+        mut local: Option<&[String]>,
+    ) -> Result<usize> {
         let mut missing = self.db.prepare(
-            "SELECT s.id,t.symbol,s.calls,t.body,f.id FROM code_file f JOIN code_symbol s ON s.file=f.id
+            "SELECT s.id,t.symbol,s.calls,t.body,f.id,f.path FROM code_file f JOIN code_symbol s ON s.file=f.id
              JOIN code_terms t ON t.rowid=coalesce(s.fts,s.id) WHERE f.project=?
              AND NOT EXISTS (SELECT 1 FROM code_purpose p WHERE p.rowid=s.id)",
         )?;
@@ -114,9 +118,16 @@ impl CodeIndex<'_> {
                 topics.top(28)
             ])?;
             dirty.insert(row.get::<_, i64>(4)?);
+            // Backfilling a legacy index requires the full directory fold.
+            if let Some(paths) = local {
+                let file = row.get_ref(5)?.as_str()?;
+                if !paths.iter().any(|p| p == file) {
+                    local = None;
+                }
+            }
         }
-        if changed || !dirty.is_empty() {
-            self.fold_modules(&dirty)?;
+        if (changed || !dirty.is_empty()) && local.is_none_or(|paths| !paths.is_empty()) {
+            self.fold_modules(&dirty, local)?;
         }
         Ok(self.db.query_row(
             "SELECT count(*) FROM code_module WHERE project=?",
@@ -125,7 +136,17 @@ impl CodeIndex<'_> {
         )? as usize)
     }
 
-    fn fold_modules(&self, dirty: &HashSet<i64>) -> Result<()> {
+    fn fold_modules(&self, dirty: &HashSet<i64>, local: Option<&[String]>) -> Result<()> {
+        // For replacements the only mutable summaries are the files and
+        // their ancestors. Still count every sibling when folding a directory.
+        let affected = local.map(|paths| {
+            paths
+                .iter()
+                .flat_map(|p| Path::new(p).ancestors())
+                .filter_map(Path::to_str)
+                .filter(|p| !p.is_empty())
+                .collect::<HashSet<_>>()
+        });
         // A file summary depends only on its own definitions. Read it back
         // unchanged rather than tokenizing every symbol after a one-line edit.
         let mut files = self.db.prepare(
@@ -164,6 +185,12 @@ impl CodeIndex<'_> {
                 .skip(1)
                 .filter(|p| !p.as_os_str().is_empty())
             {
+                if affected
+                    .as_ref()
+                    .is_some_and(|set| !set.contains(parent.to_str().unwrap_or_default()))
+                {
+                    continue;
+                }
                 let dir = dirs
                     .entry(parent.to_string_lossy().into_owned())
                     .or_default();
@@ -172,7 +199,12 @@ impl CodeIndex<'_> {
                     dir.add(&terms(name), 3);
                 }
             }
-            entries.insert(file, summary);
+            if affected
+                .as_ref()
+                .is_none_or(|set| set.contains(file.as_str()))
+            {
+                entries.insert(file, summary);
+            }
         }
         for (dir, vocab) in dirs {
             entries.insert(dir, vocab.top(42));
@@ -185,8 +217,19 @@ impl CodeIndex<'_> {
         for (path, summary) in &entries {
             write.execute(params![self.project, path, summary])?;
         }
-        self.db.execute("DELETE FROM code_module WHERE project=? AND path NOT IN (SELECT value FROM json_each(?))",
-            params![self.project,serde_json::to_string(&entries.keys().collect::<Vec<_>>())?])?;
+        if let Some(paths) = affected {
+            for path in paths {
+                if !entries.contains_key(path) {
+                    self.db.execute(
+                        "DELETE FROM code_module WHERE project=? AND path=?",
+                        params![self.project, path],
+                    )?;
+                }
+            }
+        } else {
+            self.db.execute("DELETE FROM code_module WHERE project=? AND path NOT IN (SELECT value FROM json_each(?))",
+                params![self.project,serde_json::to_string(&entries.keys().collect::<Vec<_>>())?])?;
+        }
         Ok(())
     }
 }
