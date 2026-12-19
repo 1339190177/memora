@@ -96,5 +96,131 @@ fn continue_lands_a_worktree_and_resume_keeps_the_conversation() -> Result<()> {
         resume.session_ref.as_deref(),
         Some(pack.session_ref.as_str())
     );
+    assert_eq!(resume.landing.branch.as_deref(), Some("main"));
+    assert!(resume.landing.head.is_some());
+
+    let landed = service.handoff_resume_on(
+        &handoff.id.to_string(),
+        3,
+        Some(memora_handoff::LandingRequest {
+            target: ContinueTarget::Worktree,
+            name: Some("resume".into()),
+            branch: None,
+            dirty: DirtyPolicy::Fail,
+            include_uncommitted: false,
+        }),
+    )?;
+    assert_eq!(
+        landed.landing.worktree.as_deref(),
+        Some(".memora/worktrees/resume")
+    );
+    assert!(project.join(".memora/worktrees/resume/file.txt").is_file());
+    assert!(
+        landed
+            .conversation
+            .as_deref()
+            .unwrap()
+            .contains("inspect TODO.md")
+    );
+    Ok(())
+}
+
+fn universal_session(id: &str, text: &str) -> String {
+    format!(
+        "{{\"schema\":\"memora.session/v1\",\"record\":\"session\",\"id\":{},\"provider\":\"universal\"}}\n{{\"schema\":\"memora.session/v1\",\"record\":\"item\",\"id\":\"itm_1\",\"seq\":1,\"kind\":\"message\",\"role\":\"user\",\"text\":{}}}\n",
+        serde_json::to_string(id).unwrap(),
+        serde_json::to_string(text).unwrap()
+    )
+}
+
+fn continue_request(source: ContinueSource) -> ContinueRequest {
+    ContinueRequest {
+        source,
+        provider: Provider::Universal,
+        target: ContinueTarget::Local,
+        name: Some("safe".into()),
+        branch: None,
+        dirty: DirtyPolicy::Fail,
+        include_uncommitted: false,
+    }
+}
+
+#[test]
+fn continue_rejects_path_traversal_session_ids() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    init_repo(&project);
+    let victim = root.path().join("pr69-victim.jsonl");
+    fs::write(&victim, "original\n")?;
+    let payload = universal_session("../../../../pr69-victim", "escape");
+    let transcript = root.path().join("trav.jsonl");
+    fs::write(&transcript, &payload)?;
+    let service = MemoraService::open(root.path().join("memora.db"), &project)?;
+
+    let cli_error = service
+        .continue_on(&continue_request(ContinueSource::Path(transcript)))
+        .unwrap_err();
+    assert!(cli_error.to_string().contains("session id"), "{cli_error}");
+
+    let mcp_error = service
+        .continue_on(&continue_request(ContinueSource::Text(payload)))
+        .unwrap_err();
+    assert!(mcp_error.to_string().contains("session id"), "{mcp_error}");
+    assert_eq!(fs::read_to_string(&victim)?, "original\n");
+    assert!(!project.join(".memora/sessions").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn continue_refuses_symlinked_session_paths() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    init_repo(&project);
+    let outside = root.path().join("outside");
+    fs::create_dir(&outside)?;
+    let victim = outside.join("victim.jsonl");
+    fs::write(&victim, "original\n")?;
+    let service = MemoraService::open(root.path().join("memora.db"), &project)?;
+    let payload = universal_session("ses_safeid", "hello");
+
+    std::os::unix::fs::symlink(&outside, project.join(".memora"))?;
+    let error = service
+        .continue_on(&continue_request(ContinueSource::Text(payload.clone())))
+        .unwrap_err();
+    assert!(error.to_string().contains("symlink"), "{error}");
+    assert_eq!(fs::read_to_string(&victim)?, "original\n");
+    fs::remove_file(project.join(".memora"))?;
+
+    fs::create_dir(project.join(".memora"))?;
+    std::os::unix::fs::symlink(&outside, project.join(".memora/sessions"))?;
+    let error = service
+        .continue_on(&continue_request(ContinueSource::Text(payload.clone())))
+        .unwrap_err();
+    assert!(error.to_string().contains("symlink"), "{error}");
+    fs::remove_file(project.join(".memora/sessions"))?;
+
+    fs::create_dir(project.join(".memora/sessions"))?;
+    std::os::unix::fs::symlink(&victim, project.join(".memora/sessions/ses_safeid.jsonl"))?;
+    let error = service
+        .continue_on(&continue_request(ContinueSource::Text(payload.clone())))
+        .unwrap_err();
+    assert!(error.to_string().contains("symlink"), "{error}");
+    assert_eq!(fs::read_to_string(&victim)?, "original\n");
+    fs::remove_file(project.join(".memora/sessions/ses_safeid.jsonl"))?;
+
+    let brief_victim = outside.join("victim.brief.md");
+    fs::write(&brief_victim, "brief-original\n")?;
+    std::os::unix::fs::symlink(
+        &brief_victim,
+        project.join(".memora/sessions/ses_safeid.brief.md"),
+    )?;
+    let error = service
+        .continue_on(&continue_request(ContinueSource::Text(payload)))
+        .unwrap_err();
+    assert!(error.to_string().contains("symlink"), "{error}");
+    assert_eq!(fs::read_to_string(&brief_victim)?, "brief-original\n");
     Ok(())
 }

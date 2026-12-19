@@ -290,6 +290,18 @@ struct HandoffId {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct HandoffResume {
+    id: String,
+    /// Optional Continue On target: local, worktree, or bundle.
+    on: Option<String>,
+    name: Option<String>,
+    branch: Option<String>,
+    dirty: Option<String>,
+    include_uncommitted: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct HandoffConsume {
     id: String,
     successor_session_id: String,
@@ -1137,10 +1149,24 @@ impl Server {
 
     #[tool(
         name = "session_handoff.resume",
-        description = "Assemble a local resume context pack with workspace drift, handoff intent and approved Memora context."
+        description = "Assemble a local resume context pack with workspace drift, handoff intent, conversation continuity and optional Continue On landing."
     )]
-    fn handoff_resume(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
-        self.call(|db| db.handoff_resume(&p.id, now()))
+    fn handoff_resume(&self, Parameters(p): Parameters<HandoffResume>) -> Reply {
+        self.call(|db| {
+            let landing = match p.on.as_deref() {
+                Some(target) => Some(memora_handoff::LandingRequest {
+                    target: memora_handoff::ContinueTarget::parse(target)?,
+                    name: p.name.clone(),
+                    branch: p.branch.clone(),
+                    dirty: memora_handoff::DirtyPolicy::parse(
+                        p.dirty.as_deref().unwrap_or("fail"),
+                    )?,
+                    include_uncommitted: p.include_uncommitted.unwrap_or(false),
+                }),
+                None => None,
+            };
+            db.handoff_resume_on(&p.id, now(), landing)
+        })
     }
 
     #[tool(

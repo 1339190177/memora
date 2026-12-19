@@ -1,13 +1,14 @@
+use crate::model::SessionDocument;
 use memora_storage::sensitive;
 
 pub fn redact_text(value: &str) -> (String, bool) {
-    if !sensitive(value) {
+    if !session_sensitive(value) {
         return (value.to_string(), false);
     }
     let mut out = String::with_capacity(value.len());
     let mut redacted = false;
     for line in value.split_inclusive('\n') {
-        if sensitive(line) {
+        if session_sensitive(line) {
             out.push_str("[redacted]\n");
             redacted = true;
         } else {
@@ -42,7 +43,7 @@ pub fn redact_json(value: &serde_json::Value) -> (serde_json::Value, bool) {
             let mut redacted = false;
             let mut next = serde_json::Map::new();
             for (key, item) in map {
-                if sensitive(key) {
+                if secret_key(key) {
                     next.insert(key.clone(), serde_json::Value::String("[redacted]".into()));
                     redacted = true;
                     continue;
@@ -55,4 +56,84 @@ pub fn redact_json(value: &serde_json::Value) -> (serde_json::Value, bool) {
         }
         other => (other.clone(), false),
     }
+}
+
+pub fn redact_session(session: &mut SessionDocument) -> bool {
+    let mut hit = false;
+    hit |= redact_opt(&mut session.header.title);
+    hit |= redact_opt(&mut session.header.native_session_id);
+    hit |= redact_opt(&mut session.header.product);
+    hit |= redact_opt(&mut session.header.model);
+    hit |= redact_opt(&mut session.header.workspace.branch);
+    for warning in &mut session.header.warnings {
+        let (text, redacted) = redact_text(warning);
+        if redacted {
+            *warning = text;
+            hit = true;
+        }
+    }
+    for item in &mut session.items {
+        hit |= redact_opt(&mut item.text);
+        hit |= redact_opt(&mut item.name);
+        hit |= redact_opt(&mut item.call_id);
+        hit |= redact_opt(&mut item.model);
+        if let Some(input) = &mut item.input {
+            let (value, redacted) = redact_json(input);
+            if redacted {
+                *input = value;
+                hit = true;
+            }
+        }
+    }
+    hit
+}
+
+fn redact_opt(value: &mut Option<String>) -> bool {
+    let Some(text) = value else {
+        return false;
+    };
+    let (redacted_text, redacted) = redact_text(text);
+    if redacted {
+        *text = redacted_text;
+    }
+    redacted
+}
+
+fn session_sensitive(value: &str) -> bool {
+    if sensitive(value) {
+        return true;
+    }
+    let lower = value.to_ascii_lowercase();
+    [
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "authorization: basic ",
+        "aws_secret_access_key",
+        "\"password\"",
+        "'password'",
+        "password:",
+        "password=",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn secret_key(key: &str) -> bool {
+    if session_sensitive(key) {
+        return true;
+    }
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "password"
+            | "passwd"
+            | "secret"
+            | "token"
+            | "api_key"
+            | "apikey"
+            | "authorization"
+            | "aws_secret_access_key"
+            | "aws_access_key_id"
+    )
 }

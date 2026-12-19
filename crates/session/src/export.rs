@@ -8,6 +8,8 @@ pub enum ExportTarget {
     Universal,
     Omnigent,
     Claude,
+    Codex,
+    Cursor,
     Brief,
 }
 
@@ -17,6 +19,8 @@ impl ExportTarget {
             "universal" | "memora" => Ok(Self::Universal),
             "omnigent" => Ok(Self::Omnigent),
             "claude" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
+            "cursor" => Ok(Self::Cursor),
             "brief" => Ok(Self::Brief),
             _ => bail!("unknown session export target: {value}"),
         }
@@ -28,6 +32,8 @@ pub fn export_session(session: &SessionDocument, target: ExportTarget) -> Result
         ExportTarget::Universal => encode_session(session),
         ExportTarget::Omnigent => Ok(export_omnigent(session)),
         ExportTarget::Claude => Ok(export_claude(session)),
+        ExportTarget::Codex => Ok(export_codex(session)),
+        ExportTarget::Cursor => Ok(export_cursor(session)),
         ExportTarget::Brief => Ok(render_brief(session, 24_000)),
     }
 }
@@ -172,6 +178,91 @@ fn export_claude(session: &SessionDocument) -> String {
                     "role": "assistant",
                     "content": [{"type": "text", "text": item.text}]
                 }
+            }),
+            _ => continue,
+        };
+        out.push_str(&value.to_string());
+        out.push('\n');
+    }
+    out
+}
+
+fn export_codex(session: &SessionDocument) -> String {
+    let mut out = String::new();
+    out.push_str(
+        &json!({
+            "type": "session_meta",
+            "payload": {
+                "id": session.header.native_session_id,
+                "cwd": session.header.workspace.cwd,
+            }
+        })
+        .to_string(),
+    );
+    out.push('\n');
+    for item in &session.items {
+        let payload = match item.kind {
+            SessionItemKind::ToolCall => json!({
+                "type": "custom_tool_call",
+                "call_id": item.call_id,
+                "name": item.name,
+                "input": item.input,
+            }),
+            SessionItemKind::ToolResult => json!({
+                "type": "custom_tool_call_output",
+                "call_id": item.call_id,
+                "output": item.text,
+            }),
+            SessionItemKind::Reasoning => json!({
+                "type": "reasoning",
+                "text": item.text,
+            }),
+            SessionItemKind::Message => json!({
+                "type": "message",
+                "role": role_label(item.role),
+                "content": [{
+                    "type": if item.role == SessionRole::User { "input_text" } else { "output_text" },
+                    "text": item.text,
+                }],
+            }),
+            _ => continue,
+        };
+        out.push_str(&json!({"type": "response_item", "payload": payload}).to_string());
+        out.push('\n');
+    }
+    out
+}
+
+fn export_cursor(session: &SessionDocument) -> String {
+    let mut out = String::new();
+    for item in &session.items {
+        let value = match item.kind {
+            SessionItemKind::ToolCall => json!({
+                "role": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{
+                        "type": "tool_use",
+                        "id": item.call_id,
+                        "name": item.name,
+                        "input": item.input,
+                    }]
+                }
+            }),
+            SessionItemKind::ToolResult => json!({
+                "role": "user",
+                "message": {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": item.call_id,
+                        "content": item.text,
+                    }]
+                }
+            }),
+            SessionItemKind::Message => json!({
+                "role": role_label(item.role),
+                "message": {"role": role_label(item.role), "content": item.text}
             }),
             _ => continue,
         };

@@ -647,7 +647,20 @@ enum HandoffCmd {
     /// Cancel an open or accepted handoff.
     Cancel { id: String },
     /// Assemble a local resume context pack without changing status.
-    Resume { id: String },
+    Resume {
+        id: String,
+        /// Land the workspace before resume: local, worktree, or bundle.
+        #[arg(long)]
+        on: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        branch: Option<String>,
+        #[arg(long, default_value = "fail")]
+        dirty: String,
+        #[arg(long)]
+        include_uncommitted: bool,
+    },
     /// Prepare a WorkItem handoff and persist an immutable Context Pack.
     Prepare {
         #[arg(long)]
@@ -1468,7 +1481,26 @@ fn main() -> Result<()> {
                 output(service.handoff_consume(&id, &session, t)?)
             }
             HandoffCmd::Cancel { id } => output(service.handoff_cancel(&id, t)?),
-            HandoffCmd::Resume { id } => output(service.handoff_resume(&id, t)?),
+            HandoffCmd::Resume {
+                id,
+                on,
+                name,
+                branch,
+                dirty,
+                include_uncommitted,
+            } => {
+                let landing = match on {
+                    Some(target) => Some(memora::handoff::LandingRequest {
+                        target: memora::handoff::ContinueTarget::parse(&target)?,
+                        name,
+                        branch,
+                        dirty: memora::handoff::DirtyPolicy::parse(&dirty)?,
+                        include_uncommitted,
+                    }),
+                    None => None,
+                };
+                output(service.handoff_resume_on(&id, t, landing)?)
+            }
             HandoffCmd::Prepare {
                 title,
                 goal,

@@ -275,6 +275,13 @@ def run(binary, root, server=None):
         assert continued["schema_version"] == "memora.continue/v1"
         assert continued["landing"]["target"] == "bundle"
         assert "inspect TODO.md" in continued["brief"]
+        escaped = (
+            '{"schema":"memora.session/v1","record":"session","id":"../../../../pr69-mcp-escape","provider":"universal"}\n'
+            '{"schema":"memora.session/v1","record":"item","id":"itm_1","seq":1,"kind":"message","role":"user","text":"escape"}\n'
+        )
+        rejected = write_session("continue", True, content=escaped, on="bundle")
+        assert "session id" in rejected
+        assert not (root / "pr69-mcp-escape.jsonl").exists()
         resumed = json.loads(read_session("convert", raw=True, content=converted, provider="universal"))
         assert "Done." in resumed
     finally:

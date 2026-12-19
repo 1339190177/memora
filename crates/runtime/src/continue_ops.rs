@@ -3,7 +3,8 @@ use anyhow::{Result, ensure};
 use memora_handoff::{ContinueTarget, DirtyPolicy, LandingReport, LandingRequest, land_workspace};
 use memora_session::{
     ConvertOptions, ExportTarget, MAX_INPUT_BYTES, Provider, SessionDocument, convert_path,
-    convert_text, export_session, read_session, write_session,
+    convert_text, export_session, read_session, refuse_symlinked_project_path, validate_session_id,
+    write_project_bytes, write_session_in_project,
 };
 use serde::Serialize;
 use std::fs;
@@ -94,8 +95,12 @@ impl MemoraService {
                 )?
             }
         };
+        validate_session_id(&report.session.header.id)?;
+        let project = Path::new(self.store.project());
+        refuse_symlinked_project_path(project, ".memora")?;
+        refuse_symlinked_project_path(project, ".memora/sessions")?;
         let landing = land_workspace(
-            Path::new(self.store.project()),
+            project,
             &LandingRequest {
                 target: request.target,
                 name: request
@@ -124,11 +129,12 @@ impl MemoraService {
                 session.header.warnings.push(note.clone());
             }
         }
+        validate_session_id(&session.header.id)?;
         let relative = format!(".memora/sessions/{}.jsonl", session.header.id);
-        let path = Path::new(self.store.project()).join(&relative);
-        write_session(&path, &session)?;
+        write_session_in_project(project, &relative, &session)?;
         let brief = export_session(&session, ExportTarget::Brief)?;
-        fs::write(path.with_extension("brief.md"), &brief)?;
+        let brief_relative = format!(".memora/sessions/{}.brief.md", session.header.id);
+        write_project_bytes(project, &brief_relative, brief.as_bytes())?;
         Ok(ContinuePack {
             schema_version: "memora.continue/v1",
             provider: report.provider.as_str().into(),
@@ -149,6 +155,8 @@ impl MemoraService {
 }
 
 fn lookup_conversation(project: &Path, source_session_id: &str) -> Option<AttachedConversation> {
+    refuse_symlinked_project_path(project, ".memora").ok()?;
+    refuse_symlinked_project_path(project, ".memora/sessions").ok()?;
     let dir = project.join(".memora/sessions");
     let entries = fs::read_dir(&dir).ok()?;
     let mut matched: Option<(String, SessionDocument)> = None;

@@ -7,9 +7,10 @@
 //! is not provisioned here.
 
 use crate::git::{detect_branch, detect_head, git, git_ok, git_stdout, is_work_tree};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,11 +161,15 @@ fn land_local(repo: &Path, request: &LandingRequest) -> Result<LandingReport> {
 fn land_worktree(repo: &Path, request: &LandingRequest, name: &str) -> Result<LandingReport> {
     let relative = format!(".memora/worktrees/{name}");
     let path = repo.join(&relative);
+    refuse_symlink(&repo.join(".memora"))?;
+    refuse_symlink(&repo.join(".memora/worktrees"))?;
     if path.exists() {
         bail!("worktree {relative} already exists");
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
+        refuse_symlink(&repo.join(".memora"))?;
+        refuse_symlink(parent)?;
     }
     let branch = request
         .branch
@@ -179,16 +184,22 @@ fn land_worktree(repo: &Path, request: &LandingRequest, name: &str) -> Result<La
         notes.push(format!("created branch {branch}"));
     }
     let mut stash = None;
-    if request.include_uncommitted
-        && working_tree_dirty(repo)?
-        && let Some(created) = stash_create(repo)?
-    {
-        let applied = git(&path).args(["stash", "apply", &created]).output()?;
-        if applied.status.success() {
-            stash = Some(created);
-            notes.push("applied uncommitted changes into the worktree".into());
-        } else {
-            notes.push("could not apply uncommitted changes into the worktree".into());
+    if request.include_uncommitted && working_tree_dirty(repo)? {
+        if let Some(created) = stash_create(repo)? {
+            let applied = git(&path).args(["stash", "apply", &created]).output()?;
+            if applied.status.success() {
+                stash = Some(created);
+                notes.push("applied uncommitted changes into the worktree".into());
+            } else {
+                notes.push("could not apply uncommitted changes into the worktree".into());
+            }
+        }
+        let copied = copy_untracked_into_worktree(repo, &path)?;
+        if copied > 0 {
+            notes.push(format!(
+                "copied {copied} untracked file{} into the worktree",
+                if copied == 1 { "" } else { "s" }
+            ));
         }
     }
     Ok(LandingReport {
@@ -251,6 +262,87 @@ fn stash_push(repo: &Path) -> Result<Option<String>> {
     git_ok(repo, &["stash", "push", "-u", "-m", "memora continue"])?;
     let output = git_stdout(repo, &["rev-parse", "stash@{0}"])?;
     Ok(Some(String::from_utf8(output)?.trim().to_string()))
+}
+
+fn copy_untracked_into_worktree(repo: &Path, worktree: &Path) -> Result<usize> {
+    let output = git_stdout(repo, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let repo_root = fs::canonicalize(repo).context("canonicalize repository")?;
+    let mut copied = 0;
+    for raw in output.split(|byte| *byte == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        let relative = std::str::from_utf8(raw).context("untracked path is not UTF-8")?;
+        if relative == ".memora" || relative.starts_with(".memora/") {
+            continue;
+        }
+        let relative_path = safe_relative_path(relative)?;
+        let source = repo.join(&relative_path);
+        let meta = fs::symlink_metadata(&source)
+            .with_context(|| format!("stat untracked {}", source.display()))?;
+        let destination = worktree.join(&relative_path);
+        if meta.file_type().is_symlink() {
+            let target = fs::canonicalize(&source)
+                .with_context(|| format!("resolve untracked symlink {relative}"))?;
+            ensure!(
+                target.starts_with(&repo_root),
+                "refusing untracked symlink outside the repository: {relative}"
+            );
+            let target_meta = fs::metadata(&target)?;
+            ensure!(
+                target_meta.is_file(),
+                "refusing untracked symlink that is not a file: {relative}"
+            );
+            copy_file(&target, &destination)?;
+        } else if meta.is_file() {
+            copy_file(&source, &destination)?;
+        } else {
+            continue;
+        }
+        copied += 1;
+    }
+    Ok(copied)
+}
+
+fn safe_relative_path(relative: &str) -> Result<PathBuf> {
+    let path = Path::new(relative);
+    ensure!(
+        !path.is_absolute() && !relative.is_empty(),
+        "untracked path is not allowed"
+    );
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(name) => out.push(name),
+            _ => bail!("untracked path is not allowed"),
+        }
+    }
+    ensure!(!out.as_os_str().is_empty(), "untracked path is not allowed");
+    Ok(out)
+}
+
+fn copy_file(source: &Path, destination: &Path) -> Result<()> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(source, destination)
+        .with_context(|| format!("copy {} -> {}", source.display(), destination.display()))?;
+    Ok(())
+}
+
+fn refuse_symlink(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(
+                !meta.file_type().is_symlink(),
+                "refusing symlink {}",
+                path.display()
+            );
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("stat {}", path.display())),
+    }
 }
 
 fn sanitize_name(name: &str) -> String {
@@ -371,5 +463,74 @@ mod tests {
             "dirty\n"
         );
         assert!(report.stash.is_some());
+    }
+
+    #[test]
+    fn worktree_carries_untracked_files_and_skips_ignored() {
+        let dir = repo();
+        fs::write(dir.path().join(".gitignore"), "ignored.txt\n").unwrap();
+        git(dir.path(), &["add", ".gitignore"]);
+        git(dir.path(), &["commit", "-q", "-m", "ignore"]);
+        fs::write(dir.path().join("notes.txt"), "keep me\n").unwrap();
+        fs::write(dir.path().join("ignored.txt"), "secret local\n").unwrap();
+        let report = land_workspace(
+            dir.path(),
+            &LandingRequest {
+                target: ContinueTarget::Worktree,
+                name: Some("untracked".into()),
+                branch: None,
+                dirty: DirtyPolicy::Fail,
+                include_uncommitted: true,
+            },
+        )
+        .unwrap();
+        let worktree = dir.path().join(".memora/worktrees/untracked");
+        assert_eq!(
+            fs::read_to_string(worktree.join("notes.txt")).unwrap(),
+            "keep me\n"
+        );
+        assert!(!worktree.join("ignored.txt").exists());
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.contains("untracked file"))
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+            "keep me\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_refuses_untracked_symlink_outside_repo() {
+        let dir = repo();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("victim.txt"), "outside\n").unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("victim.txt"),
+            dir.path().join("escape.txt"),
+        )
+        .unwrap();
+        let error = land_workspace(
+            dir.path(),
+            &LandingRequest {
+                target: ContinueTarget::Worktree,
+                name: Some("escape".into()),
+                branch: None,
+                dirty: DirtyPolicy::Fail,
+                include_uncommitted: true,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("outside the repository"),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(outside.path().join("victim.txt")).unwrap(),
+            "outside\n"
+        );
     }
 }

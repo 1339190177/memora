@@ -2,7 +2,7 @@ use crate::jsonl::parse_session;
 use crate::model::{
     SCHEMA, SessionDocument, SessionHeader, SessionItem, SessionItemKind, SessionRole,
 };
-use crate::redact::{redact_json, redact_text};
+use crate::redact::{redact_json, redact_session, redact_text};
 use crate::{MAX_INPUT_BYTES, MAX_ITEMS, MAX_LINE_BYTES};
 use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::Value;
@@ -153,7 +153,7 @@ fn convert_universal(text: &str) -> Result<ConvertReport> {
 
 fn convert_claude(text: &str, options: &ConvertOptions) -> Result<ConvertReport> {
     let mut builder = Builder::new("claude", "claude-code", text, options);
-    for value in records(text)? {
+    for value in take_records(&mut builder, text)? {
         if value.get("isSidechain") == Some(&Value::Bool(true)) {
             continue;
         }
@@ -192,7 +192,7 @@ fn convert_codex(text: &str, options: &ConvertOptions) -> Result<ConvertReport> 
     let mut builder = Builder::new("codex", "codex", text, options);
     let mut saw_response_message = false;
     let mut pending_events = Vec::new();
-    for value in records(text)? {
+    for value in take_records(&mut builder, text)? {
         let ty = value.get("type").and_then(Value::as_str).unwrap_or("");
         let payload = value.get("payload").unwrap_or(&value);
         let timestamp = value
@@ -305,7 +305,7 @@ fn convert_codex(text: &str, options: &ConvertOptions) -> Result<ConvertReport> 
 
 fn convert_cursor(text: &str, options: &ConvertOptions) -> Result<ConvertReport> {
     let mut builder = Builder::new("cursor", "cursor", text, options);
-    for value in records(text)? {
+    for value in take_records(&mut builder, text)? {
         let body = value.get("message").unwrap_or(&value);
         let role = body
             .get("role")
@@ -330,7 +330,7 @@ fn convert_cursor(text: &str, options: &ConvertOptions) -> Result<ConvertReport>
 
 fn convert_pi(text: &str, options: &ConvertOptions) -> Result<ConvertReport> {
     let mut builder = Builder::new("pi", "pi", text, options);
-    for value in records(text)? {
+    for value in take_records(&mut builder, text)? {
         let ty = value.get("type").and_then(Value::as_str).unwrap_or("");
         if ty == "session" {
             if let Some(cwd) = value.get("cwd").and_then(Value::as_str) {
@@ -361,7 +361,7 @@ fn convert_pi(text: &str, options: &ConvertOptions) -> Result<ConvertReport> {
 
 fn convert_omnigent(text: &str, options: &ConvertOptions) -> Result<ConvertReport> {
     let mut builder = Builder::new("omnigent", "omnigent", text, options);
-    for value in records(text)? {
+    for value in take_records(&mut builder, text)? {
         if value.get("record_type").and_then(Value::as_str) == Some("session_meta") {
             builder.header.title = value
                 .get("title")
@@ -411,6 +411,16 @@ fn convert_omnigent(text: &str, options: &ConvertOptions) -> Result<ConvertRepor
                     .to_string(),
                 None,
             ),
+            Some("reasoning") => {
+                let text = text_from_content(
+                    item.get("summary")
+                        .or_else(|| item.get("content"))
+                        .unwrap_or(&Value::Null),
+                );
+                if !text.is_empty() {
+                    builder.reasoning(&text, None);
+                }
+            }
             Some("message") | None => {
                 let role = item
                     .get("role")
@@ -430,7 +440,17 @@ fn convert_omnigent(text: &str, options: &ConvertOptions) -> Result<ConvertRepor
 
 fn convert_orca(text: &str, options: &ConvertOptions) -> Result<ConvertReport> {
     let mut builder = Builder::new("orca", "orca", text, options);
-    for value in records(text)? {
+    let parsed = take_records(&mut builder, text)?;
+    let has_user_frames = parsed.iter().any(|value| {
+        value.get("kind").and_then(Value::as_str) == Some("frame")
+            && value
+                .get("frame")
+                .and_then(|frame| frame.get("type"))
+                .and_then(Value::as_str)
+                == Some("user")
+            && !frame_is_tool_result(value.get("frame").unwrap_or(value))
+    });
+    for value in parsed {
         if value.get("kind").and_then(Value::as_str) == Some("meta") {
             builder.header.native_session_id = value
                 .get("providerSessionId")
@@ -439,7 +459,7 @@ fn convert_orca(text: &str, options: &ConvertOptions) -> Result<ConvertReport> {
             continue;
         }
         if value.get("kind").and_then(Value::as_str) == Some("dispatch") {
-            if let Some(text) = value.get("text").and_then(Value::as_str) {
+            if !has_user_frames && let Some(text) = value.get("text").and_then(Value::as_str) {
                 builder.message(SessionRole::User, text.to_string(), None);
             }
             continue;
@@ -456,11 +476,29 @@ fn convert_orca(text: &str, options: &ConvertOptions) -> Result<ConvertReport> {
     builder.finish(Provider::Orca)
 }
 
+fn frame_is_tool_result(frame: &Value) -> bool {
+    frame
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+        })
+}
+
 fn ingest_orca_frame(builder: &mut Builder, frame: &Value) {
     let ty = frame.get("type").and_then(Value::as_str).unwrap_or("");
     if ty == "assistant" || ty == "user" {
         let body = frame.get("message").unwrap_or(frame);
         ingest_message_body(builder, body, None, ty == "user");
+        return;
+    }
+    if matches!(
+        ty,
+        "stream_event" | "system" | "command_lifecycle" | "result"
+    ) {
         return;
     }
     if let Some(text) = frame.get("result").and_then(Value::as_str) {
@@ -539,6 +577,7 @@ fn ingest_message_body(
                     .get("text")
                     .or_else(|| block.get("thinking"))
                     .and_then(Value::as_str)
+                    && !text.is_empty()
                 {
                     builder.reasoning(text, timestamp.clone());
                 }
@@ -556,8 +595,22 @@ fn ingest_message_body(
     }
 }
 
-fn records(text: &str) -> Result<Vec<Value>> {
-    let mut out = Vec::new();
+struct ParsedRecords {
+    values: Vec<Value>,
+    warnings: Vec<String>,
+}
+
+fn take_records(builder: &mut Builder, text: &str) -> Result<Vec<Value>> {
+    let parsed = records(text)?;
+    for warning in parsed.warnings {
+        builder.warn(&warning);
+    }
+    Ok(parsed.values)
+}
+
+fn records(text: &str) -> Result<ParsedRecords> {
+    let mut values = Vec::new();
+    let mut warnings = Vec::new();
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -568,12 +621,18 @@ fn records(text: &str) -> Result<Vec<Value>> {
             index + 1
         );
         match serde_json::from_str::<Value>(line) {
-            Ok(value) => out.push(value),
-            Err(_) => continue,
+            Ok(value) => values.push(value),
+            Err(_) => warnings.push(format!(
+                "malformed JSONL line {}: skipped invalid JSON",
+                index + 1
+            )),
         }
-        ensure!(out.len() <= MAX_ITEMS * 4, "session exceeds record limit");
+        ensure!(
+            values.len() <= MAX_ITEMS * 4,
+            "session exceeds record limit"
+        );
     }
-    Ok(out)
+    Ok(ParsedRecords { values, warnings })
 }
 
 fn text_from_content(value: &Value) -> String {
@@ -616,6 +675,20 @@ fn finalize(report: &mut ConvertReport, options: &ConvertOptions) {
             .find(|item| item.role == SessionRole::User)
             .and_then(|item| item.text.clone())
             .map(|text| text.chars().take(80).collect());
+    }
+    if redact_session(&mut report.session)
+        && !report
+            .session
+            .header
+            .warnings
+            .iter()
+            .any(|warning| warning == "redacted_secret")
+    {
+        report
+            .session
+            .header
+            .warnings
+            .push("redacted_secret".into());
     }
     report.warnings = report.session.header.warnings.clone();
 }

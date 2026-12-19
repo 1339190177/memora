@@ -15,7 +15,10 @@ pub use convert::{
     ConvertOptions, ConvertReport, Provider, convert_path, convert_text, detect_provider,
 };
 pub use export::{ExportTarget, export_session, render_brief};
-pub use jsonl::{parse_session, read_session, write_session};
+pub use jsonl::{
+    MAX_SESSION_ID_LEN, parse_session, read_session, refuse_symlinked_project_path,
+    validate_session_id, write_project_bytes, write_session, write_session_in_project,
+};
 pub use model::{
     SCHEMA, SessionDocument, SessionHeader, SessionItem, SessionItemKind, SessionRole, WorkspaceRef,
 };
