@@ -1,6 +1,7 @@
 //! Read-only task context across memory, optional code search, and decision ranking.
 //! No workspace discovery or model lifecycle.
 mod context;
+mod pack;
 #[cfg(feature = "local-model")]
 pub mod rerank;
 pub mod retrieval;
@@ -8,6 +9,7 @@ pub mod session;
 use anyhow::{Result, ensure};
 pub use context::Context;
 use memora_memory::{Memory, State};
+pub use pack::{ContextPack, PackRequest};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::HashMap;

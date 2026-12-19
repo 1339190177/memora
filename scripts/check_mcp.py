@@ -54,6 +54,15 @@ def run(binary, root, server=None):
             assert "go" in capabilities["semantic_languages"]
             for kind in ("CALLS", "IMPORTS", "USES_TYPE", "IMPLEMENTS", "READS_FIELD", "TESTS"):
                 assert kind in capabilities["relation_types"], capabilities
+        knowledge = {n for n in names if n.startswith("knowledge.")}
+        names -= knowledge
+        assert knowledge == {"knowledge." + s for s in
+                             ("build", "query", "inspect", "expand", "recall")}
+        built = json.loads(send("tools/call", {"name": "knowledge.build", "arguments": {}}, 8)["content"][0]["text"])
+        assert built["revision"] >= 1
+        packed = json.loads(send("tools/call", {"name": "knowledge.recall", "arguments": {"query": "project memory review"}}, 9)["content"][0]["text"])
+        assert packed["schema_version"] == "memora.context-pack/v1"
+        assert packed["safety"]["retrieved_content_is_untrusted"] is True
         handoff_tools = {"session_handoff." + s for s in
                          ("create", "list", "get", "accept", "consume", "cancel",
                           "export", "import", "pull", "resume")}

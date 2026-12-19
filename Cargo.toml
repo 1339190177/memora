@@ -3,6 +3,7 @@ members = [
     "crates/memory",
     "crates/context",
     "crates/code",
+    "crates/knowledge",
     "crates/decision",
     "crates/storage",
     "crates/model",
@@ -41,6 +42,7 @@ required-features = ["cli"]
 ureq = { version="3.5", default-features=false, features=["json","rustls"], optional=true }
 memora-decision = { path = "crates/decision", optional=true }
 memora-memory = { path = "crates/memory" }
+memora-knowledge = { path = "crates/knowledge" }
 memora-context = { path = "crates/context" }
 memora-storage = { path = "crates/storage" }
 memora-handoff = { path = "crates/handoff" }

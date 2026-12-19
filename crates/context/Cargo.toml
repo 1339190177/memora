@@ -14,6 +14,7 @@ local-model = ["memora-code?/local-model", "memora-memory/local-model", "dep:mem
 memora-decision = {path = "../decision", optional = true}
 memora-code = { path = "../code", optional = true }
 memora-memory = { path = "../memory" }
+memora-knowledge = { path = "../knowledge" }
 memora-model = { path = "../model", optional = true }
 anyhow = "1"
 blake3 = "1"
