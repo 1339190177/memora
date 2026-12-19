@@ -273,7 +273,9 @@ fn fingerprint(node: Node, src: &str, name: &str) -> (String, String) {
         let rel_from = from.saturating_sub(start);
         let rel_to = to.saturating_sub(start);
         if rel_to <= masked.len() && masked.get(rel_from..rel_to) == Some(name) {
-            masked.replace_range(rel_from..rel_to, "_");
+            // A sentinel that cannot appear as a source identifier, so a body
+            // edit that replaces a self-call with `_` still changes the hash.
+            masked.replace_range(rel_from..rel_to, "\u{1e}");
         }
     }
     (

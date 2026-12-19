@@ -121,6 +121,15 @@ fn rust_fixture_suite_is_exact() -> Result<()> {
     )?;
     assert_exact(&multiline, &[("signature_changed", "function", "greet")]);
 
+    let self_call_to_underscore = diff_sources(
+        &[("app.js", "function f() {\n  return f();\n}\n")],
+        &[("app.js", "function f() {\n  return _();\n}\n")],
+    )?;
+    assert_exact(
+        &self_call_to_underscore,
+        &[("body_changed", "function", "f")],
+    );
+
     let recursive = diff_sources(
         &[(
             "lib.rs",
