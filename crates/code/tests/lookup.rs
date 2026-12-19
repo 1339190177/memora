@@ -292,3 +292,52 @@ fn prose_can_reach_past_repeated_definitions_without_bypassing_freshness() -> Re
     assert!(h.iter().all(|x| x.0 == "a.rs"));
     Ok(())
 }
+
+#[test]
+fn report_retrieves_late_diagnostic_and_named_module_past_the_token_budget() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("delivery.rs"), "fn acknowledge() {}\n")?;
+    fs::write(root.join("queue.rs"), "fn recover_offset() {}\n")?;
+    fs::write(root.join("debug.rs"), "fn record_status() {}\n")?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let query = format!(
+        "Delivery stalls while draining\n{}\nReadError: recover offset",
+        "record status ".repeat(100)
+    );
+    let h = hits(&index, &query)?;
+    assert!(h.iter().any(|h| h.0 == "delivery.rs"));
+    assert!(h.iter().any(|h| h.0 == "queue.rs"));
+    assert!(h.iter().any(|h| h.0 == "debug.rs"));
+    Ok(())
+}
+
+#[test]
+fn paths_inside_a_patch_do_not_monopolize_the_report() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let src = (0..60)
+        .map(|i| format!("fn dispatch_event_{i}() {{}}\n"))
+        .collect::<String>();
+    fs::write(root.join("example.rs"), src)?;
+    fs::write(root.join("handlers.rs"), "fn dispatch_event() {}\n")?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let report = format!(
+        "Handlers fail to dispatch an event\n{}\n--- example.rs\n+++ example.rs",
+        "dispatch event ".repeat(44)
+    );
+    let h = hits(&index, &report)?;
+    assert!(h.iter().take(5).any(|h| h.0 == "handlers.rs"));
+    assert!(h.iter().take(5).any(|h| h.0 == "example.rs"));
+    let explicit = format!("Find dispatch in example.rs\n{report}");
+    assert_eq!(hits(&index, &explicit)?[0].0, "example.rs");
+    Ok(())
+}

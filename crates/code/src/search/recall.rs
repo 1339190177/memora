@@ -251,16 +251,24 @@ impl CodeIndex<'_> {
                     (path=?2 OR (instr(?2,'/')=0 AND substr(path,-length(?2)-1)='/'||?2))
                 HAVING count(*)=1)",
         )?;
+        let heading = super::focus::Focus::split(task).map(|(title, _)| title);
         for path in task
             .split(|c: char| han(c) || !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/'))
             .map(|s| s.trim_start_matches("./").trim_end_matches('.'))
             .filter(|s| crate::parse::grammar(std::path::Path::new(s)).is_some())
             .take(4)
         {
+            // Paths buried in a patch or traceback support existing evidence.
+            // They must not nominate every definition or disable file diversity.
+            let incidental = heading.is_some_and(|title| !title.contains(path));
             let mut rows = lookup.query(params![self.project, path])?;
             while let Some(r) = rows.next()? {
-                let c = scores.entry(r.get(0)?).or_default();
-                c.named = true;
+                let id = r.get::<_, i64>(0)?;
+                if !incidental {
+                    scores.entry(id).or_default().named = true;
+                } else if let Some(c) = scores.get_mut(&id) {
+                    c.focus = c.focus.max(0.5);
+                }
             }
         }
         Ok(())
@@ -311,6 +319,7 @@ impl CodeIndex<'_> {
             c.score = if c.exact { 10. } else { 0. }
                 + c.boost * 2.5
                 + 0.85 * c.literal as f32
+                + c.focus
                 + c.purpose
                 + c.identifier_score
                 + if c.site { 0.8 } else { 0. }
