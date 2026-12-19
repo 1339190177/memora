@@ -27,7 +27,7 @@ impl MemoraService {
     pub fn work_handoff_get(&self, handoff_id: &str, now: i64) -> Result<WorkHandoffView> {
         let mut view = self.work_store()?.get(handoff_id, now)?;
         if let Some(pack_id) = view.handoff.context_pack_id.clone() {
-            view.freshness = Some(self.live_pack_freshness(&pack_id, now)?);
+            view.freshness = Some(self.pack_status(&pack_id, now)?.0);
         }
         Ok(view)
     }
@@ -65,7 +65,12 @@ impl MemoraService {
         let mut page = self
             .work_store()?
             .context(handoff_id, section, cursor, max_bytes, now)?;
-        page.freshness = self.live_pack_freshness(&page.context_pack_id, now)?;
+        let (freshness, invalid_domain) = self.pack_status(&page.context_pack_id, now)?;
+        if invalid_domain && matches!(page.section.as_str(), "all" | "domain_context" | "evidence")
+        {
+            anyhow::bail!("stale_domain: refresh the handoff before reading superseded knowledge");
+        }
+        page.freshness = freshness;
         Ok(page)
     }
 
@@ -192,11 +197,11 @@ impl MemoraService {
         self.work_store()?.recover(actor, handoff_id, now)
     }
 
-    fn live_pack_freshness(
+    fn pack_status(
         &self,
         pack_id: &str,
         now: i64,
-    ) -> Result<memora_handoff::PackFreshness> {
+    ) -> Result<(memora_handoff::PackFreshness, bool)> {
         let (revision_json, stored): (String, String) = self.store.connection().query_row(
             "SELECT revision_json, freshness FROM handoff_context_pack WHERE project=?1 AND id=?2",
             rusqlite::params![self.store.project(), pack_id],
@@ -204,10 +209,30 @@ impl MemoraService {
         )?;
         let stored = memora_handoff::PackFreshness::parse(&stored)?;
         let revision: memora_handoff::PackRevision = serde_json::from_str(&revision_json)?;
+        if revision
+            .knowledge_revision
+            .as_deref()
+            .is_some_and(|v| v.starts_with("knowledge:"))
+        {
+            // Preserve the immutable snapshot. Revalidate its selected support,
+            // including working bytes which can change without a new commit.
+            let knowledge = self.knowledge()?;
+            let pack = self.work_store()?.pack(pack_id)?;
+            for item in pack.content.domain_context {
+                if let Some(id) = item["id"].as_str()
+                    && !knowledge.node_at(id, now)?.is_some_and(|n| {
+                        n.provenance.review_state.eligible()
+                            && Some(n.digest.as_str()) == item["digest"].as_str()
+                    })
+                {
+                    return Ok((memora_handoff::PackFreshness::Stale, true));
+                }
+            }
+        }
         if let Some(watermark) = revision.memory_watermark {
             let current = self.current_memory_watermark(now)?;
             if current != watermark {
-                return Ok(memora_handoff::PackFreshness::Stale);
+                return Ok((memora_handoff::PackFreshness::Stale, false));
             }
         }
         if let Some(head) = revision.base_commit
@@ -215,9 +240,9 @@ impl MemoraService {
                 memora_handoff::detect_head(std::path::Path::new(self.store.project()))
             && local != head
         {
-            return Ok(memora_handoff::PackFreshness::Stale);
+            return Ok((memora_handoff::PackFreshness::Stale, false));
         }
-        Ok(stored)
+        Ok((stored, false))
     }
 
     fn resolve_prepare_request(&self, request: &PrepareRequest) -> Result<PrepareRequest> {
@@ -362,10 +387,7 @@ fn context_request_from_pack(
 ) -> memora_handoff::ContextRequestInput {
     if let Ok(saved) =
         serde_json::from_value::<memora_handoff::ContextRequestInput>(content.retrieval.clone())
-        && (saved.query.is_some()
-            || !saved.files.is_empty()
-            || !saved.symbols.is_empty()
-            || saved.include_sessions)
+        && content.retrieval.get("include_domain").is_some()
     {
         return memora_handoff::ContextRequestInput {
             include_code: code_enabled && saved.include_code,

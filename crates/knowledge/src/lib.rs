@@ -1,6 +1,9 @@
 //! Domain IR, provenance-bearing relations, deterministic extraction, and typed graph expansion.
 //! Claims stay out of the memory table. Query assembly lives in `memora-context`.
 
+mod discovery;
+pub mod inference;
+pub use discovery::{Candidate, Fact, Operation, operations};
 mod domain;
 mod extract;
 mod graph;
@@ -8,7 +11,7 @@ mod store;
 
 pub use domain::*;
 pub use extract::build;
-pub use graph::{Direction, Expansion, QueryMode, expand, templates};
+pub use graph::{Direction, Expansion, QueryMode, expand, expand_filtered, templates};
 pub use store::{KnowledgeStore, ensure_schema};
 
 use anyhow::Result;

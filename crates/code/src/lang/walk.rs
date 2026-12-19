@@ -60,6 +60,7 @@ pub fn extract(
                     let docs = docs_before(node, src);
                     let (signature, body_hash) = fingerprint(node, def.name_node, src, &def.name);
                     symbols.push(Symbol {
+                        facts: vec![],
                         http: Default::default(),
                         is_test: semantic::is_test_name(spec.family, &def.name, node, src),
                         name: def.name,

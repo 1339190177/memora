@@ -1,3 +1,4 @@
+mod facts;
 mod http;
 mod types;
 use crate::graph::Site;
@@ -12,6 +13,8 @@ pub fn grammar(path: &Path) -> Option<Language> {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Symbol {
+    #[serde(default)]
+    pub(crate) facts: Vec<facts::Fact>,
     pub name: String,
     pub qualified: String,
     pub kind: String,
@@ -265,6 +268,11 @@ fn extract_with(
             };
             let (signature, body_hash) = fingerprint(node, src, name);
             symbols.push(Symbol {
+                facts: if with_chunks && family == Family::Rust && node.kind() == "function_item" {
+                    facts::collect(node, src, is_test)
+                } else {
+                    Vec::new()
+                },
                 http: Default::default(),
                 is_test,
                 name: name.into(),

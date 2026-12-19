@@ -4,7 +4,52 @@
 
 它只传递接手任务所需的工作上下文，包括目标、摘要、决策、待办、阻塞、项目相对文件、artifact 引用和 Git 边界。凭据、环境变量、MCP 配置、原始系统提示词和完整 transcript 必须留在源运行时或受控的历史服务中。
 
-## 生命周期
+## 从工作交接代码提取领域规则
+
+接手人报告 `blocked` 后，原任务还开放吗？可以从 [WorkStore::complete](src/work.rs) 核对交接状态、版本与租约检查、事务写入和完成事件。[通用提取器](../knowledge/README.md) 从索引读取操作事实。下面的业务含义是审核时要检验的假设。
+
+| 模式 | 审核时核对的依据 |
+|---|---|
+| `event` | 交接表更新后记录 `work_item_closed=false`。这是事件字段，不能单独证明所有工作项状态都不变。检查同事务的其他写入和调用的辅助函数 |
+| `guarded_write` | 版本和租约持有者检查，以及条件更新中的谓词 |
+| `branch_check` | 在 `refresh` 中核对两个互斥分支。已领取时检查租约，其他允许刷新的状态检查操作者 |
+
+在 Memora 仓库根目录运行以下命令。默认构建的 CLI 会先刷新 Git 跟踪文件的代码索引。MCP 的 `knowledge.build` 只有开启 `--code` 才会刷新代码索引。
+
+```sh
+memora knowledge build
+memora knowledge query 'WorkStore::complete' --candidates
+memora knowledge inspect <候选ID>
+```
+
+核对 `source`、`evidence`、关联和摘要后，本地审核人用 `memora knowledge review <候选ID> approve` 采纳，或用 `reject` 拒绝。已采纳的规则可用 `revoke` 撤回，拒绝或撤回后可用 `reopen` 重新进入待审。每次动作记录审核人、时间和目标摘要。测试关联需要单独审核，只表示存在对应测试，无法证明本轮运行结果。
+
+MCP 没有审核工具。候选可通过 `knowledge.query` 的 `include_candidates` 显式查看。日常使用 `knowledge.recall` 查询，或在 `handoff.prepare` 中传入以下请求，再用 `handoff.context` 读取 `domain_context` 和 `evidence`。
+
+```json
+{
+  "work_item": {"title": "检查阻塞结果", "goal": "确认接手后的任务状态"},
+  "reason": "review",
+  "context_request": {
+    "query": "WorkStore::complete 的 work_item_closed 如何记录？",
+    "include_domain": true,
+    "include_memory": false
+  }
+}
+```
+
+代码规则只在本地审核通过且证据仍有效时进入上述两条召回路径，不写入个人记忆。原有文档可以独立命中，`declared` 表示设计声明。判断现行实现时，查找带 `claim:` 来源、审核结果和代码位置的规则。
+
+每次审核和读取都核对实现文件的内容摘要。即使没有提交或重建，修改、删除文件或撤回采纳也会让旧规则退出召回。旧快照保持不变，`handoff.get` 显示 `stale`，读取受影响的正文会返回 `stale_domain`。用当前版本执行 `handoff.refresh` 生成新包。再次构建后，通过旧 ID 仍能检查审核历史，变更后的候选需重新审核。按文件校验会让同一文件的无关编辑触发重审，当前也不跟踪跨文件的间接副作用。
+
+可在临时 Git 项目和独立数据库里复测整条路径，脚本会自动模拟本地审核、撤回和源码变更。
+
+```sh
+cargo build --locked --bin memora
+python3 scripts/check_handoff_rules.py
+```
+
+## 会话搬运的生命周期
 
 ```text
 open -> accepted -> consumed

@@ -608,7 +608,13 @@ impl Server {
         description = "Extract Domain IR from this project's docs, crates, approved memories, and indexed symbols. Heuristic relations stay pending."
     )]
     fn knowledge_build(&self) -> Reply {
-        self.call(|db| db.knowledge_build(now()))
+        self.call(|db| {
+            if self.code.is_some() {
+                db.knowledge_build(now())
+            } else {
+                crate::knowledge::build(&db.knowledge()?, now())
+            }
+        })
     }
 
     #[tool(
@@ -658,8 +664,14 @@ impl Server {
         request.budget = p.budget;
         request.files = p.files;
         request.symbols = p.symbols;
-        request.include_candidates = p.include_candidates;
-        self.call(|db| db.context_pack(&request, now()))
+        request.include_code = self.code.is_some();
+        self.call(|db| {
+            ensure!(
+                !p.include_candidates,
+                "knowledge.recall only returns approved knowledge. Use knowledge.query for candidate inspection."
+            );
+            db.context_pack(&request, now())
+        })
     }
 
     #[tool(

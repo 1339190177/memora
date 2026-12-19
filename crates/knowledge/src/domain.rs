@@ -309,6 +309,12 @@ pub struct Node {
     pub updated_at: i64,
 }
 
+impl Node {
+    pub fn is_code_claim(&self) -> bool {
+        self.provenance.source.starts_with("claim:")
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Relation {
     pub id: String,
@@ -347,6 +353,7 @@ pub struct Inspection {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReviewEvent {
+    pub target_digest: Option<String>,
     pub at: i64,
     pub actor: String,
     pub action: String,

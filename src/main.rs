@@ -330,6 +330,22 @@ enum Command {
 
 #[derive(Subcommand)]
 enum KnowledgeCmd {
+    /// Preview indexed Rust operation facts and domain candidates. Only --stage writes model proposals.
+    Discover {
+        /// Project-relative directory or file. Defaults to the whole project.
+        #[arg(long, default_value = "")]
+        scope: String,
+        /// Opt into local model inference over extracted facts only.
+        #[arg(long)]
+        llm_port: Option<u16>,
+        #[arg(long, requires = "llm_port", default_value = "")]
+        model: String,
+        /// Maximum model calls. Static output always covers the entire scope.
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+        #[arg(long, requires = "llm_port")]
+        stage: bool,
+    },
     /// Extract Domain IR from docs, crates, memories, and indexed symbols.
     Build,
     /// Search eligible Domain IR nodes.
@@ -788,6 +804,13 @@ fn main() -> Result<()> {
         Command::Reindex => service.reindex(),
         Command::Mcp { agent, code } => mcp::serve_with_code(service.into(), agent, code),
         Command::Knowledge { command } => match command {
+            KnowledgeCmd::Discover {
+                scope,
+                llm_port,
+                model,
+                limit,
+                stage,
+            } => output(service.knowledge_discover(&scope, llm_port, &model, limit, stage, t)?),
             KnowledgeCmd::Build => output(service.knowledge_build(t)?),
             KnowledgeCmd::Query {
                 query,

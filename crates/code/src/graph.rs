@@ -474,7 +474,9 @@ pub(crate) fn link_scope(
         }
         let target = link.map(|l| l.0);
         let basis = link.map(|l| {
-            if matches!(
+            if inference == Some("closure_parameter") {
+                "closure_parameter"
+            } else if matches!(
                 l.1,
                 "go_import" | "go_package" | "trait_dispatch" | "imported_impl" | "explicit_import"
             ) {

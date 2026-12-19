@@ -31,6 +31,30 @@ pub fn expand(
     include_ineligible: bool,
     now: i64,
 ) -> Result<Expansion> {
+    expand_filtered(
+        store,
+        seeds,
+        kinds,
+        direction,
+        hops,
+        include_ineligible,
+        now,
+        |_| true,
+    )
+}
+
+/// Apply source visibility before traversal, including intermediate nodes.
+#[allow(clippy::too_many_arguments)]
+pub fn expand_filtered(
+    store: &KnowledgeStore<'_>,
+    seeds: &[String],
+    kinds: &[RelationKind],
+    direction: Direction,
+    hops: usize,
+    include_ineligible: bool,
+    now: i64,
+    visible: impl Fn(&Node) -> bool,
+) -> Result<Expansion> {
     ensure!(hops <= MAX_HOPS, "semantic expansion is limited to 3 hops");
     let hops = hops.max(1);
     let mut seen_nodes = BTreeSet::new();
@@ -42,6 +66,7 @@ pub fn expand(
 
     for seed in seeds.iter().take(MAX_SEEDS) {
         if let Some(node) = store.node_at(seed, now)?
+            && visible(&node)
             && eligible_node(&node, include_ineligible)
             && seen_nodes.insert(node.id.clone())
         {
@@ -78,7 +103,7 @@ pub fn expand(
                 continue;
             };
             // Ineligible nodes cannot act as hidden bridges.
-            if !eligible_node(&next, include_ineligible) {
+            if !visible(&next) || !eligible_node(&next, include_ineligible) {
                 continue;
             }
             if seen_rels.insert(edge.id.clone()) {
