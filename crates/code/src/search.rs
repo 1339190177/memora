@@ -6,6 +6,7 @@ mod first;
 #[cfg(feature = "local-model")]
 mod frontier;
 mod importers;
+mod language;
 mod literal;
 #[cfg(feature = "local-model")]
 mod matrix;
@@ -432,9 +433,7 @@ impl CodeIndex<'_> {
         while let Some(r) = rows.next()? {
             let name = r.get_ref(1)?.as_str()?.to_ascii_lowercase();
             let c = scores.entry(r.get(0)?).or_default();
-            if self.modules {
-                *counts.entry(name.clone()).or_insert(0usize) += 1;
-            }
+            *counts.entry(name.clone()).or_insert(0usize) += 1;
             c.identifier = Some(name);
             c.identifier_score = 1.25;
         }
@@ -469,7 +468,11 @@ impl CodeIndex<'_> {
             if c.identifier_score == 1.25
                 && let Some(n) = c.identifier.as_ref().and_then(|s| counts.get(s))
             {
-                c.identifier_score /= (*n as f32).sqrt();
+                if self.modules {
+                    c.identifier_score /= (*n as f32).sqrt();
+                } else if *n == 1 {
+                    c.identifier_score += 0.5;
+                }
             }
         }
         Ok(())
@@ -759,6 +762,12 @@ impl CodeIndex<'_> {
         }
         timer.lap("search.routing", ranks.len());
         self.fuse(task, &mut scores, &ranks, precise, confidence)?;
+        let prose = (!literal::identifier(task) || task.chars().any(han))
+            && hints.is_empty()
+            && !scores.values().any(|c| c.exact);
+        if prose {
+            self.support_enclosing_functions(&mut scores)?;
+        }
         timer.lap("search.fusion", scores.len());
         if self.expand {
             self.expand_calls(&mut scores, &mut verified, intent)?;

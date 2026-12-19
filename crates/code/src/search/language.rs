@@ -1,0 +1,79 @@
+//! Disambiguate mixed-language results using explicit scope and lexical ownership.
+use super::{CodeIndex, Scores, han};
+use anyhow::Result;
+use std::{collections::HashMap, path::Path};
+
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub(super) enum Language {
+    Rust,
+    Go,
+    JavaScript,
+    TypeScript,
+    Python,
+}
+
+impl Language {
+    pub(super) fn file(path: &str) -> Self {
+        match Path::new(path).extension().and_then(|e| e.to_str()) {
+            Some("rs") => Self::Rust,
+            Some("py") => Self::Python,
+            Some("go") => Self::Go,
+            Some("ts" | "tsx" | "mts" | "cts") => Self::TypeScript,
+            _ => Self::JavaScript,
+        }
+    }
+
+    pub(super) fn request(task: &str) -> Option<Self> {
+        let mut selected = None;
+        for token in task.split(|c: char| han(c) || !c.is_alphanumeric() && c != '_') {
+            let language = match token.to_ascii_lowercase().as_str() {
+                "rust" => Self::Rust,
+                "golang" => Self::Go,
+                "go" if token == "Go" => Self::Go,
+                "python" => Self::Python,
+                "javascript" | "jsx" => Self::JavaScript,
+                "typescript" | "tsx" => Self::TypeScript,
+                _ => continue,
+            };
+            if selected.is_some_and(|old| old != language) {
+                return None;
+            }
+            selected = Some(language);
+        }
+        selected
+    }
+}
+
+impl CodeIndex<'_> {
+    // Two independent nested methods pointing to the same enclosing function
+    // are evidence for its implementation. Require actual source containment,
+    // not just a matching type name elsewhere in the project.
+    pub(super) fn support_enclosing_functions(&self, scores: &mut Scores) -> Result<()> {
+        let mut seeds = scores
+            .iter()
+            .filter(|(_, c)| c.score > 0.)
+            .map(|(&id, c)| (id, c.score))
+            .collect::<Vec<_>>();
+        seeds.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut parents = HashMap::<i64, (usize, f32)>::new();
+        let mut query = self.db.prepare_cached(
+            "SELECT p.id FROM code_symbol s JOIN code_symbol p ON p.file=s.file
+             WHERE s.id=? AND p.kind='function' AND s.qualified=p.qualified||'::'||s.name
+             AND p.first_line<=s.first_line AND p.last_line>=s.last_line",
+        )?;
+        for (id, score) in seeds.into_iter().take(12) {
+            for parent in query.query_map([id], |r| r.get::<_, i64>(0))? {
+                let entry = parents.entry(parent?).or_default();
+                entry.0 += 1;
+                entry.1 = entry.1.max(score);
+            }
+        }
+        for (id, (count, best)) in parents {
+            if count >= 2 {
+                let c = scores.entry(id).or_default();
+                c.score = c.score.max(0.85 * best);
+            }
+        }
+        Ok(())
+    }
+}

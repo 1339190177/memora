@@ -1106,6 +1106,7 @@ fn mixed_query_finds_folded_identifiers_but_respects_live_visibility() -> Result
     index.refresh()?;
     let lookup = || index.search("谁调用 publishnotice", 4, false, &[]);
     let result = lookup()?;
+    assert_eq!(result.hits[0].location.name, "PublishNotice");
     assert!(
         result
             .hits
@@ -1115,5 +1116,61 @@ fn mixed_query_finds_folded_identifiers_but_respects_live_visibility() -> Result
     );
     fs::write(root.join(".gitignore"), "event.rs\n")?;
     assert!(lookup()?.hits.iter().all(|h| h.location.path != "event.rs"));
+    Ok(())
+}
+
+#[test]
+fn prose_prefers_the_requested_language_across_duplicate_definitions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("bridge.rs"), "fn ParseEnvelope() {}")?;
+    fs::write(
+        root.join("bridge.go"),
+        "package bridge\nfunc ParseEnvelope() {}",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    for (lang, ext) in [("Rust", "rs"), ("Go", "go")] {
+        let results = index.search(&format!("{lang} 中如何实现 ParseEnvelope"), 5, false, &[])?;
+        assert_eq!(results.hits[0].location.path, format!("bridge.{ext}"));
+        assert!(
+            results
+                .hits
+                .iter()
+                .any(|h| h.location.path != results.hits[0].location.path)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn translated_limits_prefer_the_passage_with_matching_context() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("parser.go"),
+        "package parser\nconst ArchiveSize = 8 * 1024 * 1024\n",
+    )?;
+    fs::write(
+        root.join("transport.ts"),
+        "function send() { if (packet.length > 8 * 1024 * 1024) flushBuffer(); }",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    for size in ["8MB", "8 MB", "8 MiB"] {
+        let q = format!("Which packet buffer is limited to {size}?");
+        assert_eq!(
+            index.search(&q, 3, false, &[])?.hits[0].location.name,
+            "send"
+        );
+    }
     Ok(())
 }
