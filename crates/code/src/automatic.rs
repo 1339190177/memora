@@ -279,62 +279,22 @@ impl AutoQueue<'_> {
         if helper && matches!(priority, Priority::Demand | Priority::Changed) {
             return Ok(None);
         }
-        let limit = limit.clamp(1, 32);
         let mut items = Vec::new();
         let mut size = 0;
-        // Interactive edits keep arrival order. Other priorities pack a short
-        // window so one long summary cannot stall later short inputs.
-        let pack = !matches!(priority, Priority::Demand | Priority::Changed);
-        if pack {
-            let mut window = Vec::new();
-            while window.len() < 64 {
-                match pending.front() {
-                    Some(w) if w.priority == priority => window.push(pending.pop_front().unwrap()),
-                    _ => break,
-                }
+        while let Some(w) = pending.front() {
+            if w.priority != priority || items.len() >= limit.clamp(1, 32) {
+                break;
             }
-            let mut deferred = VecDeque::new();
-            for w in window {
-                if items.len() >= limit {
-                    deferred.push_back(w);
-                    continue;
-                }
-                let text = w.kind.input(self.db, self.project, w.row)?;
-                if helper && text.len() > 1024 {
-                    deferred.push_back(w);
-                    continue;
-                }
-                if size + text.len() > bytes && !items.is_empty() {
-                    deferred.push_back(w);
-                    continue;
-                }
-                size += text.len();
-                items.push(Item {
-                    key: w.kind.key(&ns, &text),
-                    text,
-                    work: w,
-                });
+            let text = w.kind.input(self.db, self.project, w.row)?;
+            if (size + text.len() > bytes && !items.is_empty()) || (helper && text.len() > 1024) {
+                break;
             }
-            for w in deferred.into_iter().rev() {
-                pending.push_front(w);
-            }
-        } else {
-            while let Some(w) = pending.front() {
-                if w.priority != priority || items.len() >= limit {
-                    break;
-                }
-                let text = w.kind.input(self.db, self.project, w.row)?;
-                if (size + text.len() > bytes && !items.is_empty()) || (helper && text.len() > 1024)
-                {
-                    break;
-                }
-                size += text.len();
-                items.push(Item {
-                    key: w.kind.key(&ns, &text),
-                    text,
-                    work: pending.pop_front().unwrap(),
-                });
-            }
+            size += text.len();
+            items.push(Item {
+                key: w.kind.key(&ns, &text),
+                text,
+                work: pending.pop_front().unwrap(),
+            });
         }
         if let Some(batch) = (!items.is_empty()).then_some(Batch(items)) {
             timer.record(

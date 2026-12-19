@@ -37,7 +37,13 @@ pub(crate) enum ExpandPlan {
     SkipLate,
 }
 
-pub(crate) fn plan(now: Instant, until: Instant) -> ExpandPlan {
+pub(crate) fn plan(now: Instant, until: Instant, received: bool) -> ExpandPlan {
+    // A translation that is already in hand is used for expansion. The
+    // remaining-time floor only decides whether to keep waiting, never
+    // whether to throw away a completed translation.
+    if received {
+        return ExpandPlan::Run;
+    }
     match until.checked_duration_since(now) {
         Some(left) if left >= EXPAND_FLOOR => ExpandPlan::Run,
         Some(left) if left.is_zero() => ExpandPlan::SkipLate,
@@ -217,20 +223,48 @@ mod tests {
     fn remaining_budget_starts_expansion_only_when_a_lexical_pass_can_finish() {
         let start = Instant::now();
         let until = start + BUDGET;
-        assert_eq!(plan(start, until), ExpandPlan::Run);
+        assert_eq!(plan(start, until, false), ExpandPlan::Run);
         assert_eq!(
-            plan(until - Duration::from_millis(25), until),
+            plan(until - Duration::from_millis(25), until, false),
             ExpandPlan::Run
         );
         assert_eq!(
-            plan(until - Duration::from_millis(24), until),
+            plan(until - Duration::from_millis(24), until, false),
             ExpandPlan::SkipBudget
         );
-        assert_eq!(plan(until, until), ExpandPlan::SkipLate);
+        assert_eq!(plan(until, until, false), ExpandPlan::SkipLate);
         assert_eq!(
-            plan(until + Duration::from_millis(1), until),
+            plan(until + Duration::from_millis(1), until, false),
             ExpandPlan::SkipLate
         );
+    }
+
+    #[test]
+    fn received_translation_is_kept_near_or_past_the_soft_deadline() {
+        let (reply, message) = mpsc::channel();
+        reply.send("open file".into()).unwrap();
+        let until = Instant::now() + Duration::from_millis(10);
+        let ticket = Ticket { until, message };
+        let text = Translator::receive(ticket).expect("near-deadline translation");
+        assert_eq!(text, "open file");
+        assert_eq!(
+            plan(Instant::now(), until, true),
+            ExpandPlan::Run,
+            "a translation that arrived with less than 25 ms remaining must still expand"
+        );
+
+        let (reply, message) = mpsc::channel();
+        reply.send("read snapshot".into()).unwrap();
+        let until = Instant::now() - Duration::from_millis(5);
+        let ticket = Ticket { until, message };
+        let text = Translator::receive(ticket).expect("late translation");
+        assert_eq!(text, "read snapshot");
+        assert_eq!(
+            plan(Instant::now(), until, true),
+            ExpandPlan::Run,
+            "a translation that arrived after the 300 ms deadline must still expand"
+        );
+        assert_eq!(plan(Instant::now(), until, false), ExpandPlan::SkipLate);
     }
 
     #[test]

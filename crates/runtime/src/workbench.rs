@@ -659,14 +659,13 @@ impl Workbench {
                 timer.record("query.expand.skip", "untranslated", 1, 0);
                 return Ok(json!({"expanded":false}));
             };
-            match indexing::translate::plan(std::time::Instant::now(), until) {
+            // finish() already waited only until the adoption deadline. A
+            // translation that is in hand is expanded even if it arrived near
+            // or just after that deadline.
+            match indexing::translate::plan(std::time::Instant::now(), until, true) {
                 indexing::translate::ExpandPlan::Run => {}
-                indexing::translate::ExpandPlan::SkipBudget => {
-                    let mut timer = memora_context::code::IndexTimer::start();
-                    timer.record("query.expand.skip", "budget", 1, 0);
-                    return Ok(json!({"expanded":false}));
-                }
-                indexing::translate::ExpandPlan::SkipLate => {
+                indexing::translate::ExpandPlan::SkipBudget
+                | indexing::translate::ExpandPlan::SkipLate => {
                     let mut timer = memora_context::code::IndexTimer::start();
                     timer.record("query.expand.skip", "late", 1, 0);
                     return Ok(json!({"expanded":false}));

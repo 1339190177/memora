@@ -146,8 +146,54 @@ def cli_query(binary, home, db, project, query, n=10):
     }
 
 
-def definition_sql(scoped: bool) -> str:
-    if scoped:
+def lookup_kind(db, project: str) -> str:
+    # Mirror crates/code/src/postings.rs document_lookup(): a tree that still
+    # owns every document uses rowid lookup; shared projections use the
+    # project-scoped index; a legacy database stays on the mapped join.
+    has_project = db.execute(
+        "SELECT 1 FROM pragma_table_info('code_symbol') WHERE name='project'"
+    ).fetchone()
+    if has_project:
+        foreign_symbols = db.execute(
+            "SELECT 1 FROM code_symbol WHERE project=? AND fts IS NOT NULL LIMIT 1",
+            (project,),
+        ).fetchone()
+        foreign_chunks = db.execute(
+            "SELECT 1 FROM code_chunk WHERE project=? AND fts IS NOT NULL LIMIT 1",
+            (project,),
+        ).fetchone()
+        if not foreign_symbols and not foreign_chunks:
+            return "local"
+        return "scoped"
+    has_fts = db.execute(
+        "SELECT 1 FROM pragma_table_info('code_symbol') WHERE name='fts'"
+    ).fetchone()
+    if not has_fts:
+        return "local"
+    foreign_symbols = db.execute(
+        """SELECT 1 FROM code_symbol s JOIN code_file f ON f.id=s.file
+           WHERE f.project=? AND s.fts IS NOT NULL LIMIT 1""",
+        (project,),
+    ).fetchone()
+    foreign_chunks = db.execute(
+        """SELECT 1 FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol
+           JOIN code_file f ON f.id=s.file
+           WHERE f.project=? AND c.fts IS NOT NULL LIMIT 1""",
+        (project,),
+    ).fetchone()
+    if not foreign_symbols and not foreign_chunks:
+        return "local"
+    return "mapped"
+
+
+def definition_sql(kind: str) -> str:
+    if kind == "local":
+        return """SELECT s.id FROM code_terms CROSS JOIN code_symbol s
+            ON s.id=+code_terms.rowid
+            CROSS JOIN code_file f ON f.id=s.file
+            WHERE f.project=? AND code_terms MATCH ?
+            ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150"""
+    if kind == "scoped":
         return """SELECT s.id FROM code_terms CROSS JOIN code_symbol s
             ON s.project=? AND coalesce(s.fts,s.id)=+code_terms.rowid
             WHERE code_terms MATCH ?
@@ -159,8 +205,15 @@ def definition_sql(scoped: bool) -> str:
         ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150"""
 
 
-def passage_sql(scoped: bool) -> str:
-    if scoped:
+def passage_sql(kind: str) -> str:
+    if kind == "local":
+        return """SELECT s.id,c.id FROM code_passages CROSS JOIN code_chunk c
+            ON c.id=+code_passages.rowid
+            CROSS JOIN code_symbol s ON s.id=c.symbol
+            CROSS JOIN code_file f ON f.id=s.file
+            WHERE f.project=? AND code_passages MATCH ?
+            ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600"""
+    if kind == "scoped":
         return """SELECT s.id,c.id FROM code_passages CROSS JOIN code_chunk c
             ON c.project=? AND coalesce(c.fts,c.id)=+code_passages.rowid
             CROSS JOIN code_symbol s ON s.id=c.symbol
@@ -196,17 +249,19 @@ def measure(binary: Path, source: Path, trees: int, rounds: int):
             "projects": [],
         }
         with closing(sqlite3.connect(db_path)) as db:
-            scoped = bool(
-                db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name='code_definition_scope'"
-                ).fetchone()
-            )
-            def_sql = definition_sql(scoped)
-            pas_sql = passage_sql(scoped)
             for project in projects:
-                item = {"project": project.name, "sql": {}, "cli": {}}
+                kind = lookup_kind(db, str(project))
+                def_sql = definition_sql(kind)
+                pas_sql = passage_sql(kind)
+                item = {
+                    "project": project.name,
+                    "lookup": kind,
+                    "sql": {},
+                    "cli": {},
+                }
                 for name, query in SQL_QUERIES.items():
                     item["sql"][name] = {
+                        "lookup": kind,
                         "definitions": sql_ms(db, def_sql, (str(project), query)),
                         "passages": sql_ms(db, pas_sql, (str(project), query)),
                         "definition_plan": explain(
