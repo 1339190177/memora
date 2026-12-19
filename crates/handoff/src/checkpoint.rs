@@ -1717,6 +1717,11 @@ fn validate_checkpoint_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+fn is_real_session_id(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("native")
+}
+
 fn trailer_value(line: &str, key: &str) -> Option<String> {
     let lower = line.to_ascii_lowercase();
     let prefix = format!("{}:", key.to_ascii_lowercase());
@@ -2130,6 +2135,9 @@ fn resolve_trailer(
                 }))
         }
         "Harness-Session" => {
+            if !is_real_session_id(value) {
+                return Ok(None);
+            }
             if let Some(candidate) = candidates
                 .iter()
                 .find(|candidate| candidate.session_id == value)

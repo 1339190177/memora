@@ -180,8 +180,8 @@ fn packet_checkpoint(view: CheckpointView) -> PacketCheckpoint {
         id: view.checkpoint.id,
         intent: redact_text(&view.checkpoint.intent),
         review_status: view.checkpoint.review_status,
-        branch: view.checkpoint.branch,
-        source: view.checkpoint.source,
+        branch: view.checkpoint.branch.map(|branch| redact_text(&branch)),
+        source: redact_text(&view.checkpoint.source),
         created_at: view.checkpoint.created_at,
         updated_at: view.checkpoint.updated_at,
         audit: view.audit.into_iter().map(packet_audit).collect(),
@@ -189,45 +189,72 @@ fn packet_checkpoint(view: CheckpointView) -> PacketCheckpoint {
             .slices
             .into_iter()
             .map(|slice| PacketSession {
-                session_id: slice.session_id,
-                agent: slice.agent,
+                session_id: redact_text(&slice.session_id),
+                agent: slice.agent.map(|agent| redact_text(&agent)),
                 started_at: slice.started_at,
                 ended_at: slice.ended_at,
             })
             .collect(),
-        changes: view.changes,
-        validations: view.validations,
+        changes: view.changes.into_iter().map(redact_change).collect(),
+        validations: view
+            .validations
+            .into_iter()
+            .map(redact_validation)
+            .collect(),
         commits: view
             .commits
             .into_iter()
             .map(|commit| PacketCommit {
-                method: commit
-                    .trailer_key
-                    .clone()
-                    .unwrap_or_else(|| "heuristic".into()),
+                method: redact_text(commit.trailer_key.as_deref().unwrap_or("heuristic")),
                 commit_sha: commit.commit_sha,
                 confidence: commit.confidence,
                 reason: commit.confidence_reason.map(|reason| redact_text(&reason)),
-                trailer_key: commit.trailer_key,
+                trailer_key: commit.trailer_key.map(|key| redact_text(&key)),
                 review_status: commit.review_status,
             })
             .collect(),
-        pull_requests: view.pull_requests,
+        pull_requests: view.pull_requests.into_iter().map(redact_pr).collect(),
     }
 }
 
 fn packet_audit(event: CheckpointAudit) -> PacketAudit {
     PacketAudit {
         at: event.at,
-        actor: event.actor,
-        action: event.action,
+        actor: redact_text(&event.actor),
+        action: redact_text(&event.action),
     }
+}
+
+fn redact_change(mut change: CheckpointChange) -> CheckpointChange {
+    change.path = redact_text(&change.path);
+    change.symbol_name = change.symbol_name.map(|value| redact_text(&value));
+    change.stable_id = change.stable_id.map(|value| redact_text(&value));
+    change
+}
+
+fn redact_validation(mut validation: CheckpointValidation) -> CheckpointValidation {
+    validation.kind = redact_text(&validation.kind);
+    validation.status = redact_text(&validation.status);
+    validation.check_identity = validation.check_identity.map(|value| redact_text(&value));
+    validation
+}
+
+fn redact_pr(mut pr: CheckpointPr) -> CheckpointPr {
+    pr.provider = redact_text(&pr.provider);
+    pr.pr_url = pr.pr_url.map(|value| redact_text(&value));
+    pr.title = pr.title.map(|value| redact_text(&value));
+    pr.state = pr.state.map(|value| redact_text(&value));
+    pr.head_branch = pr.head_branch.map(|value| redact_text(&value));
+    pr.base_branch = pr.base_branch.map(|value| redact_text(&value));
+    pr
 }
 
 pub fn redact_export(view: CheckpointView) -> CheckpointView {
     let mut view = redact_mcp(view);
     view.checkpoint.intent = redact_text(&view.checkpoint.intent);
     for slice in &mut view.slices {
+        slice.session_id = redact_text(&slice.session_id);
+        slice.agent = slice.agent.as_deref().map(redact_text);
         slice.prompt_text = None;
         slice.evidence_path = None;
         slice.evidence_position = None;
@@ -420,5 +447,23 @@ mod tests {
         let markdown = render_markdown(&packet);
         assert!(markdown.contains("Keep `retry_payment` \\| retry"));
         assert!(markdown.contains("cargo test \\| tee out.txt"));
+    }
+
+    #[test]
+    fn redacts_local_session_ids_in_json_and_markdown() {
+        let mut view = sample_view();
+        view.slices[0].session_id = "/home/alice/session.jsonl".into();
+        let packet = packet_from_views(vec![view], false, 30);
+        let encoded = serde_json::to_string(&packet).unwrap();
+        let markdown = render_markdown(&packet);
+        assert!(!encoded.contains("/home/alice/session.jsonl"), "{encoded}");
+        assert!(
+            !markdown.contains("/home/alice/session.jsonl"),
+            "{markdown}"
+        );
+        assert_eq!(
+            packet.checkpoints[0].sessions[0].session_id,
+            "redacted_local_path"
+        );
     }
 }

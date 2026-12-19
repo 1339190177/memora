@@ -732,7 +732,11 @@ fn insert_env_trailer(
     source: Option<&str>,
     session: &str,
 ) -> Result<()> {
-    if memora::handoff::skip_commit_source(source) {
+    if memora::handoff::skip_commit_source(source)
+        || memora::handoff::skip_commit_msg(std::path::Path::new("."))
+        || session.trim().is_empty()
+        || session.trim().eq_ignore_ascii_case("native")
+    {
         return Ok(());
     }
     let original = std::fs::read_to_string(message_file)?;
@@ -850,7 +854,9 @@ fn main() -> Result<()> {
             if let Ok(service) = MemoraService::open(&db, project) {
                 let _ = service.checkpoint_commit_msg(message_file, now());
             }
-        } else if let Some(session) = env_harness_session() {
+        } else if let Some(session) = env_harness_session()
+            && !memora::handoff::skip_commit_msg(std::path::Path::new("."))
+        {
             let _ = insert_env_trailer(message_file, None, &session);
         }
         return Ok(());

@@ -228,3 +228,84 @@ fn linked_worktree_commit_correlates_that_worktree_head() {
     let body = String::from_utf8(output.stdout).unwrap();
     assert!(body.contains(&head), "{body}");
 }
+
+#[test]
+fn merge_and_squash_dash_m_do_not_insert_harness_session() {
+    let Some(bin) = memora_bin() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+    let db = dir.path().join("center.sqlite3");
+    run_memora(
+        &bin,
+        dir.path(),
+        &db,
+        &[
+            "checkpoint",
+            "create",
+            "Add retry helper",
+            "--session",
+            "sess-cli",
+            "--file",
+            "work.rs",
+        ],
+    );
+    run_memora(&bin, dir.path(), &db, &["checkpoint", "hook", "install"]);
+
+    git_ok(dir.path(), &["checkout", "-q", "-b", "topic"]);
+    fs::write(dir.path().join("topic.rs"), "fn topic() {}\n").unwrap();
+    git_ok(dir.path(), &["add", "topic.rs"]);
+    git_ok(dir.path(), &["commit", "-q", "-m", "topic work"]);
+    git_ok(dir.path(), &["checkout", "-q", "main"]);
+    fs::write(dir.path().join("main.rs"), "fn mainline() {}\n").unwrap();
+    git_ok(dir.path(), &["add", "main.rs"]);
+    git_ok(dir.path(), &["commit", "-q", "-m", "mainline work"]);
+    git_ok(dir.path(), &["merge", "--no-commit", "--no-ff", "topic"]);
+    git_ok(dir.path(), &["commit", "-m", "merge topic"]);
+    let merge_msg =
+        String::from_utf8(git(dir.path(), &["log", "-1", "--format=%B"]).stdout).unwrap();
+    assert!(!merge_msg.contains("Harness-Session:"), "{merge_msg}");
+
+    git_ok(dir.path(), &["checkout", "-q", "-b", "squashsrc"]);
+    fs::write(dir.path().join("squash.rs"), "fn squash() {}\n").unwrap();
+    git_ok(dir.path(), &["add", "squash.rs"]);
+    git_ok(dir.path(), &["commit", "-q", "-m", "squash source"]);
+    git_ok(dir.path(), &["checkout", "-q", "main"]);
+    git_ok(dir.path(), &["merge", "--squash", "squashsrc"]);
+    git_ok(dir.path(), &["commit", "-m", "squash topic"]);
+    let squash_msg =
+        String::from_utf8(git(dir.path(), &["log", "-1", "--format=%B"]).stdout).unwrap();
+    assert!(!squash_msg.contains("Harness-Session:"), "{squash_msg}");
+}
+
+#[test]
+fn checkpoint_without_session_does_not_emit_native_trailer() {
+    let Some(bin) = memora_bin() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+    let db = dir.path().join("center.sqlite3");
+    git_ok(dir.path(), &["checkout", "-q", "-b", "topic"]);
+    run_memora(
+        &bin,
+        dir.path(),
+        &db,
+        &[
+            "checkpoint",
+            "create",
+            "Topic work without a session",
+            "--file",
+            "work.rs",
+        ],
+    );
+    run_memora(&bin, dir.path(), &db, &["checkpoint", "hook", "install"]);
+    git_ok(dir.path(), &["checkout", "-q", "main"]);
+    fs::write(dir.path().join("main.rs"), "fn mainline() {}\n").unwrap();
+    git_ok(dir.path(), &["add", "main.rs"]);
+    git_ok(dir.path(), &["commit", "-q", "-m", "mainline commit"]);
+    let message = String::from_utf8(git(dir.path(), &["log", "-1", "--format=%B"]).stdout).unwrap();
+    assert!(!message.contains("Harness-Session: native"), "{message}");
+    assert!(!message.contains("Harness-Session:"), "{message}");
+}

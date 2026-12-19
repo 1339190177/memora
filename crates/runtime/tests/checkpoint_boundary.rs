@@ -223,6 +223,145 @@ fn prepare_commit_msg_inserts_trailer_and_skips_duplicates() -> Result<()> {
 }
 
 #[test]
+fn merge_and_squash_commit_msg_skip_even_when_source_is_message() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let service = open_service(dir.path())?;
+    create_episode(
+        &service,
+        "Add retry helper",
+        "sess-live",
+        "work.rs",
+        1_700_000_100,
+        1_700_000_200,
+    )?;
+    git(dir.path(), &["checkout", "-q", "-b", "topic"]);
+    fs::write(dir.path().join("topic.rs"), "fn topic() {}\n").unwrap();
+    git(dir.path(), &["add", "topic.rs"]);
+    git(dir.path(), &["commit", "-q", "-m", "topic"]);
+    git(dir.path(), &["checkout", "-q", "main"]);
+    fs::write(dir.path().join("main.rs"), "fn mainline() {}\n").unwrap();
+    git(dir.path(), &["add", "main.rs"]);
+    git(dir.path(), &["commit", "-q", "-m", "mainline"]);
+    git(dir.path(), &["merge", "--no-commit", "--no-ff", "topic"]);
+    let message = dir.path().join("COMMIT_EDITMSG");
+    fs::write(&message, "merge topic\n")?;
+    service.checkpoint_prepare_commit_msg(&message, Some("message"), 1_700_000_250)?;
+    service.checkpoint_commit_msg(&message, 1_700_000_250)?;
+    assert_eq!(fs::read_to_string(&message)?, "merge topic\n");
+    git(dir.path(), &["merge", "--abort"]);
+
+    git(dir.path(), &["checkout", "-q", "-b", "squashsrc"]);
+    fs::write(dir.path().join("squash.rs"), "fn squash() {}\n").unwrap();
+    git(dir.path(), &["add", "squash.rs"]);
+    git(dir.path(), &["commit", "-q", "-m", "squashsrc"]);
+    git(dir.path(), &["checkout", "-q", "main"]);
+    git(dir.path(), &["merge", "--squash", "squashsrc"]);
+    fs::write(&message, "squash topic\n")?;
+    service.checkpoint_prepare_commit_msg(&message, Some("message"), 1_700_000_250)?;
+    service.checkpoint_commit_msg(&message, 1_700_000_250)?;
+    assert_eq!(fs::read_to_string(&message)?, "squash topic\n");
+    Ok(())
+}
+
+#[test]
+fn native_placeholder_session_is_not_injected_or_cross_linked() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let service = open_service(dir.path())?;
+    git(dir.path(), &["checkout", "-q", "-b", "topic"]);
+    let topic = service.checkpoint_create(
+        CheckpointCreate {
+            intent: "Topic work without a session".into(),
+            files: vec!["topic.rs".into()],
+            started_at: Some(1_700_400_000),
+            ended_at: Some(1_700_400_010),
+            ..Default::default()
+        },
+        "local",
+        1_700_400_010,
+    )?;
+    assert_eq!(topic.slices[0].session_id, "native");
+    git(dir.path(), &["checkout", "-q", "main"]);
+    let message = dir.path().join("COMMIT_EDITMSG");
+    fs::write(&message, "Mainline commit\n")?;
+    service.checkpoint_prepare_commit_msg(&message, Some("message"), 1_700_400_020)?;
+    service.checkpoint_commit_msg(&message, 1_700_400_020)?;
+    assert_eq!(fs::read_to_string(&message)?, "Mainline commit\n");
+    let sha = commit_file(
+        dir.path(),
+        "main.rs",
+        "fn mainline() {}\n",
+        "Mainline commit\n\nHarness-Session: native\n",
+        1_700_400_030,
+    );
+    let report = service.checkpoint_post_commit("hook", 1_700_400_040)?;
+    assert!(
+        report.links.iter().all(
+            |link| link.trailer_key.as_deref() != Some("Harness-Session")
+                || link.checkpoint_id != topic.checkpoint.id
+        ),
+        "{report:?}"
+    );
+    let shown = service.checkpoint_show(&topic.checkpoint.id)?;
+    assert!(
+        shown
+            .commits
+            .iter()
+            .all(|commit| commit.trailer_key.as_deref() != Some("Harness-Session")),
+        "{shown:?} {sha}"
+    );
+    Ok(())
+}
+
+#[test]
+fn export_redacts_session_filesystem_paths() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let service = open_service(dir.path())?;
+    let view = service.checkpoint_create(
+        CheckpointCreate {
+            intent: "Session path".into(),
+            sessions: vec!["/home/alice/session.jsonl".into()],
+            files: vec!["work.rs".into()],
+            ..Default::default()
+        },
+        "local",
+        1_700_500_000,
+    )?;
+    service.checkpoint_review(&view.checkpoint.id, true, "local", 1_700_500_010)?;
+    let exported = service.checkpoint_export(
+        CheckpointExport {
+            include_proposed: true,
+            limit: 20,
+            format: "json".into(),
+            ..Default::default()
+        },
+        1_700_500_020,
+    )?;
+    let packet = exported.packet.unwrap();
+    let encoded = serde_json::to_string(&packet)?;
+    assert!(!encoded.contains("/home/alice/session.jsonl"), "{encoded}");
+    let markdown = service
+        .checkpoint_export(
+            CheckpointExport {
+                include_proposed: true,
+                limit: 20,
+                format: "markdown".into(),
+                ..Default::default()
+            },
+            1_700_500_030,
+        )?
+        .markdown
+        .unwrap();
+    assert!(
+        !markdown.contains("/home/alice/session.jsonl"),
+        "{markdown}"
+    );
+    Ok(())
+}
+
+#[test]
 fn prepare_commit_msg_is_noop_without_recent_session() -> Result<()> {
     let dir = tempfile::tempdir()?;
     init_repo(dir.path());

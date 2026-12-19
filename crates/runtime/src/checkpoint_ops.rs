@@ -187,7 +187,7 @@ impl MemoraService {
         source: Option<&str>,
         now: i64,
     ) -> Result<()> {
-        if skip_commit_source(source) {
+        if skip_commit_source(source) || skip_commit_msg(&self.project_path()) {
             return Ok(());
         }
         let original = fs::read_to_string(message_file)?;
@@ -321,7 +321,7 @@ impl MemoraService {
         for key in ["MEMORA_HARNESS_SESSION", "HARNESS_SESSION"] {
             if let Ok(value) = std::env::var(key) {
                 let trimmed = value.trim();
-                if !trimmed.is_empty() {
+                if is_real_session_id(trimmed) {
                     return Ok(Some(trimmed.to_string()));
                 }
             }
@@ -710,13 +710,18 @@ fn push_change(changes: &mut Vec<CheckpointChange>, change: CheckpointChange) {
     }
 }
 
+fn is_real_session_id(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("native")
+}
+
 fn consider_session(
     best: &mut Option<(i64, String)>,
     candidate: &SessionCandidate,
     project: &str,
     now: i64,
 ) {
-    if !session_matches_worktree(candidate, project) {
+    if !is_real_session_id(&candidate.session_id) || !session_matches_worktree(candidate, project) {
         return;
     }
     let stamp = candidate.ended_at.or(candidate.started_at).unwrap_or(0);
