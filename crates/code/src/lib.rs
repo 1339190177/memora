@@ -281,7 +281,7 @@ impl<'a> CodeIndex<'a> {
         postings::migrate(&tx)?;
         let cache = blob::Cache::open(&tx, &tree.repository)?;
         // A legacy row or changed parser is re-extracted and re-bound.
-        let previous = tx
+        let mut previous = tx
             .prepare(
                 "SELECT f.path,CASE WHEN r.file IS NULL OR (b.version=?2 AND b.repository=?3) THEN f.digest ELSE '' END
               FROM code_file f LEFT JOIN code_blob_ref r ON r.file=f.id
@@ -292,6 +292,21 @@ impl<'a> CodeIndex<'a> {
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+        // Document-only rows have no blob ref. After SQL moved onto the
+        // Tree-sitter path, those unchanged files must be reparsed.
+        let document_rows = tx
+            .prepare(
+                "SELECT f.path FROM code_file f
+                 LEFT JOIN code_blob_ref r ON r.file=f.id
+                 WHERE f.project=? AND r.file IS NULL",
+            )?
+            .query_map([self.project], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for path in document_rows {
+            if parse::supports(Path::new(&path)) && !tree::text_file(Path::new(&path)) {
+                previous.insert(path, String::new());
+            }
+        }
         let incremental = !previous.is_empty();
         let mut changes = incremental.then(graph::Changes::default);
         let mut report = Report {

@@ -4,10 +4,19 @@ use super::{Family, ident_ok, line, site, text};
 use crate::graph::Site;
 use crate::imports::Import;
 use crate::parse::Symbol;
+use std::borrow::Cow;
 use tree_sitter::Node;
 
+pub fn prepare_source(src: &str) -> Cow<'_, str> {
+    if needs_fixed_padding(src) {
+        Cow::Owned(pad_fixed(src))
+    } else {
+        Cow::Borrowed(src)
+    }
+}
+
 pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Import>) {
-    let (mut symbols, imports) = walk::extract(
+    let (mut symbols, mut imports) = walk::extract(
         &Spec {
             family: Family::Cobol,
             definition,
@@ -19,9 +28,33 @@ pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Im
         src,
         with_chunks,
     );
-    expand_ranges(root, src, &mut symbols);
+    if imports.is_empty() || root.has_error() {
+        for item in copy_fallback(src) {
+            if !imports
+                .iter()
+                .any(|existing| existing.module == item.module && existing.line == item.line)
+            {
+                imports.push(item);
+            }
+        }
+    }
+    expand_ranges(root, src, &mut symbols, with_chunks);
     attach_calls(root, src, &mut symbols);
     (symbols, imports)
+}
+
+pub fn finish_extract(
+    root: Node,
+    original: &str,
+    parsed: &str,
+    symbols: &mut [Symbol],
+    with_chunks: bool,
+) {
+    if original == parsed {
+        return;
+    }
+    expand_ranges(root, original, symbols, with_chunks);
+    let _ = parsed;
 }
 
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
@@ -85,7 +118,7 @@ fn imports(root: Node, src: &str) -> Vec<Import> {
     while let Some(node) = stack.pop() {
         if node.kind() == "copy_statement"
             && let Some(book) = node.child_by_field_name("book")
-            && let Some(name) = clean_name(text(book, src))
+            && let Some(name) = copy_book_name(text(book, src))
         {
             walk::bind_import(&mut out, node, &name, "*", &name);
         }
@@ -93,6 +126,9 @@ fn imports(root: Node, src: &str) -> Vec<Import> {
         for child in node.named_children(&mut cursor) {
             stack.push(child);
         }
+    }
+    if out.is_empty() {
+        out.extend(copy_fallback(src));
     }
     out
 }
@@ -112,20 +148,32 @@ fn program_id(node: Node, src: &str) -> Option<String> {
 }
 
 fn program_id_node(node: Node) -> Option<Node> {
-    let mut stack = vec![node];
-    while let Some(current) = stack.pop() {
-        if current.kind() == "program_name" {
-            return Some(current);
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.kind() == "identification_division" {
+            return first_program_name(child);
         }
-        let mut cursor = current.walk();
-        for child in current.named_children(&mut cursor) {
-            stack.push(child);
+    }
+    first_program_name(node)
+}
+
+fn first_program_name(node: Node) -> Option<Node> {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.kind() == "program_name" {
+            return Some(child);
+        }
+        if child.kind() != "program_definition"
+            && child.kind() != "end_program"
+            && let Some(found) = first_program_name(child)
+        {
+            return Some(found);
         }
     }
     None
 }
 
-fn expand_ranges(root: Node, _src: &str, symbols: &mut [Symbol]) {
+fn expand_ranges(root: Node, src: &str, symbols: &mut [Symbol], with_chunks: bool) {
     let file_end = root.end_position().row + 1;
     let mut order: Vec<usize> = (0..symbols.len()).collect();
     order.sort_by_key(|&i| (symbols[i].start, symbols[i].end));
@@ -133,9 +181,10 @@ fn expand_ranges(root: Node, _src: &str, symbols: &mut [Symbol]) {
         if symbols[i].kind != "function" {
             continue;
         }
-        // Program definitions already span the compilation unit. Sections and
-        // paragraphs are header-only nodes, so extend them to the next header.
         if symbols[i].qualified == symbols[i].name && symbols[i].end > symbols[i].start {
+            if with_chunks && symbols[i].chunks.is_empty() {
+                symbols[i].chunks = crate::chunk::from_lines(src, symbols[i].start, symbols[i].end);
+            }
             continue;
         }
         let mut end = file_end;
@@ -146,6 +195,26 @@ fn expand_ranges(root: Node, _src: &str, symbols: &mut [Symbol]) {
             }
         }
         symbols[i].end = end.max(symbols[i].end);
+        refresh_body(src, &mut symbols[i], with_chunks);
+    }
+}
+
+fn refresh_body(src: &str, symbol: &mut Symbol, with_chunks: bool) {
+    let body = slice_lines(src, symbol.start, symbol.end);
+    if body.is_empty() {
+        return;
+    }
+    symbol.signature = body
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let masked = body.replace(&symbol.name, "\u{1e}");
+    symbol.body_hash = blake3::hash(masked.as_bytes()).to_hex().to_string();
+    if with_chunks {
+        symbol.chunks = crate::chunk::from_lines(src, symbol.start, symbol.end);
     }
 }
 
@@ -173,8 +242,16 @@ fn owner_at(symbols: &[Symbol], line: usize) -> Option<usize> {
     for (i, symbol) in symbols.iter().enumerate() {
         if symbol.start <= line && line <= symbol.end {
             best = Some(match best {
-                Some(j) if symbols[j].end - symbols[j].start <= symbol.end - symbol.start => j,
-                _ => i,
+                Some(j) if symbols[j].end - symbols[j].start > symbol.end - symbol.start => i,
+                Some(j) if symbols[j].end - symbols[j].start == symbol.end - symbol.start => {
+                    if symbol.kind == "function" && symbols[j].kind != "function" {
+                        i
+                    } else {
+                        j
+                    }
+                }
+                Some(j) => j,
+                None => i,
             });
         }
     }
@@ -231,4 +308,80 @@ fn clean_name(raw: &str) -> Option<String> {
         .trim()
         .trim_matches(['"', '\'']);
     ident_ok(name).then(|| name.to_owned())
+}
+
+fn copy_book_name(raw: &str) -> Option<String> {
+    let name = raw
+        .trim()
+        .trim_end_matches('.')
+        .trim()
+        .trim_matches(['"', '\'']);
+    if name.is_empty() || name.len() > 180 || name.contains(['\n', '\r', '\0', ' ']) {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+fn copy_fallback(src: &str) -> Vec<Import> {
+    let mut out = Vec::new();
+    for (index, line) in src.lines().enumerate() {
+        let trimmed = line.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        let Some(rest) = upper.strip_prefix("COPY ") else {
+            continue;
+        };
+        let original = trimmed.get(5..).unwrap_or("");
+        let token = original
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('.');
+        let Some(name) = copy_book_name(token) else {
+            continue;
+        };
+        let _ = rest;
+        out.push(Import {
+            local: name.clone(),
+            module: name.clone(),
+            original: "*".into(),
+            line: index + 1,
+        });
+    }
+    out
+}
+
+fn needs_fixed_padding(src: &str) -> bool {
+    src.lines().any(|line| {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with("*>") {
+            return false;
+        }
+        line.chars().take_while(|c| *c == ' ').count() < 6
+            && line.chars().take_while(|c| *c == '\t').count() == 0
+    })
+}
+
+fn pad_fixed(src: &str) -> String {
+    src.lines()
+        .map(|line| {
+            if line.trim().is_empty() {
+                line.to_owned()
+            } else {
+                format!("       {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn slice_lines(src: &str, first: usize, last: usize) -> String {
+    src.lines()
+        .enumerate()
+        .filter(|(index, _)| {
+            let line = index + 1;
+            line >= first && line <= last
+        })
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n")
 }

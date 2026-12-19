@@ -71,6 +71,26 @@ pub(super) fn resource(body: &str, first: usize) -> Vec<Chunk> {
     pack_lines(body.split('\n'), first, &BTreeSet::new())
 }
 
+pub(crate) fn from_lines(src: &str, first: usize, last: usize) -> Vec<Chunk> {
+    let lines = src.lines().collect::<Vec<_>>();
+    if lines.is_empty() || first == 0 || first > lines.len() {
+        return Vec::new();
+    }
+    let last = last.min(lines.len()).max(first);
+    let body = lines[first - 1..last]
+        .iter()
+        .map(|line| {
+            if memora_storage::sensitive(line) {
+                "[redacted]"
+            } else {
+                *line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    resource(&body, first)
+}
+
 fn pack_lines<'a>(
     source: impl Iterator<Item = &'a str>,
     first: usize,

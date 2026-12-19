@@ -646,6 +646,157 @@ fn new_language_extensions_are_recognized() {
 }
 
 #[test]
+fn sql_document_rows_are_reparsed_after_upgrade() -> Result<()> {
+    let src = "CREATE TABLE invoice_rows (id INT);\n";
+    let (tmp, db) = project(&[("data.sql", src)])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let digest: String = db.query_row(
+        "SELECT digest FROM code_file WHERE path='data.sql'",
+        [],
+        |r| r.get(0),
+    )?;
+    db.execute("DELETE FROM code_file WHERE path='data.sql'", [])?;
+    db.execute(
+        "INSERT INTO code_file(project,path,digest) VALUES(?,?,?)",
+        rusqlite::params![root.to_str().unwrap(), "data.sql", digest],
+    )?;
+    let file = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO code_text(rowid,path,body) VALUES(?,?,?)",
+        rusqlite::params![file, "data.sql", src],
+    )?;
+    let symbols_before: i64 = db.query_row("SELECT count(*) FROM code_symbol", [], |r| r.get(0))?;
+    assert_eq!(symbols_before, 0);
+    index.refresh()?;
+    assert_symbol(&index, "invoice_rows", "data.sql")?;
+    Ok(())
+}
+
+#[test]
+fn sql_dml_comment_and_error_files_stay_searchable() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("report.sql", "SELECT invoice_rows FROM ledger;\n"),
+        ("notes.sql", "-- keep_comment_marker\n"),
+        ("broken.sql", "NOT VALID SQL keep_error_marker !!!\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let find = |q| index.search(q, 5, false, &[]);
+    assert_eq!(find("invoice_rows")?.hits[0].location.path, "report.sql");
+    assert_eq!(
+        find("keep_comment_marker")?.hits[0].location.path,
+        "notes.sql"
+    );
+    assert_eq!(
+        find("keep_error_marker")?.hits[0].location.path,
+        "broken.sql"
+    );
+    Ok(())
+}
+
+#[test]
+fn cobol_paragraph_chunks_and_fingerprints_cover_the_body() -> Result<()> {
+    let before = "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO.\n       PROCEDURE DIVISION.\n       KEEP-PARA.\n           STOP RUN.\n";
+    let after = "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO.\n       PROCEDURE DIVISION.\n       KEEP-PARA.\n           DISPLAY \"CHANGED\".\n           STOP RUN.\n";
+    let (tmp, db) = project(&[("HELLO.CBL", after)])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let body: String = db.query_row(
+        "SELECT c.body FROM code_chunk c
+         JOIN code_symbol s ON s.id=c.symbol
+         JOIN code_file f ON f.id=s.file
+         WHERE f.path='HELLO.CBL' AND s.name='KEEP-PARA'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(body.contains("DISPLAY"), "{body}");
+    assert!(body.contains("STOP RUN"), "{body}");
+    let diff = diff_sources(&[("HELLO.CBL", before)], &[("HELLO.CBL", after)])?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "KEEP-PARA" || c.name == "HELLO::KEEP-PARA"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn protobuf_single_line_rpc_owns_request_and_response_types() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "svc.proto",
+        "syntax = \"proto3\";\nmessage Req {}\nmessage Resp {}\nservice S { rpc Foo(Req) returns (Resp); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let foo = index.impact("Foo", Some("svc.proto"), 1)?;
+    assert!(
+        foo.type_uses.iter().any(|n| n.symbol.name == "Req")
+            && foo.type_uses.iter().any(|n| n.symbol.name == "Resp"),
+        "{foo:?}"
+    );
+    let service = index.impact("S", Some("svc.proto"), 1)?;
+    assert!(
+        !service.type_uses.iter().any(|n| n.symbol.name == "Req"),
+        "{service:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cobol_free_format_nested_quoted_and_replacing_copy() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "FREE.cbl",
+            "IDENTIFICATION DIVISION.\nPROGRAM-ID. FREE-PROG.\nPROCEDURE DIVISION.\nFREE-PARA.\n    DISPLAY \"HI\".\n    STOP RUN.\n",
+        ),
+        (
+            "NESTED.cbl",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. OUTER.\n       PROCEDURE DIVISION.\n       OUTER-PARA.\n           STOP RUN.\n       IDENTIFICATION DIVISION.\n       PROGRAM-ID. INNER.\n       PROCEDURE DIVISION.\n       INNER-PARA.\n           STOP RUN.\n       END PROGRAM INNER.\n       END PROGRAM OUTER.\n",
+        ),
+        ("OTHER.CPY", "       01  OTHER-REC PIC X.\n"),
+        (
+            "QUOTED.cbl",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. QUOTED.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       COPY 'OTHER.CPY'.\n       PROCEDURE DIVISION.\n       QUOTED-PARA.\n           STOP RUN.\n",
+        ),
+        (
+            "REPL.cbl",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. REPL.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       COPY OTHER REPLACING ==FOO== BY ==BAR==.\n       PROCEDURE DIVISION.\n       REPL-PARA.\n           STOP RUN.\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "FREE-PROG", "FREE.cbl")?;
+    assert_symbol(&index, "FREE-PARA", "FREE.cbl")?;
+    assert_symbol(&index, "OUTER", "NESTED.cbl")?;
+    assert_symbol(&index, "INNER", "NESTED.cbl")?;
+    let inner = index.def("INNER", Some("NESTED.cbl"))?;
+    assert_eq!(inner.definitions[0].qualified, "INNER");
+    let quoted: i64 = db.query_row(
+        "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
+         WHERE f.path='QUOTED.cbl' AND i.module LIKE '%OTHER%'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(quoted >= 1, "quoted COPY should emit an import");
+    let replacing: i64 = db.query_row(
+        "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
+         WHERE f.path='REPL.cbl' AND i.module LIKE '%OTHER%'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(replacing >= 1, "COPY REPLACING should still emit an import");
+    Ok(())
+}
+
+#[test]
 fn existing_languages_still_index_and_diff() -> Result<()> {
     for (path, src, added_src, name) in [
         (

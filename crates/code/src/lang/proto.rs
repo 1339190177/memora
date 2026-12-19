@@ -90,7 +90,7 @@ fn attach(root: Node, src: &str, symbols: &mut [Symbol]) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if matches!(node.kind(), "field" | "map_field" | "oneof_field" | "rpc")
-            && let Some(index) = owner_at(symbols, line(node))
+            && let Some(index) = owner_for(node, src, symbols)
         {
             if node.kind() == "rpc" {
                 collect_rpc_types(node, src, &mut symbols[index]);
@@ -235,13 +235,45 @@ fn scalar(name: &str) -> bool {
         )
 }
 
+fn owner_for(node: Node, src: &str, symbols: &[Symbol]) -> Option<usize> {
+    if node.kind() == "rpc"
+        && let Some((_, name)) = proto_name(node, src)
+        && let Some(index) = symbols
+            .iter()
+            .position(|symbol| symbol.kind == "function" && symbol.name == name)
+    {
+        return Some(index);
+    }
+    let mut current = node.parent();
+    while let Some(parent) = current {
+        if matches!(parent.kind(), "message" | "oneof" | "service" | "enum")
+            && let Some((_, name)) = proto_name(parent, src)
+            && let Some(index) = symbols.iter().position(|symbol| symbol.name == name)
+        {
+            return Some(index);
+        }
+        current = parent.parent();
+    }
+    owner_at(symbols, line(node))
+}
+
 fn owner_at(symbols: &[Symbol], line: usize) -> Option<usize> {
     let mut best: Option<usize> = None;
     for (i, symbol) in symbols.iter().enumerate() {
         if symbol.start <= line && line <= symbol.end {
             best = Some(match best {
-                Some(j) if symbols[j].end - symbols[j].start <= symbol.end - symbol.start => j,
-                _ => i,
+                Some(j) if symbols[j].end - symbols[j].start > symbol.end - symbol.start => i,
+                Some(j) if symbols[j].end - symbols[j].start == symbol.end - symbol.start => {
+                    if symbol.start > symbols[j].start
+                        || (symbol.start == symbols[j].start && symbol.kind == "function")
+                    {
+                        i
+                    } else {
+                        j
+                    }
+                }
+                Some(j) => j,
+                None => i,
             });
         }
     }

@@ -23,6 +23,71 @@ pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Im
     (symbols, imports)
 }
 
+pub fn finish_extract(src: &str, symbols: &mut Vec<Symbol>, with_chunks: bool) {
+    if !symbols.is_empty() {
+        return;
+    }
+    let end = src.lines().count().max(1);
+    let name = fallback_name(src);
+    symbols.push(Symbol {
+        facts: vec![],
+        flow: Default::default(),
+        http: Default::default(),
+        is_test: false,
+        name: name.clone(),
+        qualified: name,
+        kind: "type".into(),
+        start: 1,
+        end,
+        chunks: if with_chunks {
+            crate::chunk::from_lines(src, 1, end)
+        } else {
+            Vec::new()
+        },
+        calls: Default::default(),
+        types: Default::default(),
+        param_types: Default::default(),
+        return_types: Default::default(),
+        implements: Default::default(),
+        extends: Default::default(),
+        inherits: Default::default(),
+        fields: Default::default(),
+        writes: Default::default(),
+        accesses: Default::default(),
+        constructs: Default::default(),
+        async_calls: Default::default(),
+        data_flows: Default::default(),
+        http_calls: Default::default(),
+        emits: Default::default(),
+        listens_on: Default::default(),
+        handles_tool: Default::default(),
+        handles_grpc: Default::default(),
+        handles_graphql: Default::default(),
+        handles_trpc: Default::default(),
+        configures: Default::default(),
+        resource_depends_on: Default::default(),
+        tests: Default::default(),
+        signature: src.lines().next().unwrap_or("").trim().to_owned(),
+        body_hash: blake3::hash(src.as_bytes()).to_hex().to_string(),
+    });
+}
+
+fn fallback_name(src: &str) -> String {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("--") {
+            continue;
+        }
+        if let Some(token) = trimmed
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .find(|part| ident_ok(part))
+        {
+            return token.to_owned();
+        }
+    }
+    "sql".into()
+}
+
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
     let kind = match node.kind() {
         "create_table"
