@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-#[derive(Debug, Ord, PartialOrd, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Ord, PartialOrd, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Site {
     pub name: String,
     pub receiver: String,
@@ -39,6 +39,37 @@ fn owner(name: &str) -> &str {
 }
 
 pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) -> Result<()> {
+    link_scope(db, project, paths, None, None, true).map(|_| ())
+}
+
+/// Re-resolve only calls that can change after a subset of files was rewritten.
+/// Unchanged callers whose names and targets were untouched keep their edges.
+pub fn link_changed(
+    db: &Connection,
+    project: &str,
+    paths: &crate::resolve::PathDeps,
+    changed_paths: &[String],
+    affected_names: &std::collections::BTreeSet<String>,
+    body_only: bool,
+) -> Result<usize> {
+    link_scope(
+        db,
+        project,
+        paths,
+        Some(changed_paths),
+        Some(affected_names),
+        body_only,
+    )
+}
+
+fn link_scope(
+    db: &Connection,
+    project: &str,
+    paths: &crate::resolve::PathDeps,
+    changed_paths: Option<&[String]>,
+    affected_names: Option<&std::collections::BTreeSet<String>>,
+    body_only: bool,
+) -> Result<usize> {
     let resolver = Resolver::load(db, project, paths)?;
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
@@ -73,12 +104,57 @@ pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) ->
     )?;
     let mut updates = Vec::new();
     let mut rows = calls.query([project])?;
+    let changed: HashSet<&str> = changed_paths
+        .unwrap_or(&[])
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut importers = HashSet::new();
+    let mut dirty_crates = HashSet::new();
+    if !changed.is_empty() {
+        let mut stmt = db.prepare(
+            "SELECT DISTINCT f.path FROM code_import i
+             JOIN code_file f ON f.id=i.file
+             JOIN code_file t ON t.id=i.target
+             WHERE f.project=?1 AND t.path=?2",
+        )?;
+        for path in &changed {
+            let mut found = stmt.query(params![project, path])?;
+            while let Some(row) = found.next()? {
+                importers.insert(row.get::<_, String>(0)?);
+            }
+            if !body_only && path.ends_with(".rs") {
+                dirty_crates.insert(
+                    crate::resolve::rust_root(Path::new(path))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
     while let Some(r) = rows.next()? {
         let file: i64 = r.get(1)?;
         let caller: String = r.get(2)?;
         let receiver: String = r.get(5)?;
         let path = r.get_ref(3)?.as_str()?;
         let name = r.get_ref(4)?.as_str()?;
+        if let Some(names) = affected_names {
+            let target_missing = r.get::<_, Option<i64>>(6)?.is_none();
+            let crate_dirty = path.ends_with(".rs")
+                && dirty_crates.contains(
+                    &crate::resolve::rust_root(Path::new(path))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            if !changed.contains(path)
+                && !importers.contains(path)
+                && !names.contains(name)
+                && !target_missing
+                && !crate_dirty
+            {
+                continue;
+            }
+        }
         let inference = r.get_ref(11)?.as_str_or_null()?;
         let lookup = resolver.lookup(file, path, &receiver, name);
         let candidates = match &lookup {
@@ -191,8 +267,9 @@ pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) ->
     }
     drop(rows);
     let mut write = db.prepare("UPDATE code_call SET target=?,resolution=?,confidence=?,forwarded=?,declared=? WHERE rowid=?")?;
+    let rewritten = updates.len();
     for (id, target, basis, confidence, forwarded, declared) in updates {
         write.execute(params![target, basis, confidence, forwarded, declared, id])?;
     }
-    Ok(())
+    Ok(rewritten)
 }

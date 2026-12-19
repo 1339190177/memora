@@ -81,6 +81,53 @@ struct Args {
     command: Command,
 }
 #[derive(Subcommand)]
+enum CodeGraph {
+    /// Look up a definition by name.
+    Def {
+        symbol: String,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Explain a symbol with its callers and callees.
+    Explain {
+        symbol: String,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// List callers or callees of one symbol.
+    Neighbors {
+        symbol: String,
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long, default_value = "CALLS")]
+        relation: String,
+        #[arg(long, default_value = "both")]
+        direction: String,
+        #[arg(long, default_value_t = 1)]
+        depth: usize,
+    },
+    /// Blast radius for changing one symbol.
+    Impact {
+        symbol: String,
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long, default_value_t = 2)]
+        depth: usize,
+    },
+    /// Entity-level semantic diff for a commit against its first parent.
+    Commit { rev: String },
+    /// Entity-level semantic diff between two refs.
+    Diff {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        head: String,
+    },
+    /// Export the working-tree graph as NDJSON.
+    Snapshot,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// List source paths without persisting their contents.
     Discover {
@@ -112,8 +159,9 @@ enum Command {
         path: String,
     },
     /// Find definitions, call sites and optional local conversation evidence.
+    /// Graph verbs live under the same command: `memora code def|explain|neighbors|impact|commit|diff|snapshot`.
     Code {
-        query: String,
+        query: Option<String>,
         #[arg(long, default_value_t = 8)]
         limit: usize,
         /// Search local conversations as well, including unreviewed messages.
@@ -139,6 +187,8 @@ enum Command {
         /// Compare full excerpts even when the graph suggests an answer.
         #[arg(long, conflicts_with_all = ["lexical", "rerank", "refine"])]
         rerank_full: bool,
+        #[command(subcommand)]
+        graph: Option<CodeGraph>,
     },
     /// Local inspection includes historical and pending records.
     Search {
@@ -321,7 +371,43 @@ fn main() -> Result<()> {
             modules,
             rerank,
             rerank_full,
+            graph,
         } => {
+            if let Some(graph) = graph {
+                return match graph {
+                    CodeGraph::Def { symbol, file } => {
+                        output(service.code_def(&symbol, file.as_deref())?)
+                    }
+                    CodeGraph::Explain { symbol, file } => {
+                        output(service.code_explain(&symbol, file.as_deref())?)
+                    }
+                    CodeGraph::Neighbors {
+                        symbol,
+                        file,
+                        relation,
+                        direction,
+                        depth,
+                    } => output(service.code_neighbors(
+                        &symbol,
+                        file.as_deref(),
+                        &relation,
+                        &direction,
+                        depth,
+                    )?),
+                    CodeGraph::Impact {
+                        symbol,
+                        file,
+                        depth,
+                    } => output(service.code_impact(&symbol, file.as_deref(), depth)?),
+                    CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
+                    CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
+                    CodeGraph::Snapshot => {
+                        print!("{}", service.code_snapshot()?);
+                        Ok(())
+                    }
+                };
+            }
+            let query = query.context("provide a search query or a graph subcommand")?;
             let engine = service.engine();
             let options = memora::code::CodeOptions {
                 limit,

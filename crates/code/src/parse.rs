@@ -16,7 +16,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
     })
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Symbol {
     pub name: String,
     pub qualified: String,
@@ -27,6 +27,13 @@ pub struct Symbol {
     pub is_test: bool,
     pub http: http::Http,
     pub calls: BTreeSet<Site>,
+    /// First declaration line, used by semantic diff. Absent on legacy blobs.
+    #[serde(default)]
+    pub signature: String,
+    /// Hash of the definition with the declared name masked, so a rename keeps
+    /// the same body identity. Absent on legacy blobs.
+    #[serde(default)]
+    pub body_hash: String,
 }
 
 fn text<'a>(node: Node, src: &'a str) -> &'a str {
@@ -185,6 +192,7 @@ pub fn extract(
                 is_test |= label == "#[test" || label.ends_with("::test");
                 attr = a.prev_named_sibling();
             }
+            let (signature, body_hash) = fingerprint(node, id, src, name);
             symbols.push(Symbol {
                 http: Default::default(),
                 is_test,
@@ -195,6 +203,8 @@ pub fn extract(
                 end: node.end_position().row + 1,
                 chunks: crate::chunk::split(node, src, docs),
                 calls: BTreeSet::new(),
+                signature,
+                body_hash,
             });
         }
         let mut cursor = node.walk();
@@ -206,4 +216,41 @@ pub fn extract(
     }
     symbols.sort_by_key(|s| s.start);
     Ok((symbols, crate::imports::extract(tree.root_node(), src)))
+}
+
+fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (String, String) {
+    let raw = text(node, src);
+    let signature = declaration(node, src);
+    let start = node.start_byte();
+    let rel = name_node.start_byte().saturating_sub(start);
+    let mut masked = raw.to_owned();
+    if rel + name.len() <= masked.len() && masked.get(rel..rel + name.len()) == Some(name) {
+        masked.replace_range(rel..rel + name.len(), "_");
+    }
+    (
+        signature,
+        blake3::hash(masked.as_bytes()).to_hex().to_string(),
+    )
+}
+
+fn body_node(node: Node) -> Option<Node> {
+    if let Some(body) = node.child_by_field_name("body") {
+        return Some(body);
+    }
+    if node.kind() == "variable_declarator"
+        && let Some(value) = node.child_by_field_name("value")
+    {
+        return value.child_by_field_name("body");
+    }
+    None
+}
+
+fn declaration(node: Node, src: &str) -> String {
+    let raw = text(node, src);
+    let header = if let Some(body) = body_node(node) {
+        src[node.start_byte()..body.start_byte()].trim()
+    } else {
+        raw.trim().trim_end_matches(';').trim()
+    };
+    header.split_whitespace().collect::<Vec<_>>().join(" ")
 }

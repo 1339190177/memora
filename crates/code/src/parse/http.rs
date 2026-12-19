@@ -5,14 +5,14 @@ use crate::graph::Site;
 use std::collections::HashMap;
 use tree_sitter::Node;
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Http {
     pub requests: Vec<(String, usize, String)>,
     pub endpoints: Vec<(String, String)>,
     pub branches: Vec<Branch>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Branch {
     pub route: String,
     pub tag: String,
