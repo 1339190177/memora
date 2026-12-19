@@ -1096,7 +1096,6 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "memora"
 version = "0.0.2"
 dependencies = [
- "agent-client-protocol",
  "anyhow",
  "blake3",
  "clap",
@@ -1114,7 +1113,6 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "tokio",
- "walkdir",
  "zstd",
 ]
 
@@ -1188,12 +1186,19 @@ dependencies = [
 name = "memora-runtime"
 version = "0.0.2"
 dependencies = [
+ "agent-client-protocol",
  "anyhow",
+ "blake3",
  "memora-context",
  "memora-memory",
  "memora-model",
  "memora-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
+ "tokio",
+ "walkdir",
 ]
 
 [[package]]

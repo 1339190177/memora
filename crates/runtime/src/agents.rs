@@ -9,7 +9,7 @@ use std::{
 };
 
 #[derive(Clone, Serialize)]
-pub(super) struct Provider {
+pub(crate) struct Provider {
     pub id: String,
     pub name: String,
     pub external: bool,
@@ -35,7 +35,7 @@ fn executable(path: &Path) -> bool {
     path.is_file()
 }
 
-pub(super) fn discover() -> Vec<Provider> {
+pub(crate) fn discover() -> Vec<Provider> {
     let home = env::home_dir().unwrap_or_default();
     let mut dirs = vec![
         home.join(".opencode/bin"),
@@ -110,7 +110,7 @@ impl Provider {
         self,
         cwd: &mut PathBuf,
         scratch: &mut Option<tempfile::TempDir>,
-        settings: &crate::models::Settings,
+        settings: &memora_memory::models::Settings,
     ) -> Result<Option<AcpAgent>> {
         match self.launch {
             Launch::BuiltIn => Ok(None),
@@ -125,7 +125,7 @@ impl Provider {
                 let root = dir.path().canonicalize()?;
                 *cwd = root.join("workspace");
                 std::fs::create_dir(&*cwd)?;
-                let model = crate::models::catalog(settings.chat, None, &settings.model)?;
+                let model = memora_memory::models::catalog(settings.chat, None, &settings.model)?;
                 let config = json!({
                     "model":format!("local/{model}"),"small_model":format!("local/{model}"),
                     "enabled_providers":["local"],"permission":"deny",

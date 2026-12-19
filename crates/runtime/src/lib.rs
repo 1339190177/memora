@@ -1,5 +1,21 @@
-//! L2 application runtime. Phase 2 will host sync, indexing, model workers,
-//! ACP chat, and connect behind this service boundary.
+//! L2 application runtime: sync, indexing, model workers, ACP chat, and connect.
+
+mod agents;
+mod chat;
+pub mod chat_dock;
+mod connect;
+mod context;
+mod indexing;
+mod library;
+pub mod models;
+pub mod native;
+mod sync;
+mod workbench;
+
+pub use workbench::{Command, Workbench};
+
+#[cfg(test)]
+mod navigation_tests;
 
 use anyhow::Result;
 use memora_context::{Context, ContextEngine, ContextRequest};

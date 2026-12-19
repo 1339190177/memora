@@ -8,7 +8,7 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct Router(Mutex<State>);
+pub(crate) struct Router(Mutex<State>);
 
 #[derive(Default)]
 struct State {

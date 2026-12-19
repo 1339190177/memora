@@ -20,7 +20,7 @@ publish = false
 
 [features]
 default = ["cli","web"]
-web = ["code","dep:tempfile","dep:agent-client-protocol","dep:tokio","dep:tiny_http","dep:getrandom","local-model"]
+web = ["code","dep:tiny_http","dep:getrandom","local-model"]
 local-model = ["memora-context/local-model", "dep:memora-model"]
 code = ["memora-context/code"]
 cli = ["code","local-model","dep:clap", "dep:rmcp", "dep:tokio", "dep:schemars"]
@@ -35,8 +35,6 @@ memora-context = { path = "crates/context" }
 memora-storage = { path = "crates/storage" }
 memora-model = { path = "crates/model", optional = true }
 memora-runtime = { path = "crates/runtime" }
-tempfile = {version="3", optional=true}
-agent-client-protocol = {version="=3.5.0",features=["process"],optional=true}
 anyhow = "1"
 tiny_http = {version="0.12", optional=true}
 getrandom = {version="0.4", optional=true}
@@ -44,7 +42,6 @@ blake3 = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-walkdir = "2"
 clap = {version = "4", features = ["derive"], optional = true}
 rmcp = {version = "3.2", features = ["transport-io"], optional = true}
 schemars = {version = "1", optional = true}

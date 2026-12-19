@@ -6,11 +6,19 @@ license = "MIT"
 publish = false
 
 [dependencies]
+agent-client-protocol = { version = "=3.5.0", features = ["process"] }
 anyhow = "1"
-memora-context = { path = "../context" }
-memora-memory = { path = "../memory" }
+blake3 = "1"
+memora-context = { path = "../context", features = ["code", "local-model"] }
+memora-memory = { path = "../memory", features = ["local-model"] }
 memora-model = { path = "../model" }
 memora-storage = { path = "../storage" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+walkdir = "2"
 
 [dev-dependencies]
 tempfile = "3"

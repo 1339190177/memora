@@ -43,7 +43,7 @@ impl Role {
                     "-ub",
                     "8192",
                     "--alias",
-                    crate::embedding::MODEL,
+                    memora_memory::embedding::MODEL,
                 ],
             ),
             Self::Rerank => (
@@ -58,14 +58,14 @@ impl Role {
                     "-ub",
                     "8192",
                     "--alias",
-                    crate::rerank::MODEL,
+                    memora_context::rerank::MODEL,
                 ],
             ),
         }
     }
     fn online(self) -> Option<String> {
         let url = format!("http://127.0.0.1:{}/v1/models", self.config().1);
-        let response: Value = crate::embedding::client(1)
+        let response: Value = memora_memory::embedding::client(1)
             .get_json_timeout(&url, Duration::from_millis(350))
             .ok()?;
         response["data"][0]["id"].as_str().map(str::to_owned)
@@ -74,7 +74,7 @@ impl Role {
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
-pub(super) enum Action {
+pub enum Action {
     Status,
     Save { role: Role, path: PathBuf },
     Forget { role: Role },
@@ -129,7 +129,7 @@ fn weight(path: &Path, role: Role) -> Result<PathBuf> {
 }
 
 impl Models {
-    pub(super) fn load(home: &Path, db: &Connection) -> Result<Self> {
+    pub(crate) fn load(home: &Path, db: &Connection) -> Result<Self> {
         let pref = home.join(".local/share/memora/llama-server-path");
         let mut host = Self::default();
         if let Ok(path) = std::fs::read_to_string(&pref) {
@@ -269,14 +269,14 @@ impl Models {
             let _ = child.wait();
         }
     }
-    pub(super) fn embedding_port() -> u16 {
+    pub(crate) fn embedding_port() -> u16 {
         Role::Embed.config().1
     }
-    pub(super) fn managed_chat(&mut self) -> bool {
+    pub(crate) fn managed_chat(&mut self) -> bool {
         self.reap();
         self.owned.contains_key(&Role::Chat) && Role::Chat.online().is_some()
     }
-    pub(super) fn handle(&mut self, db: &Connection, action: Action) -> Result<Value> {
+    pub(crate) fn handle(&mut self, db: &Connection, action: Action) -> Result<Value> {
         self.reap();
         let saved = |role: Role| {
             db.query_row(
@@ -366,7 +366,7 @@ fn weights_are_role_checked_and_external_services_cannot_be_stopped() -> Result<
     assert!(weight(&path, Role::Embed).is_err());
     assert!(weight(&path, Role::Rerank).is_err());
     let mut m = Models::default();
-    let db = crate::MemoryStore::database(Path::new(":memory:"))?;
+    let db = memora_memory::MemoryStore::database(Path::new(":memory:"))?;
     assert!(m.handle(&db, Action::Stop { role: Role::Chat }).is_err());
     assert!(m.select_server(&path).is_err());
     let part = temp.path().join("sample-00002-of-00002.gguf");

@@ -1,12 +1,6 @@
 //! Local, project-bound memory. Time is supplied by the caller in Unix seconds.
 pub use memora_context::{Context, ContextEngine, ContextRequest, RecallTrace, session};
-#[cfg(feature = "web")]
-use memora_context::{rerank, retrieval};
-#[cfg(feature = "web")]
-use memora_memory::models;
 pub use memora_memory::{Inventory, MemoryStore, Scan, Source, domain::*};
-#[cfg(feature = "web")]
-use memora_memory::{domain, store};
 #[cfg(feature = "local-model")]
 pub use memora_memory::{embedding, reflection};
 #[cfg(feature = "local-model")]

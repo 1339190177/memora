@@ -1,10 +1,10 @@
 # memora-code
 
-`memora-code` 负责单个 Git 工作树的结构索引、向量绑定、任务排序和检索。[工作台宿主](../../src/web/indexing.rs)负责项目切换、文件轮询、模型进程和设备调度。所有持久状态都在本机 SQLite 中，数据库含源码片段，请按私有资料保管。
+`memora-code` 负责单个 Git 工作树的结构索引、向量绑定、任务排序和检索。[工作台宿主](../../crates/runtime/src/indexing.rs)负责项目切换、文件轮询、模型进程和设备调度。所有持久状态都在本机 SQLite 中，数据库含源码片段，请按私有资料保管。
 
 ```mermaid
 flowchart TB
-  subgraph host["工作台宿主 · src/web/indexing 与 src/web.rs"]
+  subgraph host["工作台宿主 · crates/runtime/indexing 与 src/web.rs"]
     open["桌面或 Web 打开项目、检测变更"]
     pool["后台批量队列与按需正文队列"]
     route{"查询时 GPU 忙且 CPU 辅助进程可用？"}
@@ -57,7 +57,7 @@ flowchart TB
 
 - [工作树与解析缓存](src/blob.rs)按实际工作区字节计算 Git Blob ID 和 BLAKE3，包含未提交修改。同一数据库内的关联工作树共享解析产物和正文位置表。路径、依赖边和搜索结果按项目重建。没有索引时可先查字面行。标识符使用 FTS5 trigram，正文每六个字节采样一次，至少八字节的查询检查六种对齐并核对原文。
 - [向量队列](src/automatic.rs)优先处理交互、变更和近期文件。默认只批量生成符号与模块摘要。已有正文参与后续查询。CLI 的 `code --refine` 可尝试在当次查询等待最多 16 个正文向量，详见[精排对照](../../eval/indexing/refinement.md)。
-- [设备路由](../../src/web/indexing/router.rs)只用于工作台托管的模型。CPU 查询预算 180 ms，辅助服务失败后回到主服务。模型不可用时仍可查词项。macOS 常驻矩阵调用 Accelerate。独立 MCP 需显式启用 `mcp --code`，可复用矩阵。单次 CLI 直接读取 SQLite。两者均不借用工作台 CPU 端口。
-- [中文扩展](../../src/web/indexing/translate.rs)由 Web 界面分两次请求。配置可信的绝对路径 `MEMORA_MT_PYTHON` 和 `MEMORA_MT_ZH_EN` 后重启宿主。前者指向已安装 `ctranslate2` 和 `sentencepiece` 的 Python，后者指向本地 OPUS-MT zh-en CTranslate2 模型目录，含词表和 `source.spm`、`target.spm`。无自动下载。只向翻译进程传入问题。原文检索与翻译并行，英文只查词项，两路按文件去重后以权重 1 和 0.75、常数 5 融合。300 ms 预算从翻译入队起算，超时丢弃补充结果，不强制中断在途计算。
+- [设备路由](../../crates/runtime/src/indexing/router.rs)只用于工作台托管的模型。CPU 查询预算 180 ms，辅助服务失败后回到主服务。模型不可用时仍可查词项。macOS 常驻矩阵调用 Accelerate。独立 MCP 需显式启用 `mcp --code`，可复用矩阵。单次 CLI 直接读取 SQLite。两者均不借用工作台 CPU 端口。
+- [中文扩展](../../crates/runtime/src/indexing/translate.rs)由 Web 界面分两次请求。配置可信的绝对路径 `MEMORA_MT_PYTHON` 和 `MEMORA_MT_ZH_EN` 后重启宿主。前者指向已安装 `ctranslate2` 和 `sentencepiece` 的 Python，后者指向本地 OPUS-MT zh-en CTranslate2 模型目录，含词表和 `source.spm`、`target.spm`。无自动下载。只向翻译进程传入问题。原文检索与翻译并行，英文只查词项，两路按文件去重后以权重 1 和 0.75、常数 5 融合。300 ms 预算从翻译入队起算，超时丢弃补充结果，不强制中断在途计算。
 
 详见[宿主架构](../../docs/architecture.md)和[分阶段实测](../../eval/indexing/scheduling.md)。

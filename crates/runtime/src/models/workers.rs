@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-pub(in crate::web) struct Embedding {
+pub(crate) struct Embedding {
     server: PathBuf,
     weights: Vec<Weight>,
     digest: OnceLock<[u8; 32]>,
@@ -119,7 +119,7 @@ fn helper_threads(cores: usize, cap: Option<usize>) -> usize {
 }
 
 impl Embedding {
-    pub(super) fn new(server: PathBuf, model: PathBuf) -> Result<Self> {
+    pub(crate) fn new(server: PathBuf, model: PathBuf) -> Result<Self> {
         let weights = Weight::parts(&model)?;
         let help = server_help(&server, Duration::from_secs(1)).unwrap_or_default();
         let parallel = parallel_options(&help);
@@ -166,7 +166,7 @@ impl Embedding {
         Ok(*self.digest.get_or_init(|| *hash.finalize().as_bytes()))
     }
 
-    pub(super) fn configure(&self, cmd: &mut Command) {
+    pub(crate) fn configure(&self, cmd: &mut Command) {
         if self.parallel {
             // Keep the full context for single long requests. Unified KV shares
             // the fixed 8192 pool, rather than partitioning it into 256s.
@@ -220,12 +220,12 @@ impl Embedding {
 }
 
 impl Models {
-    pub(in crate::web) fn managed_embedding(&mut self) -> Option<(u32, Arc<Embedding>)> {
+    pub(crate) fn managed_embedding(&mut self) -> Option<(u32, Arc<Embedding>)> {
         self.reap();
         Some((self.owned.get(&Role::Embed)?.id(), self.embedding.clone()?))
     }
 
-    pub(in crate::web) fn helper(&mut self, pid: u32) -> Result<(u32, u16)> {
+    pub(crate) fn helper(&mut self, pid: u32) -> Result<(u32, u16)> {
         let Some((primary, config)) = self.managed_embedding() else {
             anyhow::bail!("embedding service stopped")
         };
@@ -241,7 +241,7 @@ impl Models {
         Ok((child.id(), *port))
     }
 
-    pub(in crate::web) fn helper_matches(&mut self, pid: u32, helper: u32, port: u16) -> bool {
+    pub(crate) fn helper_matches(&mut self, pid: u32, helper: u32, port: u16) -> bool {
         self.managed_embedding().is_some_and(|(primary, config)| {
             primary == pid && config.weights.iter().all(|w| w.check().is_ok())
         }) && self.cpu.as_mut().is_some_and(|(child, p)| {
@@ -249,7 +249,7 @@ impl Models {
         })
     }
 
-    pub(in crate::web) fn stop_helper(&mut self) {
+    pub(crate) fn stop_helper(&mut self) {
         if let Some((mut child, _)) = self.cpu.take() {
             let _ = child.kill();
             let _ = child.wait();

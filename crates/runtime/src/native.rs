@@ -81,7 +81,7 @@ impl Session {
                     question,
                     attachment,
                     self.provider.clone(),
-                    crate::models::Settings::read(&library.db)?,
+                    memora_memory::models::Settings::read(&library.db)?,
                 )?;
                 let mut sent = 0;
                 let mut connected = false;

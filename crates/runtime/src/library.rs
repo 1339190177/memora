@@ -1,6 +1,6 @@
 //! Human-only navigation across projects already present in this database.
-use crate::{domain::query, store::GLOBAL};
 use anyhow::{Context, Result, ensure};
+use memora_memory::{query, store::GLOBAL};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Filter {
+pub enum Filter {
     Personal,
     Highlights,
     Pending,
@@ -26,7 +26,7 @@ struct Project {
     available: bool,
 }
 
-pub(super) struct Library {
+pub(crate) struct Library {
     pub db: Connection,
     pub home: PathBuf,
     pub initial: Option<i64>,
@@ -57,7 +57,7 @@ impl Library {
             "请输入文件夹的绝对路径或以 ~/ 开头的路径"
         );
         self.remember(
-            &crate::MemoryStore::directory(&path)
+            &memora_memory::MemoryStore::directory(&path)
                 .context("无法打开这个文件夹，请检查路径和访问权限")?,
         )
     }
@@ -135,7 +135,7 @@ impl Library {
 
 /// Read only the first session line, on explicit request. Nothing is registered
 /// until a person chooses a directory with OpenFolder.
-pub(super) fn recent_projects(home: &Path) -> Vec<Value> {
+pub(crate) fn recent_projects(home: &Path) -> Vec<Value> {
     use std::io::{BufRead, BufReader, Read};
     let mut sessions = Vec::new();
     for (agent, root, depth) in [
@@ -190,7 +190,7 @@ pub(super) fn recent_projects(home: &Path) -> Vec<Value> {
         {
             continue;
         }
-        if let Ok(path) = crate::MemoryStore::directory(dir) {
+        if let Ok(path) = memora_memory::MemoryStore::directory(dir) {
             found.push(json!({"path":path,"agent":agent,"name":dir.file_name().unwrap_or_default().to_string_lossy()}));
             if found.len() == 5 {
                 break;

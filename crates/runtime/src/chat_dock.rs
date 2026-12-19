@@ -4,7 +4,7 @@
 //! transcript and running turn survive each change.
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChatDockView {
+pub enum ChatDockView {
     /// Only the bottom trigger is painted.
     Minimized,
     /// One composer bar; the transcript stays folded.
@@ -20,22 +20,22 @@ pub(crate) enum ChatDockView {
 }
 
 impl ChatDockView {
-    pub(crate) fn is_open(self) -> bool {
+    pub fn is_open(self) -> bool {
         self != Self::Minimized
     }
 
-    pub(crate) fn composer_only(self) -> bool {
+    pub fn composer_only(self) -> bool {
         matches!(self, Self::SingleRow | Self::TwoRow)
     }
 
-    pub(crate) fn overlay(self) -> bool {
+    pub fn overlay(self) -> bool {
         matches!(self, Self::SingleRow | Self::TwoRow | Self::Popup)
     }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(tag = "type")]
-pub(crate) enum ChatDockEvent {
+pub enum ChatDockEvent {
     /// The trigger, the toggle shortcut, or a feature that needs the conversation.
     Open {
         started: bool,
@@ -62,7 +62,7 @@ pub(crate) enum ChatDockEvent {
 
 /// What still fits around the dock in the current viewport and route.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DockFit {
+pub struct DockFit {
     pub side_panel: bool,
     pub overlay: bool,
 }
@@ -75,7 +75,7 @@ enum FullscreenEntry {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ChatDock {
+pub struct ChatDock {
     /// The form outside fullscreen. Leaving fullscreen returns here.
     base: ChatDockView,
     fullscreen: Option<FullscreenEntry>,
@@ -85,7 +85,7 @@ pub(crate) struct ChatDock {
 
 impl ChatDock {
     /// The bottom button always opens a floating form; the side panel is chosen from it.
-    pub(crate) fn new(open: bool) -> Self {
+    pub fn new(open: bool) -> Self {
         let base = if open {
             ChatDockView::Popup
         } else {
@@ -98,13 +98,13 @@ impl ChatDock {
         }
     }
 
-    pub(crate) fn view(self) -> ChatDockView {
+    pub fn view(self) -> ChatDockView {
         self.fullscreen
             .map_or(self.base, |_| ChatDockView::Fullscreen)
     }
 
     /// The form this viewport can paint. The requested form stays for a wider window.
-    pub(crate) fn effective(self, fit: DockFit) -> ChatDockView {
+    pub fn effective(self, fit: DockFit) -> ChatDockView {
         match self.view() {
             ChatDockView::SidePanel if !fit.side_panel && fit.overlay => ChatDockView::Popup,
             view if view.overlay() && !fit.overlay => ChatDockView::SidePanel,
@@ -112,7 +112,7 @@ impl ChatDock {
         }
     }
 
-    pub(crate) fn apply(mut self, event: ChatDockEvent) -> Self {
+    pub fn apply(mut self, event: ChatDockEvent) -> Self {
         use ChatDockView::*;
         let view = self.view();
         match event {

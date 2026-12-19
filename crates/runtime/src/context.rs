@@ -1,6 +1,9 @@
 //! The host selects data. No process gets a database handle or an arbitrary query.
-use super::*;
-use crate::store::GLOBAL;
+use crate::library::Library;
+use anyhow::{Context, Result, ensure};
+use memora_memory::store::{GLOBAL, SCOPED};
+use rusqlite::params;
+use serde::Deserialize;
 #[derive(Deserialize, Default, PartialEq, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -12,13 +15,13 @@ pub enum Scope {
     Timeline,
 }
 #[derive(Default)]
-pub(super) struct Attachment {
+pub(crate) struct Attachment {
     pub ids: Vec<i64>,
     pub text: String,
     pub explicit: Option<i64>,
 }
 impl Library {
-    pub(super) fn context(
+    pub(crate) fn context(
         &self,
         project: i64,
         scope: Scope,
@@ -56,9 +59,10 @@ impl Library {
                 if !question.chars().any(char::is_alphanumeric) {
                     return Ok(a);
                 }
-                let mut query = crate::ContextRequest::new(question, 6000);
+                let mut query = memora_context::ContextRequest::new(question, 6000);
                 query.limit = Some(8);
-                let context = crate::ContextEngine::new(&self.db, &path).recall(&query, now)?;
+                let context =
+                    memora_context::ContextEngine::new(&self.db, &path).recall(&query, now)?;
                 a.ids = context.selected;
                 a.text = context.text;
             }
@@ -107,10 +111,13 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workbench::{Command, handle};
+    use memora_context::{ContextEngine, ContextRequest};
+    use memora_memory::{Kind, MemoryStore, Review};
     #[test]
     fn recall_and_personal_pins_follow_current_visibility() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut db = Center::open(":memory:", dir.path())?;
+        let mut db = MemoryStore::open(":memory:", dir.path())?;
         let mut ids = vec![];
         for text in [
             "数据库迁移需要回滚脚本",
@@ -119,7 +126,7 @@ mod tests {
         ] {
             let id = db.propose(
                 "human",
-                crate::Proposal {
+                memora_memory::Proposal {
                     kind: Kind::Decision,
                     topic: None,
                     content: text.into(),
@@ -137,7 +144,8 @@ mod tests {
         for &id in &ids[..2] {
             db.review(id, Review::Approve, "human", 2)?;
         }
-        db.handle(
+        handle(
+            &mut db,
             Command::Feedback {
                 id: ids[0],
                 value: 1,
@@ -145,8 +153,14 @@ mod tests {
             3,
         )?;
         let expected = &ids[..2];
-        assert_eq!(db.recall("rollback", 6000, 3)?.selected, expected);
-        db.handle(
+        assert_eq!(
+            ContextEngine::for_store(&db)
+                .recall(&ContextRequest::new("rollback", 6000), 3)?
+                .selected,
+            expected
+        );
+        handle(
+            &mut db,
             Command::Pin {
                 id: ids[0],
                 pinned: true,
@@ -154,7 +168,8 @@ mod tests {
             3,
         )?;
         assert!(
-            db.handle(
+            handle(
+                &mut db,
                 Command::Pin {
                     id: ids[2],
                     pinned: true
@@ -163,7 +178,7 @@ mod tests {
             )
             .is_err()
         );
-        let (db, path) = db.0.into_parts();
+        let (db, path) = db.into_parts();
         let lib = Library::new(db, dir.path().into(), Some(&path))?;
         let id = lib.initial.unwrap();
         assert_eq!(
