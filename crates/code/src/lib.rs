@@ -266,7 +266,22 @@ impl<'a> CodeIndex<'a> {
         &self,
         tree: &TrackedTree,
         checks: Option<&mut FileChecks>,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<Report> {
+        self.refresh_inner(tree, checks, progress, false)
+    }
+
+    /// Explicit maintenance also compacts existing and shared FTS indexes.
+    pub fn refresh_and_optimize(&self) -> Result<Report> {
+        self.refresh_inner(&TrackedTree::read(self.project)?, None, |_, _| Ok(()), true)
+    }
+
+    fn refresh_inner(
+        &self,
+        tree: &TrackedTree,
+        checks: Option<&mut FileChecks>,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
+        optimize: bool,
     ) -> Result<Report> {
         let mut timer = IndexTimer::start();
         let root = Path::new(self.project);
@@ -296,8 +311,8 @@ impl<'a> CodeIndex<'a> {
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-        // Document-only rows have no blob ref. After SQL moved onto the
-        // Tree-sitter path, those unchanged files must be reparsed.
+        // Reparse supported source files without a blob reference, including
+        // former SQL documents and legacy symbols missing behavior summaries.
         let document_rows = tx
             .prepare(
                 "SELECT f.path FROM code_file f
@@ -485,6 +500,28 @@ impl<'a> CodeIndex<'a> {
         )? as usize;
         progress(total, total)?;
         timer.lap("refresh.count", report.symbols);
+        // A parser upgrade replaces the old postings with deletes + inserts.
+        // Merge once at the end, never on ordinary saves or watcher polls.
+        // FTS tables span projects, so shared databases require explicit opt-in.
+        // The workbench watcher must yield to foreground writes. SQLite
+        // cannot call its progress callback inside a full segment merge.
+        let bulk_reparse = checks.is_none()
+            && report.updated > 32
+            && previous.len() > 32
+            && previous.values().filter(|digest| digest.is_empty()).count() > previous.len() / 2;
+        if optimize
+            || (bulk_reparse
+                && !tx
+                    .prepare("SELECT 1 FROM code_file WHERE project<>? LIMIT 1")?
+                    .exists([self.project])?)
+        {
+            tx.execute_batch(
+                "INSERT INTO code_terms(code_terms) VALUES('optimize');
+                 INSERT INTO code_passages(code_passages) VALUES('optimize');",
+            )?;
+            timer.lap("refresh.fts_optimize", report.chunks);
+            progress(total, total)?;
+        }
         tx.commit()?;
         if let Some(checks) = checks {
             *checks = FileChecks::record(tree, &hashes);
@@ -568,6 +605,11 @@ impl<'a> CodeIndex<'a> {
                 snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project, serde_json::to_string(&sym.facts)?, serde_json::to_string(&sym.flow)?
             ])?;
             let id = self.db.last_insert_rowid();
+            if !sym.behavior.is_empty() {
+                self.db
+                    .prepare_cached("INSERT INTO code_behavior(symbol,summary) VALUES(?,?)")?
+                    .execute(params![id, sym.behavior])?;
+            }
             if let [(route, tag)] = sym.http.endpoints.as_slice() {
                 self.db
                     .prepare_cached("INSERT INTO code_endpoint VALUES(?,?,?)")?

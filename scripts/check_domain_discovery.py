@@ -184,6 +184,8 @@ def score(reports):
     assert ("MemoryStore::review", "decide", "Memory::transition") in paths
     assert ("WorkStore::complete", "WorkStore::append_event") in paths
     assert ("CodeIndex::refresh_tree", "CodeIndex::refresh_watched",
+            "CodeIndex::refresh_inner", "CodeIndex::replace_file") in paths
+    assert ("CodeIndex::refresh_and_optimize", "CodeIndex::refresh_inner",
             "CodeIndex::replace_file") in paths
     def invariant(kind, constraint, table):
         return next(rule for rule in arch["invariants"] if rule["kind"] == kind

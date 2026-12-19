@@ -30,6 +30,7 @@ pub fn finish_extract(src: &str, symbols: &mut Vec<Symbol>, with_chunks: bool) {
     let end = src.lines().count().max(1);
     let name = fallback_name(src);
     symbols.push(Symbol {
+        behavior: String::new(),
         facts: vec![],
         flow: Default::default(),
         http: Default::default(),

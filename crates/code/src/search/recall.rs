@@ -11,7 +11,7 @@ fn rr(rank: usize) -> f32 {
 
 // Some test descriptions describe the assertion rather than naming a test.
 // An assertion in a reproducer alone is not a request for a test.
-fn describes_test(task: &str) -> bool {
+pub(super) fn describes_test(task: &str) -> bool {
     let intro = task
         .trim_start()
         .lines()
