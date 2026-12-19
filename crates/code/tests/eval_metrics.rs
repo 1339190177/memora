@@ -80,7 +80,7 @@ fn cases() -> Vec<Case> {
             before: vec![("lib.rs", "trait T {\n    fn f(a: i32, b: u8);\n}\n")],
             after: vec![("lib.rs", "trait T {\n    fn f(a: i32, b: u16);\n}\n")],
             expected: vec![
-                ("signature_changed", "function", "f"),
+                ("signature_changed", "function", "T::f"),
                 ("body_changed", "interface", "T"),
             ],
         },
@@ -110,7 +110,7 @@ fn cases() -> Vec<Case> {
                 "interface Api {\n  greet(name: string, excited: boolean): void;\n}\n",
             )],
             expected: vec![
-                ("signature_changed", "function", "greet"),
+                ("signature_changed", "function", "Api.greet"),
                 ("body_changed", "interface", "Api"),
             ],
         },
@@ -138,7 +138,81 @@ fn cases() -> Vec<Case> {
             after: vec![("app.py", "def new_name():\n    return 1\n")],
             expected: vec![("renamed", "function", "new_name")],
         },
+        Case {
+            before: vec![(
+                "lib.rs",
+                "fn fact(n: u64) -> u64 {\n    if n <= 1 { 1 } else { n * fact(n - 1) }\n}\n",
+            )],
+            after: vec![(
+                "lib.rs",
+                "fn factorial(n: u64) -> u64 {\n    if n <= 1 { 1 } else { n * factorial(n - 1) }\n}\n",
+            )],
+            expected: vec![("renamed", "function", "factorial")],
+        },
+        Case {
+            before: vec![
+                ("a.rs", "fn travel() {\n    1;\n}\n"),
+                ("b.rs", "fn stay() {\n    2;\n}\n"),
+            ],
+            after: vec![
+                ("a.rs", "fn placeholder() {\n    0;\n}\n"),
+                (
+                    "b.rs",
+                    "fn stay() {\n    2;\n}\nfn journey() {\n    1;\n}\n",
+                ),
+            ],
+            expected: vec![
+                ("moved", "function", "journey"),
+                ("added", "function", "placeholder"),
+            ],
+        },
+        Case {
+            before: vec![(
+                "lib.rs",
+                "trait T {\n    fn f(&self);\n}\nstruct S;\nimpl S {\n    fn f(&self) {}\n}\n",
+            )],
+            after: vec![(
+                "lib.rs",
+                "trait T {\n    fn f(&self, n: i32);\n}\nstruct S;\nimpl S {\n    fn f(&self, n: i32) {}\n}\n",
+            )],
+            expected: vec![
+                ("signature_changed", "function", "T::f"),
+                ("signature_changed", "function", "S::f"),
+                ("body_changed", "interface", "T"),
+            ],
+        },
     ]
+}
+
+fn root_commit_fixture() -> Result<ChangeSet> {
+    use memora_code::CodeIndex;
+    use rusqlite::Connection;
+    use std::{fs, path::Path, process::Command};
+
+    fn git(root: &Path, args: &[&str]) {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "dev@example.com"]);
+    git(root, &["config", "user.name", "dev"]);
+    fs::write(root.join("lib.rs"), "fn root_marker() {\n    1;\n}\n")?;
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "root"]);
+    let root = root.canonicalize()?;
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let (_info, set) = index.commit_change("HEAD")?;
+    Ok(set)
 }
 
 #[test]
@@ -172,5 +246,13 @@ fn labeled_fixture_precision_and_recall() -> Result<()> {
     );
     assert_eq!(fp, 0, "false positives in labeled fixtures");
     assert_eq!(fn_, 0, "false negatives in labeled fixtures");
+    let root = root_commit_fixture()?;
+    assert!(
+        root.files
+            .iter()
+            .flat_map(|file| &file.changes)
+            .any(|change| change.kind == "added" && change.name == "root_marker"),
+        "root commit must report introduced symbols: {root:?}"
+    );
     Ok(())
 }
