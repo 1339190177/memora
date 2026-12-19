@@ -61,8 +61,13 @@ pub(super) fn visible(root: &Path, manifests: bool) -> Result<Option<(Vec<String
             skipped += 1;
             continue;
         };
+        if crate::vendored(path) {
+            skipped += 1;
+            continue;
+        }
         if !(TrackedTree::supports(Path::new(path))
-            || manifests && Path::new(path).ends_with("Cargo.toml"))
+            || manifests
+                && (Path::new(path).ends_with("Cargo.toml") || Path::new(path).ends_with("go.mod")))
         {
             continue;
         }
@@ -95,7 +100,7 @@ fn repository_key(root: &Path) -> Result<[u8; 32]> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
+pub(super) struct Stamp {
     modified: SystemTime,
     len: u64,
     #[cfg(unix)]
@@ -106,7 +111,7 @@ struct Stamp {
 pub struct TrackedTree {
     pub(super) root: PathBuf,
     pub(super) repository: [u8; 32],
-    files: Vec<(String, Option<Stamp>)>,
+    pub(super) files: Vec<(String, Option<Stamp>)>,
     manifests: Vec<(String, Option<Stamp>)>,
     pub(super) skipped: usize,
 }
@@ -157,7 +162,7 @@ impl FileChecks {
 
 impl TrackedTree {
     pub fn supports(path: &Path) -> bool {
-        parse::grammar(path).is_some() || text_file(path) || path.ends_with("go.mod")
+        parse::grammar(path).is_some() || text_file(path)
     }
 
     pub fn read(project: &str) -> Result<Self> {
@@ -195,7 +200,7 @@ impl TrackedTree {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),
             };
-            if Path::new(&path).ends_with("Cargo.toml") {
+            if Path::new(&path).ends_with("Cargo.toml") || Path::new(&path).ends_with("go.mod") {
                 manifests.push((path, stamp));
             } else {
                 files.push((path, stamp));
@@ -211,7 +216,7 @@ impl TrackedTree {
         }))
     }
 
-    pub(super) fn cargo_manifests(&self) -> Result<Vec<(PathBuf, String)>> {
+    pub(super) fn manifests(&self) -> Result<Vec<(PathBuf, String)>> {
         let mut found = Vec::new();
         for (path, _) in &self.manifests {
             if let Some(src) = crate::read(&self.root, path)? {
@@ -248,6 +253,8 @@ pub(super) struct ParsedFile {
     pub digest: String,
     pub symbols: Vec<parse::Symbol>,
     pub imports: Vec<crate::imports::Import>,
+    #[serde(default)]
+    pub impls: Vec<parse::TraitImpl>,
 }
 
 pub(super) fn text_file(path: &Path) -> bool {
@@ -285,7 +292,7 @@ impl TrackedTree {
             if previous.get(path) == Some(&digest) {
                 return Ok(Change::Unchanged);
             }
-            if text_file(Path::new(path)) || Path::new(path).ends_with("go.mod") {
+            if text_file(Path::new(path)) {
                 return Ok(Change::Document { digest, src });
             }
             let key = crate::blob::Key::new(path, &src, digest.clone());
@@ -293,8 +300,7 @@ impl TrackedTree {
                 timer.lap("file.blob_hit", 1);
                 return Ok(Change::Cached(id));
             }
-            let language = parse::grammar(Path::new(path)).context("unsupported tracked source")?;
-            let (symbols, imports) = parse::extract(language, &src)?;
+            let (symbols, imports, impls) = parse::extract_path(Path::new(path), &src)?;
             timer.lap("file.parse", 1);
             Ok(Change::Updated(
                 key,
@@ -302,6 +308,7 @@ impl TrackedTree {
                     digest,
                     symbols,
                     imports,
+                    impls,
                 },
             ))
         };

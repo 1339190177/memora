@@ -655,16 +655,29 @@ impl Workbench {
                 .as_mut()
                 .and_then(|mt| mt.finish(id, ticket))
             else {
+                let mut timer = memora_context::code::IndexTimer::start();
+                timer.record("query.expand.skip", "untranslated", 1, 0);
                 return Ok(json!({"expanded":false}));
             };
+            // finish() already waited only until the adoption deadline. A
+            // translation that is in hand is expanded even if it arrived near
+            // or just after that deadline.
+            match indexing::translate::plan(std::time::Instant::now(), until, true) {
+                indexing::translate::ExpandPlan::Run => {}
+                indexing::translate::ExpandPlan::SkipBudget
+                | indexing::translate::ExpandPlan::SkipLate => {
+                    let mut timer = memora_context::code::IndexTimer::start();
+                    timer.record("query.expand.skip", "late", 1, 0);
+                    return Ok(json!({"expanded":false}));
+                }
+            }
             let engine = ContextEngine::new(&self.library.db, &project);
             let index = engine.code_index();
             let mut timer = memora_context::code::IndexTimer::start();
             let result = index.expand_bilingual(first, &text, limit)?;
             timer.lap("query.expand", result.hits.len());
-            if std::time::Instant::now() > until {
-                return Ok(json!({"expanded":false}));
-            }
+            // Adopt a completed expansion even if the wall clock crossed the
+            // original budget. Discarding already-ranked hits only loses recall.
             let mut data = serde_json::to_value(result)?;
             data["expanded"] = json!(true);
             return Ok(data);

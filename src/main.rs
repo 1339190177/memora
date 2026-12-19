@@ -81,6 +81,71 @@ struct Args {
     command: Command,
 }
 #[derive(Subcommand)]
+enum CodeGraph {
+    /// Look up a definition by name.
+    Def {
+        symbol: String,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Explain a symbol with its callers and callees.
+    Explain {
+        symbol: String,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// List callers or callees of one symbol.
+    Neighbors {
+        symbol: String,
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long, default_value = "CALLS")]
+        relation: String,
+        #[arg(long, default_value = "both")]
+        direction: String,
+        #[arg(long, default_value_t = 1)]
+        depth: usize,
+    },
+    /// Blast radius for changing one symbol.
+    Impact {
+        symbol: String,
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long, default_value_t = 2)]
+        depth: usize,
+    },
+    /// Entity-level semantic diff for a commit against its first parent.
+    Commit { rev: String },
+    /// Entity-level semantic diff between two refs.
+    Diff {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        head: String,
+    },
+    /// Export the working-tree graph as NDJSON.
+    Snapshot,
+    /// Export symbol records as NDJSON.
+    Symbols {
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Export relation records as NDJSON.
+    Edges {
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        relation: Option<String>,
+    },
+    /// Report working-tree index coverage.
+    Health,
+    /// Report supported languages, relations, and graph features.
+    Capabilities,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// List source paths without persisting their contents.
     Discover {
@@ -112,8 +177,9 @@ enum Command {
         path: String,
     },
     /// Find definitions, call sites and optional local conversation evidence.
+    /// Graph verbs live under the same command: `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities`.
     Code {
-        query: String,
+        query: Option<String>,
         #[arg(long, default_value_t = 8)]
         limit: usize,
         /// Search local conversations as well, including unreviewed messages.
@@ -139,6 +205,8 @@ enum Command {
         /// Compare full excerpts even when the graph suggests an answer.
         #[arg(long, conflicts_with_all = ["lexical", "rerank", "refine"])]
         rerank_full: bool,
+        #[command(subcommand)]
+        graph: Option<CodeGraph>,
     },
     /// Local inspection includes historical and pending records.
     Search {
@@ -238,6 +306,184 @@ enum Command {
         #[arg(long)]
         code: bool,
     },
+    /// Create, transfer and resume structured session handoffs.
+    Handoff {
+        #[command(subcommand)]
+        action: Box<HandoffCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum HandoffCmd {
+    /// Create a project-scoped handoff from the current session.
+    Create(Box<HandoffCreate>),
+    /// List handoffs in the bound project.
+    List {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one handoff by local id, portable id, or idempotency key.
+    Show { id: String },
+    /// Export a portable envelope and write the Git handoff ref.
+    Export {
+        id: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Import a `.memora-handoff.json` envelope.
+    Import { path: PathBuf },
+    /// Push a handoff Git ref to a remote.
+    Push {
+        id: String,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+    },
+    /// Fetch handoff Git refs and import them idempotently.
+    Pull {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+    },
+    /// Accept a handoff and return the local resume pack.
+    Accept {
+        id: String,
+        #[arg(long, default_value = "local")]
+        actor: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long = "capability")]
+        capabilities: Vec<String>,
+    },
+    /// Mark an accepted handoff as consumed.
+    Consume {
+        id: String,
+        #[arg(long)]
+        session: String,
+    },
+    /// Cancel an open or accepted handoff.
+    Cancel { id: String },
+    /// Assemble a local resume context pack without changing status.
+    Resume { id: String },
+    /// Prepare a WorkItem handoff and persist an immutable Context Pack.
+    Prepare {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        goal: String,
+        #[arg(long, default_value = "agent_switch")]
+        reason: String,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Show a WorkItem handoff by id.
+    Get { id: String },
+    /// Accept a prepared WorkItem handoff.
+    Claim {
+        id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Read a persisted Context Pack section.
+    Context {
+        id: String,
+        #[arg(long, default_value = "all")]
+        section: String,
+    },
+    /// Complete an accepted WorkItem handoff without closing the WorkItem.
+    Complete {
+        id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "continued")]
+        outcome: String,
+        #[arg(long)]
+        summary: String,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Reject a prepared WorkItem handoff.
+    Reject {
+        id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Refresh a WorkItem handoff Context Pack.
+    Refresh {
+        id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Renew the accepted WorkItem handoff lease.
+    Renew {
+        id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+    /// Recover a WorkItem handoff after lease expiry.
+    Recover {
+        id: String,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
+}
+
+#[derive(clap::Args)]
+struct HandoffCreate {
+    #[arg(long)]
+    source_session_id: String,
+    #[arg(long)]
+    source_agent_id: String,
+    #[arg(long)]
+    source_runtime: Option<String>,
+    #[arg(long)]
+    objective: String,
+    #[arg(long)]
+    summary: String,
+    #[arg(long = "decision")]
+    decisions: Vec<String>,
+    #[arg(long = "pending")]
+    pending_steps: Vec<String>,
+    #[arg(long = "blocker")]
+    blockers: Vec<String>,
+    #[arg(long = "file")]
+    changed_files: Vec<String>,
+    #[arg(long = "artifact")]
+    artifact_refs: Vec<String>,
+    #[arg(long = "allow-agent")]
+    allowed_agent_ids: Vec<String>,
+    #[arg(long = "require-capability")]
+    required_capabilities: Vec<String>,
+    #[arg(long, default_value_t = 0)]
+    source_sequence: i64,
+    #[arg(long)]
+    source_checkpoint: Option<String>,
+    #[arg(long)]
+    git_branch: Option<String>,
+    #[arg(long)]
+    base_commit: Option<String>,
+    #[arg(long)]
+    head_commit: Option<String>,
+    #[arg(long)]
+    idempotency_key: Option<String>,
+    #[arg(long)]
+    expires_at: Option<i64>,
 }
 fn now() -> i64 {
     SystemTime::now()
@@ -321,7 +567,60 @@ fn main() -> Result<()> {
             modules,
             rerank,
             rerank_full,
+            graph,
         } => {
+            if let Some(graph) = graph {
+                return match graph {
+                    CodeGraph::Def { symbol, file } => {
+                        output(service.code_def(&symbol, file.as_deref())?)
+                    }
+                    CodeGraph::Explain { symbol, file } => {
+                        output(service.code_explain(&symbol, file.as_deref())?)
+                    }
+                    CodeGraph::Neighbors {
+                        symbol,
+                        file,
+                        relation,
+                        direction,
+                        depth,
+                    } => output(service.code_neighbors(
+                        &symbol,
+                        file.as_deref(),
+                        &relation,
+                        &direction,
+                        depth,
+                    )?),
+                    CodeGraph::Impact {
+                        symbol,
+                        file,
+                        depth,
+                    } => output(service.code_impact(&symbol, file.as_deref(), depth)?),
+                    CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
+                    CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
+                    CodeGraph::Snapshot => {
+                        print!("{}", service.code_snapshot()?);
+                        Ok(())
+                    }
+                    CodeGraph::Symbols { file } => {
+                        print!("{}", service.code_symbols(file.as_deref())?);
+                        Ok(())
+                    }
+                    CodeGraph::Edges { from, to, relation } => {
+                        print!(
+                            "{}",
+                            service.code_edges(
+                                from.as_deref(),
+                                to.as_deref(),
+                                relation.as_deref()
+                            )?
+                        );
+                        Ok(())
+                    }
+                    CodeGraph::Health => output(service.code_health()?),
+                    CodeGraph::Capabilities => output(service.code_capabilities()),
+                };
+            }
+            let query = query.context("provide a search query or a graph subcommand")?;
             let engine = service.engine();
             let options = memora::code::CodeOptions {
                 limit,
@@ -447,5 +746,152 @@ fn main() -> Result<()> {
         ),
         Command::Reindex => service.reindex(),
         Command::Mcp { agent, code } => mcp::serve_with_code(service.into(), agent, code),
+        Command::Handoff { action } => match *action {
+            HandoffCmd::Create(create) => {
+                let HandoffCreate {
+                    source_session_id,
+                    source_agent_id,
+                    source_runtime,
+                    objective,
+                    summary,
+                    decisions,
+                    pending_steps,
+                    blockers,
+                    changed_files,
+                    artifact_refs,
+                    allowed_agent_ids,
+                    required_capabilities,
+                    source_sequence,
+                    source_checkpoint,
+                    git_branch,
+                    base_commit,
+                    head_commit,
+                    idempotency_key,
+                    expires_at,
+                } = *create;
+                output(service.handoff_create(
+                    memora::handoff::HandoffDraft {
+                        source_session_id,
+                        source_agent_id,
+                        source_runtime,
+                        target: memora::handoff::TargetConstraints {
+                            allowed_agent_ids,
+                            required_capabilities,
+                        },
+                        objective,
+                        summary,
+                        decisions,
+                        pending_steps,
+                        blockers,
+                        changed_files,
+                        artifact_refs,
+                        source_sequence,
+                        source_checkpoint,
+                        git_branch,
+                        base_commit,
+                        head_commit,
+                        idempotency_key,
+                        expires_at,
+                    },
+                    t,
+                )?)
+            }
+            HandoffCmd::List { status, limit } => {
+                let status = status.as_deref().map(parse_handoff_status).transpose()?;
+                output(service.handoff_list(status, limit.min(100), t)?)
+            }
+            HandoffCmd::Show { id } => output(service.handoff_get(&id, t)?),
+            HandoffCmd::Export { id, out } => {
+                output(service.handoff_export(&id, out.as_deref(), t)?)
+            }
+            HandoffCmd::Import { path } => output(service.handoff_import_file(&path, t)?),
+            HandoffCmd::Push { id, remote } => output(service.handoff_push(&id, &remote, t)?),
+            HandoffCmd::Pull { id, remote } => {
+                output(service.handoff_pull(&remote, id.as_deref(), t)?)
+            }
+            HandoffCmd::Accept {
+                id,
+                actor,
+                session,
+                capabilities,
+            } => output(service.handoff_accept(&id, &actor, &session, &capabilities, t)?),
+            HandoffCmd::Consume { id, session } => {
+                output(service.handoff_consume(&id, &session, t)?)
+            }
+            HandoffCmd::Cancel { id } => output(service.handoff_cancel(&id, t)?),
+            HandoffCmd::Resume { id } => output(service.handoff_resume(&id, t)?),
+            HandoffCmd::Prepare {
+                title,
+                goal,
+                reason,
+                target,
+                query,
+                idempotency_key,
+                actor,
+            } => output(service.work_handoff_prepare(
+                &actor,
+                &memora::handoff::PrepareRequest {
+                    work_item: memora::handoff::WorkItemInput {
+                        title: Some(title),
+                        goal: Some(goal),
+                        ..Default::default()
+                    },
+                    reason,
+                    target: target.map(|agent| memora::handoff::TargetInput {
+                        agent: Some(agent),
+                        role: None,
+                    }),
+                    context_request: memora::handoff::ContextRequestInput {
+                        query,
+                        include_memory: true,
+                        ..Default::default()
+                    },
+                    idempotency_key,
+                    ..Default::default()
+                },
+                false,
+                t,
+            )?),
+            HandoffCmd::Get { id } => output(service.work_handoff_get(&id, t)?),
+            HandoffCmd::Claim { id, version, actor } => {
+                output(service.work_handoff_accept(&actor, &id, version, None, t)?)
+            }
+            HandoffCmd::Context { id, section } => {
+                output(service.work_handoff_context(&id, Some(&section), None, None, t)?)
+            }
+            HandoffCmd::Complete {
+                id,
+                version,
+                outcome,
+                summary,
+                actor,
+            } => output(service.work_handoff_complete(
+                &actor,
+                &id,
+                version,
+                &outcome,
+                memora::handoff::HandoffResult {
+                    summary,
+                    ..Default::default()
+                },
+                t,
+            )?),
+            HandoffCmd::Reject { id, version, actor } => {
+                output(service.work_handoff_reject(&actor, &id, version, None, t)?)
+            }
+            HandoffCmd::Refresh { id, version, actor } => {
+                output(service.work_handoff_refresh(&actor, &id, version, false, t)?)
+            }
+            HandoffCmd::Renew { id, version, actor } => {
+                output(service.work_handoff_renew(&actor, &id, version, t)?)
+            }
+            HandoffCmd::Recover { id, actor } => {
+                output(service.work_handoff_recover(&actor, &id, t)?)
+            }
+        },
     }
+}
+
+fn parse_handoff_status(value: &str) -> Result<memora::handoff::HandoffStatus> {
+    memora::handoff::HandoffStatus::parse(value)
 }

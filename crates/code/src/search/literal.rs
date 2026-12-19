@@ -14,13 +14,13 @@ pub(super) fn identifier(task: &str) -> bool {
 // pretending that callers and callees have already been resolved.
 fn preview(root: &Path, hit: &mut Hit) -> Result<()> {
     let path = &hit.location.path;
-    let Some(language) = crate::parse::grammar(Path::new(path)) else {
+    if crate::parse::grammar(Path::new(path)).is_none() {
         return Ok(());
-    };
+    }
     let Some(src) = crate::read(root, path)? else {
         return Ok(());
     };
-    if let Some(symbol) = crate::parse::extract(language, &src)?
+    if let Some(symbol) = crate::parse::extract_path(Path::new(path), &src)?
         .0
         .into_iter()
         .find(|s| s.name == hit.location.name && s.start == hit.location.start)

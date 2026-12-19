@@ -2,7 +2,7 @@
 //! unresolved names, so a missing dependency never picks a global namesake.
 use tree_sitter::Node;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Import {
     pub local: String,
     pub module: String,
@@ -174,24 +174,6 @@ pub fn extract(root: Node, src: &str) -> Vec<Import> {
                 if let Some(name) = field(node, "name", src) {
                     modules.insert(name);
                     bind(&mut out, node, &format!("self::{name}"), "*", name);
-                }
-            }
-            "import_declaration" => {
-                let mut pending = vec![node];
-                while let Some(spec) = pending.pop() {
-                    if spec.kind() == "import_spec" {
-                        if let Some(raw) = field(spec, "path", src) {
-                            let module = raw.trim_matches(['"', '`']);
-                            let local = field(spec, "name", src)
-                                .unwrap_or_else(|| module.rsplit('/').next().unwrap_or(""));
-                            if !matches!(local, "_" | ".") {
-                                bind(&mut out, spec, module, "*", local);
-                            }
-                        }
-                    } else {
-                        let mut cursor = spec.walk();
-                        pending.extend(spec.named_children(&mut cursor));
-                    }
                 }
             }
             "import_from_statement" => python(node, src, &mut out),

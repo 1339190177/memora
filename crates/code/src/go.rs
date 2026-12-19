@@ -9,6 +9,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) fn record_module(db: &Connection, file: i64, manifest: &Path, src: &str) -> Result<()> {
+    if manifest.ends_with("go.mod")
+        && let Some(module) =
+            crate::resolve::parse_go_module(src).filter(|m| !memora_storage::sensitive(m))
+    {
+        db.execute(
+            "INSERT INTO code_go_module(file,module) VALUES(?,?)",
+            rusqlite::params![file, module],
+        )?;
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(crate) struct Packages {
     modules: HashMap<PathBuf, (String, i64)>,
@@ -48,6 +61,10 @@ impl Packages {
             .entry(local)
             .and_modify(|v| *v = None)
             .or_insert_with(|| Some(module.into()));
+    }
+
+    pub(crate) fn has_module(&self, path: &Path) -> bool {
+        path.ancestors().any(|p| self.modules.contains_key(p))
     }
 
     pub(crate) fn lookup(&self, file: i64, path: &Path, receiver: &str, name: &str) -> Lookup {

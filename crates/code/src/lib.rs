@@ -3,18 +3,39 @@
 mod automatic;
 mod blob;
 mod chunk;
+mod diff;
+mod git;
 mod go;
 mod graph;
+mod identity;
+mod impact;
 mod imports;
+mod lang;
 mod modules;
 mod parse;
 mod postings;
 mod profile;
+mod provenance;
+mod query;
+mod relations;
 mod resolve;
+mod revcache;
+mod revision;
 mod search;
 mod tree;
 mod trigram;
+pub use diff::{
+    ChangeSet, EntityChange, FileChange, ProvenanceBreakdown, RiskScore, diff_root, diff_sources,
+};
+pub use git::{ChangedFile, CommitInfo, GitRepo};
+pub use identity::STABLE_ID_VERSION;
+pub use impact::{CochangeHit, ImpactReport, RouteHit};
 pub use profile::IndexTimer;
+pub use provenance::Provenance;
+pub use query::{
+    Capabilities, DefResult, ExplainResult, HealthReport, Neighbor, NeighborResult, SymbolCard,
+};
+pub use revision::{RevRelation, RevSymbol, RevisionGraph};
 pub use tree::{FileChecks, TrackedTree};
 #[cfg(feature = "local-model")]
 mod vectors;
@@ -35,7 +56,7 @@ use std::{
 #[cfg(feature = "local-model")]
 pub use vectors::{Priority, VectorProgress, VectorQueue};
 
-#[derive(Serialize, Default)]
+#[derive(Debug, Serialize, Default)]
 pub struct Report {
     pub updated: usize,
     pub reused: usize,
@@ -54,6 +75,10 @@ pub struct Report {
     pub chunks: usize,
     pub linked_calls: usize,
     pub linked_imports: usize,
+    /// Call sites whose resolution was rewritten on this refresh.
+    pub relinked_calls: usize,
+    /// True when this refresh reused a previous project index.
+    pub incremental: bool,
 }
 #[cfg(feature = "local-model")]
 type QueryEncoder<'a> = dyn Fn(u16, &str) -> Result<memora_model::Unit> + Sync + 'a;
@@ -69,6 +94,12 @@ pub struct CodeIndex<'a> {
     refine: bool,
     #[cfg(feature = "local-model")]
     encoder: Option<&'a QueryEncoder<'a>>,
+}
+
+pub(crate) fn vendored(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .any(|part| part.as_os_str() == "vendor")
 }
 
 fn read(root: &Path, path: &str) -> Result<Option<String>> {
@@ -91,8 +122,8 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
         .filter(|s| !s.contains('\0')))
 }
 fn digest(src: &str) -> String {
-    // v5 stores receiver inference, call confidence and HTTP command evidence.
-    format!("v5:{}", blake3::hash(src.as_bytes()).to_hex())
+    // v7 adds tracked documents and Go module evidence to the typed graph.
+    format!("v7:{}", blake3::hash(src.as_bytes()).to_hex())
 }
 
 fn migrate(db: &Connection) -> Result<()> {
@@ -100,7 +131,12 @@ fn migrate(db: &Connection) -> Result<()> {
     // earlier parser. Other projects stay readable until their own refresh.
     for (table, column, ty) in [
         ("code_symbol", "is_test", "INTEGER NOT NULL DEFAULT 0"),
+        ("code_symbol", "stable_id", "TEXT NOT NULL DEFAULT ''"),
+        ("code_symbol", "signature", "TEXT NOT NULL DEFAULT ''"),
+        ("code_symbol", "body_hash", "TEXT NOT NULL DEFAULT ''"),
         ("code_call", "inference", "TEXT"),
+        ("code_call", "inferred_type", "TEXT"),
+        ("code_call", "col", "INTEGER NOT NULL DEFAULT 0"),
         ("code_call", "resolution", "TEXT"),
         ("code_call", "confidence", "REAL"),
         (
@@ -118,8 +154,41 @@ fn migrate(db: &Connection) -> Result<()> {
     }
     // Replacing a file triggers both SET NULL checks. Install only after
     // older graph schemas have acquired the two evidence columns.
+    let call_sql: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='code_call'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if !call_sql.is_empty() && !call_sql.contains("line,col") {
+        db.execute_batch(
+            "CREATE TABLE code_call_new(
+                caller INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
+                name TEXT NOT NULL, receiver TEXT NOT NULL, line INTEGER NOT NULL,
+                col INTEGER NOT NULL DEFAULT 0,
+                target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
+                inference TEXT, inferred_type TEXT, resolution TEXT, confidence REAL,
+                forwarded INTEGER REFERENCES code_file ON DELETE SET NULL,
+                declared INTEGER REFERENCES code_file ON DELETE SET NULL,
+                PRIMARY KEY(caller,name,receiver,line,col));
+             INSERT OR IGNORE INTO code_call_new(
+                caller,name,receiver,line,col,target,inference,inferred_type,resolution,confidence,forwarded,declared)
+             SELECT caller,name,receiver,line,COALESCE(col,0),target,inference,inferred_type,resolution,confidence,forwarded,declared
+             FROM code_call;
+             DROP TABLE code_call;
+             ALTER TABLE code_call_new RENAME TO code_call;
+             CREATE INDEX IF NOT EXISTS code_call_by_name ON code_call(name,caller);
+             CREATE INDEX IF NOT EXISTS code_incoming ON code_call(target);",
+        )?;
+    }
     db.execute_batch(
-        "CREATE INDEX IF NOT EXISTS code_forwarded_file ON code_call(forwarded) WHERE forwarded IS NOT NULL;
+        "CREATE TABLE IF NOT EXISTS code_impl(
+            file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
+            trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,
+            PRIMARY KEY(file,trait_name,type_name,line));
+         CREATE INDEX IF NOT EXISTS code_impl_by_trait ON code_impl(trait_name);
+         CREATE INDEX IF NOT EXISTS code_forwarded_file ON code_call(forwarded) WHERE forwarded IS NOT NULL;
          CREATE INDEX IF NOT EXISTS code_declared_file ON code_call(declared) WHERE declared IS NOT NULL;"
     )?;
     Ok(())
@@ -255,33 +324,16 @@ impl<'a> CodeIndex<'a> {
                         params![self.project, path, digest],
                     )?;
                     let file = tx.last_insert_rowid();
-                    if Path::new(path).ends_with("go.mod") {
-                        changes = None;
-                        if let Some(module) = src
-                            .lines()
-                            .find_map(|line| {
-                                let mut words = line.split_whitespace();
-                                (words.next()? == "module").then(|| words.next()).flatten()
-                            })
-                            .filter(|m| !memora_storage::sensitive(m))
-                        {
-                            tx.execute(
-                                "INSERT INTO code_go_module(file,module) VALUES(?,?)",
-                                params![file, module],
-                            )?;
-                        }
-                    } else {
-                        let text = src
-                            .lines()
-                            .filter(|line| !memora_storage::sensitive(line))
-                            .map(search::terms)
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        tx.execute(
-                            "INSERT INTO code_text(rowid,path,body) VALUES(?,?,?)",
-                            params![file, search::terms(path), text],
-                        )?;
-                    }
+                    let text = src
+                        .lines()
+                        .filter(|line| !memora_storage::sensitive(line))
+                        .map(search::terms)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    tx.execute(
+                        "INSERT INTO code_text(rowid,path,body) VALUES(?,?,?)",
+                        params![file, search::terms(path), text],
+                    )?;
                     report.updated += 1;
                 }
                 entry => {
@@ -322,7 +374,7 @@ impl<'a> CodeIndex<'a> {
         progress(total, total)?;
         // Manifests are digest-only rows. They are not parsed or embedded, but
         // path-dependency edges must be able to prove the tracked file is current.
-        let manifests = tree.cargo_manifests()?;
+        let manifests = tree.manifests()?;
         for (manifest, src) in &manifests {
             let Some(path) = manifest.to_str() else {
                 continue;
@@ -344,10 +396,14 @@ impl<'a> CodeIndex<'a> {
                 "INSERT INTO code_file(project,path,digest) VALUES(?,?,?)",
                 params![self.project, path, hash],
             )?;
+            go::record_module(&tx, tx.last_insert_rowid(), manifest, src)?;
             report.updated += 1;
         }
         for path in remaining {
             changes = None;
+            if incremental {
+                report.changed_paths.push(path.to_owned());
+            }
             report.removed += tx.execute(
                 "DELETE FROM code_file WHERE project=? AND path=?",
                 params![self.project, path],
@@ -364,8 +420,10 @@ impl<'a> CodeIndex<'a> {
             for (manifest, src) in &manifests {
                 paths.collect(manifest, src);
             }
-            graph::link(&tx, self.project, &paths, changes)?;
+            report.relinked_calls = graph::link_scope(&tx, self.project, &paths, changes)?;
+            relations::link(&tx, self.project)?;
         }
+        report.incremental = incremental;
         timer.lap("refresh.graph", report.updated);
         progress(total, total)?;
         report.modules = self.refresh_modules(changed, local.then_some(&report.changed_paths))?;
@@ -421,6 +479,7 @@ impl<'a> CodeIndex<'a> {
             digest,
             symbols,
             imports,
+            impls,
         } = parsed;
         #[cfg(feature = "local-model")]
         let retained = if replace {
@@ -446,7 +505,20 @@ impl<'a> CodeIndex<'a> {
                 "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
             )?.execute(params![file, binding.local, binding.module, binding.original, binding.line as i64])?;
         }
-        for sym in symbols {
+        for item in impls {
+            self.db
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
+                )?
+                .execute(params![
+                    file,
+                    item.trait_name,
+                    item.type_name,
+                    item.line as i64
+                ])?;
+        }
+        let assigned = identity::assign_ids(path, &symbols);
+        for (sym, stable) in symbols.into_iter().zip(assigned) {
             let doc = docs.symbols.next();
             let snippet = sym
                 .chunks
@@ -462,11 +534,11 @@ impl<'a> CodeIndex<'a> {
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,fts)
-                 VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
                 file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
-                snippet, serde_json::to_string(&calls)?, sym.is_test, doc
+                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project
             ])?;
             let id = self.db.last_insert_rowid();
             if let [(route, tag)] = sym.http.endpoints.as_slice() {
@@ -508,15 +580,38 @@ impl<'a> CodeIndex<'a> {
             for site in sym.calls {
                 self.db
                     .prepare_cached(
-                        "INSERT INTO code_call(caller,name,receiver,line,inference) VALUES(?,?,?,?,?) ON CONFLICT(caller,name,receiver,line) DO NOTHING",
+                        "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type) VALUES(?,?,?,?,?,?,?) ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
                     )?
                     .execute(params![
                         id,
                         site.name,
                         site.receiver,
                         site.line as i64,
-                        site.inference
+                        site.col as i64,
+                        site.inference,
+                        site.inferred_type
                     ])?;
+            }
+            for (kind, sites) in [
+                ("USES_TYPE", &sym.types),
+                ("IMPLEMENTS", &sym.implements),
+                ("READS_FIELD", &sym.fields),
+                ("TESTS", &sym.tests),
+            ] {
+                for site in sites {
+                    self.db
+                        .prepare_cached(
+                            "INSERT INTO code_rel(src,kind,name,receiver,line) VALUES(?,?,?,?,?)
+                             ON CONFLICT(src,kind,name,receiver,line) DO NOTHING",
+                        )?
+                        .execute(params![
+                            id,
+                            kind,
+                            site.name,
+                            site.receiver,
+                            site.line as i64
+                        ])?;
+                }
             }
             let mut body = String::new();
             if doc.is_none()
@@ -536,10 +631,10 @@ impl<'a> CodeIndex<'a> {
                 let (vector, model): (Option<&[u8]>, Option<&str>) = (None, None);
                 reused += usize::from(vector.is_some());
                 self.db.prepare_cached(
-                    "INSERT INTO code_chunk(symbol,first_line,last_line,body,prefix,vector,model,fts)
-                     VALUES(?,?,?,?,?,?,?,?)",
+                    "INSERT INTO code_chunk(symbol,first_line,last_line,body,prefix,vector,model,fts,project)
+                     VALUES(?,?,?,?,?,?,?,?,?)",
                 )?.execute(params![
-                    id, chunk.first as i64, chunk.last as i64, chunk.body, chunk.prefix, vector, model, passage
+                    id, chunk.first as i64, chunk.last as i64, chunk.body, chunk.prefix, vector, model, passage, self.project
                 ])?;
                 if passage.is_some() {
                     continue;
@@ -569,5 +664,28 @@ impl<'a> CodeIndex<'a> {
         }
 
         Ok(reused)
+    }
+
+    pub fn commit_change(&self, rev: &str) -> Result<(CommitInfo, ChangeSet)> {
+        revcache::ensure(self.db)?;
+        let repo = GitRepo::open(self.project)?;
+        let info = repo.commit(rev)?;
+        let parent = info
+            .parents
+            .first()
+            .cloned()
+            .unwrap_or_else(|| info.id.clone());
+        let set = if info.parents.is_empty() {
+            diff::diff_root(Some(self.db), &repo, &info.id)?
+        } else {
+            diff::diff_refs(Some(self.db), &repo, &parent, &info.id)?
+        };
+        Ok((info, set))
+    }
+
+    pub fn diff_change(&self, base: &str, head: &str) -> Result<ChangeSet> {
+        revcache::ensure(self.db)?;
+        let repo = GitRepo::open(self.project)?;
+        diff::diff_refs(Some(self.db), &repo, base, head)
     }
 }

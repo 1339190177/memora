@@ -41,6 +41,7 @@ flowchart TD
         MEM[memora-memory]
         CODE[memora-code]
         DEC[memora-decision]
+        HANDOFF[memora-handoff]
     end
     subgraph L0[L0 基础设施]
         STORE[memora-storage]
@@ -53,6 +54,7 @@ flowchart TD
     APP --> CTX
     APP --> MEM
     APP --> CODE
+    APP --> HANDOFF
     APP --> LLM
     CTX --> MEM
     CTX --> CODE
@@ -60,6 +62,7 @@ flowchart TD
     CTX --> LLM
     MEM --> STORE
     CODE --> STORE
+    HANDOFF --> STORE
     MEM -.-> LLM
     CODE -.-> LLM
 ```
@@ -72,9 +75,10 @@ flowchart TD
 | L1 | [memora-code](../crates/code/src/lib.rs) | [语法解析](../crates/code/src/parse.rs)、增量索引、[符号与调用搜索](../crates/code/src/search.rs) | `CodeIndex` |
 | L1 | [memora-decision](../crates/decision/src/lib.rs) | 无存储与运行时依赖的决策 / GAR 规则内核 | `DecisionLoop` |
 | L1 | [memora-context](../crates/context/src/lib.rs) | 跨 memory / code / decision 的只读检索融合、排序、[字节预算](../crates/context/src/context.rs)、命中解释、试算和[历史会话](../crates/context/src/session.rs) | `ContextEngine::for_store(&store)` |
+| L1 | [memora-handoff](../crates/handoff/src/lib.rs) | Handoff 领域与持久化：WorkItem、SessionRef、ContextPack、审计事件，以及 session handoff 传输、envelope 与工作区新鲜度 | `HandoffStore`、`WorkStore` |
 | L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；`workbench` 特性下的 sync、indexing、模型进程、ACP 会话、connect 与命令分发 | `MemoraService`、`Workbench` |
 | L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
-| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、可选 `code.search` |
+| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`session_handoff.*`、`handoff.*`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
 | L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
 | L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，进程内调用 `MemoraService` 与 `WorkbenchHandle` | `desktop/src/studio/client.rs` |
 
@@ -98,6 +102,12 @@ flowchart TD
 | `web` | `code`、`local-model`、`tiny_http`、`getrandom`、`memora-runtime/workbench` | 回环工作台 |
 
 `cargo tree --no-default-features -e features` 不得启用 `local-model` 或 `code`。`cargo tree -p memora-code` 不得出现 `memora-memory`。
+
+### 代码图查询、语义 diff 与影响分析
+
+`memora-code` 在 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。语言覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++，提取器位于 `crates/code/src/lang`。SQLite 持久化 `CALLS`、`IMPORTS`、`USES_TYPE`、`IMPLEMENTS`、`READS_FIELD` 和 `TESTS`。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities`，原有 `memora code <query>` 检索保持不变。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff`、`code.snapshot`、`code.symbols`、`code.edges`、`code.health` 和 `code.capabilities`，不重复注册 `code.search`。`code.neighbors` 的 `relation` 接受上述关系名以及 `ALL`。
+
+稳定 ID 采用 `compound-v1`，由路径、种类和限定名构成，行号不参与。语义 diff 识别 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。关系和变更带有 `extracted`、`inferred` 或 `ambiguous` 来源以及置信度。`dependents_count` 来自已解析的调用图，不是词法扫描。风险分为 `high`、`medium`、`low`，并列出可解释因素。评测入口是 `python3 scripts/eval_graph.py`。
 
 ### 桌面与外部宿主契约
 
@@ -132,7 +142,7 @@ flowchart TD
 
 桌面和 Web 共享[后台索引任务](../crates/runtime/src/indexing.rs)。用 `--project` 启动工作台、打开文件夹或从列表进入项目都会激活该项目。一个工作台只处理最后打开的项目。切换时取消旧任务，保留已提交的批次。仅轮询状态不会改变当前项目。非 Git 目录继续提供记忆功能。CLI 可单独执行 `code-index`。代码索引与会话导入、记忆审核及定时同步彼此独立。数据库含源码片段和检索词，应按私有资料保护。
 
-[工作树扫描](../crates/code/src/tree.rs)只读取 Git 已跟踪的 Rust、JS、TS、JSX、TSX 和 Python 文件，包含已跟踪文件的未提交修改。在 `git ls-files --cached -z` 的结果中减去 `git ls-files --cached --ignored --exclude-standard -z` 的路径。后者包含嵌套的 `.gitignore`、否定模式、`.git/info/exclude` 和全局忽略规则。即使强制加入 Git 索引，命中规则的文件也不会进入可见清单。查询与扫描共用该清单，规则变更后先阻止返回，再由后台刷新删除索引项。跳过符号链接、超过 1 MiB 的文件和非 UTF-8 源码。启动时校验文件摘要，之后约每两秒检查跟踪列表、修改时间和长度，发现变化后重新校验摘要。最多四路并行解析，按 Git 路径顺序单线程写入。刷新会在同一事务中替换旧符号与全文记录，重连调用和导入，生成摘要。SQLite 使用 WAL，前台读取上次提交的快照。若工作台前台写入遇到锁竞争，后台扫描在下个检查点回滚并重试。
+[工作树扫描](../crates/code/src/tree.rs)只读取 Git 已跟踪的 Rust、JS、TS、JSX、TSX 和 Python 文件，包含已跟踪文件的未提交修改。在 `git ls-files --cached -z` 的结果中减去 `git ls-files --cached --ignored --exclude-standard -z` 的路径。后者包含嵌套的 `.gitignore`、否定模式、`.git/info/exclude` 和全局忽略规则。即使强制加入 Git 索引，命中规则的文件也不会进入可见清单。查询与扫描共用该清单，规则变更后先阻止返回，再由后台刷新删除索引项。跳过符号链接、超过 1 MiB 的文件和非 UTF-8 源码。启动时校验文件摘要，之后约每两秒检查跟踪列表、修改时间和长度，发现变化后重新校验摘要。最多四路并行解析，按 Git 路径顺序单线程写入。刷新会在同一事务中替换旧符号与全文记录，重连调用和导入，生成摘要。单文件编辑只重解析变更文件，并只重连该文件、其导入方、同名调用和失效目标上的边；Cargo 清单变化时才重连全项目。SQLite 使用 WAL，前台读取上次提交的快照。若工作台前台写入遇到锁竞争，后台扫描在下个检查点回滚并重试。
 
 Tree-sitter 提取定义、限定名和调用位置。[分块器](../crates/code/src/chunk.rs)按语法边界切分长定义，必要时按行或 Unicode 字符切分，每块正文最多 1,100 字符。首块带相邻注释，后续块带定义首行作为检索前缀。前缀不占用返回的源码行号。升级后重开项目或运行 `code-index` 即可刷新。
 

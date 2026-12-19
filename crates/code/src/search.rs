@@ -247,27 +247,40 @@ impl CodeIndex<'_> {
         }
         // Use a very short busy timeout without replacing the host connection's
         // foreground busy handler. Never create a database or record the query.
-        let writer;
-        let db = if let Some(path) = self.db.path().filter(|p| !p.is_empty()) {
-            writer = rusqlite::Connection::open_with_flags(
-                path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-            )?;
-            writer.busy_timeout(std::time::Duration::from_millis(15))?;
-            &writer
-        } else {
-            self.db
-        };
-        db.execute(
-            "WITH current AS (SELECT id FROM code_scope WHERE project=?2)
+        // Reuse one writer per thread so hybrid queries do not reopen SQLite.
+        const SQL: &str = "WITH current AS (SELECT id FROM code_scope WHERE project=?2)
              UPDATE code_ref SET wanted=1
              WHERE id IN (SELECT value FROM json_each(?1)
                 LIMIT max(0,256-(SELECT count(*) FROM code_ref
                     WHERE scope=(SELECT id FROM current) AND wanted=1)))
                AND scope=(SELECT id FROM current) AND wanted=0
-               AND EXISTS (SELECT 1 FROM code_vector v WHERE v.id=code_ref.input AND v.vector IS NULL)",
-            params![serde_json::to_string(requests)?, self.project])?;
-        Ok(())
+               AND EXISTS (SELECT 1 FROM code_vector v WHERE v.id=code_ref.input AND v.vector IS NULL)";
+        let payload = serde_json::to_string(requests)?;
+        if let Some(path) = self.db.path().filter(|p| !p.is_empty()) {
+            thread_local! {
+                static WRITER: std::cell::RefCell<Option<(String, rusqlite::Connection)>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+            WRITER.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.as_ref().is_none_or(|(cached, _)| cached != path) {
+                    let writer = rusqlite::Connection::open_with_flags(
+                        path,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+                    )?;
+                    writer.busy_timeout(std::time::Duration::from_millis(15))?;
+                    *slot = Some((path.to_owned(), writer));
+                }
+                slot.as_ref()
+                    .unwrap()
+                    .1
+                    .execute(SQL, params![payload, self.project])?;
+                Ok(())
+            })
+        } else {
+            self.db.execute(SQL, params![payload, self.project])?;
+            Ok(())
+        }
     }
 
     #[cfg(feature = "local-model")]
@@ -620,14 +633,11 @@ impl CodeIndex<'_> {
             }
             timer.lap("search.exact", scores.len());
             let q = query(task);
+            let lookup = self.document_lookup()?;
+            timer.record("search.lookup", lookup.label(), 1, 0);
             if !q.is_empty() {
                 // Full definitions and individual passages have separate rankings.
-                let mut symbols = self.db.prepare(&format!(
-                    "SELECT s.id FROM code_terms CROSS JOIN code_symbol s ON {}=+code_terms.rowid
-                CROSS JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
-                ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150",
-                    self.fts_keys()?.0
-                ))?;
+                let mut symbols = self.db.prepare_cached(self.definition_sql(lookup))?;
                 for (i, id) in symbols
                     .query_map(params![self.project, q], |r| r.get::<_, i64>(0))?
                     .enumerate()
@@ -1101,7 +1111,7 @@ impl CodeIndex<'_> {
             return Ok(false);
         }
         let current = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v5:%')",
+            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v7:%')",
             [self.project],
             |r| r.get::<_, bool>(0),
         )?;
@@ -1154,8 +1164,10 @@ impl CodeIndex<'_> {
              FROM code_import i JOIN code_file f ON f.id=i.file
              JOIN code_symbol s ON s.file=i.file JOIN code_call c ON c.caller=s.id AND c.receiver=i.local
              JOIN code_symbol d ON d.id=c.target JOIN code_file t ON t.id=d.file
-             JOIN code_file m ON m.id=c.declared
-             WHERE c.resolution='go_import' AND f.project=?1 AND t.project=?1 AND m.project=?1
+             LEFT JOIN code_file m ON m.id=c.declared
+             WHERE ((c.resolution='go_import' AND m.project=?1)
+                OR (c.resolution='explicit_import' AND c.declared IS NULL AND i.target=t.id))
+             AND f.project=?1 AND t.project=?1
              AND (i.file=?2 OR t.id=?2) ORDER BY f.path,i.line,i.local,c.name"
         } else {
             "SELECT f.path,f.digest,i.line,i.local,i.original,t.path,t.digest,NULL,NULL

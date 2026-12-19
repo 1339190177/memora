@@ -1,5 +1,10 @@
 use crate::{Center, Kind, MemoraService, Proposal, State};
 use anyhow::{Result, ensure};
+use memora_handoff::{
+    ContextRequestInput, DecisionInput, HandoffDraft, HandoffResult, HandoffStatus, PrepareRequest,
+    ProgressInput, SessionRefInput, TargetConstraints, TargetInput, VerificationItem,
+    WorkHandoffStatus, WorkItemInput, WorkspaceInput,
+};
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -16,6 +21,51 @@ use std::time::UNIX_EPOCH;
 struct Search {
     query: String,
     limit: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SymbolQuery {
+    symbol: String,
+    file: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NeighborQuery {
+    symbol: String,
+    file: Option<String>,
+    relation: Option<String>,
+    direction: Option<String>,
+    depth: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImpactQuery {
+    symbol: String,
+    file: Option<String>,
+    depth: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CommitQuery {
+    rev: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DiffQuery {
+    base: String,
+    head: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SymbolsQuery {
+    file: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EdgesQuery {
+    from: Option<String>,
+    to: Option<String>,
+    relation: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +94,256 @@ struct Id {
 struct Update {
     id: i64,
     content: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffCreate {
+    source_session_id: String,
+    source_agent_id: String,
+    source_runtime: Option<String>,
+    #[serde(default)]
+    allowed_agent_ids: Vec<String>,
+    #[serde(default)]
+    required_capabilities: Vec<String>,
+    objective: String,
+    summary: String,
+    #[serde(default)]
+    decisions: Vec<String>,
+    #[serde(default)]
+    pending_steps: Vec<String>,
+    #[serde(default)]
+    blockers: Vec<String>,
+    #[serde(default)]
+    changed_files: Vec<String>,
+    #[serde(default)]
+    artifact_refs: Vec<String>,
+    source_sequence: i64,
+    source_checkpoint: Option<String>,
+    git_branch: Option<String>,
+    base_commit: Option<String>,
+    head_commit: Option<String>,
+    idempotency_key: Option<String>,
+    expires_at: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffList {
+    status: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffAccept {
+    id: String,
+    successor_session_id: String,
+    #[serde(default)]
+    capabilities: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffId {
+    id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffConsume {
+    id: String,
+    successor_session_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffImport {
+    envelope: serde_json::Value,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HandoffPull {
+    id: Option<String>,
+    remote: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkItemArg {
+    id: Option<String>,
+    title: Option<String>,
+    goal: Option<String>,
+    #[serde(default)]
+    acceptance_criteria: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TargetArg {
+    agent: Option<String>,
+    role: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SessionArg {
+    provider: Option<String>,
+    native_session_id: Option<String>,
+    imported_session_ref: Option<String>,
+    previous_native_session_id: Option<String>,
+}
+
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProgressArg {
+    #[serde(default)]
+    completed: Vec<String>,
+    #[serde(default)]
+    in_progress: Vec<String>,
+    #[serde(default)]
+    next_steps: Vec<String>,
+    #[serde(default)]
+    blockers: Vec<String>,
+    #[serde(default)]
+    open_questions: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DecisionArg {
+    summary: String,
+    rationale: Option<String>,
+    #[serde(default)]
+    memory_ids: Vec<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceArg {
+    branch: Option<String>,
+    base_commit: Option<String>,
+    working_tree_clean: Option<bool>,
+    #[serde(default)]
+    changed_paths: Vec<String>,
+    capture_source: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ContextArg {
+    query: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default)]
+    symbols: Vec<String>,
+    include_memory: Option<bool>,
+    include_code: Option<bool>,
+    include_domain: Option<bool>,
+    include_sessions: Option<bool>,
+    budget_bytes: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkPrepare {
+    work_item: WorkItemArg,
+    reason: String,
+    target: Option<TargetArg>,
+    source_session: Option<SessionArg>,
+    #[serde(default)]
+    progress: ProgressArg,
+    #[serde(default)]
+    decisions: Vec<DecisionArg>,
+    workspace: Option<WorkspaceArg>,
+    context_request: Option<ContextArg>,
+    idempotency_key: Option<String>,
+    expires_at: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkHandoffId {
+    handoff_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkAccept {
+    handoff_id: String,
+    expected_version: i64,
+    target_session: Option<SessionArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkContext {
+    handoff_id: String,
+    section: Option<String>,
+    cursor: Option<String>,
+    max_bytes: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct VerificationArg {
+    name: String,
+    status: String,
+    execution_ref: Option<String>,
+    commit: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EvidenceRefArg {
+    kind: String,
+    locator: serde_json::Value,
+    source_digest: Option<String>,
+    provenance: Option<String>,
+    freshness: Option<String>,
+    relation: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ResultArg {
+    summary: String,
+    #[serde(default)]
+    completed: Vec<String>,
+    #[serde(default)]
+    remaining: Vec<String>,
+    #[serde(default)]
+    blockers: Vec<String>,
+    #[serde(default)]
+    evidence_refs: Vec<EvidenceRefArg>,
+    #[serde(default)]
+    verification: Vec<VerificationArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkComplete {
+    handoff_id: String,
+    expected_version: i64,
+    outcome: String,
+    result: ResultArg,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkList {
+    status: Option<String>,
+    work_item_id: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkVersioned {
+    handoff_id: String,
+    expected_version: i64,
+    reason: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
@@ -96,6 +396,28 @@ fn now() -> i64 {
     UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64
 }
 
+fn session_input(session: SessionArg) -> SessionRefInput {
+    SessionRefInput {
+        provider: session.provider,
+        native_session_id: session.native_session_id,
+        imported_session_ref: session.imported_session_ref,
+        previous_native_session_id: session.previous_native_session_id,
+    }
+}
+
+fn context_input(request: ContextArg) -> ContextRequestInput {
+    ContextRequestInput {
+        query: request.query,
+        files: request.files,
+        symbols: request.symbols,
+        include_memory: request.include_memory.unwrap_or(true),
+        include_code: request.include_code.unwrap_or(false),
+        include_domain: request.include_domain.unwrap_or(false),
+        include_sessions: request.include_sessions.unwrap_or(false),
+        budget_bytes: request.budget_bytes.unwrap_or(8192),
+    }
+}
+
 struct Server {
     service: Mutex<MemoraService>,
     code: Option<crate::code::VectorCache>,
@@ -138,6 +460,113 @@ impl Server {
                 &[],
             )
         })
+    }
+
+    #[tool(
+        name = "code.def",
+        description = "Look up a definition in this Git project. Does not search memory."
+    )]
+    fn code_def(&self, Parameters(p): Parameters<SymbolQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_def(&p.symbol, p.file.as_deref()))
+    }
+
+    #[tool(
+        name = "code.explain",
+        description = "Explain a symbol with callers and callees in this Git project."
+    )]
+    fn code_explain(&self, Parameters(p): Parameters<SymbolQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_explain(&p.symbol, p.file.as_deref()))
+    }
+
+    #[tool(
+        name = "code.neighbors",
+        description = "List resolved neighbors of one symbol for CALLS, IMPORTS, USES_TYPE, IMPLEMENTS, READS_FIELD, TESTS, or ALL."
+    )]
+    fn code_neighbors(&self, Parameters(p): Parameters<NeighborQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| {
+            db.code_neighbors(
+                &p.symbol,
+                p.file.as_deref(),
+                p.relation.as_deref().unwrap_or("CALLS"),
+                p.direction.as_deref().unwrap_or("both"),
+                p.depth.unwrap_or(1),
+            )
+        })
+    }
+
+    #[tool(
+        name = "code.impact",
+        description = "Report the graph-backed blast radius of changing one symbol."
+    )]
+    fn code_impact(&self, Parameters(p): Parameters<ImpactQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_impact(&p.symbol, p.file.as_deref(), p.depth.unwrap_or(2)))
+    }
+
+    #[tool(
+        name = "code.commit",
+        description = "Entity-level semantic diff for a commit against its first parent."
+    )]
+    fn code_commit(&self, Parameters(p): Parameters<CommitQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_commit(&p.rev))
+    }
+
+    #[tool(
+        name = "code.diff",
+        description = "Entity-level semantic diff between two Git refs."
+    )]
+    fn code_diff(&self, Parameters(p): Parameters<DiffQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_diff(&p.base, &p.head))
+    }
+
+    #[tool(
+        name = "code.snapshot",
+        description = "Export the working-tree graph as NDJSON records."
+    )]
+    fn code_snapshot(&self) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_snapshot())
+    }
+
+    #[tool(
+        name = "code.symbols",
+        description = "Export working-tree symbol records as NDJSON."
+    )]
+    fn code_symbols(&self, Parameters(p): Parameters<SymbolsQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_symbols(p.file.as_deref()))
+    }
+
+    #[tool(
+        name = "code.edges",
+        description = "Export working-tree relation records as NDJSON, optionally filtered by from, to, or relation."
+    )]
+    fn code_edges(&self, Parameters(p): Parameters<EdgesQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_edges(p.from.as_deref(), p.to.as_deref(), p.relation.as_deref()))
+    }
+
+    #[tool(
+        name = "code.health",
+        description = "Report working-tree index coverage, unresolved calls, and parse-cache size."
+    )]
+    fn code_health(&self) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_health())
+    }
+
+    #[tool(
+        name = "code.capabilities",
+        description = "Report supported languages, relation types, change types, and graph features."
+    )]
+    fn code_capabilities(&self) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| Ok(db.code_capabilities()))
     }
 
     #[tool(
@@ -239,6 +668,364 @@ impl Server {
             db.propose(&self.actor, p.into(), now())
         })
     }
+
+    #[tool(
+        name = "session_handoff.create",
+        description = "Create a structured handoff for another agent. Store intent, decisions, pending work and safe references only. Do not include credentials, environment variables or raw transcripts."
+    )]
+    fn handoff_create(&self, Parameters(p): Parameters<HandoffCreate>) -> Reply {
+        self.call(|db| {
+            db.handoff_create(
+                HandoffDraft {
+                    source_session_id: p.source_session_id,
+                    source_agent_id: p.source_agent_id,
+                    source_runtime: p.source_runtime,
+                    target: TargetConstraints {
+                        allowed_agent_ids: p.allowed_agent_ids,
+                        required_capabilities: p.required_capabilities,
+                    },
+                    objective: p.objective,
+                    summary: p.summary,
+                    decisions: p.decisions,
+                    pending_steps: p.pending_steps,
+                    blockers: p.blockers,
+                    changed_files: p.changed_files,
+                    artifact_refs: p.artifact_refs,
+                    source_sequence: p.source_sequence,
+                    source_checkpoint: p.source_checkpoint,
+                    git_branch: p.git_branch,
+                    base_commit: p.base_commit,
+                    head_commit: p.head_commit,
+                    idempotency_key: p.idempotency_key,
+                    expires_at: p.expires_at,
+                },
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "session_handoff.list",
+        description = "List project-scoped structured session handoffs."
+    )]
+    fn handoff_list(&self, Parameters(p): Parameters<HandoffList>) -> Reply {
+        self.call(|db| {
+            let status = p.status.as_deref().map(HandoffStatus::parse).transpose()?;
+            db.handoff_list(status, p.limit.unwrap_or(20).min(100), now())
+        })
+    }
+
+    #[tool(
+        name = "session_handoff.get",
+        description = "Read one structured session handoff by local id, portable id, or idempotency key."
+    )]
+    fn handoff_get(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
+        self.call(|db| db.handoff_get(&p.id, now()))
+    }
+
+    #[tool(
+        name = "session_handoff.accept",
+        description = "Accept a handoff after the successor runtime has independently authenticated and assembled its capabilities. Returns a local resume pack with workspace drift."
+    )]
+    fn handoff_accept(&self, Parameters(p): Parameters<HandoffAccept>) -> Reply {
+        let mut capabilities = p.capabilities;
+        if self.code.is_some() && !capabilities.iter().any(|capability| capability == "code") {
+            capabilities.push("code".into());
+        }
+        self.call(|db| {
+            db.handoff_accept(
+                &p.id,
+                &self.actor,
+                &p.successor_session_id,
+                &capabilities,
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "session_handoff.consume",
+        description = "Mark an accepted handoff as consumed by the matching successor session."
+    )]
+    fn handoff_consume(&self, Parameters(p): Parameters<HandoffConsume>) -> Reply {
+        self.call(|db| db.handoff_consume(&p.id, &p.successor_session_id, now()))
+    }
+
+    #[tool(
+        name = "session_handoff.cancel",
+        description = "Cancel an open or accepted handoff in the bound project."
+    )]
+    fn handoff_cancel(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
+        self.call(|db| db.handoff_cancel(&p.id, now()))
+    }
+
+    #[tool(
+        name = "session_handoff.export",
+        description = "Export a portable handoff envelope and write refs/memora/handoffs/<id> in the bound Git project."
+    )]
+    fn handoff_export(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
+        self.call(|db| {
+            let report = db.handoff_export(&p.id, None, now())?;
+            Ok(serde_json::json!({
+                "envelope": report.envelope,
+                "transfer": report,
+            }))
+        })
+    }
+
+    #[tool(
+        name = "session_handoff.import",
+        description = "Import a portable handoff envelope JSON object into the bound project. Rejects tampered digests, secrets and unsafe paths."
+    )]
+    fn handoff_import(&self, Parameters(p): Parameters<HandoffImport>) -> Reply {
+        self.call(|db| db.handoff_import_json(&p.envelope.to_string(), now()))
+    }
+
+    #[tool(
+        name = "session_handoff.pull",
+        description = "Fetch refs/memora/handoffs from a Git remote and import the envelopes idempotently."
+    )]
+    fn handoff_pull(&self, Parameters(p): Parameters<HandoffPull>) -> Reply {
+        self.call(|db| {
+            db.handoff_pull(
+                p.remote.as_deref().unwrap_or("origin"),
+                p.id.as_deref(),
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "session_handoff.resume",
+        description = "Assemble a local resume context pack with workspace drift, handoff intent and approved Memora context."
+    )]
+    fn handoff_resume(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
+        self.call(|db| db.handoff_resume(&p.id, now()))
+    }
+
+    #[tool(
+        name = "handoff.prepare",
+        description = "Create or attach a WorkItem, freeze an immutable Context Pack, and open a prepared handoff."
+    )]
+    fn work_prepare(&self, Parameters(p): Parameters<WorkPrepare>) -> Reply {
+        let code_enabled = self.code.is_some();
+        self.call(|db| {
+            db.work_handoff_prepare(
+                &self.actor,
+                &PrepareRequest {
+                    work_item: WorkItemInput {
+                        id: p.work_item.id,
+                        title: p.work_item.title,
+                        goal: p.work_item.goal,
+                        acceptance_criteria: p.work_item.acceptance_criteria,
+                        external_ref: None,
+                    },
+                    reason: p.reason,
+                    target: p.target.map(|target| TargetInput {
+                        agent: target.agent,
+                        role: target.role,
+                    }),
+                    source_session: p.source_session.map(session_input),
+                    progress: ProgressInput {
+                        completed: p.progress.completed,
+                        in_progress: p.progress.in_progress,
+                        next_steps: p.progress.next_steps,
+                        blockers: p.progress.blockers,
+                        open_questions: p.progress.open_questions,
+                    },
+                    decisions: p
+                        .decisions
+                        .into_iter()
+                        .map(|decision| DecisionInput {
+                            summary: decision.summary,
+                            rationale: decision.rationale,
+                            memory_ids: decision.memory_ids,
+                            evidence_refs: vec![],
+                        })
+                        .collect(),
+                    workspace: p.workspace.map(|workspace| WorkspaceInput {
+                        branch: workspace.branch,
+                        base_commit: workspace.base_commit,
+                        working_tree_clean: workspace.working_tree_clean,
+                        changed_paths: workspace.changed_paths,
+                        capture_source: workspace.capture_source,
+                    }),
+                    context_request: p.context_request.map(context_input).unwrap_or_default(),
+                    idempotency_key: p.idempotency_key,
+                    expires_at: p.expires_at,
+                },
+                code_enabled,
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.get",
+        description = "Read handoff status, participants, version, pack summary, freshness and recent events."
+    )]
+    fn work_get(&self, Parameters(p): Parameters<WorkHandoffId>) -> Reply {
+        self.call(|db| db.work_handoff_get(&p.handoff_id, now()))
+    }
+
+    #[tool(
+        name = "handoff.accept",
+        description = "Accept a prepared handoff as the current MCP actor and take a lease."
+    )]
+    fn work_accept(&self, Parameters(p): Parameters<WorkAccept>) -> Reply {
+        let session = p.target_session.map(session_input);
+        self.call(|db| {
+            db.work_handoff_accept(
+                &self.actor,
+                &p.handoff_id,
+                p.expected_version,
+                session.as_ref(),
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.context",
+        description = "Read an immutable Context Pack by section using a server-issued cursor."
+    )]
+    fn work_context(&self, Parameters(p): Parameters<WorkContext>) -> Reply {
+        self.call(|db| {
+            db.work_handoff_context(
+                &p.handoff_id,
+                p.section.as_deref(),
+                p.cursor.as_deref(),
+                p.max_bytes,
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.complete",
+        description = "Record the successor result and close the handoff without completing the WorkItem."
+    )]
+    fn work_complete(&self, Parameters(p): Parameters<WorkComplete>) -> Reply {
+        self.call(|db| {
+            db.work_handoff_complete(
+                &self.actor,
+                &p.handoff_id,
+                p.expected_version,
+                &p.outcome,
+                HandoffResult {
+                    summary: p.result.summary,
+                    completed: p.result.completed,
+                    remaining: p.result.remaining,
+                    blockers: p.result.blockers,
+                    evidence_refs: p
+                        .result
+                        .evidence_refs
+                        .into_iter()
+                        .map(|item| memora_handoff::EvidenceRef {
+                            kind: item.kind,
+                            locator: item.locator,
+                            source_digest: item.source_digest,
+                            provenance: item.provenance.unwrap_or_else(|| "unknown".into()),
+                            freshness: item.freshness.unwrap_or_else(|| "unavailable".into()),
+                            relation: item.relation,
+                        })
+                        .collect(),
+                    verification: p
+                        .result
+                        .verification
+                        .into_iter()
+                        .map(|item| VerificationItem {
+                            name: item.name,
+                            status: item.status,
+                            execution_ref: item.execution_ref,
+                            commit: item.commit,
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.list",
+        description = "List WorkItem handoffs in the bound project."
+    )]
+    fn work_list(&self, Parameters(p): Parameters<WorkList>) -> Reply {
+        self.call(|db| {
+            let status = p
+                .status
+                .as_deref()
+                .map(WorkHandoffStatus::parse)
+                .transpose()?;
+            db.work_handoff_list(
+                status,
+                p.work_item_id.as_deref(),
+                p.limit.unwrap_or(20).min(100),
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.reject",
+        description = "Reject a prepared handoff as the target actor."
+    )]
+    fn work_reject(&self, Parameters(p): Parameters<WorkVersioned>) -> Reply {
+        self.call(|db| {
+            db.work_handoff_reject(
+                &self.actor,
+                &p.handoff_id,
+                p.expected_version,
+                p.reason.as_deref(),
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.cancel",
+        description = "Cancel a prepared or accepted WorkItem handoff."
+    )]
+    fn work_cancel(&self, Parameters(p): Parameters<WorkVersioned>) -> Reply {
+        self.call(|db| {
+            db.work_handoff_cancel(&self.actor, &p.handoff_id, p.expected_version, now())
+        })
+    }
+
+    #[tool(
+        name = "handoff.refresh",
+        description = "Assemble a new immutable Context Pack and keep the previous snapshot."
+    )]
+    fn work_refresh(&self, Parameters(p): Parameters<WorkVersioned>) -> Reply {
+        let code_enabled = self.code.is_some();
+        self.call(|db| {
+            db.work_handoff_refresh(
+                &self.actor,
+                &p.handoff_id,
+                p.expected_version,
+                code_enabled,
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.renew",
+        description = "Renew the accepted handoff lease as the current owner."
+    )]
+    fn work_renew(&self, Parameters(p): Parameters<WorkVersioned>) -> Reply {
+        self.call(|db| db.work_handoff_renew(&self.actor, &p.handoff_id, p.expected_version, now()))
+    }
+
+    #[tool(
+        name = "handoff.recover",
+        description = "Recover a handoff after lease expiry so another actor can reclaim it."
+    )]
+    fn work_recover(&self, Parameters(p): Parameters<WorkHandoffId>) -> Reply {
+        self.call(|db| db.work_handoff_recover(&self.actor, &p.handoff_id, now()))
+    }
 }
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
@@ -267,7 +1054,22 @@ pub async fn serve_service(service: MemoraService, actor: String, enable_code: b
 async fn serve_async(service: MemoraService, actor: String, enable_code: bool) -> Result<()> {
     let mut tool_router = Server::tool_router();
     if !enable_code {
-        tool_router.remove_route("code.search");
+        for name in [
+            "code.search",
+            "code.def",
+            "code.explain",
+            "code.neighbors",
+            "code.impact",
+            "code.commit",
+            "code.diff",
+            "code.snapshot",
+            "code.symbols",
+            "code.edges",
+            "code.health",
+            "code.capabilities",
+        ] {
+            tool_router.remove_route(name);
+        }
     }
     let server = Server {
         service: Mutex::new(service),

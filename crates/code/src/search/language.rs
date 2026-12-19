@@ -1,32 +1,18 @@
 //! Disambiguate mixed-language results using explicit scope and lexical ownership.
 use super::{CodeIndex, Scores, han};
 use anyhow::Result;
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 
-#[derive(Clone, Copy, Eq, PartialEq, Hash)]
-pub(super) enum Language {
-    Rust,
-    Go,
-    JavaScript,
-    TypeScript,
-    Python,
-}
+pub(super) use crate::lang::Family as Language;
 
 impl Language {
-    pub(super) fn file(path: &str) -> Self {
-        match Path::new(path).extension().and_then(|e| e.to_str()) {
-            Some("rs") => Self::Rust,
-            Some("py") => Self::Python,
-            Some("go") => Self::Go,
-            Some("ts" | "tsx" | "mts" | "cts") => Self::TypeScript,
-            _ => Self::JavaScript,
-        }
-    }
-
     pub(super) fn request(task: &str) -> Option<Self> {
         let mut selected = None;
         for token in task.split(|c: char| han(c) || !c.is_alphanumeric() && c != '_') {
             let language = match token.to_ascii_lowercase().as_str() {
+                "java" => Self::Java,
+                "kotlin" => Self::Kotlin,
+                "cpp" => Self::Cpp,
                 "rust" => Self::Rust,
                 "golang" => Self::Go,
                 "go" if token == "Go" => Self::Go,

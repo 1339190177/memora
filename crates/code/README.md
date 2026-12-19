@@ -71,12 +71,16 @@ flowchart TB
 ```
 
 - [工作树与解析缓存](src/blob.rs)按实际工作区字节计算 Git Blob ID 和 BLAKE3，包含未提交修改。同一数据库内的关联工作树共享解析产物和正文位置表。路径、依赖边和搜索结果按项目重建。没有索引时可先查字面行。
-- [全文索引复用](src/postings.rs)还要求相对路径一致，因为 BM25 文档包含路径词项。不同工作树的符号和片段指向同一批不可变文档。修改、改名或忽略文件只解除当前工作树的引用。最后一个引用删除时回收文档。标识符使用 FTS5 trigram。项目摘要、调用关系、向量绑定和可见性仍按工作树管理。
+- [全文索引复用](src/postings.rs)还要求相对路径一致，因为 BM25 文档包含路径词项。不同工作树的符号和片段指向同一批不可变文档。当前工作树若仍持有自己的文档，查询直接按 rowid 定位；若存在共享引用，则用项目列和表达式索引先限定作用域，再映射到本地符号。修改、改名或忽略文件只解除当前工作树的引用。最后一个引用删除时回收文档。删除供体后仅剩一棵树时，剩余投影仍走共享映射。标识符使用 FTS5 trigram。项目摘要、调用关系、向量绑定和可见性仍按工作树管理。
 - [正文位置索引](src/trigram.rs)按片段内容选择段边界，每段最多 64 个片段。段内每六字节采样一次，三字节词项和两字节位置合计五字节。至少八字节的查询检查六种对齐并核对原文。编辑时只写同仓库缺失的段。旧位置表在项目首次刷新前仍可读，提取版本变化会触发该项目重建。
-- [向量队列](src/automatic.rs)优先处理交互、变更和近期文件。默认只批量生成符号与模块摘要。已有正文参与后续查询。CLI 的 `code --refine` 可尝试在当次查询等待最多 16 个正文向量，详见[精排对照](../../eval/indexing/refinement.md)。
+- [向量队列](src/automatic.rs)优先处理交互、变更和近期文件。默认只批量生成符号与模块摘要。批次仍按到达顺序和字节预算装填。`MEMORA_INDEX_PROFILE=1` 按摘要、模块、正文和查询记录字节、token、批大小、等待和推理耗时。已有正文参与后续查询。CLI 的 `code --refine` 可尝试在当次查询等待最多 16 个正文向量，详见[精排对照](../../eval/indexing/refinement.md)。
 - [设备路由](../runtime/src/indexing/router.rs)只用于工作台托管的模型。CPU 查询预算 180 ms，辅助服务失败后回到主服务。模型不可用时仍可查词项。macOS 常驻矩阵调用 Accelerate。独立 MCP 需显式启用 `mcp --code`，可复用矩阵。单次 CLI 直接读取 SQLite。两者均不借用工作台 CPU 端口。
-- [中文扩展](../runtime/src/indexing/translate.rs)由 Web 界面分两次请求。配置可信的绝对路径 `MEMORA_MT_PYTHON` 和 `MEMORA_MT_ZH_EN` 后重启宿主。前者指向已安装 `ctranslate2` 和 `sentencepiece` 的 Python，后者指向本地 OPUS-MT zh-en CTranslate2 模型目录，含词表和 `source.spm`、`target.spm`。无自动下载。只向翻译进程传入问题。原文检索与翻译并行，英文只查词项。扩展请求重新获取 Git 可见文件清单，校验首屏与英文候选共用文件的摘要。重复命中直接沿用首屏片段和调用关系。两路按文件去重后以权重 1 和 0.75、常数 5 融合。300 ms 预算从翻译入队起算，超时丢弃补充结果，不强制中断在途计算。
+- [中文扩展](../runtime/src/indexing/translate.rs)由 Web 界面分两次请求。配置可信的绝对路径 `MEMORA_MT_PYTHON` 和 `MEMORA_MT_ZH_EN` 后重启宿主。前者指向已安装 `ctranslate2` 和 `sentencepiece` 的 Python，后者指向本地 OPUS-MT zh-en CTranslate2 模型目录，含词表和 `source.spm`、`target.spm`。无自动下载。只向翻译进程传入问题。原文检索与翻译并行，英文只查词项。扩展请求重新获取 Git 可见文件清单，校验首屏与英文候选共用文件的摘要。重复命中直接沿用首屏片段和调用关系。两路按文件去重后以权重 1 和 0.75、常数 5 融合。300 ms 预算从翻译入队起算，只限制等待译文的时间。已经收到的有效译文会继续做英文检索和融合，即使它在截止时刻附近或刚过截止时刻到达。已经完成的有效融合结果不会因为越过墙钟而被丢弃。截止后仍未到达的译文不再等待，首屏保持不变，不强制中断在途计算。
 
+
+## 修订图、语义 diff 与影响分析
+
+`GitRepo` 只读提交、父提交、路径 diff、任意 ref 上的 blob 和共变历史。`compound-v1` 符号 ID 在换行和函数体编辑后保持不变。`commit` 与 `diff` 解析修订 diff 所需的 blob，跳过 `vendor/`，把解析产物写入按 parser version、语言和 blob SHA-256 寻址的 SQLite 缓存，输出实体级 `ChangeSet`。解析覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++。递归函数改名只掩码声明名和递归调用目标。跨文件移动并改名在规范化结构哈希唯一匹配时记为 `moved`。trait、impl 和 class 方法在 diff 输出中保留 `T::f`、`S::f` 或 `Class.method` 限定名。索引持久化 `CALLS`、`IMPORTS`、`USES_TYPE`、`IMPLEMENTS`、`READS_FIELD` 和 `TESTS`。`neighbors --relation` 接受上述类型以及 `ALL`。`impact` 沿已解析调用、导入、类型消费、实现者、字段读取、HTTP 路由、测试和同文件兄弟符号扩展，默认深度 2，并给出图支持的 `dependents_count` 与风险分。分析 `score_risk` 时会列出 `FileChange` 与 `RiskScore` 这类类型使用。调用解析会结合接收者类型、局部绑定、字段、构造返回值和 trait 实现，把 `obj.method()`、`self.method()` 与 `Type::method()` 连到定义。`snapshot` 导出 `file`、`external`、`symbol` 和 `relation` NDJSON，并在 header 中给出各关系计数、`calls_resolved` 与 `resolution_rate`；未解析的外部或内建调用记为 `unresolved_call` 诊断。`symbols` 和 `edges` 导出 NDJSON。`health` 对照工作区与 SQLite 报告未索引、解析失败和过期文件，`capabilities` 报告语言、关系和功能。单文件且仅函数体变化时，刷新只重解析该文件并重连受影响边。夹具与真实仓库评测见 [semantic-diff.md](../../eval/graph/semantic-diff.md) 和 `python3 scripts/eval_graph.py`。
 
 详见[宿主架构](../../docs/architecture.md)和[分阶段实测](../../eval/indexing/scheduling.md)。
 

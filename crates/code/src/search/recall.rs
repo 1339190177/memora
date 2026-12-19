@@ -174,17 +174,15 @@ impl CodeIndex<'_> {
         } else {
             BTreeSet::new()
         };
-        let body = if literals.is_empty() && context.is_empty() {
-            "NULL"
+        let sql = self.passage_sql(self.document_lookup()?);
+        let light;
+        let sql = if literals.is_empty() && context.is_empty() {
+            light = sql.replacen("c.id,c.body FROM", "c.id,NULL FROM", 1);
+            light.as_str()
         } else {
-            "c.body"
+            sql
         };
-        let mut stmt = self.db.prepare(&format!(
-            "SELECT s.id,c.id,{body} FROM code_passages CROSS JOIN code_chunk c ON {}=+code_passages.rowid
-             CROSS JOIN code_symbol s ON s.id=c.symbol CROSS JOIN code_file f ON f.id=s.file
-             WHERE f.project=? AND code_passages MATCH ?
-             ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600",
-        self.fts_keys()?.1))?;
+        let mut stmt = self.db.prepare_cached(sql)?;
         for q in [query, anchor.as_str()] {
             if q.is_empty() {
                 continue;
@@ -344,7 +342,7 @@ impl CodeIndex<'_> {
             if super::generated(path) && scores[&id].exact && !scores[&id].named {
                 scores.get_mut(&id).unwrap().score -= 2.;
             }
-            if language.is_some_and(|l| l == super::language::Language::file(path))
+            if language.is_some_and(|l| Some(l) == super::language::Language::of(path.as_ref()))
                 && !scores[&id].exact
             {
                 scores.get_mut(&id).unwrap().score *= 1.5;

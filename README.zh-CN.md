@@ -167,6 +167,8 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 Rust 宿主可以单独使用 [memora-memory](crates/memory) 做采集和审核，或用 [memora-context](crates/context) 的 `ContextEngine::for_store(&store)` 做任务召回与历史查询。应用编排走 [memora-runtime](crates/runtime) 的 `MemoraService`。这些 crate 默认都不依赖 UI 或模型服务。见[架构说明](docs/architecture.md)和[上下文测试](tests/context.rs)。
 
+云端或远端 Agent 可通过 `memora handoff export/push` 把结构化交接单写到 `refs/memora/handoffs/<id>` 或 `.memora-handoff.json`。本地执行 `memora handoff pull/import` 后，用 `resume` 查看工作区漂移并生成接手 brief。MCP 对应工具为 `session_handoff.*`。同一项目内的 WorkItem 交接使用 `memora handoff prepare|get|claim|context|complete` 和 MCP `handoff.*`。详见 [memora-handoff](crates/handoff)。
+
 Rust 消费方可用 `cargo add memora --path ../memora --no-default-features` 跳过 CLI、MCP 与 Web 依赖。`Center::open(db_path, project_dir)` 与 `MemoraService::open(db_path, project_dir)` 绑定项目。调用时传入 Unix 秒，示例见 [生命周期测试](tests/lifecycle.rs)。桌面端进程内调用 `MemoraService` 与 `WorkbenchHandle`，命令入口见 `desktop/src/studio/client.rs`。在浏览器打开当前会话时，仍使用回环工作台 URL。
 
 ## 隐私

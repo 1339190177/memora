@@ -5,14 +5,14 @@ use crate::graph::Site;
 use std::collections::HashMap;
 use tree_sitter::Node;
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Http {
     pub requests: Vec<(String, usize, String)>,
     pub endpoints: Vec<(String, String)>,
     pub branches: Vec<Branch>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Branch {
     pub route: String,
     pub tag: String,
@@ -442,6 +442,14 @@ pub(super) fn json_value(
     Some(Site {
         name: text(name, src).into(),
         line: name.start_position().row + 1,
+        col: name.start_position().column + 1,
+        inferred_type: inference.as_ref().and_then(|_| {
+            if receiver.chars().next().is_some_and(char::is_uppercase) {
+                Some(receiver.clone())
+            } else {
+                None
+            }
+        }),
         receiver,
         inference,
     })
