@@ -306,11 +306,35 @@ fn extract_with(
 ) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
     let mut parser = Parser::new();
     parser.set_language(&language)?;
-    let tree = parser.parse(src, None).context("incomplete code parse")?;
+    let parse_src = if family == Family::Cobol {
+        lang::cobol::prepare_source(src)
+    } else {
+        std::borrow::Cow::Borrowed(src)
+    };
+    let tree = parser
+        .parse(parse_src.as_ref(), None)
+        .context("incomplete code parse")?;
     if !family.legacy() {
-        let (mut symbols, imports) = lang::extract_new(family, tree.root_node(), src, with_chunks);
+        let (mut symbols, imports) =
+            lang::extract_new(family, tree.root_node(), parse_src.as_ref(), with_chunks);
+        if family == Family::Cobol {
+            lang::cobol::finish_extract(
+                tree.root_node(),
+                src,
+                parse_src.as_ref(),
+                &mut symbols,
+                with_chunks,
+            );
+        }
+        if family == Family::Sql {
+            lang::sql::finish_extract(src, &mut symbols, with_chunks);
+        }
         boundaries::attach(src, &mut symbols);
-        return Ok((symbols, imports, trait_impls(tree.root_node(), src)));
+        return Ok((
+            symbols,
+            imports,
+            trait_impls(tree.root_node(), parse_src.as_ref()),
+        ));
     }
     let server = http::Server::collect(tree.root_node(), src);
     let types = types::Types::collect(tree.root_node(), src);

@@ -370,6 +370,511 @@ fn go_root_package_import_resolves_via_go_mod() -> Result<()> {
 }
 
 #[test]
+fn sql_indexes_symbols_references_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "schema.sql",
+            "CREATE TABLE orgs (id INT PRIMARY KEY);\nCREATE TABLE users (\n  id INT PRIMARY KEY,\n  org_id INT REFERENCES orgs(id)\n);\nCREATE VIEW active_users AS SELECT id FROM users;\nCREATE FUNCTION add_one(a INT) RETURNS INT AS $$ SELECT a + 1 $$ LANGUAGE SQL;\nCREATE PROCEDURE refresh() LANGUAGE SQL AS $$ DELETE FROM users $$;\nCREATE INDEX users_id_idx ON users(id);\nWITH recent AS (SELECT id FROM users) SELECT add_one(1) FROM recent;\n",
+        ),
+        ("schema.ddl", "CREATE TABLE audit_log (id INT);\n"),
+        ("report.dml", "SELECT id FROM users;\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "users", "schema.sql")?;
+    assert_symbol(&index, "orgs", "schema.sql")?;
+    assert_symbol(&index, "active_users", "schema.sql")?;
+    assert_symbol(&index, "add_one", "schema.sql")?;
+    assert_symbol(&index, "refresh", "schema.sql")?;
+    assert_symbol(&index, "users_id_idx", "schema.sql")?;
+    assert_symbol(&index, "recent", "schema.sql")?;
+    assert_symbol(&index, "audit_log", "schema.ddl")?;
+    let users = index.impact("users", Some("schema.sql"), 1)?;
+    assert!(
+        users
+            .type_consumers
+            .iter()
+            .any(|n| n.symbol.name == "active_users" || n.symbol.name == "users"),
+        "{users:?}"
+    );
+    let add_one = index.impact("add_one", Some("schema.sql"), 1)?;
+    assert!(
+        add_one.callers.iter().any(|n| n.symbol.name == "recent")
+            || add_one.callers.iter().any(|n| n.symbol.name == "add_one"),
+        "{add_one:?}"
+    );
+    let diff = diff_sources(
+        &[("schema.sql", "CREATE TABLE keep (id INT);\n")],
+        &[(
+            "schema.sql",
+            "CREATE TABLE keep (id INT);\nCREATE TABLE added (id INT);\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cobol_indexes_symbols_copy_call_perform_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "CUSTOMER.CPY",
+            "       01  CUSTOMER-RECORD.\n           05  CUSTOMER-ID PIC X(10).\n",
+        ),
+        (
+            "SUBPROG.CBL",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. SUBPROG.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n           STOP RUN.\n",
+        ),
+        (
+            "HELLO.COB",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO-WORLD.\n       DATA DIVISION.\n       FILE SECTION.\n       FD  CUSTOMER-FILE.\n       01  CUSTOMER-RECORD.\n           05  CUSTOMER-ID PIC X(10).\n       WORKING-STORAGE SECTION.\n       COPY CUSTOMER.\n       PROCEDURE DIVISION.\n       MAIN-SECTION SECTION.\n       HELLO-PARA.\n           CALL \"SUBPROG\".\n           PERFORM HELPER-PARA.\n           STOP RUN.\n       HELPER-PARA.\n           STOP RUN.\n",
+        ),
+        (
+            "batch.cobol",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. BATCH-JOB.\n       PROCEDURE DIVISION.\n       START-PARA.\n           STOP RUN.\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "HELLO-WORLD", "HELLO.COB")?;
+    assert_symbol(&index, "MAIN-SECTION", "HELLO.COB")?;
+    assert_symbol(&index, "HELLO-PARA", "HELLO.COB")?;
+    assert_symbol(&index, "HELPER-PARA", "HELLO.COB")?;
+    assert_symbol(&index, "CUSTOMER-FILE", "HELLO.COB")?;
+    assert_symbol(&index, "CUSTOMER-RECORD", "HELLO.COB")?;
+    assert_symbol(&index, "CUSTOMER-RECORD", "CUSTOMER.CPY")?;
+    assert_symbol(&index, "SUBPROG", "SUBPROG.CBL")?;
+    assert_symbol(&index, "BATCH-JOB", "batch.cobol")?;
+    let main = index.impact("HELLO-PARA", Some("HELLO.COB"), 1)?;
+    assert!(
+        main.callees.iter().any(|n| n.symbol.name == "SUBPROG"),
+        "{main:?}"
+    );
+    assert!(
+        main.callees.iter().any(|n| n.symbol.name == "HELPER-PARA"),
+        "{main:?}"
+    );
+    let copied: i64 = db.query_row(
+        "SELECT count(*) FROM code_import i
+         JOIN code_file f ON f.id=i.file
+         JOIN code_file t ON t.id=i.target
+         WHERE f.path=? AND i.module=? AND t.path=?",
+        ["HELLO.COB", "CUSTOMER", "CUSTOMER.CPY"],
+        |r| r.get(0),
+    )?;
+    assert_eq!(copied, 1, "COPY CUSTOMER should resolve to CUSTOMER.CPY");
+    let diff = diff_sources(
+        &[(
+            "HELLO.CBL",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO.\n       PROCEDURE DIVISION.\n       KEEP-PARA.\n           STOP RUN.\n",
+        )],
+        &[(
+            "HELLO.CBL",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO.\n       PROCEDURE DIVISION.\n       KEEP-PARA.\n           STOP RUN.\n       ADDED-PARA.\n           STOP RUN.\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "ADDED-PARA" || c.name == "HELLO::ADDED-PARA"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn graphql_indexes_symbols_implements_spreads_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "schema.graphql",
+            "interface Node { id: ID! }\ntype User implements Node { id: ID! name: String posts: [Post!]! }\ntype Post { id: ID! author: User! }\nunion Search = User | Post\nenum Role { ADMIN USER }\ninput UserInput { name: String! }\nscalar DateTime\ndirective @auth(role: Role!) on FIELD_DEFINITION\n",
+        ),
+        (
+            "ops.gql",
+            "fragment UserName on User { name }\nquery GetUser($id: ID!) { user(id: $id) { ...UserName } }\nmutation SaveUser($input: UserInput!) { save(input: $input) { id } }\nsubscription OnUser { userAdded { id } }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "Node", "schema.graphql")?;
+    assert_symbol(&index, "User", "schema.graphql")?;
+    assert_symbol(&index, "Post", "schema.graphql")?;
+    assert_symbol(&index, "Search", "schema.graphql")?;
+    assert_symbol(&index, "Role", "schema.graphql")?;
+    assert_symbol(&index, "UserInput", "schema.graphql")?;
+    assert_symbol(&index, "DateTime", "schema.graphql")?;
+    assert_symbol(&index, "auth", "schema.graphql")?;
+    assert_symbol(&index, "UserName", "ops.gql")?;
+    assert_symbol(&index, "GetUser", "ops.gql")?;
+    assert_symbol(&index, "SaveUser", "ops.gql")?;
+    assert_symbol(&index, "OnUser", "ops.gql")?;
+    let implements =
+        index.graph_neighbors("User", Some("schema.graphql"), "IMPLEMENTS", "out", 1)?;
+    assert!(
+        implements
+            .neighbors
+            .iter()
+            .any(|n| n.symbol.name == "Node" && n.relation == "IMPLEMENTS"),
+        "{implements:?}"
+    );
+    let user = index.impact("User", Some("schema.graphql"), 1)?;
+    assert!(
+        user.type_consumers
+            .iter()
+            .any(|n| n.symbol.name == "Post" || n.symbol.name == "UserName"),
+        "{user:?}"
+    );
+    let fragment = index.impact("UserName", Some("ops.gql"), 1)?;
+    assert!(
+        fragment.callers.iter().any(|n| n.symbol.name == "GetUser"),
+        "{fragment:?}"
+    );
+    let diff = diff_sources(
+        &[("schema.graphql", "type Keep { id: ID! }\n")],
+        &[(
+            "schema.graphql",
+            "type Keep { id: ID! }\ntype Added { id: ID! }\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "Added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn protobuf_indexes_symbols_imports_types_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "user.proto",
+            "syntax = \"proto3\";\npackage demo.v1;\nimport \"address.proto\";\nmessage User {\n  string id = 1;\n  Address address = 2;\n  oneof contact { string email = 3; string phone = 4; }\n}\nenum Role { ROLE_UNSPECIFIED = 0; ADMIN = 1; }\nservice UserService {\n  rpc GetUser (User) returns (User);\n}\n",
+        ),
+        (
+            "address.proto",
+            "syntax = \"proto3\";\npackage demo.v1;\nmessage Address { string city = 1; }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "User", "user.proto")?;
+    assert_symbol(&index, "Address", "address.proto")?;
+    assert_symbol(&index, "Role", "user.proto")?;
+    assert_symbol(&index, "UserService", "user.proto")?;
+    assert_symbol(&index, "GetUser", "user.proto")?;
+    assert_symbol(&index, "contact", "user.proto")?;
+    let imported: i64 = db.query_row(
+        "SELECT count(*) FROM code_import i
+         JOIN code_file f ON f.id=i.file
+         JOIN code_file t ON t.id=i.target
+         WHERE f.path=? AND i.module=? AND t.path=?",
+        ["user.proto", "address.proto", "address.proto"],
+        |r| r.get(0),
+    )?;
+    assert_eq!(imported, 1);
+    let user = index.impact("User", Some("user.proto"), 1)?;
+    assert!(
+        user.type_consumers
+            .iter()
+            .any(|n| n.symbol.name == "GetUser" || n.symbol.name == "User"),
+        "{user:?}"
+    );
+    let diff = diff_sources(
+        &[(
+            "user.proto",
+            "syntax = \"proto3\";\nmessage Keep { string id = 1; }\n",
+        )],
+        &[(
+            "user.proto",
+            "syntax = \"proto3\";\nmessage Keep { string id = 1; }\nmessage Added { string id = 1; }\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "Added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn new_language_extensions_are_recognized() {
+    use memora_code::{CodeIndex, TrackedTree};
+    let capabilities = CodeIndex::capabilities();
+    for language in ["sql", "cobol", "graphql", "protobuf"] {
+        assert!(
+            capabilities
+                .semantic_languages
+                .iter()
+                .any(|item| item == language),
+            "{capabilities:?}"
+        );
+    }
+    for path in [
+        "schema.sql",
+        "schema.ddl",
+        "query.dml",
+        "HELLO.CBL",
+        "HELLO.COB",
+        "COPY.CPY",
+        "batch.cobol",
+        "schema.graphql",
+        "ops.gql",
+        "user.proto",
+    ] {
+        assert!(
+            TrackedTree::supports(Path::new(path)),
+            "expected {path} to be a tracked source"
+        );
+    }
+}
+
+#[test]
+fn sql_document_rows_are_reparsed_after_upgrade() -> Result<()> {
+    let src = "CREATE TABLE invoice_rows (id INT);\n";
+    let (tmp, db) = project(&[("data.sql", src)])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let digest: String = db.query_row(
+        "SELECT digest FROM code_file WHERE path='data.sql'",
+        [],
+        |r| r.get(0),
+    )?;
+    db.execute("DELETE FROM code_file WHERE path='data.sql'", [])?;
+    db.execute(
+        "INSERT INTO code_file(project,path,digest) VALUES(?,?,?)",
+        rusqlite::params![root.to_str().unwrap(), "data.sql", digest],
+    )?;
+    let file = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO code_text(rowid,path,body) VALUES(?,?,?)",
+        rusqlite::params![file, "data.sql", src],
+    )?;
+    let symbols_before: i64 = db.query_row("SELECT count(*) FROM code_symbol", [], |r| r.get(0))?;
+    assert_eq!(symbols_before, 0);
+    index.refresh()?;
+    assert_symbol(&index, "invoice_rows", "data.sql")?;
+    Ok(())
+}
+
+#[test]
+fn sql_dml_comment_and_error_files_stay_searchable() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("report.sql", "SELECT invoice_rows FROM ledger;\n"),
+        ("notes.sql", "-- keep_comment_marker\n"),
+        ("broken.sql", "NOT VALID SQL keep_error_marker !!!\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let find = |q| index.search(q, 5, false, &[]);
+    assert_eq!(find("invoice_rows")?.hits[0].location.path, "report.sql");
+    assert_eq!(
+        find("keep_comment_marker")?.hits[0].location.path,
+        "notes.sql"
+    );
+    assert_eq!(
+        find("keep_error_marker")?.hits[0].location.path,
+        "broken.sql"
+    );
+    Ok(())
+}
+
+#[test]
+fn cobol_paragraph_chunks_and_fingerprints_cover_the_body() -> Result<()> {
+    let before = "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO.\n       PROCEDURE DIVISION.\n       KEEP-PARA.\n           STOP RUN.\n";
+    let after = "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO.\n       PROCEDURE DIVISION.\n       KEEP-PARA.\n           DISPLAY \"CHANGED\".\n           STOP RUN.\n";
+    let (tmp, db) = project(&[("HELLO.CBL", after)])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let body: String = db.query_row(
+        "SELECT c.body FROM code_chunk c
+         JOIN code_symbol s ON s.id=c.symbol
+         JOIN code_file f ON f.id=s.file
+         WHERE f.path='HELLO.CBL' AND s.name='KEEP-PARA'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(body.contains("DISPLAY"), "{body}");
+    assert!(body.contains("STOP RUN"), "{body}");
+    let diff = diff_sources(&[("HELLO.CBL", before)], &[("HELLO.CBL", after)])?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "KEEP-PARA" || c.name == "HELLO::KEEP-PARA"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn protobuf_single_line_rpc_owns_request_and_response_types() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "svc.proto",
+        "syntax = \"proto3\";\nmessage Req {}\nmessage Resp {}\nservice S { rpc Foo(Req) returns (Resp); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let foo = index.impact("Foo", Some("svc.proto"), 1)?;
+    assert!(
+        foo.type_uses.iter().any(|n| n.symbol.name == "Req")
+            && foo.type_uses.iter().any(|n| n.symbol.name == "Resp"),
+        "{foo:?}"
+    );
+    let service = index.impact("S", Some("svc.proto"), 1)?;
+    assert!(
+        !service.type_uses.iter().any(|n| n.symbol.name == "Req"),
+        "{service:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cobol_free_format_nested_quoted_and_replacing_copy() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "FREE.cbl",
+            "IDENTIFICATION DIVISION.\nPROGRAM-ID. FREE-PROG.\nPROCEDURE DIVISION.\nFREE-PARA.\n    DISPLAY \"HI\".\n    STOP RUN.\n",
+        ),
+        (
+            "NESTED.cbl",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. OUTER.\n       PROCEDURE DIVISION.\n       OUTER-PARA.\n           STOP RUN.\n       IDENTIFICATION DIVISION.\n       PROGRAM-ID. INNER.\n       PROCEDURE DIVISION.\n       INNER-PARA.\n           STOP RUN.\n       END PROGRAM INNER.\n       END PROGRAM OUTER.\n",
+        ),
+        ("OTHER.CPY", "       01  OTHER-REC PIC X.\n"),
+        (
+            "QUOTED.cbl",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. QUOTED.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       COPY 'OTHER.CPY'.\n       PROCEDURE DIVISION.\n       QUOTED-PARA.\n           STOP RUN.\n",
+        ),
+        (
+            "REPL.cbl",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. REPL.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       COPY OTHER REPLACING ==FOO== BY ==BAR==.\n       PROCEDURE DIVISION.\n       REPL-PARA.\n           STOP RUN.\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "FREE-PROG", "FREE.cbl")?;
+    assert_symbol(&index, "FREE-PARA", "FREE.cbl")?;
+    assert_symbol(&index, "OUTER", "NESTED.cbl")?;
+    assert_symbol(&index, "INNER", "NESTED.cbl")?;
+    let inner = index.def("INNER", Some("NESTED.cbl"))?;
+    assert_eq!(inner.definitions[0].qualified, "INNER");
+    let quoted: i64 = db.query_row(
+        "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
+         WHERE f.path='QUOTED.cbl' AND i.module LIKE '%OTHER%'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(quoted >= 1, "quoted COPY should emit an import");
+    let replacing: i64 = db.query_row(
+        "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
+         WHERE f.path='REPL.cbl' AND i.module LIKE '%OTHER%'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(replacing >= 1, "COPY REPLACING should still emit an import");
+    Ok(())
+}
+
+#[test]
+fn cobol_fixed_format_sequence_numbers_and_free_format_lines() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "SEQ.cbl",
+            "000100 IDENTIFICATION DIVISION.\n000200 PROGRAM-ID. APROG.\n000300 PROCEDURE DIVISION.\n000400 A-PARA.\n000500     STOP RUN.\n",
+        ),
+        (
+            "SEQID.cbl",
+            "000100 IDENTIFICATION DIVISION.                                         IDAREA01\n000150* COMMENT\n000200 PROGRAM-ID. SEQID.\n000300 PROCEDURE DIVISION.\n000400 B-PARA.\n001000     STOP RUN.\n",
+        ),
+        (
+            "FREE.cbl",
+            "IDENTIFICATION DIVISION.\nPROGRAM-ID. FREE-PROG.\nPROCEDURE DIVISION.\nFREE-PARA.\n    DISPLAY \"HI\".\n    STOP RUN.\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "APROG", "SEQ.cbl")?;
+    assert_symbol(&index, "A-PARA", "SEQ.cbl")?;
+    assert_symbol(&index, "SEQID", "SEQID.cbl")?;
+    assert_symbol(&index, "B-PARA", "SEQID.cbl")?;
+    assert_symbol(&index, "FREE-PROG", "FREE.cbl")?;
+    assert_symbol(&index, "FREE-PARA", "FREE.cbl")?;
+    let fake: i64 = db.query_row(
+        "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.path IN ('SEQ.cbl','SEQID.cbl') AND s.name GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(fake, 0, "sequence numbers must not become symbols");
+    let free = index.def("FREE-PARA", Some("FREE.cbl"))?;
+    assert_eq!(free.definitions[0].start, 4);
+    Ok(())
+}
+
+#[test]
+fn protobuf_same_rpc_name_in_two_services_keeps_distinct_types() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "single.proto",
+            "syntax = \"proto3\";\nmessage A {}\nmessage B {}\nmessage C {}\nmessage D {}\nservice S1 { rpc Get(A) returns (B); }\nservice S2 { rpc Get(C) returns (D); }\n",
+        ),
+        (
+            "multi.proto",
+            "syntax = \"proto3\";\nmessage A {}\nmessage B {}\nmessage C {}\nmessage D {}\nservice S1 {\n  rpc Get(A) returns (B);\n}\nservice S2 {\n  rpc Get(C) returns (D);\n}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    for path in ["single.proto", "multi.proto"] {
+        let s1 = index.graph_neighbors("S1::Get", Some(path), "USES_TYPE", "out", 1)?;
+        let s2 = index.graph_neighbors("S2::Get", Some(path), "USES_TYPE", "out", 1)?;
+        let names = |result: &memora_code::NeighborResult| {
+            result
+                .neighbors
+                .iter()
+                .map(|n| n.symbol.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let left = names(&s1);
+        let right = names(&s2);
+        assert!(
+            left.iter().any(|n| n == "A") && left.iter().any(|n| n == "B"),
+            "{path} {s1:?}"
+        );
+        assert!(!left.iter().any(|n| n == "C" || n == "D"), "{path} {s1:?}");
+        assert!(
+            right.iter().any(|n| n == "C") && right.iter().any(|n| n == "D"),
+            "{path} {s2:?}"
+        );
+        assert!(!right.iter().any(|n| n == "A" || n == "B"), "{path} {s2:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn existing_languages_still_index_and_diff() -> Result<()> {
     for (path, src, added_src, name) in [
         (

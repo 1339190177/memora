@@ -159,6 +159,7 @@ The server does not scan or approve records. It exposes these tools.
 | `checkpoint.list`, `checkpoint.show` | Read native work checkpoints as an intent → session → change → validation → commit/PR graph |
 | `checkpoint.record`, `checkpoint.correlate` | Record a proposed checkpoint or correlate commits; heuristic links stay proposed until review |
 | `checkpoint.for_commit`, `checkpoint.for_pr` | Open the same graph from a commit SHA or pull request number |
+| `checkpoint.export` | Export a redacted evidence packet of confirmed checkpoints |
 
 ## CLI reference
 
@@ -194,10 +195,14 @@ memora web
 | Review a proposed checkpoint | `memora checkpoint review <id> --approve` |
 | Import local Entire checkpoints | `memora checkpoint import-entire` |
 | Print a commit trailer | `memora checkpoint trailer <id>` |
+| Install optional capture hooks | `memora checkpoint hook install` |
+| Export confirmed checkpoint evidence | `memora checkpoint export --format markdown` |
 | Propose summaries with a local model | `memora consolidate` |
 | Build the vector index | `memora embed` |
 
 ## Code search
+
+With `memora mcp --code`, use `code.context` to locate related files and signatures within a byte budget. Pass a returned handle to `code.read` in the same session to read verified source. See the [navigation guide](docs/code-navigation.md).
 
 Code search indexes tracked Rust, Go, JavaScript, TypeScript, Python, Java, Kotlin, C and C++ files outside vendor directories in a Git working tree. Markdown, MDX and SQL get a separate text index with source line numbers. These documents do not generate code vectors. Go calls can be resolved within a package and through explicit imports in the same tracked Go module. Dynamic dispatch and external dependencies are not resolved.
 

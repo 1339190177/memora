@@ -357,6 +357,12 @@ pub(crate) fn link_scope(
                 "self" | "Self" | "this" => continue,
                 "" if d.owner == caller && d.file == file => Some((3, "local_scope", 0.95)),
                 "" if d.owner.is_empty() && d.file == file => Some((2, "local_scope", 0.9)),
+                "" if d.file == file
+                    && crate::lang::Family::of(Path::new(path))
+                        == Some(crate::lang::Family::Cobol) =>
+                {
+                    Some((3, "local_scope", 0.95))
+                }
                 "" if d.owner.is_empty() => Some((1, "unique_name", 0.35)),
                 // A local function inside another function isn't a method.
                 "*" if !common_method(name)

@@ -28,6 +28,10 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/kotlin.rs"),
             include_str!("lang/c.rs"),
             include_str!("lang/cpp.rs"),
+            include_str!("lang/sql.rs"),
+            include_str!("lang/cobol.rs"),
+            include_str!("lang/graphql.rs"),
+            include_str!("lang/proto.rs"),
             include_str!("relations.rs"),
             include_str!("resources.rs"),
             include_str!("../../memory/src/domain.rs"),
@@ -36,7 +40,11 @@ pub(crate) fn version() -> [u8; 32] {
         }
         for package in include_str!("../../../Cargo.lock")
             .split("[[package]]")
-            .filter(|p| p.trim_start().starts_with("name = \"tree-sitter"))
+            .filter(|p| {
+                let trimmed = p.trim_start();
+                trimmed.starts_with("name = \"tree-sitter")
+                    || trimmed.starts_with("name = \"arborium-cobol\"")
+            })
         {
             h.update(package.as_bytes());
         }
@@ -56,21 +64,24 @@ impl Key {
         hash.update(format!("blob {}\0", src.len()).as_bytes());
         hash.update(src.as_bytes());
         let grammar = crate::resources::cache_kind(Path::new(path))
-            .or_else(|| {
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
                 let extension = Path::new(path)
                     .extension()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("");
-                Some(match extension {
-                    "js" | "jsx" | "mjs" | "cjs" => "js",
-                    "ts" | "mts" | "cts" => "ts",
-                    "kt" | "kts" => "kt",
-                    "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => "cpp",
-                    other => other,
-                })
-            })
-            .unwrap_or("")
-            .to_owned();
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                match extension.as_str() {
+                    "js" | "jsx" | "mjs" | "cjs" => "js".into(),
+                    "ts" | "mts" | "cts" => "ts".into(),
+                    "kt" | "kts" => "kt".into(),
+                    "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => "cpp".into(),
+                    "sql" | "ddl" | "dml" => "sql".into(),
+                    "cob" | "cbl" | "cpy" | "cobol" => "cobol".into(),
+                    "graphql" | "gql" => "graphql".into(),
+                    other => other.to_owned(),
+                }
+            });
         Self {
             oid: hash.digest().bytes(),
             grammar,

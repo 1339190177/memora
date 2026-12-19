@@ -14,6 +14,8 @@ mod impact;
 mod imports;
 mod lang;
 mod modules;
+mod navigation;
+pub use navigation::{Navigation, NavigationOptions, NavigationSession, SourceSlice};
 mod parse;
 mod postings;
 mod profile;
@@ -93,6 +95,7 @@ pub struct CodeIndex<'a> {
     db: &'a Connection,
     project: &'a str,
     expand: bool,
+    trace_ranks: bool,
     modules: bool,
     #[cfg(feature = "local-model")]
     cache: Option<&'a VectorCache>,
@@ -208,6 +211,7 @@ impl<'a> CodeIndex<'a> {
             db,
             project,
             expand: true,
+            trace_ranks: false,
             modules: false,
             #[cfg(feature = "local-model")]
             cache: None,
@@ -296,12 +300,9 @@ impl<'a> CodeIndex<'a> {
         postings::migrate(&tx)?;
         let cache = blob::Cache::open(&tx, &tree.repository)?;
         // A legacy row or changed parser is re-extracted and re-bound.
-        let previous = tx
+        let mut previous = tx
             .prepare(
-                "SELECT f.path,CASE
-                 WHEN b.version=?2 AND b.repository=?3 THEN f.digest
-                 WHEN r.file IS NULL AND NOT EXISTS(SELECT 1 FROM code_symbol s WHERE s.file=f.id)
-                 THEN f.digest ELSE '' END
+                "SELECT f.path,CASE WHEN r.file IS NULL OR (b.version=?2 AND b.repository=?3) THEN f.digest ELSE '' END
               FROM code_file f LEFT JOIN code_blob_ref r ON r.file=f.id
               LEFT JOIN code_blob b ON b.id=r.blob WHERE f.project=?1",
             )?
@@ -310,6 +311,21 @@ impl<'a> CodeIndex<'a> {
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+        // Reparse supported source files without a blob reference, including
+        // former SQL documents and legacy symbols missing behavior summaries.
+        let document_rows = tx
+            .prepare(
+                "SELECT f.path FROM code_file f
+                 LEFT JOIN code_blob_ref r ON r.file=f.id
+                 WHERE f.project=? AND r.file IS NULL",
+            )?
+            .query_map([self.project], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for path in document_rows {
+            if parse::supports(Path::new(&path)) && !tree::text_file(Path::new(&path)) {
+                previous.insert(path, String::new());
+            }
+        }
         let incremental = !previous.is_empty();
         let mut changes = incremental.then(graph::Changes::default);
         let mut report = Report {
