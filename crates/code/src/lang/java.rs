@@ -67,12 +67,12 @@ fn call(node: Node, src: &str) -> Option<Site> {
             } else {
                 "*"
             };
-            super::site(name, receiver, super::line(node))
+            super::site(name, receiver, super::line(node), super::col(node))
         }
         "object_creation_expression" => {
             let ty = node.child_by_field_name("type")?;
             let name = super::type_name(ty, src)?;
-            super::site(&name, "", super::line(node))
+            super::site(&name, "", super::line(node), super::col(node))
         }
         _ => None,
     }

@@ -100,7 +100,7 @@ pub fn simple_receiver(receiver: &str, sep: &str) -> bool {
     receiver.split(sep).all(ident_ok)
 }
 
-pub fn site(name: &str, receiver: &str, line: usize) -> Option<Site> {
+pub fn site(name: &str, receiver: &str, line: usize, col: usize) -> Option<Site> {
     if name.len() > 180 || receiver.len() > 180 || name.is_empty() {
         return None;
     }
@@ -110,12 +110,16 @@ pub fn site(name: &str, receiver: &str, line: usize) -> Option<Site> {
         name: name.into(),
         receiver: receiver.into(),
         line,
-        col: 0,
+        col,
     })
 }
 
 pub fn line(node: Node) -> usize {
     node.start_position().row + 1
+}
+
+pub fn col(node: Node) -> usize {
+    node.start_position().column + 1
 }
 
 /// Walk pointer, reference, generic and qualified type nodes down to a name.

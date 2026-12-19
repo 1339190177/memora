@@ -119,7 +119,7 @@ fn call(node: Node, src: &str) -> Option<Site> {
         "new_expression" => {
             let ty = node.child_by_field_name("type")?;
             let name = super::type_name(ty, src)?;
-            super::site(&name, "", super::line(node))
+            super::site(&name, "", super::line(node), super::col(node))
         }
         _ => None,
     }

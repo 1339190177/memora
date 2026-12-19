@@ -59,7 +59,7 @@ fn push_type(symbols: &mut [Symbol], index: usize, name: &str, line: usize) {
     if symbols[index].name == name {
         return;
     }
-    if let Some(site) = site(name, "", line)
+    if let Some(site) = site(name, "", line, 0)
         && symbols[index].types.len() < 256
     {
         symbols[index].types.insert(site);
@@ -279,7 +279,7 @@ fn collect_implements(family: Family, node: Node, src: &str, symbols: &mut [Symb
         if primitive(&name) || name == symbols[index].name {
             continue;
         }
-        if let Some(site) = site(&name, "", at)
+        if let Some(site) = site(&name, "", at, 0)
             && symbols[index].implements.len() < 64
         {
             symbols[index].implements.insert(site);
@@ -347,7 +347,7 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
     let Some(index) = owner_at(symbols, at) else {
         return;
     };
-    if let Some(site) = site(name, recv, at)
+    if let Some(site) = site(name, recv, at, 0)
         && symbols[index].fields.len() < 256
     {
         symbols[index].fields.insert(site);
@@ -422,7 +422,7 @@ fn attach_named_tests(symbols: &mut [Symbol]) {
         }
         for (name, _) in &names {
             if (name.eq_ignore_ascii_case(&stem) || stem.eq_ignore_ascii_case(name))
-                && let Some(site) = site(name, "", symbol.start)
+                && let Some(site) = site(name, "", symbol.start, 0)
                 && symbol.tests.len() < 64
             {
                 symbol.tests.insert(site);

@@ -101,9 +101,12 @@ pub fn call_named(node: Node, src: &str, function_field: &str) -> Option<Site> {
             .or_else(|| function.named_child(0))?;
     }
     match function.kind() {
-        "identifier" | "type_identifier" | "simple_identifier" | "field_identifier" => {
-            site(text(function, src), "", line(function))
-        }
+        "identifier" | "type_identifier" | "simple_identifier" | "field_identifier" => site(
+            text(function, src),
+            "",
+            line(function),
+            super::col(function),
+        ),
         "selector_expression"
         | "member_expression"
         | "field_expression"
@@ -121,7 +124,12 @@ pub fn call_named(node: Node, src: &str, function_field: &str) -> Option<Site> {
                     function.named_child(function.named_child_count().saturating_sub(1))?;
                 let recv = function.named_child(0).map(|n| text(n, src)).unwrap_or("");
                 let receiver = if super::ident_ok(recv) { recv } else { "*" };
-                return site(text(name_node, src), receiver, line(name_node));
+                return site(
+                    text(name_node, src),
+                    receiver,
+                    line(name_node),
+                    super::col(name_node),
+                );
             }
             let name_node = function.child_by_field_name(method)?;
             let recv = function
@@ -133,13 +141,18 @@ pub fn call_named(node: Node, src: &str, function_field: &str) -> Option<Site> {
             } else {
                 "*"
             };
-            site(text(name_node, src), receiver, line(name_node))
+            site(
+                text(name_node, src),
+                receiver,
+                line(name_node),
+                super::col(name_node),
+            )
         }
         "qualified_identifier" | "scoped_identifier" => {
             let raw = text(function, src);
             let name = raw.rsplit("::").next().unwrap_or(raw);
             let receiver = raw.rsplit_once("::").map(|(o, _)| o).unwrap_or("");
-            site(name, receiver, line(function))
+            site(name, receiver, line(function), super::col(function))
         }
         _ => None,
     }
