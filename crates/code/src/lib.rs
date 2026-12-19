@@ -204,6 +204,7 @@ impl<'a> CodeIndex<'a> {
             )?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         let incremental = !previous.is_empty();
+        let mut changes = incremental.then(graph::Changes::default);
         let mut report = Report {
             skipped: tree.skipped,
             ..Report::default()
@@ -239,6 +240,11 @@ impl<'a> CodeIndex<'a> {
                         _ => unreachable!(),
                     };
                     let replace = remaining.remove(path);
+                    if let Some(delta) = &mut changes
+                        && (!replace || !delta.replacing(&tx, self.project, path, &parsed)?)
+                    {
+                        changes = None;
+                    }
                     let mut write = IndexTimer::start();
                     report.reused_vectors += self.replace_file(path, parsed, replace, blob)?;
                     write.lap("file.insert", 1);
@@ -263,6 +269,7 @@ impl<'a> CodeIndex<'a> {
                 report.reused += 1;
                 continue;
             }
+            changes = None;
             if known {
                 tx.execute(
                     "DELETE FROM code_file WHERE project=? AND path=?",
@@ -276,6 +283,7 @@ impl<'a> CodeIndex<'a> {
             report.updated += 1;
         }
         for path in remaining {
+            changes = None;
             report.removed += tx.execute(
                 "DELETE FROM code_file WHERE project=? AND path=?",
                 params![self.project, path],
@@ -290,7 +298,7 @@ impl<'a> CodeIndex<'a> {
             for (manifest, src) in tree::cargo_manifests(root)? {
                 paths.collect(&manifest, &src);
             }
-            graph::link(&tx, self.project, &paths)?;
+            graph::link(&tx, self.project, &paths, changes)?;
         }
         timer.lap("refresh.graph", report.updated);
         progress(total, total)?;

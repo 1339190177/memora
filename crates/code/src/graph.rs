@@ -38,7 +38,72 @@ fn owner(name: &str) -> &str {
         .map_or("", |(scope, _)| scope.split('<').next().unwrap_or_default())
 }
 
-pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) -> Result<()> {
+/// Restrict small edits to their new callers and possible incoming edges.
+/// A path or import change can alter module resolution anywhere, so in
+/// those cases discard the filter and link the entire project.
+#[derive(Default)]
+pub(crate) struct Changes {
+    names: HashSet<String>,
+    paths: Vec<String>,
+}
+
+impl Changes {
+    pub(crate) fn replacing(
+        &mut self,
+        db: &Connection,
+        project: &str,
+        path: &str,
+        next: &crate::tree::ParsedFile,
+    ) -> Result<bool> {
+        if self.paths.len() >= 32 {
+            return Ok(false);
+        }
+        let file: i64 = db.query_row(
+            "SELECT id FROM code_file WHERE project=? AND path=?",
+            params![project, path],
+            |r| r.get(0),
+        )?;
+        let mut bindings =
+            db.prepare_cached("SELECT local,module,original FROM code_import WHERE file=?")?;
+        let old = bindings
+            .query_map([file], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        let new = next
+            .imports
+            .iter()
+            .map(|i| (i.local.clone(), i.module.clone(), i.original.clone()))
+            .collect();
+        if old != new {
+            return Ok(false);
+        }
+        // Capture references before ON DELETE SET NULL clears their evidence.
+        let mut names = db.prepare_cached(
+            "SELECT name FROM code_symbol WHERE file=?1
+             UNION SELECT name FROM code_call WHERE forwarded=?1
+             UNION SELECT name FROM code_call WHERE declared=?1",
+        )?;
+        for n in names.query_map([file], |r| r.get::<_, String>(0))? {
+            self.names.insert(n?);
+        }
+        self.names
+            .extend(next.symbols.iter().map(|s| s.name.clone()));
+        self.paths.push(path.to_owned());
+        Ok(true)
+    }
+}
+
+pub fn link(
+    db: &Connection,
+    project: &str,
+    paths: &crate::resolve::PathDeps,
+    changes: Option<Changes>,
+) -> Result<()> {
     let resolver = Resolver::load(db, project, paths)?;
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
@@ -67,12 +132,32 @@ pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) ->
                     .into_owned(),
             });
     }
-    let mut calls = db.prepare(
+    let mut query = String::from(
         "SELECT c.rowid,s.file,s.qualified,f.path,c.name,c.receiver,c.target,c.resolution,c.confidence,c.forwarded,c.declared,c.inference FROM code_call c
-        JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=?",
-    )?;
+        JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=?1",
+    );
+    let mut args = vec![project.to_owned()];
+    if let Some(changes) = changes {
+        // Renamed and default imports may call a definition by a different
+        // name. Include these sites even when the old target was ambiguous.
+        query.push_str(
+            " AND c.rowid IN (
+                SELECT rowid FROM code_call WHERE name IN (SELECT value FROM json_each(?2))
+                UNION ALL SELECT e.rowid FROM code_file p CROSS JOIN code_symbol d ON d.file=p.id
+                  CROSS JOIN code_call e ON e.caller=d.id
+                  WHERE p.project=?1 AND p.path IN (SELECT value FROM json_each(?3))
+                UNION ALL SELECT rowid FROM code_call WHERE receiver='' AND name IN (
+                    SELECT i.local FROM code_import i JOIN code_file p ON p.id=i.file
+                    WHERE p.project=?1 AND i.original!=i.local AND i.original!='*'
+                )
+            )",
+        );
+        args.push(serde_json::to_string(&changes.names)?);
+        args.push(serde_json::to_string(&changes.paths)?);
+    }
+    let mut calls = db.prepare(&query)?;
     let mut updates = Vec::new();
-    let mut rows = calls.query([project])?;
+    let mut rows = calls.query(rusqlite::params_from_iter(args))?;
     while let Some(r) = rows.next()? {
         let file: i64 = r.get(1)?;
         let caller: String = r.get(2)?;

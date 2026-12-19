@@ -5115,6 +5115,7 @@ dependencies = [
  "memora-memory",
  "memora-model",
  "memora-storage",
+ "notify",
  "rusqlite",
  "serde",
  "serde_json",

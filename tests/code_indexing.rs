@@ -960,3 +960,34 @@ fn cold_identifier_preview_is_bounded_redacted_and_not_a_graph_hit() -> Result<(
     assert!(!hit.snippet.contains("ghp_") && !hit.snippet.contains("unrelated"));
     Ok(())
 }
+
+#[test]
+fn edit_relinks_unchanged_callers_aliases_and_ambiguous_names() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("other.ts"), "export function task() {}")?;
+    fs::write(
+        root.join("caller.ts"),
+        "import { actual as alias } from './service'; function run() { alias(); task(); }",
+    )?;
+    let file = root.join("service.ts");
+    fs::write(&file, "export function actual() {}")?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    assert_eq!(index.refresh()?.linked_calls, 2);
+    for (src, count) in [
+        ("export function task() {}", 0),
+        ("export function actual() { task(); }", 3),
+        ("export function actual() { missing(); }", 2),
+    ] {
+        fs::write(&file, src)?;
+        let changed = index.refresh()?;
+        assert_eq!((changed.updated, changed.linked_calls), (1, count));
+        let hit = index.search("run", 1, false, &[])?.hits.remove(0);
+        assert_eq!(hit.callees.len(), if count == 0 { 0 } else { 2 });
+    }
+    Ok(())
+}

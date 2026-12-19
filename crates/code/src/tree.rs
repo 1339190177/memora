@@ -127,6 +127,10 @@ pub struct TrackedTree {
 }
 
 impl TrackedTree {
+    pub fn supports(path: &Path) -> bool {
+        parse::grammar(path).is_some()
+    }
+
     pub fn read(project: &str) -> Result<Self> {
         Self::discover(project)?.context("code-index requires a Git working tree")
     }
