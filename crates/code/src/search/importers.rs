@@ -5,7 +5,7 @@ use anyhow::Result;
 use rusqlite::params;
 use std::path::Path;
 
-fn mentions(body: &str, binding: &str) -> bool {
+pub(super) fn mentions(body: &str, binding: &str) -> bool {
     let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     body.match_indices(binding).any(|(i, _)| {
         !body[..i].chars().next_back().is_some_and(ident)

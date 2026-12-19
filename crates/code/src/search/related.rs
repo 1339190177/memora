@@ -1,0 +1,265 @@
+//! Bounded file associations for natural-language searches. Never extend an
+//! exact location request or let an inferred neighbour replace the winner.
+use super::{CodeIndex, Scores, Verified, verify};
+use anyhow::Result;
+use rusqlite::{OptionalExtension, params};
+use std::path::Path;
+
+fn sibling_paths(path: &str) -> Option<(&str, Vec<String>)> {
+    for (declaration, extensions) in [
+        (".d.ts", &[".js", ".jsx", ".ts", ".tsx"][..]),
+        (".d.mts", &[".mjs", ".mts"][..]),
+        (".d.cts", &[".cjs", ".cts"][..]),
+    ] {
+        let base = path
+            .strip_suffix(declaration)
+            .or_else(|| extensions.iter().find_map(|ext| path.strip_suffix(ext)));
+        if let Some(base) = base {
+            let mut paths = vec![format!("{base}{declaration}")];
+            paths.extend(extensions.iter().map(|ext| format!("{base}{ext}")));
+            return Some((base.rsplit('/').next()?, paths));
+        }
+    }
+    None
+}
+
+// Move one representative into the result window. The caller still has
+// to materialize and verify the symbol, its snippet and its references.
+fn include(ranked: &mut Vec<(f32, i64)>, scores: &mut Scores, at: usize, file: i64, id: i64) {
+    if let Some(i) = ranked.iter().position(|&(_, symbol)| symbol == id) {
+        if i <= at {
+            return;
+        }
+        ranked.remove(i);
+    }
+    let c = scores.entry(id).or_default();
+    c.file = Some(file);
+    ranked.insert(at.min(ranked.len()), (c.score, id));
+}
+
+impl CodeIndex<'_> {
+    pub(super) fn pair_declaration(
+        &self,
+        ranked: &mut Vec<(f32, i64)>,
+        scores: &mut Scores,
+        verified: &mut Verified,
+    ) -> Result<()> {
+        let Some(&(_, seed)) = ranked.first() else {
+            return Ok(());
+        };
+        let Some(file) = scores[&seed].file else {
+            return Ok(());
+        };
+        let path: String = self.db.query_row(
+            "SELECT path FROM code_file WHERE project=? AND id=?",
+            params![self.project, file],
+            |r| r.get(0),
+        )?;
+        // The first hit has already gone through diversify_shortlist.
+        if !matches!(verified.checked.get(&path), Some(Some(_))) {
+            return Ok(());
+        }
+        let Some((stem, paths)) = sibling_paths(&path) else {
+            return Ok(());
+        };
+        // Accept exactly one implementation and one declaration. In particular,
+        // a .js plus a .tsx without a declaration is not a pair.
+        if !verified.allowed.contains(&paths[0])
+            || paths[1..]
+                .iter()
+                .filter(|p| verified.allowed.contains(*p))
+                .count()
+                != 1
+        {
+            return Ok(());
+        }
+        let Some(other) = paths
+            .iter()
+            .find(|p| **p != path && verified.allowed.contains(*p))
+        else {
+            return Ok(());
+        };
+        let mut stmt = self.db.prepare_cached(
+            "SELECT f.id,f.digest,s.id FROM code_file f JOIN code_symbol s ON s.file=f.id
+             WHERE f.project=?1 AND f.path=?2
+             ORDER BY (s.name=?3) DESC,(s.name=?3||'Props') DESC,
+                      (s.kind IN ('interface','type','function')) DESC,s.first_line,s.id LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![self.project, other, stem])?;
+        if let Some(row) = rows.next()?
+            && verify(verified, Path::new(self.project), other, row.get(1)?)?
+        {
+            include(ranked, scores, 1, row.get(0)?, row.get(2)?);
+        }
+        Ok(())
+    }
+}
+
+// A strong class or wrapper can hide the implementation in another module.
+// Follow one resolved edge from the winning file, never a recursive walk.
+impl CodeIndex<'_> {
+    pub(super) fn related_implementation(
+        &self,
+        task: &str,
+        ranked: &mut Vec<(f32, i64)>,
+        scores: &mut Scores,
+        verified: &mut Verified,
+    ) -> Result<()> {
+        let Some(&(_, seed)) = ranked.first() else {
+            return Ok(());
+        };
+        let Some(file) = scores[&seed].file else {
+            return Ok(());
+        };
+        let words = super::terms(task);
+        let preference = super::source::SourcePreference::new(task);
+        let relevant = |name: &str| {
+            if name.len() < 5
+                || matches!(
+                    name,
+                    "default" | "index" | "value" | "utils" | "input" | "output"
+                )
+            {
+                return false;
+            }
+            let parts = super::terms(name);
+            let mut tokens = parts.split_whitespace().peekable();
+            tokens.peek().is_some() && tokens.all(|w| words.split_whitespace().any(|q| q == w))
+        };
+        let mut edges = self.db.prepare_cached(
+            "SELECT a.path,b.path,i.local,i.original,i.file,i.target,a.digest,b.digest
+             FROM code_import i
+             JOIN code_file a ON a.id=i.file JOIN code_file b ON b.id=i.target
+             WHERE (i.file=?1 OR i.target=?1) AND i.file!=i.target AND a.project=?2 AND b.project=?2
+               AND i.local!='*' AND i.original!='*'
+               AND NOT EXISTS (SELECT 1 FROM code_import j WHERE j.file=i.file AND j.local=i.local
+                 AND (j.target IS NOT i.target OR j.original!=i.original))
+             ORDER BY (i.file=?1) DESC, i.line, a.path, b.path LIMIT 64",
+        )?;
+        let mut called = self.db.prepare_cached(
+            "SELECT t.id FROM code_symbol t JOIN code_call c ON c.target=t.id
+             JOIN code_symbol s ON s.id=c.caller
+             WHERE t.file=?1 AND t.name=?2 AND s.file=?3 AND c.confidence>=0.8
+               AND c.forwarded IS NULL AND c.declared IS NULL
+             ORDER BY c.confidence DESC,c.line,t.id LIMIT 1",
+        )?;
+        let mut uses = self.db.prepare_cached(
+            "SELECT s.id,c.body FROM code_symbol s JOIN code_chunk c ON c.symbol=s.id
+             WHERE s.file=?1 AND instr(c.body,?2)>0
+             ORDER BY s.last_line-s.first_line,s.first_line,s.id,c.id LIMIT 16",
+        )?;
+        let mut rows = edges.query(params![file, self.project])?;
+        while let Some(r) = rows.next()? {
+            let local = r.get_ref(2)?.as_str()?;
+            let original = r.get_ref(3)?.as_str()?;
+            if !relevant(local) && !relevant(original) {
+                continue;
+            }
+            let source = r.get_ref(0)?.as_str()?;
+            let target = r.get_ref(1)?.as_str()?;
+            let from = r.get::<_, i64>(4)?;
+            let to = r.get::<_, i64>(5)?;
+            let (path, related, hit) = if from == file {
+                // A matching import alone does not prove that a wrapper calls it.
+                (
+                    target,
+                    to,
+                    called
+                        .query_row(params![to, original, file], |r| r.get::<_, i64>(0))
+                        .optional()?,
+                )
+            } else {
+                // A default-exported helper often belongs to its sibling
+                // component. Do not fan out to distant API consumers.
+                if original != "default"
+                    || Path::new(source).parent() != Path::new(target).parent()
+                    || Path::new(target).file_stem().is_none_or(|s| s != local)
+                {
+                    continue;
+                }
+                let mut chunks = uses.query(params![from, local])?;
+                let mut hit = None;
+                while let Some(chunk) = chunks.next()? {
+                    if super::importers::mentions(chunk.get_ref(1)?.as_str()?, local) {
+                        hit = Some(chunk.get(0)?);
+                        break;
+                    }
+                }
+                (source, from, hit)
+            };
+            let Some(id) = hit else { continue };
+            if preference.weight(path) < 1.
+                || !verify(verified, Path::new(self.project), source, r.get(6)?)?
+                || !verify(verified, Path::new(self.project), target, r.get(7)?)?
+            {
+                continue;
+            }
+            if !ranked
+                .iter()
+                .take(4)
+                .any(|&(_, id)| scores[&id].file == Some(related))
+            {
+                include(ranked, scores, 3, related, id);
+            }
+            break;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_hop_requires_query_evidence_and_two_fresh_endpoints() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let files = [
+            ("Drawer.ts", "function view(){ resize(); }"),
+            ("scale.ts", "function resize(){}"),
+        ];
+        for (path, text) in files {
+            std::fs::write(root.join(path), text)?;
+            db.execute(
+                "INSERT INTO code_file(project,path,digest) VALUES(?,?,?)",
+                params![index.project, path, crate::digest(text)],
+            )?;
+        }
+        db.execute_batch("
+            INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test)
+            VALUES(1,'view','view','function',1,1,'','[]',0),(2,'resize','resize','function',1,1,'','[]',0);
+            INSERT INTO code_import VALUES(1,'resize','./scale','resize',1,2);
+            INSERT INTO code_call(caller,name,receiver,line,target,confidence)
+            VALUES(1,'resize','',1,2,0.99);")?;
+        let related = |text: &str| -> Result<bool> {
+            let mut scores = Scores::new();
+            scores.entry(1).or_default().file = Some(1);
+            let mut ranked = vec![(1., 1)];
+            let mut verified = Verified::new(files.iter().map(|f| f.0.to_string()).collect());
+            index.related_implementation(text, &mut ranked, &mut scores, &mut verified)?;
+            Ok(ranked.iter().any(|x| x.1 == 2))
+        };
+        assert!(related("how does the drawer resize?")?);
+        assert!(!related("where does the drawer close?")?);
+        db.execute("UPDATE code_call SET confidence=0.1", [])?;
+        assert!(!related("how does the drawer resize?")?);
+        db.execute("UPDATE code_call SET confidence=1", [])?;
+        for (path, text) in files {
+            std::fs::write(root.join(path), "changed")?;
+            assert!(!related("how does the drawer resize?")?);
+            std::fs::write(root.join(path), text)?;
+        }
+        db.execute_batch("
+            DELETE FROM code_import;
+            INSERT INTO code_import VALUES(2,'Drawer','./Drawer','default',1,1);
+            INSERT INTO code_chunk(symbol,first_line,last_line,body,prefix) VALUES(2,1,1,'OtherDrawer()','');")?;
+        assert!(!related("drawer does not open")?);
+        db.execute("UPDATE code_chunk SET body='Drawer()'", [])?;
+        assert!(related("drawer does not open")?);
+        Ok(())
+    }
+}
