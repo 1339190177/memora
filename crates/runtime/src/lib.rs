@@ -14,6 +14,8 @@ pub mod chat_dock;
 mod connect;
 #[cfg(feature = "workbench")]
 mod context;
+#[cfg(feature = "code")]
+mod discovery;
 #[cfg(feature = "workbench")]
 mod host;
 #[cfg(feature = "workbench")]
@@ -142,7 +144,19 @@ impl MemoraService {
         KnowledgeStore::new(self.store.connection(), self.store.project())
     }
 
+    #[cfg(feature = "code")]
+    fn refresh_knowledge_index(&self) -> Result<()> {
+        if let Some(tree) = memora_context::code::TrackedTree::discover(self.store.project())? {
+            self.engine()
+                .code_index()
+                .refresh_tree(&tree, |_, _| Ok(()))?;
+        }
+        Ok(())
+    }
+
     pub fn knowledge_build(&self, now: i64) -> Result<BuildReport> {
+        #[cfg(feature = "code")]
+        self.refresh_knowledge_index()?;
         memora_knowledge::build(&self.knowledge()?, now)
     }
 

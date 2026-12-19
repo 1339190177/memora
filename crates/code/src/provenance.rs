@@ -24,8 +24,8 @@ pub fn from_resolution(resolution: Option<&str>, confidence: Option<f64>) -> Pro
     match resolution.unwrap_or("") {
         "explicit_import" | "qualified_name" | "path_dependency" | "local_scope"
         | "imported_impl" | "resolved" | "call" => Provenance::Extracted,
-        "receiver_type" | "field_type" | "local_type" | "parameter_type" | "constructor"
-        | "implicit_interface" | "trait_dispatch" => Provenance::Inferred,
+        "closure_parameter" | "receiver_type" | "field_type" | "local_type" | "parameter_type"
+        | "constructor" | "implicit_interface" | "trait_dispatch" => Provenance::Inferred,
         "unique_name" | "heuristic" => Provenance::Ambiguous,
         "" => {
             if confidence.unwrap_or(0.0) >= 0.9 {

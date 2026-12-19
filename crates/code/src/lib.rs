@@ -126,14 +126,16 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
         .filter(|s| !s.contains('\0')))
 }
 fn digest(src: &str) -> String {
-    // v7 adds tracked documents and Go module evidence to the typed graph.
-    format!("v7:{}", blake3::hash(src.as_bytes()).to_hex())
+    // v8 indexes Rust operation facts alongside the call graph.
+    format!("v8:{}", blake3::hash(src.as_bytes()).to_hex())
 }
 
 fn migrate(db: &Connection) -> Result<()> {
     // CREATE TABLE IF NOT EXISTS cannot add columns to an index written by an
     // earlier parser. Other projects stay readable until their own refresh.
     for (table, column, ty) in [
+        ("code_symbol", "facts", "TEXT NOT NULL DEFAULT '[]'"),
+        ("code_symbol", "flow", "TEXT NOT NULL DEFAULT '{}'"),
         ("code_symbol", "is_test", "INTEGER NOT NULL DEFAULT 0"),
         ("code_symbol", "stable_id", "TEXT NOT NULL DEFAULT ''"),
         ("code_symbol", "signature", "TEXT NOT NULL DEFAULT ''"),
@@ -538,11 +540,11 @@ impl<'a> CodeIndex<'a> {
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project,facts,flow)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
                 file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
-                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project
+                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project, serde_json::to_string(&sym.facts)?, serde_json::to_string(&sym.flow)?
             ])?;
             let id = self.db.last_insert_rowid();
             if let [(route, tag)] = sym.http.endpoints.as_slice() {

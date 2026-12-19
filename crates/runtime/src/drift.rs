@@ -36,7 +36,7 @@ pub fn populate_locus(service: &MemoraService, locus: &mut CodeLocus) -> Result<
     if locus.file_digest.is_empty()
         && let Ok(bytes) = std::fs::read(&path)
     {
-        locus.file_digest = format!("v7:{}", blake3::hash(&bytes).to_hex());
+        locus.file_digest = format!("v8:{}", blake3::hash(&bytes).to_hex());
     }
     #[cfg(feature = "code")]
     {
@@ -195,7 +195,7 @@ fn file_only(project: &str, locus: &CodeLocus) -> DriftHintView {
         if locus.file_digest.is_empty() {
             "current"
         } else if let Ok(bytes) = std::fs::read(&path) {
-            let digest = format!("v7:{}", blake3::hash(&bytes).to_hex());
+            let digest = format!("v8:{}", blake3::hash(&bytes).to_hex());
             if digest_matches(&digest, &locus.file_digest) {
                 "current"
             } else {
@@ -218,18 +218,19 @@ fn file_only(project: &str, locus: &CodeLocus) -> DriftHintView {
 }
 
 fn normalize_digest(digest: &str) -> String {
-    if digest.is_empty() || digest.starts_with("v7:") {
+    if digest.is_empty() || digest.starts_with("v7:") || digest.starts_with("v8:") {
         digest.to_owned()
     } else {
-        format!("v7:{digest}")
+        format!("v8:{digest}")
     }
 }
 
 #[cfg(not(feature = "code"))]
 fn digest_matches(live: &str, stored: &str) -> bool {
     live == stored
-        || live.strip_prefix("v7:") == Some(stored)
-        || stored.strip_prefix("v7:") == live.strip_prefix("v7:")
+        || (!live.is_empty()
+            && !stored.is_empty()
+            && live.rsplit(':').next() == stored.rsplit(':').next())
 }
 
 pub fn knowledge_hints(service: &MemoraService, now: i64) -> Result<Vec<KnowledgeDrift>> {

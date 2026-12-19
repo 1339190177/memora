@@ -81,7 +81,16 @@ fn read_worktree_bytes(project: &str, path: &str) -> Option<Vec<u8>> {
 }
 
 fn file_digest_bytes(bytes: &[u8]) -> String {
-    format!("v7:{}", blake3::hash(bytes).to_hex())
+    format!("v8:{}", blake3::hash(bytes).to_hex())
+}
+
+fn digest_hex(digest: &str) -> &str {
+    digest.rsplit(':').next().unwrap_or(digest)
+}
+
+fn digest_matches(left: &str, right: &str) -> bool {
+    left == right
+        || (!left.is_empty() && !right.is_empty() && digest_hex(left) == digest_hex(right))
 }
 
 fn table_ready(db: &Connection) -> bool {
@@ -176,7 +185,7 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
             live_bytes.as_ref().map(|bytes| file_digest_bytes(bytes)),
             indexed_digest(db, project, &locus.path),
         )
-        && indexed != live
+        && !digest_matches(&indexed, &live)
         && table_ready(db)
     {
         let _ = CodeIndex::new(db, project).refresh();
@@ -204,10 +213,10 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
     let live_digest = file_digest_bytes(live_bytes.as_ref().unwrap());
     let symbols = load_symbols(db, project)?;
     if locus.stable_id.is_empty() && locus.symbol_name.is_empty() {
-        if !locus.file_digest.is_empty() && locus.file_digest != live_digest {
+        if !locus.file_digest.is_empty() && !digest_matches(&locus.file_digest, &live_digest) {
             hint.kind = DriftKind::BodyChanged;
         } else if let Some(indexed) = indexed_digest(db, project, &locus.path)?
-            && indexed != live_digest
+            && !digest_matches(&indexed, &live_digest)
         {
             hint.kind = DriftKind::BodyChanged;
         }
@@ -243,7 +252,7 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
 
     if !locus.symbol_name.is_empty() || !locus.stable_id.is_empty() {
         if symbols.is_empty() {
-            if !locus.file_digest.is_empty() && locus.file_digest != live_digest {
+            if !locus.file_digest.is_empty() && !digest_matches(&locus.file_digest, &live_digest) {
                 hint.kind = DriftKind::BodyChanged;
             }
             return Ok(hint);
@@ -280,7 +289,7 @@ fn classify_match(
         hint.kind = DriftKind::BodyChanged;
         return hint;
     }
-    if !locus.file_digest.is_empty() && locus.file_digest != live_digest {
+    if !locus.file_digest.is_empty() && !digest_matches(&locus.file_digest, live_digest) {
         hint.kind = DriftKind::BodyChanged;
         return hint;
     }

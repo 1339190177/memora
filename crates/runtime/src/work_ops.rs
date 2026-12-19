@@ -5,6 +5,12 @@ use memora_handoff::{
     WorkHandoff, WorkHandoffStatus, WorkHandoffView, WorkStore,
 };
 
+struct PackStatus {
+    freshness: memora_handoff::PackFreshness,
+    invalid_domain: bool,
+    invalid_memory: bool,
+}
+
 impl MemoraService {
     fn work_store(&self) -> Result<WorkStore<'_>> {
         WorkStore::new(self.store.connection(), self.store.project())
@@ -27,7 +33,7 @@ impl MemoraService {
     pub fn work_handoff_get(&self, handoff_id: &str, now: i64) -> Result<WorkHandoffView> {
         let mut view = self.work_store()?.get(handoff_id, now)?;
         if let Some(pack_id) = view.handoff.context_pack_id.clone() {
-            view.freshness = Some(self.live_pack_freshness(&pack_id, now)?);
+            view.freshness = Some(self.pack_status(&pack_id, now)?.freshness);
         }
         Ok(view)
     }
@@ -65,7 +71,18 @@ impl MemoraService {
         let mut page = self
             .work_store()?
             .context(handoff_id, section, cursor, max_bytes, now)?;
-        page.freshness = self.live_pack_freshness(&page.context_pack_id, now)?;
+        let status = self.pack_status(&page.context_pack_id, now)?;
+        if status.invalid_domain
+            && matches!(page.section.as_str(), "all" | "domain_context" | "evidence")
+        {
+            anyhow::bail!("stale_domain: refresh the handoff before reading superseded knowledge");
+        }
+        if status.invalid_memory
+            && matches!(page.section.as_str(), "all" | "memory_context" | "evidence")
+        {
+            anyhow::bail!("stale_memory: refresh the handoff before reading superseded memory");
+        }
+        page.freshness = status.freshness;
         Ok(page)
     }
 
@@ -192,35 +209,81 @@ impl MemoraService {
         self.work_store()?.recover(actor, handoff_id, now)
     }
 
-    fn live_pack_freshness(
-        &self,
-        pack_id: &str,
-        now: i64,
-    ) -> Result<memora_handoff::PackFreshness> {
-        let (revision_json, stored): (String, String) = self.store.connection().query_row(
-            "SELECT revision_json, freshness FROM handoff_context_pack WHERE project=?1 AND id=?2",
-            rusqlite::params![self.store.project(), pack_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let stored = memora_handoff::PackFreshness::parse(&stored)?;
-        let revision: memora_handoff::PackRevision = serde_json::from_str(&revision_json)?;
-        if let Some(watermark) = revision.memory_watermark {
-            let current = self.current_memory_watermark(now)?;
-            if current != watermark {
-                return Ok(memora_handoff::PackFreshness::Stale);
+    fn pack_status(&self, pack_id: &str, now: i64) -> Result<PackStatus> {
+        let pack = self.work_store()?.pack(pack_id)?;
+        let revision = &pack.content.revision;
+        let mut invalid_domain = false;
+        let mut invalid_memory = false;
+
+        // The watermark describes the latest 100 memories. A selected item
+        // may be older, and unrelated writes must not block valid sections.
+        for item in &pack.content.memory_context {
+            if !self.snapshot_memory_current(item, &item["memory_id"], now)? {
+                invalid_memory = true;
+                break;
             }
         }
-        if let Some(head) = revision.base_commit
-            && let Ok(Some(local)) =
-                memora_handoff::detect_head(std::path::Path::new(self.store.project()))
-            && local != head
+        let source = revision.knowledge_revision.as_deref().unwrap_or_default();
+        if source.starts_with("knowledge:") {
+            let knowledge = self.knowledge()?;
+            for item in &pack.content.domain_context {
+                let Some(id) = item["id"].as_str() else {
+                    invalid_domain = true;
+                    break;
+                };
+                if !knowledge.node_at(id, now)?.is_some_and(|n| {
+                    n.provenance.review_state.eligible()
+                        && Some(n.digest.as_str()) == item["digest"].as_str()
+                }) {
+                    invalid_domain = true;
+                    break;
+                }
+            }
+        } else if source.starts_with("memory-domain:") {
+            // Before the first knowledge build domain items come straight
+            // from approved memory, without a knowledge node or receipt.
+            for item in &pack.content.domain_context {
+                if !self.snapshot_memory_current(item, &item["source"]["memory_id"], now)? {
+                    invalid_domain = true;
+                    break;
+                }
+            }
+        }
+        let memory_changed = match &revision.memory_watermark {
+            Some(saved) => *saved != self.current_memory_watermark(now)?,
+            None => false,
+        };
+        let head_changed = revision.base_commit.as_ref().is_some_and(|head| {
+            let root = std::path::Path::new(self.store.project());
+            matches!(memora_handoff::detect_head(root), Ok(Some(local)) if local != *head)
+        });
+        let freshness = if invalid_memory
+            || invalid_domain
+            || memory_changed
+            || head_changed
+            || self.pack_file_digest_stale(pack_id, now)?
         {
-            return Ok(memora_handoff::PackFreshness::Stale);
+            memora_handoff::PackFreshness::Stale
+        } else {
+            pack.freshness
+        };
+        Ok(PackStatus {
+            freshness,
+            invalid_domain,
+            invalid_memory,
+        })
+    }
+
+    fn snapshot_memory_current(
+        &self,
+        item: &serde_json::Value,
+        id: &serde_json::Value,
+        now: i64,
+    ) -> Result<bool> {
+        match (id.as_i64(), item["summary"].as_str()) {
+            (Some(id), Some(summary)) => self.store.matches_active(id, summary, now),
+            _ => Ok(false),
         }
-        if self.pack_file_digest_stale(pack_id, now)? {
-            return Ok(memora_handoff::PackFreshness::Stale);
-        }
-        Ok(stored)
     }
 
     fn pack_file_digest_stale(&self, pack_id: &str, now: i64) -> Result<bool> {
@@ -431,10 +494,7 @@ fn context_request_from_pack(
 ) -> memora_handoff::ContextRequestInput {
     if let Ok(saved) =
         serde_json::from_value::<memora_handoff::ContextRequestInput>(content.retrieval.clone())
-        && (saved.query.is_some()
-            || !saved.files.is_empty()
-            || !saved.symbols.is_empty()
-            || saved.include_sessions)
+        && content.retrieval.get("include_domain").is_some()
     {
         return memora_handoff::ContextRequestInput {
             include_code: code_enabled && saved.include_code,

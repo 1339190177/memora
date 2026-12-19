@@ -133,6 +133,57 @@ fn approved_memory_enters_pack_and_pending_does_not() -> Result<()> {
 }
 
 #[test]
+fn revoked_memory_cannot_be_replayed_from_handoff_sections() -> Result<()> {
+    for built in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let mut service = MemoraService::open(":memory:", dir.path())?;
+        let id = service.propose(
+            "claude",
+            Proposal {
+                kind: Kind::Decision,
+                content: "Approved payment retry uses the original key".into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            1,
+        )?;
+        service.review(id, Review::Approve, "owner", 2)?;
+        if built {
+            service.knowledge_build(3)?;
+        }
+        let pack = service.work_handoff_prepare("claude", &prepare_request("revoke"), false, 4)?;
+        for section in ["memory_context", "domain_context"] {
+            let page =
+                service.work_handoff_context(&pack.handoff_id, Some(section), None, None, 5)?;
+            assert!(
+                page.content.to_string().contains("Approved payment retry"),
+                "{section} {built}"
+            );
+        }
+        service.review(id, Review::Revoke, "owner", 6)?;
+        assert_eq!(
+            service.work_handoff_get(&pack.handoff_id, 7)?.freshness,
+            Some(memora_handoff::PackFreshness::Stale)
+        );
+        for section in ["domain_context", "memory_context", "evidence", "all"] {
+            let page = service.work_handoff_context(&pack.handoff_id, Some(section), None, None, 7);
+            let reason = if section == "memory_context" {
+                "stale_memory"
+            } else {
+                "stale_domain"
+            };
+            assert!(
+                page.unwrap_err().to_string().contains(reason),
+                "{section} {built}"
+            );
+        }
+        service.work_handoff_context(&pack.handoff_id, Some("task"), None, None, 7)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn cross_agent_prepare_accept_context_complete() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut service = MemoraService::open(dir.path().join("db.sqlite3"), dir.path())?;

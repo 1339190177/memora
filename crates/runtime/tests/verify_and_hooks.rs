@@ -139,14 +139,29 @@ fn hooks_are_silent_budgeted_and_never_fail() -> Result<()> {
         "{}",
         failure.text
     );
-    let nested = service.hook_post_failure(
-        r#"{"tool_name":"Bash","tool_input":{"command":"cargo test --offline"},"error":"linker gotcha"}"#,
+    let command_only = service.propose(
+        "local",
+        proposal(
+            Kind::ClosedNegative,
+            "Do not rerun cargo-nextest-unique after a failed invocation",
+        ),
         8,
+    )?;
+    service.review(command_only, Review::Approve, "local", 8)?;
+    let nested = service.hook_post_failure(
+        r#"{"tool_name":"Bash","tool_input":{"command":"cargo-nextest-unique"},"error":"exit 1"}"#,
+        9,
     );
     assert!(
-        nested.text.contains("linker") || nested.text.contains("offline"),
+        nested.text.contains("cargo-nextest-unique"),
         "{}",
         nested.text
+    );
+    let without_command = service.hook_post_failure(r#"{"tool_name":"Bash","error":"exit 1"}"#, 9);
+    assert!(
+        !without_command.text.contains("cargo-nextest-unique"),
+        "{}",
+        without_command.text
     );
 
     let recalled = service.recall(

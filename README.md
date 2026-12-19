@@ -181,6 +181,7 @@ memora web
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
 | Verify evidence hashes and store integrity | `memora verify` |
 | Show semantic history for a symbol | `memora code history retry_payment` |
+| Preview [domain candidates](crates/knowledge/README.md) from indexed Rust operations | `memora knowledge discover --scope crates/memory` |
 | Build Domain IR from project sources | `memora knowledge build` |
 | Assemble a task Context Pack | `memora context-pack "prepare release"` |
 | Hand off a cloud session to local Memora | `memora handoff pull` then `memora handoff resume <id>` |

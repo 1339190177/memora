@@ -651,15 +651,6 @@ pub struct RefreshDiff {
     pub omitted_by_budget: Vec<String>,
 }
 
-pub fn new_id(prefix: &str, now: i64, nonce: u64, material: &str) -> String {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(prefix.as_bytes());
-    hasher.update(&now.to_le_bytes());
-    hasher.update(&nonce.to_le_bytes());
-    hasher.update(material.as_bytes());
-    format!("{prefix}{}", &hasher.finalize().to_hex()[..32])
-}
-
 pub fn digest_bytes(bytes: &[u8]) -> String {
     format!("blake3:{}", blake3::hash(bytes).to_hex())
 }

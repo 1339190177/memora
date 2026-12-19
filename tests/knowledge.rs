@@ -273,3 +273,90 @@ fn capability_realized_by_traverses_to_implementation() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn removed_relation_stays_out_after_reapproving_both_endpoints() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    write_project(root);
+    let doc = root.join("README.md");
+    fs::write(
+        &doc,
+        "## Capability: payment retry\n\nUse `ledger` and `src`.\n",
+    )?;
+    let service = MemoraService::open(":memory:", root)?;
+    service.knowledge_build(1)?;
+    let store = service.knowledge()?;
+    let nodes = store.nodes(false, 1)?;
+    let capability = &nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Capability)
+        .unwrap()
+        .id;
+    let src = &nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Component && n.name == "src")
+        .unwrap()
+        .id;
+    let old = store
+        .adjacent(capability, true, false, 1)?
+        .into_iter()
+        .find(|e| &e.to_id == src)
+        .unwrap();
+    fs::write(&doc, "## Capability: payment retry\n\nUse `ledger`.\n")?;
+    service.knowledge_build(2)?;
+    service.knowledge_review(capability, ReviewAction::Approve, "owner", 3)?;
+    assert!(
+        store
+            .node_at(src, 3)?
+            .unwrap()
+            .provenance
+            .review_state
+            .eligible()
+    );
+    assert!(store.relation(&old.id)?.is_none());
+    assert!(
+        store
+            .adjacent(capability, true, true, 3)?
+            .iter()
+            .all(|e| &e.to_id != src)
+    );
+    assert!(
+        service
+            .knowledge_review(&old.id, ReviewAction::Revoke, "owner", 4)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn negative_crate_mention_does_not_declare_a_capability_or_match_root() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    fs::write(root.join("Cargo.toml"), "[package]\nname='memora'\n")?;
+    fs::write(
+        root.join("README.md"),
+        "- `memora-storage` does not own Handoff.\n",
+    )?;
+    let service = MemoraService::open(":memory:", root)?;
+    service.knowledge_build(1)?;
+    let store = service.knowledge()?;
+    let nodes = store.nodes(true, 1)?;
+    let cap = nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Capability)
+        .unwrap();
+    assert_eq!(cap.provenance.review_state, ReviewState::Pending);
+    let root_id = &nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Component && n.name == "memora")
+        .unwrap()
+        .id;
+    assert!(
+        store
+            .adjacent(&cap.id, true, true, 1)?
+            .iter()
+            .all(|e| &e.to_id != root_id)
+    );
+    Ok(())
+}
