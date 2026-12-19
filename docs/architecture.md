@@ -23,13 +23,16 @@ flowchart LR
 
 ## 核心 crate 和宿主
 
-宿主 `memora` 调用 `memora-context` 和 `memora-memory`。启用 `code` 后，Context Engine 还会调用 `memora-code`。代码索引复用记忆库的敏感内容过滤和可选本机向量客户端。它们按项目共用 SQLite 连接，桌面应用继续独立构建。
+宿主 `memora` 调用 `memora-context` 和 `memora-memory`。启用 `code` 后，Context Engine 还会调用 `memora-code`。代码索引复用记忆库的敏感内容过滤和可选本机向量客户端。它们按项目共用 SQLite 连接，桌面应用继续独立构建。Phase 1 增加了 L0 的 `memora-storage` / `memora-model` 与 L2 的 `memora-runtime` 骨架；`Center` 兼容门面保持不变。
 
 | 层 | 职责 | 对外入口 |
 |---|---|---|
+| [memora-storage](../crates/storage/src/lib.rs) | 共享 SQLite 连接、schema 应用、通用 ID 与时间戳 | `open` / `apply_sql` |
+| [memora-model](../crates/model/src/lib.rs) | 本机 llama-server 的 chat / embedding / rerank 客户端与 trait | `Client`、`Chat`、`Embed`、`Rerank` |
 | [memora-memory](../crates/memory/src/lib.rs) | [采集](../crates/memory/src/collect.rs)、[领域规则](../crates/memory/src/domain.rs)、[证据与审核](../crates/memory/src/store.rs)、可选的本机整理和索引 | `MemoryStore` |
 | [memora-code](../crates/code/src/lib.rs) | [语法解析](../crates/code/src/parse.rs)、增量索引、[符号与调用搜索](../crates/code/src/search.rs) | `CodeIndex` |
 | [memora-context](../crates/context/src/lib.rs) | 只读检索、排序、[字节预算](../crates/context/src/context.rs)、命中解释、试算和[历史会话](../crates/context/src/session.rs) | `ContextEngine::for_store(&store)` |
+| [memora-runtime](../crates/runtime/src/lib.rs) | 应用服务边界骨架，后续承接 sync、indexing、模型进程、ACP 与 connect | `MemoraService` |
 | [memora](../src/lib.rs) | 兼容原有 `Center`，绑定时间、项目、MCP 权限和 UI 协议 | [CLI](../src/main.rs)、[MCP](../src/mcp.rs)、[工作台](../src/web.rs) |
 
 核心 crate 默认都无 UI、MCP 和模型服务依赖。启用 `memora-context/local-model` 时复用记忆库里的向量和本机配置。浏览器和 GPUI 通过相同的工作台命令读取结果。将来拆出记忆 UI 时，可以保留这套命令，单独移动视图与交互状态。

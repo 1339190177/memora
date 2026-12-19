@@ -133,8 +133,8 @@ impl MemoryStore {
             .map_err(|_| anyhow::anyhow!("expected UTF-8 path"))
     }
     pub fn database(path: impl AsRef<Path>) -> Result<Connection> {
-        let db = Connection::open(path)?;
-        db.execute_batch(include_str!("schema.sql"))?;
+        let db = memora_storage::open(path)?;
+        memora_storage::apply_sql(&db, include_str!("schema.sql"))?;
         Ok(db)
     }
     pub fn open(path: impl AsRef<Path>, project: impl AsRef<Path>) -> Result<Self> {

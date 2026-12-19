@@ -100,7 +100,7 @@ fn excerpt(text: &str, role: &str) -> Option<String> {
 }
 
 struct Engine {
-    agent: ureq::Agent,
+    agent: crate::embedding::Client,
     base: String,
     key: Option<String>,
     model: String,
@@ -130,13 +130,17 @@ impl Engine {
             key,
         })
     }
-    fn completion(&self) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
-        let request = self.agent.post(format!("{}/chat/completions", self.base));
-        if let Some(key) = &self.key {
-            request.header("Authorization", format!("Bearer {key}"))
-        } else {
-            request
-        }
+    fn complete<T: serde::de::DeserializeOwned>(&self, payload: &serde_json::Value) -> Result<T> {
+        self.agent.post_json_auth(
+            &format!("{}/chat/completions", self.base),
+            payload,
+            self.key.as_deref(),
+            0,
+        )
+    }
+    fn stream(&self, payload: &serde_json::Value) -> Result<Box<dyn std::io::Read + Send>> {
+        let url = format!("{}/chat/completions", self.base);
+        self.agent.post_stream(&url, payload, self.key.as_deref())
     }
     fn infer<T: serde::de::DeserializeOwned>(
         &self,
@@ -168,9 +172,7 @@ impl Engine {
             report.cached += 1;
             return Ok(serde_json::from_str(&c)?);
         }
-        let mut res = self.completion().send_json(&payload)?;
-        ensure!(res.status().is_success(), "model returned {}", res.status());
-        let reply: Completion = res.body_mut().read_json()?;
+        let reply: Completion = self.complete(&payload)?;
         let choice = reply
             .choices
             .into_iter()
@@ -650,14 +652,13 @@ pub fn chat(
     messages.extend_from_slice(history);
     let user = json!({"role":"user","content":question});
     messages.push(user.clone());
-    let response = engine.completion().send_json(json!({
+    let response = engine.stream(&json!({
         "model":engine.model,"messages":messages,"stream":true,"temperature":0.25,"max_tokens":2048,
         "chat_template_kwargs":{"enable_thinking":false}
     }))?;
-    ensure!(response.status().is_success(), "model unavailable");
     let mut answer = String::new();
     let mut done = false;
-    for line in BufReader::new(response.into_body().into_reader()).lines() {
+    for line in BufReader::new(response).lines() {
         let line = line?;
         let Some(data) = line.strip_prefix("data:") else {
             continue;

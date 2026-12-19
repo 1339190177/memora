@@ -1,4 +1,4 @@
-use crate::{Center, Proposal, State};
+use crate::{Center, Kind, Proposal, State};
 use anyhow::{Result, ensure};
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -44,6 +44,52 @@ struct Id {
 struct Update {
     id: i64,
     content: String,
+}
+
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum KindInput {
+    Episodic,
+    Semantic,
+    Procedural,
+    Decision,
+    Preference,
+    Constraint,
+}
+
+impl From<KindInput> for Kind {
+    fn from(value: KindInput) -> Self {
+        match value {
+            KindInput::Episodic => Self::Episodic,
+            KindInput::Semantic => Self::Semantic,
+            KindInput::Procedural => Self::Procedural,
+            KindInput::Decision => Self::Decision,
+            KindInput::Preference => Self::Preference,
+            KindInput::Constraint => Self::Constraint,
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProposalInput {
+    kind: KindInput,
+    content: String,
+    topic: Option<String>,
+    valid_until: Option<i64>,
+    replaces: Option<i64>,
+}
+
+impl From<ProposalInput> for Proposal {
+    fn from(value: ProposalInput) -> Self {
+        Self {
+            kind: value.kind.into(),
+            content: value.content,
+            topic: value.topic,
+            valid_until: value.valid_until,
+            replaces: value.replaces,
+        }
+    }
 }
 
 fn now() -> i64 {
@@ -156,10 +202,10 @@ impl Server {
         name = "memory.store",
         description = "Propose a memory. Human approval is required before recall."
     )]
-    fn store(&self, Parameters(p): Parameters<Proposal>) -> Reply {
+    fn store(&self, Parameters(p): Parameters<ProposalInput>) -> Reply {
         self.call(|db| {
             ensure!(p.replaces.is_none(), "use memory.supersede");
-            db.propose(&self.actor, p, now())
+            db.propose(&self.actor, p.into(), now())
         })
     }
     #[tool(
@@ -187,10 +233,10 @@ impl Server {
         name = "memory.supersede",
         description = "Propose a replacement for an active memory using replaces. Approval required."
     )]
-    fn supersede(&self, Parameters(p): Parameters<Proposal>) -> Reply {
+    fn supersede(&self, Parameters(p): Parameters<ProposalInput>) -> Reply {
         self.call(|db| {
             ensure!(p.replaces.is_some(), "missing replaces");
-            db.propose(&self.actor, p, now())
+            db.propose(&self.actor, p.into(), now())
         })
     }
 }
