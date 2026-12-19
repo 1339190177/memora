@@ -2,7 +2,8 @@ use super::endpoint::{
     EndpointDiagnostics, EndpointOptions, bind_endpoint, close_endpoint, connect, diagnostics,
 };
 use super::frame::{
-    MAX_AUTH_FAILURES, MAX_ENVELOPE_BYTES, RPC_TIMEOUT, read_json, rpc_timeout, write_json,
+    MAX_AUTH_FAILURES, MAX_ENVELOPE_BYTES, RPC_TIMEOUT, finish_and_flush, finish_rejection,
+    read_json, rpc_timeout, write_json,
 };
 use super::ids::{self, endpoint_id_hex};
 use super::resume::verify_p2p_envelope_bytes;
@@ -160,8 +161,7 @@ impl HandoffProtocol {
                 )
                 .await
                 .context("handshake error reply timed out")??;
-                send.finish()
-                    .map_err(|error| anyhow::anyhow!("finish: {error}"))?;
+                finish_rejection(&connection, &mut send, RPC_TIMEOUT).await?;
                 return Ok(());
             }
         };
@@ -202,8 +202,7 @@ impl HandoffProtocol {
                 break;
             }
         }
-        send.finish()
-            .map_err(|error| anyhow::anyhow!("finish: {error}"))?;
+        finish_and_flush(&mut send, RPC_TIMEOUT).await?;
         Ok(())
     }
 }

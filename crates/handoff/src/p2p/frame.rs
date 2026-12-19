@@ -56,6 +56,25 @@ pub async fn write_json<T: serde::Serialize>(send: &mut SendStream, value: &T) -
     write_frame(send, &serde_json::to_vec(value)?).await
 }
 
+/// Finish a send stream and wait until the peer has acknowledged the flushed bytes.
+pub async fn finish_and_flush(send: &mut SendStream, timeout: std::time::Duration) -> Result<()> {
+    send.finish()
+        .map_err(|error| anyhow::anyhow!("finish: {error}"))?;
+    let _ = tokio::time::timeout(timeout, send.stopped()).await;
+    Ok(())
+}
+
+/// Keep the connection alive until the peer has read a rejection reply.
+pub async fn finish_rejection(
+    connection: &iroh::endpoint::Connection,
+    send: &mut SendStream,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    finish_and_flush(send, timeout).await?;
+    let _ = tokio::time::timeout(timeout, connection.closed()).await;
+    Ok(())
+}
+
 pub async fn read_json<T: serde::de::DeserializeOwned>(
     recv: &mut RecvStream,
     max_bytes: usize,

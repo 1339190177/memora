@@ -109,7 +109,8 @@ memora handoff p2p session serve --relay-url https://relay.example.com
 ## 安全
 
 - ticket、passphrase、identity、session state 都按机密材料处理；`--ticket-out`、identity、state 以临时文件 + rename 写入，Unix 权限 `0600`。
-- 不要把 passphrase 写进 ticket 文件或聊天日志。serve 会在 stdout/`--json` 中打印 passphrase，请通过独立通道发给对端。
+- `--state-file` 只保存 salted blake3 passphrase verifier，不保存明文 passphrase。首次 serve 会在 stdout/`--json` 打印 passphrase；重启且未再传入 `--passphrase` 时只提示已加载 verifier。
+- 不要把 passphrase 写进 ticket 文件或聊天日志。请通过独立通道发给对端。
 - 在线端点会暴露到 relay 网络，依赖一次性密钥 / passphrase 与 5 次失败锁定。公网暴露时使用足够长的随机 passphrase，并限制 TTL。
 - `--offline` 仅用于 loopback。不要把 offline ticket 发到另一台机器。
 - 远端 envelope 与 session 事件保持 untrusted；本地 resume 仍要做 workspace 对齐检查。

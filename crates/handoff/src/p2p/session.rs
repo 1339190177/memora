@@ -344,7 +344,7 @@ pub struct PersistedSession {
 pub struct PersistedCoordinator {
     pub version: u32,
     pub coordinator_id: String,
-    pub passphrase: String,
+    pub passphrase_verifier: super::ids::PassphraseVerifier,
     pub sessions: Vec<PersistedSession>,
 }
 
@@ -474,12 +474,12 @@ impl SessionCoordinator {
         Ok(page)
     }
 
-    pub fn snapshot(&self, passphrase: &str) -> PersistedCoordinator {
+    pub fn snapshot(&self, verifier: &super::ids::PassphraseVerifier) -> PersistedCoordinator {
         let sessions = self.sessions.lock().expect("sessions");
         PersistedCoordinator {
-            version: 1,
+            version: 2,
             coordinator_id: self.coordinator_id(),
-            passphrase: passphrase.to_string(),
+            passphrase_verifier: verifier.clone(),
             sessions: sessions
                 .iter()
                 .map(|(session_id, log)| PersistedSession {
@@ -500,7 +500,8 @@ impl SessionCoordinator {
     }
 
     pub fn restore(key: SessionKey, persisted: PersistedCoordinator) -> Result<Self> {
-        ensure!(persisted.version == 1, "unsupported session state version");
+        ensure!(persisted.version == 2, "unsupported session state version");
+        super::ids::parse_verifier(&persisted.passphrase_verifier)?;
         ensure!(
             persisted.coordinator_id == key.endpoint_id(),
             "persisted coordinator_id does not match the loaded identity"
@@ -548,18 +549,25 @@ impl SessionCoordinator {
         Ok(coordinator)
     }
 
-    pub fn persist_to(&self, path: &Path, passphrase: &str) -> Result<()> {
-        let snapshot = self.snapshot(passphrase);
+    pub fn persist_to(&self, path: &Path, verifier: &super::ids::PassphraseVerifier) -> Result<()> {
+        let snapshot = self.snapshot(verifier);
         let bytes = serde_json::to_vec_pretty(&snapshot)?;
         super::fsutil::write_private_file(path, &bytes)
     }
 
-    pub fn load_from(path: &Path, key: SessionKey) -> Result<(Self, String)> {
+    pub fn load_from(
+        path: &Path,
+        key: SessionKey,
+    ) -> Result<(Self, super::ids::PassphraseVerifier)> {
         let raw = super::fsutil::read_to_string(path)?;
+        ensure!(
+            !raw.contains("\"passphrase\":"),
+            "session state must not contain a plaintext passphrase"
+        );
         let persisted: PersistedCoordinator =
             serde_json::from_str(&raw).context("session state JSON is invalid")?;
-        let passphrase = persisted.passphrase.clone();
-        Ok((Self::restore(key, persisted)?, passphrase))
+        let verifier = persisted.passphrase_verifier.clone();
+        Ok((Self::restore(key, persisted)?, verifier))
     }
 
     pub fn has_session(&self, session_id: &str) -> bool {
@@ -1511,9 +1519,14 @@ mod tests {
                 },
             )
             .unwrap();
-        coordinator.persist_to(&path, "passphrase-one").unwrap();
-        let (restored, passphrase) = SessionCoordinator::load_from(&path, key).unwrap();
-        assert_eq!(passphrase, "passphrase-one");
+        let verifier = super::super::ids::PassphraseVerifier::generate("passphrase-one").unwrap();
+        coordinator.persist_to(&path, &verifier).unwrap();
+        let persisted = std::fs::read_to_string(&path).unwrap();
+        assert!(!persisted.contains("passphrase-one"));
+        assert!(!persisted.contains("\"passphrase\":"));
+        let (restored, loaded) = SessionCoordinator::load_from(&path, key).unwrap();
+        assert!(loaded.verify("passphrase-one"));
+        assert!(!loaded.verify("wrong-passphrase-value"));
         let events = restored
             .sync(&SessionSyncRequest {
                 session_id: "sess_persist".into(),

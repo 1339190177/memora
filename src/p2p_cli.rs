@@ -590,6 +590,7 @@ async fn session_serve(
             serde_json::to_string_pretty(&serde_json::json!({
                 "ticket": ticket,
                 "passphrase": host.passphrase,
+                "passphrase_verifier_loaded": host.loaded_existing_verifier && host.passphrase.is_none(),
                 "coordinator_id": host.coordinator.coordinator_id(),
                 "state_file": state_path,
                 "diagnostics": diagnostics,
@@ -601,7 +602,11 @@ async fn session_serve(
             diagnostics.mode, diagnostics.relay_urls, diagnostics.ip_addrs
         );
         println!("ticket: {ticket}");
-        println!("passphrase: {}", host.passphrase);
+        if let Some(passphrase) = host.passphrase.as_deref() {
+            println!("passphrase: {passphrase}");
+        } else {
+            println!("passphrase: loaded existing verifier; reuse the original passphrase");
+        }
         println!("state_file: {}", state_path.display());
     }
     wait_for_shutdown().await?;
@@ -645,7 +650,10 @@ fn load_session_ticket(peer: &PeerArgs) -> Result<MemoraSessionTicket> {
 async fn session_demo(offline: bool) -> Result<()> {
     let coord = SessionKey::generate();
     let host = serve_session_with_offline(coord.clone(), offline).await?;
-    let passphrase = host.passphrase.clone();
+    let passphrase = host
+        .passphrase
+        .clone()
+        .expect("demo coordinator always knows its passphrase");
     let mut peer_a = SessionClient::connect_with_options(
         SessionKey::generate(),
         host.addr(),

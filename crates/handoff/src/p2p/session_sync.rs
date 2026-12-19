@@ -1,8 +1,11 @@
 use super::endpoint::{
     EndpointDiagnostics, EndpointOptions, bind_endpoint, close_endpoint, connect, diagnostics,
 };
-use super::frame::{MAX_AUTH_FAILURES, MAX_SYNC_BYTES, read_json, rpc_timeout, write_json};
-use super::ids::{self, ct_secret_eq, endpoint_id_hex};
+use super::frame::{
+    MAX_AUTH_FAILURES, MAX_SYNC_BYTES, finish_and_flush, finish_rejection, read_json, rpc_timeout,
+    write_json,
+};
+use super::ids::{self, PassphraseVerifier, endpoint_id_hex};
 use super::session::{
     SessionAuth, SessionCoordinator, SessionEvent, SessionKey, SessionReplica, SessionReply,
     SessionRequest, SessionSyncRequest,
@@ -55,14 +58,14 @@ impl Default for SessionConnectOptions {
 }
 
 struct AuthGate {
-    passphrase: String,
+    verifier: PassphraseVerifier,
     failures: Mutex<HashMap<String, u32>>,
 }
 
 impl AuthGate {
-    fn new(passphrase: String) -> Self {
+    fn new(verifier: PassphraseVerifier) -> Self {
         Self {
-            passphrase,
+            verifier,
             failures: Mutex::new(HashMap::new()),
         }
     }
@@ -74,7 +77,7 @@ impl AuthGate {
             count < MAX_AUTH_FAILURES,
             "session passphrase locked after repeated failures"
         );
-        if !ct_secret_eq(&self.passphrase, presented) {
+        if !self.verifier.verify(presented) {
             let next = count.saturating_add(1);
             failures.insert(remote.to_string(), next);
             if next >= MAX_AUTH_FAILURES {
@@ -151,8 +154,7 @@ impl SessionProtocol {
             tokio::time::timeout(rpc_timeout(false), write_json(&mut send, &reply))
                 .await
                 .context("session reply timed out")??;
-            send.finish()
-                .map_err(|error| anyhow::anyhow!("finish: {error}"))?;
+            finish_and_flush(&mut send, rpc_timeout(false)).await?;
         }
         Ok(())
     }
@@ -176,8 +178,11 @@ impl SessionProtocol {
         tokio::time::timeout(rpc_timeout(false), write_json(&mut send, &reply))
             .await
             .context("session auth reply timed out")??;
-        send.finish()
-            .map_err(|error| anyhow::anyhow!("finish: {error}"))?;
+        if ok {
+            finish_and_flush(&mut send, rpc_timeout(false)).await?;
+        } else {
+            finish_rejection(connection, &mut send, rpc_timeout(false)).await?;
+        }
         Ok(ok)
     }
 
@@ -186,13 +191,16 @@ impl SessionProtocol {
             return Ok(());
         };
         let _guard = self.persist_lock.lock().expect("persist");
-        self.coordinator.persist_to(path, &self.auth.passphrase)
+        self.coordinator.persist_to(path, &self.auth.verifier)
     }
 }
 
 pub struct SessionHost {
     pub coordinator: Arc<SessionCoordinator>,
-    pub passphrase: String,
+    /// Present only when this process created or was given the passphrase.
+    pub passphrase: Option<String>,
+    pub loaded_existing_verifier: bool,
+    verifier: PassphraseVerifier,
     endpoint: Endpoint,
     router: Router,
     persist_path: Option<PathBuf>,
@@ -224,7 +232,7 @@ impl SessionHost {
             return Ok(());
         };
         let _guard = self.persist_lock.lock().expect("persist");
-        self.coordinator.persist_to(path, &self.passphrase)
+        self.coordinator.persist_to(path, &self.verifier)
     }
 
     pub async fn shutdown(self) -> Result<()> {
@@ -259,8 +267,11 @@ pub async fn serve_session_with_options(
     options: SessionServeOptions,
 ) -> Result<SessionHost> {
     let bind_key = key.secret().clone();
-    let (coordinator, passphrase) = load_or_create_coordinator(key, &options)?;
-    validate_passphrase(&passphrase)?;
+    let (coordinator, verifier, passphrase, loaded_existing_verifier) =
+        load_or_create_coordinator(key, &options)?;
+    if let Some(value) = passphrase.as_deref() {
+        validate_passphrase(value)?;
+    }
     ensure!(
         coordinator.coordinator_id() == ids::endpoint_id_hex(bind_key.public()),
         "session identity does not match the coordinator key"
@@ -276,14 +287,14 @@ pub async fn serve_session_with_options(
     let persist_path = options.state_file.clone();
     let persist_lock = Arc::new(Mutex::new(()));
     if let Some(path) = persist_path.as_deref() {
-        coordinator.persist_to(path, &passphrase)?;
+        coordinator.persist_to(path, &verifier)?;
     }
     let router = Router::builder(endpoint.clone())
         .accept(
             SESSION_ALPN,
             SessionProtocol {
                 coordinator: coordinator.clone(),
-                auth: Arc::new(AuthGate::new(passphrase.clone())),
+                auth: Arc::new(AuthGate::new(verifier.clone())),
                 persist_path: persist_path.clone(),
                 persist_lock: persist_lock.clone(),
             },
@@ -292,6 +303,8 @@ pub async fn serve_session_with_options(
     Ok(SessionHost {
         coordinator,
         passphrase,
+        loaded_existing_verifier,
+        verifier,
         endpoint,
         router,
         persist_path,
@@ -302,24 +315,32 @@ pub async fn serve_session_with_options(
 fn load_or_create_coordinator(
     key: SessionKey,
     options: &SessionServeOptions,
-) -> Result<(SessionCoordinator, String)> {
+) -> Result<(SessionCoordinator, PassphraseVerifier, Option<String>, bool)> {
     if let Some(path) = options.state_file.as_deref()
         && path.exists()
     {
-        let (coordinator, stored) = SessionCoordinator::load_from(path, key)?;
+        let (coordinator, verifier) = SessionCoordinator::load_from(path, key)?;
         if let Some(expected) = options.passphrase.as_deref() {
+            validate_passphrase(expected)?;
             ensure!(
-                ct_secret_eq(&stored, expected),
+                verifier.verify(expected),
                 "provided passphrase does not match persisted session state"
             );
+            return Ok((coordinator, verifier, Some(expected.to_string()), true));
         }
-        return Ok((coordinator, stored));
+        return Ok((coordinator, verifier, None, true));
     }
     let passphrase = match options.passphrase.as_deref() {
         Some(value) => value.to_string(),
         None => ids::random_secret()?,
     };
-    Ok((SessionCoordinator::new(key), passphrase))
+    let verifier = PassphraseVerifier::generate(&passphrase)?;
+    Ok((
+        SessionCoordinator::new(key),
+        verifier,
+        Some(passphrase),
+        false,
+    ))
 }
 
 pub fn test_passphrase() -> String {

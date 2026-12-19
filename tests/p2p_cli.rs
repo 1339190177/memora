@@ -173,6 +173,9 @@ fn session_serve_and_peer_commands_work_offline() {
         String::from_utf8_lossy(&completed.stderr)
     );
     assert!(state_path.exists());
+    let persisted = fs::read_to_string(&state_path).unwrap();
+    assert!(!persisted.contains("cli-session-passphrase"));
+    assert!(!persisted.contains("\"passphrase\":"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
