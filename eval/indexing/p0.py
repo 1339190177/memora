@@ -164,5 +164,15 @@ if __name__ == "__main__":
     parser.add_argument("--original-scope", action="store_true")
     os.environ.update(MEMORA_INDEX_ROUTE="adaptive", MEMORA_INDEX_MATRIX="1")
     os.environ.pop("MEMORA_INDEX_CPU_THREADS", None)
-    with tempfile.TemporaryDirectory(prefix="memora-p0-") as tmp:
-        run(parser.parse_args(), Path(tmp).resolve())
+    parser.add_argument(
+        "--snapshot",
+        type=Path,
+        help="Keep the temporary clone and database in a new directory for paired replay",
+    )
+    args = parser.parse_args()
+    if args.snapshot:
+        args.snapshot.mkdir(mode=0o700)
+        run(args, args.snapshot.resolve())
+    else:
+        with tempfile.TemporaryDirectory(prefix="memora-p0-") as tmp:
+            run(args, Path(tmp).resolve())

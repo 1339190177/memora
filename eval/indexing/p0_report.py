@@ -7,10 +7,15 @@ from pathlib import Path
 from schedule_report import quantiles, write
 
 
-def report(raw, out):
+def report(raw, out, expanded=False):
     runs, queries, edits, scores = [], [], [], []
     unique = set()
-    for label in ("base", "exact", "events", "all", "same", "final"):
+    labels = (
+        ("base", "candidates", "ranking", "final")
+        if expanded
+        else ("base", "exact", "events", "all", "same", "final")
+    )
+    for label in labels:
         # Optional development run before the Han substring correction.
         if label == "all" and not (raw / "all.jsonl").exists():
             continue
@@ -43,8 +48,8 @@ def report(raw, out):
             }
         elif keys != baseline or select("fixture") != fixture:
             raise ValueError(f"Different fixture or cases in {label}")
-        elif label not in ("all", "final"):
-            for key in ("parsed", "symbols", "chunks", "modules"):
+        elif expanded or label not in ("all", "final"):
+            for key in ("files", "parsed", "symbols", "chunks", "modules"):
                 if state[key] != runs[0][key]:
                     raise ValueError(f"{label} did not use the baseline scope")
         observed = quantiles([r["observed"] * 1000 for r in changed])
@@ -105,5 +110,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--expanded", action="store_true")
     args = parser.parse_args()
-    report(args.raw, args.out)
+    report(args.raw, args.out, args.expanded)
