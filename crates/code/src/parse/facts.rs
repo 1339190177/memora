@@ -336,6 +336,10 @@ pub(crate) struct Flow {
     public: bool,
     params: Vec<Option<String>>,
     sites: Vec<Binding>,
+    #[serde(default)]
+    row_checks: Vec<RowCheck>,
+    #[serde(default)]
+    discarded: Vec<(usize, usize)>,
     shadowed: std::collections::BTreeSet<String>,
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -343,15 +347,196 @@ struct Binding {
     line: usize,
     col: usize,
     args: Vec<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sql_args: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sql_values: Vec<Option<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    literal_args: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receiver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iterator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sql_start: Option<(usize, usize)>,
     nested: bool,
     conditions: Vec<String>,
 }
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct RowCheck {
+    write: (usize, usize),
+    check: (usize, usize),
+    binding: String,
+    #[serde(default)]
+    success_branch: Option<String>,
+    #[serde(default)]
+    branch_end: Option<(usize, usize)>,
+    #[serde(default)]
+    direct_call: Option<(usize, usize)>,
+}
+
+// A row-count postcondition must use the result of this write in the
+// immediately following statement. Accept a match whose arms yield counts.
+fn write_result<'a>(node: Node<'a>, src: &str) -> Option<Node<'a>> {
+    let mut expr = node;
+    let method = text(node.child_by_field_name("function")?, src)
+        .rsplit('.')
+        .next()?;
+    if matches!(method, "prepare" | "prepare_cached") {
+        expr = expr.parent()?;
+        if expr.kind() == "try_expression" {
+            expr = expr.parent()?
+        }
+        if expr.kind() != "field_expression"
+            || text(expr.child_by_field_name("field")?, src) != "execute"
+        {
+            return None;
+        }
+        expr = expr.parent()?;
+    } else if method != "execute" {
+        // query_row may return an arbitrary field, execute_batch returns no count.
+        return None;
+    }
+    expr = expr.parent()?;
+    if expr.kind() != "try_expression" {
+        return None;
+    }
+    Some(expr)
+}
+
+fn row_check(node: Node, expr: Node, src: &str) -> Option<RowCheck> {
+    let mut expr = expr;
+    let mut parent = expr.parent()?;
+    if parent.kind() == "block" && args(parent).last() == Some(&expr) {
+        expr = parent;
+        parent = expr.parent()?;
+    }
+    if parent.kind() == "match_arm" && parent.child_by_field_name("value") == Some(expr) {
+        expr = parent.parent()?.parent()?;
+        parent = expr.parent()?;
+    }
+    if parent.kind() != "let_declaration" || parent.child_by_field_name("value") != Some(expr) {
+        return None;
+    }
+    let binding = identifier(parent.child_by_field_name("pattern")?, src)?;
+    let mut check = parent.next_named_sibling()?;
+    while check.is_extra() {
+        check = check.next_named_sibling()?;
+    }
+    let a = node.start_position();
+    let b = check.start_position();
+    let branch = if check.kind() == "expression_statement" {
+        check.named_child(0)?
+    } else {
+        check
+    };
+    let success_branch = branch
+        .child_by_field_name("condition")
+        .filter(|_| {
+            branch.kind() == "if_expression" && branch.child_by_field_name("alternative").is_none()
+        })
+        .map(|c| text(c, src))
+        .filter(|s| s.split_whitespace().collect::<String>() == format!("{binding}==1"))
+        .map(str::to_owned);
+    // A call anywhere inside the branch may be conditional or deferred.
+    // Only a direct first statement with error propagation is a witness.
+    let direct_call = success_branch.as_ref().and_then(|_| {
+        let block = branch.child_by_field_name("consequence")?;
+        let statement = args(block).into_iter().next()?;
+        let expr = if statement.kind() == "expression_statement" {
+            statement.named_child(0)?
+        } else {
+            statement
+        };
+        if expr.kind() != "try_expression" {
+            return None;
+        }
+        let call = expr.named_child(0)?;
+        let (_, name) = call_parts(call)?;
+        let at = name.start_position();
+        Some((at.row + 1, at.column + 1))
+    });
+    Some(RowCheck {
+        direct_call,
+        branch_end: success_branch.as_ref().map(|_| {
+            let end = branch.end_position();
+            (end.row + 1, end.column + 1)
+        }),
+        success_branch,
+        write: (a.row + 1, a.column + 1),
+        check: (b.row + 1, b.column + 1),
+        binding,
+    })
+}
+
 fn identifier(node: Node, src: &str) -> Option<String> {
     let s = text(node, src);
     (node.kind() == "identifier" && simple(s) && !memora_storage::sensitive(s)).then(|| s.into())
 }
 
-fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
+// Retain variable references per positional SQL argument, never the
+// argument text. A wrapper such as encode(value) still references value.
+fn sql_arguments(arg: Node, src: &str, values: &mut Vec<Option<String>>) -> Vec<Vec<String>> {
+    let list = match arg.kind() {
+        "array_expression" => arg,
+        "macro_invocation"
+            if arg
+                .child_by_field_name("macro")
+                .is_some_and(|m| text(m, src).rsplit("::").next() == Some("params")) =>
+        {
+            let Some(tree) = args(arg).into_iter().find(|n| n.kind() == "token_tree") else {
+                return vec![];
+            };
+            tree
+        }
+        _ => return vec![],
+    };
+    let mut cursor = list.walk();
+    let mut slots = vec![vec![]];
+    // Keep exact paths separate from references in arbitrary expressions.
+    // In particular f(key), key + 1 and "key" are not proof of row identity.
+    let mut start = list.start_byte() + 1;
+    for child in list.children(&mut cursor) {
+        if matches!(child.kind(), "," | "]" | ")" | "}") {
+            let raw = src[start..child.start_byte()].trim();
+            let path = raw.strip_prefix('&').unwrap_or(raw).trim();
+            values.push(
+                (simple(path)
+                    && !memora_storage::sensitive(path)
+                    && path.split('.').all(|part| {
+                        !part.is_empty()
+                            && !part.as_bytes()[0].is_ascii_digit()
+                            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    }))
+                .then(|| path.to_owned()),
+            );
+            start = child.end_byte();
+        }
+        if child.kind() == "," {
+            slots.push(vec![]);
+            continue;
+        }
+        if !child.is_named() || child.is_extra() {
+            continue;
+        }
+        let mut stack = vec![child];
+        while let Some(n) = stack.pop() {
+            if let Some(name) = identifier(n, src) {
+                slots.last_mut().unwrap().push(name);
+            } else if !matches!(
+                n.kind(),
+                "string_literal" | "raw_string_literal" | "closure_expression"
+            ) {
+                stack.extend(args(n));
+            }
+        }
+    }
+    slots
+}
+
+fn call_parts(node: Node) -> Option<(Node, Node)> {
     let mut f = node.child_by_field_name("function")?;
     while f.kind() == "generic_function" {
         f = f.child_by_field_name("function")?;
@@ -360,8 +545,58 @@ fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
         .child_by_field_name("field")
         .or_else(|| f.child_by_field_name("name"))
         .unwrap_or(f);
+    Some((f, name))
+}
+
+fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
+    let (f, name) = call_parts(node)?;
     let site = name.start_position();
-    let args = args(node.child_by_field_name("arguments")?)
+    let result = node
+        .parent()
+        .filter(|p| p.kind() == "try_expression")
+        .and_then(|expr| {
+            expr.parent().filter(|p| {
+                p.kind() == "let_declaration" && p.child_by_field_name("value") == Some(expr)
+            })
+        })
+        .and_then(|p| p.child_by_field_name("pattern"))
+        .and_then(|p| identifier(p, src));
+    let arguments = args(node.child_by_field_name("arguments")?);
+    let mut sql_values = vec![];
+    let sql_args = if text(name, src) == "execute"
+        && arguments
+            .first()
+            .is_some_and(|n| literal(*n, src).is_some())
+    {
+        arguments
+            .get(1)
+            .map(|n| sql_arguments(*n, src, &mut sql_values))
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
+    let literal_args = arguments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| literal(*n, src).map(|_| i))
+        .collect();
+    let mut iterator = None;
+    if !sql_args.is_empty() && nested {
+        let mut cursor = node;
+        while let Some(parent) = cursor.parent() {
+            if matches!(parent.kind(), "function_item" | "closure_expression") {
+                break;
+            }
+            if parent.kind() == "for_expression" {
+                iterator = parent
+                    .child_by_field_name("pattern")
+                    .and_then(|n| identifier(n, src));
+                break;
+            }
+            cursor = parent;
+        }
+    }
+    let args = arguments
         .into_iter()
         .map(|a| {
             let value = if a.kind() == "reference_expression" {
@@ -369,10 +604,30 @@ fn binding(node: Node, src: &str, nested: bool) -> Option<Binding> {
             } else {
                 a
             };
-            identifier(value, src)
+            identifier(value, src).or_else(|| {
+                let path = text(value, src);
+                (value.kind() == "field_expression"
+                    && simple(path)
+                    && !memora_storage::sensitive(path))
+                .then(|| path.to_owned())
+            })
         })
         .collect();
     Some(Binding {
+        result,
+        sql_start: (!sql_args.is_empty()).then(|| {
+            (
+                node.start_position().row + 1,
+                node.start_position().column + 1,
+            )
+        }),
+        sql_args,
+        sql_values,
+        literal_args,
+        iterator,
+        receiver: f
+            .child_by_field_name("value")
+            .and_then(|n| identifier(n, src)),
         line: site.row + 1,
         col: site.column + 1,
         args,
@@ -436,6 +691,21 @@ pub(crate) fn collect(function: Node, src: &str, test: bool) -> (Vec<Fact>, Flow
         }
         let offset = facts.len();
         inspect(node, src, nested, test, &mut facts);
+        if facts[offset..].iter().any(|f| f.kind == "write")
+            && let Some(expr) = write_result(node, src)
+        {
+            if expr.parent().is_some_and(|p| {
+                p.kind() == "expression_statement"
+                    || (p.kind() == "let_declaration"
+                        && p.child_by_field_name("pattern")
+                            .is_some_and(|v| text(v, src) == "_"))
+            }) {
+                let site = node.start_position();
+                flow.discarded.push((site.row + 1, site.column + 1));
+            } else if let Some(check) = row_check(node, expr, src) {
+                flow.row_checks.push(check);
+            }
+        }
         if nested && !test {
             for fact in &mut facts[offset..] {
                 fact.conditions = conditions(node, src);

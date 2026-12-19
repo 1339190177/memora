@@ -407,3 +407,363 @@ fn no_transaction_by_proximity_or_shadowed_name() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn aggregate_exceptions_remain_in_proof_and_invalidate_approval() -> Result<()> {
+    let (dir, service) = fixture(
+        r#"
+    mod repair;
+    fn reserve(db:&Connection){
+        require_token()?;
+        let t=db.transaction()?;
+        let n=t.execute("UPDATE lots SET rev=rev+1 WHERE rev=? AND id=?",[])?;
+        ensure!(n==1);
+        log_change(&t)?;
+        t.commit()?;
+    }
+    fn release(db:&Connection){
+        require_token()?;
+        let t=db.transaction()?;
+        let m=t.execute("UPDATE lots SET rev=rev+1 WHERE id=? AND rev=?",[])?;
+        if m != 1 { return Err(fail()); }
+        log_change(&t)?;
+        t.commit()?;
+    }
+    fn log_change(target:&Transaction){
+        target.execute("INSERT INTO journal VALUES(1)",[])?;
+    }
+    "#,
+    )?;
+    let alt = dir.path().join("src/repair.rs");
+    let repair = r#"pub fn repair(db:&Connection){
+        let t=db.transaction()?;
+        t.execute("UPDATE lots SET flag='rev=?' WHERE id=?",[])?;
+        require_token()?;
+        t.commit()?;
+    }"#;
+    fs::write(&alt, repair)?;
+    assert!(
+        Command::new("git")
+            .args(["add", "src/repair.rs"])
+            .current_dir(dir.path())
+            .status()?
+            .success()
+    );
+    service.knowledge_build(2)?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    for (kind, constraint, reason) in [
+        ("predicate", "rev:parameter", "missing_predicate"),
+        ("increment", "rev", "not_updated"),
+        ("affected_rows", "*", "row_count_discarded"),
+        ("guard", "require_token", "check_not_seen"),
+        ("co_write", "update:journal", "companion_not_seen"),
+    ] {
+        let rule = a
+            .invariants
+            .iter()
+            .find(|i| i.kind == kind && i.constraint == constraint)
+            .unwrap_or_else(|| panic!("missing {kind}"));
+        assert!(rule.aggregate);
+        assert_eq!(rule.supports.len(), 2);
+        assert_eq!(rule.exceptions.len(), 1);
+        let gap = &rule.exceptions[0];
+        assert_eq!(gap.reason, reason);
+        assert_eq!(a.symbols[&a.paths[&gap.path].entry].operation, "repair");
+    }
+    let node = store
+        .nodes(true, 2)?
+        .into_iter()
+        .find(|n| n.name == "lots · invariant · increment · rev")
+        .unwrap();
+    assert_eq!(node.provenance.review_state, ReviewState::Pending);
+    let proof = store.inspect(&node.id, 2)?.boundary.unwrap();
+    assert_eq!(proof["invariant"]["exceptions"][0]["reason"], "not_updated");
+    assert!(proof["files"]["src/repair.rs"].is_string());
+    let visible = |now| -> Result<bool> {
+        Ok(store
+            .search("lots", false, 50, now)?
+            .iter()
+            .any(|n| n.id == node.id))
+    };
+    assert!(!visible(2)?);
+    store.review(&node.id, ReviewAction::Approve, "reviewer", 3)?;
+    assert!(visible(3)?);
+    fs::write(alt, repair.replace("flag='rev=?'", "rev=rev+1"))?;
+    assert!(!visible(4)?);
+    service.knowledge_build(5)?;
+    assert!(store.node(&node.id)?.is_none());
+    let new = store
+        .nodes(true, 5)?
+        .into_iter()
+        .find(|n| n.name == node.name)
+        .unwrap();
+    assert_eq!(new.provenance.review_state, ReviewState::Pending);
+    assert_eq!(
+        store.inspect(&new.id, 5)?.boundary.unwrap()["invariant"]["exceptions"],
+        serde_json::json!([])
+    );
+    Ok(())
+}
+
+#[test]
+fn transition_results_must_reach_the_right_sql_slot() -> Result<()> {
+    let (_dir, service) = fixture(
+        r#"
+    fn advance(from:Phase,what:Action)->Result<Phase>{
+        match (from,what){
+            (A,Run)=>Ok(B),
+            (B,Stop)=>Ok(A),
+            _=>anyhow::bail!("invalid")
+        }
+    }
+    fn normal(db:&Connection){
+        let next=advance(phase,request)?;
+        db.execute("UPDATE jobs SET note=?2, phase=?1 WHERE id=?3",params![encode(next),msg,id])?;
+    }
+    fn unrelated(db:&Connection){
+        let next=advance(phase,request)?;
+        db.execute("UPDATE jobs SET note=?, phase=? WHERE id=?",params![next,other,id])?;
+    }
+    fn force(db:&Connection){
+        db.execute("UPDATE jobs SET phase='paused' WHERE id=?", [id])?;
+    }
+    "#,
+    )?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    let rule = a
+        .invariants
+        .iter()
+        .find(|i| i.kind == "transition" && i.constraint == "phase:advance")
+        .unwrap();
+    for (samples, name) in [
+        (&rule.supports, "normal"),
+        (&rule.unknown, "unrelated"),
+        (&rule.exceptions, "force"),
+    ] {
+        assert_eq!(samples.len(), 1);
+        assert_eq!(
+            a.symbols[a.paths[&samples[0].path].target()].operation,
+            name
+        );
+    }
+    assert_eq!(rule.supports[0].via.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn distinct_callers_cannot_multiply_one_sql_site_or_hide_a_missing_guard() -> Result<()> {
+    let (_dir, service) = fixture(
+        r#"
+    fn write(db:&Connection){db.execute("UPDATE carts SET rev=rev+1 WHERE id=?",[])?;}
+    pub fn create(db:&Connection){require_grant()?;write(db);}
+    pub fn retire(db:&Connection){require_grant()?;write(db);}
+    pub fn restore(db:&Connection){write(db);}
+    pub fn sync(db:&Connection){if online{require_grant()?;}write(db);}
+    "#,
+    )?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    assert_eq!(a.invariants.len(), 1);
+    let rule = &a.invariants[0];
+    assert_eq!(rule.kind, "guard");
+    assert_eq!(
+        (
+            rule.supports.len(),
+            rule.exceptions.len(),
+            rule.unknown.len()
+        ),
+        (2, 1, 1)
+    );
+    assert_eq!(
+        a.symbols[&a.paths[&rule.exceptions[0].path].entry].operation,
+        "restore"
+    );
+    assert_eq!(rule.unknown[0].reason, "conditional_check");
+    Ok(())
+}
+
+#[test]
+fn cross_table_row_counts_distinguish_discarded_and_unresolved_results() -> Result<()> {
+    let (_dir, service) = fixture(
+        r#"
+    fn one(db:&Connection){
+        let count=db.execute("UPDATE east SET weight=? WHERE id=?",[])?;
+        ensure!(count==1);
+    }
+    fn two(db:&Connection){
+        let n=db.prepare_cached("UPDATE west SET weight=? WHERE id=?")?.execute([])?;
+        if n!=1 {return Err(conflict());}
+    }
+    fn lost(db:&Connection){db.execute("UPDATE south SET weight=? WHERE id=?",[])?;}
+    fn proxy(db:&Connection){forward(db.execute("UPDATE north SET weight=? WHERE id=?",[])?);}
+    fn later(db:&Connection){
+        let n=db.execute("UPDATE up SET weight=? WHERE id=?",[])?;
+        record();
+        ensure!(n==1);
+    }
+    fn alternate(db:&Connection){
+        let n=db.execute("UPDATE down SET weight=? WHERE id=?",[])?;
+        if n==1 {record();} else {return Err(conflict());}
+    }
+    fn returning(db:&Connection){
+        let n=db.query_row("UPDATE back SET weight=? WHERE id=? RETURNING weight",[],|r|r.get(0))?;
+        ensure!(n==1);
+    }
+    "#,
+    )?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    let rule = a
+        .invariants
+        .iter()
+        .find(|r| r.kind == "affected_rows" && r.constraint == "weight")
+        .unwrap();
+    assert!(!rule.aggregate);
+    assert_eq!(rule.supports.len(), 2);
+    assert_eq!(rule.exceptions.len(), 1);
+    assert_eq!(rule.exceptions[0].reason, "row_count_discarded");
+    assert_eq!(rule.unknown.len(), 4);
+    assert!(
+        rule.unknown
+            .iter()
+            .all(|w| w.reason == "row_count_unresolved")
+    );
+    Ok(())
+}
+
+fn verdict(source: &str, kind: &str, constraint: &str) -> Result<String> {
+    let (_dir, service) = fixture(source)?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    let rule = a
+        .invariants
+        .iter()
+        .find(|i| i.kind == kind && i.constraint == constraint)
+        .unwrap_or_else(|| panic!("missing {constraint}"));
+    assert_eq!(rule.exceptions.len(), 1);
+    Ok(rule.exceptions[0]
+        .applicability
+        .as_ref()
+        .unwrap()
+        .verdict
+        .into())
+}
+
+#[test]
+fn compensation_requires_matching_key_clock_and_conditional_write() -> Result<()> {
+    let source = r#"
+    fn push(db:&Connection,k:i64,v:i64) {
+        db.execute("UPDATE parcel SET phase='moving', rev=rev+1 WHERE refno=? AND rev=?", [k,v])?;
+    }
+    fn pull(db:&Connection,k:i64,v:i64) {
+        db.execute("UPDATE parcel SET phase='held', rev=rev+1 WHERE refno=? AND rev=?", [k,v])?;
+    }
+    fn record(tx:&Transaction, key:i64, principal:&str) {
+        tx.execute("INSERT INTO journal VALUES(?,?)",params![key,principal])?;
+    }
+    fn unwind(db:&Connection,k:i64,cutoff:i64,other:i64) {
+        let tr=db.transaction()?;
+        let n=tr.execute("UPDATE parcel SET phase='held', rev=rev+1 WHERE refno=? AND phase='moving' AND due IS NOT NULL AND due<=?",[k,cutoff])?;
+        if n==1 {record(&tr,k,"fixed")?;}
+        tr.commit()?;
+    }
+    "#;
+    let check = |src: &str| verdict(src, "predicate", "rev:parameter");
+    assert_eq!(check(source)?, "likely_exception");
+    let reordered = source.replace("due IS NOT NULL AND due<=?", "due<=? AND due IS NOT NULL");
+    assert_eq!(check(&reordered)?, "likely_exception");
+    let call = r#"record(&tr,k,"fixed")?;"#;
+    for body in [
+        format!("if should_log {{ {call} }}"),
+        format!("let later = || {{ {call} Ok(()) }};"),
+        format!("if skip {{ return Ok(()); }} {call}"),
+    ] {
+        assert_eq!(check(&source.replace(call, &body))?, "needs_review");
+    }
+    for mutated in [
+        source.replace("due IS NOT NULL AND ", ""),
+        source.replace("due<=?", "due>=?"),
+        source.replace("record(&tr,k", "record(&tr,other"),
+        source.replace("record(&tr,k", "record(&db,k"),
+        source.replace("if n==1", "if other==1"),
+        source.replace("due<=?", "due<=?1"),
+        source.replace("key,principal", "other,principal"),
+    ] {
+        assert_eq!(check(&mutated)?, "possible_bypass");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_projected_record_must_be_bound_to_the_filter_and_companion() -> Result<()> {
+    let source = r#"
+    impl Ticket {
+        fn apply(&self, command: Action)->Result<Phase>{
+            match (self.phase,command){
+                (A,Run)=>Ok(B),
+                (B,Stop)=>Ok(A),
+                _=>anyhow::bail!("invalid")
+            }
+        }
+    }
+    fn load(t:&Transaction,key:i64)->Result<Ticket>{todo!()}
+    fn revise(t:&Transaction,key:i64){
+        let item=load(t,key)?;
+        let dest=item.apply(command)?;
+        if dest==Phase::B {
+            if let Some(prior)=item.predecessor {
+                t.execute("UPDATE ticket SET phase='retired' WHERE code=?1",[prior])?;
+                t.execute("INSERT INTO log VALUES(?)",[prior])?;
+            }
+        }
+        t.execute("UPDATE ticket SET phase=?1 WHERE code=?2",params![encode(dest),key])?;
+    }
+    "#;
+    let check = |src: &str| verdict(src, "transition", "phase:Ticket::apply");
+    assert_eq!(check(source)?, "likely_exception");
+    for mutated in [
+        source.replace("item.predecessor", "other.predecessor"),
+        source.replace("item.predecessor", "item.code"),
+        source.replace("dest==", "unrelated=="),
+        source.replace("VALUES(?)\",[prior]", "VALUES(?)\",[key]"),
+        source.replace("code=?1\",[prior]", "code=?1\",[key]"),
+        source.replace("code=?1\",[prior]", "code=?1\",[prior+1]"),
+    ] {
+        assert_eq!(check(&mutated)?, "possible_bypass");
+    }
+    Ok(())
+}
+
+#[test]
+fn clock_predicate_does_not_excuse_a_missing_partition_filter() -> Result<()> {
+    let source = r#"
+    fn one(db:&Connection, k:i64){
+        db.execute("UPDATE ticket SET stage='off' WHERE zone=? AND code=? AND stage='on'",params![self.zone,k])?;
+    }
+    fn two(db:&Connection,k:i64){
+        db.execute("UPDATE ticket SET stage='on' WHERE zone=? AND code=? AND stage='off'",params![self.zone,k])?;
+    }
+    fn many(db:&Connection,now:i64,k:i64){
+        db.execute("UPDATE ticket SET stage='off' WHERE zone=? AND stage='on' AND due IS NOT NULL AND due<=?",params![self.zone,now])?;
+    }
+    "#;
+    assert_eq!(
+        verdict(source, "predicate", "code:parameter")?,
+        "likely_exception"
+    );
+    let broken = source
+        .replace("zone=? AND stage", "code=? AND stage")
+        .replace("self.zone,now", "k,now");
+    assert_eq!(
+        verdict(&broken, "predicate", "zone:parameter")?,
+        "needs_review"
+    );
+    Ok(())
+}

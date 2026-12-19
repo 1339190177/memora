@@ -25,6 +25,43 @@ jq '.architecture | .paths as $p | .matrix.handoff_event.writes[] | {fact,transa
 - `contexts` 按命令所属类型和主要写表连通分组，至少两个写操作才展示。共享的次要写表或只读依赖本身不触发合并。缺少无条件写入时会使用首个条件写入。类型同名、跨职责仓储或独立辅助函数可能导致误合并或拆分。代表类型或表名只用于定位。两类候选均保留其他写入口 `other_writers`、相关路径和外部读表 `external_reads`。
 - `operations[].diagnostics` 保留提前返回、简单映射、机械检查、读取过滤等低优先级命中和降级原因。它们默认不进入新审核队列。相同版本已有的人工审核决定仍然保留。降级也可能隐藏有用的校验，复核时可同时查看两组结果。
 
+## 聚合不变量
+
+在同一次分析里比较不同写入路径。先看有差异的候选，再逐项检查写入对象和分支。参见[三模块验证报告](../../docs/aggregate-invariants.md)。
+
+```sh
+memora knowledge discover > /tmp/discovery.json
+jq '.architecture.invariants[] | select(.exceptions | length > 0) |
+    {tables, aggregate, statement, supports: (.supports | length), exceptions, unknown}' /tmp/discovery.json
+memora knowledge build
+memora knowledge query invariant --candidates --limit 50
+memora knowledge inspect <id>
+```
+
+- `aggregate` 标明目标表是否已推为聚合根。普通表约束和跨表同字段约束也会单列。重复模式至少需要两个不同的支持函数，且支持样本多于差异样本。待核实样本不计票。
+- `predicate`、`increment`、`affected_rows` 按直接 UPDATE 位置比较 WHERE、字段加一及紧邻的单行结果校验。按字段跨表比较行数时，还要求支持来自至少两张表。`allowed_values` 是可解析的筛选值，`writes_field` 和 `assigned_value` 区分仅筛选和直接赋值。
+- `guard` 沿调用路径收集写入或下一跳之前的显式检查。`guard_predicate` 对比同时出现的检查和参数等值条件，保留无此检查的对照路径 `comparisons`。`co_write` 按根表和写入动词分别比较，已解析的同一事务只计一次。
+- `transition` 允许单一显式证据。被调用函数须包含至少两个映射和拒绝兜底分支，调用方用 `?` 传播失败，并在该字段对应的 SQL 参数中引用返回变量。仅解析静态位置参数，引用不保证编码函数保持值不变。
+- `supports`、`exceptions`、`unknown` 分别表示符合、存在差异、待核实。用 `path` 关联 `architecture.paths`，用 `fact`、`related` 关联 `operations[].facts`。`via` 给出校验或伴随写入路径，`entries` 给出可能到达该写入的上游入口。没有跟踪完整控制流、对象身份、动态 SQL、触发器和所有事务别名。需要人工区分批处理、补偿操作和真正的约束缺口。
+
+构建时按待审 `rule` 保存，详情见 `boundary.invariant`。支持、差异、待核实和对照涉及的文件都参与版本计算。只改差异所在的文件也会阻止旧版本召回。新增写入文件需重新构建。
+
+### 差异的适用范围
+
+`architecture.invariants[].exceptions[].applicability` 按每一条约束和写入路径独立判断。三种结论都会保留在人工审核证据中。审核通过后，摘要依然标出差异及分类。新加调用方需要重建后才能识别。
+
+```sh
+jq '.architecture as $a | $a.invariants[] as $i | $i.exceptions[] |
+    {writer: $a.symbols[($a.paths[.path].steps[-1].target // $a.paths[.path].entry)].operation,
+     kind: $i.kind, constraint: $i.constraint, fact, applicability}' /tmp/discovery.json
+```
+
+- `verdict` 区分 `likely_exception`（有替代性检查或适用对象差异）、`possible_bypass`（发现直接偏离且未见等价检查）、`needs_review`（需要更多证据）。都不能自动放行写入或判断违规。
+- `operation`、`target`、`reason` 概括操作、作用对象和分类依据。结合写入字段 `assignments`、筛选条件 `filters`、位置参数到标识符路径的映射 `bindings` 以及可能的关联来源 `projection` 回查。计算表达式不作为直接对象绑定。
+- `actor` 来自可能代表操作主体的形参或配套写入。它区分 `fixed`、`parameter`、`mixed` 和 `unknown`。用 `actor_paths` 中的路径 ID 查看各直接调用点。固定参数可能代表人工用户，外部参数也可能来自定时任务，不能据此推断权限。
+- 恢复操作的配套调用须直接出现在更新一行成功分支的第一条语句中，并用 `?` 传播失败。额外分支、闭包或前置语句可能使其无法执行，匹配到的写入证据保留为 `companion_execution_unresolved`。时钟上界和非空条件的先后顺序不影响判断。
+- 适用范围分析使用有限的 Rust 语法和 SQLite 语句。主体和时钟参数依赖通用命名线索，例如 `principal` 和 `cutoff`。条件分支取词法证据，调用图只有已解析路径，无法证明记录 ID 一定不同或并发下的执行顺序。详见[六个写入点的复测](../../docs/aggregate-invariants.md#约束适用范围复测)。
+
 ## 输出与审核
 
 - `operations[].facts` 包括事实 ID、路径对应的行号、检查、写入、事件、匹配分支等。条件内的事实保留 `nested` 和可识别的 `conditions`。操作带有符号、路径、行区间和文件摘要。

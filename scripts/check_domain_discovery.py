@@ -100,7 +100,22 @@ def check_renamed(args, tmp, project, original):
 
     for kind in ["aggregates", "contexts"]:
         assert groups(original, kind, mask) == groups(actual, kind, str), kind
-    print(f"PASS: boundary membership unchanged after renaming {len(names)} identifiers")
+    def invariants(view, convert):
+        def witness(obs):
+            path = view["paths"][obs["path"]]
+            steps = [path["entry"], *(s["target"] for s in path["steps"])]
+            scope = obs.get("applicability", {})
+            actors = sorted((convert(view["symbols"][view["paths"][key]["entry"]]["operation"]), value)
+                            for key, value in scope.get("actor_paths", {}).items())
+            return (obs["reason"], tuple(convert(view["symbols"][s]["operation"]) for s in steps),
+                    tuple(scope.get(k) for k in ("verdict", "operation", "target", "actor", "reason")), actors)
+
+        return sorted((rule["kind"], convert(rule["constraint"]), sorted(map(convert, rule["tables"])),
+                       [sorted(map(witness, rule[group])) for group in ("supports", "exceptions", "unknown")])
+                      for rule in view["invariants"])
+
+    assert invariants(original, mask) == invariants(actual, str)
+    print(f"PASS: boundary and invariant samples unchanged after renaming {len(names)} identifiers")
 
 
 def check_boundaries(binary, project, db):
@@ -111,17 +126,28 @@ def check_boundaries(binary, project, db):
 
     cases = [("handoff", "aggregate", "handoff_event", "crates/handoff/src/work.rs"),
              ("memory", "aggregate", "memory", "crates/memory/src/domain.rs"),
-             ("CodeIndex", "context", "code_symbol", "crates/code/src/revision.rs")]
+             ("CodeIndex", "context", "code_symbol", "crates/code/src/revision.rs"),
+             ("handoff", "invariant · predicate · version:parameter", "version", "crates/handoff/src/work.rs"),
+             ("memory", "invariant · transition · state:Memory::transition", "transition",
+              "crates/memory/src/domain.rs"),
+             ("code_chunk,code_module,code_vector", "invariant · affected_rows · vector",
+              "code_vector", "crates/code/src/automatic.rs")]
     receipts = []
     with client(project, db, "codex", binary=binary) as call:
         for anchor, kind, query, source in cases:
             name = f"{anchor} · {kind}"
-            nodes = cli("query", kind, "--candidates", "--limit", "50")
+            nodes = cli("query", kind.split()[0], "--candidates", "--limit", "50")
             node = next(n for n in nodes if n["name"] == name)
             target = node["id"]
             assert node["review_state"] == "pending"
             proof = cli("inspect", target)["boundary"]
             assert source in proof["files"]
+            if kind.startswith("invariant"):
+                assert proof["invariant"]["supports"]
+                for obs in proof["invariant"]["exceptions"]:
+                    assert obs["path"] in proof["paths"]
+                    assert obs["applicability"]["verdict"]
+                    assert all(k in proof["paths"] for k in obs["applicability"]["actor_paths"])
             def recalled():
                 return target in json.dumps(call("knowledge.recall", query=query))
             assert not recalled()
@@ -159,6 +185,46 @@ def score(reports):
     assert ("WorkStore::complete", "WorkStore::append_event") in paths
     assert ("CodeIndex::refresh_tree", "CodeIndex::refresh_watched",
             "CodeIndex::replace_file") in paths
+    def invariant(kind, constraint, table):
+        return next(rule for rule in arch["invariants"] if rule["kind"] == kind
+                    and rule["constraint"] == constraint and table in rule["tables"])
+
+    for rule in arch["invariants"]:
+        for key in ("supports", "exceptions", "unknown"):
+            for obs in rule[key]:
+                assert obs["fact"] in arch["paths"][obs["path"]]["facts"]
+                assert all(k in arch["paths"] for k in obs["via"] + obs["entries"])
+    version = invariant("predicate", "version:parameter", "handoff")
+    assert {names[arch["paths"][o["path"]]["entry"]] for o in version["exceptions"]} == {
+        "WorkStore::recover_due", "WorkStore::release_expired_lease"}
+    assert not invariant("increment", "version", "handoff")["exceptions"]
+    scopes = {}
+    for rule in arch["invariants"]:
+        for item in rule["exceptions"]:
+            scope = item["applicability"]
+            op = names[arch["paths"][item["path"]]["entry"]]
+            scopes.setdefault(op, set()).add((scope["verdict"], scope["operation"]))
+            if op == "WorkStore::release_expired_lease":
+                assert scope["actor"] == "mixed"
+                assert {names[arch["paths"][k]["entry"]]: v for k, v in scope["actor_paths"].items()} == {
+                    "WorkStore::recover": "parameter", "WorkStore::recover_due": "fixed"}
+            if op == "decide":
+                assert scope["projection"] == "m.replaces" and scope["bindings"]["id"] == ["old"]
+    for op, expected in {
+        "WorkStore::release_expired_lease": ("likely_exception", "guarded_recovery"),
+        "WorkStore::recover_due": ("needs_review", "recovery_candidate"),
+        "HandoffStore::expire_due": ("likely_exception", "bulk_expiry"),
+        "WorkStore::link_session_handoff": ("needs_review", "other_fields"),
+        "MemoryStore::publish_brief": ("likely_exception", "fill_missing"),
+        "decide": ("likely_exception", "companion_update"),
+    }.items():
+        assert scopes[op] == {expected}, (op, scopes[op])
+    print("PASS: applicability and actor evidence checked on six divergent writes")
+    transition = invariant("transition", "state:Memory::transition", "memory")
+    assert any(o["reason"] == "literal_assignment" for o in transition["exceptions"])
+    vectors = invariant("affected_rows", "vector", "code_vector")
+    assert len(vectors["supports"]) == 3 and not vectors["exceptions"]
+    print(f"joint: {len(arch['invariants'])} invariant candidates")
     aggregates = {g["anchor"]: g for g in arch["aggregates"]}
     assert {"handoff", "handoff_event"} <= set(aggregates["handoff"]["common_writes"])
     assert {"memory", "audit"} <= set(aggregates["memory"]["common_writes"])
