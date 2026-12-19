@@ -255,3 +255,22 @@ fn dispatch_follows_only_tracked_local_path_dependencies() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn source_beats_distribution_unless_explicitly_requested() -> Result<()> {
+    let body = "export function normalizeHeaders() { return 'normalize headers'; }";
+    let (tmp, db) = project(&[("dist/app.js", body), ("src/http.js", body)])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    for (q, path) in [
+        ("normalizeHeaders", "src/http.js"),
+        ("normalize headers", "src/http.js"),
+        ("normalize headers dist/app.js", "dist/app.js"),
+    ] {
+        let r = index.search(q, 6, false, &[])?;
+        assert_eq!(r.hits[0].location.path, path, "{q}");
+        assert_eq!(r.hits.len(), 2);
+    }
+    Ok(())
+}
