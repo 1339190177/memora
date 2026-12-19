@@ -29,6 +29,13 @@ tree-sitter-java = "0.23"
 tree-sitter-kotlin-ng = "1.1"
 tree-sitter-c = "0.24"
 tree-sitter-cpp = "0.23"
+tree-sitter-sequel = "0.3"
+tree-sitter-graphql = "0.3"
+tree-sitter-proto = "0.6"
+# crates.io `tree-sitter-cobol` 0.1.0 is a stub binary with no grammar library.
+# arborium-cobol packages the zharinov COBOL grammar at ABI 15, which loads
+# under tree-sitter 0.25.
+arborium-cobol = "2.18"
 
 [dev-dependencies]
 tempfile = "3"

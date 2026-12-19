@@ -267,7 +267,7 @@ pub(super) struct ParsedFile {
 pub(super) fn text_file(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
-        Some("md" | "mdx" | "markdown" | "sql")
+        Some("md" | "mdx" | "markdown")
     )
 }
 

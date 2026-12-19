@@ -67,9 +67,17 @@ fn cache_grammar(path: &str) -> String {
     if let Some(kind) = crate::resources::cache_kind(Path::new(path)) {
         return kind.into();
     }
-    match Path::new(path).extension().and_then(|ext| ext.to_str()) {
+    match Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("tsx") => "tsx".into(),
         Some("ts" | "mts" | "cts") => "ts".into(),
+        Some("sql" | "ddl" | "dml") => "sql".into(),
+        Some("cob" | "cbl" | "cpy" | "cobol") => "cobol".into(),
+        Some("graphql" | "gql") => "graphql".into(),
         Some(ext) => ext.into(),
         None => "unknown".into(),
     }
