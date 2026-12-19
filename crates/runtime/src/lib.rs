@@ -41,6 +41,7 @@ pub use workbench::{Command, Workbench};
 #[cfg(all(test, feature = "workbench"))]
 mod navigation_tests;
 
+mod checkpoint_ops;
 mod context_pack;
 mod drift;
 mod handoff_ops;
@@ -56,6 +57,7 @@ use memora_memory::MemoryStore;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 
+pub use checkpoint_ops::CheckpointCreate;
 pub use drift::{DriftHintView, KnowledgeDrift, RecallDrift};
 pub use handoff_ops::{ResumeContextPack, ResumePack, TransferReport};
 pub use history::EnrichedHistory;
@@ -87,11 +89,13 @@ impl MemoraService {
     pub fn open(path: impl AsRef<Path>, project: impl AsRef<Path>) -> Result<Self> {
         let store = MemoryStore::open(path, project)?;
         memora_knowledge::ensure_schema(store.connection())?;
+        memora_handoff::CheckpointStore::ensure_schema(store.connection())?;
         Ok(Self { store })
     }
 
     pub fn from_store(store: MemoryStore) -> Self {
         let _ = memora_knowledge::ensure_schema(store.connection());
+        let _ = memora_handoff::CheckpointStore::ensure_schema(store.connection());
         Self { store }
     }
 

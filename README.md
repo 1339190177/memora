@@ -155,6 +155,9 @@ The server does not scan or approve records. It exposes these tools.
 | `knowledge.recall` | Assemble a task Context Pack with coverage gaps and grounding |
 | `session_handoff.*` | Create, transfer, accept and resume structured session handoffs |
 | `handoff.*` | Prepare, accept, read and complete WorkItem handoffs with immutable Context Packs |
+| `checkpoint.list`, `checkpoint.show` | Read native work checkpoints as an intent → session → change → validation → commit/PR graph |
+| `checkpoint.record`, `checkpoint.correlate` | Record a proposed checkpoint or correlate commits; heuristic links stay proposed until review |
+| `checkpoint.for_commit`, `checkpoint.for_pr` | Open the same graph from a commit SHA or pull request number |
 
 ## CLI reference
 
@@ -185,6 +188,11 @@ memora web
 | Build Domain IR from project sources | `memora knowledge build` |
 | Assemble a task Context Pack | `memora context-pack "prepare release"` |
 | Hand off a cloud session to local Memora | `memora handoff pull` then `memora handoff resume <id>` |
+| Record a native work checkpoint | `memora checkpoint create "Add retry helper" --session sess-1 --file src/retry.rs` |
+| Correlate commits with sessions | `memora checkpoint correlate --limit 32` |
+| Review a proposed checkpoint | `memora checkpoint review <id> --approve` |
+| Import local Entire checkpoints | `memora checkpoint import-entire` |
+| Print a commit trailer | `memora checkpoint trailer <id>` |
 | Propose summaries with a local model | `memora consolidate` |
 | Build the vector index | `memora embed` |
 
@@ -228,7 +236,7 @@ Memora does not download model weights. Configure trusted local `llama-server` i
 - [`memora-code`](crates/code) builds a local source index and resolves code relationships. It does not depend on `memora-memory`.
 - [`memora-knowledge`](crates/knowledge) stores Domain IR nodes and typed relations with provenance and review state.
 - [`memora-context`](crates/context) retrieves approved memories and packs them into a byte budget.
-- [`memora-handoff`](crates/handoff) stores structured session handoffs and moves portable envelopes through Git refs.
+- [`memora-handoff`](crates/handoff) stores structured session handoffs, native work checkpoints, and portable envelopes through Git refs.
 - [`memora-runtime`](crates/runtime) owns `MemoraService` and workbench orchestration.
 - [`src/lib.rs`](src/lib.rs) keeps the `Center` facade. CLI, MCP, the web adapter and the desktop app call `MemoraService`.
 - [`desktop/`](desktop) is a separate workspace. The native UI dispatches workbench commands in-process through [`desktop/src/studio/client.rs`](desktop/src/studio/client.rs). Opening the current session in a browser still starts the loopback HTTP adapter on the same runtime handle.

@@ -71,7 +71,9 @@ def run(binary, root, server=None):
                        "reject", "cancel", "refresh", "renew", "recover")}
         memory_tools = {"memory." + s for s in
                         ("list", "search", "recall", "explain", "store", "update", "supersede", "verify")}
-        assert names == memory_tools | handoff_tools | work_tools
+        checkpoint_tools = {"checkpoint." + s for s in
+                            ("list", "show", "correlate", "for_commit", "for_pr", "record")}
+        assert names == memory_tools | handoff_tools | work_tools | checkpoint_tools
         seq = 2
 
         def call(name, expect_error=False, **args):
@@ -99,13 +101,22 @@ def run(binary, root, server=None):
                 return json.loads(result["content"][0]["text"])
             return result["content"][0]["text"]
 
-        return proc, call, handoff, work
+        def checkpoint(name, expect_error=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "checkpoint." + name, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if not expect_error:
+                return json.loads(result["content"][0]["text"])
+            return result["content"][0]["text"]
 
-    enabled, _, _, _ = client("project", code=True)
+        return proc, call, handoff, work, checkpoint
+
+    enabled, _, _, _, _ = client("project", code=True)
     enabled.stdin.close()
     assert enabled.wait(timeout=5) == 0
-    writer, write, write_handoff, write_work = client("writer")
-    reader, read, read_handoff, read_work = client("reader")
+    writer, write, write_handoff, write_work, write_checkpoint = client("writer")
+    reader, read, read_handoff, read_work, read_checkpoint = client("reader")
     try:
         first = write("store", kind="decision", topic="cache", content="Cache uses oak")
         assert read("list") == []
@@ -200,6 +211,20 @@ def run(binary, root, server=None):
         assert completed["work_item"]["status"] == "open"
         write_work("prepare", True, work_item={"title": "bad", "goal": "Authorization: Bearer abc"},
                    reason="agent_switch")
+        recorded = write_checkpoint(
+            "record",
+            intent="Keep checkpoint links proposed until review",
+            sessions=["writer-session-1"],
+            files=["src/mcp.rs"],
+        )
+        assert recorded["review_status"] == "proposed"
+        assert recorded["project"] == ""
+        listed = read_checkpoint("list")
+        assert listed[0]["id"] == recorded["id"]
+        shown = read_checkpoint("show", id=recorded["id"])
+        assert shown["intent"] == "Keep checkpoint links proposed until review"
+        assert str(root) not in json.dumps(shown)
+        write_checkpoint("record", True, intent="Authorization: Bearer abc")
     finally:
         for proc in (writer, reader):
             proc.stdin.close()

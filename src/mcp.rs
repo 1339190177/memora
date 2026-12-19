@@ -174,6 +174,50 @@ struct HandoffList {
     status: Option<String>,
     limit: Option<usize>,
 }
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CheckpointList {
+    limit: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CheckpointId {
+    id: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CheckpointCommitQuery {
+    sha: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CheckpointPrQuery {
+    number: i64,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CheckpointCorrelate {
+    range: Option<String>,
+    limit: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CheckpointRecord {
+    intent: String,
+    id: Option<String>,
+    work_item_id: Option<String>,
+    #[serde(default)]
+    sessions: Vec<String>,
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default)]
+    commits: Vec<String>,
+    #[serde(default)]
+    pull_requests: Vec<i64>,
+    #[serde(default)]
+    validations: Vec<String>,
+    prompt: Option<String>,
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1170,6 +1214,98 @@ impl Server {
     )]
     fn work_recover(&self, Parameters(p): Parameters<WorkHandoffId>) -> Reply {
         self.call(|db| db.work_handoff_recover(&self.actor, &p.handoff_id, now()))
+    }
+
+    #[tool(
+        name = "checkpoint.list",
+        description = "List native work checkpoints for the bound project. Returns intent, review status and source without local paths."
+    )]
+    fn checkpoint_list(&self, Parameters(p): Parameters<CheckpointList>) -> Reply {
+        self.call(|db| {
+            let mut items = db.checkpoint_list(p.limit.unwrap_or(20).min(100))?;
+            for item in &mut items {
+                item.project.clear();
+                item.cwd = None;
+            }
+            Ok(items)
+        })
+    }
+
+    #[tool(
+        name = "checkpoint.show",
+        description = "Show one checkpoint graph: intent, session slices, changes, validations, commits and pull requests. Omits local evidence paths."
+    )]
+    fn checkpoint_show(&self, Parameters(p): Parameters<CheckpointId>) -> Reply {
+        self.call(|db| db.checkpoint_show_mcp(&p.id))
+    }
+
+    #[tool(
+        name = "checkpoint.correlate",
+        description = "Correlate recent Git commits with checkpoints and imported sessions. Writes proposed links only; heuristic matches are never auto-confirmed."
+    )]
+    fn checkpoint_correlate(&self, Parameters(p): Parameters<CheckpointCorrelate>) -> Reply {
+        self.call(|db| {
+            db.checkpoint_correlate(
+                p.range.as_deref(),
+                p.limit.unwrap_or(32).min(100),
+                &self.actor,
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "checkpoint.for_commit",
+        description = "Find checkpoint graphs linked to a commit SHA."
+    )]
+    fn checkpoint_for_commit(&self, Parameters(p): Parameters<CheckpointCommitQuery>) -> Reply {
+        self.call(|db| {
+            Ok(db
+                .checkpoint_for_commit(&p.sha)?
+                .into_iter()
+                .map(crate::handoff::redact_mcp)
+                .collect::<Vec<_>>())
+        })
+    }
+
+    #[tool(
+        name = "checkpoint.for_pr",
+        description = "Find checkpoint graphs linked to a pull request number."
+    )]
+    fn checkpoint_for_pr(&self, Parameters(p): Parameters<CheckpointPrQuery>) -> Reply {
+        self.call(|db| {
+            Ok(db
+                .checkpoint_for_pr(p.number)?
+                .into_iter()
+                .map(crate::handoff::redact_mcp)
+                .collect::<Vec<_>>())
+        })
+    }
+
+    #[tool(
+        name = "checkpoint.record",
+        description = "Record a proposed native checkpoint from intent, sessions, files, commits and pull requests. Review is required before confirmation."
+    )]
+    fn checkpoint_record(&self, Parameters(p): Parameters<CheckpointRecord>) -> Reply {
+        self.call(|db| {
+            let view = db.checkpoint_create(
+                crate::runtime::CheckpointCreate {
+                    id: p.id,
+                    intent: p.intent,
+                    work_item_id: p.work_item_id,
+                    sessions: p.sessions,
+                    files: p.files,
+                    commits: p.commits,
+                    pull_requests: p.pull_requests,
+                    validations: p.validations,
+                    prompt: p.prompt,
+                    ..Default::default()
+                },
+                &self.actor,
+                now(),
+            )?;
+            Ok(crate::handoff::redact_mcp(view))
+        })
     }
 }
 #[tool_handler(router = self.tool_router)]

@@ -76,20 +76,24 @@ flowchart TD
 | L1 | [memora-decision](../crates/decision/src/lib.rs) | 无存储与运行时依赖的决策 / GAR 规则内核 | `DecisionLoop` |
 | L1 | [memora-knowledge](../crates/knowledge/src/lib.rs) | Domain IR 节点与有向关系、来源与审核状态、从文档 / crate / 记忆 / 符号确定性抽取 | `KnowledgeStore` |
 | L1 | [memora-context](../crates/context/src/lib.rs) | 跨 memory / code / knowledge / decision 的只读检索融合、排序、[字节预算](../crates/context/src/context.rs)、命中解释、试算、[历史会话](../crates/context/src/session.rs) 和任务驱动 Context Pack | `ContextEngine::for_store(&store)` |
-| L1 | [memora-handoff](../crates/handoff/src/lib.rs) | Handoff 领域与持久化：WorkItem、SessionRef、ContextPack、审计事件，以及 session handoff 传输、envelope 与工作区新鲜度 | `HandoffStore`、`WorkStore` |
+| L1 | [memora-handoff](../crates/handoff/src/lib.rs) | Handoff 领域与持久化：WorkItem、SessionRef、ContextPack、审计事件、原生 work checkpoint 图，以及 session handoff 传输、envelope 与工作区新鲜度 | `HandoffStore`、`WorkStore`、`CheckpointStore` |
 | L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；`workbench` 特性下的 sync、indexing、模型进程、ACP 会话、connect 与命令分发 | `MemoraService`、`Workbench` |
 | L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
-| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
+| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、`checkpoint.list` / `checkpoint.show` / `checkpoint.correlate` / `checkpoint.for_commit` / `checkpoint.for_pr` / `checkpoint.record`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
 | L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
 | L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，进程内调用 `MemoraService` 与 `WorkbenchHandle` | `desktop/src/studio/client.rs` |
 
 ### crate 依赖规则
 
 - L0 不依赖 L1–L3。`memora-storage` 只管连接与共享原语；`memora-model` 收口本机 HTTP 模型协议。
-- L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-code` 不得依赖 `memora-memory`。`memora-knowledge` 读取 memory 与已建立的代码索引表，不反向写入审核记忆。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索并装配 Context Pack，不写审核状态。
+- L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-code` 不得依赖 `memora-memory`。`memora-handoff` 只依赖 `memora-storage`。`memora-knowledge` 读取 memory 与已建立的代码索引表，不反向写入审核记忆。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索并装配 Context Pack，不写审核状态。
 - L2 `memora-runtime` 依赖 L1 与 L0。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP 与模型进程泄漏进 `--no-default-features` 构建。
 - L3 只做协议适配。CLI / MCP / Desktop 打开 `MemoraService`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
 - `desktop/` 与 `experiment/liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
+
+### 原生 Checkpoint 与 Episode 关联
+
+Memora 把一次工作记成 SQLite 证据图：intent / prompt → session → changes → validation → commit / PR。表名使用 `work_checkpoint*`，避免与采集进度表 `checkpoint` 冲突。检查点默认 `review_status = proposed`，确认或拒绝后才改变关联主张。提交关联分四档：提交说明中的 `Memora-Checkpoint` / `Harness-Session` / `Entire-Checkpoint` trailer 为 `explicit`；时间重叠且至少一条变更路径重合为 `high`；时间重叠且工作树 cwd 匹配为 `medium`；仅时间重叠为 `low`。启发式链接保持 proposed。启用 `code` 时，`memora-runtime` 用 `memora-code` 语义 diff 填充符号变更；`--no-default-features` 下降为文件级。`memora checkpoint import-entire` 只读本地 `entire/checkpoints/v1` 与 `refs/entire/checkpoints/*`，导入 metadata、prompt 摘录、`files_touched` 与 summary，不保存完整 transcript，也不改写 Git ref。
 
 ### 根 crate 特性矩阵
 
@@ -242,6 +246,12 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 | evidence | Agent、文件、位置、角色、原始事件时间、提取文本摘要、是否仍在快照中。会话通常由文件名标识，OpenCode 用 session 与 part ID |
 | support | 人工摘要到一条或多条原始观察的引用。避免摘要互相引用 |
 | checkpoint | 每个项目、Agent、来源的摘要、偏移与最后 cwd |
+| work_checkpoint | 原生工作检查点：意图、分支、审核状态与来源。与扫描偏移表 checkpoint 分开 |
+| work_checkpoint_slice | 检查点内的会话 / 提示切片，支持一场会话多轮提示 |
+| work_checkpoint_change | 文件与可选符号级变更 |
+| work_checkpoint_validation | 测试、构建、lint、verify、review 记录 |
+| work_checkpoint_commit | 提交链接与 explicit / high / medium / low 置信度 |
+| work_checkpoint_pr | 一等 PR 链接，不只从分支推断 |
 | audit | 提议、批准、拒绝、撤回、替代事件及执行者和记录时间 |
 | terms | FTS5 派生索引。清空后可以由正文重建 |
 
