@@ -298,9 +298,7 @@ impl CodeIndex<'_> {
         // Pool the best evidence in each channel across definitions. Files
         // with many near-identical definitions get no extra votes.
         let mut shortlist = HashMap::new();
-        let wants_tests = terms(task)
-            .split_whitespace()
-            .any(|w| matches!(w, "test" | "tests" | "testing" | "spec" | "测试"));
+        let source = super::source::SourcePreference::new(task);
         for (&id, c) in scores.iter_mut() {
             let evidence = [
                 c.lexical.map_or(0., rr) * 0.8,
@@ -352,20 +350,16 @@ impl CodeIndex<'_> {
             for (best, value) in pool.iter_mut().zip(evidence) {
                 *best = best.max(value);
             }
-            let test = !wants_tests
-                && path
-                    .split(['/', '.', '_', '-'])
-                    .any(|p| matches!(p, "test" | "tests" | "spec"));
-            members.push((id, file, test));
+            members.push((id, file, source.weight(path)));
         }
-        for (id, file, test) in members {
+        for (id, file, source_weight) in members {
             let c = scores.get_mut(&id).unwrap();
             if c.named {
                 c.score += 1.75;
             }
             c.score += 0.08 * files[&file].iter().sum::<f32>();
-            if test && !c.named && !c.exact && c.references.is_empty() {
-                c.score *= 0.65;
+            if !c.named && !c.exact && c.references.is_empty() {
+                c.score *= source_weight;
             }
         }
         Ok(())

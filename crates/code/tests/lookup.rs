@@ -241,3 +241,29 @@ fn independent_rebuild_matches_linked_search_order() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn same_symbol_prefers_source_unless_a_bundle_is_named() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    for dir in ["dist", "lib"] {
+        fs::create_dir(root.join(dir))?;
+        fs::write(
+            root.join(dir).join("fold.js"),
+            "export function foldHeader(value) { return value.trim(); }\n",
+        )?;
+    }
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let paths = hits(&index, "where is foldHeader implemented")?;
+    assert_eq!(paths[0].0, "lib/fold.js");
+    assert!(paths.iter().any(|h| h.0 == "dist/fold.js"));
+    assert_eq!(
+        hits(&index, "foldHeader in dist/fold.js")?[0].0,
+        "dist/fold.js"
+    );
+    Ok(())
+}
