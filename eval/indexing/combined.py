@@ -1,6 +1,7 @@
 """Pair bilingual workbench runs with the earlier adaptive rotations."""
 
 import argparse
+import json
 from pathlib import Path
 
 from schedule import STAGES, groups
@@ -24,7 +25,53 @@ def score(rows, prefix):
     }
 
 
-def report(old, new, out):
+def lifecycle(data, label, run, phases, reach):
+    for row in data:
+        event = row["event"]
+        if event == "reach":
+            reach.append(
+                {
+                    "build": label,
+                    "rotation": run,
+                    **{k: v for k, v in row.items() if k != "event"},
+                }
+            )
+        if event not in {
+            "probe",
+            "ready",
+            "linked",
+            "edit",
+            "ignored",
+            "restore33",
+            "edit33",
+        }:
+            continue
+        keys = (
+            "seconds",
+            "query_ms",
+            "files",
+            "updated",
+            "reused",
+            "parsed",
+            "blob_hits",
+            "removed",
+            "symbols",
+            "cache_hits",
+            "primary_vectors",
+            "cpu_vectors",
+            "chunk_vectors",
+        )
+        phases.append(
+            {
+                "build": label,
+                "rotation": run,
+                "step": row.get("kind", row.get("run", event)),
+                **{key: row.get(key, "NA") for key in keys},
+            }
+        )
+
+
+def report(old, new, out, cold=None):
     lang = {
         (suite, i): "zh"
         if any("\u3400" <= ch <= "\u9fff" for ch in q["query"])
@@ -36,6 +83,13 @@ def report(old, new, out):
     def key(q):
         return (q["rotation"], q["stage"], q["suite"], q["id"])
 
+    phases = []
+    reach = []
+    if cold:
+        for label, path in zip(["before", "after"], cold, strict=True):
+            data = list(map(json.loads, path.read_text().splitlines()))
+            assert data[-1]["event"] == "checks" and all(data[-1].values())
+            lifecycle(data, label, "cold", phases, reach)
     times = []
     results = {}
     for label, paths in [("before", old), ("first", new)]:
@@ -43,7 +97,12 @@ def report(old, new, out):
         for path in paths:
             t, qs = load(path)
             assert t["policy"] == "adaptive"
-            times.append(dict(build=label, **t))
+            build = "after" if label == "first" else "before"
+            times.append({"build": build, **t})
+            if cold:
+                data = list(map(json.loads, path.read_text().splitlines()))
+                assert data[-1]["event"] == "restore33"
+                lifecycle(data, build, t["rotation"], phases, reach)
             for q in qs:
                 q["language"] = lang[q["suite"], q["id"]]
                 q["split"] = "holdout" if q["suite"] == "indexing" else "previous"
@@ -54,6 +113,21 @@ def report(old, new, out):
     out.mkdir(parents=True, exist_ok=True)
     write(out / "runs.tsv", times)
     write(out / "queries.tsv", results["first"])
+    write(out / "before.tsv", results["before"])
+    if cold:
+        write(out / "lifecycle.tsv", phases)
+        write(out / "reach.tsv", reach)
+    for view, records in results.items():
+        for stage in [*STAGES, 100]:
+            assert {
+                (r["suite"], r["id"]) for r in records if r["stage"] == stage
+            } == set(lang)
+        if view == "first":
+            assert all(
+                r["expanded"]
+                or (r["file"], r["symbol"]) == (r["final_file"], r["final_symbol"])
+                for r in records
+            )
     scores = []
     for stage in [*STAGES, "building", 100]:
         for split in ["all", "previous", "holdout"]:
@@ -88,5 +162,6 @@ if __name__ == "__main__":
     p.add_argument("--before", type=Path, nargs=4, required=True)
     p.add_argument("--after", type=Path, nargs=4, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--cold", type=Path, nargs=2, metavar=("BEFORE", "AFTER"))
     a = p.parse_args()
-    report(a.before, a.after, a.out)
+    report(a.before, a.after, a.out, a.cold)

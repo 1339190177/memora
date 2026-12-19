@@ -159,6 +159,10 @@ def run(args, folder):
         )
         if args.policy != "idle":
             burst(api, start, blocks[args.rotation], 100, args.bilingual)
+            if args.worktrees:
+                from reuse import check
+
+                check(api, db, root, blocks)
 
 
 if __name__ == "__main__":
@@ -173,6 +177,11 @@ if __name__ == "__main__":
         "--bilingual",
         action="store_true",
         help="Also collect final results from the optional local CPU translator",
+    )
+    p.add_argument(
+        "--worktrees",
+        action="store_true",
+        help="Run post-burst linked worktree and edit checks",
     )
     args = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="memora-route-") as tmp:
