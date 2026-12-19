@@ -1,0 +1,15 @@
+provider	scope	n	p50_ms	p95_ms	file1	file3	file5	returned	symbol12
+auggie	all	48	1977.88	2294.71	27	34	35	41	NA
+auggie	zh	24	1971.89	2199.52	15	19	19	22	NA
+auggie	en	24	2017.77	2398.79	12	15	16	19	NA
+auggie	Rust	12	1927.65	2294.71	6	10	10	11	NA
+auggie	JS_TS	12	2049.04	2398.79	5	7	7	9	NA
+auggie	Python	12	1986.41	2500.37	11	11	11	12	NA
+auggie	Go	12	1925.51	2254.18	5	6	7	9	NA
+integrated	all	48	220.08	313.96	24	33	34	36	34
+integrated	zh	24	259.46	347.56	13	17	17	17	17
+integrated	en	24	106.5	209.34	11	16	17	19	17
+integrated	Rust	12	212.92	347.56	7	9	9	10	9
+integrated	JS_TS	12	199.49	299.86	4	7	8	9	8
+integrated	Python	12	249.54	366.23	5	9	9	9	9
+integrated	Go	12	221.5	313.96	8	8	8	8	8
