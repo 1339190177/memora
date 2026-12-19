@@ -5,6 +5,19 @@ use crate::domain::*;
 use crate::extract::make_relation;
 use rusqlite::{OptionalExtension, params};
 
+struct Proposal<'a> {
+    kind: &'static str,
+    label: &'static str,
+    name: String,
+    summary: String,
+    evidence: String,
+    paths: Set<&'a String>,
+    commands: Set<&'a String>,
+    aliases: Vec<String>,
+    extra: Set<&'a str>,
+    body: serde_json::Value,
+}
+
 pub(crate) fn claims(
     store: &KnowledgeStore<'_>,
     nodes: &Map<String, Node>,
@@ -17,31 +30,9 @@ pub(crate) fn claims(
         .collect();
     let mut result = vec![];
     let project = store.project();
+    let mut proposals = vec![];
     for (kind, groups) in [("aggregate", &arch.aggregates), ("context", &arch.contexts)] {
         for g in groups {
-            let paths: Map<_, _> = g
-                .witnesses
-                .iter()
-                .chain(&g.counterexamples)
-                .map(|key| (key, &arch.paths[key]))
-                .collect();
-            let mut symbols: Set<_> = paths.values().flat_map(|p| p.symbols()).collect();
-            symbols.extend(g.other_writers.values().flatten().map(String::as_str));
-            let files: Map<_, _> = symbols
-                .iter()
-                .map(|id| {
-                    let location = &arch.symbols[*id];
-                    (&location.path, &location.digest)
-                })
-                .collect();
-            let facts: Map<_, _> = symbols
-                .iter()
-                .filter_map(|id| indexed.get(id).map(|f| (id, f)))
-                .collect();
-            let proof = serde_json::to_string(
-                &serde_json::json!({"boundary":g,"paths":paths,"files":files,"facts":facts}),
-            )?;
-            let source_digest = content_digest(&[&proof]);
             let label = if kind == "aggregate" {
                 "聚合"
             } else {
@@ -86,65 +77,198 @@ pub(crate) fn claims(
                 examples,
                 g.other_writers.len()
             );
-            let digest = content_digest(&[kind, &name, &summary, &evidence, &source_digest]);
-            let source = format!("claim:boundary/{kind}@{digest}");
-            let id = node_id_from(project, NodeKind::Component, &name, &source);
-            let provenance = Provenance {
-                source: source.clone(),
+            proposals.push(Proposal {
+                kind,
+                label,
+                name,
+                summary,
                 evidence,
-                scope: project.into(),
-                modality: Modality::Hypothesis,
-                confidence: if kind == "aggregate" { 0.65 } else { 0.45 },
-                review_state: ReviewState::Pending,
-                origin: Origin::StaticAnalysis,
-            };
-            if provenance.validate().is_err() || memora_storage::sensitive(&summary) {
-                continue;
-            }
-            let mut relations = vec![];
-            let mut aliases = vec![label.into(), kind.into()];
-            aliases.extend(g.entities.iter().cloned());
-            for cmd in &g.commands {
-                let target = node_id(project, NodeKind::CodeSymbol, cmd);
-                let loc = &arch.symbols[cmd];
-                aliases.push(loc.operation.clone());
-                if nodes.contains_key(&target) {
-                    relations.push(make_relation(
-                        project,
-                        RelationKind::RealizedBy,
-                        &id,
-                        &target,
-                        source.clone(),
-                        format!("{} · {}:{}", loc.operation, loc.path, loc.line),
-                        &source_digest,
-                        Modality::Inferred,
-                        0.65,
-                        ReviewState::Approved,
-                        Origin::StaticAnalysis,
-                    ));
-                }
-            }
-            store.connection().prepare_cached(
-                "INSERT OR IGNORE INTO knowledge_boundary(project,target_id,proof) VALUES(?,?,?)"
-            )?.execute(params![project,id,proof])?;
-            result.push((
-                Node {
-                    id,
-                    name,
-                    kind: NodeKind::Component,
-                    summary,
-                    aliases,
-                    provenance,
-                    digest,
-                    source_digest,
-                    path: None,
-                    symbol_id: None,
-                    memory_id: None,
-                    updated_at: 0,
-                },
-                relations,
-            ));
+                paths: g.witnesses.iter().chain(&g.counterexamples).collect(),
+                commands: g.commands.iter().collect(),
+                aliases: g.entities.iter().cloned().collect(),
+                extra: g
+                    .other_writers
+                    .values()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect(),
+                body: serde_json::json!({"boundary":g}),
+            });
         }
+    }
+    for inv in &arch.invariants {
+        let kind = "invariant";
+        let label = "不变量";
+        let table = inv.tables.iter().cloned().collect::<Vec<_>>().join(",");
+        let name = format!("{table} · {kind} · {} · {}", inv.kind, inv.constraint);
+        let summary = format!(
+            "候选约束「{}」。支持 {}，差异 {}，待核实 {}。",
+            inv.statement,
+            inv.supports.len(),
+            inv.exceptions.len(),
+            inv.unknown.len()
+        );
+        let describe = |items: &[invariants::Observation]| {
+            if items.is_empty() {
+                return "无".to_owned();
+            }
+            items
+                .iter()
+                .take(3)
+                .map(|w| {
+                    let path = &arch.paths[&w.path];
+                    let target = path.target();
+                    let line = indexed[target]
+                        .iter()
+                        .find(|f| f.id == w.fact)
+                        .expect("write fact")
+                        .line;
+                    format!(
+                        "{} ({}:{line})",
+                        arch.symbols[&path.entry].operation, arch.symbols[target].path
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("、")
+        };
+        let evidence = format!(
+            "支持 {} · 差异 {} · 待核实 {}",
+            describe(&inv.supports),
+            describe(&inv.exceptions),
+            describe(&inv.unknown)
+        );
+        let paths = inv
+            .observations()
+            .flat_map(|o| std::iter::once(&o.path).chain(&o.via).chain(&o.entries))
+            .chain(&inv.comparisons)
+            .collect();
+        proposals.push(Proposal {
+            kind,
+            label,
+            name,
+            summary,
+            evidence,
+            paths,
+            commands: inv
+                .supports
+                .iter()
+                .map(|o| &arch.paths[&o.path].entry)
+                .collect(),
+            aliases: inv
+                .tables
+                .iter()
+                .cloned()
+                .chain([inv.kind.into(), inv.constraint.clone()])
+                .collect(),
+            extra: Set::new(),
+            body: serde_json::json!({"invariant":inv}),
+        });
+    }
+
+    for Proposal {
+        kind,
+        label,
+        name,
+        summary,
+        evidence,
+        paths,
+        commands,
+        aliases: terms,
+        extra,
+        mut body,
+    } in proposals
+    {
+        let paths: Map<_, _> = paths
+            .into_iter()
+            .map(|key| (key, &arch.paths[key]))
+            .collect();
+        let symbols: Set<_> = paths
+            .values()
+            .flat_map(|p| p.symbols())
+            .chain(extra)
+            .collect();
+        let files: Map<_, _> = symbols
+            .iter()
+            .map(|id| {
+                let location = &arch.symbols[*id];
+                (&location.path, &location.digest)
+            })
+            .collect();
+        let facts: Map<_, _> = symbols
+            .iter()
+            .filter_map(|id| indexed.get(id).map(|f| (id, f)))
+            .collect();
+        body["paths"] = serde_json::to_value(paths)?;
+        body["files"] = serde_json::to_value(files)?;
+        body["facts"] = serde_json::to_value(facts)?;
+        let proof = serde_json::to_string(&body)?;
+        let source_digest = content_digest(&[&proof]);
+        let (node_kind, relation_kind) = if kind == "invariant" {
+            (NodeKind::Rule, RelationKind::EnforcedBy)
+        } else {
+            (NodeKind::Component, RelationKind::RealizedBy)
+        };
+        let digest = content_digest(&[kind, &name, &summary, &evidence, &source_digest]);
+        let source = format!("claim:boundary/{kind}@{digest}");
+        let id = node_id_from(project, node_kind, &name, &source);
+        let provenance = Provenance {
+            source: source.clone(),
+            evidence,
+            scope: project.into(),
+            modality: Modality::Hypothesis,
+            confidence: if kind == "aggregate" { 0.65 } else { 0.45 },
+            review_state: ReviewState::Pending,
+            origin: Origin::StaticAnalysis,
+        };
+        if provenance.validate().is_err() || memora_storage::sensitive(&summary) {
+            continue;
+        }
+        let mut relations = vec![];
+        let mut aliases = vec![label.into(), kind.into()];
+        aliases.extend(terms);
+        for cmd in commands {
+            let target = node_id(project, NodeKind::CodeSymbol, cmd);
+            let loc = &arch.symbols[cmd];
+            aliases.push(loc.operation.clone());
+            if nodes.contains_key(&target) {
+                relations.push(make_relation(
+                    project,
+                    relation_kind,
+                    &id,
+                    &target,
+                    source.clone(),
+                    format!("{} · {}:{}", loc.operation, loc.path, loc.line),
+                    &source_digest,
+                    Modality::Inferred,
+                    0.65,
+                    ReviewState::Approved,
+                    Origin::StaticAnalysis,
+                ));
+            }
+        }
+        store
+            .connection()
+            .prepare_cached(
+                "INSERT OR IGNORE INTO knowledge_boundary(project,target_id,proof) VALUES(?,?,?)",
+            )?
+            .execute(params![project, id, proof])?;
+        result.push((
+            Node {
+                id,
+                name,
+                kind: node_kind,
+                summary,
+                aliases,
+                provenance,
+                digest,
+                source_digest,
+                path: None,
+                symbol_id: None,
+                memory_id: None,
+                updated_at: 0,
+            },
+            relations,
+        ));
     }
     Ok(result)
 }

@@ -407,3 +407,232 @@ fn no_transaction_by_proximity_or_shadowed_name() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn aggregate_exceptions_remain_in_proof_and_invalidate_approval() -> Result<()> {
+    let (dir, service) = fixture(
+        r#"
+    mod repair;
+    fn reserve(db:&Connection){
+        require_token()?;
+        let t=db.transaction()?;
+        let n=t.execute("UPDATE lots SET rev=rev+1 WHERE rev=? AND id=?",[])?;
+        ensure!(n==1);
+        log_change(&t)?;
+        t.commit()?;
+    }
+    fn release(db:&Connection){
+        require_token()?;
+        let t=db.transaction()?;
+        let m=t.execute("UPDATE lots SET rev=rev+1 WHERE id=? AND rev=?",[])?;
+        if m != 1 { return Err(fail()); }
+        log_change(&t)?;
+        t.commit()?;
+    }
+    fn log_change(target:&Transaction){
+        target.execute("INSERT INTO journal VALUES(1)",[])?;
+    }
+    "#,
+    )?;
+    let alt = dir.path().join("src/repair.rs");
+    let repair = r#"pub fn repair(db:&Connection){
+        let t=db.transaction()?;
+        t.execute("UPDATE lots SET flag='rev=?' WHERE id=?",[])?;
+        require_token()?;
+        t.commit()?;
+    }"#;
+    fs::write(&alt, repair)?;
+    assert!(
+        Command::new("git")
+            .args(["add", "src/repair.rs"])
+            .current_dir(dir.path())
+            .status()?
+            .success()
+    );
+    service.knowledge_build(2)?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    for (kind, constraint, reason) in [
+        ("predicate", "rev:parameter", "missing_predicate"),
+        ("increment", "rev", "not_updated"),
+        ("affected_rows", "*", "row_count_discarded"),
+        ("guard", "require_token", "check_not_seen"),
+        ("co_write", "update:journal", "companion_not_seen"),
+    ] {
+        let rule = a
+            .invariants
+            .iter()
+            .find(|i| i.kind == kind && i.constraint == constraint)
+            .unwrap_or_else(|| panic!("missing {kind}"));
+        assert!(rule.aggregate);
+        assert_eq!(rule.supports.len(), 2);
+        assert_eq!(rule.exceptions.len(), 1);
+        let gap = &rule.exceptions[0];
+        assert_eq!(gap.reason, reason);
+        assert_eq!(a.symbols[&a.paths[&gap.path].entry].operation, "repair");
+    }
+    let node = store
+        .nodes(true, 2)?
+        .into_iter()
+        .find(|n| n.name == "lots · invariant · increment · rev")
+        .unwrap();
+    assert_eq!(node.provenance.review_state, ReviewState::Pending);
+    let proof = store.inspect(&node.id, 2)?.boundary.unwrap();
+    assert_eq!(proof["invariant"]["exceptions"][0]["reason"], "not_updated");
+    assert!(proof["files"]["src/repair.rs"].is_string());
+    let visible = |now| -> Result<bool> {
+        Ok(store
+            .search("lots", false, 50, now)?
+            .iter()
+            .any(|n| n.id == node.id))
+    };
+    assert!(!visible(2)?);
+    store.review(&node.id, ReviewAction::Approve, "reviewer", 3)?;
+    assert!(visible(3)?);
+    fs::write(alt, repair.replace("flag='rev=?'", "rev=rev+1"))?;
+    assert!(!visible(4)?);
+    service.knowledge_build(5)?;
+    assert!(store.node(&node.id)?.is_none());
+    let new = store
+        .nodes(true, 5)?
+        .into_iter()
+        .find(|n| n.name == node.name)
+        .unwrap();
+    assert_eq!(new.provenance.review_state, ReviewState::Pending);
+    assert_eq!(
+        store.inspect(&new.id, 5)?.boundary.unwrap()["invariant"]["exceptions"],
+        serde_json::json!([])
+    );
+    Ok(())
+}
+
+#[test]
+fn transition_results_must_reach_the_right_sql_slot() -> Result<()> {
+    let (_dir, service) = fixture(
+        r#"
+    fn advance(from:Phase,what:Action)->Result<Phase>{
+        match (from,what){
+            (A,Run)=>Ok(B),
+            (B,Stop)=>Ok(A),
+            _=>anyhow::bail!("invalid")
+        }
+    }
+    fn normal(db:&Connection){
+        let next=advance(phase,request)?;
+        db.execute("UPDATE jobs SET note=?2, phase=?1 WHERE id=?3",params![encode(next),msg,id])?;
+    }
+    fn unrelated(db:&Connection){
+        let next=advance(phase,request)?;
+        db.execute("UPDATE jobs SET note=?, phase=? WHERE id=?",params![next,other,id])?;
+    }
+    fn force(db:&Connection){
+        db.execute("UPDATE jobs SET phase='paused' WHERE id=?", [id])?;
+    }
+    "#,
+    )?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    let rule = a
+        .invariants
+        .iter()
+        .find(|i| i.kind == "transition" && i.constraint == "phase:advance")
+        .unwrap();
+    for (samples, name) in [
+        (&rule.supports, "normal"),
+        (&rule.unknown, "unrelated"),
+        (&rule.exceptions, "force"),
+    ] {
+        assert_eq!(samples.len(), 1);
+        assert_eq!(
+            a.symbols[a.paths[&samples[0].path].target()].operation,
+            name
+        );
+    }
+    assert_eq!(rule.supports[0].via.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn distinct_callers_cannot_multiply_one_sql_site_or_hide_a_missing_guard() -> Result<()> {
+    let (_dir, service) = fixture(
+        r#"
+    fn write(db:&Connection){db.execute("UPDATE carts SET rev=rev+1 WHERE id=?",[])?;}
+    pub fn create(db:&Connection){require_grant()?;write(db);}
+    pub fn retire(db:&Connection){require_grant()?;write(db);}
+    pub fn restore(db:&Connection){write(db);}
+    pub fn sync(db:&Connection){if online{require_grant()?;}write(db);}
+    "#,
+    )?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    assert_eq!(a.invariants.len(), 1);
+    let rule = &a.invariants[0];
+    assert_eq!(rule.kind, "guard");
+    assert_eq!(
+        (
+            rule.supports.len(),
+            rule.exceptions.len(),
+            rule.unknown.len()
+        ),
+        (2, 1, 1)
+    );
+    assert_eq!(
+        a.symbols[&a.paths[&rule.exceptions[0].path].entry].operation,
+        "restore"
+    );
+    assert_eq!(rule.unknown[0].reason, "conditional_check");
+    Ok(())
+}
+
+#[test]
+fn cross_table_row_counts_distinguish_discarded_and_unresolved_results() -> Result<()> {
+    let (_dir, service) = fixture(
+        r#"
+    fn one(db:&Connection){
+        let count=db.execute("UPDATE east SET weight=? WHERE id=?",[])?;
+        ensure!(count==1);
+    }
+    fn two(db:&Connection){
+        let n=db.prepare_cached("UPDATE west SET weight=? WHERE id=?")?.execute([])?;
+        if n!=1 {return Err(conflict());}
+    }
+    fn lost(db:&Connection){db.execute("UPDATE south SET weight=? WHERE id=?",[])?;}
+    fn proxy(db:&Connection){forward(db.execute("UPDATE north SET weight=? WHERE id=?",[])?);}
+    fn later(db:&Connection){
+        let n=db.execute("UPDATE up SET weight=? WHERE id=?",[])?;
+        record();
+        ensure!(n==1);
+    }
+    fn alternate(db:&Connection){
+        let n=db.execute("UPDATE down SET weight=? WHERE id=?",[])?;
+        if n==1 {record();} else {return Err(conflict());}
+    }
+    fn returning(db:&Connection){
+        let n=db.query_row("UPDATE back SET weight=? WHERE id=? RETURNING weight",[],|r|r.get(0))?;
+        ensure!(n==1);
+    }
+    "#,
+    )?;
+    let store = service.knowledge()?;
+    let ops = knowledge::operations(&store, "")?;
+    let a = knowledge::boundaries::analyze(&store, "", &ops)?;
+    let rule = a
+        .invariants
+        .iter()
+        .find(|r| r.kind == "affected_rows" && r.constraint == "weight")
+        .unwrap();
+    assert!(!rule.aggregate);
+    assert_eq!(rule.supports.len(), 2);
+    assert_eq!(rule.exceptions.len(), 1);
+    assert_eq!(rule.exceptions[0].reason, "row_count_discarded");
+    assert_eq!(rule.unknown.len(), 4);
+    assert!(
+        rule.unknown
+            .iter()
+            .all(|w| w.reason == "row_count_unresolved")
+    );
+    Ok(())
+}

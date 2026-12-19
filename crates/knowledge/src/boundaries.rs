@@ -2,6 +2,7 @@
 //! Traverse resolved identities. Neither names of directories nor the number
 //! of expected contexts participate in grouping.
 mod grouping;
+pub mod invariants;
 pub(crate) mod proof;
 mod sql;
 use crate::{Fact, KnowledgeStore, Operation, content_digest, discovery::current_file};
@@ -18,6 +19,7 @@ pub struct Architecture {
     pub paths: Map<String, ExecutionPath>,
     pub matrix: Map<String, Entity>,
     pub aggregates: Vec<Boundary>,
+    pub invariants: Vec<invariants::Invariant>,
     pub contexts: Vec<Boundary>,
     pub coverage: Coverage,
 }
@@ -103,13 +105,28 @@ struct Flow {
     public: bool,
     params: Vec<Option<String>>,
     sites: Vec<Site>,
+    row_checks: Vec<RowCheck>,
+    discarded: Vec<Position>,
     shadowed: Set<String>,
+}
+#[derive(Deserialize)]
+struct RowCheck {
+    write: Position,
+    check: Position,
+    binding: String,
+    success_branch: Option<String>,
 }
 #[derive(Deserialize)]
 struct Site {
     line: usize,
     col: usize,
     args: Vec<Option<String>>,
+    #[serde(default)]
+    result: Option<String>,
+    #[serde(default)]
+    sql_args: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sql_start: Option<(usize, usize)>,
     nested: bool,
     conditions: Vec<String>,
 }
@@ -263,6 +280,7 @@ pub fn analyze(store: &KnowledgeStore<'_>, scope: &str, ops: &[Operation]) -> Re
         total -= initial - walk.budget - 1;
     }
     grouping::infer(&mut out, ops);
+    out.invariants = invariants::infer(&out, &graph);
     Ok(out)
 }
 
