@@ -32,7 +32,8 @@ pub use impact::{CochangeHit, ImpactReport, RouteHit};
 pub use profile::IndexTimer;
 pub use provenance::Provenance;
 pub use query::{
-    Capabilities, DefResult, ExplainResult, HealthReport, Neighbor, NeighborResult, SymbolCard,
+    Capabilities, DefResult, ExplainResult, HealthDiagnostic, HealthReport, Neighbor,
+    NeighborResult, SymbolCard,
 };
 pub use revision::{RevRelation, RevSymbol, RevisionGraph};
 pub use tree::TrackedTree;
@@ -592,6 +593,7 @@ impl<'a> CodeIndex<'a> {
                 ("USES_TYPE", &sym.types),
                 ("IMPLEMENTS", &sym.implements),
                 ("READS_FIELD", &sym.fields),
+                ("WRITES_FIELD", &sym.writes),
                 ("TESTS", &sym.tests),
             ] {
                 for site in sites {

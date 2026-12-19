@@ -303,6 +303,7 @@ impl RevisionGraph {
                 ("USES_TYPE", &symbol.types),
                 ("IMPLEMENTS", &symbol.implements),
                 ("READS_FIELD", &symbol.fields),
+                ("WRITES_FIELD", &symbol.writes),
                 ("TESTS", &symbol.tests),
             ] {
                 for site in sites {
@@ -457,6 +458,7 @@ impl RevisionGraph {
                     ("USES_TYPE", &symbol.types),
                     ("IMPLEMENTS", &symbol.implements),
                     ("READS_FIELD", &symbol.fields),
+                    ("WRITES_FIELD", &symbol.writes),
                     ("TESTS", &symbol.tests),
                 ] {
                     for site in sites {
@@ -508,7 +510,7 @@ impl RevisionGraph {
         for relation in &mut self.relations {
             if !matches!(
                 relation.kind.as_str(),
-                "USES_TYPE" | "IMPLEMENTS" | "READS_FIELD" | "TESTS"
+                "USES_TYPE" | "IMPLEMENTS" | "READS_FIELD" | "WRITES_FIELD" | "TESTS"
             ) {
                 continue;
             }

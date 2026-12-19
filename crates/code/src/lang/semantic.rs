@@ -332,9 +332,10 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
     } else {
         return;
     };
-    if is_call_target(node) || is_assignment_lhs(node) {
+    if is_call_target(node) {
         return;
     }
+    let write = is_assignment_lhs(node);
     if !ident_ok(name) {
         return;
     }
@@ -347,10 +348,14 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
     let Some(index) = owner_at(symbols, at) else {
         return;
     };
-    if let Some(site) = site(name, recv, at, 0)
-        && symbols[index].fields.len() < 256
-    {
-        symbols[index].fields.insert(site);
+    if let Some(site) = site(name, recv, at, 0) {
+        if write {
+            if symbols[index].writes.len() < 256 {
+                symbols[index].writes.insert(site);
+            }
+        } else if symbols[index].fields.len() < 256 {
+            symbols[index].fields.insert(site);
+        }
     }
 }
 

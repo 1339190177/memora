@@ -1,8 +1,10 @@
 //! Working-tree definition, explanation, neighbor and snapshot queries.
 use crate::{
     CodeIndex,
+    git::GitRepo,
     identity::{self, STABLE_ID_VERSION},
     provenance::{self, Provenance},
+    revision::RevisionGraph,
 };
 use anyhow::{Result, ensure};
 use rusqlite::params;
@@ -25,6 +27,15 @@ pub struct HealthReport {
     pub flagged_percentage: f64,
     pub threshold_percentage: f64,
     pub parse_cache_entries: i64,
+    pub diagnostics: Vec<HealthDiagnostic>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct HealthDiagnostic {
+    pub code: String,
+    pub path: String,
+    pub message: String,
+    pub effect_scope: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -142,14 +153,7 @@ impl CodeIndex<'_> {
         self.refresh()?;
         let mut lines = Vec::new();
         let mut counts = serde_json::Map::<String, serde_json::Value>::new();
-        for kind in [
-            "CALLS",
-            "IMPORTS",
-            "USES_TYPE",
-            "IMPLEMENTS",
-            "READS_FIELD",
-            "TESTS",
-        ] {
+        for kind in crate::relations::RELATION_TYPES {
             counts.insert(kind.into(), serde_json::json!(0));
         }
         let (calls_total, calls_resolved): (i64, i64) = self.db.query_row(
@@ -169,9 +173,16 @@ impl CodeIndex<'_> {
         let (external_total, external_resolved) = self.call_scope_counts(false)?;
         lines.push(serde_json::json!({
             "record_type": "header",
-            "schema_version": "1.1",
+            "schema_version": "1.2",
             "stable_id_version": STABLE_ID_VERSION,
             "project": self.project,
+            "view": "working_tree",
+            "schema_features": [
+                "relation_provenance",
+                "relation_resolution",
+                "partial_failures",
+                "summary"
+            ],
             "relation_counts": counts,
             "calls_total": calls_total,
             "calls_resolved": calls_resolved,
@@ -375,12 +386,210 @@ impl CodeIndex<'_> {
             let next = counts.get(&kind).and_then(|v| v.as_u64()).unwrap_or(0) + 1;
             counts.insert(kind, serde_json::json!(next));
         }
-        if let Some(header) = lines.first_mut() {
-            header["relation_counts"] = serde_json::Value::Object(counts);
+        let mut routes = self.db.prepare(
+            "SELECT f.path,s.qualified,s.kind,s.first_line,COALESCE(s.stable_id,''),e.route
+             FROM code_endpoint e
+             JOIN code_symbol s ON s.id=e.wrapper
+             JOIN code_file f ON f.id=s.file
+             WHERE f.project=? ORDER BY f.path,s.first_line,e.route",
+        )?;
+        let mut rows = routes.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let qualified: String = row.get(1)?;
+            let kind: String = row.get(2)?;
+            let stored: String = row.get(4)?;
+            let from_id = if stored.is_empty() {
+                identity::stable_id(&path, &kind, &qualified)
+            } else {
+                stored
+            };
+            let route: String = row.get(5)?;
+            let to_id = format!("external:route:{route}");
+            lines.push(serde_json::json!({
+                "record_type": "relation",
+                "from_id": from_id,
+                "to_id": to_id,
+                "type": "HANDLES_ROUTE",
+                "line": row.get::<_, i64>(3)?,
+                "resolution": "pattern",
+                "confidence": 0.7,
+                "provenance": provenance::http_route(),
+            }));
+            let next = counts
+                .get("HANDLES_ROUTE")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                + 1;
+            counts.insert("HANDLES_ROUTE".into(), serde_json::json!(next));
+            lines.push(serde_json::json!({
+                "record_type": "external",
+                "id": to_id,
+                "kind": "route",
+                "value": route,
+            }));
         }
+        self.append_cochange_edges(&mut lines, &mut counts, "HEAD", self.project)?;
+        if let Some(header) = lines.first_mut() {
+            header["relation_counts"] = serde_json::Value::Object(counts.clone());
+        }
+        let health = self.health()?;
+        let warning_values = health
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                serde_json::json!({
+                    "code": diagnostic.code,
+                    "path": diagnostic.path,
+                    "message": diagnostic.message,
+                    "effect_scope": diagnostic.effect_scope,
+                })
+            })
+            .collect::<Vec<_>>();
+        if let Some(header) = lines.first_mut() {
+            header["warnings"] = serde_json::Value::Array(warning_values.clone());
+            header["partial_failures"] = serde_json::json!(health.parse_failed_files);
+        }
+        let files = self.db.query_row(
+            "SELECT count(*) FROM code_file WHERE project=?",
+            [self.project],
+            |r| r.get::<_, i64>(0),
+        )?;
+        let symbols = self.db.query_row(
+            "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=?",
+            [self.project],
+            |r| r.get::<_, i64>(0),
+        )?;
+        lines.push(serde_json::json!({
+            "record_type": "summary",
+            "schema_version": "1.2",
+            "files": files,
+            "symbols": symbols,
+            "relations": counts,
+            "warnings": warning_values,
+            "partial_failures": health.parse_failed_files,
+            "completeness": {
+                "status": health.status,
+                "source_files": health.source_files,
+                "indexed_files": health.indexed_files,
+                "flagged_files": health.flagged_files,
+                "flagged_percentage": health.flagged_percentage,
+                "threshold_percentage": health.threshold_percentage,
+            },
+        }));
         Ok(lines
             .into_iter()
             .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n")
+    }
+
+    pub fn snapshot_revision_ndjson(&self, revision: &str) -> Result<String> {
+        let repo = GitRepo::open(self.project)?;
+        let graph = RevisionGraph::load_cached(&repo, revision, Some(self.db))?;
+        let mut counts = serde_json::Map::<String, serde_json::Value>::new();
+        for relation in &graph.relations {
+            let next = counts
+                .get(&relation.kind)
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0)
+                + 1;
+            counts.insert(relation.kind.clone(), serde_json::json!(next));
+        }
+        let mut lines = vec![serde_json::json!({
+            "record_type": "header",
+            "schema_version": "1.2",
+            "stable_id_version": STABLE_ID_VERSION,
+            "project": self.project,
+            "view": "committed_tree",
+            "revision": graph.rev,
+            "schema_features": [
+                "relation_provenance",
+                "relation_resolution",
+                "summary"
+            ],
+            "relation_counts": counts.clone(),
+            "warnings": [],
+            "partial_failures": 0,
+        })];
+        for (path, digest) in &graph.files {
+            lines.push(serde_json::json!({
+                "record_type": "file",
+                "id": format!("file:{path}"),
+                "path": path,
+                "digest": digest,
+                "language": identity::language(path),
+            }));
+        }
+        let paths = graph
+            .files
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        self.append_cochange_edges_with_paths(&mut lines, &mut counts, &graph.rev, &paths)?;
+        for external in &graph.externals {
+            let (kind, value) = if let Some(route) = external.strip_prefix("route:") {
+                ("route", route)
+            } else {
+                ("import", external.as_str())
+            };
+            lines.push(serde_json::json!({
+                "record_type": "external",
+                "id": format!("external:{kind}:{value}"),
+                "kind": kind,
+                "value": value,
+            }));
+        }
+        for symbol in &graph.symbols {
+            lines.push(serde_json::json!({
+                "record_type": "symbol",
+                "id": symbol.id,
+                "kind": symbol.kind,
+                "name": symbol.name,
+                "qualified": symbol.qualified,
+                "path": symbol.path,
+                "start": symbol.start,
+                "end": symbol.end,
+                "signature": symbol.signature,
+                "body_hash": symbol.body_hash,
+                "is_test": symbol.is_test,
+                "language": symbol.language,
+            }));
+        }
+        for relation in &graph.relations {
+            lines.push(serde_json::json!({
+                "record_type": "relation",
+                "from_id": relation.from_id,
+                "to_id": relation.to_id,
+                "type": relation.kind,
+                "line": relation.line,
+                "resolution": relation.resolution,
+                "confidence": relation.confidence,
+                "provenance": relation.provenance,
+            }));
+        }
+        lines.push(serde_json::json!({
+            "record_type": "summary",
+            "schema_version": "1.2",
+            "files": graph.files.len(),
+            "symbols": graph.symbols.len(),
+            "relations": counts,
+            "warnings": [],
+            "partial_failures": 0,
+            "completeness": {
+                "status": "ok",
+                "source_files": graph.files.len(),
+                "indexed_files": graph.files.len(),
+                "flagged_files": 0,
+                "flagged_percentage": 0.0,
+                "threshold_percentage": 5.0,
+            },
+        }));
+        Ok(lines
+            .into_iter()
+            .map(|value| value.to_string())
             .collect::<Vec<_>>()
             .join("\n")
             + "\n")
@@ -432,6 +641,15 @@ impl CodeIndex<'_> {
         Ok(lines.join("\n") + "\n")
     }
 
+    pub fn symbols_revision_ndjson(&self, revision: &str, file: Option<&str>) -> Result<String> {
+        filter_snapshot_records(&self.snapshot_revision_ndjson(revision)?, |record| {
+            record.get("record_type").and_then(|value| value.as_str()) == Some("symbol")
+                && file.is_none_or(|path| {
+                    record.get("path").and_then(|value| value.as_str()) == Some(path)
+                })
+        })
+    }
+
     pub fn edges_ndjson(
         &self,
         from: Option<&str>,
@@ -463,6 +681,27 @@ impl CodeIndex<'_> {
             return Ok(String::new());
         }
         Ok(lines.join("\n") + "\n")
+    }
+
+    pub fn edges_revision_ndjson(
+        &self,
+        revision: &str,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+    ) -> Result<String> {
+        filter_snapshot_records(&self.snapshot_revision_ndjson(revision)?, |record| {
+            record.get("record_type").and_then(|value| value.as_str()) == Some("relation")
+                && relation.is_none_or(|want| {
+                    record.get("type").and_then(|value| value.as_str()) == Some(want)
+                })
+                && from.is_none_or(|want| {
+                    record.get("from_id").and_then(|value| value.as_str()) == Some(want)
+                })
+                && to.is_none_or(|want| {
+                    record.get("to_id").and_then(|value| value.as_str()) == Some(want)
+                })
+        })
     }
 
     pub fn health(&self) -> Result<HealthReport> {
@@ -499,33 +738,72 @@ impl CodeIndex<'_> {
         let mut unindexed_files = 0usize;
         let mut parse_failed_files = 0usize;
         let mut stale_files = 0usize;
+        let mut diagnostics = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for (path, _) in &tree.files {
             source_files += 1;
             seen.insert(path.clone());
             let Some(src) = crate::read(root, path)? else {
                 parse_failed_files += 1;
+                diagnostics.push(HealthDiagnostic {
+                    code: "W_SOURCE_UNREADABLE".into(),
+                    path: path.clone(),
+                    message: "source file could not be read".into(),
+                    effect_scope: "file".into(),
+                });
                 continue;
             };
             if crate::parse::grammar(Path::new(path)).is_none() {
                 parse_failed_files += 1;
+                diagnostics.push(HealthDiagnostic {
+                    code: "W_UNSUPPORTED_LANGUAGE".into(),
+                    path: path.clone(),
+                    message: "no semantic grammar is registered for this file".into(),
+                    effect_scope: "file".into(),
+                });
                 continue;
             }
             match indexed.get(path) {
                 None => {
                     if crate::parse::extract_path(Path::new(path), &src).is_err() {
                         parse_failed_files += 1;
+                        diagnostics.push(HealthDiagnostic {
+                            code: "W_PARSE_FAILED".into(),
+                            path: path.clone(),
+                            message: "source parsing failed".into(),
+                            effect_scope: "file".into(),
+                        });
                     } else {
                         unindexed_files += 1;
+                        diagnostics.push(HealthDiagnostic {
+                            code: "W_INDEX_MISSING".into(),
+                            path: path.clone(),
+                            message: "source file is eligible but not indexed".into(),
+                            effect_scope: "file".into(),
+                        });
                     }
                 }
-                Some(digest) if digest != &crate::digest(&src) => stale_files += 1,
+                Some(digest) if digest != &crate::digest(&src) => {
+                    stale_files += 1;
+                    diagnostics.push(HealthDiagnostic {
+                        code: "W_INDEX_STALE".into(),
+                        path: path.clone(),
+                        message: "indexed digest differs from the working-tree source".into(),
+                        effect_scope: "file".into(),
+                    });
+                }
                 Some(_) => {}
             }
         }
         for path in indexed.keys() {
             if !seen.contains(path) && crate::parse::grammar(Path::new(path)).is_some() {
                 stale_files += 1;
+                diagnostics.push(HealthDiagnostic {
+                    code: "W_INDEX_ORPHANED".into(),
+                    path: path.clone(),
+                    message: "indexed source file is absent from the working tree".into(),
+                    effect_scope: "file".into(),
+                });
             }
         }
         let indexed_files = indexed
@@ -558,7 +836,57 @@ impl CodeIndex<'_> {
             flagged_percentage,
             threshold_percentage: 5.0,
             parse_cache_entries: crate::revcache::entries(self.db)?,
+            diagnostics,
         })
+    }
+
+    fn append_cochange_edges(
+        &self,
+        lines: &mut Vec<serde_json::Value>,
+        counts: &mut serde_json::Map<String, serde_json::Value>,
+        revision: &str,
+        project: &str,
+    ) -> Result<()> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT path FROM code_file WHERE project=? ORDER BY path")?;
+        let paths = stmt
+            .query_map([project], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+        self.append_cochange_edges_with_paths(lines, counts, revision, &paths)
+    }
+
+    fn append_cochange_edges_with_paths(
+        &self,
+        lines: &mut Vec<serde_json::Value>,
+        counts: &mut serde_json::Map<String, serde_json::Value>,
+        revision: &str,
+        paths: &std::collections::BTreeSet<String>,
+    ) -> Result<()> {
+        let repo = GitRepo::open(self.project)?;
+        if repo.resolve(revision).is_err() {
+            return Ok(());
+        }
+        for (left, right, count) in repo.cochange_pairs(revision, paths, 128)? {
+            lines.push(serde_json::json!({
+                "record_type": "relation",
+                "from_id": format!("file:{left}"),
+                "to_id": format!("file:{right}"),
+                "type": "FILE_CHANGES_WITH",
+                "line": 0,
+                "resolution": "history",
+                "confidence": (count as f64 / 4.0).min(1.0),
+                "count": count,
+                "provenance": provenance::cochange(),
+            }));
+            let next = counts
+                .get("FILE_CHANGES_WITH")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0)
+                + 1;
+            counts.insert("FILE_CHANGES_WITH".into(), serde_json::json!(next));
+        }
+        Ok(())
     }
 
     pub fn capabilities() -> Capabilities {
@@ -575,14 +903,10 @@ impl CodeIndex<'_> {
                 "cpp".into(),
             ],
             inventory_only_languages: Vec::new(),
-            relation_types: vec![
-                "CALLS".into(),
-                "IMPORTS".into(),
-                "USES_TYPE".into(),
-                "IMPLEMENTS".into(),
-                "READS_FIELD".into(),
-                "TESTS".into(),
-            ],
+            relation_types: crate::relations::RELATION_TYPES
+                .iter()
+                .map(|kind| (*kind).into())
+                .collect(),
             change_types: vec![
                 "added".into(),
                 "removed".into(),
@@ -849,6 +1173,23 @@ impl CodeIndex<'_> {
         }
         Ok(out)
     }
+}
+
+fn filter_snapshot_records(
+    snapshot: &str,
+    mut keep: impl FnMut(&serde_json::Value) -> bool,
+) -> Result<String> {
+    let mut lines = Vec::new();
+    for line in snapshot.lines() {
+        let record: serde_json::Value = serde_json::from_str(line)?;
+        if keep(&record) {
+            lines.push(record.to_string());
+        }
+    }
+    if lines.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(lines.join("\n") + "\n")
 }
 
 fn neighbor_sql(relation: &str, direction: &str) -> &'static str {

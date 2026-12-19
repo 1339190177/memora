@@ -23,6 +23,7 @@ pub struct ImpactReport {
     pub type_consumers: Vec<Neighbor>,
     pub implementors: Vec<Neighbor>,
     pub field_readers: Vec<Neighbor>,
+    pub field_writers: Vec<Neighbor>,
     pub type_uses: Vec<Neighbor>,
     pub siblings: Vec<SymbolCard>,
     pub cochange: Vec<CochangeHit>,
@@ -65,6 +66,7 @@ impl CodeIndex<'_> {
             type_consumers: Vec::new(),
             implementors: Vec::new(),
             field_readers: Vec::new(),
+            field_writers: Vec::new(),
             type_uses: Vec::new(),
             siblings: Vec::new(),
             cochange: Vec::new(),
@@ -97,6 +99,9 @@ impl CodeIndex<'_> {
             .neighbors;
         report.field_readers = self
             .graph_neighbors(name, file, "READS_FIELD", "in", 1)?
+            .neighbors;
+        report.field_writers = self
+            .graph_neighbors(name, file, "WRITES_FIELD", "in", 1)?
             .neighbors;
         let mut tests = report
             .callers
@@ -173,6 +178,9 @@ impl CodeIndex<'_> {
         }
         if !report.type_consumers.is_empty() {
             factors.push(format!("{} type consumers", report.type_consumers.len()));
+        }
+        if !report.field_writers.is_empty() {
+            factors.push(format!("{} field writers", report.field_writers.len()));
         }
         if !report.cochange.is_empty() {
             factors.push(format!(

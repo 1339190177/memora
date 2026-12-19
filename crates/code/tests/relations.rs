@@ -302,13 +302,23 @@ fn test_hold() { hold(Vec::new()); }
         hold.neighbors.iter().any(|n| n.symbol.name == "FileChange"),
         "{hold:?}"
     );
-    let writes: i64 = db.query_row(
+    let reads_from_write: i64 = db.query_row(
         "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
          WHERE r.kind='READS_FIELD' AND s.name='write' AND r.name='path'",
         [],
         |r| r.get(0),
     )?;
-    assert_eq!(writes, 0, "assignment LHS should not count as READS_FIELD");
+    assert_eq!(
+        reads_from_write, 0,
+        "assignment LHS should not count as READS_FIELD"
+    );
+    let writes: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         WHERE r.kind='WRITES_FIELD' AND s.name='write' AND r.name='path'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(writes >= 1, "field write missing");
     let reads: i64 = db.query_row(
         "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
          WHERE r.kind='READS_FIELD' AND s.name='read' AND r.name='path'",

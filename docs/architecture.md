@@ -84,7 +84,7 @@ flowchart TD
 - L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索，不写审核状态。
 - L2 `memora-runtime` 依赖 L1 与 L0。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP 与模型进程泄漏进 `--no-default-features` 构建。
 - L3 只做协议适配。CLI / MCP / Desktop 打开 `MemoraService`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
-- `desktop/` 与 `liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
+- `desktop/` 与 `experiment/liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
 
 ### 根 crate 特性矩阵
 

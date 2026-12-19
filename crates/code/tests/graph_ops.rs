@@ -112,18 +112,14 @@ fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
     assert_eq!(health.flagged_files, 0);
     let capabilities = memora_code::CodeIndex::capabilities();
     assert!(capabilities.features.iter().any(|f| f == "symbols"));
-    assert!(
-        !capabilities
-            .relation_types
-            .iter()
-            .any(|kind| kind == "HANDLES_ROUTE")
-    );
     for kind in [
         "CALLS",
         "IMPORTS",
         "USES_TYPE",
         "IMPLEMENTS",
         "READS_FIELD",
+        "WRITES_FIELD",
+        "HANDLES_ROUTE",
         "TESTS",
     ] {
         assert!(
@@ -141,6 +137,10 @@ fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
         snapshot.contains("\"record_type\":\"relation\"")
             || snapshot.contains("\"record_type\": \"relation\"")
     );
+    assert!(
+        snapshot.contains("\"record_type\":\"summary\""),
+        "{snapshot}"
+    );
     let (info, changes) = index.commit_change("HEAD")?;
     assert_eq!(info.subject, "base");
     assert!(
@@ -151,6 +151,42 @@ fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
             .any(|c| c.kind == "added"),
         "root commit must report introduced symbols: {changes:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn committed_snapshot_uses_revision_graph_and_ignores_worktree_edits() -> Result<()> {
+    let (tmp, db) = project(&[("lib.rs", "fn committed() {}\n")])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("lib.rs"), "fn working_tree_only() {}\n")?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let snapshot = index.snapshot_revision_ndjson("HEAD")?;
+    assert!(
+        snapshot.contains("\"view\":\"committed_tree\""),
+        "{snapshot}"
+    );
+    assert!(snapshot.contains("committed"), "{snapshot}");
+    assert!(!snapshot.contains("working_tree_only"), "{snapshot}");
+    assert!(
+        snapshot.contains("\"record_type\":\"summary\""),
+        "{snapshot}"
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_exports_historical_file_cochange_edges() -> Result<()> {
+    let (tmp, db) = project(&[("a.rs", "fn a() {}\n"), ("b.rs", "fn b() {}\n")])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("a.rs"), "fn a() { 1; }\n")?;
+    fs::write(root.join("b.rs"), "fn b() { 1; }\n")?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "paired edit"]);
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let snapshot = index.snapshot_ndjson()?;
+    assert!(snapshot.contains("FILE_CHANGES_WITH"), "{snapshot}");
+    assert!(snapshot.contains("file:a.rs"), "{snapshot}");
+    assert!(snapshot.contains("file:b.rs"), "{snapshot}");
     Ok(())
 }
 
@@ -451,6 +487,12 @@ fn health_reports_an_unindexed_eligible_source_file() -> Result<()> {
     assert_eq!(health.unindexed_files, 1);
     assert!(health.flagged_files >= 1);
     assert_eq!(health.status, "degraded");
+    assert!(
+        health
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "W_INDEX_MISSING" && diagnostic.path == "extra.rs")
+    );
     Ok(())
 }
 

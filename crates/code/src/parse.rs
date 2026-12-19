@@ -30,6 +30,9 @@ pub struct Symbol {
     /// Field reads that are not themselves call targets.
     #[serde(default)]
     pub fields: BTreeSet<Site>,
+    /// Field writes detected on assignment left-hand sides.
+    #[serde(default)]
+    pub writes: BTreeSet<Site>,
     /// Name-based test links collected at parse time. Call-based TESTS edges
     /// are added after the call graph is resolved.
     #[serde(default)]
@@ -277,6 +280,7 @@ fn extract_with(
                 types: BTreeSet::new(),
                 implements: BTreeSet::new(),
                 fields: BTreeSet::new(),
+                writes: BTreeSet::new(),
                 tests: BTreeSet::new(),
                 signature,
                 body_hash,

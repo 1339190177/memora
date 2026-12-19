@@ -76,6 +76,7 @@ pub fn extract(
                         types: BTreeSet::new(),
                         implements: BTreeSet::new(),
                         fields: BTreeSet::new(),
+                        writes: BTreeSet::new(),
                         tests: BTreeSet::new(),
                         signature,
                         body_hash,

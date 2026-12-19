@@ -41,6 +41,8 @@ mod navigation_tests;
 
 use anyhow::Result;
 use memora_context::{Context, ContextEngine, ContextRequest};
+use memora_handoff::HandoffStore;
+use memora_knowledge::store::KnowledgeStore;
 use memora_memory::MemoryStore;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
@@ -109,6 +111,7 @@ impl MemoraService {
     ) -> Result<memora_context::code::DefResult> {
         self.engine().code_def(name, file)
     }
+
     #[cfg(feature = "code")]
     pub fn code_explain(
         &self,
@@ -117,6 +120,7 @@ impl MemoraService {
     ) -> Result<memora_context::code::ExplainResult> {
         self.engine().code_explain(name, file)
     }
+
     #[cfg(feature = "code")]
     pub fn code_neighbors(
         &self,
@@ -129,6 +133,7 @@ impl MemoraService {
         self.engine()
             .code_neighbors(name, file, relation, direction, depth)
     }
+
     #[cfg(feature = "code")]
     pub fn code_impact(
         &self,
@@ -138,6 +143,7 @@ impl MemoraService {
     ) -> Result<memora_context::code::ImpactReport> {
         self.engine().code_impact(name, file, depth)
     }
+
     #[cfg(feature = "code")]
     pub fn code_commit(
         &self,
@@ -148,18 +154,32 @@ impl MemoraService {
     )> {
         self.engine().code_commit(rev)
     }
+
     #[cfg(feature = "code")]
     pub fn code_diff(&self, base: &str, head: &str) -> Result<memora_context::code::ChangeSet> {
         self.engine().code_diff(base, head)
     }
+
     #[cfg(feature = "code")]
     pub fn code_snapshot(&self) -> Result<String> {
         self.engine().code_snapshot()
     }
+
+    #[cfg(feature = "code")]
+    pub fn code_snapshot_head(&self, revision: &str) -> Result<String> {
+        self.engine().code_snapshot_head(revision)
+    }
+
     #[cfg(feature = "code")]
     pub fn code_symbols(&self, file: Option<&str>) -> Result<String> {
         self.engine().code_symbols(file)
     }
+
+    #[cfg(feature = "code")]
+    pub fn code_symbols_head(&self, revision: &str, file: Option<&str>) -> Result<String> {
+        self.engine().code_symbols_head(revision, file)
+    }
+
     #[cfg(feature = "code")]
     pub fn code_edges(
         &self,
@@ -169,16 +189,41 @@ impl MemoraService {
     ) -> Result<String> {
         self.engine().code_edges(from, to, relation)
     }
+
+    #[cfg(feature = "code")]
+    pub fn code_edges_head(
+        &self,
+        revision: &str,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+    ) -> Result<String> {
+        self.engine().code_edges_head(revision, from, to, relation)
+    }
+
     #[cfg(feature = "code")]
     pub fn code_health(&self) -> Result<memora_context::code::HealthReport> {
         self.engine().code_health()
     }
+
     #[cfg(feature = "code")]
     pub fn code_capabilities(&self) -> memora_context::code::Capabilities {
         self.engine().code_capabilities()
     }
+
+    /// Access project-scoped structured session handoffs.
+    pub fn handoffs(&self) -> Result<HandoffStore<'_>> {
+        HandoffStore::new(self.store.connection(), self.store.project())
+    }
+
+    /// Access project-scoped Domain IR and evidence bindings.
+    pub fn knowledge(&self) -> Result<KnowledgeStore<'_>> {
+        KnowledgeStore::new(self.store.connection(), self.store.project())
+    }
 }
 
+pub use memora_handoff as handoff;
+pub use memora_knowledge as knowledge;
 /// Re-export the L0 crates so hosts can depend on runtime alone later.
 pub use memora_model as model;
 pub use memora_storage as storage;

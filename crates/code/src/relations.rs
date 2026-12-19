@@ -6,22 +6,23 @@ use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-pub const KINDS: [&str; 4] = ["USES_TYPE", "IMPLEMENTS", "READS_FIELD", "TESTS"];
+pub const RELATION_TYPES: [&str; 9] = [
+    "CALLS",
+    "IMPORTS",
+    "USES_TYPE",
+    "IMPLEMENTS",
+    "READS_FIELD",
+    "WRITES_FIELD",
+    "HANDLES_ROUTE",
+    "FILE_CHANGES_WITH",
+    "TESTS",
+];
 
 pub fn known(relation: &str) -> bool {
-    matches!(
-        relation,
-        "CALLS"
-            | "calls"
-            | "IMPORTS"
-            | "imports"
-            | "ALL"
-            | "all"
-            | "USES_TYPE"
-            | "IMPLEMENTS"
-            | "READS_FIELD"
-            | "TESTS"
-    ) || KINDS.iter().any(|k| k.eq_ignore_ascii_case(relation))
+    relation.eq_ignore_ascii_case("ALL")
+        || RELATION_TYPES
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(relation))
 }
 
 pub fn normalize(relation: &str) -> String {
@@ -118,7 +119,10 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         let mut best_score = 0;
         let mut tied = false;
         for def in candidates.into_iter().flatten() {
-            let prefer_type = matches!(kind.as_str(), "USES_TYPE" | "IMPLEMENTS" | "READS_FIELD");
+            let prefer_type = matches!(
+                kind.as_str(),
+                "USES_TYPE" | "IMPLEMENTS" | "READS_FIELD" | "WRITES_FIELD"
+            );
             if prefer_type && !matches!(def.kind.as_str(), "type" | "interface" | "enum" | "alias")
             {
                 continue;
