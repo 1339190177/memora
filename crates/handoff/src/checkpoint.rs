@@ -312,21 +312,19 @@ impl<'a> CheckpointStore<'a> {
         );
         let id = existing.id.clone();
         let tx = self.db.unchecked_transaction()?;
-        if existing.review_status == "confirmed" {
-            tx.execute(
-                "UPDATE work_checkpoint SET review_status='proposed', updated_at=? WHERE project=? AND id=?",
-                params![now, self.project, id],
-            )?;
-            append_audit(
-                &tx,
-                self.project,
-                &id,
-                actor,
-                "reopened",
-                json!({"from": "confirmed", "to": "proposed", "reason": "new evidence"}),
-                now,
-            )?;
-        }
+        let fields_changed = draft.intent != existing.intent
+            || draft
+                .work_item_id
+                .as_ref()
+                .is_some_and(|value| existing.work_item_id.as_ref() != Some(value))
+            || draft
+                .branch
+                .as_ref()
+                .is_some_and(|value| existing.branch.as_ref() != Some(value))
+            || draft
+                .cwd
+                .as_ref()
+                .is_some_and(|value| existing.cwd.as_ref() != Some(value));
         tx.execute(
             "UPDATE work_checkpoint SET
                 work_item_id=COALESCE(?, work_item_id),
@@ -345,7 +343,22 @@ impl<'a> CheckpointStore<'a> {
                 id
             ],
         )?;
-        insert_children(&tx, self.project, &id, &draft, now)?;
+        let children_changed = insert_children(&tx, self.project, &id, &draft, now)?;
+        if existing.review_status == "confirmed" && (fields_changed || children_changed) {
+            tx.execute(
+                "UPDATE work_checkpoint SET review_status='proposed', updated_at=? WHERE project=? AND id=?",
+                params![now, self.project, id],
+            )?;
+            append_audit(
+                &tx,
+                self.project,
+                &id,
+                actor,
+                "reopened",
+                json!({"from": "confirmed", "to": "proposed", "reason": "new evidence"}),
+                now,
+            )?;
+        }
         append_audit(
             &tx,
             self.project,
@@ -518,26 +531,30 @@ impl<'a> CheckpointStore<'a> {
             return Ok(());
         }
         let checkpoint_id = existing.id;
-        if existing.review_status == "confirmed" {
-            self.db.execute(
-                "UPDATE work_checkpoint SET review_status='proposed', updated_at=? WHERE project=? AND id=?",
+        let tx = self.db.unchecked_transaction()?;
+        let mutated = insert_commit(&tx, self.project, &checkpoint_id, &commit)?;
+        if mutated {
+            tx.execute(
+                "UPDATE work_checkpoint SET updated_at=? WHERE project=? AND id=?",
                 params![now, self.project, checkpoint_id],
             )?;
-            append_audit(
-                self.db,
-                self.project,
-                &checkpoint_id,
-                "correlate",
-                "reopened",
-                json!({"from": "confirmed", "to": "proposed", "reason": "new commit link"}),
-                now,
-            )?;
+            if existing.review_status == "confirmed" {
+                tx.execute(
+                    "UPDATE work_checkpoint SET review_status='proposed', updated_at=? WHERE project=? AND id=?",
+                    params![now, self.project, checkpoint_id],
+                )?;
+                append_audit(
+                    &tx,
+                    self.project,
+                    &checkpoint_id,
+                    "correlate",
+                    "reopened",
+                    json!({"from": "confirmed", "to": "proposed", "reason": "new commit link"}),
+                    now,
+                )?;
+            }
         }
-        insert_commit(self.db, self.project, &checkpoint_id, &commit)?;
-        self.db.execute(
-            "UPDATE work_checkpoint SET updated_at=? WHERE project=? AND id=?",
-            params![now, self.project, checkpoint_id],
-        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1256,7 +1273,8 @@ fn insert_children(
     id: &str,
     draft: &CheckpointDraft,
     now: i64,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut mutated = false;
     for slice in &draft.slices {
         let exists: i64 = db.query_row(
             "SELECT count(*) FROM work_checkpoint_slice
@@ -1268,6 +1286,7 @@ fn insert_children(
         if exists > 0 {
             continue;
         }
+        mutated = true;
         db.execute(
             "INSERT INTO work_checkpoint_slice(
                 checkpoint_id,project,session_id,agent,turn_id,turn_index,prompt_text,
@@ -1307,6 +1326,7 @@ fn insert_children(
         if exists > 0 {
             continue;
         }
+        mutated = true;
         db.execute(
             "INSERT INTO work_checkpoint_change(
                 checkpoint_id,project,path,hunk_digest,blob_digest,symbol_name,stable_id,change_kind
@@ -1340,6 +1360,7 @@ fn insert_children(
         if exists > 0 {
             continue;
         }
+        mutated = true;
         db.execute(
             "INSERT INTO work_checkpoint_validation(
                 checkpoint_id,project,kind,command,check_identity,status,target_paths,recorded_at,evidence_ref
@@ -1358,12 +1379,12 @@ fn insert_children(
         )?;
     }
     for commit in &draft.commits {
-        insert_commit(db, project, id, commit)?;
+        mutated |= insert_commit(db, project, id, commit)?;
     }
     for pr in &draft.pull_requests {
-        insert_pr(db, project, id, pr)?;
+        mutated |= insert_pr(db, project, id, pr)?;
     }
-    Ok(())
+    Ok(mutated)
 }
 
 fn insert_commit(
@@ -1371,11 +1392,31 @@ fn insert_commit(
     project: &str,
     checkpoint_id: &str,
     commit: &CheckpointCommit,
-) -> Result<()> {
+) -> Result<bool> {
     validate::git_object_id(Some(&commit.commit_sha), "commit")?;
     Confidence::parse(&commit.confidence)?;
     ReviewStatus::parse(&commit.review_status)?;
-    db.execute(
+    let existing: Option<(String, Option<String>, Option<String>, String)> = db
+        .query_row(
+            "SELECT confidence, confidence_reason, trailer_key, review_status
+             FROM work_checkpoint_commit WHERE checkpoint_id=? AND commit_sha=?",
+            params![checkpoint_id, commit.commit_sha],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    if let Some((confidence, reason, trailer, status)) = existing {
+        if status != "proposed" {
+            return Ok(false);
+        }
+        let next_trailer = commit.trailer_key.clone().or(trailer.clone());
+        if confidence == commit.confidence
+            && reason == commit.confidence_reason
+            && trailer == next_trailer
+        {
+            return Ok(false);
+        }
+    }
+    let changed = db.execute(
         "INSERT INTO work_checkpoint_commit(
             checkpoint_id,project,commit_sha,repo,confidence,confidence_reason,trailer_key,review_status
          ) VALUES(?,?,?,?,?,?,?,?)
@@ -1395,14 +1436,41 @@ fn insert_commit(
             "proposed",
         ],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
-fn insert_pr(db: &Connection, project: &str, checkpoint_id: &str, pr: &CheckpointPr) -> Result<()> {
+fn insert_pr(
+    db: &Connection,
+    project: &str,
+    checkpoint_id: &str,
+    pr: &CheckpointPr,
+) -> Result<bool> {
     ensure!(pr.pr_number > 0, "pull request number must be positive");
     validate::text(&pr.provider, "provider", 64, true)?;
     Confidence::parse(&pr.confidence)?;
-    db.execute(
+    let existing = db
+        .query_row(
+            "SELECT review_status FROM work_checkpoint_pr
+             WHERE checkpoint_id=? AND provider=? AND pr_number=?",
+            params![checkpoint_id, pr.provider, pr.pr_number],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if matches!(existing.as_deref(), Some("confirmed" | "rejected")) {
+        return Ok(false);
+    }
+    if existing.is_some()
+        && pr.pr_url.is_none()
+        && pr.title.is_none()
+        && pr.state.is_none()
+        && pr.head_branch.is_none()
+        && pr.base_branch.is_none()
+        && pr.head_sha.is_none()
+        && pr.merge_commit_sha.is_none()
+    {
+        return Ok(false);
+    }
+    let changed = db.execute(
         "INSERT INTO work_checkpoint_pr(
             checkpoint_id,project,provider,pr_number,pr_url,title,state,head_branch,base_branch,
             head_sha,merge_commit_sha,confidence,review_status
@@ -1431,7 +1499,7 @@ fn insert_pr(db: &Connection, project: &str, checkpoint_id: &str, pr: &Checkpoin
             pr.confidence,
         ],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 fn append_audit(
@@ -2201,6 +2269,46 @@ mod tests {
         store.record(
             "wc_repeat",
             CheckpointDraft {
+                id: Some("wc_repeat".into()),
+                intent: "Repeat record".into(),
+                source: "native".into(),
+                slices: vec![CheckpointSlice {
+                    session_id: "sess".into(),
+                    agent: None,
+                    turn_id: None,
+                    turn_index: Some(0),
+                    prompt_text: Some("Repeat record".into()),
+                    started_at: Some(1),
+                    ended_at: Some(2),
+                    evidence_path: None,
+                    evidence_position: None,
+                    evidence_hash: None,
+                    cwd: None,
+                }],
+                changes: vec![CheckpointChange {
+                    path: "src/retry.rs".into(),
+                    hunk_digest: None,
+                    blob_digest: None,
+                    symbol_name: Some("retry_payment".into()),
+                    stable_id: None,
+                    change_kind: Some("added".into()),
+                }],
+                ..CheckpointDraft::default()
+            },
+            "local",
+            6,
+        )?;
+        let unchanged = store.show("wc_repeat")?;
+        assert_eq!(unchanged.checkpoint.review_status, "confirmed");
+        assert!(
+            !unchanged
+                .audit
+                .iter()
+                .any(|event| event.action == "reopened")
+        );
+        store.record(
+            "wc_repeat",
+            CheckpointDraft {
                 intent: "Repeat record".into(),
                 source: "native".into(),
                 commits: vec![CheckpointCommit {
@@ -2304,6 +2412,72 @@ mod tests {
             3,
         )?;
         assert!(store.show(&view.checkpoint.id)?.commits.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn confirmed_checkpoint_stays_confirmed_when_link_commit_is_idempotent() -> Result<()> {
+        let db = open_in_memory()?;
+        let store = CheckpointStore::new(&db, "/tmp/project")?;
+        let view = store.create(
+            CheckpointDraft {
+                intent: "Keep confirmed".into(),
+                source: "native".into(),
+                commits: vec![CheckpointCommit {
+                    commit_sha: "dddddddddddddddddddddddddddddddddddddddd".into(),
+                    repo: None,
+                    confidence: "explicit".into(),
+                    confidence_reason: Some("caller supplied".into()),
+                    trailer_key: Some("Memora-Checkpoint".into()),
+                    review_status: "proposed".into(),
+                }],
+                ..CheckpointDraft::default()
+            },
+            "local",
+            1,
+        )?;
+        store.review(&view.checkpoint.id, true, "local", 2)?;
+        store.link_commit(
+            &view.checkpoint.id,
+            CheckpointCommit {
+                commit_sha: "dddddddddddddddddddddddddddddddddddddddd".into(),
+                repo: None,
+                confidence: "explicit".into(),
+                confidence_reason: Some("caller supplied".into()),
+                trailer_key: Some("Memora-Checkpoint".into()),
+                review_status: "proposed".into(),
+            },
+            3,
+        )?;
+        let unchanged = store.show(&view.checkpoint.id)?;
+        assert_eq!(unchanged.checkpoint.review_status, "confirmed");
+        assert_eq!(unchanged.commits[0].review_status, "confirmed");
+        assert!(
+            !unchanged
+                .audit
+                .iter()
+                .any(|event| event.action == "reopened")
+        );
+        store.link_commit(
+            &view.checkpoint.id,
+            CheckpointCommit {
+                commit_sha: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee".into(),
+                repo: None,
+                confidence: "high".into(),
+                confidence_reason: Some("new overlap".into()),
+                trailer_key: None,
+                review_status: "proposed".into(),
+            },
+            4,
+        )?;
+        let reopened = store.show(&view.checkpoint.id)?;
+        assert_eq!(reopened.checkpoint.review_status, "proposed");
+        assert!(
+            reopened
+                .audit
+                .iter()
+                .any(|event| event.action == "reopened")
+        );
         Ok(())
     }
 

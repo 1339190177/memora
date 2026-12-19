@@ -727,6 +727,95 @@ fn import_entire_supports_sharded_layout_refs_and_skips_bad_metadata() -> Result
 }
 
 #[test]
+fn rerunning_correlate_and_import_keeps_confirmed_checkpoints() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let checkpoint_id = "01KEEPCONFIRMED000001";
+    git(
+        dir.path(),
+        &["checkout", "-q", "--orphan", "entire/checkpoints/v1"],
+    );
+    git(dir.path(), &["rm", "-rf", "-q", "."]);
+    fs::write(
+        dir.path().join("metadata.json"),
+        format!(
+            r#"{{"checkpoint_id":"{checkpoint_id}","files_touched":["kept.rs"],"summary":{{"intent":"Keep import"}},"created_at":"2023-11-14T22:13:20Z"}}"#
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(dir.path().join("0")).unwrap();
+    fs::write(
+        dir.path().join("0/metadata.json"),
+        r#"{"session_id":"keep-session","agent":"codex"}"#,
+    )
+    .unwrap();
+    fs::write(dir.path().join("0/prompt.txt"), "keep prompt\n").unwrap();
+    git(dir.path(), &["add", "."]);
+    git_env(
+        dir.path(),
+        &["commit", "-q", "-m", "checkpoint"],
+        &[
+            ("GIT_AUTHOR_DATE", "1700000000 +0000"),
+            ("GIT_COMMITTER_DATE", "1700000000 +0000"),
+        ],
+    );
+    git(dir.path(), &["checkout", "-q", "main"]);
+    let db_dir = tempfile::tempdir()?;
+    let project = dir.path().canonicalize()?;
+    let service = MemoraService::open(db_dir.path().join("center.sqlite3"), dir.path())?;
+    let id = create_checkpoint(
+        &service,
+        Episode {
+            intent: "Confirm then recorrelate",
+            session: "sess-keep",
+            file: "keep.rs",
+            cwd: project.to_str(),
+            started: 1_700_600_000,
+            ended: 1_700_600_060,
+        },
+    )?;
+    let sha = commit_file(
+        dir.path(),
+        "keep.rs",
+        "fn keep() {}\n",
+        &format!("Keep\n\nMemora-Checkpoint: {id}\n"),
+        1_700_600_030,
+    );
+    service.checkpoint_correlate(None, 10, "local", 1_700_600_040)?;
+    service.checkpoint_review(&id, true, "local", 1_700_600_050)?;
+    service.checkpoint_correlate(None, 10, "local", 1_700_600_060)?;
+    let kept = service.checkpoint_show(&id)?;
+    assert_eq!(kept.checkpoint.review_status, "confirmed");
+    assert!(
+        kept.commits
+            .iter()
+            .any(|commit| commit.commit_sha == sha && commit.review_status == "confirmed")
+    );
+    assert!(!kept.audit.iter().any(|event| event.action == "reopened"));
+
+    commit_file(
+        dir.path(),
+        "kept.rs",
+        "fn kept() {}\n",
+        &format!("Keep import\n\nEntire-Checkpoint: {checkpoint_id}\n"),
+        1_700_600_100,
+    );
+    let imported = service.checkpoint_import_entire("local", 1_700_600_110)?;
+    let imported_id = imported.imported[0].clone();
+    service.checkpoint_review(&imported_id, true, "local", 1_700_600_120)?;
+    service.checkpoint_import_entire("local", 1_700_600_130)?;
+    let imported_kept = service.checkpoint_show(&imported_id)?;
+    assert_eq!(imported_kept.checkpoint.review_status, "confirmed");
+    assert!(
+        !imported_kept
+            .audit
+            .iter()
+            .any(|event| event.action == "reopened")
+    );
+    Ok(())
+}
+
+#[test]
 fn old_scan_checkpoint_table_still_opens() -> Result<()> {
     let dir = tempfile::tempdir()?;
     init_repo(dir.path());
