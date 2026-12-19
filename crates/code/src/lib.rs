@@ -4,9 +4,11 @@ mod automatic;
 mod blob;
 mod chunk;
 mod diff;
+mod drift;
 mod git;
 mod go;
 mod graph;
+mod history;
 mod identity;
 mod impact;
 mod imports;
@@ -27,7 +29,9 @@ mod trigram;
 pub use diff::{
     ChangeSet, EntityChange, FileChange, ProvenanceBreakdown, RiskScore, diff_root, diff_sources,
 };
+pub use drift::{DriftHint, DriftKind, LocusRef, detect as detect_drift};
 pub use git::{ChangedFile, CommitInfo, GitRepo};
+pub use history::{HistoryEvent, HistoryReport};
 pub use identity::STABLE_ID_VERSION;
 pub use impact::{CochangeHit, ImpactReport, RouteHit};
 pub use profile::IndexTimer;
