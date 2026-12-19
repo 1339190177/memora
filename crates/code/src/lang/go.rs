@@ -22,7 +22,7 @@ pub fn extract(root: Node, src: &str) -> (Vec<Symbol>, Vec<Import>) {
 
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
     match node.kind() {
-        "function_declaration" | "method_declaration" => {
+        "function_declaration" | "method_declaration" | "method_elem" | "method_spec" => {
             let (name_node, name) = walk::name_field(node, src)?;
             let owner = if node.kind() == "method_declaration" {
                 receiver_type(node, src)

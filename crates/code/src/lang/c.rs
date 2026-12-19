@@ -32,7 +32,7 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
                 owner: qualifier(declarator, src),
             })
         }
-        "struct_specifier" | "union_specifier" => {
+        "struct_specifier" | "union_specifier" if node.child_by_field_name("body").is_some() => {
             let (name_node, name) = walk::name_field(node, src)?;
             Some(Def {
                 kind: "type",

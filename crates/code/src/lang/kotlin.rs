@@ -79,16 +79,19 @@ fn call(node: Node, src: &str) -> Option<Site> {
     if node.kind() != "call_expression" {
         return None;
     }
-    walk::call_named(node, src, "function").or_else(|| {
-        let function = node.named_child(0)?;
-        walk::call_named(node, src, "function").or_else(|| {
-            if ident_ok(text(function, src)) {
-                super::site(text(function, src), "", super::line(function))
-            } else {
-                None
-            }
-        })
-    })
+    let function = node.named_child(0)?;
+    match function.kind() {
+        "simple_identifier" | "identifier" => {
+            super::site(text(function, src), "", super::line(function))
+        }
+        "navigation_expression" => {
+            let name_node = function.named_child(function.named_child_count().saturating_sub(1))?;
+            let recv = function.named_child(0).map(|n| text(n, src)).unwrap_or("");
+            let receiver = if ident_ok(recv) { recv } else { "*" };
+            super::site(text(name_node, src), receiver, super::line(name_node))
+        }
+        _ => walk::call_named(node, src, "function"),
+    }
 }
 
 fn imports(root: Node, src: &str) -> Vec<Import> {

@@ -365,7 +365,7 @@ impl RevisionGraph {
         crate::relations::link(db, project)?;
         let mut resolved_rel = BTreeMap::new();
         let mut stmt = db.prepare(
-            "SELECT s.stable_id,c.kind,c.line,t.stable_id,c.resolution,c.confidence
+            "SELECT s.stable_id,c.kind,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
              FROM code_rel c
              JOIN code_symbol s ON s.id=c.src
              LEFT JOIN code_symbol t ON t.id=c.target",
@@ -377,11 +377,13 @@ impl RevisionGraph {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)? as usize,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
                 ),
                 (
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<f64>>(5)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<f64>>(7)?,
                 ),
             );
         }
@@ -396,6 +398,8 @@ impl RevisionGraph {
                 relation.from_id.clone(),
                 relation.kind.clone(),
                 relation.line,
+                relation.call_name.clone(),
+                relation.call_receiver.clone(),
             )) else {
                 continue;
             };

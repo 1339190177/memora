@@ -47,7 +47,7 @@ fn go_indexes_symbols_imports_types_and_diff() -> Result<()> {
         ),
         (
             "app/app.go",
-            "package app\n\nimport \"example.com/proj/util\"\n\nfunc Run() string {\n\treturn util.Work(util.Item{Name: \"a\"})\n}\n\nfunc TestRun(t *testing.T) {\n\t_ = Run()\n}\n",
+            "package app\n\nimport \"fmt\"\nimport \"example.com/proj/util\"\n\nfunc Run() string {\n\tfmt.Println(\"run\")\n\treturn util.Work(util.Item{Name: \"a\"})\n}\n\nfunc TestRun(t *testing.T) {\n\t_ = Run()\n}\n",
         ),
     ])?;
     let root = tmp.path().canonicalize()?;
@@ -58,17 +58,25 @@ fn go_indexes_symbols_imports_types_and_diff() -> Result<()> {
     assert_symbol(&index, "Run", "app/app.go")?;
     let work = index.impact("Work", Some("util/util.go"), 1)?;
     assert!(
-        work.type_uses.iter().any(|n| n.symbol.name == "Item")
-            || work.callers.iter().any(|n| n.symbol.name == "Run")
-            || work.importers.iter().any(|s| s.path == "app/app.go"),
+        work.type_uses.iter().any(|n| n.symbol.name == "Item"),
+        "{work:?}"
+    );
+    assert!(
+        work.callers.iter().any(|n| n.symbol.name == "Run"),
         "{work:?}"
     );
     let item = index.impact("Item", Some("util/util.go"), 1)?;
     assert!(
-        item.type_consumers.iter().any(|n| n.symbol.name == "Work")
-            || item.field_readers.iter().any(|n| n.symbol.name == "Work"),
+        item.type_consumers.iter().any(|n| n.symbol.name == "Work"),
         "{item:?}"
     );
+    let reads: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         WHERE r.kind='READS_FIELD' AND s.qualified='Work' AND r.name='Name'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(reads >= 1, "Work should read Item.Name");
     let diff = diff_sources(
         &[("util/util.go", "package util\nfunc Work() {}\n")],
         &[(
@@ -95,7 +103,7 @@ fn java_indexes_symbols_imports_types_and_diff() -> Result<()> {
         ),
         (
             "src/app/App.java",
-            "package app;\nimport util.Item;\npublic class App implements Runnable {\n  public void run() { Item item = new Item(); item.work(); }\n}\nclass AppTest {\n  @Test public void testRun() { new App().run(); }\n}\n",
+            "package app;\nimport java.util.List;\nimport util.Item;\npublic class App implements Runnable {\n  public void run() { Item item = new Item(); item.work(); }\n}\nclass AppTest {\n  @Test public void testRun() { new App().run(); }\n}\n",
         ),
     ])?;
     let root = tmp.path().canonicalize()?;
@@ -106,7 +114,19 @@ fn java_indexes_symbols_imports_types_and_diff() -> Result<()> {
     assert_symbol(&index, "App", "src/app/App.java")?;
     let neighbors =
         index.graph_neighbors("Item", Some("src/util/Item.java"), "USES_TYPE", "in", 1)?;
-    assert!(!neighbors.definitions.is_empty(), "{neighbors:?}");
+    assert!(
+        neighbors
+            .neighbors
+            .iter()
+            .any(|n| n.symbol.name == "run" || n.symbol.name == "App"),
+        "{neighbors:?}"
+    );
+    let implements =
+        index.graph_neighbors("App", Some("src/app/App.java"), "IMPLEMENTS", "out", 1)?;
+    assert!(
+        implements.definitions.iter().any(|d| d.name == "App"),
+        "{implements:?}"
+    );
     let diff = diff_sources(
         &[("App.java", "class App { void run() {} }\n")],
         &[("App.java", "class App { void run() {} void added() {} }\n")],
@@ -130,7 +150,7 @@ fn kotlin_indexes_symbols_imports_types_and_diff() -> Result<()> {
         ),
         (
             "src/App.kt",
-            "package app\nimport util.Item\nclass App : Runnable {\n  override fun run() { val item = Item(\"a\"); item.work() }\n}\nfun testRun() { App().run() }\n",
+            "package app\nimport kotlin.collections.List\nimport util.Item\nclass App : Runnable {\n  override fun run() { val item = Item(\"a\"); item.work() }\n}\nfun TestRun() { App().run() }\n",
         ),
     ])?;
     let root = tmp.path().canonicalize()?;
@@ -139,6 +159,11 @@ fn kotlin_indexes_symbols_imports_types_and_diff() -> Result<()> {
     assert_symbol(&index, "Item", "src/Item.kt")?;
     assert_symbol(&index, "work", "src/Item.kt")?;
     assert_symbol(&index, "App", "src/App.kt")?;
+    let work = index.impact("work", Some("src/Item.kt"), 1)?;
+    assert!(
+        work.callers.iter().any(|n| n.symbol.name == "run"),
+        "{work:?}"
+    );
     let diff = diff_sources(
         &[("App.kt", "fun run() {}\n")],
         &[("App.kt", "fun run() {}\nfun added() {}\n")],
@@ -162,7 +187,7 @@ fn c_indexes_symbols_includes_types_and_diff() -> Result<()> {
         ),
         (
             "item.c",
-            "#include \"item.h\"\nint work(struct Item item) {\n  return item.score;\n}\n",
+            "#include <stdio.h>\n#include \"item.h\"\nint work(struct Item item) {\n  return item.score;\n}\n",
         ),
         (
             "app.c",
@@ -177,9 +202,18 @@ fn c_indexes_symbols_includes_types_and_diff() -> Result<()> {
     assert_symbol(&index, "run", "app.c")?;
     let impact = index.impact("work", Some("item.c"), 1)?;
     assert!(
-        impact.callers.iter().any(|n| n.symbol.name == "run")
-            || impact.importers.iter().any(|s| s.path == "app.c"),
+        impact.callers.iter().any(|n| n.symbol.name == "run"),
         "{impact:?}"
+    );
+    let item = index.def("Item", Some("item.h"))?;
+    assert_eq!(item.definitions.len(), 1, "{item:?}");
+    let consumers = index.impact("Item", Some("item.h"), 1)?;
+    assert!(
+        consumers
+            .type_consumers
+            .iter()
+            .any(|n| n.symbol.name == "work"),
+        "{consumers:?}"
     );
     let diff = diff_sources(
         &[("item.c", "int work(void) { return 1; }\n")],
@@ -204,7 +238,7 @@ fn cpp_indexes_symbols_includes_types_and_diff() -> Result<()> {
         ("item.hpp", "struct Item { int score; int work(); };\n"),
         (
             "item.cpp",
-            "#include \"item.hpp\"\nint Item::work() { return score; }\n",
+            "#include <vector>\n#include \"item.hpp\"\nint Item::work() { return score; }\n",
         ),
         (
             "app.cpp",
@@ -218,7 +252,10 @@ fn cpp_indexes_symbols_includes_types_and_diff() -> Result<()> {
     assert_symbol(&index, "work", "item.cpp")?;
     assert_symbol(&index, "App", "app.cpp")?;
     let implements = index.graph_neighbors("Item", Some("item.hpp"), "IMPLEMENTS", "in", 1)?;
-    let _ = implements;
+    assert!(
+        implements.neighbors.iter().any(|n| n.symbol.name == "App"),
+        "{implements:?}"
+    );
     let diff = diff_sources(
         &[("item.cpp", "int work() { return 1; }\n")],
         &[(

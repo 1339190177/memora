@@ -163,7 +163,7 @@ fn go_package(files: &Files, path: &Path, module: &str) -> Option<i64> {
     }
     matches.sort_unstable();
     matches.dedup();
-    (matches.len() == 1).then_some(matches[0]).or_else(|| {
+    unique_id(&matches).or_else(|| {
         // Same-package files share a directory; pick any other file in a unique matching dir.
         let mut dirs = std::collections::BTreeSet::new();
         for candidate in files.keys() {
@@ -210,7 +210,7 @@ fn java_type(files: &Files, module: &str, name: &str, ext: &str) -> Option<i64> 
         .collect::<Vec<_>>();
     matches.sort_unstable();
     matches.dedup();
-    (matches.len() == 1).then_some(matches[0])
+    unique_id(&matches)
 }
 
 fn include_file(files: &Files, path: &Path, module: &str) -> Option<i64> {
@@ -228,7 +228,15 @@ fn include_file(files: &Files, path: &Path, module: &str) -> Option<i64> {
         .collect::<Vec<_>>();
     matches.sort_unstable();
     matches.dedup();
-    (matches.len() == 1).then_some(matches[0])
+    unique_id(&matches)
+}
+
+fn unique_id(matches: &[i64]) -> Option<i64> {
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
 }
 
 fn binding(files: &Files, path: &Path, module: &str, name: &str) -> Option<Binding> {

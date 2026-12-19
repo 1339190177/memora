@@ -156,7 +156,7 @@ impl CodeIndex<'_> {
         }
         if report.dependents_count > 0 {
             factors.push(format!(
-                "{} graph-backed dependents (callers + importers + type consumers + implementors)",
+                "{} graph-backed dependents (callers + importers)",
                 report.dependents_count
             ));
         }

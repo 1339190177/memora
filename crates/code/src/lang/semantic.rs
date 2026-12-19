@@ -69,7 +69,6 @@ fn push_type(symbols: &mut [Symbol], index: usize, name: &str, line: usize) {
 fn walk_type_names(node: Node, src: &str, out: &mut Vec<(String, usize)>) {
     if let Some(name) = type_name(node, src) {
         out.push((name, line(node)));
-        return;
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -113,6 +112,7 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         Family::Java => matches!(
             node.kind(),
             "formal_parameter"
+                | "local_variable_declaration"
                 | "method_declaration"
                 | "constructor_declaration"
                 | "field_declaration"
@@ -332,7 +332,7 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
     } else {
         return;
     };
-    if is_call_target(node) {
+    if is_call_target(node) || is_assignment_lhs(node) {
         return;
     }
     if !ident_ok(name) {
@@ -352,6 +352,47 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
     {
         symbols[index].fields.insert(site);
     }
+}
+
+fn is_assignment_lhs(node: Node) -> bool {
+    let mut current = node;
+    for _ in 0..4 {
+        let Some(parent) = current.parent() else {
+            return false;
+        };
+        if matches!(
+            parent.kind(),
+            "assignment_expression"
+                | "assignment_statement"
+                | "assignment"
+                | "augmented_assignment"
+                | "augmented_assignment_expression"
+                | "compound_assignment_expr"
+                | "short_var_declaration"
+        ) {
+            return parent
+                .child_by_field_name("left")
+                .is_some_and(|left| contains_node(left, node));
+        }
+        if matches!(
+            parent.kind(),
+            "parenthesized_expression" | "expression_list" | "tuple_expression"
+        ) {
+            current = parent;
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
+fn contains_node(root: Node, target: Node) -> bool {
+    if root.id() == target.id() {
+        return true;
+    }
+    let mut cursor = root.walk();
+    root.named_children(&mut cursor)
+        .any(|child| contains_node(child, target))
 }
 
 fn is_call_target(node: Node) -> bool {
@@ -400,11 +441,21 @@ fn test_stem(name: &str) -> String {
     trimmed.trim_matches('_').to_owned()
 }
 
+fn test_token(name: &str) -> bool {
+    if name.starts_with("test_") || name.ends_with("_test") {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix("Test") {
+        return rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_uppercase() || c == '_');
+    }
+    if let Some(stem) = name.strip_suffix("Test") {
+        return stem.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+    }
+    false
+}
+
 pub fn is_test_name(family: Family, name: &str, node: Node, src: &str) -> bool {
-    let mut is_test = name.starts_with("test_")
-        || name.ends_with("_test")
-        || name.starts_with("Test")
-        || name.ends_with("Test");
+    let mut is_test = test_token(name);
     match family {
         Family::Rust => {
             let mut attr = node.prev_named_sibling();
