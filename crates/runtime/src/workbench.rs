@@ -660,8 +660,7 @@ impl Workbench {
             let engine = ContextEngine::new(&self.library.db, &project);
             let index = engine.code_index();
             let mut timer = memora_context::code::IndexTimer::start();
-            let english = index.search(&text, limit.max(12), false, &[])?;
-            let result = index.bilingual(first, english, limit)?;
+            let result = index.expand_bilingual(first, &text, limit)?;
             timer.lap("query.expand", result.hits.len());
             if std::time::Instant::now() > until {
                 return Ok(json!({"expanded":false}));

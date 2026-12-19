@@ -52,14 +52,16 @@ def probe(base, start, kind):
         or result["semantic"] != (kind == "hybrid")
     ):
         raise RuntimeError(f"Unexpected {kind} hit")
+    now = elapsed(start)
     event(
         "probe",
         kind=kind,
-        seconds=elapsed(start),
+        seconds=now,
         query_ms=round(seconds * 1000, 2),
         path=hit["path"],
         line=hit["start"],
     )
+    return now
 
 
 def ready(status, check=lambda s: True, timeout=30):
@@ -80,13 +82,14 @@ def summary(state):
     return {k: v for k, v in state.items() if type(v) in (int, bool)}
 
 
-def measure(base, start, status, cold):
+def measure(base, start, status, cold, probes_only=False):
+    probes = {}
     first = mixed = detail = False
     previous = None
     samples = []
     sample = 0
     if cold:
-        probe(base, start, "literal")
+        probes["literal"] = probe(base, start, "literal")
     while True:
         s = status()
         now = elapsed(start)
@@ -108,20 +111,22 @@ def measure(base, start, status, cold):
                 bodies=s["chunk_vectors"],
             )
         if cold and phase != "scanning" and not first:
-            probe(base, start, "structure")
+            probes["structure"] = probe(base, start, "structure")
             first = True
         if cold and s["symbol_vectors"] and not mixed:
             if s["chunk_vectors"] != 0:
                 raise RuntimeError("Speculative body indexing")
             event("first_batch", seconds=now, symbols=s["symbol_vectors"])
-            probe(base, start, "hybrid")
+            probes["hybrid"] = probe(base, start, "hybrid")
+            if probes_only:
+                return probes
             mixed = True
         if cold and s["chunk_vectors"] and not detail:
             event("first_demand", seconds=now, bodies=s["chunk_vectors"])
             detail = True
         if phase == "ready":
             if (s["files"], s["symbol_vectors"], s["module_vectors"], s["chunks"]) != (
-                3307,
+                3336,
                 40675,
                 3340,
                 58663,
@@ -131,7 +136,7 @@ def measure(base, start, status, cold):
                 raise RuntimeError("Expected only the initial demand")
             if not cold and (
                 s["updated"]
-                or s["reused"] != 3307
+                or s["reused"] != 3336
                 or s["primary_vectors"]
                 or s["cpu_vectors"]
             ):

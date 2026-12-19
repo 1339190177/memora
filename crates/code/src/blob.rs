@@ -113,8 +113,7 @@ impl Cache {
         ])? == 1
         {
             let row = db.last_insert_rowid();
-            db.prepare_cached("INSERT INTO code_positions(blob,postings) VALUES(?,?)")?
-                .execute(params![row, crate::trigram::build(parsed)])?;
+            crate::trigram::store(db, repository, row, parsed)?;
             return Ok(row);
         }
         Ok(db.query_row("SELECT id FROM code_blob WHERE repository=? AND version=? AND oid=? AND grammar=? AND digest=?",params![repository,version(),key.oid,key.grammar,key.digest],|r|r.get(0))?)
