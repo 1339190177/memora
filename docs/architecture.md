@@ -106,7 +106,7 @@ flowchart TD
 
 ### 代码图查询、语义 diff 与影响分析
 
-`memora-code` 在 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。语言覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++，提取器位于 `crates/code/src/lang`。SQLite 持久化 `CALLS`、`CONSTRUCTS`、`ASYNC_CALLS`、`IMPORTS`、`USES_TYPE`、`PARAM_TYPE`、`RETURNS_TYPE`、`IMPLEMENTS`、`EXTENDS`、`INHERITS`、`OVERRIDES`、`READS_FIELD`、`WRITES_FIELD`、`ACCESSES`、`DATA_FLOWS`、`HTTP_CALLS`、`HANDLES_ROUTE`、`EMITS`、`LISTENS_ON`、`HANDLES_TOOL`、`HANDLES_GRPC`、`HANDLES_GRAPHQL`、`HANDLES_TRPC`、`CONFIGURES`、`RESOURCE_DEPENDS_ON`、`FILE_CHANGES_WITH` 和 `TESTS`。参数和返回类型同时保留为 `USES_TYPE`，专用关系用于精确筛选。构造调用、显式 `await` 调用、直接参数转发、字面 HTTP/RPC 操作以及服务边界和事件模式只在明确的语法或字面模式证据下写入。关系提取、持久化、修订图和快照共用 `parse::relation_sites` 与关系注册表，避免工作树和提交视图漂移。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities`，原有 `memora code <query>` 检索保持不变。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff`、`code.snapshot`、`code.symbols`、`code.edges`、`code.health` 和 `code.capabilities`，不重复注册 `code.search`。`code.neighbors` 的 `relation` 接受上述关系名以及 `ALL`。
+`memora-code` 在 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。语言覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++，提取器位于 `crates/code/src/lang`。SQLite 持久化 `CALLS`、`CONSTRUCTS`、`ASYNC_CALLS`、`IMPORTS`、`USES_TYPE`、`PARAM_TYPE`、`RETURNS_TYPE`、`IMPLEMENTS`、`EXTENDS`、`INHERITS`、`OVERRIDES`、`READS_FIELD`、`WRITES_FIELD`、`ACCESSES`、`DATA_FLOWS`、`HTTP_CALLS`、`HANDLES_ROUTE`、`EMITS`、`LISTENS_ON`、`HANDLES_TOOL`、`HANDLES_GRPC`、`HANDLES_GRAPHQL`、`HANDLES_TRPC`、`CONFIGURES`、`RESOURCE_DEPENDS_ON`、`FILE_CHANGES_WITH` 和 `TESTS`。参数和返回类型同时保留为 `USES_TYPE`，专用关系用于精确筛选。构造调用、显式 `await` 调用、直接参数转发、字面 HTTP/RPC 操作以及服务边界和事件模式只在明确的语法或字面模式证据下写入。关系提取、持久化、修订图和快照共用 `parse::relation_sites` 与关系注册表，避免工作树和提交视图漂移。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities|history`，原有 `memora code <query>` 检索保持不变。`memora code history <symbol>` 读取实体到修订的反向索引，按提交返回 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。运行时还可附上同时段导入会话与已批准 Decision。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff`、`code.snapshot`、`code.symbols`、`code.edges`、`code.health`、`code.capabilities` 和 `code.history`，不重复注册 `code.search`。`code.neighbors` 的 `relation` 接受上述关系名以及 `ALL`。
 
 稳定 ID 采用 `compound-v1`，由路径、种类和限定名构成，行号不参与。语义 diff 识别 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。关系和变更带有 `extracted`、`inferred` 或 `ambiguous` 来源以及置信度。`dependents_count` 来自已解析的调用图，不是词法扫描。风险分为 `high`、`medium`、`low`，并列出可解释因素。评测入口是 `python3 scripts/eval_graph.py`。
 
@@ -245,7 +245,7 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 | audit | 提议、批准、拒绝、撤回、替代事件及执行者和记录时间 |
 | terms | FTS5 派生索引。清空后可以由正文重建 |
 
-`Kind` 分为 episodic、semantic、procedural、decision、preference、constraint。会话用有限关键词分类，原始文本仍需审核。相同项目、来源类别、正文与属性的提议按指纹复用 ID，多条证据独立保存。相近表达和不同条件不能靠字面去重解决。
+`Kind` 分为 episodic、semantic、procedural、decision、preference、constraint、closed_negative。`closed_negative` 记录已否决方案及重新考虑条件。会话用有限关键词分类，原始文本仍需审核。相同项目、来源类别、正文与属性的提议按指纹复用 ID，多条证据独立保存。相近表达和不同条件不能靠字面去重解决。记忆可绑定可选代码位点（路径、`stable_id`、符号名、`body_hash`、文件摘要）。`memory.recall` 与 `knowledge.recall` 只把位点漂移作为结构化提示返回，不改审核状态。`memora verify` 把证据锚点分成 `verified`、`stale`、`orphaned`、`unverifiable_here`，并做存储完整性核对后写入 audit。`memora hook pre-edit` 与 `memora hook post-failure` 只返回已批准记忆，空结果保持沉默，失败也以 0 退出。
 
 - 扫描或写入产生 pending。人可以拒绝、直接批准，或用 distill 写一个新的候选。审核发生在本机工作台或 CLI。
 - 一个主题表达一个可替代属性。已存在 active 值时，必须指向当前 ID。批准替代项的事务同时关闭旧项有效期并激活新项。审核旧提案时再次核对当前版本。无 topic 的自然语言冲突仍靠人判断。
@@ -260,7 +260,8 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 |---|---|---|
 | memory.list | limit | 已批准的当前记录，最多 50 条 |
 | memory.search | query、limit | 按 BM25 排序的当前记录 |
-| memory.recall | task，可选 budget、files、symbols | text、selected、over_budget、bytes |
+| memory.recall | task，可选 budget、files、symbols | text、selected、over_budget、bytes，以及可选 drift 提示 |
+| memory.verify | 无 | 四态核验计数、逐条结论与存储完整性 |
 | memory.explain | id | 当前记录及去重后的 Agent 标签，不返回源路径字段 |
 | memory.store | kind、content，可选 topic、valid_until | 新建或复用候选 |
 | memory.update | id、content | 保留原类型、主题和失效时间的修订候选 |

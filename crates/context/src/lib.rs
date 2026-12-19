@@ -9,7 +9,7 @@ pub mod session;
 use anyhow::{Result, ensure};
 pub use context::Context;
 use memora_memory::{Memory, State};
-pub use pack::{ContextPack, PackRequest};
+pub use pack::{ContextPack, MemoryProvenance, PackRequest};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::HashMap;

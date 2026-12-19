@@ -42,7 +42,11 @@ pub use workbench::{Command, Workbench};
 mod navigation_tests;
 
 mod context_pack;
+mod drift;
 mod handoff_ops;
+mod history;
+mod hook;
+mod verify;
 mod work_ops;
 
 use anyhow::Result;
@@ -52,7 +56,11 @@ use memora_memory::MemoryStore;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 
+pub use drift::{DriftHintView, KnowledgeDrift, RecallDrift};
 pub use handoff_ops::{ResumeContextPack, ResumePack, TransferReport};
+pub use history::EnrichedHistory;
+pub use hook::{HookOutput, read_stdin as read_hook_stdin};
+pub use verify::{IntegrityReport, MemoryVerdict, VerifyReport, VerifyState};
 
 /// Unified host entry for a project-bound memory store and context engine.
 ///
@@ -104,11 +112,32 @@ impl MemoraService {
     }
 
     pub fn context(&self, request: &ContextRequest, now: i64) -> Result<Context> {
-        self.engine().recall(request, now)
+        let mut context = self.engine().recall(request, now)?;
+        self.attach_recall_metadata(&mut context, request, "memory.recall", now)?;
+        Ok(context)
     }
 
     pub fn recall(&self, request: &ContextRequest, now: i64) -> Result<Context> {
         self.context(request, now)
+    }
+
+    fn attach_recall_metadata(
+        &self,
+        context: &mut Context,
+        request: &ContextRequest,
+        surface: &str,
+        now: i64,
+    ) -> Result<()> {
+        let drift = drift::memory_hints(self, &context.selected)?;
+        context.drift = drift
+            .into_iter()
+            .map(|item| serde_json::to_value(item).unwrap_or(serde_json::Value::Null))
+            .collect();
+        let head = hook::head_commit(self.project());
+        for id in &context.selected {
+            let _ = self.record_vitality(*id, surface, head.as_deref(), &request.task, now);
+        }
+        Ok(())
     }
 
     pub fn knowledge(&self) -> Result<KnowledgeStore<'_>> {
@@ -157,7 +186,80 @@ impl MemoraService {
     }
 
     pub fn context_pack(&self, request: &PackRequest, now: i64) -> Result<ContextPack> {
-        self.engine().context_pack(request, now)
+        let mut pack = self.engine().context_pack(request, now)?;
+        self.attach_pack_drift(&mut pack, now)?;
+        rebudget_pack(&mut pack)?;
+        let head = hook::head_commit(self.project());
+        for memory in &pack.memory_context {
+            let _ = self.record_vitality(
+                memory.id,
+                "knowledge.recall",
+                head.as_deref(),
+                &request.query,
+                now,
+            );
+        }
+        Ok(pack)
+    }
+
+    fn attach_pack_drift(&self, pack: &mut ContextPack, now: i64) -> Result<()> {
+        for memory in &mut pack.memory_context {
+            let hints = drift::memory_hints(self, &[memory.id])?;
+            if let Some(item) = hints.into_iter().next() {
+                memory.drift = item
+                    .hints
+                    .into_iter()
+                    .map(|hint| serde_json::to_value(hint).unwrap_or(serde_json::Value::Null))
+                    .collect();
+            }
+        }
+        let selected: std::collections::BTreeSet<_> = pack
+            .findings
+            .iter()
+            .chain(pack.domain_context.iter())
+            .map(|finding| finding.id.clone())
+            .collect();
+        let knowledge = drift::knowledge_hints(self, now)?;
+        pack.drift = knowledge
+            .into_iter()
+            .filter(|item| selected.contains(&item.id))
+            .map(|item| serde_json::to_value(item).unwrap_or(serde_json::Value::Null))
+            .collect();
+        Ok(())
+    }
+
+    pub fn verify_redacted(&self, actor: &str, now: i64) -> Result<VerifyReport> {
+        let mut report = verify::verify(self, actor, now)?;
+        for memory in &mut report.memories {
+            memory.reasons = memory
+                .reasons
+                .iter()
+                .map(|reason| redact_reason(reason))
+                .collect();
+        }
+        Ok(report)
+    }
+
+    pub fn bind_locus(&self, memory_id: i64, locus: &memora_memory::CodeLocus) -> Result<()> {
+        let mut filled = locus.clone();
+        drift::populate_locus(self, &mut filled)?;
+        self.store.bind_locus(memory_id, &filled)
+    }
+
+    pub fn verify(&self, actor: &str, now: i64) -> Result<VerifyReport> {
+        verify::verify(self, actor, now)
+    }
+
+    pub fn hook_pre_edit(&self, stdin: &str, now: i64) -> HookOutput {
+        hook::pre_edit(self, stdin, now)
+    }
+
+    pub fn hook_post_failure(&self, stdin: &str, now: i64) -> HookOutput {
+        hook::post_failure(self, stdin, now)
+    }
+
+    pub fn code_history(&self, symbol: &str, now: i64) -> Result<EnrichedHistory> {
+        history::symbol_history(self, symbol, now)
     }
 
     pub fn knowledge_expand(
@@ -271,6 +373,41 @@ impl MemoraService {
     #[cfg(feature = "code")]
     pub fn code_capabilities(&self) -> memora_context::code::Capabilities {
         self.engine().code_capabilities()
+    }
+}
+
+fn rebudget_pack(pack: &mut ContextPack) -> Result<()> {
+    let budget = pack.budget.limit_bytes;
+    let mut encoded = serde_json::to_vec(pack)?;
+    if encoded.len() <= budget {
+        pack.budget.used_bytes = encoded.len();
+        return Ok(());
+    }
+    pack.budget.truncated = true;
+    pack.coverage.budget_truncated = true;
+    while encoded.len() > budget && !pack.drift.is_empty() {
+        pack.drift.pop();
+        encoded = serde_json::to_vec(pack)?;
+    }
+    for index in 0..pack.memory_context.len() {
+        while encoded.len() > budget && !pack.memory_context[index].drift.is_empty() {
+            pack.memory_context[index].drift.pop();
+            encoded = serde_json::to_vec(pack)?;
+        }
+    }
+    pack.budget.used_bytes = encoded.len();
+    anyhow::ensure!(
+        pack.budget.used_bytes <= budget,
+        "context pack exceeds byte budget"
+    );
+    Ok(())
+}
+
+fn redact_reason(reason: &str) -> String {
+    if reason.contains('/') || reason.contains('\\') || reason.contains("source ") {
+        "source_check_failed".into()
+    } else {
+        reason.to_owned()
     }
 }
 

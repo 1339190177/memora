@@ -433,6 +433,23 @@ fn passed_verification_requires_execution_and_commit() -> Result<()> {
 }
 
 #[test]
+fn legacy_pack_digest_survives_pending_count_default() -> Result<()> {
+    let db = open_in_memory()?;
+    let store = WorkStore::new(&db, "/tmp/project")?;
+    let prepared = store.prepare(
+        "claude",
+        &request("Legacy digest", Some("legacy-digest")),
+        pack_for(10),
+        10,
+    )?;
+    let page = store.context(&prepared.handoff_id, Some("all"), None, None, 11)?;
+    assert!(!page.digest.is_empty());
+    let encoded = serde_json::to_value(&pack_for(10).coverage)?;
+    assert!(encoded.get("pending_unreviewed_count").is_none());
+    Ok(())
+}
+
+#[test]
 fn same_second_identical_requests_in_two_projects_are_isolated() -> Result<()> {
     let db = open_in_memory()?;
     let a = WorkStore::new(&db, "/tmp/a")?;

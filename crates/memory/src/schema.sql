@@ -67,3 +67,21 @@ CREATE TABLE IF NOT EXISTS auto_brief(
  dirty INTEGER NOT NULL DEFAULT 1, completed INTEGER, failure TEXT);
 CREATE TABLE IF NOT EXISTS model_autostart(
  role TEXT PRIMARY KEY REFERENCES local_weight(role) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS memory_locus(
+ memory_id INTEGER NOT NULL REFERENCES memory,
+ path TEXT NOT NULL,
+ stable_id TEXT NOT NULL DEFAULT '',
+ symbol_name TEXT NOT NULL DEFAULT '',
+ body_hash TEXT NOT NULL DEFAULT '',
+ file_digest TEXT NOT NULL DEFAULT '',
+ signature TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(memory_id, path, stable_id, symbol_name));
+CREATE INDEX IF NOT EXISTS memory_locus_path ON memory_locus(path);
+CREATE TABLE IF NOT EXISTS memory_vitality(
+ id INTEGER PRIMARY KEY,
+ memory_id INTEGER NOT NULL REFERENCES memory,
+ surface TEXT NOT NULL,
+ head_commit TEXT,
+ task_sha256 TEXT NOT NULL,
+ served_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS memory_vitality_memory ON memory_vitality(memory_id, served_at);

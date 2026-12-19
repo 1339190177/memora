@@ -7,6 +7,7 @@ use memora_handoff::{
     detect_branch, detect_head, empty_content, freshness_from_sources, inspect_workspace,
 };
 use memora_memory::{Kind, State};
+use rusqlite::OptionalExtension;
 use serde_json::json;
 use std::path::Path;
 
@@ -168,7 +169,7 @@ impl MemoraService {
                 locator: json!({"path": path}),
                 source_digest: file_digest(self.store.project(), path),
                 provenance: "declared".into(),
-                freshness: file_freshness(self.store.project(), path),
+                freshness: self.file_freshness_now(path),
                 relation: Some("explains".into()),
             });
         }
@@ -183,6 +184,7 @@ impl MemoraService {
             covered,
             missing,
             omitted_by_budget: Vec::new(),
+            pending_unreviewed_count: self.pending_unreviewed_count()?,
         };
         content.warnings = warnings.clone();
         content.revision = PackRevision {
@@ -229,16 +231,37 @@ impl MemoraService {
                 "blake3:{}",
                 blake3::hash(explained.memory.content.as_bytes()).to_hex()
             );
+            let provenance: Vec<_> = explained
+                .evidence
+                .iter()
+                .filter(|item| item.live)
+                .map(|item| {
+                    json!({
+                        "agent": item.agent,
+                        "path": item.path,
+                        "position": item.position,
+                        "role": item.role,
+                    })
+                })
+                .collect();
             items.push(json!({
                 "memory_id": id,
                 "kind": explained.memory.kind,
                 "summary": explained.memory.content,
                 "state": "approved",
                 "provenance": "approved",
+                "evidence_provenance": provenance,
             }));
+            let first = explained.evidence.iter().find(|item| item.live);
             evidence.push(EvidenceRef {
                 kind: "memory".into(),
-                locator: json!({"memory_id": id, "content_digest": digest}),
+                locator: json!({
+                    "memory_id": id,
+                    "content_digest": digest,
+                    "agent": first.map(|item| item.agent.clone()),
+                    "path": first.map(|item| item.path.clone()),
+                    "position": first.map(|item| item.position.clone()),
+                }),
                 source_digest: Some(digest),
                 provenance: "approved".into(),
                 freshness: "current".into(),
@@ -535,14 +558,67 @@ fn file_digest(project: &str, path: &str) -> Option<String> {
         .map(|bytes| format!("blake3:{}", blake3::hash(&bytes).to_hex()))
 }
 
-fn file_freshness(project: &str, path: &str) -> String {
-    if Path::new(project).join(path).exists() {
-        "current".into()
-    } else {
-        "unavailable".into()
+impl MemoraService {
+    fn pending_unreviewed_count(&self) -> Result<usize> {
+        let count: i64 = self.store.connection().query_row(
+            "SELECT count(*) FROM memory WHERE project=? AND state='pending'",
+            [self.store.project()],
+            |r| r.get(0),
+        )?;
+        Ok(count as usize)
     }
+
+    fn file_freshness_now(&self, path: &str) -> String {
+        let indexed = self.indexed_code_digest(path);
+        file_freshness_against(self.store.project(), path, indexed.as_deref())
+    }
+
+    fn indexed_code_digest(&self, path: &str) -> Option<String> {
+        if !table_exists(self.store.connection(), "code_file").ok()? {
+            return None;
+        }
+        self.store
+            .connection()
+            .query_row(
+                "SELECT digest FROM code_file WHERE project=? AND path=?",
+                rusqlite::params![self.store.project(), path],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+}
+
+fn file_freshness_against(project: &str, path: &str, recorded: Option<&str>) -> String {
+    let Some(live) = file_digest(project, path) else {
+        return "unavailable".into();
+    };
+    if let Some(expected) = recorded.filter(|value| !value.is_empty()) {
+        return if digest_matches(expected, &live) {
+            "current".into()
+        } else {
+            "stale".into()
+        };
+    }
+    "current".into()
+}
+
+fn digest_matches(expected: &str, live: &str) -> bool {
+    expected == live
+        || expected.trim_start_matches("blake3:") == live.trim_start_matches("blake3:")
+        || expected
+            .rsplit(':')
+            .next()
+            .is_some_and(|hex| live.ends_with(hex))
 }
 
 fn blake3_hex(value: &str) -> String {
     blake3::hash(value.as_bytes()).to_hex().to_string()
+}
+
+fn table_exists(db: &rusqlite::Connection, name: &str) -> Result<bool> {
+    Ok(db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1")?
+        .exists([name])?)
 }
