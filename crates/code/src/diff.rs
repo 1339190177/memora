@@ -235,10 +235,10 @@ fn compare_file<'a>(
             added.push(*new);
         }
     }
-    // Within-file rename: same kind and masked body hash, unique match.
+    // Within-file rename: same kind and masked body hash, unique in both directions.
     let mut used_added = HashSet::new();
     let mut still_removed = Vec::new();
-    for old in removed {
+    for old in &removed {
         let matches: Vec<_> = added
             .iter()
             .copied()
@@ -249,7 +249,17 @@ fn compare_file<'a>(
                     && new.name != old.name
             })
             .collect();
-        if matches.len() == 1 {
+        let reverse = matches.first().map_or(0, |new| {
+            removed
+                .iter()
+                .filter(|candidate| {
+                    candidate.kind == new.kind
+                        && candidate.body_hash == new.body_hash
+                        && candidate.name != new.name
+                })
+                .count()
+        });
+        if matches.len() == 1 && reverse == 1 {
             let new = matches[0];
             used_added.insert(new.id.as_str());
             let mut item = change("renamed", old, new, Provenance::Extracted, 0.96);
@@ -258,7 +268,7 @@ fn compare_file<'a>(
             item.name = display_name(new);
             changes.push(item);
         } else {
-            still_removed.push(old);
+            still_removed.push(*old);
         }
     }
     let still_added = added
@@ -301,7 +311,19 @@ fn reconcile_moves(
                     && new.body_hash == old.body_hash
             })
             .collect();
-        if matches.len() == 1 {
+        let reverse = matches.first().map_or(0, |new| {
+            removed
+                .iter()
+                .filter(|candidate| {
+                    !used_removed.contains(&candidate.id)
+                        && candidate.path != new.path
+                        && candidate.kind == new.kind
+                        && !candidate.body_hash.is_empty()
+                        && candidate.body_hash == new.body_hash
+                })
+                .count()
+        });
+        if matches.len() == 1 && reverse == 1 {
             let new = matches[0];
             used_added.insert(new.id.clone());
             used_removed.insert(old.id.clone());

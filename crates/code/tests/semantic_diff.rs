@@ -168,6 +168,27 @@ fn rust_fixture_suite_is_exact() -> Result<()> {
         "{moved_renamed:?}"
     );
 
+    let ambiguous_move = diff_sources(
+        &[
+            ("a.rs", "fn a() {\n    1;\n}\n"),
+            ("b.rs", "fn b() {\n    1;\n}\n"),
+            ("c.rs", "fn stay() {\n    2;\n}\n"),
+        ],
+        &[
+            ("a.rs", "fn gone_a() {\n    0;\n}\n"),
+            ("b.rs", "fn gone_b() {\n    3;\n}\n"),
+            ("c.rs", "fn stay() {\n    2;\n}\nfn c() {\n    1;\n}\n"),
+        ],
+    )?;
+    assert!(
+        ambiguous_move
+            .files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .all(|c| c.kind != "moved"),
+        "ambiguous identical bodies must not invent a move: {ambiguous_move:?}"
+    );
+
     let duplicate_methods = diff_sources(
         &[(
             "lib.rs",

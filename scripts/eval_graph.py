@@ -223,20 +223,21 @@ def main() -> int:
 
         focus_rev = git(ROOT, "rev-parse", "21905dd")
         parent = git(ROOT, "rev-parse", "21905dd~1")
-        cold_db = Path(folder) / "cold.sqlite3"
-        _, commit_cold_ms, code = cli(cold_db, work, "code", "commit", "21905dd")
+        commit_db = Path(folder) / "commit-cache.sqlite3"
+        diff_db = Path(folder) / "diff-cache.sqlite3"
+        _, commit_cold_ms, code = cli(commit_db, work, "code", "commit", "21905dd")
         if code != 0:
             report["errors"].append("cold commit 21905dd failed")
         _, diff_cold_ms, code = cli(
-            cold_db, work, "code", "diff", "--base", parent, "--head", "21905dd"
+            diff_db, work, "code", "diff", "--base", parent, "--head", "21905dd"
         )
         if code != 0:
             report["errors"].append("cold diff 21905dd failed")
-        _, commit_warm_ms, code = cli(cold_db, work, "code", "commit", "21905dd")
+        _, commit_warm_ms, code = cli(commit_db, work, "code", "commit", "21905dd")
         if code != 0:
             report["errors"].append("warm commit 21905dd failed")
         _, diff_warm_ms, code = cli(
-            cold_db, work, "code", "diff", "--base", parent, "--head", "21905dd"
+            diff_db, work, "code", "diff", "--base", parent, "--head", "21905dd"
         )
         if code != 0:
             report["errors"].append("warm diff 21905dd failed")
