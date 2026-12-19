@@ -459,6 +459,26 @@ impl CodeIndex<'_> {
         Ok(())
     }
 
+    /// A bare, unambiguous definition already outranks dense candidates.
+    /// Never decide visibility here. The ordinary lexical path still checks
+    /// Git, digests, imports and neighbors before we accept its first hit.
+    #[cfg(feature = "local-model")]
+    fn unique_definition(&self, task: &str) -> Result<Option<String>> {
+        if !literal::identifier(task) || !self.has_index()? {
+            return Ok(None);
+        }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT f.path FROM code_symbol s CROSS JOIN code_file f ON f.id=s.file
+             WHERE s.name=?1 AND f.project=?2 LIMIT 2",
+        )?;
+        let mut rows = stmt.query(params![task, self.project])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let path: String = row.get(0)?;
+        Ok((!generated(&path) && rows.next()?.is_none()).then_some(path))
+    }
+
     pub fn search(
         &self,
         task: &str,
@@ -471,6 +491,20 @@ impl CodeIndex<'_> {
             !task.is_empty() && task.len() <= 4096 && (1..=50).contains(&limit),
             "expected a query (1..4096 bytes) and limit 1..50"
         );
+        #[cfg(feature = "local-model")]
+        if semantic
+            && hints.is_empty()
+            && !self.modules
+            && !self.refine
+            && let Some(path) = self.unique_definition(task)?
+        {
+            let lexical = self.search_inner(task, limit, false, hints, None, None)?;
+            if lexical.hits.first().is_some_and(|hit| {
+                hit.location.path == path && hit.location.name.rsplit("::").next() == Some(task)
+            }) {
+                return Ok(lexical);
+            }
+        }
         // Overlap only the query embedding with Git and full-text retrieval.
         // SQLite stays on the caller, and all results still pass live checks.
         #[cfg(feature = "local-model")]

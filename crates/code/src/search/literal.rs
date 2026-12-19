@@ -4,6 +4,36 @@ use super::{Hit, Location, Results};
 use anyhow::{Result, ensure};
 use std::{path::Path, thread};
 
+pub(super) fn identifier(task: &str) -> bool {
+    task.len() <= 180
+        && task.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && task.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+// Enhance only the winning line, without publishing a partial index or
+// pretending that callers and callees have already been resolved.
+fn preview(root: &Path, hit: &mut Hit) -> Result<()> {
+    let path = &hit.location.path;
+    let Some(language) = crate::parse::grammar(Path::new(path)) else {
+        return Ok(());
+    };
+    let Some(src) = crate::read(root, path)? else {
+        return Ok(());
+    };
+    if let Some(symbol) = crate::parse::extract(language, &src)?
+        .0
+        .into_iter()
+        .find(|s| s.name == hit.location.name && s.start == hit.location.start)
+        && let Some(chunk) = symbol.chunks.into_iter().next()
+    {
+        hit.snippet = chunk.body;
+        hit.snippet_start = chunk.first;
+        hit.snippet_end = chunk.last;
+        hit.location.end = symbol.end;
+    }
+    Ok(())
+}
+
 pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) -> Result<Results> {
     ensure!(
         !paths.is_empty(),
@@ -80,7 +110,7 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
         Ok(all)
     })?;
     lines.sort_unstable_by_key(|(key, _)| *key);
-    let hits = lines
+    let mut hits: Vec<Hit> = lines
         .into_iter()
         .take(limit)
         .map(|((_, _, path, n), snippet)| Hit {
@@ -110,6 +140,11 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
             references: vec![],
         })
         .collect();
+    if identifier(task)
+        && let Some(first) = hits.first_mut()
+    {
+        preview(root, first)?;
+    }
     Ok(Results {
         hits,
         literal_only: true,

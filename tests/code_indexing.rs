@@ -681,7 +681,12 @@ fn cached_matrix_applies_new_bodies_and_forgets_rebound_projects() -> Result<()>
         })
         .collect::<Vec<u8>>();
     sql.execute("UPDATE code_vector SET vector=? WHERE id IN (SELECT input FROM code_ref WHERE symbol IS NOT NULL)",[weak])?;
-    let lookup = || index.search("calculate", 1, true, &[]);
+    // Bare unique names need no embedding or on-demand body. A behavior
+    // question must still exercise the matrix, including invalidation.
+    let exact = index.search("calculate", 1, true, &[])?;
+    assert!(!exact.semantic && !exact.offline);
+    assert_eq!(exact.hits[0].location.name, "calculate");
+    let lookup = || index.search("calculate value", 1, true, &[]);
     assert!(!index.search("ghp_probe", 1, true, &[])?.semantic);
     assert_eq!(lookup()?.hits[0].similarity, Some(0.5));
     queue.poll_requests()?;
@@ -930,5 +935,28 @@ fn repeated_calls_on_one_line_share_a_single_graph_site() -> Result<()> {
         )?,
         1
     );
+    Ok(())
+}
+
+#[test]
+fn cold_identifier_preview_is_bounded_redacted_and_not_a_graph_hit() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("item.rs"),
+        "pub struct Record {\n pub app: String,\n pub panel: String,\n // ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n}\nfn unrelated() {}",
+    )?;
+    git(&root, &["add", "item.rs"]);
+    let center = Center::open(":memory:", &root)?;
+    let result = center
+        .engine()
+        .code_index()
+        .search("Record", 1, true, &[])?;
+    let hit = &result.hits[0];
+    assert!(result.literal_only);
+    assert_eq!((hit.snippet_start, hit.snippet_end), (1, 5));
+    assert!(hit.snippet.contains("pub panel"));
+    assert!(!hit.snippet.contains("ghp_") && !hit.snippet.contains("unrelated"));
     Ok(())
 }
