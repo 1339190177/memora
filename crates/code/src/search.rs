@@ -865,6 +865,9 @@ impl CodeIndex<'_> {
                 && matches!(intent, Intent::General | Intent::Implementation)
             {
                 self.pair_declaration(&mut ranked, &mut scores, &mut verified)?;
+                if limit >= 4 {
+                    self.related_implementation(task, &mut ranked, &mut scores, &mut verified)?;
+                }
             }
             recall::reserve_files(&mut ranked, &scores, limit);
         }
