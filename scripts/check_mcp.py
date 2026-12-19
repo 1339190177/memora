@@ -71,7 +71,7 @@ def run(binary, root, server=None):
                  203, expect_unknown=True)
         assert "knowledge.build" in discover("build knowledge")
         names = set()
-        for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "checkpoint."):
+        for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint."):
             names.update(discover(prefix))
         expanded = send("tools/list", {}, 202)["tools"]
         assert names == {t["name"] for t in expanded
