@@ -126,19 +126,23 @@ fn verify_memory(service: &MemoraService, id: i64, now: i64) -> Result<MemoryVer
         });
     }
 
-    let mut saw_local = false;
+    let mut saw_verified = false;
     let mut stale = false;
+    let mut orphaned = false;
     let mut unverifiable = false;
     for evidence in &explained.evidence {
-        match check_evidence(service, evidence, &explained.memory.content)? {
-            EvidenceCheck::Verified => saw_local = true,
+        if !evidence.live {
+            continue;
+        }
+        let owner_content = evidence_owner_content(service, id, evidence, now)?;
+        match check_evidence(evidence, &owner_content)? {
+            EvidenceCheck::Verified => saw_verified = true,
             EvidenceCheck::Stale(reason) => {
-                saw_local = true;
                 stale = true;
                 reasons.push(reason);
             }
             EvidenceCheck::Orphaned(reason) => {
-                stale = true;
+                orphaned = true;
                 reasons.push(reason);
             }
             EvidenceCheck::Unverifiable(reason) => {
@@ -162,32 +166,70 @@ fn verify_memory(service: &MemoraService, id: i64, now: i64) -> Result<MemoryVer
                 reasons,
             });
         }
-        let state = service.explain(*observation, now)?.memory.state;
-        if !matches!(state, State::Active | State::Pending) {
+        let observed = service.explain(*observation, now)?;
+        if !observed.evidence.iter().any(|e| e.live) {
+            orphaned = true;
+            reasons.push(format!("support {observation} has no live evidence"));
+        }
+        if !matches!(observed.memory.state, State::Active | State::Pending) {
             stale = true;
-            reasons.push(format!("support {observation} is {state:?}"));
+            reasons.push(format!(
+                "support {observation} is {:?}",
+                observed.memory.state
+            ));
         }
     }
 
     for locus in service.loci(id)? {
         let hint = detect_locus(service, &locus)?;
-        if hint.kind != "current" {
+        if hint.kind == "file_missing" || hint.kind == "symbol_deleted" {
+            orphaned = true;
+            reasons.push(format!("locus {} {}", locus.path, hint.kind));
+        } else if hint.kind != "current" {
             stale = true;
             reasons.push(format!("locus {} {}", locus.path, hint.kind));
         } else {
-            saw_local = true;
+            saw_verified = true;
         }
     }
 
-    let state = if stale {
+    let state = if orphaned && !saw_verified {
+        VerifyState::Orphaned
+    } else if stale || (orphaned && saw_verified) {
         VerifyState::Stale
-    } else if saw_local {
+    } else if saw_verified {
         VerifyState::Verified
-    } else {
-        let _ = unverifiable;
+    } else if unverifiable {
         VerifyState::UnverifiableHere
+    } else {
+        VerifyState::Orphaned
     };
     Ok(MemoryVerdict { id, state, reasons })
+}
+
+fn evidence_owner_content(
+    service: &MemoraService,
+    memory_id: i64,
+    evidence: &Evidence,
+    now: i64,
+) -> Result<String> {
+    let owner: Option<i64> = service
+        .connection()
+        .query_row(
+            "SELECT memory_id FROM evidence
+             WHERE agent=? AND path=? AND position=? AND hash=?
+             LIMIT 1",
+            rusqlite::params![
+                evidence.agent,
+                evidence.path,
+                evidence.position,
+                evidence.hash
+            ],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let owner = owner.unwrap_or(memory_id);
+    Ok(service.explain(owner, now)?.memory.content)
 }
 
 enum EvidenceCheck {
@@ -197,11 +239,7 @@ enum EvidenceCheck {
     Unverifiable(String),
 }
 
-fn check_evidence(
-    _service: &MemoraService,
-    evidence: &Evidence,
-    content: &str,
-) -> Result<EvidenceCheck> {
+fn check_evidence(evidence: &Evidence, content: &str) -> Result<EvidenceCheck> {
     if evidence.path == "proposal" {
         let digest = blake3::hash(content.as_bytes()).to_hex().to_string();
         if digest == evidence.hash {
@@ -213,47 +251,61 @@ fn check_evidence(
     }
     let path = Path::new(&evidence.path);
     if !path.exists() {
-        if evidence.live {
-            return Ok(EvidenceCheck::Orphaned(format!(
-                "source {} is missing",
-                evidence.path
-            )));
-        }
-        return Ok(EvidenceCheck::Stale(format!(
-            "source {} is offline",
+        return Ok(EvidenceCheck::Orphaned(format!(
+            "source {} is missing",
             evidence.path
         )));
     }
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return Ok(EvidenceCheck::Unverifiable(format!(
-                "source {} is not readable here",
-                evidence.path
-            )));
+    match memora_memory::extract_evidence_text(&evidence.agent, path, &evidence.position) {
+        Ok(Some(text)) => {
+            let digest = blake3::hash(text.trim().as_bytes()).to_hex().to_string();
+            let raw = blake3::hash(text.as_bytes()).to_hex().to_string();
+            if digest == evidence.hash || raw == evidence.hash {
+                Ok(EvidenceCheck::Verified)
+            } else {
+                Ok(EvidenceCheck::Stale(format!(
+                    "extracted record hash drifted for {}",
+                    evidence.path
+                )))
+            }
         }
-    };
-    if let Ok(text) = std::str::from_utf8(&bytes) {
-        let extracted = blake3::hash(content.as_bytes()).to_hex().to_string();
-        if extracted == evidence.hash && text.contains(content) {
-            return Ok(EvidenceCheck::Verified);
+        Ok(None) => {
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return Ok(EvidenceCheck::Unverifiable(format!(
+                        "source {} is not readable here",
+                        evidence.path
+                    )));
+                }
+            };
+            if path.extension().is_some_and(|ext| ext == "zst") {
+                return Ok(EvidenceCheck::Unverifiable(format!(
+                    "could not re-extract compressed source {}",
+                    evidence.path
+                )));
+            }
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                let digest = blake3::hash(content.as_bytes()).to_hex().to_string();
+                if digest == evidence.hash && text.contains(content) {
+                    return Ok(EvidenceCheck::Verified);
+                }
+                Ok(EvidenceCheck::Stale(format!(
+                    "content hash drifted for {}",
+                    evidence.path
+                )))
+            } else {
+                Ok(EvidenceCheck::Unverifiable(format!(
+                    "source {} is not UTF-8",
+                    evidence.path
+                )))
+            }
         }
-        if text.contains(content) {
-            return Ok(EvidenceCheck::Verified);
-        }
-        let file_hash = blake3::hash(&bytes).to_hex().to_string();
-        if file_hash == evidence.hash {
-            return Ok(EvidenceCheck::Verified);
-        }
-        return Ok(EvidenceCheck::Stale(format!(
-            "content hash drifted for {}",
+        Err(_) => Ok(EvidenceCheck::Unverifiable(format!(
+            "source {} could not be re-extracted here",
             evidence.path
-        )));
+        ))),
     }
-    Ok(EvidenceCheck::Unverifiable(format!(
-        "source {} is not UTF-8",
-        evidence.path
-    )))
 }
 
 fn integrity(service: &MemoraService) -> Result<IntegrityReport> {

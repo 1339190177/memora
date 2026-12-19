@@ -15,7 +15,8 @@ pub struct VitalityReceipt {
 }
 
 pub fn task_sha256(task: &str) -> String {
-    blake3::hash(task.as_bytes()).to_hex().to_string()
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(task.as_bytes()))
 }
 
 pub fn record(

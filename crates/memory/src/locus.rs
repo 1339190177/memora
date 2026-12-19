@@ -2,6 +2,7 @@
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeLocus {
@@ -24,6 +25,12 @@ impl CodeLocus {
         ensure!(
             !self.path.contains('\0') && !self.path.starts_with('/'),
             "locus path must be project-relative"
+        );
+        ensure!(
+            Path::new(self.path.trim())
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+            "locus path must not contain parent segments"
         );
         Ok(())
     }
@@ -116,6 +123,30 @@ mod tests {
             store.connection(),
             "secret task text"
         )?);
+        assert_eq!(crate::vitality::task_sha256("secret task text").len(), 64);
+        assert_ne!(
+            crate::vitality::task_sha256("secret task text"),
+            blake3::hash(b"secret task text").to_hex().to_string()
+        );
+        assert!(
+            store
+                .bind_locus(
+                    id,
+                    &CodeLocus {
+                        path: "../escape.rs".into(),
+                        ..CodeLocus::default()
+                    }
+                )
+                .is_err()
+        );
         Ok(())
+    }
+
+    #[test]
+    fn closed_negative_infer_beats_constraint() {
+        assert_eq!(
+            Kind::infer("Do not retry the old mutex"),
+            Kind::ClosedNegative
+        );
     }
 }

@@ -4,7 +4,7 @@ pub mod domain;
 mod locus;
 pub mod store;
 mod vitality;
-pub use collect::{Inventory, Scan, Source};
+pub use collect::{Inventory, Scan, Source, extract_evidence_text};
 pub use domain::*;
 pub use locus::CodeLocus;
 pub use store::MemoryStore;

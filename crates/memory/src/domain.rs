@@ -18,6 +18,16 @@ impl Kind {
         let t = text.to_lowercase();
         for (kind, clues) in [
             (
+                Self::ClosedNegative,
+                &[
+                    "do not retry",
+                    "rejected approach",
+                    "closed negative",
+                    "不再尝试",
+                    "已否决",
+                ][..],
+            ),
+            (
                 Self::Constraint,
                 &["must not", "do not ", "禁止", "不允许", "必须"][..],
             ),
@@ -29,16 +39,6 @@ impl Kind {
             (
                 Self::Procedural,
                 &["how to ", "cargo test", "go test", "步骤", "运行测试"],
-            ),
-            (
-                Self::ClosedNegative,
-                &[
-                    "do not retry",
-                    "rejected approach",
-                    "closed negative",
-                    "不再尝试",
-                    "已否决",
-                ],
             ),
         ] {
             if clues.iter().any(|s| t.contains(s)) {

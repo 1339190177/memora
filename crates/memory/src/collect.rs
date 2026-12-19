@@ -64,6 +64,92 @@ fn reader(path: &Path) -> Result<Box<dyn BufRead>> {
         Ok(Box::new(BufReader::new(f)))
     }
 }
+
+/// Re-read one imported source record by agent, path and stored position.
+/// JSONL offsets are decompressed when the path ends in `.zst`.
+pub fn extract_evidence_text(agent: &str, path: &Path, position: &str) -> Result<Option<String>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    if agent == "opencode" || path.extension().is_some_and(|ext| ext == "db") {
+        return extract_opencode(path, position);
+    }
+    let mut bytes = Vec::new();
+    reader(path)?.read_to_end(&mut bytes)?;
+    if let Some(offset) = position.strip_prefix("byte:") {
+        let offset: usize = offset.parse().unwrap_or(usize::MAX);
+        if offset >= bytes.len() {
+            return Ok(None);
+        }
+        let line = bytes[offset..]
+            .split_inclusive(|b| *b == b'\n')
+            .next()
+            .unwrap_or(&bytes[offset..]);
+        let row: Value = match serde_json::from_slice(line) {
+            Ok(row) => row,
+            Err(_) => return Ok(None),
+        };
+        let mut cwd = None;
+        if let Some(record) = message(agent, &row, &mut cwd, "", offset) {
+            return Ok(Some(record.text));
+        }
+        return Ok(extract_json_text(agent, &row));
+    }
+    if let Some(line_no) = position.strip_prefix("line:") {
+        let line_no: usize = line_no.parse().unwrap_or(0);
+        let text = std::str::from_utf8(&bytes)?;
+        if let Some(line) = text.lines().nth(line_no.saturating_sub(1)) {
+            return Ok(Some(line.trim_start_matches("- ").to_owned()));
+        }
+        return Ok(None);
+    }
+    Ok(None)
+}
+
+fn extract_json_text(agent: &str, row: &Value) -> Option<String> {
+    let body = match agent {
+        "codex" => &row["payload"],
+        "pi" | "claude" | "qoder" | "cursor" => row.get("message").unwrap_or(row),
+        _ => row,
+    };
+    let content = body.get("content").or_else(|| row.get("content"))?;
+    let text = match content.as_str() {
+        Some(s) => s.to_string(),
+        None => content
+            .as_array()?
+            .iter()
+            .filter(|b| {
+                matches!(
+                    b["type"].as_str(),
+                    Some("text" | "input_text" | "output_text")
+                )
+            })
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn extract_opencode(path: &Path, position: &str) -> Result<Option<String>> {
+    let Some((session, part)) = position.split_once(':') else {
+        return Ok(None);
+    };
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    Ok(db
+        .query_row(
+            "SELECT json_extract(p.data,'$.text') FROM part p
+             WHERE p.session_id=? AND p.id=?",
+            params![session, part],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
 impl Inventory {
     fn add(&mut self, agent: &str, path: PathBuf, format: Format) {
         if path.is_file() && !path.is_symlink() {

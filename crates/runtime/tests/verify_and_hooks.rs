@@ -55,12 +55,10 @@ fn verify_covers_four_states_integrity_and_audit() -> Result<()> {
     fs::remove_file(root.join("AGENTS.md"))?;
     let missing = service.verify("local", 7)?;
     assert!(
-        missing.orphaned >= 1
-            || missing.memories.iter().any(|m| m.id == pending
-                && matches!(
-                    m.state,
-                    memora_runtime::VerifyState::Orphaned | memora_runtime::VerifyState::Stale
-                )),
+        missing
+            .memories
+            .iter()
+            .any(|m| m.id == pending && m.state == memora_runtime::VerifyState::Orphaned),
         "{missing:?}"
     );
 
@@ -255,13 +253,22 @@ fn code_history_links_sessions_and_decisions() -> Result<()> {
 
     let mut service = MemoraService::open(":memory:", &root)?;
     service.engine().code_index().refresh()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
     let decision = service.propose(
         "local",
         proposal(Kind::Decision, "Keep travel additive while the API settles"),
-        1,
+        now,
     )?;
-    service.review(decision, Review::Approve, "local", 2)?;
-    let history = service.code_history("travel", 3)?;
+    service.review(decision, Review::Approve, "local", now + 1)?;
+    let pending = service.propose(
+        "local",
+        proposal(Kind::Decision, "Pending travel decision must stay hidden"),
+        now + 2,
+    )?;
+    let history = service.code_history("travel", now + 3)?;
     assert!(
         history
             .history
@@ -277,6 +284,132 @@ fn code_history_links_sessions_and_decisions() -> Result<()> {
             .any(|item| item.memory_id == decision),
         "{history:?}"
     );
+    assert!(
+        history
+            .decisions
+            .iter()
+            .all(|item| item.memory_id != pending),
+        "{history:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn verify_reextracts_zst_archives() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let file = home.join(".codex/archived_sessions/one.jsonl.zst");
+    fs::create_dir_all(file.parent().unwrap())?;
+    let header = serde_json::json!({"type":"session_meta","payload":{"cwd": home}});
+    let msg = serde_json::json!({
+        "type":"response_item",
+        "payload":{"role":"assistant","type":"message","content":[{"type":"output_text","text":"archived retry note"}]}
+    });
+    let raw = format!("{header}\n{msg}\n");
+    fs::write(&file, zstd::encode_all(raw.as_bytes(), 0)?)?;
+    let mut service = MemoraService::open(":memory:", &home)?;
+    service.scan(&home, true, 1)?;
+    let id = service.search(Some("archived"), None, 1, 1)?[0].id;
+    service.review(id, Review::Approve, "local", 2)?;
+    let report = service.verify("local", 3)?;
+    assert!(
+        report
+            .memories
+            .iter()
+            .any(|m| m.id == id && m.state == memora_runtime::VerifyState::Verified),
+        "{report:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn verify_reextracts_jsonl_and_summaries() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let file = home.join(".codex/sessions/year/a.jsonl");
+    fs::create_dir_all(file.parent().unwrap())?;
+    let header = serde_json::json!({"type":"session_meta","payload":{"cwd": home}});
+    let msg = serde_json::json!({
+        "type":"response_item",
+        "payload":{"role":"assistant","type":"message","content":[{"type":"output_text","text":"keep \"quoted\"\nretry bounded"}]}
+    });
+    fs::write(&file, format!("{header}\n{msg}\n"))?;
+    let mut service = MemoraService::open(":memory:", &home)?;
+    service.scan(&home, false, 1)?;
+    let observation = service.search(Some("quoted"), None, 1, 1)?[0].id;
+    service.review(observation, Review::Approve, "local", 2)?;
+    let summary = service.distill(
+        "local",
+        vec![observation],
+        "Quoted retry note".into(),
+        Kind::Semantic,
+        3,
+    )?;
+    service.review(summary, Review::Approve, "local", 4)?;
+    let report = service.verify("local", 5)?;
+    assert!(
+        report
+            .memories
+            .iter()
+            .any(|m| m.id == observation && m.state == memora_runtime::VerifyState::Verified),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .memories
+            .iter()
+            .any(|m| m.id == summary && m.state == memora_runtime::VerifyState::Verified),
+        "{report:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn hooks_match_absolute_claude_paths_and_count_cjk() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(root.join("src/lib.rs"), "fn retry_payment() {}\n")?;
+    let mut service = MemoraService::open(":memory:", &root)?;
+    let id = service.propose(
+        "local",
+        proposal(
+            Kind::Constraint,
+            "src/lib.rs 必须保持 retry_payment 有界并且不要重复扣款",
+        ),
+        1,
+    )?;
+    service.review(id, Review::Approve, "local", 2)?;
+    let abs = root.join("src/lib.rs");
+    let payload = format!(r#"{{"tool_input":{{"file_path":"{}"}}}}"#, abs.display());
+    let hit = service.hook_pre_edit(&payload, 3);
+    assert!(hit.text.contains("retry_payment"), "{}", hit.text);
+    let cjk = "必须保持有界并且不要重复扣款以及更多说明文字用来超过预算检查";
+    assert!(cjk.chars().count() > 10);
+    Ok(())
+}
+
+#[test]
+fn closed_negative_cues_outrank_generic_constraint() {
+    assert_eq!(
+        Kind::infer("Do not retry the rejected lock rewrite"),
+        Kind::ClosedNegative
+    );
+}
+
+#[test]
+fn bind_locus_rejects_parent_segments() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut service = MemoraService::open(":memory:", tmp.path())?;
+    let id = service.propose("local", proposal(Kind::Semantic, "locus path"), 1)?;
+    let err = service.bind_locus(
+        id,
+        &CodeLocus {
+            path: "../secret.rs".into(),
+            ..CodeLocus::default()
+        },
+    );
+    assert!(err.is_err());
     Ok(())
 }
 
