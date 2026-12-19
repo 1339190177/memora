@@ -13,6 +13,7 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -96,12 +97,14 @@ struct DiffQuery {
 #[serde(deny_unknown_fields)]
 struct SnapshotQuery {
     revision: Option<String>,
+    profile: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SymbolsQuery {
     file: Option<String>,
     revision: Option<String>,
+    profile: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +113,16 @@ struct EdgesQuery {
     to: Option<String>,
     relation: Option<String>,
     revision: Option<String>,
+    profile: Option<String>,
+}
+
+fn parse_profile(
+    value: Option<&str>,
+) -> std::result::Result<memora_context::code::IndexProfile, String> {
+    value
+        .map(memora_context::code::IndexProfile::from_str)
+        .transpose()
+        .map(|profile| profile.unwrap_or_default())
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -637,42 +650,51 @@ impl Server {
 
     #[tool(
         name = "code.snapshot",
-        description = "Export the working-tree graph as NDJSON records."
+        description = "Export the working-tree or committed graph as NDJSON records. profile accepts full, fast, or syntax-only."
     )]
     fn code_snapshot(&self, Parameters(p): Parameters<SnapshotQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
+        let profile = parse_profile(p.profile.as_deref())?;
         self.call(|db| match p.revision.as_deref() {
-            Some(revision) => db.code_snapshot_head(revision),
-            None => db.code_snapshot(),
+            Some(revision) => db.code_snapshot_head_profile(revision, profile),
+            None => db.code_snapshot_profile(profile),
         })
     }
 
     #[tool(
         name = "code.symbols",
-        description = "Export working-tree symbol records as NDJSON."
+        description = "Export working-tree or committed symbol records as NDJSON. profile accepts full, fast, or syntax-only."
     )]
     fn code_symbols(&self, Parameters(p): Parameters<SymbolsQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
+        let profile = parse_profile(p.profile.as_deref())?;
         self.call(|db| match p.revision.as_deref() {
-            Some(revision) => db.code_symbols_head(revision, p.file.as_deref()),
-            None => db.code_symbols(p.file.as_deref()),
+            Some(revision) => db.code_symbols_head_profile(revision, p.file.as_deref(), profile),
+            None => db.code_symbols_profile(p.file.as_deref(), profile),
         })
     }
 
     #[tool(
         name = "code.edges",
-        description = "Export working-tree relation records as NDJSON, optionally filtered by from, to, or relation."
+        description = "Export working-tree or committed relation records as NDJSON, optionally filtered by from, to, relation, and profile."
     )]
     fn code_edges(&self, Parameters(p): Parameters<EdgesQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
+        let profile = parse_profile(p.profile.as_deref())?;
         self.call(|db| match p.revision.as_deref() {
-            Some(revision) => db.code_edges_head(
+            Some(revision) => db.code_edges_head_profile(
                 revision,
                 p.from.as_deref(),
                 p.to.as_deref(),
                 p.relation.as_deref(),
+                profile,
             ),
-            None => db.code_edges(p.from.as_deref(), p.to.as_deref(), p.relation.as_deref()),
+            None => db.code_edges_profile(
+                p.from.as_deref(),
+                p.to.as_deref(),
+                p.relation.as_deref(),
+                profile,
+            ),
         })
     }
 

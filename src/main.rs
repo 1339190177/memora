@@ -67,6 +67,24 @@ enum RerankMode {
     Jev,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ProfileArg {
+    Full,
+    Fast,
+    #[value(name = "syntax-only")]
+    SyntaxOnly,
+}
+
+impl From<ProfileArg> for memora::code::IndexProfile {
+    fn from(value: ProfileArg) -> Self {
+        match value {
+            ProfileArg::Full => Self::Full,
+            ProfileArg::Fast => Self::Fast,
+            ProfileArg::SyntaxOnly => Self::SyntaxOnly,
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(
     version,
@@ -142,6 +160,8 @@ enum CodeGraph {
         /// Read a committed Git revision instead of the working tree.
         #[arg(long)]
         head: Option<String>,
+        #[arg(long, value_enum, default_value = "full")]
+        profile: ProfileArg,
     },
     /// Export symbol records as NDJSON.
     Symbols {
@@ -150,6 +170,8 @@ enum CodeGraph {
         /// Read a committed Git revision instead of the working tree.
         #[arg(long)]
         head: Option<String>,
+        #[arg(long, value_enum, default_value = "full")]
+        profile: ProfileArg,
     },
     /// Export relation records as NDJSON.
     Edges {
@@ -162,6 +184,8 @@ enum CodeGraph {
         /// Read a committed Git revision instead of the working tree.
         #[arg(long)]
         head: Option<String>,
+        #[arg(long, value_enum, default_value = "full")]
+        profile: ProfileArg,
     },
     /// Report working-tree index coverage.
     Health,
@@ -826,20 +850,30 @@ fn main() -> Result<()> {
                     }
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
-                    CodeGraph::Snapshot { head } => {
+                    CodeGraph::Snapshot { head, profile } => {
+                        let profile = profile.into();
                         let snapshot = match head {
-                            Some(revision) => service.code_snapshot_head(&revision)?,
-                            None => service.code_snapshot()?,
+                            Some(revision) => {
+                                service.code_snapshot_head_profile(&revision, profile)?
+                            }
+                            None => service.code_snapshot_profile(profile)?,
                         };
                         print!("{snapshot}");
                         Ok(())
                     }
-                    CodeGraph::Symbols { file, head } => {
+                    CodeGraph::Symbols {
+                        file,
+                        head,
+                        profile,
+                    } => {
+                        let profile = profile.into();
                         let symbols = match head {
-                            Some(revision) => {
-                                service.code_symbols_head(&revision, file.as_deref())?
-                            }
-                            None => service.code_symbols(file.as_deref())?,
+                            Some(revision) => service.code_symbols_head_profile(
+                                &revision,
+                                file.as_deref(),
+                                profile,
+                            )?,
+                            None => service.code_symbols_profile(file.as_deref(), profile)?,
                         };
                         print!("{symbols}");
                         Ok(())
@@ -849,18 +883,22 @@ fn main() -> Result<()> {
                         to,
                         relation,
                         head,
+                        profile,
                     } => {
+                        let profile = profile.into();
                         let edges = match head {
-                            Some(revision) => service.code_edges_head(
+                            Some(revision) => service.code_edges_head_profile(
                                 &revision,
                                 from.as_deref(),
                                 to.as_deref(),
                                 relation.as_deref(),
+                                profile,
                             )?,
-                            None => service.code_edges(
+                            None => service.code_edges_profile(
                                 from.as_deref(),
                                 to.as_deref(),
                                 relation.as_deref(),
+                                profile,
                             )?,
                         };
                         print!("{edges}");

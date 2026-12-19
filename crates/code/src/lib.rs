@@ -35,7 +35,7 @@ pub use git::{ChangedFile, CommitInfo, GitRepo};
 pub use history::{HistoryEvent, HistoryReport};
 pub use identity::STABLE_ID_VERSION;
 pub use impact::{CochangeHit, ImpactReport, RouteHit};
-pub use profile::IndexTimer;
+pub use profile::{IndexProfile, IndexTimer};
 pub use provenance::Provenance;
 pub use query::{
     Capabilities, DefResult, ExplainResult, HealthDiagnostic, HealthReport, Neighbor,

@@ -214,6 +214,41 @@ fn committed_interactive_queries_use_the_revision_graph() -> Result<()> {
 }
 
 #[test]
+fn snapshot_profiles_declare_and_filter_relation_families() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        "struct Item { value: i32 }\nfn callee() {}\nfn caller() { callee(); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+
+    let full = index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::Full)?;
+    let fast = index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::Fast)?;
+    let syntax =
+        index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::SyntaxOnly)?;
+
+    let full_header: serde_json::Value = serde_json::from_str(full.lines().next().unwrap())?;
+    let fast_header: serde_json::Value = serde_json::from_str(fast.lines().next().unwrap())?;
+    let syntax_header: serde_json::Value = serde_json::from_str(syntax.lines().next().unwrap())?;
+    assert_eq!(full_header["profile"], "full");
+    assert_eq!(fast_header["profile"], "fast");
+    assert_eq!(syntax_header["profile"], "syntax-only");
+    assert!(fast.contains("\"type\":\"CALLS\"") || fast.contains("\"type\": \"CALLS\""));
+    assert!(
+        !fast.contains("\"type\":\"READS_FIELD\"") && !fast.contains("\"type\": \"READS_FIELD\"")
+    );
+    assert!(
+        !syntax.contains("\"record_type\":\"relation\"")
+            && !syntax.contains("\"record_type\": \"relation\"")
+    );
+    assert!(
+        syntax.contains("\"record_type\":\"symbol\"")
+            || syntax.contains("\"record_type\": \"symbol\"")
+    );
+    Ok(())
+}
+
+#[test]
 fn snapshot_exports_historical_file_cochange_edges() -> Result<()> {
     let (tmp, db) = project(&[("a.rs", "fn a() {}\n"), ("b.rs", "fn b() {}\n")])?;
     let root = tmp.path().canonicalize()?;

@@ -381,16 +381,49 @@ impl MemoraService {
         self.engine().code_snapshot()
     }
     #[cfg(feature = "code")]
+    pub fn code_snapshot_profile(
+        &self,
+        profile: memora_context::code::IndexProfile,
+    ) -> Result<String> {
+        self.engine().code_snapshot_profile(profile)
+    }
+    #[cfg(feature = "code")]
     pub fn code_snapshot_head(&self, revision: &str) -> Result<String> {
         self.engine().code_snapshot_head(revision)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_snapshot_head_profile(
+        &self,
+        revision: &str,
+        profile: memora_context::code::IndexProfile,
+    ) -> Result<String> {
+        self.engine().code_snapshot_head_profile(revision, profile)
     }
     #[cfg(feature = "code")]
     pub fn code_symbols(&self, file: Option<&str>) -> Result<String> {
         self.engine().code_symbols(file)
     }
     #[cfg(feature = "code")]
+    pub fn code_symbols_profile(
+        &self,
+        file: Option<&str>,
+        profile: memora_context::code::IndexProfile,
+    ) -> Result<String> {
+        self.engine().code_symbols_profile(file, profile)
+    }
+    #[cfg(feature = "code")]
     pub fn code_symbols_head(&self, revision: &str, file: Option<&str>) -> Result<String> {
         self.engine().code_symbols_head(revision, file)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_symbols_head_profile(
+        &self,
+        revision: &str,
+        file: Option<&str>,
+        profile: memora_context::code::IndexProfile,
+    ) -> Result<String> {
+        self.engine()
+            .code_symbols_head_profile(revision, file, profile)
     }
     #[cfg(feature = "code")]
     pub fn code_edges(
@@ -402,6 +435,17 @@ impl MemoraService {
         self.engine().code_edges(from, to, relation)
     }
     #[cfg(feature = "code")]
+    pub fn code_edges_profile(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+        profile: memora_context::code::IndexProfile,
+    ) -> Result<String> {
+        self.engine()
+            .code_edges_profile(from, to, relation, profile)
+    }
+    #[cfg(feature = "code")]
     pub fn code_edges_head(
         &self,
         revision: &str,
@@ -410,6 +454,18 @@ impl MemoraService {
         relation: Option<&str>,
     ) -> Result<String> {
         self.engine().code_edges_head(revision, from, to, relation)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_edges_head_profile(
+        &self,
+        revision: &str,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+        profile: memora_context::code::IndexProfile,
+    ) -> Result<String> {
+        self.engine()
+            .code_edges_head_profile(revision, from, to, relation, profile)
     }
     #[cfg(feature = "code")]
     pub fn code_health(&self) -> Result<memora_context::code::HealthReport> {

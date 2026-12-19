@@ -3,6 +3,7 @@ use crate::{
     CodeIndex,
     git::GitRepo,
     identity::{self, STABLE_ID_VERSION},
+    profile::IndexProfile,
     provenance::{self, Provenance},
     revision::{RevSymbol, RevisionGraph},
 };
@@ -46,6 +47,7 @@ pub struct Capabilities {
     pub semantic_languages: Vec<String>,
     pub inventory_only_languages: Vec<String>,
     pub relation_types: Vec<String>,
+    pub relation_support_by_profile: BTreeMap<String, Vec<String>>,
     pub change_types: Vec<String>,
     pub features: Vec<String>,
     pub stable_id_version: String,
@@ -249,6 +251,15 @@ impl CodeIndex<'_> {
     }
 
     pub fn snapshot_ndjson(&self) -> Result<String> {
+        self.snapshot_ndjson_profile(IndexProfile::Full)
+    }
+
+    pub fn snapshot_ndjson_profile(&self, profile: IndexProfile) -> Result<String> {
+        let snapshot = self.snapshot_ndjson_full()?;
+        apply_profile(&snapshot, profile)
+    }
+
+    fn snapshot_ndjson_full(&self) -> Result<String> {
         self.refresh()?;
         let mut lines = Vec::new();
         let mut counts = serde_json::Map::<String, serde_json::Value>::new();
@@ -603,6 +614,19 @@ impl CodeIndex<'_> {
     }
 
     pub fn snapshot_revision_ndjson(&self, revision: &str) -> Result<String> {
+        self.snapshot_revision_ndjson_profile(revision, IndexProfile::Full)
+    }
+
+    pub fn snapshot_revision_ndjson_profile(
+        &self,
+        revision: &str,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        let snapshot = self.snapshot_revision_ndjson_full(revision)?;
+        apply_profile(&snapshot, profile)
+    }
+
+    fn snapshot_revision_ndjson_full(&self, revision: &str) -> Result<String> {
         let repo = GitRepo::open(self.project)?;
         let graph = RevisionGraph::load_cached(&repo, revision, Some(self.db))?;
         let mut counts = serde_json::Map::<String, serde_json::Value>::new();
@@ -726,6 +750,26 @@ impl CodeIndex<'_> {
     }
 
     pub fn symbols_ndjson(&self, file: Option<&str>) -> Result<String> {
+        self.symbols_ndjson_profile(file, IndexProfile::Full)
+    }
+
+    pub fn symbols_ndjson_profile(
+        &self,
+        file: Option<&str>,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        if profile != IndexProfile::Full {
+            return filter_snapshot_records(&self.snapshot_ndjson_profile(profile)?, |record| {
+                record.get("record_type").and_then(|value| value.as_str()) == Some("symbol")
+                    && file.is_none_or(|path| {
+                        record.get("path").and_then(|value| value.as_str()) == Some(path)
+                    })
+            });
+        }
+        self.symbols_ndjson_full(file)
+    }
+
+    fn symbols_ndjson_full(&self, file: Option<&str>) -> Result<String> {
         self.refresh()?;
         let mut lines = Vec::new();
         let mut symbols = self.db.prepare(
@@ -772,12 +816,24 @@ impl CodeIndex<'_> {
     }
 
     pub fn symbols_revision_ndjson(&self, revision: &str, file: Option<&str>) -> Result<String> {
-        filter_snapshot_records(&self.snapshot_revision_ndjson(revision)?, |record| {
-            record.get("record_type").and_then(|value| value.as_str()) == Some("symbol")
-                && file.is_none_or(|path| {
-                    record.get("path").and_then(|value| value.as_str()) == Some(path)
-                })
-        })
+        self.symbols_revision_ndjson_profile(revision, file, IndexProfile::Full)
+    }
+
+    pub fn symbols_revision_ndjson_profile(
+        &self,
+        revision: &str,
+        file: Option<&str>,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        filter_snapshot_records(
+            &self.snapshot_revision_ndjson_profile(revision, profile)?,
+            |record| {
+                record.get("record_type").and_then(|value| value.as_str()) == Some("symbol")
+                    && file.is_none_or(|path| {
+                        record.get("path").and_then(|value| value.as_str()) == Some(path)
+                    })
+            },
+        )
     }
 
     pub fn edges_ndjson(
@@ -786,7 +842,17 @@ impl CodeIndex<'_> {
         to: Option<&str>,
         relation: Option<&str>,
     ) -> Result<String> {
-        let snapshot = self.snapshot_ndjson()?;
+        self.edges_ndjson_profile(from, to, relation, IndexProfile::Full)
+    }
+
+    pub fn edges_ndjson_profile(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        let snapshot = self.snapshot_ndjson_profile(profile)?;
         let mut lines = Vec::new();
         for line in snapshot.lines() {
             let record: serde_json::Value = serde_json::from_str(line)?;
@@ -820,18 +886,32 @@ impl CodeIndex<'_> {
         to: Option<&str>,
         relation: Option<&str>,
     ) -> Result<String> {
-        filter_snapshot_records(&self.snapshot_revision_ndjson(revision)?, |record| {
-            record.get("record_type").and_then(|value| value.as_str()) == Some("relation")
-                && relation.is_none_or(|want| {
-                    record.get("type").and_then(|value| value.as_str()) == Some(want)
-                })
-                && from.is_none_or(|want| {
-                    record.get("from_id").and_then(|value| value.as_str()) == Some(want)
-                })
-                && to.is_none_or(|want| {
-                    record.get("to_id").and_then(|value| value.as_str()) == Some(want)
-                })
-        })
+        self.edges_revision_ndjson_profile(revision, from, to, relation, IndexProfile::Full)
+    }
+
+    pub fn edges_revision_ndjson_profile(
+        &self,
+        revision: &str,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        filter_snapshot_records(
+            &self.snapshot_revision_ndjson_profile(revision, profile)?,
+            |record| {
+                record.get("record_type").and_then(|value| value.as_str()) == Some("relation")
+                    && relation.is_none_or(|want| {
+                        record.get("type").and_then(|value| value.as_str()) == Some(want)
+                    })
+                    && from.is_none_or(|want| {
+                        record.get("from_id").and_then(|value| value.as_str()) == Some(want)
+                    })
+                    && to.is_none_or(|want| {
+                        record.get("to_id").and_then(|value| value.as_str()) == Some(want)
+                    })
+            },
+        )
     }
 
     pub fn health(&self) -> Result<HealthReport> {
@@ -1013,6 +1093,23 @@ impl CodeIndex<'_> {
     }
 
     pub fn capabilities() -> Capabilities {
+        let relation_support_by_profile = [
+            IndexProfile::Full,
+            IndexProfile::Fast,
+            IndexProfile::SyntaxOnly,
+        ]
+        .into_iter()
+        .map(|profile| {
+            (
+                profile.as_str().into(),
+                profile
+                    .relation_set()
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            )
+        })
+        .collect();
         Capabilities {
             semantic_languages: vec![
                 "rust".into(),
@@ -1038,6 +1135,7 @@ impl CodeIndex<'_> {
                 .iter()
                 .map(|kind| (*kind).into())
                 .collect(),
+            relation_support_by_profile,
             change_types: vec![
                 "added".into(),
                 "removed".into(),
@@ -1483,6 +1581,163 @@ pub(crate) fn revision_neighbors(
         }
     }
     output
+}
+
+fn apply_profile(snapshot: &str, profile: IndexProfile) -> Result<String> {
+    let allowed = profile.relation_set();
+    let mut values = Vec::new();
+    let mut relation_counts = serde_json::Map::new();
+    let mut referenced_external = BTreeSet::new();
+    for line in snapshot.lines() {
+        let mut record: serde_json::Value = serde_json::from_str(line)?;
+        match record.get("record_type").and_then(|value| value.as_str()) {
+            Some("relation") => {
+                let Some(kind) = record.get("type").and_then(|value| value.as_str()) else {
+                    continue;
+                };
+                if !allowed.contains(&kind) {
+                    continue;
+                }
+                if profile == IndexProfile::Fast && kind == "CALLS" && !fast_call_allowed(&record) {
+                    continue;
+                }
+                if let Some(target) = record.get("to_id").and_then(|value| value.as_str())
+                    && target.starts_with("external:")
+                {
+                    referenced_external.insert(target.to_owned());
+                }
+                let count = relation_counts
+                    .get(kind)
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0)
+                    + 1;
+                relation_counts.insert(kind.to_owned(), serde_json::json!(count));
+                if profile == IndexProfile::Fast
+                    && let Some(object) = record.as_object_mut()
+                {
+                    object.remove("resolution");
+                    object.remove("confidence");
+                    object.remove("provenance");
+                }
+                values.push(record);
+            }
+            Some("unresolved_call") if profile == IndexProfile::SyntaxOnly => {}
+            Some("header") | Some("summary") => values.push(record),
+            Some("external") => {
+                values.push(record);
+            }
+            _ => values.push(record),
+        }
+    }
+    values.retain(|value| {
+        value.get("record_type").and_then(|item| item.as_str()) != Some("external")
+            || value
+                .get("id")
+                .and_then(|item| item.as_str())
+                .is_some_and(|id| referenced_external.contains(id))
+    });
+    let relation_set = allowed
+        .iter()
+        .map(|kind| serde_json::Value::String((*kind).into()))
+        .collect::<Vec<_>>();
+    let skipped = profile
+        .skipped_relation_families()
+        .into_iter()
+        .map(serde_json::Value::String)
+        .collect::<Vec<_>>();
+    for value in &mut values {
+        let record_type = value
+            .get("record_type")
+            .and_then(|item| item.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        if record_type == "header" || record_type == "summary" {
+            value["profile"] = serde_json::json!(profile.as_str());
+            value["profile_limits"] = profile_limits(profile);
+            value["relation_set"] = serde_json::Value::Array(relation_set.clone());
+            value["skipped_relation_families"] = serde_json::Value::Array(skipped.clone());
+            if let Some(features) = value.get_mut("schema_features")
+                && let Some(items) = features.as_array_mut()
+                && !items.iter().any(|item| item == "index_profile")
+            {
+                items.push(serde_json::json!("index_profile"));
+            }
+            if record_type == "header" {
+                value["relation_counts"] = serde_json::Value::Object(relation_counts.clone());
+                if profile == IndexProfile::Fast {
+                    let calls = relation_counts
+                        .get("CALLS")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!(0));
+                    value["calls_total"] = calls.clone();
+                    value["calls_resolved"] = calls;
+                    value["calls_unresolved"] = serde_json::json!(0);
+                    value["resolution_rate"] = serde_json::json!(1.0);
+                } else if profile == IndexProfile::SyntaxOnly {
+                    for key in [
+                        "calls_total",
+                        "calls_resolved",
+                        "calls_unresolved",
+                        "internal_calls_total",
+                        "internal_calls_resolved",
+                        "external_calls_total",
+                        "external_calls_resolved",
+                    ] {
+                        value[key] = serde_json::json!(0);
+                    }
+                    value["resolution_rate"] = serde_json::json!(1.0);
+                    value["internal_resolution_rate"] = serde_json::json!(1.0);
+                    value["external_resolution_rate"] = serde_json::json!(1.0);
+                }
+            } else {
+                value["relations"] = serde_json::Value::Object(relation_counts.clone());
+            }
+        }
+    }
+    Ok(values
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n")
+}
+
+fn fast_call_allowed(record: &serde_json::Value) -> bool {
+    let resolution = record
+        .get("resolution")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    let confidence = record
+        .get("confidence")
+        .and_then(|value| value.as_f64())
+        .unwrap_or_default();
+    matches!(
+        resolution,
+        "path_dependency"
+            | "explicit_import"
+            | "qualified_name"
+            | "local_scope"
+            | "imported_impl"
+            | "resolved"
+            | "call"
+    ) && confidence >= 0.85
+}
+
+fn profile_limits(profile: IndexProfile) -> serde_json::Value {
+    match profile {
+        IndexProfile::Full => serde_json::json!({
+            "evidence": "full",
+            "call_resolution": "full",
+        }),
+        IndexProfile::Fast => serde_json::json!({
+            "evidence": "omitted",
+            "call_resolution": "shallow",
+        }),
+        IndexProfile::SyntaxOnly => serde_json::json!({
+            "evidence": "none",
+            "call_resolution": "none",
+        }),
+    }
 }
 
 fn filter_snapshot_records(
