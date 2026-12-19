@@ -10,9 +10,8 @@ default = ["workbench"]
 cli-translation = ["workbench"]
 code = ["memora-context/code", "dep:memora-code"]
 workbench = [
-    "dep:agent-client-protocol",
+    "dep:memora-harness",
     "dep:tempfile",
-    "dep:tokio",
     "dep:walkdir",
     "dep:notify",
     "code",
@@ -22,7 +21,7 @@ workbench = [
 
 [dependencies]
 notify = { version = "8.2", optional = true }
-agent-client-protocol = { version = "=3.5.0", features = ["process"], optional = true }
+memora-harness = { path = "../harness", optional = true }
 anyhow = "1"
 blake3 = "1"
 memora-context = { path = "../context" }
@@ -37,7 +36,6 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = { version = "3", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"], optional = true }
 walkdir = { version = "2", optional = true }
 
 [dev-dependencies]

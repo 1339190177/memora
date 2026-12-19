@@ -5056,6 +5056,7 @@ dependencies = [
  "memora-memory",
  "memora-model",
  "memora-runtime",
+ "memora-session",
  "memora-storage",
  "rmcp",
  "rusqlite",
@@ -5147,6 +5148,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "memora-harness"
+version = "0.0.2"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "memora-knowledge"
 version = "0.0.2"
 dependencies = [
@@ -5190,23 +5203,34 @@ dependencies = [
 name = "memora-runtime"
 version = "0.0.2"
 dependencies = [
- "agent-client-protocol",
  "anyhow",
  "blake3",
  "memora-code",
  "memora-context",
  "memora-handoff",
+ "memora-harness",
  "memora-knowledge",
  "memora-memory",
  "memora-model",
+ "memora-session",
  "memora-storage",
  "notify",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
- "tokio",
  "walkdir",
+]
+
+[[package]]
+name = "memora-session"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "memora-storage",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

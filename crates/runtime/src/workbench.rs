@@ -628,12 +628,17 @@ impl Workbench {
                         };
                         let attachment =
                             self.library.context(id, scope, &question, reference, now)?;
+                        let foreground = (!provider.external)
+                            .then(|| Box::new(indexing::foreground()) as Box<dyn Send>);
                         chat.ask(
                             cwd,
                             question,
                             attachment,
                             provider.clone(),
-                            memora_memory::models::Settings::read(&self.library.db)?,
+                            crate::local_host::MemoryHost::from_settings(
+                                memora_memory::models::Settings::read(&self.library.db)?,
+                            ),
+                            foreground,
                         )?;
                     }
                     chat::Action::Save => {

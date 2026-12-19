@@ -253,6 +253,7 @@ Memora does not download model weights. Configure trusted local `llama-server` i
 - [`memora-context`](crates/context) retrieves approved memories and packs them into a byte budget.
 - [`memora-handoff`](crates/handoff) stores structured session handoffs, native work checkpoints, and portable envelopes through Git refs.
 - [`memora-session`](crates/session) converts Claude Code, Codex, Cursor, Pi, Omnigent and Orca transcripts into `memora.session/v1`. See [session JSONL](docs/session-jsonl.md).
+- [`memora-harness`](crates/harness) owns ACP transport, agent discovery, chat sessions, and dock state. `memora-runtime` enables it with the `workbench` feature.
 - [`memora-runtime`](crates/runtime) owns `MemoraService` and workbench orchestration.
 - [`src/lib.rs`](src/lib.rs) keeps the `Center` facade. CLI, MCP, the web adapter and the desktop app call `MemoraService`.
 - [`desktop/`](desktop) is a separate workspace. The native UI dispatches workbench commands in-process through [`desktop/src/studio/client.rs`](desktop/src/studio/client.rs). Opening the current session in a browser still starts the loopback HTTP adapter on the same runtime handle.

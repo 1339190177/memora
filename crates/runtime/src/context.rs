@@ -1,25 +1,10 @@
 //! The host selects data. No process gets a database handle or an arbitrary query.
+pub use crate::chat::Attachment;
 use crate::library::Library;
 use anyhow::{Context, Result, ensure};
+pub use memora_harness::chat::Scope;
 use memora_memory::store::{GLOBAL, SCOPED};
 use rusqlite::params;
-use serde::Deserialize;
-#[derive(Deserialize, Default, PartialEq, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-pub enum Scope {
-    #[default]
-    Off,
-    Recall,
-    Personal,
-    Conflicts,
-    Timeline,
-}
-#[derive(Default)]
-pub(crate) struct Attachment {
-    pub ids: Vec<i64>,
-    pub text: String,
-    pub explicit: Option<i64>,
-}
 impl Library {
     pub(crate) fn context(
         &self,
