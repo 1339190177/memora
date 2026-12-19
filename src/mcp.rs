@@ -296,6 +296,17 @@ struct VerificationArg {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct EvidenceRefArg {
+    kind: String,
+    locator: serde_json::Value,
+    source_digest: Option<String>,
+    provenance: Option<String>,
+    freshness: Option<String>,
+    relation: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ResultArg {
     summary: String,
     #[serde(default)]
@@ -304,6 +315,8 @@ struct ResultArg {
     remaining: Vec<String>,
     #[serde(default)]
     blockers: Vec<String>,
+    #[serde(default)]
+    evidence_refs: Vec<EvidenceRefArg>,
     #[serde(default)]
     verification: Vec<VerificationArg>,
 }
@@ -904,6 +917,19 @@ impl Server {
                     completed: p.result.completed,
                     remaining: p.result.remaining,
                     blockers: p.result.blockers,
+                    evidence_refs: p
+                        .result
+                        .evidence_refs
+                        .into_iter()
+                        .map(|item| memora_handoff::EvidenceRef {
+                            kind: item.kind,
+                            locator: item.locator,
+                            source_digest: item.source_digest,
+                            provenance: item.provenance.unwrap_or_else(|| "unknown".into()),
+                            freshness: item.freshness.unwrap_or_else(|| "unavailable".into()),
+                            relation: item.relation,
+                        })
+                        .collect(),
                     verification: p
                         .result
                         .verification

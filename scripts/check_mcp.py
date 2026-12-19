@@ -181,7 +181,9 @@ def run(binary, root, server=None):
             handoff_id=prepared["handoff_id"],
             expected_version=accepted["version"],
             outcome="continued",
-            result={"summary": "Read the pack and continued", "verification": [
+            result={"summary": "Read the pack and continued", "evidence_refs": [
+                {"kind": "memory", "locator": {"memory_id": 1}, "provenance": "approved"}
+            ], "verification": [
                 {"name": "unit tests", "status": "not_run"}
             ]},
         )

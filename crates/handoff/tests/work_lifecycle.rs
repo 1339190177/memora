@@ -287,6 +287,55 @@ fn migration_upgrades_legacy_session_handoff() -> Result<()> {
 }
 
 #[test]
+fn context_pages_split_on_utf8_boundaries() -> Result<()> {
+    let db = open_in_memory()?;
+    let store = WorkStore::new(&db, "/tmp/project")?;
+    let mut pack = pack_for(1);
+    pack.task = json!({"goal": "支付失败后必须复用原交易幂等身份，避免重复扣款。"});
+    let prepared = store.prepare("claude", &request("utf8-page", None), pack, 1)?;
+    let mut assembled = String::new();
+    let mut cursor = None;
+    loop {
+        let page = store.context(
+            &prepared.handoff_id,
+            Some("all"),
+            cursor.as_deref(),
+            Some(7),
+            2,
+        )?;
+        assert_eq!(page.digest, prepared.context_pack.digest);
+        let text = if page.content.get("encoding").is_some() {
+            page.content["text"].as_str().unwrap().to_string()
+        } else {
+            page.content.to_string()
+        };
+        assert!(!text.contains('\u{FFFD}'));
+        assembled.push_str(&text);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert!(assembled.contains("支付失败后必须复用原交易幂等身份"));
+    let full = store.context(&prepared.handoff_id, Some("all"), None, None, 3)?;
+    assert_eq!(full.digest, prepared.context_pack.digest);
+    Ok(())
+}
+
+#[test]
+fn prepared_refresh_rejects_unrelated_actor() -> Result<()> {
+    let db = open_in_memory()?;
+    let store = WorkStore::new(&db, "/tmp/project")?;
+    let prepared = store.prepare("claude", &request("refresh-auth", None), pack_for(1), 1)?;
+    let err = store
+        .refresh("mallory", &prepared.handoff_id, 1, pack_for(2), 2)
+        .unwrap_err();
+    assert!(err.to_string().contains("actor_mismatch"));
+    store.refresh("claude", &prepared.handoff_id, 1, pack_for(3), 3)?;
+    Ok(())
+}
+
+#[test]
 fn context_cursor_is_bound_to_pack() -> Result<()> {
     let db = open_in_memory()?;
     let store = WorkStore::new(&db, "/tmp/project")?;

@@ -206,3 +206,127 @@ fn utf8_budget_and_stable_digest() -> Result<()> {
     assert!(first.context_pack.used_bytes <= first.context_pack.budget_bytes);
     Ok(())
 }
+
+#[test]
+fn prepare_with_existing_work_item_id_fills_task_from_store() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = MemoraService::open(dir.path().join("db.sqlite3"), dir.path())?;
+    let first =
+        service.work_handoff_prepare("claude", &prepare_request("existing-item"), false, 1)?;
+    let mut second = prepare_request("existing-item-2");
+    second.work_item.id = Some(first.work_item_id.clone());
+    second.work_item.title = None;
+    second.work_item.goal = None;
+    second.work_item.acceptance_criteria.clear();
+    second.context_request.query = None;
+    second.idempotency_key = Some("prep-existing-2".into());
+    let prepared = service.work_handoff_prepare("claude", &second, false, 2)?;
+    let page = service.work_handoff_context(&prepared.handoff_id, Some("task"), None, None, 3)?;
+    let text = page.content.to_string();
+    assert!(text.contains("existing-item"));
+    assert!(text.contains("Assemble approved payment retry context"));
+    assert!(text.contains("approved memory only"));
+    assert!(!text.contains("\"title\":null"));
+    assert!(!text.contains("\"goal\":null"));
+    Ok(())
+}
+
+#[test]
+fn refresh_preserves_declared_progress_and_decisions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = MemoraService::open(dir.path().join("db.sqlite3"), dir.path())?;
+    let mut request = prepare_request("refresh-keep");
+    request.progress.next_steps = vec!["keep the next step".into()];
+    request.progress.blockers = vec!["keep the blocker".into()];
+    request.decisions = vec![memora_handoff::DecisionInput {
+        summary: "keep the declared decision".into(),
+        rationale: Some("original rationale".into()),
+        memory_ids: vec![],
+        evidence_refs: vec![],
+    }];
+    let prepared = service.work_handoff_prepare("claude", &request, false, 1)?;
+    service.work_handoff_refresh("claude", &prepared.handoff_id, prepared.version, false, 2)?;
+    let progress =
+        service.work_handoff_context(&prepared.handoff_id, Some("progress"), None, None, 3)?;
+    let decisions =
+        service.work_handoff_context(&prepared.handoff_id, Some("decisions"), None, None, 4)?;
+    assert!(progress.content.to_string().contains("keep the next step"));
+    assert!(progress.content.to_string().contains("keep the blocker"));
+    assert!(
+        decisions
+            .content
+            .to_string()
+            .contains("keep the declared decision")
+    );
+    Ok(())
+}
+
+#[test]
+fn get_preserves_stored_partial_freshness() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = MemoraService::open(dir.path().join("db.sqlite3"), dir.path())?;
+    let prepared =
+        service.work_handoff_prepare("claude", &prepare_request("partial-fresh"), false, 1)?;
+    assert_eq!(
+        prepared.context_pack.freshness,
+        memora_handoff::PackFreshness::Partial
+    );
+    let view = service.work_handoff_get(&prepared.handoff_id, 2)?;
+    assert_eq!(view.freshness, Some(memora_handoff::PackFreshness::Partial));
+    let page = service.work_handoff_context(&prepared.handoff_id, Some("task"), None, None, 3)?;
+    assert_eq!(page.freshness, memora_handoff::PackFreshness::Partial);
+    Ok(())
+}
+
+#[test]
+fn caller_cannot_spoof_memora_verified_workspace() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = MemoraService::open(dir.path().join("db.sqlite3"), dir.path())?;
+    let mut request = prepare_request("spoof-verified");
+    request.workspace = Some(memora_handoff::WorkspaceInput {
+        branch: Some("fake-branch".into()),
+        capture_source: Some("memora_verified".into()),
+        ..Default::default()
+    });
+    let prepared = service.work_handoff_prepare("claude", &request, false, 1)?;
+    let page = service.work_handoff_context(&prepared.handoff_id, Some("all"), None, None, 2)?;
+    let text = page.content.to_string();
+    assert!(text.contains("caller_reported"));
+    assert!(text.contains("fake-branch"));
+    assert!(!text.contains("\"capture_source\":\"memora_verified\""));
+    Ok(())
+}
+
+#[test]
+fn complete_keeps_evidence_refs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut service = MemoraService::open(dir.path().join("db.sqlite3"), dir.path())?;
+    let mut request = prepare_request("evidence-complete");
+    request.target = None;
+    let prepared = service.work_handoff_prepare("claude", &request, false, 1)?;
+    let accepted = service.work_handoff_accept("claude", &prepared.handoff_id, 1, None, 2)?;
+    let completed = service.work_handoff_complete(
+        "claude",
+        &prepared.handoff_id,
+        accepted.version,
+        "continued",
+        HandoffResult {
+            summary: "kept evidence".into(),
+            evidence_refs: vec![memora_handoff::EvidenceRef {
+                kind: "memory".into(),
+                locator: serde_json::json!({"memory_id": 1}),
+                source_digest: None,
+                provenance: "approved".into(),
+                freshness: "current".into(),
+                relation: Some("supports".into()),
+            }],
+            ..Default::default()
+        },
+        3,
+    )?;
+    assert_eq!(
+        completed.handoff.result.unwrap().evidence_refs[0].kind,
+        "memory"
+    );
+    Ok(())
+}

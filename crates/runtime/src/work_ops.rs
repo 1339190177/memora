@@ -18,9 +18,10 @@ impl MemoraService {
         now: i64,
     ) -> Result<PrepareResult> {
         memora_handoff::validate_prepare(request)?;
-        let built = self.build_handoff_pack(request, code_enabled, now)?;
+        let resolved = self.resolve_prepare_request(request)?;
+        let built = self.build_handoff_pack(&resolved, code_enabled, now)?;
         self.work_store()?
-            .prepare(actor, request, built.content, now)
+            .prepare(actor, &resolved, built.content, now)
     }
 
     pub fn work_handoff_get(&self, handoff_id: &str, now: i64) -> Result<WorkHandoffView> {
@@ -131,7 +132,15 @@ impl MemoraService {
         code_enabled: bool,
         now: i64,
     ) -> Result<(WorkHandoffView, RefreshDiff)> {
-        let view = self.work_store()?.get(handoff_id, now)?;
+        let store = self.work_store()?;
+        let view = store.get(handoff_id, now)?;
+        let previous = view
+            .handoff
+            .context_pack_id
+            .as_deref()
+            .map(|id| store.pack(id))
+            .transpose()?
+            .ok_or_else(|| anyhow::anyhow!("not_found: handoff is not visible in this project"))?;
         let request = PrepareRequest {
             work_item: memora_handoff::WorkItemInput {
                 id: Some(view.work_item.id.clone()),
@@ -155,9 +164,9 @@ impl MemoraService {
                     imported_session_ref: session.imported_session_ref.clone(),
                     previous_native_session_id: None,
                 }),
-            progress: Default::default(),
-            decisions: Vec::new(),
-            workspace: None,
+            progress: progress_from_pack(&previous.content.progress),
+            decisions: decisions_from_pack(&previous.content.decisions),
+            workspace: workspace_from_pack(&previous.content.workspace),
             context_request: memora_handoff::ContextRequestInput {
                 query: Some(view.work_item.goal.clone()),
                 include_memory: true,
@@ -174,8 +183,7 @@ impl MemoraService {
             expires_at: None,
         };
         let built = self.build_handoff_pack(&request, code_enabled, now)?;
-        self.work_store()?
-            .refresh(actor, handoff_id, expected_version, built.content, now)
+        store.refresh(actor, handoff_id, expected_version, built.content, now)
     }
 
     pub fn work_handoff_recover(
@@ -192,12 +200,13 @@ impl MemoraService {
         pack_id: &str,
         now: i64,
     ) -> Result<memora_handoff::PackFreshness> {
-        let view_digest: String = self.store.connection().query_row(
-            "SELECT revision_json FROM handoff_context_pack WHERE project=?1 AND id=?2",
+        let (revision_json, stored): (String, String) = self.store.connection().query_row(
+            "SELECT revision_json, freshness FROM handoff_context_pack WHERE project=?1 AND id=?2",
             rusqlite::params![self.store.project(), pack_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let revision: memora_handoff::PackRevision = serde_json::from_str(&view_digest)?;
+        let stored = memora_handoff::PackFreshness::parse(&stored)?;
+        let revision: memora_handoff::PackRevision = serde_json::from_str(&revision_json)?;
         if let Some(watermark) = revision.memory_watermark {
             let current = self.current_memory_watermark(now)?;
             if current != watermark {
@@ -211,7 +220,23 @@ impl MemoraService {
         {
             return Ok(memora_handoff::PackFreshness::Stale);
         }
-        Ok(memora_handoff::PackFreshness::Current)
+        Ok(stored)
+    }
+
+    fn resolve_prepare_request(&self, request: &PrepareRequest) -> Result<PrepareRequest> {
+        let mut resolved = request.clone();
+        if let Some(id) = request.work_item.id.as_deref() {
+            let item = self.work_store()?.work_item(id)?;
+            resolved.work_item.title = Some(item.title);
+            resolved.work_item.goal = Some(item.goal.clone());
+            if resolved.work_item.acceptance_criteria.is_empty() {
+                resolved.work_item.acceptance_criteria = item.acceptance_criteria;
+            }
+            if resolved.context_request.query.is_none() {
+                resolved.context_request.query = Some(item.goal);
+            }
+        }
+        Ok(resolved)
     }
 
     pub(crate) fn current_memory_watermark(&self, now: i64) -> Result<String> {
@@ -246,4 +271,81 @@ impl MemoraService {
         );
         Ok(())
     }
+}
+
+fn progress_from_pack(progress: &serde_json::Value) -> memora_handoff::ProgressInput {
+    memora_handoff::ProgressInput {
+        completed: labeled_texts(progress.get("completed")),
+        in_progress: labeled_texts(progress.get("in_progress")),
+        next_steps: labeled_texts(progress.get("next_steps")),
+        blockers: labeled_texts(progress.get("blockers")),
+        open_questions: labeled_texts(progress.get("open_questions")),
+    }
+}
+
+fn labeled_texts(value: Option<&serde_json::Value>) -> Vec<String> {
+    value
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            item.get("text")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| item.as_str())
+                .map(ToOwned::to_owned)
+        })
+        .collect()
+}
+
+fn decisions_from_pack(decisions: &[serde_json::Value]) -> Vec<memora_handoff::DecisionInput> {
+    decisions
+        .iter()
+        .filter_map(|decision| {
+            Some(memora_handoff::DecisionInput {
+                summary: decision.get("summary")?.as_str()?.to_string(),
+                rationale: decision
+                    .get("rationale")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned),
+                memory_ids: decision
+                    .get("memory_ids")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_i64)
+                    .collect(),
+                evidence_refs: decision
+                    .get("evidence_refs")
+                    .cloned()
+                    .and_then(|value| serde_json::from_value(value).ok())
+                    .unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+fn workspace_from_pack(workspace: &serde_json::Value) -> Option<memora_handoff::WorkspaceInput> {
+    let reported = workspace.get("caller_reported").unwrap_or(workspace);
+    Some(memora_handoff::WorkspaceInput {
+        branch: reported
+            .get("branch")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+        base_commit: reported
+            .get("base_commit")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+        working_tree_clean: reported
+            .get("working_tree_clean")
+            .and_then(serde_json::Value::as_bool),
+        changed_paths: workspace
+            .get("changed_paths")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect(),
+        capture_source: Some("caller_reported".into()),
+    })
 }

@@ -428,9 +428,12 @@ impl MemoraService {
         let repo = Path::new(self.store.project());
         let local_branch = detect_branch(repo).ok().flatten();
         let local_head = detect_head(repo).ok().flatten();
-        let capture = if workspace.capture_source.as_deref() == Some("memora_verified")
-            && local_head.is_some()
-        {
+        let caller_supplied = workspace.branch.is_some()
+            || workspace.base_commit.is_some()
+            || workspace.working_tree_clean.is_some()
+            || !workspace.changed_paths.is_empty()
+            || workspace.capture_source.is_some();
+        let capture = if !caller_supplied && local_head.is_some() {
             CaptureSource::MemoraVerified
         } else {
             CaptureSource::CallerReported

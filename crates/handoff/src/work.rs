@@ -460,6 +460,8 @@ impl<'a> WorkStore<'a> {
         }
         if current.status == WorkHandoffStatus::Accepted {
             self.require_lease_owner(&current, actor, now)?;
+        } else {
+            self.require_refresh_actor(&current, actor)?;
         }
         let previous = current
             .context_pack_id
@@ -556,8 +558,15 @@ impl<'a> WorkStore<'a> {
         if offset > encoded.len() {
             return Err(invalid("context cursor is past the end of this pack"));
         }
-        let end = (offset + limit).min(encoded.len());
+        let offset = floor_char_boundary(&encoded, offset);
+        let mut end = floor_char_boundary(&encoded, (offset + limit).min(encoded.len()));
+        if end == offset && offset < encoded.len() {
+            end = ceil_char_boundary(&encoded, offset + 1);
+        }
         let slice = &encoded[offset..end];
+        let text = std::str::from_utf8(slice)
+            .map_err(|_| invalid("context page is not valid UTF-8"))?
+            .to_string();
         let truncated = end < encoded.len();
         let next_cursor =
             truncated.then(|| encode_cursor(handoff_id, pack_id, &pack.digest, section, end));
@@ -565,7 +574,7 @@ impl<'a> WorkStore<'a> {
             json!({
                 "encoding": "utf-8-slice",
                 "offset": offset,
-                "text": String::from_utf8_lossy(slice),
+                "text": text,
             })
         } else {
             value
@@ -633,6 +642,10 @@ impl<'a> WorkStore<'a> {
 
     pub fn work_item(&self, id: &str) -> Result<WorkItem> {
         self.load_work_item(id)
+    }
+
+    pub fn pack(&self, id: &str) -> Result<ContextPack> {
+        self.load_pack(id)
     }
 
     pub fn session_lineage(&self, work_item_id: &str) -> Result<Vec<SessionRef>> {
@@ -1034,6 +1047,19 @@ impl<'a> WorkStore<'a> {
         Ok(())
     }
 
+    fn require_refresh_actor(&self, handoff: &WorkHandoff, actor: &str) -> Result<()> {
+        let actor = actor.trim();
+        if handoff.from_agent == actor {
+            return Ok(());
+        }
+        if handoff.target_agent.as_deref() == Some(actor) {
+            return Ok(());
+        }
+        Err(actor_mismatch(
+            "only the source actor or target actor can refresh this handoff",
+        ))
+    }
+
     fn require_lease_owner(&self, handoff: &WorkHandoff, actor: &str, now: i64) -> Result<()> {
         if handoff.accepted_by.as_deref() != Some(actor.trim())
             || handoff.lease_owner.as_deref() != Some(actor.trim())
@@ -1369,6 +1395,26 @@ struct PreparedTransition {
     payload: Value,
     now: i64,
     check_target: bool,
+}
+
+fn floor_char_boundary(bytes: &[u8], index: usize) -> usize {
+    let mut index = index.min(bytes.len());
+    while index > 0 && index < bytes.len() && !is_char_boundary(bytes, index) {
+        index -= 1;
+    }
+    index
+}
+
+fn ceil_char_boundary(bytes: &[u8], index: usize) -> usize {
+    let mut index = index.min(bytes.len());
+    while index < bytes.len() && !is_char_boundary(bytes, index) {
+        index += 1;
+    }
+    index
+}
+
+fn is_char_boundary(bytes: &[u8], index: usize) -> bool {
+    index == 0 || index == bytes.len() || (bytes[index] & 0b1100_0000) != 0b1000_0000
 }
 
 fn pack_freshness(pack: &ContextPackContent) -> PackFreshness {
