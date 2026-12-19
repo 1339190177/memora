@@ -5,6 +5,7 @@ use crate::{
     revision::{RevSymbol, RevisionGraph},
 };
 use anyhow::Result;
+use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -68,9 +69,22 @@ pub struct RiskScore {
     pub factors: Vec<String>,
 }
 
-pub fn diff_refs(repo: &GitRepo, base: &str, head: &str) -> Result<ChangeSet> {
-    let mut before = RevisionGraph::load_unresolved(repo, base)?;
-    let mut after = RevisionGraph::load_unresolved(repo, head)?;
+pub fn diff_refs(
+    db: Option<&Connection>,
+    repo: &GitRepo,
+    base: &str,
+    head: &str,
+) -> Result<ChangeSet> {
+    let changed = repo.changed_files(base, head)?;
+    let mut before = RevisionGraph::load_unresolved_cached(repo, base, db, None)?;
+    let mut dirty = BTreeSet::new();
+    for file in &changed {
+        dirty.insert(file.path.clone());
+        if let Some(old) = &file.old_path {
+            dirty.insert(old.clone());
+        }
+    }
+    let mut after = RevisionGraph::load_reusing(repo, head, db, &before, &dirty)?;
     std::thread::scope(|scope| {
         let left = scope.spawn(|| before.resolve_links());
         let right = scope.spawn(|| after.resolve_links());
@@ -78,12 +92,11 @@ pub fn diff_refs(repo: &GitRepo, base: &str, head: &str) -> Result<ChangeSet> {
         right.join().unwrap()?;
         Ok::<_, anyhow::Error>(())
     })?;
-    let changed = repo.changed_files(base, head)?;
     Ok(compare(&before, &after, &changed))
 }
 
-pub fn diff_root(repo: &GitRepo, head: &str) -> Result<ChangeSet> {
-    let after = RevisionGraph::load(repo, head)?;
+pub fn diff_root(db: Option<&Connection>, repo: &GitRepo, head: &str) -> Result<ChangeSet> {
+    let after = RevisionGraph::load_cached(repo, head, db)?;
     let before = RevisionGraph {
         rev: String::new(),
         ..RevisionGraph::default()
@@ -240,9 +253,9 @@ fn compare_file<'a>(
             let new = matches[0];
             used_added.insert(new.id.as_str());
             let mut item = change("renamed", old, new, Provenance::Extracted, 0.96);
-            item.old_name = Some(old.name.clone());
-            item.new_name = Some(new.name.clone());
-            item.name = new.name.clone();
+            item.old_name = Some(display_name(old));
+            item.new_name = Some(display_name(new));
+            item.name = display_name(new);
             changes.push(item);
         } else {
             still_removed.push(old);
@@ -284,8 +297,8 @@ fn reconcile_moves(
                 !used_added.contains(new.id.as_str())
                     && new.path != old.path
                     && new.kind == old.kind
+                    && !old.body_hash.is_empty()
                     && new.body_hash == old.body_hash
-                    && (new.name == old.name || qualified_suffix(&new.qualified, &old.name))
             })
             .collect();
         if matches.len() == 1 {
@@ -296,8 +309,8 @@ fn reconcile_moves(
             item.old_path = Some(old.path.clone());
             item.new_path = Some(new.path.clone());
             if old.name != new.name {
-                item.old_name = Some(old.name.clone());
-                item.new_name = Some(new.name.clone());
+                item.old_name = Some(display_name(old));
+                item.new_name = Some(display_name(new));
             }
             attach_one(&mut item, after, before);
             push_change(files, &new.path, item);
@@ -321,10 +334,14 @@ fn reconcile_moves(
     }
 }
 
-fn qualified_suffix(qualified: &str, name: &str) -> bool {
-    qualified == name
-        || qualified.ends_with(&format!("::{name}"))
-        || qualified.ends_with(&format!(".{name}"))
+fn display_name(symbol: &RevSymbol) -> String {
+    if symbol.qualified.is_empty() || symbol.qualified == symbol.name {
+        return symbol.name.clone();
+    }
+    match symbol.language.as_str() {
+        "javascript" | "typescript" | "python" => symbol.qualified.replace("::", "."),
+        _ => symbol.qualified.clone(),
+    }
 }
 
 fn push_change(files: &mut Vec<FileChange>, path: &str, change: EntityChange) {
@@ -350,7 +367,7 @@ fn change(
     EntityChange {
         kind: kind.into(),
         symbol_kind: new.kind.clone(),
-        name: new.name.clone(),
+        name: display_name(new),
         old_name: None,
         new_name: None,
         old_path: None,
@@ -371,7 +388,7 @@ fn added_change(symbol: &RevSymbol) -> EntityChange {
     EntityChange {
         kind: "added".into(),
         symbol_kind: symbol.kind.clone(),
-        name: symbol.name.clone(),
+        name: display_name(symbol),
         old_name: None,
         new_name: None,
         old_path: None,
@@ -392,7 +409,7 @@ fn removed_change(symbol: &RevSymbol) -> EntityChange {
     EntityChange {
         kind: "removed".into(),
         symbol_kind: symbol.kind.clone(),
-        name: symbol.name.clone(),
+        name: display_name(symbol),
         old_name: None,
         new_name: None,
         old_path: Some(symbol.path.clone()),

@@ -98,6 +98,17 @@ fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
                 .iter()
                 .any(|n| n.symbol.is_test || n.symbol.name == "caller")
     );
+    let symbols = index.symbols_ndjson(None)?;
+    assert!(
+        symbols.contains("\"record_type\":\"symbol\"") || symbols.contains("\"name\":\"callee\"")
+    );
+    let edges = index.edges_ndjson(None, None, Some("CALLS"))?;
+    assert!(edges.contains("\"type\":\"CALLS\"") || edges.contains("\"type\": \"CALLS\""));
+    let health = index.health()?;
+    assert_eq!(health.status, "ok");
+    assert!(health.symbols >= 1);
+    let capabilities = memora_code::CodeIndex::capabilities();
+    assert!(capabilities.features.iter().any(|f| f == "symbols"));
     let snapshot = index.snapshot_ndjson()?;
     assert!(
         snapshot.contains("\"record_type\":\"symbol\"")

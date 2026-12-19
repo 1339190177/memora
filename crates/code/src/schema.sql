@@ -124,6 +124,17 @@ CREATE TABLE IF NOT EXISTS code_blob_ref(
  blob INTEGER NOT NULL REFERENCES code_blob);
 CREATE INDEX IF NOT EXISTS code_blob_users ON code_blob_ref(blob);
 
+-- Content-addressed revision parse products. Independent of working-tree paths
+-- so `commit` / `diff` reuse parsed blobs across CLI invocations.
+CREATE TABLE IF NOT EXISTS code_rev_parse(
+ parser_version BLOB NOT NULL,
+ lang TEXT NOT NULL,
+ blob_sha256 TEXT NOT NULL,
+ payload BLOB NOT NULL,
+ used_at INTEGER NOT NULL,
+ PRIMARY KEY(parser_version, lang, blob_sha256));
+CREATE INDEX IF NOT EXISTS code_rev_parse_used ON code_rev_parse(used_at);
+
 -- Positional three-character postings. Contentless storage avoids duplicating
 -- text and allows an exact substring check against the original row.
 CREATE VIRTUAL TABLE IF NOT EXISTS code_names3 USING fts5(

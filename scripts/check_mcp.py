@@ -45,6 +45,12 @@ def run(binary, root, server=None):
             assert hits["hits"][0]["path"] == "lib.rs" and "history" not in hits
             defined = json.loads(send("tools/call", {"name": "code.def", "arguments": {"symbol": "project_marker"}}, 4)["content"][0]["text"])
             assert defined["definitions"][0]["name"] == "project_marker"
+            symbols = send("tools/call", {"name": "code.symbols", "arguments": {}}, 5)["content"][0]["text"]
+            assert "project_marker" in symbols
+            health = json.loads(send("tools/call", {"name": "code.health", "arguments": {}}, 6)["content"][0]["text"])
+            assert health["status"] in {"ok", "degraded"} and health["symbols"] >= 1
+            capabilities = json.loads(send("tools/call", {"name": "code.capabilities", "arguments": {}}, 7)["content"][0]["text"])
+            assert "rust" in capabilities["semantic_languages"]
         assert names == {"memory." + s for s in
                          ("list", "search", "recall", "explain", "store", "update", "supersede")}
         seq = 2

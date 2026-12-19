@@ -130,6 +130,22 @@ pub fn extract(
     language: Language,
     src: &str,
 ) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>)> {
+    extract_with(language, src, true)
+}
+
+/// Revision graphs only need symbols, calls, imports and structural hashes.
+pub fn extract_graph(
+    language: Language,
+    src: &str,
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>)> {
+    extract_with(language, src, false)
+}
+
+fn extract_with(
+    language: Language,
+    src: &str,
+    with_chunks: bool,
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>)> {
     let mut parser = Parser::new();
     parser.set_language(&language)?;
     let tree = parser.parse(src, None).context("incomplete code parse")?;
@@ -175,24 +191,29 @@ pub fn extract(
                 continue;
             }
             parent = Some(symbols.len());
-            let mut start = node;
-            while let Some(prev) = start.prev_named_sibling() {
-                if !matches!(prev.kind(), "comment" | "line_comment" | "block_comment")
-                    || prev.end_position().row + 1 < start.start_position().row
-                {
-                    break;
-                }
-                start = prev;
-            }
-            let docs = src[start.start_byte()..node.start_byte()].trim();
-            let mut attr = node.prev_named_sibling();
             let mut is_test = name.starts_with("test_") || name.ends_with("_test");
+            let mut attr = node.prev_named_sibling();
             while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
                 let label = text(a, src).split(['(', ']']).next().unwrap_or("");
                 is_test |= label == "#[test" || label.ends_with("::test");
                 attr = a.prev_named_sibling();
             }
-            let (signature, body_hash) = fingerprint(node, id, src, name);
+            let chunks = if with_chunks {
+                let mut start = node;
+                while let Some(prev) = start.prev_named_sibling() {
+                    if !matches!(prev.kind(), "comment" | "line_comment" | "block_comment")
+                        || prev.end_position().row + 1 < start.start_position().row
+                    {
+                        break;
+                    }
+                    start = prev;
+                }
+                let docs = src[start.start_byte()..node.start_byte()].trim();
+                crate::chunk::split(node, src, docs)
+            } else {
+                Vec::new()
+            };
+            let (signature, body_hash) = fingerprint(node, src, name);
             symbols.push(Symbol {
                 http: Default::default(),
                 is_test,
@@ -201,7 +222,7 @@ pub fn extract(
                 kind: kind.into(),
                 start: node.start_position().row + 1,
                 end: node.end_position().row + 1,
-                chunks: crate::chunk::split(node, src, docs),
+                chunks,
                 calls: BTreeSet::new(),
                 signature,
                 body_hash,
@@ -218,14 +239,42 @@ pub fn extract(
     Ok((symbols, crate::imports::extract(tree.root_node(), src)))
 }
 
-fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (String, String) {
-    let raw = text(node, src);
+fn identifier_token(kind: &str) -> bool {
+    matches!(
+        kind,
+        "identifier"
+            | "field_identifier"
+            | "property_identifier"
+            | "shorthand_property_identifier"
+            | "shorthand_property_identifier_pattern"
+            | "shorthand_field_identifier"
+            | "type_identifier"
+    )
+}
+
+fn fingerprint(node: Node, src: &str, name: &str) -> (String, String) {
     let signature = declaration(node, src);
     let start = node.start_byte();
-    let rel = name_node.start_byte().saturating_sub(start);
-    let mut masked = raw.to_owned();
-    if rel + name.len() <= masked.len() && masked.get(rel..rel + name.len()) == Some(name) {
-        masked.replace_range(rel..rel + name.len(), "_");
+    let mut ranges = Vec::new();
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if identifier_token(current.kind()) && text(current, src) == name {
+            ranges.push((current.start_byte(), current.end_byte()));
+        }
+        let mut cursor = current.walk();
+        for child in current.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    let mut masked = text(node, src).to_owned();
+    for (from, to) in ranges.into_iter().rev() {
+        let rel_from = from.saturating_sub(start);
+        let rel_to = to.saturating_sub(start);
+        if rel_to <= masked.len() && masked.get(rel_from..rel_to) == Some(name) {
+            masked.replace_range(rel_from..rel_to, "_");
+        }
     }
     (
         signature,
