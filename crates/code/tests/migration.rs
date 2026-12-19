@@ -77,13 +77,18 @@ fn behavior_is_scoped_to_the_function_and_follows_refresh() -> Result<()> {
     };
     index.refresh()?;
     let initial = summary()?;
+    db.execute("DELETE FROM code_blob_ref", [])?;
+    db.execute("DELETE FROM code_behavior", [])?;
+    assert_eq!(index.refresh()?.updated, 1);
+    assert_eq!(summary()?, initial);
+    assert_eq!(index.refresh()?.updated, 0);
     assert!(initial.contains("guard user expired"));
     assert!(initial.contains("throw Expired"));
     assert!(initial.contains("call save"));
     assert!(!initial.contains("suspended") && !initial.contains("private"));
     fs::write(&file, "function check(user: User) { notify(user); }")?;
     index.refresh()?;
-    assert_eq!(summary()?, "1:30 call notify\n");
+    assert!(summary()?.ends_with(" call notify\n"));
     fs::write(&file, original)?;
     index.refresh()?;
     assert_eq!(summary()?, initial);
@@ -140,6 +145,19 @@ fn compact_fts_after_parser_upgrade_and_on_explicit_request() -> Result<()> {
     db.execute("UPDATE code_blob SET version=x'00'", [])?;
     assert_eq!(index.refresh()?.updated, 40);
     assert_eq!(segments()?, (1, 1));
+
+    db.execute("UPDATE code_blob SET version=x'02'", [])?;
+    let tree = memora_code::TrackedTree::read(root.to_str().unwrap())?;
+    let mut checks = memora_code::FileChecks::default();
+    assert_eq!(
+        index
+            .refresh_watched(&tree, Some(&mut checks), |_, _| Ok(()))?
+            .updated,
+        40
+    );
+    let watched = segments()?;
+    assert!(watched.0 > 1 && watched.1 > 1);
+    index.refresh_and_optimize()?;
 
     // A parser change in one project must not compact a shared database.
     db.execute(

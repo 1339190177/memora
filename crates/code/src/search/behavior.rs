@@ -25,7 +25,6 @@ impl Request {
         // Only let this signal override the rank for a direct location question.
         let lead = lower.lines().map(str::trim).find(|line| !line.is_empty())?;
         let asks_for_location = [
-            "where ",
             "which function",
             "which method",
             "which file",
@@ -42,7 +41,13 @@ impl Request {
             "代码位置",
         ]
         .iter()
-        .any(|word| lead.contains(word));
+        .any(|word| lead.contains(word))
+            || lead
+                .split([',', '?', ':', '.', '!'])
+                .any(|clause| clause.trim_start().starts_with("where "))
+            || ["tell me where ", "show me where ", "find where "]
+                .iter()
+                .any(|prefix| lead.starts_with(prefix));
         if !asks_for_location {
             return None;
         }
@@ -288,11 +293,7 @@ impl CodeIndex<'_> {
             best = strength;
             // Weak behavior matches corroborate a file. Preserve its
             // existing best symbol unless the request names a specific guard.
-            winner = Some(if strength == 6 && lead != ranked[0].1 {
-                id
-            } else {
-                lead
-            });
+            winner = Some(if strength == 6 { id } else { lead });
         }
         if let Some(id) = winner
             && ranked[0].1 != id
@@ -316,10 +317,13 @@ mod tests {
             ("task.rs", "fn run()"),
             ("task.ts", "function run()"),
             ("task.go", "package main\nfunc run()"),
+            ("task.kt", "fun run()"),
         ] {
             for (calls, expected) in [
                 ("read(); decode(); store();", 3),
                 ("store(); decode(); read();", 0),
+                ("read().decode().store();", 3),
+                ("store().decode().read();", 0),
             ] {
                 let src = format!("{signature} {{ {calls} }}");
                 let (symbols, _, _) = crate::parse::extract_path(Path::new(path), &src).unwrap();
@@ -340,6 +344,10 @@ mod tests {
                 .is_none()
         );
         assert!(Request::parse("A storage bug\nWhere is the tenantId validated?").is_none());
+        assert!(
+            Request::parse("Fix the bug where accountId validation rejects valid input.").is_none()
+        );
+        assert!(Request::parse("In the client, where is accountId validated?").is_some());
         let check =
             Request::parse("Where is the tenant revision check that throws an exception?").unwrap();
         assert_eq!(
@@ -423,6 +431,19 @@ mod tests {
         };
         let query = "Where is accountId validated?";
         assert_eq!(run(3, query)?, Some(3));
+        db.execute("INSERT INTO code_symbol(id,file,name,qualified,kind,first_line,last_line,snippet,calls)
+                    VALUES(4,1,'validate','validate','function',2,2,'','[]')", [])?;
+        db.execute(
+            "INSERT INTO code_behavior VALUES(4,'2:1 guard accountId')",
+            [],
+        )?;
+        let mut same_file = [(1., 1), (0.8, 4)];
+        let mut visible = Verified::new(["definition.ts".to_owned()].into_iter().collect());
+        assert_eq!(
+            index.prefer_behavior(query, &mut same_file, &mut visible)?,
+            Some(4)
+        );
+        assert_eq!(same_file[0].1, 4);
         assert_eq!(run(2, query)?, None);
         assert_eq!(run(3, "Where is `validate(accountId)` called?")?, None);
         std::fs::write(root.join("logic.ts"), "changed")?;

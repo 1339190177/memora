@@ -17,7 +17,16 @@ impl Symbol {
                 let callee = node
                     .child_by_field_name("function")
                     .or_else(|| node.child_by_field_name("name"))
-                    .or_else(|| node.child_by_field_name("macro"));
+                    .or_else(|| node.child_by_field_name("macro"))
+                    // Some grammars expose the callee as an unnamed field.
+                    .or_else(|| {
+                        node.named_child(0).filter(|child| {
+                            matches!(
+                                child.kind(),
+                                "identifier" | "simple_identifier" | "navigation_expression"
+                            )
+                        })
+                    });
                 let event = match callee.map(|n| text(n, src)) {
                     Some("Err" | "panic" | "reject" | "fail" | "abort") => "throw",
                     _ => "call",
@@ -63,7 +72,12 @@ impl Symbol {
             }
         }
         if !names.is_empty() {
-            let pos = node.start_position();
+            // Chained calls share a start, but inner calls finish first.
+            let pos = if event == "call" {
+                node.end_position()
+            } else {
+                node.start_position()
+            };
             let entry = format!("{}:{} {event}{names}\n", pos.row + 1, pos.column + 1);
             if self.behavior.len() + entry.len() <= 1024 {
                 self.behavior.push_str(&entry);

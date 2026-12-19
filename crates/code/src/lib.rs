@@ -298,7 +298,10 @@ impl<'a> CodeIndex<'a> {
         // A legacy row or changed parser is re-extracted and re-bound.
         let previous = tx
             .prepare(
-                "SELECT f.path,CASE WHEN r.file IS NULL OR (b.version=?2 AND b.repository=?3) THEN f.digest ELSE '' END
+                "SELECT f.path,CASE
+                 WHEN b.version=?2 AND b.repository=?3 THEN f.digest
+                 WHEN r.file IS NULL AND NOT EXISTS(SELECT 1 FROM code_symbol s WHERE s.file=f.id)
+                 THEN f.digest ELSE '' END
               FROM code_file f LEFT JOIN code_blob_ref r ON r.file=f.id
               LEFT JOIN code_blob b ON b.id=r.blob WHERE f.project=?1",
             )?
@@ -484,7 +487,10 @@ impl<'a> CodeIndex<'a> {
         // A parser upgrade replaces the old postings with deletes + inserts.
         // Merge once at the end, never on ordinary saves or watcher polls.
         // FTS tables span projects, so shared databases require explicit opt-in.
-        let bulk_reparse = report.updated > 32
+        // The workbench watcher must yield to foreground writes. SQLite
+        // cannot call its progress callback inside a full segment merge.
+        let bulk_reparse = checks.is_none()
+            && report.updated > 32
             && previous.len() > 32
             && previous.values().filter(|digest| digest.is_empty()).count() > previous.len() / 2;
         if optimize
