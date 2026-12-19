@@ -4,6 +4,7 @@ mod documents;
 mod expand;
 mod first;
 mod focus;
+mod frames;
 #[cfg(feature = "local-model")]
 mod frontier;
 mod heading;
@@ -866,6 +867,9 @@ impl CodeIndex<'_> {
         }
         // Keep explicit file requests, hints and promoted call pairs together.
         if prose && preferred.is_none() && !scores.values().any(|c| c.named) {
+            if self.expand {
+                self.traceback(task, &mut ranked, &mut scores, &mut verified)?;
+            }
             if self.expand && !matches!(intent, Intent::Callers | Intent::Impact) {
                 self.heading_types(task, &mut ranked, &mut scores, &mut verified)?;
             }
