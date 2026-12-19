@@ -293,12 +293,30 @@ impl MemoraService {
         self.engine().code_def(name, file)
     }
     #[cfg(feature = "code")]
+    pub fn code_def_head(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+    ) -> Result<memora_context::code::DefResult> {
+        self.engine().code_def_head(revision, name, file)
+    }
+    #[cfg(feature = "code")]
     pub fn code_explain(
         &self,
         name: &str,
         file: Option<&str>,
     ) -> Result<memora_context::code::ExplainResult> {
         self.engine().code_explain(name, file)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_explain_head(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+    ) -> Result<memora_context::code::ExplainResult> {
+        self.engine().code_explain_head(revision, name, file)
     }
     #[cfg(feature = "code")]
     pub fn code_neighbors(
@@ -313,6 +331,19 @@ impl MemoraService {
             .code_neighbors(name, file, relation, direction, depth)
     }
     #[cfg(feature = "code")]
+    pub fn code_neighbors_head(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+        relation: &str,
+        direction: &str,
+        depth: usize,
+    ) -> Result<memora_context::code::NeighborResult> {
+        self.engine()
+            .code_neighbors_head(revision, name, file, relation, direction, depth)
+    }
+    #[cfg(feature = "code")]
     pub fn code_impact(
         &self,
         name: &str,
@@ -320,6 +351,16 @@ impl MemoraService {
         depth: usize,
     ) -> Result<memora_context::code::ImpactReport> {
         self.engine().code_impact(name, file, depth)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_impact_head(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+        depth: usize,
+    ) -> Result<memora_context::code::ImpactReport> {
+        self.engine().code_impact_head(revision, name, file, depth)
     }
     #[cfg(feature = "code")]
     pub fn code_commit(

@@ -46,8 +46,24 @@ impl ContextEngine<'_> {
     pub fn code_def(&self, name: &str, file: Option<&str>) -> Result<DefResult> {
         self.code_index().def(name, file)
     }
+    pub fn code_def_head(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+    ) -> Result<DefResult> {
+        self.code_index().def_revision(revision, name, file)
+    }
     pub fn code_explain(&self, name: &str, file: Option<&str>) -> Result<ExplainResult> {
         self.code_index().explain(name, file)
+    }
+    pub fn code_explain_head(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+    ) -> Result<ExplainResult> {
+        self.code_index().explain_revision(revision, name, file)
     }
     pub fn code_neighbors(
         &self,
@@ -60,6 +76,18 @@ impl ContextEngine<'_> {
         self.code_index()
             .graph_neighbors(name, file, relation, direction, depth)
     }
+    pub fn code_neighbors_head(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+        relation: &str,
+        direction: &str,
+        depth: usize,
+    ) -> Result<NeighborResult> {
+        self.code_index()
+            .graph_neighbors_revision(revision, name, file, relation, direction, depth)
+    }
     pub fn code_impact(
         &self,
         name: &str,
@@ -67,6 +95,16 @@ impl ContextEngine<'_> {
         depth: usize,
     ) -> Result<ImpactReport> {
         self.code_index().impact(name, file, depth)
+    }
+    pub fn code_impact_head(
+        &self,
+        revision: &str,
+        name: &str,
+        file: Option<&str>,
+        depth: usize,
+    ) -> Result<ImpactReport> {
+        self.code_index()
+            .impact_revision(revision, name, file, depth)
     }
     pub fn code_commit(&self, rev: &str) -> Result<(memora_code::CommitInfo, ChangeSet)> {
         self.code_index().commit_change(rev)

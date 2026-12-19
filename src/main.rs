@@ -89,12 +89,18 @@ enum CodeGraph {
         symbol: String,
         #[arg(long)]
         file: Option<String>,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// Explain a symbol with its callers and callees.
     Explain {
         symbol: String,
         #[arg(long)]
         file: Option<String>,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// List callers or callees of one symbol.
     Neighbors {
@@ -107,6 +113,9 @@ enum CodeGraph {
         direction: String,
         #[arg(long, default_value_t = 1)]
         depth: usize,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// Blast radius for changing one symbol.
     Impact {
@@ -115,6 +124,9 @@ enum CodeGraph {
         file: Option<String>,
         #[arg(long, default_value_t = 2)]
         depth: usize,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// Entity-level semantic diff for a commit against its first parent.
     Commit { rev: String },
@@ -750,11 +762,23 @@ fn main() -> Result<()> {
         } => {
             if let Some(graph) = graph {
                 return match graph {
-                    CodeGraph::Def { symbol, file } => {
-                        output(service.code_def(&symbol, file.as_deref())?)
+                    CodeGraph::Def { symbol, file, head } => {
+                        let result = match head {
+                            Some(revision) => {
+                                service.code_def_head(&revision, &symbol, file.as_deref())?
+                            }
+                            None => service.code_def(&symbol, file.as_deref())?,
+                        };
+                        output(result)
                     }
-                    CodeGraph::Explain { symbol, file } => {
-                        output(service.code_explain(&symbol, file.as_deref())?)
+                    CodeGraph::Explain { symbol, file, head } => {
+                        let result = match head {
+                            Some(revision) => {
+                                service.code_explain_head(&revision, &symbol, file.as_deref())?
+                            }
+                            None => service.code_explain(&symbol, file.as_deref())?,
+                        };
+                        output(result)
                     }
                     CodeGraph::Neighbors {
                         symbol,
@@ -762,18 +786,44 @@ fn main() -> Result<()> {
                         relation,
                         direction,
                         depth,
-                    } => output(service.code_neighbors(
-                        &symbol,
-                        file.as_deref(),
-                        &relation,
-                        &direction,
-                        depth,
-                    )?),
+                        head,
+                    } => {
+                        let result = match head {
+                            Some(revision) => service.code_neighbors_head(
+                                &revision,
+                                &symbol,
+                                file.as_deref(),
+                                &relation,
+                                &direction,
+                                depth,
+                            )?,
+                            None => service.code_neighbors(
+                                &symbol,
+                                file.as_deref(),
+                                &relation,
+                                &direction,
+                                depth,
+                            )?,
+                        };
+                        output(result)
+                    }
                     CodeGraph::Impact {
                         symbol,
                         file,
                         depth,
-                    } => output(service.code_impact(&symbol, file.as_deref(), depth)?),
+                        head,
+                    } => {
+                        let result = match head {
+                            Some(revision) => service.code_impact_head(
+                                &revision,
+                                &symbol,
+                                file.as_deref(),
+                                depth,
+                            )?,
+                            None => service.code_impact(&symbol, file.as_deref(), depth)?,
+                        };
+                        output(result)
+                    }
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
                     CodeGraph::Snapshot { head } => {

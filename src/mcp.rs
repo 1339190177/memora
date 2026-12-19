@@ -27,6 +27,7 @@ struct Search {
 struct SymbolQuery {
     symbol: String,
     file: Option<String>,
+    revision: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +37,7 @@ struct NeighborQuery {
     relation: Option<String>,
     direction: Option<String>,
     depth: Option<usize>,
+    revision: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -43,6 +45,7 @@ struct ImpactQuery {
     symbol: String,
     file: Option<String>,
     depth: Option<usize>,
+    revision: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -557,7 +560,10 @@ impl Server {
     )]
     fn code_def(&self, Parameters(p): Parameters<SymbolQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
-        self.call(|db| db.code_def(&p.symbol, p.file.as_deref()))
+        self.call(|db| match p.revision.as_deref() {
+            Some(revision) => db.code_def_head(revision, &p.symbol, p.file.as_deref()),
+            None => db.code_def(&p.symbol, p.file.as_deref()),
+        })
     }
 
     #[tool(
@@ -566,7 +572,10 @@ impl Server {
     )]
     fn code_explain(&self, Parameters(p): Parameters<SymbolQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
-        self.call(|db| db.code_explain(&p.symbol, p.file.as_deref()))
+        self.call(|db| match p.revision.as_deref() {
+            Some(revision) => db.code_explain_head(revision, &p.symbol, p.file.as_deref()),
+            None => db.code_explain(&p.symbol, p.file.as_deref()),
+        })
     }
 
     #[tool(
@@ -575,14 +584,22 @@ impl Server {
     )]
     fn code_neighbors(&self, Parameters(p): Parameters<NeighborQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
-        self.call(|db| {
-            db.code_neighbors(
+        self.call(|db| match p.revision.as_deref() {
+            Some(revision) => db.code_neighbors_head(
+                revision,
                 &p.symbol,
                 p.file.as_deref(),
                 p.relation.as_deref().unwrap_or("CALLS"),
                 p.direction.as_deref().unwrap_or("both"),
                 p.depth.unwrap_or(1),
-            )
+            ),
+            None => db.code_neighbors(
+                &p.symbol,
+                p.file.as_deref(),
+                p.relation.as_deref().unwrap_or("CALLS"),
+                p.direction.as_deref().unwrap_or("both"),
+                p.depth.unwrap_or(1),
+            ),
         })
     }
 
@@ -592,7 +609,12 @@ impl Server {
     )]
     fn code_impact(&self, Parameters(p): Parameters<ImpactQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
-        self.call(|db| db.code_impact(&p.symbol, p.file.as_deref(), p.depth.unwrap_or(2)))
+        self.call(|db| match p.revision.as_deref() {
+            Some(revision) => {
+                db.code_impact_head(revision, &p.symbol, p.file.as_deref(), p.depth.unwrap_or(2))
+            }
+            None => db.code_impact(&p.symbol, p.file.as_deref(), p.depth.unwrap_or(2)),
+        })
     }
 
     #[tool(

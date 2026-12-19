@@ -82,6 +82,8 @@ flowchart TB
 
 `GitRepo` 只读提交、父提交、路径 diff、任意 ref 上的 blob 和共变历史。`compound-v1` 符号 ID 在换行和函数体编辑后保持不变。`commit` 与 `diff` 解析修订 diff 所需的 blob，跳过 `vendor/`，把解析产物写入按 parser version、语言和 blob SHA-256 寻址的 SQLite 缓存，输出实体级 `ChangeSet`。解析覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++。递归函数改名只掩码声明名和递归调用目标。跨文件移动并改名在规范化结构哈希唯一匹配时记为 `moved`。trait、impl 和 class 方法在 diff 输出中保留 `T::f`、`S::f` 或 `Class.method` 限定名。索引持久化 `CALLS`、`IMPORTS`、`USES_TYPE`、`IMPLEMENTS`、`READS_FIELD` 和 `TESTS`。`neighbors --relation` 接受上述类型以及 `ALL`。`impact` 沿已解析调用、导入、类型消费、实现者、字段读取、HTTP 路由、测试和同文件兄弟符号扩展，默认深度 2，并给出图支持的 `dependents_count` 与风险分。分析 `score_risk` 时会列出 `FileChange` 与 `RiskScore` 这类类型使用。调用解析会结合接收者类型、局部绑定、字段、构造返回值和 trait 实现，把 `obj.method()`、`self.method()` 与 `Type::method()` 连到定义。`snapshot` 导出 `file`、`external`、`symbol` 和 `relation` NDJSON，并在 header 中给出各关系计数、`calls_resolved` 与 `resolution_rate`；未解析的外部或内建调用记为 `unresolved_call` 诊断。`symbols` 和 `edges` 导出 NDJSON。`health` 对照工作区与 SQLite 报告未索引、解析失败和过期文件，`capabilities` 报告语言、关系和功能。单文件且仅函数体变化时，刷新只重解析该文件并重连受影响边。夹具与真实仓库评测见 [semantic-diff.md](../../eval/graph/semantic-diff.md) 和 `python3 scripts/eval_graph.py`。
 
+交互式 `def`、`explain`、`neighbors` 和 `impact` 支持 `--head <revision>`。这条路径直接读取 `RevisionGraph`，不会刷新或读取工作树索引，结果包含 `view: "committed_tree"` 和解析后的完整提交 SHA。未传 `--head` 时结果标记为 `working_tree`。
+
 详见[宿主架构](../../docs/architecture.md)和[分阶段实测](../../eval/indexing/scheduling.md)。
 
 各方案的实测收益、退化与选择依据见 [Pero 索引与检索算法复盘](../../docs/pero-indexing-retrospective.md)。
