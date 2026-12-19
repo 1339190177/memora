@@ -84,6 +84,7 @@ impl Intent {
 }
 
 pub(super) struct Neighbor {
+    file: i64,
     pub(super) id: i64,
     pub loc: Location,
     pub incoming: bool,
@@ -172,7 +173,7 @@ impl CodeIndex<'_> {
             SELECT target,0,line,resolution,confidence,forwarded,declared FROM code_call WHERE caller=?1 AND target IS NOT NULL
         )
         SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.id,a.line,a.incoming,
-           a.resolution,a.confidence,s.is_test,b.path,b.digest,d.path,d.digest
+           a.resolution,a.confidence,s.is_test,b.path,b.digest,d.path,d.digest,s.file
         FROM adjacent a JOIN code_symbol s ON s.id=a.endpoint JOIN code_file f ON f.id=s.file
         LEFT JOIN code_file b ON b.id=a.forwarded LEFT JOIN code_file d ON d.id=a.declared
         WHERE f.project=?2 AND s.id!=?1 ORDER BY a.confidence DESC,a.line,a.resolution")?;
@@ -221,6 +222,7 @@ impl CodeIndex<'_> {
             let relevance = weight * confidence * (0.5 + 0.5 * score);
             links.push(Neighbor {
                 id: next,
+                file: r.get(16)?,
                 loc,
                 incoming,
                 test,
@@ -294,6 +296,7 @@ impl CodeIndex<'_> {
                         .max(0.85 * score.min(2.) * link.relevance / (degree[side] as f32).sqrt());
                 }
                 let c = scores.entry(link.id).or_default();
+                c.file = Some(link.file);
                 if !c.exact && c.link_score < bonus {
                     c.link_score = bonus;
                     c.imported_from = None;

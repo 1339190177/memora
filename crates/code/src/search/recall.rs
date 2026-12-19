@@ -354,6 +354,7 @@ impl CodeIndex<'_> {
         }
         for (id, file, source_weight) in members {
             let c = scores.get_mut(&id).unwrap();
+            c.file = Some(file);
             if c.named {
                 c.score += 1.75;
             }
@@ -363,5 +364,57 @@ impl CodeIndex<'_> {
             }
         }
         Ok(())
+    }
+}
+
+// Move the best representative of each file ahead of repeat definitions.
+// Use the file IDs already fetched by fusion. Only the ordinary result path
+// can materialize a hit, after checking its visibility and digest.
+pub(super) fn reserve_files(ranked: &mut [(f32, i64)], scores: &Scores, limit: usize) {
+    let slots = limit.min(10);
+    if slots < 2 || ranked.len() < 3 {
+        return;
+    }
+    let width = ranked.len().min(limit * 4);
+    let pool = &mut ranked[..width];
+    let mut seen = Vec::with_capacity(slots);
+    let mut next = 0;
+    for i in 0..pool.len() {
+        // Do not promote low-evidence candidates with no file vote.
+        let Some(file) = scores[&pool[i].1].file else {
+            if i == 0 {
+                return;
+            }
+            continue;
+        };
+        if seen.contains(&file) {
+            continue;
+        }
+        seen.push(file);
+        pool[next..=i].rotate_right(1);
+        next += 1;
+        if next == slots {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinct_files_share_a_bounded_window_then_repeats_keep_rank() {
+        let mut scores = Scores::new();
+        let mut ranked = Vec::new();
+        for (id, file) in [1, 1, 1, 2, 2, 3, 4].into_iter().enumerate() {
+            scores.entry(id as i64).or_default().file = Some(file);
+            ranked.push((1., id as i64));
+        }
+        reserve_files(&mut ranked, &scores, 3);
+        assert_eq!(
+            ranked.iter().map(|p| p.1).collect::<Vec<_>>(),
+            [0, 3, 5, 1, 2, 4, 6]
+        );
     }
 }

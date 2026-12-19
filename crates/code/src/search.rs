@@ -177,6 +177,7 @@ fn query(task: &str) -> String {
 
 #[derive(Default)]
 struct Candidate {
+    file: Option<i64>,
     score: f32,
     link_score: f32,
     route_score: f32,
@@ -831,6 +832,10 @@ impl CodeIndex<'_> {
                     first::promote(&mut ranked, target);
                 }
             }
+        }
+        // Keep explicit file requests, hints and promoted call pairs together.
+        if prose && preferred.is_none() && !scores.values().any(|c| c.named) {
+            recall::reserve_files(&mut ranked, &scores, limit);
         }
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls

@@ -267,3 +267,28 @@ fn same_symbol_prefers_source_unless_a_bundle_is_named() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn prose_can_reach_past_repeated_definitions_without_bypassing_freshness() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let src = (0..12)
+        .map(|i| format!("fn fold_header_{i}() {{}}\n"))
+        .collect::<String>();
+    fs::write(root.join("a.rs"), &src)?;
+    fs::write(root.join("b.rs"), "fn fold_header_more() {}\n")?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let query = "fold header";
+    let h = hits(&index, query)?;
+    assert_eq!(h.len(), 12);
+    assert_ne!(h[0].0, h[1].0);
+    fs::write(root.join("b.rs"), "fn gone() {}\n")?;
+    let h = hits(&index, query)?;
+    assert_eq!(h.len(), 12);
+    assert!(h.iter().all(|x| x.0 == "a.rs"));
+    Ok(())
+}
