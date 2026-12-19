@@ -1,0 +1,5 @@
+build	rotation	step	seconds	query_ms	files	updated	reused	parsed	blob_hits	removed	symbols	cache_hits	primary_vectors	cpu_vectors	chunk_vectors
+integrated	0	ready	111.9484	NA	NA	NA	NA	NA	NA	NA	NA	NA	NA	NA	NA
+integrated	0	linked	3.6327	NA	3336	3336	0	0	3307	0	40675	44836	0	0	821
+integrated	0	edit33	2.7745	NA	3336	33	3303	33	0	0	40708	904	65	0	821
+integrated	0	restore33	2.6353	NA	3336	33	3303	0	33	0	40675	936	65	0	821

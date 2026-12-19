@@ -1,0 +1,2 @@
+policy	rotation	first_batch_s	ready_s	primary	cpu	body_refs	unique	vectors_s	base_vectors_s
+adaptive	0	5.01	111.9484	38080	6280	698	44360	396.25	390.02

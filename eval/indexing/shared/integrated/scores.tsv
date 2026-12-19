@@ -1,0 +1,5 @@
+stage	view	n	p50	p95	file1	file5	symbol12	cpu	fallback	tickets	expanded	median_coverage
+building	first	100	88.31	122.46	39	53	51	91	0	50	50	39.34
+building	final	100	112.19	172.03	39	63	55	91	0	50	50	39.34
+ready	first	25	89.38	131.42	11	16	17	0	0	25	25	100.0
+ready	final	25	138.23	198.29	11	19	18	0	0	25	25	100.0

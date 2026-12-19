@@ -193,6 +193,8 @@ Build with `--features jev` for two optional CLI modes. `--rerank=bilingual` fus
 
 Semantic search requires a local embedding service. Re-run `code-index` after changing source or upgrading the index format. See the [code index guide](crates/code/README.md) and [evaluation notes](eval/README.md).
 
+The [Pero indexing retrospective](docs/pero-indexing-retrospective.md) compares cold starts, CPU/GPU scheduling, worktree reuse, retrieval quality and latency.
+
 ## Local models
 
 Manual review, full-text search and keyword recall work without inference. Optional loopback services add consolidation, embeddings and reranking.

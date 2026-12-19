@@ -69,3 +69,5 @@ flowchart TB
 
 
 详见[宿主架构](../../docs/architecture.md)和[分阶段实测](../../eval/indexing/scheduling.md)。
+
+各方案的实测收益、退化与选择依据见 [Pero 索引与检索算法复盘](../../docs/pero-indexing-retrospective.md)。

@@ -219,6 +219,8 @@ memora --project . inbox --limit 5
 
 [代码索引架构图](crates/code/README.md)说明跨工作树复用、设备调度、本地中译英配置和可选的 `code --refine` 精排。
 
+从 Auggie 冷启动到 Memora 的默认策略，见 [Pero 索引与检索算法复盘](docs/pero-indexing-retrospective.md)。
+
 在桌面或 Web 工作台打开 Git 项目后，Memora 自动索引 Git 已跟踪、未命中忽略规则的 Rust、JS、TS、JSX、TSX 和 Python 源码。包括未提交的修改。新文件需先加入 Git。即使通过 `git add -f` 跟踪，匹配 `.gitignore`、`.git/info/exclude` 或 Git 全局忽略规则的文件也会被排除。工作台约每两秒检查一次最近打开的项目。数据库包含源码片段，请妥善保管。
 
 Web 工作台可从「项目记忆」点击「查找代码」。检索时按已覆盖符号的比例调整语义权重。工作台和显式启用代码检索的 MCP 进程按项目复用向量矩阵，每个进程最多保留 256 MiB 向量数据。设置 `MEMORA_INDEX_MATRIX=0` 可改用 SQLite 流式扫描。单次 CLI 默认使用流式扫描。
