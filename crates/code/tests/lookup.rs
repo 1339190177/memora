@@ -1,0 +1,243 @@
+use anyhow::Result;
+use memora_code::CodeIndex;
+use rusqlite::Connection;
+use std::{fs, process::Command};
+
+fn git(root: &std::path::Path, args: &[&str]) {
+    assert!(
+        Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn commit(root: &std::path::Path) {
+    git(root, &["add", "."]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "start",
+        ],
+    );
+}
+
+fn hits(index: &CodeIndex<'_>, query: &str) -> Result<Vec<(String, String, usize)>> {
+    Ok(index
+        .search(query, 12, false, &[])?
+        .hits
+        .into_iter()
+        .map(|h| (h.location.path, h.location.name, h.location.start))
+        .collect())
+}
+
+#[test]
+fn scoped_lookup_keeps_worktrees_isolated_across_lifecycle_changes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let root = home.join("main");
+    let linked = home.join("linked");
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("a.rs"),
+        "fn sharedIdentifier() { let payload = \"rareNeedleTerm\"; }\nfn keepLocal() {}\n",
+    )?;
+    fs::write(
+        root.join("b.rs"),
+        "fn onlyMain() { let x = \"mainOnlyTerm\"; }\n",
+    )?;
+    commit(&root);
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+
+    let db_path = home.join("index.sqlite");
+    let db = Connection::open(&db_path)?;
+    let main = CodeIndex::new(&db, root.to_str().unwrap());
+    let sibling = CodeIndex::new(&db, linked.to_str().unwrap());
+    main.refresh()?;
+    sibling.refresh()?;
+
+    let mut plan = db.prepare(
+        "EXPLAIN QUERY PLAN SELECT s.id FROM code_terms CROSS JOIN code_symbol s
+         ON s.project=? AND coalesce(s.fts,s.id)=+code_terms.rowid
+         WHERE code_terms MATCH ?",
+    )?;
+    let details = plan
+        .query_map(
+            rusqlite::params![linked.to_str().unwrap(), "\"rareneedleterm\""],
+            |r| r.get::<_, String>(3),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert!(
+        details.iter().any(|d| d.contains("code_definition_scope")),
+        "{details:?}"
+    );
+
+    assert_eq!(
+        hits(&sibling, "rareNeedleTerm")?[0],
+        ("a.rs".into(), "sharedIdentifier".into(), 1)
+    );
+    assert_eq!(hits(&main, "rareNeedleTerm")?[0].1, "sharedIdentifier");
+
+    fs::write(
+        root.join("a.rs"),
+        "fn editedMain() { let payload = \"editedNeedleTerm\"; }\n",
+    )?;
+    main.refresh()?;
+    assert!(
+        hits(&main, "\"rareNeedleTerm\"")?
+            .iter()
+            .all(|hit| hit.1 != "sharedIdentifier")
+    );
+    assert_eq!(hits(&sibling, "rareNeedleTerm")?[0].1, "sharedIdentifier");
+    assert_eq!(hits(&main, "editedNeedleTerm")?[0].1, "editedMain");
+    assert!(
+        hits(&sibling, "\"editedNeedleTerm\"")?
+            .iter()
+            .all(|hit| hit.1 != "editedMain")
+    );
+
+    fs::rename(linked.join("a.rs"), linked.join("renamed.rs"))?;
+    git(&linked, &["add", "-A"]);
+    sibling.refresh()?;
+    assert_eq!(hits(&sibling, "rareNeedleTerm")?[0].0, "renamed.rs");
+    assert!(
+        hits(&main, "\"rareNeedleTerm\"")?
+            .iter()
+            .all(|hit| hit.1 != "sharedIdentifier")
+    );
+
+    fs::write(linked.join(".gitignore"), "renamed.rs\n")?;
+    sibling.refresh()?;
+    assert!(
+        hits(&sibling, "\"rareNeedleTerm\"")?
+            .iter()
+            .all(|hit| hit.0 != "renamed.rs")
+    );
+    fs::remove_file(linked.join(".gitignore"))?;
+    sibling.refresh()?;
+    assert_eq!(hits(&sibling, "rareNeedleTerm")?[0].0, "renamed.rs");
+
+    db.execute(
+        "DELETE FROM code_file WHERE project=?",
+        [root.to_str().unwrap()],
+    )?;
+    sibling.refresh()?;
+    assert_eq!(hits(&sibling, "rareNeedleTerm")?[0].1, "sharedIdentifier");
+    let foreign: i64 = db.query_row(
+        "SELECT count(*) FROM code_symbol WHERE project=? AND fts IS NOT NULL",
+        [linked.to_str().unwrap()],
+        |r| r.get(0),
+    )?;
+    assert!(
+        foreign > 0,
+        "remaining tree must keep shared document pointers"
+    );
+
+    fs::remove_file(linked.join("renamed.rs"))?;
+    git(&linked, &["add", "-A"]);
+    sibling.refresh()?;
+    assert!(
+        hits(&sibling, "\"rareNeedleTerm\"")?
+            .iter()
+            .all(|hit| hit.1 != "sharedIdentifier")
+    );
+    let leftover: i64 = db.query_row(
+        "SELECT count(*) FROM code_terms WHERE code_terms MATCH 'rareneedleterm'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(leftover, 0);
+    Ok(())
+}
+
+#[test]
+fn upgraded_legacy_index_stays_searchable_after_project_backfill() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("a.rs"),
+        "fn legacyNeedle() { let x = \"legacyBodyTerm\"; }",
+    )?;
+    git(&root, &["add", "a.rs"]);
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(include_str!("../src/schema.sql"))?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    db.execute_batch(
+        "DROP INDEX IF EXISTS code_definition_scope;
+         DROP INDEX IF EXISTS code_passage_scope;",
+    )?;
+    assert_eq!(hits(&index, "legacyNeedle")?[0].1, "legacyNeedle");
+    index.refresh()?;
+    let scoped: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE name='code_definition_scope'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(scoped, 1);
+    assert_eq!(hits(&index, "legacyBodyTerm")?[0].1, "legacyNeedle");
+    Ok(())
+}
+
+#[test]
+fn independent_rebuild_matches_linked_search_order() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let root = home.join("main");
+    let linked = home.join("linked");
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-q"]);
+    for i in 0..24 {
+        fs::write(
+            root.join(format!("f{i}.rs")),
+            format!("fn item{i}() {{ let s = \"sharedToken{i}\"; }}\n"),
+        )?;
+    }
+    commit(&root);
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let shared = Connection::open_in_memory()?;
+    let a = CodeIndex::new(&shared, root.to_str().unwrap());
+    let b = CodeIndex::new(&shared, linked.to_str().unwrap());
+    a.refresh()?;
+    b.refresh()?;
+    let independent = Connection::open_in_memory()?;
+    let rebuilt = CodeIndex::new(&independent, linked.to_str().unwrap());
+    rebuilt.refresh()?;
+    for q in ["item3", "sharedToken7", "item1 OR item2"] {
+        assert_eq!(hits(&b, q)?, hits(&rebuilt, q)?, "{q}");
+        assert_eq!(hits(&a, q)?, hits(&b, q)?, "{q}");
+    }
+    Ok(())
+}

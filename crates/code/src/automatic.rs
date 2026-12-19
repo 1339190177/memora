@@ -17,6 +17,16 @@ enum Kind {
     Body,
 }
 
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Brief => "brief",
+            Self::Module => "module",
+            Self::Body => "body",
+        }
+    }
+}
+
 struct Work {
     priority: Priority,
     kind: Kind,
@@ -41,6 +51,37 @@ impl Batch {
     pub fn priority(&self) -> Priority {
         self.0[0].work.priority
     }
+    pub fn kind(&self) -> &'static str {
+        self.0[0].work.kind.label()
+    }
+    pub fn bytes(&self) -> usize {
+        self.0.iter().map(|i| i.text.len()).sum()
+    }
+    pub fn tokens(&self) -> usize {
+        self.0.iter().map(|i| tokens(&i.text)).sum()
+    }
+    pub fn copies(&self) -> usize {
+        self.0.iter().map(|i| i.work.copies).sum()
+    }
+}
+
+fn tokens(text: &str) -> usize {
+    let mut n = 0;
+    let mut in_word = false;
+    for c in text.chars() {
+        if ('\u{3400}'..='\u{9fff}').contains(&c) {
+            n += 1;
+            in_word = false;
+        } else if c.is_alphanumeric() || c == '_' {
+            if !in_word {
+                n += 1;
+                in_word = true;
+            }
+        } else {
+            in_word = false;
+        }
+    }
+    n
 }
 
 pub struct AutoQueue<'a> {
@@ -255,8 +296,19 @@ impl AutoQueue<'_> {
                 work: pending.pop_front().unwrap(),
             });
         }
-        timer.lap("batch.prepare", items.len());
-        Ok((!items.is_empty()).then_some(Batch(items)))
+        if let Some(batch) = (!items.is_empty()).then_some(Batch(items)) {
+            timer.record(
+                "batch.prepare",
+                batch.kind(),
+                batch.texts().len(),
+                batch.bytes(),
+            );
+            timer.record("batch.tokens", batch.kind(), batch.tokens(), batch.copies());
+            Ok(Some(batch))
+        } else {
+            timer.lap("batch.prepare", 0);
+            Ok(None)
+        }
     }
 
     pub fn retry(&mut self, batch: Batch) {
