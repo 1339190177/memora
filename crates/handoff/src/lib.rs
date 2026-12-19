@@ -51,6 +51,7 @@ pub use domain::{
     SessionRefInput, TargetInput, VerificationItem, WorkHandoff, WorkHandoffStatus,
     WorkHandoffView, WorkItem, WorkItemInput, WorkItemStatus, WorkSessionLink, WorkspaceInput,
     bound_budget, canonical_digest, pack_summary, request_digest, validate_prepare,
+    validate_session_input,
 };
 pub use envelope::{
     export_envelope, parse_envelope, read_envelope_file, verify_envelope, write_envelope_file,

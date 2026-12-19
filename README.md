@@ -160,7 +160,7 @@ The server does not scan or approve records. The available operations include th
 | `knowledge.recall` | Assemble a task Context Pack with coverage gaps and grounding |
 | `session_handoff.*` | Create, transfer, accept and resume structured session handoffs |
 | `session.convert`, `session.continue` | Convert inline transcripts and continue them on local, worktree, or a portable bundle |
-| `handoff.*` | Prepare, accept, read and complete WorkItem handoffs with immutable Context Packs |
+| `handoff.*` | Prepare, accept, read and complete WorkItem handoffs with immutable Context Packs. `handoff.context` supports cursor-based UTF-8 paging |
 | `checkpoint.list`, `checkpoint.show` | Read native work checkpoints as an intent → session → change → validation → commit/PR graph |
 | `checkpoint.record`, `checkpoint.correlate` | Record a proposed checkpoint or correlate commits; heuristic links stay proposed until review |
 | `checkpoint.for_commit`, `checkpoint.for_pr` | Open the same graph from a commit SHA or pull request number |
