@@ -104,11 +104,28 @@ impl CodeIndex<'_> {
     pub fn snapshot_ndjson(&self) -> Result<String> {
         self.refresh()?;
         let mut lines = Vec::new();
+        let (calls_total, calls_resolved): (i64, i64) = self.db.query_row(
+            "SELECT count(*), COALESCE(SUM(c.target IS NOT NULL),0) FROM code_call c
+             JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file
+             WHERE f.project=?",
+            [self.project],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let calls_unresolved = calls_total - calls_resolved;
+        let resolution_rate = if calls_total == 0 {
+            1.0
+        } else {
+            calls_resolved as f64 / calls_total as f64
+        };
         lines.push(serde_json::json!({
             "record_type": "header",
             "schema_version": "1.0",
             "stable_id_version": STABLE_ID_VERSION,
             "project": self.project,
+            "calls_total": calls_total,
+            "calls_resolved": calls_resolved,
+            "calls_unresolved": calls_unresolved,
+            "resolution_rate": resolution_rate,
         }));
         let mut files = self
             .db
@@ -176,7 +193,8 @@ impl CodeIndex<'_> {
             }));
         }
         let mut calls = self.db.prepare(
-            "SELECT f.path,s.qualified,s.kind,tf.path,t.qualified,t.kind,c.line,c.resolution,c.confidence
+            "SELECT f.path,s.qualified,s.kind,COALESCE(s.stable_id,''),tf.path,t.qualified,t.kind,
+                    COALESCE(t.stable_id,''),c.line,c.resolution,c.confidence,c.name,c.receiver
              FROM code_call c
              JOIN code_symbol s ON s.id=c.caller
              JOIN code_file f ON f.id=s.file
@@ -187,27 +205,44 @@ impl CodeIndex<'_> {
         let mut rows = calls.query([self.project])?;
         while let Some(row) = rows.next()? {
             let from_path: String = row.get(0)?;
-            let from_id = identity::stable_id(
-                &from_path,
-                &row.get::<_, String>(2)?,
-                &row.get::<_, String>(1)?,
-            );
-            let to_id = match row.get::<_, Option<String>>(3)? {
-                Some(path) => identity::stable_id(
-                    &path,
-                    &row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                    &row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                ),
-                None => format!("unresolved:{}", row.get::<_, String>(1)?),
+            let stored_from: String = row.get(3)?;
+            let from_id = if stored_from.is_empty() {
+                identity::stable_id(
+                    &from_path,
+                    &row.get::<_, String>(2)?,
+                    &row.get::<_, String>(1)?,
+                )
+            } else {
+                stored_from
             };
-            let resolution: Option<String> = row.get(7)?;
-            let confidence: Option<f64> = row.get(8)?;
+            let Some(to_path) = row.get::<_, Option<String>>(4)? else {
+                lines.push(serde_json::json!({
+                    "record_type": "unresolved_call",
+                    "from_id": from_id,
+                    "name": row.get::<_, String>(11)?,
+                    "receiver": row.get::<_, String>(12)?,
+                    "line": row.get::<_, i64>(8)?,
+                }));
+                continue;
+            };
+            let stored_to: String = row.get(7)?;
+            let to_id = if stored_to.is_empty() {
+                identity::stable_id(
+                    &to_path,
+                    &row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                    &row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                )
+            } else {
+                stored_to
+            };
+            let resolution: Option<String> = row.get(9)?;
+            let confidence: Option<f64> = row.get(10)?;
             lines.push(serde_json::json!({
                 "record_type": "relation",
                 "from_id": from_id,
                 "to_id": to_id,
                 "type": "CALLS",
-                "line": row.get::<_, i64>(6)?,
+                "line": row.get::<_, i64>(8)?,
                 "resolution": resolution,
                 "confidence": confidence,
                 "provenance": provenance::from_resolution(resolution.as_deref(), confidence),

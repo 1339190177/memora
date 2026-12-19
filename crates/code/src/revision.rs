@@ -21,6 +21,7 @@ use std::{
 pub(crate) struct ParsedUnit {
     symbols: Vec<parse::Symbol>,
     imports: Vec<crate::imports::Import>,
+    impls: Vec<parse::TraitImpl>,
 }
 
 type ParseCache = HashMap<(String, String), Arc<ParsedUnit>>;
@@ -40,8 +41,12 @@ fn parse_cached(path: &str, src: &str) -> Result<Arc<ParsedUnit>> {
     let Some(language) = parse::grammar(Path::new(path)) else {
         anyhow::bail!("unsupported grammar");
     };
-    let (symbols, imports) = parse::extract(language, src)?;
-    let unit = Arc::new(ParsedUnit { symbols, imports });
+    let (symbols, imports, impls) = parse::extract(language, src)?;
+    let unit = Arc::new(ParsedUnit {
+        symbols,
+        imports,
+        impls,
+    });
     parse_cache().lock().unwrap().insert(key, unit.clone());
     Ok(unit)
 }
@@ -226,7 +231,25 @@ impl RevisionGraph {
             };
             let symbols = unit.symbols.clone();
             let imports = unit.imports.clone();
+            let impls = unit.impls.clone();
             let file = file_ids[path];
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS code_impl(
+                    file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
+                    trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,
+                    PRIMARY KEY(file,trait_name,type_name,line));",
+            )?;
+            for item in impls {
+                db.prepare_cached(
+                    "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
+                )?
+                .execute(params![
+                    file,
+                    item.trait_name,
+                    item.type_name,
+                    item.line as i64
+                ])?;
+            }
             for binding in imports {
                 db.prepare_cached(
                     "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
@@ -319,6 +342,9 @@ impl RevisionGraph {
                 );
             }
         }
+        self.relations.retain(|relation| {
+            relation.kind != "CALLS" || !relation.to_id.starts_with("unresolved:")
+        });
         let mut imports = db.prepare(
             "SELECT f.path,i.line,t.path FROM code_import i
              JOIN code_file f ON f.id=i.file

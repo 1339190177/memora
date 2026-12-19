@@ -1,0 +1,222 @@
+use anyhow::Result;
+use memora_code::CodeIndex;
+use rusqlite::Connection;
+use std::{fs, process::Command};
+
+fn project(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Connection)> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    for (name, src) in files {
+        fs::create_dir_all(root.join(name).parent().unwrap())?;
+        fs::write(root.join(name), src)?;
+    }
+    for args in [vec!["init", "-q"], vec!["add", "."]] {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    Ok((tmp, Connection::open_in_memory()?))
+}
+
+fn edges(db: &Connection, name: &str) -> Result<Vec<(String, Option<String>, String)>> {
+    let mut stmt = db.prepare(
+        "SELECT c.receiver, t.qualified, COALESCE(c.resolution,'')
+         FROM code_call c LEFT JOIN code_symbol t ON t.id=c.target
+         WHERE c.name=? ORDER BY c.line",
+    )?;
+    let rows = stmt
+        .query_map([name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+#[test]
+fn receiver_method_and_trait_calls_resolve() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "src/lib.rs",
+            r#"
+pub struct CodeIndex;
+impl CodeIndex {
+    pub fn new() -> Self { Self }
+    pub fn impact(&self) {}
+}
+pub struct ContextEngine { code: CodeIndex }
+impl ContextEngine {
+    pub fn code_index(&self) -> CodeIndex { CodeIndex }
+    pub fn code_impact(&self) { self.code_index().impact(); }
+}
+pub trait Store { fn commit(&self); }
+impl Store for CodeIndex { fn commit(&self) {} }
+pub fn run(index: &CodeIndex) {
+    index.impact();
+    index.commit();
+}
+"#,
+        ),
+        (
+            "tests/graph.rs",
+            r#"
+use fixture::CodeIndex;
+#[test]
+fn test_impact() {
+    let index = CodeIndex::new();
+    index.impact();
+}
+"#,
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname='fixture'\nversion='0.0.1'\nedition='2021'\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let impact = edges(&db, "impact")?;
+    assert!(
+        impact
+            .iter()
+            .any(|(_, target, _)| target.as_deref() == Some("CodeIndex::impact")),
+        "{impact:?}"
+    );
+    assert!(
+        impact
+            .iter()
+            .filter(|(_, target, _)| target.as_deref() == Some("CodeIndex::impact"))
+            .count()
+            >= 3,
+        "expected method, test, and chained callers: {impact:?}"
+    );
+    let report = index.impact("impact", Some("src/lib.rs"), 2)?;
+    assert!(
+        report.callers.iter().any(|n| n.symbol.is_test),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .callers
+            .iter()
+            .any(|n| n.symbol.qualified.contains("code_impact")),
+        "{report:?}"
+    );
+    let neighbors = index.graph_neighbors("impact", Some("src/lib.rs"), "CALLS", "in", 1)?;
+    assert!(!neighbors.neighbors.is_empty(), "{neighbors:?}");
+    Ok(())
+}
+
+#[test]
+fn unknown_common_methods_do_not_fan_out() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        r#"
+struct A; struct B;
+impl A { fn new() {} fn clone(&self) {} fn len(&self) {} fn get(&self) {} }
+impl B { fn new() {} fn clone(&self) {} fn len(&self) {} fn get(&self) {} }
+fn mystery(x: Unknown) {
+    x.new();
+    x.clone();
+    x.len();
+    x.get();
+}
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    for name in ["new", "clone", "len", "get"] {
+        let found = edges(&db, name)?;
+        assert!(
+            found.iter().all(|(_, target, _)| target.is_none()),
+            "{name} fanned out: {found:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn python_and_javascript_receivers_resolve() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "app.py",
+            r#"
+class CodeIndex:
+    def impact(self):
+        return 1
+def run(index: CodeIndex):
+    index.impact()
+    local = CodeIndex()
+    local.impact()
+"#,
+        ),
+        (
+            "app.ts",
+            r#"
+class Store {
+  commit() {}
+}
+function run(store: Store) {
+  store.commit();
+  const local = new Store();
+  local.commit();
+}
+"#,
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let impact = edges(&db, "impact")?;
+    assert!(
+        impact
+            .iter()
+            .any(|(_, target, _)| target.as_deref() == Some("CodeIndex::impact")),
+        "{impact:?}"
+    );
+    let commit = edges(&db, "commit")?;
+    assert!(
+        commit
+            .iter()
+            .any(|(_, target, _)| target.as_deref() == Some("Store::commit")),
+        "{commit:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_exports_only_resolved_calls() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        "fn callee() {}\nfn caller() { callee(); Vec::new(); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let snapshot = index.snapshot_ndjson()?;
+    let mut calls = 0;
+    let mut unresolved_edges = 0;
+    let mut saw_header = false;
+    for line in snapshot.lines() {
+        if line.contains("\"record_type\":\"header\"")
+            || line.contains("\"record_type\": \"header\"")
+        {
+            saw_header = line.contains("calls_resolved") && line.contains("resolution_rate");
+        }
+        if (line.contains("\"record_type\":\"relation\"")
+            || line.contains("\"record_type\": \"relation\""))
+            && (line.contains("\"type\":\"CALLS\"") || line.contains("\"type\": \"CALLS\""))
+        {
+            calls += 1;
+            if line.contains("unresolved:") {
+                unresolved_edges += 1;
+            }
+        }
+    }
+    assert_eq!(unresolved_edges, 0, "{snapshot}");
+    assert!(calls >= 1, "{snapshot}");
+    assert!(saw_header, "{snapshot}");
+    Ok(())
+}

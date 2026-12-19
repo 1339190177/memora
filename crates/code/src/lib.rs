@@ -141,7 +141,12 @@ fn migrate(db: &Connection) -> Result<()> {
     // Replacing a file triggers both SET NULL checks. Install only after
     // older graph schemas have acquired the two evidence columns.
     db.execute_batch(
-        "CREATE INDEX IF NOT EXISTS code_forwarded_file ON code_call(forwarded) WHERE forwarded IS NOT NULL;
+        "CREATE TABLE IF NOT EXISTS code_impl(
+            file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
+            trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,
+            PRIMARY KEY(file,trait_name,type_name,line));
+         CREATE INDEX IF NOT EXISTS code_impl_by_trait ON code_impl(trait_name);
+         CREATE INDEX IF NOT EXISTS code_forwarded_file ON code_call(forwarded) WHERE forwarded IS NOT NULL;
          CREATE INDEX IF NOT EXISTS code_declared_file ON code_call(declared) WHERE declared IS NOT NULL;"
     )?;
     Ok(())
@@ -430,6 +435,7 @@ impl<'a> CodeIndex<'a> {
             digest,
             symbols,
             imports,
+            impls,
         } = parsed;
         #[cfg(feature = "local-model")]
         let retained = if replace {
@@ -454,6 +460,18 @@ impl<'a> CodeIndex<'a> {
             self.db.prepare_cached(
                 "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
             )?.execute(params![file, binding.local, binding.module, binding.original, binding.line as i64])?;
+        }
+        for item in impls {
+            self.db
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
+                )?
+                .execute(params![
+                    file,
+                    item.trait_name,
+                    item.type_name,
+                    item.line as i64
+                ])?;
         }
         let assigned = identity::assign_ids(path, &symbols);
         for (sym, stable) in symbols.into_iter().zip(assigned) {
