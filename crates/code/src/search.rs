@@ -822,7 +822,12 @@ impl CodeIndex<'_> {
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut preferred = None;
         if self.expand {
-            self.diversify_shortlist(&mut ranked, &scores, &mut verified)?;
+            let compare = prose
+                && semantic
+                && !scores.values().any(|c| c.named)
+                && !matches!(intent, Intent::Callers | Intent::Impact)
+                && goal.anchor.is_none();
+            self.diversify_shortlist(&mut ranked, &scores, &mut verified, compare.then_some(task))?;
             if goal.anchor.is_some() {
                 if let Some((seed, target)) = self.test_callee(&mut scores, &mut verified)? {
                     preferred = Some((target, "test_callee"));

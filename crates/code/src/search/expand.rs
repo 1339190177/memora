@@ -122,9 +122,16 @@ impl CodeIndex<'_> {
         ranked: &mut [(f32, i64)],
         scores: &Scores,
         verified: &mut Verified,
+        task: Option<&str>,
     ) -> Result<()> {
+        // A quoted call in the heading names a specific API. Similarity to
+        // the surrounding problem description must not override that signal.
+        let source = task
+            .filter(|text| !first::quoted_call(text))
+            .map(source::SourcePreference::new);
+        let mut evidence = HashMap::<i64, first::FileEvidence>::new();
         let mut stmt = self.db.prepare(
-            "SELECT f.path,f.digest,s.name FROM code_symbol s JOIN code_file f ON f.id=s.file
+            "SELECT f.path,f.digest,s.name,s.kind='function' FROM code_symbol s JOIN code_file f ON f.id=s.file
              WHERE f.project=? AND s.id=?",
         )?;
         let mut files = HashMap::new();
@@ -133,12 +140,21 @@ impl CodeIndex<'_> {
         let mut end = 0;
         for (score, id) in ranked.iter_mut() {
             end += 1;
-            let (path, hash, name): (String, String, String) = stmt
+            let (path, hash, name, function): (String, String, String, bool) = stmt
                 .query_row(params![self.project, *id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })?;
             if !verify(verified, Path::new(self.project), &path, hash)? {
                 continue;
+            }
+            if let (Some(source), Some(file)) = (&source, scores[id].file)
+                && source.weight(&path) == 1.
+                && !source.matching_hook(&path)
+            {
+                evidence
+                    .entry(file)
+                    .or_default()
+                    .observe(*id, &scores[id], function);
             }
             let file_count = files.entry(path).or_insert(0usize);
             let name_count = names.entry(name).or_insert(0usize);
@@ -155,6 +171,9 @@ impl CodeIndex<'_> {
             }
         }
         ranked[..end].sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        if !evidence.is_empty() {
+            first::prefer_function(&mut ranked[..end], scores, &evidence);
+        }
         Ok(())
     }
 

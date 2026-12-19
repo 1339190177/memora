@@ -181,9 +181,122 @@ pub(super) fn promote(ranked: &mut [(f32, i64)], id: i64) {
     }
 }
 
+pub(super) fn quoted_call(task: &str) -> bool {
+    task.trim_start().lines().next().is_some_and(|line| {
+        line.split('`')
+            .skip(1)
+            .step_by(2)
+            .any(|code| code.contains('('))
+    })
+}
+
+// Compare files rather than adjacent symbols. A runner-up can contain the
+// strongest implementation even if its class won the file's lexical vote.
+#[derive(Default)]
+pub(super) struct FileEvidence {
+    best: Option<(f32, i64, bool)>,
+    lexical: Option<usize>,
+}
+
+impl FileEvidence {
+    pub(super) fn observe(&mut self, id: i64, c: &Candidate, function: bool) {
+        if let Some(rank) = c.lexical {
+            self.lexical = Some(self.lexical.unwrap_or(rank).min(rank));
+        }
+        if let Some(sim) = c.similarity
+            && self.best.is_none_or(|(s, _, _)| sim > s)
+        {
+            self.best = Some((sim, id, function));
+        }
+    }
+}
+
+pub(super) fn prefer_function(
+    ranked: &mut [(f32, i64)],
+    scores: &Scores,
+    evidence: &HashMap<i64, FileEvidence>,
+) {
+    let mut files = Vec::new();
+    for &(_, id) in ranked.iter() {
+        let Some(file) = scores[&id].file else {
+            continue;
+        };
+        if files.contains(&file) {
+            continue;
+        }
+        if !evidence.contains_key(&file) {
+            break;
+        }
+        files.push(file);
+        if files.len() == 5 {
+            break;
+        }
+    }
+    let Some((sim, id, true)) = files
+        .iter()
+        .filter_map(|f| evidence[f].best)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+    else {
+        return;
+    };
+    let winner = scores[&id].file.unwrap();
+    if files[0] == winner || sim < 0.5 {
+        return;
+    }
+    let Some(next) = files
+        .iter()
+        .filter(|&&f| f != winner)
+        .filter_map(|f| evidence[f].best.map(|x| x.0))
+        .max_by(f32::total_cmp)
+    else {
+        return;
+    };
+    let lexical = |f| evidence[&f].lexical.unwrap_or(usize::MAX);
+    // Require agreement between independent channels for close calls.
+    if sim - next >= 0.10 || (sim - next >= 0.015 && lexical(winner) < lexical(files[0])) {
+        promote(ranked, id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quoted_call_in_heading_keeps_the_existing_rank() {
+        assert!(quoted_call("Fix `Cache.fetch(key)` on startup"));
+        assert!(!quoted_call(
+            "Index refresh fails\nReproduction: `refresh()`"
+        ));
+    }
+
+    #[test]
+    fn compare_verified_files_and_require_a_clear_function_winner() {
+        let mut scores = Scores::new();
+        let mut evidence = HashMap::<i64, FileEvidence>::new();
+        // A lexical match on the class corroborates the method in that file.
+        for (id, file, sim, rank, function) in [
+            (1, 1, 0.6, 3, true),
+            (2, 2, 0.5, 1, false),
+            (3, 2, 0.66, 20, true),
+            (4, 3, 0.65, 2, true),
+            (5, 4, 0.85, 1, false),
+        ] {
+            let c = scores.entry(id).or_default();
+            c.file = Some(file);
+            c.similarity = Some(sim);
+            c.lexical = Some(rank);
+            evidence.entry(file).or_default().observe(id, c, function);
+        }
+        let first = |ids: &[i64]| {
+            let mut ranked = ids.iter().map(|&id| (1., id)).collect::<Vec<_>>();
+            prefer_function(&mut ranked, &scores, &evidence);
+            ranked[0].1
+        };
+        assert_eq!(first(&[1, 2, 3]), 3);
+        assert_eq!(first(&[1, 2, 3, 4]), 1);
+        assert_eq!(first(&[1, 2, 3, 5]), 1);
+    }
+
     // Exercise the graph decision without requiring a model service.
     #[test]
     fn action_must_reach_a_fresh_production_callee() -> Result<()> {
