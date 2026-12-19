@@ -126,6 +126,18 @@ fn rust_fixture_suite_is_exact() -> Result<()> {
         &[("lib.rs", "fn greet() {\n    let _ = \"a  b\";\n}\n")],
     )?;
     assert_exact(&literal, &[("body_changed", "function", "greet")]);
+
+    let trait_sig = diff_sources(
+        &[("lib.rs", "trait T {\n    fn f(a: i32, b: u8);\n}\n")],
+        &[("lib.rs", "trait T {\n    fn f(a: i32, b: u16);\n}\n")],
+    )?;
+    assert_exact(
+        &trait_sig,
+        &[
+            ("signature_changed", "function", "f"),
+            ("body_changed", "interface", "T"),
+        ],
+    );
     Ok(())
 }
 
@@ -202,6 +214,33 @@ fn typescript_and_javascript_fixture_suite_is_exact() -> Result<()> {
             ("added", "function", "other"),
         ],
     );
+
+    let method = diff_sources(
+        &[(
+            "api.ts",
+            "interface Api {\n  greet(name: string): void;\n}\n",
+        )],
+        &[(
+            "api.ts",
+            "interface Api {\n  greet(name: string, excited: boolean): void;\n}\n",
+        )],
+    )?;
+    assert_exact(
+        &method,
+        &[
+            ("signature_changed", "function", "greet"),
+            ("body_changed", "interface", "Api"),
+        ],
+    );
+
+    let arrow = diff_sources(
+        &[("app.ts", "const greet = (name: string) => name;\n")],
+        &[(
+            "app.ts",
+            "const greet = (name: string, excited: boolean) => name;\n",
+        )],
+    )?;
+    assert_exact(&arrow, &[("signature_changed", "function", "greet")]);
     Ok(())
 }
 
@@ -269,6 +308,28 @@ fn python_fixture_suite_is_exact() -> Result<()> {
             ("added", "function", "other"),
         ],
     );
+    Ok(())
+}
+
+#[test]
+fn duplicate_symbols_in_one_file_are_not_dropped() -> Result<()> {
+    let set = diff_sources(
+        &[(
+            "dup.js",
+            "function twin() {\n  return 1;\n}\nfunction twin() {\n  return 2;\n}\n",
+        )],
+        &[(
+            "dup.js",
+            "function twin() {\n  return 1;\n}\nfunction twin() {\n  return 3;\n}\n",
+        )],
+    )?;
+    let bodies = set
+        .files
+        .iter()
+        .flat_map(|f| &f.changes)
+        .filter(|c| c.kind == "body_changed" && c.name == "twin")
+        .count();
+    assert_eq!(bodies, 1, "{set:?}");
     Ok(())
 }
 

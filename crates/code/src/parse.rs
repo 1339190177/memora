@@ -16,7 +16,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
     })
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Symbol {
     pub name: String,
     pub qualified: String,
@@ -233,14 +233,24 @@ fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (String, S
     )
 }
 
+fn body_node(node: Node) -> Option<Node> {
+    if let Some(body) = node.child_by_field_name("body") {
+        return Some(body);
+    }
+    if node.kind() == "variable_declarator"
+        && let Some(value) = node.child_by_field_name("value")
+    {
+        return value.child_by_field_name("body");
+    }
+    None
+}
+
 fn declaration(node: Node, src: &str) -> String {
     let raw = text(node, src);
-    let header = if let Some(body) = node.child_by_field_name("body") {
-        &src[node.start_byte()..body.start_byte()]
-    } else if let Some(at) = raw.find(['{', ':']) {
-        &raw[..at]
+    let header = if let Some(body) = body_node(node) {
+        src[node.start_byte()..body.start_byte()].trim()
     } else {
-        raw
+        raw.trim().trim_end_matches(';').trim()
     };
     header.split_whitespace().collect::<Vec<_>>().join(" ")
 }

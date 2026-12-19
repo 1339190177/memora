@@ -172,6 +172,52 @@ impl GitRepo {
         Ok(files)
     }
 
+    pub fn blobs(&self, rev: &str, paths: &[String]) -> Result<BTreeMap<String, String>> {
+        use std::io::{BufRead, BufReader, Write};
+        let rev = self.resolve(rev)?;
+        let mut child = git(&self.root)
+            .args(["cat-file", "--batch"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .context("git cat-file --batch")?;
+        {
+            let stdin = child.stdin.as_mut().context("git cat-file stdin")?;
+            for path in paths {
+                let path = safe_path(path)?;
+                writeln!(stdin, "{rev}:{path}")?;
+            }
+        }
+        let mut reader = BufReader::new(child.stdout.take().context("git cat-file stdout")?);
+        let mut found = BTreeMap::new();
+        for path in paths {
+            let mut header = String::new();
+            reader.read_line(&mut header)?;
+            let header = header.trim_end();
+            if header.ends_with(" missing") {
+                continue;
+            }
+            let size = header
+                .rsplit(' ')
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .context("git cat-file header")?;
+            let mut buf = vec![0; size];
+            std::io::Read::read_exact(&mut reader, &mut buf)?;
+            let mut newline = [0; 1];
+            std::io::Read::read_exact(&mut reader, &mut newline)?;
+            if size > 1_048_576 || buf.contains(&0) {
+                continue;
+            }
+            if let Ok(src) = String::from_utf8(buf) {
+                found.insert(path.clone(), src);
+            }
+        }
+        let status = child.wait()?;
+        ensure!(status.success(), "git cat-file --batch failed");
+        Ok(found)
+    }
+
     pub fn blob(&self, rev: &str, path: &str) -> Result<Option<String>> {
         let rev = self.resolve(rev)?;
         let path = safe_path(path)?;
@@ -187,6 +233,23 @@ impl GitRepo {
             return Ok(None);
         }
         Ok(String::from_utf8(out.stdout).ok())
+    }
+
+    pub fn manifests(&self, rev: &str) -> Result<Vec<(std::path::PathBuf, String)>> {
+        let rev = self.resolve(rev)?;
+        let out = run(&self.root, &["ls-tree", "-r", "-z", "--name-only", &rev])?;
+        let mut found = Vec::new();
+        for bytes in out.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            let Ok(path) = std::str::from_utf8(bytes) else {
+                continue;
+            };
+            if path.ends_with("Cargo.toml")
+                && let Some(src) = self.blob(&rev, path)?
+            {
+                found.push((std::path::PathBuf::from(path), src));
+            }
+        }
+        Ok(found)
     }
 
     pub fn source_files(&self, rev: &str) -> Result<Vec<String>> {

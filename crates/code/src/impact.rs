@@ -157,20 +157,70 @@ impl CodeIndex<'_> {
 
     fn importers_of(&self, symbol: &SymbolCard) -> Result<Vec<SymbolCard>> {
         let mut stmt = self.db.prepare(
-            "SELECT DISTINCT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.snippet,s.is_test,
-                    COALESCE(s.signature,''),COALESCE(s.stable_id,'')
+            "SELECT DISTINCT src.id,f.path,i.local,i.original
              FROM code_import i
              JOIN code_file src ON src.id=i.file
              JOIN code_file dst ON dst.id=i.target
-             JOIN code_symbol s ON s.file=src.id
-             JOIN code_file f ON f.id=s.file
-             WHERE dst.project=? AND dst.path=? AND i.original IN (?, '*')
-             ORDER BY f.path,s.first_line LIMIT 32",
+             JOIN code_file f ON f.id=src.id
+             WHERE dst.project=? AND dst.path=?
+               AND (i.original=? OR (i.original='*' AND EXISTS (
+                    SELECT 1 FROM code_symbol owner
+                    JOIN code_call c ON c.caller=owner.id
+                    WHERE owner.file=src.id AND c.name=?
+               )))
+             ORDER BY f.path,i.local",
         )?;
-        let mut rows = stmt.query(params![self.project, symbol.path, symbol.name])?;
-        let mut out = Vec::new();
+        let mut rows = stmt.query(params![self.project, symbol.path, symbol.name, symbol.name])?;
+        let mut imports = Vec::new();
         while let Some(row) = rows.next()? {
-            out.push(card(row)?);
+            imports.push((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ));
+        }
+        let mut out = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (file, path, local, original) in imports {
+            let needle = if original == "*" {
+                symbol.name.as_str()
+            } else {
+                local.as_str()
+            };
+            let mut users = self.db.prepare(
+                "SELECT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.snippet,s.is_test,
+                        COALESCE(s.signature,''),COALESCE(s.stable_id,'')
+                 FROM code_symbol s
+                 JOIN code_file f ON f.id=s.file
+                 WHERE s.file=? AND EXISTS (
+                    SELECT 1 FROM code_call c WHERE c.caller=s.id AND c.name=?
+                 )
+                 ORDER BY s.first_line",
+            )?;
+            let mut found = users.query(params![file, needle])?;
+            let mut any = false;
+            while let Some(row) = found.next()? {
+                any = true;
+                let card = card(row)?;
+                if seen.insert((card.path.clone(), card.qualified.clone())) {
+                    out.push(card);
+                }
+            }
+            if !any && seen.insert((path.clone(), format!("file:{path}"))) {
+                out.push(SymbolCard {
+                    id: format!("file:{path}"),
+                    path: path.clone(),
+                    name: path.clone(),
+                    qualified: path,
+                    kind: "file".into(),
+                    start: 1,
+                    end: 1,
+                    signature: String::new(),
+                    is_test: false,
+                    snippet: String::new(),
+                });
+            }
         }
         Ok(out)
     }

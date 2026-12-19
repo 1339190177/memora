@@ -69,8 +69,15 @@ pub struct RiskScore {
 }
 
 pub fn diff_refs(repo: &GitRepo, base: &str, head: &str) -> Result<ChangeSet> {
-    let before = RevisionGraph::load(repo, base)?;
-    let after = RevisionGraph::load(repo, head)?;
+    let mut before = RevisionGraph::load_unresolved(repo, base)?;
+    let mut after = RevisionGraph::load_unresolved(repo, head)?;
+    std::thread::scope(|scope| {
+        let left = scope.spawn(|| before.resolve_links());
+        let right = scope.spawn(|| after.resolve_links());
+        left.join().unwrap()?;
+        right.join().unwrap()?;
+        Ok::<_, anyhow::Error>(())
+    })?;
     let changed = repo.changed_files(base, head)?;
     Ok(compare(&before, &after, &changed))
 }
@@ -278,7 +285,7 @@ fn reconcile_moves(
                     && new.path != old.path
                     && new.kind == old.kind
                     && new.body_hash == old.body_hash
-                    && (new.name == old.name || new.qualified.ends_with(&old.name))
+                    && (new.name == old.name || qualified_suffix(&new.qualified, &old.name))
             })
             .collect();
         if matches.len() == 1 {
@@ -312,6 +319,12 @@ fn reconcile_moves(
         attach_one(&mut item, after, before);
         push_change(files, &new.path, item);
     }
+}
+
+fn qualified_suffix(qualified: &str, name: &str) -> bool {
+    qualified == name
+        || qualified.ends_with(&format!("::{name}"))
+        || qualified.ends_with(&format!(".{name}"))
 }
 
 fn push_change(files: &mut Vec<FileChange>, path: &str, change: EntityChange) {
@@ -488,55 +501,5 @@ pub fn diff_sources(before: &[(&str, &str)], after: &[(&str, &str)]) -> Result<C
 }
 
 fn graph_from_sources(rev: &str, files: &[(&str, &str)]) -> Result<RevisionGraph> {
-    use crate::parse;
-    use std::path::Path;
-    let mut graph = RevisionGraph {
-        rev: rev.into(),
-        ..RevisionGraph::default()
-    };
-    let mut by_name: HashMap<(String, String), Vec<usize>> = HashMap::new();
-    for (path, src) in files {
-        let Some(language) = parse::grammar(Path::new(path)) else {
-            continue;
-        };
-        let (symbols, _) = parse::extract(language, src)?;
-        graph.files.insert((*path).into(), (*src).into());
-        for symbol in symbols {
-            let id = crate::identity::symbol_id(path, &symbol);
-            let index = graph.symbols.len();
-            by_name
-                .entry((
-                    crate::identity::language(path).to_owned(),
-                    symbol.name.clone(),
-                ))
-                .or_default()
-                .push(index);
-            for call in &symbol.calls {
-                graph.relations.push(crate::revision::RevRelation {
-                    from_id: id.clone(),
-                    to_id: format!("unresolved:{}:{}", call.receiver, call.name),
-                    kind: "CALLS".into(),
-                    line: call.line,
-                    resolution: "unresolved".into(),
-                    confidence: 0.0,
-                    provenance: Provenance::Ambiguous,
-                });
-            }
-            graph.symbols.push(RevSymbol {
-                id,
-                path: (*path).into(),
-                name: symbol.name,
-                qualified: symbol.qualified,
-                kind: symbol.kind,
-                start: symbol.start,
-                end: symbol.end,
-                signature: symbol.signature,
-                body_hash: symbol.body_hash,
-                is_test: symbol.is_test,
-                language: crate::identity::language(path).into(),
-            });
-        }
-    }
-    graph.resolve_calls(&by_name);
-    Ok(graph)
+    RevisionGraph::from_sources(rev, files)
 }

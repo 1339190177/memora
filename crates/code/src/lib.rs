@@ -455,7 +455,8 @@ impl<'a> CodeIndex<'a> {
                 "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
             )?.execute(params![file, binding.local, binding.module, binding.original, binding.line as i64])?;
         }
-        for sym in symbols {
+        let assigned = identity::assign_ids(path, &symbols);
+        for (sym, stable) in symbols.into_iter().zip(assigned) {
             let doc = docs.symbols.next();
             let snippet = sym
                 .chunks
@@ -470,7 +471,6 @@ impl<'a> CodeIndex<'a> {
                 .iter()
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
-            let stable = identity::symbol_id(path, &sym);
             self.db.prepare_cached(
                 "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts)
                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",

@@ -196,3 +196,95 @@ fn body_only_refresh_reparses_one_file_and_relinks_fewer_calls() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn importers_do_not_inflate_with_unrelated_symbols() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "src/lib.rs",
+            "pub mod api;\npub fn target() {\n    1;\n}\npub fn unrelated() {\n    2;\n}\n",
+        ),
+        (
+            "src/api.rs",
+            "use crate::target;\npub fn uses() {\n    target();\n}\npub fn idle_a() {\n    1;\n}\npub fn idle_b() {\n    2;\n}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let impact = index.impact("target", Some("src/lib.rs"), 1)?;
+    assert!(
+        impact.importers.len() <= 2,
+        "importing file symbols inflated importers: {impact:?}"
+    );
+    assert!(
+        impact
+            .importers
+            .iter()
+            .all(|s| s.path == "src/api.rs" && (s.name == "uses" || s.kind == "file")),
+        "{impact:?}"
+    );
+    assert!(
+        impact.dependents_count < 4,
+        "dependents_count inflated: {impact:?}"
+    );
+    let unrelated = index.impact("unrelated", Some("src/lib.rs"), 1)?;
+    assert!(
+        unrelated.importers.is_empty(),
+        "wildcard-free named import should not attach unrelated: {unrelated:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn wildcard_import_does_not_match_unrelated_target_symbols() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "src/lib.rs",
+            "pub mod api;\npub fn target() {\n    1;\n}\npub fn unrelated() {\n    2;\n}\n",
+        ),
+        (
+            "src/api.rs",
+            "use crate::*;\npub fn uses() {\n    target();\n}\npub fn idle() {\n    3;\n}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let unrelated = index.impact("unrelated", Some("src/lib.rs"), 1)?;
+    assert!(
+        unrelated
+            .importers
+            .iter()
+            .all(|s| s.name != "idle" && s.name != "uses"),
+        "{unrelated:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn revision_diff_resolves_cross_file_imported_calls() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("src/lib.rs", "pub mod util;\npub mod app;\n"),
+        ("src/util.rs", "pub fn work() {\n    1;\n}\n"),
+        (
+            "src/app.rs",
+            "use crate::util::work;\npub fn run() {\n    work();\n}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("src/util.rs"), "pub fn work() {\n    2;\n}\n")?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "edit work"]);
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let (_, changes) = index.commit_change("HEAD")?;
+    let work = changes
+        .files
+        .iter()
+        .flat_map(|f| &f.changes)
+        .find(|c| c.name == "work")
+        .expect("work change");
+    assert!(
+        work.dependents_count >= 1,
+        "cross-file imported call was not resolved: {changes:?}"
+    );
+    Ok(())
+}
