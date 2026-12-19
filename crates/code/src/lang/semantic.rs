@@ -154,6 +154,7 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
                 | "field_declaration"
                 | "type_definition"
         ),
+        Family::Sql | Family::Cobol | Family::GraphQl | Family::Proto => false,
     };
     if !interesting {
         return;

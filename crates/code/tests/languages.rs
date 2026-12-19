@@ -370,6 +370,282 @@ fn go_root_package_import_resolves_via_go_mod() -> Result<()> {
 }
 
 #[test]
+fn sql_indexes_symbols_references_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "schema.sql",
+            "CREATE TABLE orgs (id INT PRIMARY KEY);\nCREATE TABLE users (\n  id INT PRIMARY KEY,\n  org_id INT REFERENCES orgs(id)\n);\nCREATE VIEW active_users AS SELECT id FROM users;\nCREATE FUNCTION add_one(a INT) RETURNS INT AS $$ SELECT a + 1 $$ LANGUAGE SQL;\nCREATE PROCEDURE refresh() LANGUAGE SQL AS $$ DELETE FROM users $$;\nCREATE INDEX users_id_idx ON users(id);\nWITH recent AS (SELECT id FROM users) SELECT add_one(1) FROM recent;\n",
+        ),
+        ("schema.ddl", "CREATE TABLE audit_log (id INT);\n"),
+        ("report.dml", "SELECT id FROM users;\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "users", "schema.sql")?;
+    assert_symbol(&index, "orgs", "schema.sql")?;
+    assert_symbol(&index, "active_users", "schema.sql")?;
+    assert_symbol(&index, "add_one", "schema.sql")?;
+    assert_symbol(&index, "refresh", "schema.sql")?;
+    assert_symbol(&index, "users_id_idx", "schema.sql")?;
+    assert_symbol(&index, "recent", "schema.sql")?;
+    assert_symbol(&index, "audit_log", "schema.ddl")?;
+    let users = index.impact("users", Some("schema.sql"), 1)?;
+    assert!(
+        users
+            .type_consumers
+            .iter()
+            .any(|n| n.symbol.name == "active_users" || n.symbol.name == "users"),
+        "{users:?}"
+    );
+    let add_one = index.impact("add_one", Some("schema.sql"), 1)?;
+    assert!(
+        add_one.callers.iter().any(|n| n.symbol.name == "recent")
+            || add_one.callers.iter().any(|n| n.symbol.name == "add_one"),
+        "{add_one:?}"
+    );
+    let diff = diff_sources(
+        &[("schema.sql", "CREATE TABLE keep (id INT);\n")],
+        &[(
+            "schema.sql",
+            "CREATE TABLE keep (id INT);\nCREATE TABLE added (id INT);\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cobol_indexes_symbols_copy_call_perform_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "CUSTOMER.CPY",
+            "       01  CUSTOMER-RECORD.\n           05  CUSTOMER-ID PIC X(10).\n",
+        ),
+        (
+            "SUBPROG.CBL",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. SUBPROG.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n           STOP RUN.\n",
+        ),
+        (
+            "HELLO.COB",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO-WORLD.\n       DATA DIVISION.\n       FILE SECTION.\n       FD  CUSTOMER-FILE.\n       01  CUSTOMER-RECORD.\n           05  CUSTOMER-ID PIC X(10).\n       WORKING-STORAGE SECTION.\n       COPY CUSTOMER.\n       PROCEDURE DIVISION.\n       MAIN-SECTION SECTION.\n       HELLO-PARA.\n           CALL \"SUBPROG\".\n           PERFORM HELPER-PARA.\n           STOP RUN.\n       HELPER-PARA.\n           STOP RUN.\n",
+        ),
+        (
+            "batch.cobol",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. BATCH-JOB.\n       PROCEDURE DIVISION.\n       START-PARA.\n           STOP RUN.\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "HELLO-WORLD", "HELLO.COB")?;
+    assert_symbol(&index, "MAIN-SECTION", "HELLO.COB")?;
+    assert_symbol(&index, "HELLO-PARA", "HELLO.COB")?;
+    assert_symbol(&index, "HELPER-PARA", "HELLO.COB")?;
+    assert_symbol(&index, "CUSTOMER-FILE", "HELLO.COB")?;
+    assert_symbol(&index, "CUSTOMER-RECORD", "HELLO.COB")?;
+    assert_symbol(&index, "CUSTOMER-RECORD", "CUSTOMER.CPY")?;
+    assert_symbol(&index, "SUBPROG", "SUBPROG.CBL")?;
+    assert_symbol(&index, "BATCH-JOB", "batch.cobol")?;
+    let main = index.impact("HELLO-PARA", Some("HELLO.COB"), 1)?;
+    assert!(
+        main.callees.iter().any(|n| n.symbol.name == "SUBPROG"),
+        "{main:?}"
+    );
+    assert!(
+        main.callees.iter().any(|n| n.symbol.name == "HELPER-PARA"),
+        "{main:?}"
+    );
+    let copied: i64 = db.query_row(
+        "SELECT count(*) FROM code_import i
+         JOIN code_file f ON f.id=i.file
+         JOIN code_file t ON t.id=i.target
+         WHERE f.path=? AND i.module=? AND t.path=?",
+        ["HELLO.COB", "CUSTOMER", "CUSTOMER.CPY"],
+        |r| r.get(0),
+    )?;
+    assert_eq!(copied, 1, "COPY CUSTOMER should resolve to CUSTOMER.CPY");
+    let diff = diff_sources(
+        &[(
+            "HELLO.CBL",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO.\n       PROCEDURE DIVISION.\n       KEEP-PARA.\n           STOP RUN.\n",
+        )],
+        &[(
+            "HELLO.CBL",
+            "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO.\n       PROCEDURE DIVISION.\n       KEEP-PARA.\n           STOP RUN.\n       ADDED-PARA.\n           STOP RUN.\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "ADDED-PARA" || c.name == "HELLO::ADDED-PARA"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn graphql_indexes_symbols_implements_spreads_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "schema.graphql",
+            "interface Node { id: ID! }\ntype User implements Node { id: ID! name: String posts: [Post!]! }\ntype Post { id: ID! author: User! }\nunion Search = User | Post\nenum Role { ADMIN USER }\ninput UserInput { name: String! }\nscalar DateTime\ndirective @auth(role: Role!) on FIELD_DEFINITION\n",
+        ),
+        (
+            "ops.gql",
+            "fragment UserName on User { name }\nquery GetUser($id: ID!) { user(id: $id) { ...UserName } }\nmutation SaveUser($input: UserInput!) { save(input: $input) { id } }\nsubscription OnUser { userAdded { id } }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "Node", "schema.graphql")?;
+    assert_symbol(&index, "User", "schema.graphql")?;
+    assert_symbol(&index, "Post", "schema.graphql")?;
+    assert_symbol(&index, "Search", "schema.graphql")?;
+    assert_symbol(&index, "Role", "schema.graphql")?;
+    assert_symbol(&index, "UserInput", "schema.graphql")?;
+    assert_symbol(&index, "DateTime", "schema.graphql")?;
+    assert_symbol(&index, "auth", "schema.graphql")?;
+    assert_symbol(&index, "UserName", "ops.gql")?;
+    assert_symbol(&index, "GetUser", "ops.gql")?;
+    assert_symbol(&index, "SaveUser", "ops.gql")?;
+    assert_symbol(&index, "OnUser", "ops.gql")?;
+    let implements =
+        index.graph_neighbors("User", Some("schema.graphql"), "IMPLEMENTS", "out", 1)?;
+    assert!(
+        implements
+            .neighbors
+            .iter()
+            .any(|n| n.symbol.name == "Node" && n.relation == "IMPLEMENTS"),
+        "{implements:?}"
+    );
+    let user = index.impact("User", Some("schema.graphql"), 1)?;
+    assert!(
+        user.type_consumers
+            .iter()
+            .any(|n| n.symbol.name == "Post" || n.symbol.name == "UserName"),
+        "{user:?}"
+    );
+    let fragment = index.impact("UserName", Some("ops.gql"), 1)?;
+    assert!(
+        fragment.callers.iter().any(|n| n.symbol.name == "GetUser"),
+        "{fragment:?}"
+    );
+    let diff = diff_sources(
+        &[("schema.graphql", "type Keep { id: ID! }\n")],
+        &[(
+            "schema.graphql",
+            "type Keep { id: ID! }\ntype Added { id: ID! }\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "Added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn protobuf_indexes_symbols_imports_types_and_diff() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "user.proto",
+            "syntax = \"proto3\";\npackage demo.v1;\nimport \"address.proto\";\nmessage User {\n  string id = 1;\n  Address address = 2;\n  oneof contact { string email = 3; string phone = 4; }\n}\nenum Role { ROLE_UNSPECIFIED = 0; ADMIN = 1; }\nservice UserService {\n  rpc GetUser (User) returns (User);\n}\n",
+        ),
+        (
+            "address.proto",
+            "syntax = \"proto3\";\npackage demo.v1;\nmessage Address { string city = 1; }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "User", "user.proto")?;
+    assert_symbol(&index, "Address", "address.proto")?;
+    assert_symbol(&index, "Role", "user.proto")?;
+    assert_symbol(&index, "UserService", "user.proto")?;
+    assert_symbol(&index, "GetUser", "user.proto")?;
+    assert_symbol(&index, "contact", "user.proto")?;
+    let imported: i64 = db.query_row(
+        "SELECT count(*) FROM code_import i
+         JOIN code_file f ON f.id=i.file
+         JOIN code_file t ON t.id=i.target
+         WHERE f.path=? AND i.module=? AND t.path=?",
+        ["user.proto", "address.proto", "address.proto"],
+        |r| r.get(0),
+    )?;
+    assert_eq!(imported, 1);
+    let user = index.impact("User", Some("user.proto"), 1)?;
+    assert!(
+        user.type_consumers
+            .iter()
+            .any(|n| n.symbol.name == "GetUser" || n.symbol.name == "User"),
+        "{user:?}"
+    );
+    let diff = diff_sources(
+        &[(
+            "user.proto",
+            "syntax = \"proto3\";\nmessage Keep { string id = 1; }\n",
+        )],
+        &[(
+            "user.proto",
+            "syntax = \"proto3\";\nmessage Keep { string id = 1; }\nmessage Added { string id = 1; }\n",
+        )],
+    )?;
+    assert!(
+        diff.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.name == "Added"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn new_language_extensions_are_recognized() {
+    use memora_code::{CodeIndex, TrackedTree};
+    let capabilities = CodeIndex::capabilities();
+    for language in ["sql", "cobol", "graphql", "protobuf"] {
+        assert!(
+            capabilities
+                .semantic_languages
+                .iter()
+                .any(|item| item == language),
+            "{capabilities:?}"
+        );
+    }
+    for path in [
+        "schema.sql",
+        "schema.ddl",
+        "query.dml",
+        "HELLO.CBL",
+        "HELLO.COB",
+        "COPY.CPY",
+        "batch.cobol",
+        "schema.graphql",
+        "ops.gql",
+        "user.proto",
+    ] {
+        assert!(
+            TrackedTree::supports(Path::new(path)),
+            "expected {path} to be a tracked source"
+        );
+    }
+}
+
+#[test]
 fn existing_languages_still_index_and_diff() -> Result<()> {
     for (path, src, added_src, name) in [
         (

@@ -48,7 +48,12 @@ pub fn language(path: &str) -> &'static str {
     if lower_name.contains("compose") {
         return "docker-compose";
     }
-    match path_ref.extension().and_then(|s| s.to_str()) {
+    match path_ref
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("rs") => "rust",
         Some("py") => "python",
         Some("ts" | "mts" | "cts" | "tsx") => "typescript",
@@ -58,6 +63,10 @@ pub fn language(path: &str) -> &'static str {
         Some("kt" | "kts") => "kotlin",
         Some("c" | "h") => "c",
         Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp") => "cpp",
+        Some("sql" | "ddl" | "dml") => "sql",
+        Some("cob" | "cbl" | "cpy" | "cobol") => "cobol",
+        Some("graphql" | "gql") => "graphql",
+        Some("proto") => "protobuf",
         Some("tf" | "tfvars") => "terraform",
         Some("hcl") => "hcl",
         Some("yaml" | "yml") => "yaml",

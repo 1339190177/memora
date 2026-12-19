@@ -1121,6 +1121,10 @@ impl CodeIndex<'_> {
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),
+                "sql".into(),
+                "cobol".into(),
+                "graphql".into(),
+                "protobuf".into(),
             ],
             inventory_only_languages: vec![
                 "terraform".into(),

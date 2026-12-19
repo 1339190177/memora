@@ -6,11 +6,15 @@ use std::path::Path;
 use tree_sitter::{Language, Node};
 
 pub mod c;
+pub mod cobol;
 pub mod cpp;
 pub mod go;
+pub mod graphql;
 pub mod java;
 pub mod kotlin;
+pub mod proto;
 pub mod semantic;
+pub mod sql;
 mod walk;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,11 +28,16 @@ pub enum Family {
     Kotlin,
     C,
     Cpp,
+    Sql,
+    Cobol,
+    GraphQl,
+    Proto,
 }
 
 impl Family {
     pub fn of(path: &Path) -> Option<Self> {
-        Some(match path.extension()?.to_str()? {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        Some(match extension.as_str() {
             "rs" => Self::Rust,
             "js" | "jsx" | "cjs" | "mjs" => Self::JavaScript,
             "ts" | "mts" | "cts" | "tsx" => Self::TypeScript,
@@ -38,6 +47,10 @@ impl Family {
             "kt" | "kts" => Self::Kotlin,
             "c" | "h" => Self::C,
             "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => Self::Cpp,
+            "sql" | "ddl" | "dml" => Self::Sql,
+            "cob" | "cbl" | "cpy" | "cobol" => Self::Cobol,
+            "graphql" | "gql" => Self::GraphQl,
+            "proto" => Self::Proto,
             _ => return None,
         })
     }
@@ -52,6 +65,10 @@ impl Family {
             Self::Kotlin => 6,
             Self::C => 7,
             Self::Cpp => 8,
+            Self::Sql => 9,
+            Self::Cobol => 10,
+            Self::GraphQl => 11,
+            Self::Proto => 12,
         }
     }
 
@@ -67,7 +84,12 @@ pub fn grammar(path: &Path) -> Option<Language> {
     Some(match Family::of(path)? {
         Family::Rust => tree_sitter_rust::LANGUAGE.into(),
         Family::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
-        Family::TypeScript if path.extension().and_then(|s| s.to_str()) == Some("tsx") => {
+        Family::TypeScript
+            if path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx")) =>
+        {
             tree_sitter_typescript::LANGUAGE_TSX.into()
         }
         Family::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -77,6 +99,10 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
         Family::C => tree_sitter_c::LANGUAGE.into(),
         Family::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+        Family::Sql => tree_sitter_sequel::LANGUAGE.into(),
+        Family::Cobol => arborium_cobol::language().into(),
+        Family::GraphQl => tree_sitter_graphql::LANGUAGE.into(),
+        Family::Proto => tree_sitter_proto::LANGUAGE.into(),
     })
 }
 
@@ -93,7 +119,7 @@ pub fn ident_ok(name: &str) -> bool {
         && name.len() <= 180
         && name
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '-'))
 }
 
 pub fn simple_receiver(receiver: &str, sep: &str) -> bool {
@@ -391,6 +417,10 @@ pub fn extract_new(
         Family::Kotlin => kotlin::extract(root, src, with_chunks),
         Family::C => c::extract(root, src, with_chunks),
         Family::Cpp => cpp::extract(root, src, with_chunks),
+        Family::Sql => sql::extract(root, src, with_chunks),
+        Family::Cobol => cobol::extract(root, src, with_chunks),
+        Family::GraphQl => graphql::extract(root, src, with_chunks),
+        Family::Proto => proto::extract(root, src, with_chunks),
         _ => (Vec::new(), Vec::new()),
     }
 }

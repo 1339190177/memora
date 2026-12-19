@@ -9,7 +9,8 @@
 - 工作台接收文件事件，合并 35 毫秒内的连续保存。每两秒仍会检查 Git 清单与文件状态。同一次监听中，Unix 文件的设备号、inode、修改时间、大小、非整秒 ctime 和库内摘要都一致时可跳过重复读取。显式刷新、重新打开和其他平台仍读取文件。命中时仍核验当前 Git 可见性和文件内容。
 - 小批替换沿用原有导入绑定时，按新旧定义名、修改文件的调用点、别名和转发证据重新解析受影响的调用。目录摘要只重新汇总受影响的祖先目录，并保留同目录其他文件的贡献。新增或移除源码、导入或实现关系变化、清单变化以及超过 32 个源码文件的替换会触发全项目重新链接。
 - Go 支持函数、方法、类型、接口与常量声明。支持同目录顶层调用和同一已跟踪 `go.mod` 下的显式包调用。没有可用模块声明时，显式导入可按目录后缀唯一匹配本地包。包的文件级代表按路径稳定选择，优先非测试文件，模块内调用单独解析到定义。`code-deps` 的 Go 依赖只展示存在已解析调用的文件。外部包、动态分派、构建标签和 `replace` 规则未解析。
-- Markdown、MDX、SQL 仅进入独立的 SQLite FTS5 文本索引。命中需要核对当前文件内容和行号。建议用文件名或短原文片段，最多 12 个分词。文档不占用代码摘要队列。
+- Markdown 与 MDX 仅进入独立的 SQLite FTS5 文本索引。命中需要核对当前文件内容和行号。建议用文件名或短原文片段，最多 12 个分词。文档不占用代码摘要队列。
+- SQL、COBOL、GraphQL 与 Protobuf 走 Tree-sitter 结构索引。SQL 提取表、视图、函数、过程、触发器、索引、schema、类型和 CTE，并记录调用与表引用。COBOL 提取 `PROGRAM-ID`、`SECTION`、`PARAGRAPH`、顶层 `FD` 与 `01` 记录，并把 `COPY`、`CALL`、`PERFORM` 记为导入或调用。GraphQL 提取类型、接口、联合、枚举、输入、标量、指令、操作和片段，并记录 `implements`、类型引用和片段展开。Protobuf 提取 message、enum、service、rpc 与 oneof，并记录 `import` 以及字段和 RPC 请求/响应类型。
 - 空库的首条名称匹配可附带声明预览，仍标为 `text`。默认查询只有在名称唯一、非生成代码、没有额外定位线索且首个结果通过当前文件校验时才跳过模型。显式模块或正文精排保留原检索流程。
 
 ```mermaid
@@ -80,7 +81,7 @@ flowchart TB
 
 ## 修订图、语义 diff 与影响分析
 
-`GitRepo` 只读提交、父提交、路径 diff、任意 ref 上的 blob 和共变历史。`compound-v1` 符号 ID 在换行和函数体编辑后保持不变。`commit` 与 `diff` 解析修订 diff 所需的 blob，跳过 `vendor/`，把解析产物写入按 parser version、语言和 blob SHA-256 寻址的 SQLite 缓存，输出实体级 `ChangeSet`。解析覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++。递归函数改名只掩码声明名和递归调用目标。跨文件移动并改名在规范化结构哈希唯一匹配时记为 `moved`。trait、impl 和 class 方法在 diff 输出中保留 `T::f`、`S::f` 或 `Class.method` 限定名。索引持久化 `CALLS`、`IMPORTS`、`USES_TYPE`、`IMPLEMENTS`、`READS_FIELD` 和 `TESTS`。`neighbors --relation` 接受上述类型以及 `ALL`。`impact` 沿已解析调用、导入、类型消费、实现者、字段读取、HTTP 路由、测试和同文件兄弟符号扩展，默认深度 2，并给出图支持的 `dependents_count` 与风险分。分析 `score_risk` 时会列出 `FileChange` 与 `RiskScore` 这类类型使用。调用解析会结合接收者类型、局部绑定、字段、构造返回值和 trait 实现，把 `obj.method()`、`self.method()` 与 `Type::method()` 连到定义。`snapshot` 导出 `file`、`external`、`symbol` 和 `relation` NDJSON，并在 header 中给出各关系计数、`calls_resolved` 与 `resolution_rate`；未解析的外部或内建调用记为 `unresolved_call` 诊断。`symbols` 和 `edges` 导出 NDJSON。`health` 对照工作区与 SQLite 报告未索引、解析失败和过期文件，`capabilities` 报告语言、关系和功能。单文件且仅函数体变化时，刷新只重解析该文件并重连受影响边。夹具与真实仓库评测见 [semantic-diff.md](../../eval/graph/semantic-diff.md) 和 `python3 scripts/eval_graph.py`。
+`GitRepo` 只读提交、父提交、路径 diff、任意 ref 上的 blob 和共变历史。`compound-v1` 符号 ID 在换行和函数体编辑后保持不变。`commit` 与 `diff` 解析修订 diff 所需的 blob，跳过 `vendor/`，把解析产物写入按 parser version、语言和 blob SHA-256 寻址的 SQLite 缓存，输出实体级 `ChangeSet`。解析覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C、C++、SQL、COBOL、GraphQL 和 Protobuf。递归函数改名只掩码声明名和递归调用目标。跨文件移动并改名在规范化结构哈希唯一匹配时记为 `moved`。trait、impl 和 class 方法在 diff 输出中保留 `T::f`、`S::f` 或 `Class.method` 限定名。索引持久化 `CALLS`、`IMPORTS`、`USES_TYPE`、`IMPLEMENTS`、`READS_FIELD` 和 `TESTS`。`neighbors --relation` 接受上述类型以及 `ALL`。`impact` 沿已解析调用、导入、类型消费、实现者、字段读取、HTTP 路由、测试和同文件兄弟符号扩展，默认深度 2，并给出图支持的 `dependents_count` 与风险分。分析 `score_risk` 时会列出 `FileChange` 与 `RiskScore` 这类类型使用。调用解析会结合接收者类型、局部绑定、字段、构造返回值和 trait 实现，把 `obj.method()`、`self.method()` 与 `Type::method()` 连到定义。`snapshot` 导出 `file`、`external`、`symbol` 和 `relation` NDJSON，并在 header 中给出各关系计数、`calls_resolved` 与 `resolution_rate`；未解析的外部或内建调用记为 `unresolved_call` 诊断。`symbols` 和 `edges` 导出 NDJSON。`health` 对照工作区与 SQLite 报告未索引、解析失败和过期文件，`capabilities` 报告语言、关系和功能。单文件且仅函数体变化时，刷新只重解析该文件并重连受影响边。夹具与真实仓库评测见 [semantic-diff.md](../../eval/graph/semantic-diff.md) 和 `python3 scripts/eval_graph.py`。
 
 交互式 `def`、`explain`、`neighbors` 和 `impact` 支持 `--head <revision>`。这条路径直接读取 `RevisionGraph`，不会刷新或读取工作树索引，结果包含 `view: "committed_tree"` 和解析后的完整提交 SHA。未传 `--head` 时结果标记为 `working_tree`。
 
