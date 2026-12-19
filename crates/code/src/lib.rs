@@ -7,6 +7,7 @@ mod graph;
 mod imports;
 mod modules;
 mod parse;
+mod postings;
 mod profile;
 mod resolve;
 mod search;
@@ -187,6 +188,7 @@ impl<'a> CodeIndex<'a> {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         migrate(&tx)?;
+        postings::migrate(&tx)?;
         let cache = blob::Cache::open(&tx, &tree.repository)?;
         // A legacy row or changed parser is re-extracted and re-bound.
         let previous = tx
@@ -337,6 +339,7 @@ impl<'a> CodeIndex<'a> {
         blob: i64,
     ) -> Result<usize> {
         let mut reused = 0;
+        let mut docs = self.documents(blob, path, &parsed)?;
         let tree::ParsedFile {
             digest,
             symbols,
@@ -367,6 +370,7 @@ impl<'a> CodeIndex<'a> {
             )?.execute(params![file, binding.local, binding.module, binding.original, binding.line as i64])?;
         }
         for sym in symbols {
+            let doc = docs.symbols.next();
             let snippet = sym
                 .chunks
                 .first()
@@ -381,11 +385,11 @@ impl<'a> CodeIndex<'a> {
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test)
-                 VALUES(?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,fts)
+                 VALUES(?,?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
                 file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
-                snippet, serde_json::to_string(&calls)?, sym.is_test
+                snippet, serde_json::to_string(&calls)?, sym.is_test, doc
             ])?;
             let id = self.db.last_insert_rowid();
             if let [(route, tag)] = sym.http.endpoints.as_slice() {
@@ -418,10 +422,12 @@ impl<'a> CodeIndex<'a> {
                         arm.receiver
                     ])?;
             }
-            // Keep FTS writes out of nested trigger savepoints.
-            self.db
-                .prepare_cached("INSERT INTO code_names3(rowid,qualified) VALUES(?,?)")?
-                .execute(params![id, sym.qualified])?;
+            if doc.is_none() {
+                // Keep FTS writes out of nested trigger savepoints.
+                self.db
+                    .prepare_cached("INSERT INTO code_names3(rowid,qualified) VALUES(?,?)")?
+                    .execute(params![id, sym.qualified])?;
+            }
             for site in sym.calls {
                 self.db
                     .prepare_cached(
@@ -436,23 +442,31 @@ impl<'a> CodeIndex<'a> {
                     ])?;
             }
             let mut body = String::new();
-            if let Some(c) = sym.chunks.first() {
+            if doc.is_none()
+                && let Some(c) = sym.chunks.first()
+            {
                 body.push_str(&c.prefix);
             }
             for chunk in sym.chunks {
-                body.push(' ');
-                body.push_str(&chunk.body);
+                let passage = docs.chunks.next();
+                if passage.is_none() {
+                    body.push(' ');
+                    body.push_str(&chunk.body);
+                }
                 #[cfg(feature = "local-model")]
                 let (vector, model) = retained.lookup(path, &sym.qualified, &chunk);
                 #[cfg(not(feature = "local-model"))]
                 let (vector, model): (Option<&[u8]>, Option<&str>) = (None, None);
                 reused += usize::from(vector.is_some());
                 self.db.prepare_cached(
-                    "INSERT INTO code_chunk(symbol,first_line,last_line,body,prefix,vector,model)
-                     VALUES(?,?,?,?,?,?,?)",
+                    "INSERT INTO code_chunk(symbol,first_line,last_line,body,prefix,vector,model,fts)
+                     VALUES(?,?,?,?,?,?,?,?)",
                 )?.execute(params![
-                    id, chunk.first as i64, chunk.last as i64, chunk.body, chunk.prefix, vector, model
+                    id, chunk.first as i64, chunk.last as i64, chunk.body, chunk.prefix, vector, model, passage
                 ])?;
+                if passage.is_some() {
+                    continue;
+                }
                 self.db
                     .prepare_cached(
                         "INSERT INTO code_passages(rowid,symbol,path,body) VALUES(?,?,?,?)",
@@ -463,6 +477,9 @@ impl<'a> CodeIndex<'a> {
                         search::terms(path),
                         search::terms(&format!("{} {}", chunk.prefix, chunk.body))
                     ])?;
+            }
+            if doc.is_some() {
+                continue;
             }
             self.db
                 .prepare_cached("INSERT INTO code_terms(rowid,symbol,path,body) VALUES(?,?,?,?)")?

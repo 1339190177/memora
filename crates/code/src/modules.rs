@@ -94,7 +94,7 @@ impl CodeIndex<'_> {
     pub(crate) fn refresh_modules(&self, changed: bool) -> Result<usize> {
         let mut missing = self.db.prepare(
             "SELECT s.id,t.symbol,s.calls,t.body,f.id FROM code_file f JOIN code_symbol s ON s.file=f.id
-             JOIN code_terms t ON t.rowid=s.id WHERE f.project=?
+             JOIN code_terms t ON t.rowid=coalesce(s.fts,s.id) WHERE f.project=?
              AND NOT EXISTS (SELECT 1 FROM code_purpose p WHERE p.rowid=s.id)",
         )?;
         let mut put = self

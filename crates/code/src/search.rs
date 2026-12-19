@@ -569,11 +569,12 @@ impl CodeIndex<'_> {
             let q = query(task);
             if !q.is_empty() {
                 // Full definitions and individual passages have separate rankings.
-                let mut symbols = self.db.prepare(
-                    "SELECT s.id FROM code_terms JOIN code_symbol s ON s.id=code_terms.rowid
-                JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
+                let mut symbols = self.db.prepare(&format!(
+                    "SELECT s.id FROM code_terms CROSS JOIN code_symbol s ON {}=+code_terms.rowid
+                CROSS JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150",
-                )?;
+                    self.fts_keys()?.0
+                ))?;
                 for (i, id) in symbols
                     .query_map(params![self.project, q], |r| r.get::<_, i64>(0))?
                     .enumerate()

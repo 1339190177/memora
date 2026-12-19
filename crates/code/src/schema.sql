@@ -18,14 +18,10 @@ CREATE INDEX IF NOT EXISTS chunks_by_symbol ON code_chunk(symbol,first_line);
 -- Empty on a fresh automatic index. Avoid visiting every passage just to
 -- discover that the user never requested a manual full embedding.
 CREATE INDEX IF NOT EXISTS code_chunk_vectors ON code_chunk(model,symbol) WHERE vector IS NOT NULL;
+-- Shared document columns, indexes and last-user deletion triggers are installed
+-- together by postings::migrate for new and legacy databases.
 CREATE VIRTUAL TABLE IF NOT EXISTS code_passages USING fts5(symbol,path,body, tokenize='porter unicode61');
-CREATE TRIGGER IF NOT EXISTS remove_passage AFTER DELETE ON code_chunk BEGIN
- DELETE FROM code_passages WHERE rowid=old.id;
-END;
 CREATE VIRTUAL TABLE IF NOT EXISTS code_terms USING fts5(symbol,path,body, tokenize='porter unicode61');
-CREATE TRIGGER IF NOT EXISTS code_terms_remove AFTER DELETE ON code_symbol BEGIN
- DELETE FROM code_terms WHERE rowid=old.id;
-END;
 CREATE TABLE IF NOT EXISTS code_call(
  caller INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
  name TEXT NOT NULL, receiver TEXT NOT NULL, line INTEGER NOT NULL,
@@ -130,9 +126,6 @@ CREATE INDEX IF NOT EXISTS code_blob_users ON code_blob_ref(blob);
 -- text and allows an exact substring check against the original row.
 CREATE VIRTUAL TABLE IF NOT EXISTS code_names3 USING fts5(
  qualified,content='',contentless_delete=1,tokenize='trigram',detail=full);
-CREATE TRIGGER IF NOT EXISTS drop_code_name BEFORE DELETE ON code_symbol BEGIN
- DELETE FROM code_names3 WHERE rowid=old.id;
-END;
 CREATE TABLE IF NOT EXISTS code_positions(
  blob INTEGER PRIMARY KEY REFERENCES code_blob ON DELETE CASCADE, postings BLOB NOT NULL);
 
