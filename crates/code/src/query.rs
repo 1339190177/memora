@@ -296,12 +296,12 @@ impl CodeIndex<'_> {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
-        let mut frontier = vec![symbol.qualified.clone()];
+        let mut frontier = vec![(symbol.path.clone(), symbol.qualified.clone())];
         let mut seen = std::collections::BTreeSet::new();
         seen.insert((symbol.path.clone(), symbol.qualified.clone()));
         for _ in 0..depth.min(4) {
             let mut next = Vec::new();
-            for current in &frontier {
+            for (current_path, current) in &frontier {
                 let sql = if direction == "out" {
                     "SELECT tf.path,t.name,t.qualified,t.kind,t.first_line,t.last_line,t.snippet,t.is_test,
                             COALESCE(t.signature,''),COALESCE(t.stable_id,''),c.line,c.resolution,c.confidence
@@ -310,7 +310,7 @@ impl CodeIndex<'_> {
                      JOIN code_file f ON f.id=s.file
                      JOIN code_symbol t ON t.id=c.target
                      JOIN code_file tf ON tf.id=t.file
-                     WHERE f.project=? AND s.qualified=?"
+                     WHERE f.project=? AND f.path=? AND s.qualified=?"
                 } else {
                     "SELECT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.snippet,s.is_test,
                             COALESCE(s.signature,''),COALESCE(s.stable_id,''),c.line,c.resolution,c.confidence
@@ -319,10 +319,10 @@ impl CodeIndex<'_> {
                      JOIN code_file tf ON tf.id=t.file
                      JOIN code_symbol s ON s.id=c.caller
                      JOIN code_file f ON f.id=s.file
-                     WHERE tf.project=? AND t.qualified=?"
+                     WHERE tf.project=? AND tf.path=? AND t.qualified=?"
                 };
                 let mut stmt = self.db.prepare(sql)?;
-                let mut rows = stmt.query(params![self.project, current])?;
+                let mut rows = stmt.query(params![self.project, current_path, current])?;
                 while let Some(row) = rows.next()? {
                     let path: String = row.get(0)?;
                     let qualified: String = row.get(2)?;
@@ -339,7 +339,7 @@ impl CodeIndex<'_> {
                         } else {
                             stored
                         },
-                        path,
+                        path: path.clone(),
                         name: row.get(1)?,
                         qualified: qualified.clone(),
                         kind,
@@ -349,7 +349,7 @@ impl CodeIndex<'_> {
                         is_test: row.get::<_, i64>(7)? != 0,
                         signature: row.get(8)?,
                     };
-                    next.push(qualified);
+                    next.push((path.clone(), qualified));
                     out.push(Neighbor {
                         symbol: card,
                         direction: direction.into(),

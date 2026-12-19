@@ -20,7 +20,9 @@ mod revision;
 mod search;
 mod tree;
 mod trigram;
-pub use diff::{ChangeSet, EntityChange, FileChange, ProvenanceBreakdown, RiskScore, diff_sources};
+pub use diff::{
+    ChangeSet, EntityChange, FileChange, ProvenanceBreakdown, RiskScore, diff_root, diff_sources,
+};
 pub use git::{ChangedFile, CommitInfo, GitRepo};
 pub use identity::STABLE_ID_VERSION;
 pub use impact::{CochangeHit, ImpactReport, RouteHit};
@@ -629,8 +631,8 @@ impl<'a> CodeIndex<'a> {
             .first()
             .cloned()
             .unwrap_or_else(|| info.id.clone());
-        let set = if parent == info.id {
-            diff::diff_refs(&repo, &info.id, &info.id)?
+        let set = if info.parents.is_empty() {
+            diff::diff_root(&repo, &info.id)?
         } else {
             diff::diff_refs(&repo, &parent, &info.id)?
         };

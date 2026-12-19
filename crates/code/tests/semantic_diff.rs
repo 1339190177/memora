@@ -108,6 +108,24 @@ fn rust_fixture_suite_is_exact() -> Result<()> {
         shifted.files.iter().all(|f| f.changes.is_empty()),
         "line shifts must keep identity: {shifted:?}"
     );
+
+    let multiline = diff_sources(
+        &[(
+            "lib.rs",
+            "fn greet(\n    name: &str,\n) {\n    let _ = name;\n}\n",
+        )],
+        &[(
+            "lib.rs",
+            "fn greet(\n    name: &str,\n    excited: bool,\n) {\n    let _ = name;\n}\n",
+        )],
+    )?;
+    assert_exact(&multiline, &[("signature_changed", "function", "greet")]);
+
+    let literal = diff_sources(
+        &[("lib.rs", "fn greet() {\n    let _ = \"a b\";\n}\n")],
+        &[("lib.rs", "fn greet() {\n    let _ = \"a  b\";\n}\n")],
+    )?;
+    assert_exact(&literal, &[("body_changed", "function", "greet")]);
     Ok(())
 }
 

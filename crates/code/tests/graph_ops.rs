@@ -110,7 +110,40 @@ fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
     );
     let (info, changes) = index.commit_change("HEAD")?;
     assert_eq!(info.subject, "base");
-    let _ = changes.risk.level;
+    assert!(
+        changes
+            .files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.kind == "added"),
+        "root commit must report introduced symbols: {changes:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn neighbors_stay_inside_the_selected_file() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "a.rs",
+            "fn work() {\n    1;\n}\nfn caller_a() {\n    work();\n}\n",
+        ),
+        (
+            "b.rs",
+            "fn work() {\n    2;\n}\nfn caller_b() {\n    work();\n}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let neighbors = index.graph_neighbors("work", Some("a.rs"), "CALLS", "in", 1)?;
+    assert_eq!(neighbors.definitions.len(), 1);
+    assert!(
+        neighbors
+            .neighbors
+            .iter()
+            .all(|n| n.symbol.path == "a.rs" && n.symbol.name == "caller_a"),
+        "{neighbors:?}"
+    );
     Ok(())
 }
 

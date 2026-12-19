@@ -75,6 +75,24 @@ pub fn diff_refs(repo: &GitRepo, base: &str, head: &str) -> Result<ChangeSet> {
     Ok(compare(&before, &after, &changed))
 }
 
+pub fn diff_root(repo: &GitRepo, head: &str) -> Result<ChangeSet> {
+    let after = RevisionGraph::load(repo, head)?;
+    let before = RevisionGraph {
+        rev: String::new(),
+        ..RevisionGraph::default()
+    };
+    let changed = after
+        .files
+        .keys()
+        .map(|path| crate::git::ChangedFile {
+            status: "A".into(),
+            path: path.clone(),
+            old_path: None,
+        })
+        .collect::<Vec<_>>();
+    Ok(compare(&before, &after, &changed))
+}
+
 pub fn compare(
     before: &RevisionGraph,
     after: &RevisionGraph,

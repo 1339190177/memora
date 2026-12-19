@@ -181,17 +181,19 @@ impl CodeIndex<'_> {
              FROM code_endpoint e
              JOIN code_symbol s ON s.id=e.wrapper
              JOIN code_file f ON f.id=s.file
-             WHERE f.project=? AND (s.qualified=? OR s.id IN (
+             WHERE f.project=? AND ((f.path=? AND s.qualified=?) OR s.id IN (
                 SELECT c.caller FROM code_call c
                 JOIN code_symbol t ON t.id=c.target
                 JOIN code_file tf ON tf.id=t.file
-                WHERE tf.project=? AND t.qualified=?
+                WHERE tf.project=? AND tf.path=? AND t.qualified=?
              ))",
         )?;
         let mut rows = stmt.query(params![
             self.project,
+            symbol.path,
             symbol.qualified,
             self.project,
+            symbol.path,
             symbol.qualified
         ])?;
         let mut out = Vec::new();

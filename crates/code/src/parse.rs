@@ -220,23 +220,27 @@ pub fn extract(
 
 fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (String, String) {
     let raw = text(node, src);
-    let signature = raw
-        .lines()
-        .next()
-        .unwrap_or(raw)
-        .trim()
-        .chars()
-        .take(240)
-        .collect::<String>();
+    let signature = declaration(node, src);
     let start = node.start_byte();
     let rel = name_node.start_byte().saturating_sub(start);
     let mut masked = raw.to_owned();
     if rel + name.len() <= masked.len() && masked.get(rel..rel + name.len()) == Some(name) {
         masked.replace_range(rel..rel + name.len(), "_");
     }
-    let normalized = masked.split_whitespace().collect::<Vec<_>>().join(" ");
     (
         signature,
-        blake3::hash(normalized.as_bytes()).to_hex().to_string(),
+        blake3::hash(masked.as_bytes()).to_hex().to_string(),
     )
+}
+
+fn declaration(node: Node, src: &str) -> String {
+    let raw = text(node, src);
+    let header = if let Some(body) = node.child_by_field_name("body") {
+        &src[node.start_byte()..body.start_byte()]
+    } else if let Some(at) = raw.find(['{', ':']) {
+        &raw[..at]
+    } else {
+        raw
+    };
+    header.split_whitespace().collect::<Vec<_>>().join(" ")
 }
