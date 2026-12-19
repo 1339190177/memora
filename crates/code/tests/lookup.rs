@@ -241,3 +241,103 @@ fn independent_rebuild_matches_linked_search_order() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn same_symbol_prefers_source_unless_a_bundle_is_named() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    for dir in ["dist", "lib"] {
+        fs::create_dir(root.join(dir))?;
+        fs::write(
+            root.join(dir).join("fold.js"),
+            "export function foldHeader(value) { return value.trim(); }\n",
+        )?;
+    }
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let paths = hits(&index, "where is foldHeader implemented")?;
+    assert_eq!(paths[0].0, "lib/fold.js");
+    assert!(paths.iter().any(|h| h.0 == "dist/fold.js"));
+    assert_eq!(
+        hits(&index, "foldHeader in dist/fold.js")?[0].0,
+        "dist/fold.js"
+    );
+    Ok(())
+}
+
+#[test]
+fn prose_can_reach_past_repeated_definitions_without_bypassing_freshness() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let src = (0..12)
+        .map(|i| format!("fn fold_header_{i}() {{}}\n"))
+        .collect::<String>();
+    fs::write(root.join("a.rs"), &src)?;
+    fs::write(root.join("b.rs"), "fn fold_header_more() {}\n")?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let query = "fold header";
+    let h = hits(&index, query)?;
+    assert_eq!(h.len(), 12);
+    assert_ne!(h[0].0, h[1].0);
+    fs::write(root.join("b.rs"), "fn gone() {}\n")?;
+    let h = hits(&index, query)?;
+    assert_eq!(h.len(), 12);
+    assert!(h.iter().all(|x| x.0 == "a.rs"));
+    Ok(())
+}
+
+#[test]
+fn report_retrieves_late_diagnostic_and_named_module_past_the_token_budget() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("delivery.rs"), "fn acknowledge() {}\n")?;
+    fs::write(root.join("queue.rs"), "fn recover_offset() {}\n")?;
+    fs::write(root.join("debug.rs"), "fn record_status() {}\n")?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let query = format!(
+        "Delivery stalls while draining\n{}\nReadError: recover offset",
+        "record status ".repeat(100)
+    );
+    let h = hits(&index, &query)?;
+    assert!(h.iter().any(|h| h.0 == "delivery.rs"));
+    assert!(h.iter().any(|h| h.0 == "queue.rs"));
+    assert!(h.iter().any(|h| h.0 == "debug.rs"));
+    Ok(())
+}
+
+#[test]
+fn paths_inside_a_patch_do_not_monopolize_the_report() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let src = (0..60)
+        .map(|i| format!("fn dispatch_event_{i}() {{}}\n"))
+        .collect::<String>();
+    fs::write(root.join("example.rs"), src)?;
+    fs::write(root.join("handlers.rs"), "fn dispatch_event() {}\n")?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let report = format!(
+        "Handlers fail to dispatch an event\n{}\n--- example.rs\n+++ example.rs",
+        "dispatch event ".repeat(44)
+    );
+    let h = hits(&index, &report)?;
+    assert!(h.iter().take(5).any(|h| h.0 == "handlers.rs"));
+    assert!(h.iter().take(5).any(|h| h.0 == "example.rs"));
+    let explicit = format!("Find dispatch in example.rs\n{report}");
+    assert_eq!(hits(&index, &explicit)?[0].0, "example.rs");
+    Ok(())
+}

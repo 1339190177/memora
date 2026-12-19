@@ -3,6 +3,7 @@ mod dispatch;
 mod documents;
 mod expand;
 mod first;
+mod focus;
 #[cfg(feature = "local-model")]
 mod frontier;
 mod importers;
@@ -177,6 +178,8 @@ fn query(task: &str) -> String {
 
 #[derive(Default)]
 struct Candidate {
+    file: Option<i64>,
+    focus: f32,
     score: f32,
     link_score: f32,
     route_score: f32,
@@ -223,6 +226,8 @@ type Pending<'a> = std::thread::ScopedJoinHandle<'a, Result<memora_model::Unit>>
 
 #[cfg(feature = "local-model")]
 fn prompt(task: &str) -> String {
+    let compact = focus::Focus::parse(task).map(|f| f.dense());
+    let task = compact.as_deref().unwrap_or(task);
     format!(
         "Instruct: Given a programming question, retrieve the source code that implements the requested behavior.\nQuery: {task}"
     )
@@ -432,7 +437,14 @@ impl CodeIndex<'_> {
             .take(12)
             .map(|s| s.to_ascii_lowercase())
             .collect::<BTreeSet<_>>();
-        if tokens.is_empty() {
+        let mut stems = BTreeSet::new();
+        if !scores.values().any(|c| c.exact)
+            && let Some(focus) = focus::Focus::parse(task)
+        {
+            focus.retrieve(self, scores)?;
+            stems = focus.stems();
+        }
+        if tokens.is_empty() && stems.is_empty() {
             return Ok(());
         }
         // Tokens are ASCII. Probe a case-insensitive name index rather than
@@ -451,19 +463,32 @@ impl CodeIndex<'_> {
             c.identifier = Some(name);
             c.identifier_score = 1.25;
         }
-        // File names only boost existing candidates, never introduce all
-        // definitions from a potentially very large file.
+        // Reuse the file scan for heading terms. Include a bounded number
+        // of definitions even if the original body drowned out the heading.
         let mut files = self
             .db
-            .prepare_cached("SELECT id,path FROM code_file WHERE project=?")?;
+            .prepare_cached("SELECT id,path FROM code_file WHERE project=? ORDER BY path")?;
         let mut defs = self.db.prepare_cached("SELECT id FROM code_symbol WHERE file=? AND kind IN ('function','type','enum','interface','macro')")?;
+        let mut seeds = self
+            .db
+            .prepare_cached("SELECT id FROM code_symbol WHERE file=? ORDER BY id LIMIT 8")?;
         let mut rows = files.query([self.project])?;
+        let mut budget = 8;
         while let Some(row) = rows.next()? {
-            if let Some(stem) = Path::new(row.get_ref(1)?.as_str()?)
+            let Some(stem) = Path::new(row.get_ref(1)?.as_str()?)
                 .file_stem()
                 .and_then(|s| s.to_str())
-                && tokens.contains(&stem.to_ascii_lowercase())
-            {
+            else {
+                continue;
+            };
+            let lower = stem.to_ascii_lowercase();
+            if budget > 0 && stems.contains(&lower) {
+                budget -= 1;
+                for id in seeds.query_map([row.get::<_, i64>(0)?], |r| r.get::<_, i64>(0))? {
+                    scores.entry(id?).or_default().focus += 1.5;
+                }
+            }
+            if tokens.contains(&lower) {
                 for id in defs.query_map([row.get::<_, i64>(0)?], |r| r.get::<_, i64>(0))? {
                     if let Some(c) = scores.get_mut(&id?)
                         && c.identifier_score != 1.25
@@ -831,6 +856,10 @@ impl CodeIndex<'_> {
                     first::promote(&mut ranked, target);
                 }
             }
+        }
+        // Keep explicit file requests, hints and promoted call pairs together.
+        if prose && preferred.is_none() && !scores.values().any(|c| c.named) {
+            recall::reserve_files(&mut ranked, &scores, limit);
         }
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
