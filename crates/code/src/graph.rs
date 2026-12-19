@@ -293,11 +293,6 @@ fn link_scope(
                 {
                     Some((7, "imported_impl", 0.9))
                 }
-                _ if matches!(&lookup, Lookup::Bound(t) if !t.owner.is_empty() && d.owner == t.owner)
-                    && crate::resolve::rust_root(Path::new(path)) == d.root =>
-                {
-                    Some((7, "imported_impl", 0.88))
-                }
                 _ if matches!(lookup, Lookup::Bound(_)) && !typed => continue,
                 _ if path.ends_with(".rs")
                     && !typed
@@ -363,12 +358,26 @@ fn link_scope(
                     let Some(d) = defs.and_then(|all| all.get(*idx)) else {
                         continue;
                     };
+                    if let Some(t) = bound
+                        && !t.owner.is_empty()
+                        && d.owner != t.owner
+                    {
+                        continue;
+                    }
                     if path.ends_with(".rs")
                         && !d.root.as_os_str().is_empty()
                         && crate::resolve::rust_root(Path::new(path)) != d.root
                         && bound.is_none()
                         && inference.is_none()
                         && !recv_ty.chars().next().is_some_and(char::is_uppercase)
+                    {
+                        continue;
+                    }
+                    if let Some(t) = bound
+                        && !t.owner.is_empty()
+                        && d.file != t.file
+                        && d.owner != caller_owner
+                        && !resolver.implements(d.file, t, file)
                     {
                         continue;
                     }
