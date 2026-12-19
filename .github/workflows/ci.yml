@@ -38,6 +38,11 @@ jobs:
       - run: cargo +stable test --workspace --locked
       - name: Test optional Jev routing without credentials
         run: cargo +stable test --locked --features jev --lib --test jev
+      - name: Check optional iroh P2P handoff
+        run: |
+          cargo +stable clippy --locked --all-targets --features p2p -- -D warnings
+          cargo +stable test --locked --features p2p
+          cargo +stable test -p memora-handoff --locked --features p2p
       - run: cargo +stable test --workspace --locked --no-default-features
       - name: Exercise synthetic projects on loopback
         run: |

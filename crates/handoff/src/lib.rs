@@ -16,6 +16,8 @@ mod git;
 mod identity;
 mod landing;
 mod model;
+#[cfg(feature = "p2p")]
+pub mod p2p;
 mod pack;
 mod store;
 mod validate;

@@ -2,6 +2,8 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use memora::mcp;
 use memora::{Kind, MemoraService, Proposal, Review, State};
+#[cfg(feature = "p2p")]
+mod p2p_cli;
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum KindArg {
@@ -735,6 +737,12 @@ enum HandoffCmd {
         id: String,
         #[arg(long, default_value = "local")]
         actor: String,
+    },
+    /// Optional iroh P2P handoff and collaborative session commands.
+    #[cfg(feature = "p2p")]
+    P2p {
+        #[command(subcommand)]
+        action: p2p_cli::P2pCmd,
     },
 }
 
@@ -1569,6 +1577,8 @@ fn main() -> Result<()> {
             HandoffCmd::Recover { id, actor } => {
                 output(service.work_handoff_recover(&actor, &id, t)?)
             }
+            #[cfg(feature = "p2p")]
+            HandoffCmd::P2p { action } => p2p_cli::run(&service, action, t),
         },
         Command::Verify => output(service.verify("local", t)?),
         Command::Locus {

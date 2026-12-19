@@ -109,6 +109,7 @@ Memora 把一次工作记成 SQLite 证据图：intent / prompt → session → 
 | `mcp` | `code`、`local-model`、`rmcp`、`tokio`、`schemars` | stdio MCP，不依赖 clap |
 | `cli` | `mcp`、`clap` | `memora` 二进制 |
 | `web` | `code`、`local-model`、`tiny_http`、`getrandom`、`memora-runtime/workbench` | 回环工作台 |
+| `p2p` | `memora-handoff/p2p`（`iroh`、`tokio`） | 可选的 iroh 点对点交接与协同 session；默认关闭 |
 
 `cargo tree --no-default-features -e features` 不得启用 `local-model` 或 `code`。`cargo tree -p memora-code` 不得出现 `memora-memory`。
 

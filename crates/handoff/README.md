@@ -102,6 +102,8 @@ native JSONL -> memora.session/v1 -> local checkout | .memora/worktrees/<name> |
 
 CLI：`memora handoff create|list|show|export|import|push|pull|accept|consume|cancel|resume`
 
+启用 `--features p2p` 后还可使用 `memora handoff p2p serve|fetch|session demo`。Git ref 与 `.memora-handoff.json` 仍是离线兜底。详见 [docs/p2p-handoff-poc.md](../../docs/p2p-handoff-poc.md)。
+
 MCP：`session_handoff.create|list|get|accept|consume|cancel|export|import|pull|resume`
 
 WorkItem MCP：`handoff.prepare|get|accept|context|complete|list|reject|cancel|refresh|renew|recover`
