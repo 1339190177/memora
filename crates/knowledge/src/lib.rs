@@ -66,47 +66,75 @@ mod tests {
             1,
         )?;
         memory.review(id, Review::Approve, "local", 2)?;
-        let store = KnowledgeStore::new(memory.connection(), memory.project())?;
-        let report = build(&store, 3)?;
-        assert!(report.nodes >= 4, "{report:?}");
-        let nodes = store.nodes(true)?;
-        assert!(
-            nodes
-                .iter()
-                .any(|n| n.kind == NodeKind::Component && n.name == "ledger")
-        );
-        assert!(nodes.iter().any(|n| n.kind == NodeKind::Rule));
-        assert!(nodes.iter().any(|n| n.kind == NodeKind::Decision));
-        assert!(nodes.iter().any(|n| n.kind == NodeKind::Workflow));
-        let pending = store
-            .relations(true)?
-            .into_iter()
-            .filter(|r| r.provenance.review_state == ReviewState::Pending)
-            .count();
-        let approved_default = store.relations(false)?;
-        assert!(
-            approved_default
-                .iter()
-                .all(|r| r.provenance.review_state == ReviewState::Approved)
-        );
-        if pending > 0 {
-            let candidate = store
+        {
+            let store = KnowledgeStore::new(memory.connection(), memory.project())?;
+            let report = build(&store, 3)?;
+            assert!(report.nodes >= 4, "{report:?}");
+            let nodes = store.nodes(true)?;
+            assert!(
+                nodes
+                    .iter()
+                    .any(|n| n.kind == NodeKind::Component && n.name == "ledger")
+            );
+            assert!(nodes.iter().any(|n| n.kind == NodeKind::Rule));
+            assert!(nodes.iter().any(|n| n.kind == NodeKind::Decision));
+            assert!(nodes.iter().any(|n| n.kind == NodeKind::Workflow));
+            let pending = store
                 .relations(true)?
                 .into_iter()
-                .find(|r| r.provenance.review_state == ReviewState::Pending)
-                .unwrap();
-            store.review(&candidate.id, ReviewAction::Approve, "local", 4)?;
-            assert_eq!(
-                store
-                    .relation(&candidate.id)?
-                    .unwrap()
-                    .provenance
-                    .review_state,
-                ReviewState::Approved
+                .filter(|r| r.provenance.review_state == ReviewState::Pending)
+                .count();
+            let approved_default = store.relations(false)?;
+            assert!(
+                approved_default
+                    .iter()
+                    .all(|r| r.provenance.review_state == ReviewState::Approved)
             );
+            if pending > 0 {
+                let candidate = store
+                    .relations(true)?
+                    .into_iter()
+                    .find(|r| r.provenance.review_state == ReviewState::Pending)
+                    .unwrap();
+                store.review(&candidate.id, ReviewAction::Approve, "local", 4)?;
+                assert_eq!(
+                    store
+                        .relation(&candidate.id)?
+                        .unwrap()
+                        .provenance
+                        .review_state,
+                    ReviewState::Approved
+                );
+            }
+            let hits = store.search("retry", false, 8)?;
+            assert!(!hits.is_empty());
         }
-        let hits = store.search("retry", false, 8)?;
-        assert!(!hits.is_empty());
+        let expired = memory.propose(
+            "local",
+            Proposal {
+                kind: Kind::Decision,
+                content: "Expired retry policy must not stay approved".into(),
+                topic: None,
+                valid_until: Some(10),
+                replaces: None,
+            },
+            4,
+        )?;
+        memory.review(expired, Review::Approve, "local", 5)?;
+        let store = KnowledgeStore::new(memory.connection(), memory.project())?;
+        build(&store, 11)?;
+        let expired_node = store
+            .nodes(true)?
+            .into_iter()
+            .find(|n| n.memory_id == Some(expired))
+            .expect("expired decision extracted");
+        assert_ne!(expired_node.provenance.review_state, ReviewState::Approved);
+        assert!(
+            store
+                .search("Expired retry policy", false, 8)?
+                .iter()
+                .all(|n| n.memory_id != Some(expired))
+        );
         Ok(())
     }
 

@@ -279,13 +279,15 @@ pub fn assemble(
         }
     }
 
-    fill_gaps(
-        &store,
-        mode,
-        include_candidates,
-        &mut findings,
-        &expansion.relations,
-    )?;
+    if request.include_domain {
+        fill_gaps(
+            &store,
+            mode,
+            include_candidates,
+            &mut findings,
+            &expansion.relations,
+        )?;
+    }
 
     let mut pack = ContextPack {
         schema_version: PACK_SCHEMA.into(),
@@ -353,7 +355,12 @@ pub fn assemble(
         }
         pack.coverage.budget_truncated = true;
     }
+    apply_budget(&mut pack, budget)?;
     pack.budget.used_bytes = serde_json::to_vec(&pack)?.len();
+    ensure!(
+        pack.budget.used_bytes <= budget,
+        "context pack exceeds byte budget"
+    );
     Ok(pack)
 }
 
@@ -529,25 +536,24 @@ fn apply_budget(pack: &mut ContextPack, budget: usize) -> Result<()> {
     let mut encoded = serde_json::to_vec(pack)?;
     if encoded.len() <= budget {
         pack.budget.used_bytes = encoded.len();
-        pack.budget.truncated = false;
-        pack.coverage.budget_truncated = false;
+        if !pack.budget.truncated {
+            pack.coverage.budget_truncated = false;
+        }
         return Ok(());
     }
     pack.budget.truncated = true;
     pack.coverage.budget_truncated = true;
     for path in &mut pack.paths {
         for step in path {
-            if step.evidence.len() > 80 {
-                step.evidence.truncate(80);
-            }
+            truncate_utf8(&mut step.evidence, 80);
         }
     }
     encoded = serde_json::to_vec(pack)?;
-    while encoded.len() > budget && pack.evidence.len() > 1 {
+    while encoded.len() > budget && !pack.evidence.is_empty() {
         pack.evidence.pop();
         encoded = serde_json::to_vec(pack)?;
     }
-    while encoded.len() > budget && pack.findings.len() > 4 {
+    while encoded.len() > budget && !pack.findings.is_empty() {
         pack.findings.pop();
         pack.domain_context = pack
             .findings
@@ -577,6 +583,17 @@ fn apply_budget(pack: &mut ContextPack, budget: usize) -> Result<()> {
     pack.budget.truncated = true;
     pack.coverage.budget_truncated = true;
     Ok(())
+}
+
+fn truncate_utf8(text: &mut String, max: usize) {
+    if text.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
 }
 
 fn active_memory(engine: &ContextEngine<'_>, id: i64, now: i64) -> Result<Option<MemoryAnchor>> {

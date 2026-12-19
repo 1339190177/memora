@@ -21,7 +21,7 @@ fn write_project(root: &std::path::Path) {
     .unwrap();
     fs::write(
         root.join("README.md"),
-        "# Payment retry\n\n`Ledger` records a charge.\n\n## How it works\n\n1. Accept a retry request\n2. Reuse the original idempotency key\n3. Persist the payment state\n\n## Rules\n\n- Retries must not double charge a payment\n- Pending records must not enter default recall\n",
+        "# Payment retry\n\n`Ledger` records a charge.\n\n## How it works\n\n1. Accept a retry request\n2. Reuse the original idempotency key\n3. Persist the payment state\n4. 支付重试必须复用原来的幂等键并保持状态可恢复\n\n## Rules\n\n- Retries must not double charge a payment\n- Pending records must not enter default recall\n",
     )
     .unwrap();
     fs::create_dir_all(root.join("docs")).unwrap();
@@ -143,5 +143,16 @@ fn pending_candidates_stay_out_of_the_default_pack() -> Result<()> {
     for node in pending_nodes {
         assert!(pack.findings.iter().all(|f| f.id != node.id));
     }
+    let mut hidden = PackRequest::new("payment retry rules");
+    hidden.include_domain = false;
+    hidden.include_code = false;
+    hidden.include_memory = false;
+    let empty = service.context_pack(&hidden, 3)?;
+    assert!(empty.findings.is_empty());
+    assert!(empty.domain_context.is_empty());
+    let mut tight = PackRequest::new("支付重试必须复用原来的幂等键");
+    tight.budget = Some(1200);
+    let bounded = service.context_pack(&tight, 4)?;
+    assert!(bounded.budget.used_bytes <= 1200);
     Ok(())
 }

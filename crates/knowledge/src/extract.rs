@@ -16,7 +16,7 @@ pub fn build(store: &KnowledgeStore<'_>, now: i64) -> Result<BuildReport> {
     let mut extracted = Extracted::default();
     read_docs(root, store.project(), &mut extracted)?;
     read_crates(root, store.project(), &mut extracted)?;
-    read_memories(store, &mut extracted)?;
+    read_memories(store, now, &mut extracted)?;
     read_symbols(store, &mut extracted)?;
     link_relations(store.project(), &mut extracted);
 
@@ -348,7 +348,7 @@ fn read_crates(root: &Path, project: &str, extracted: &mut Extracted) -> Result<
     Ok(())
 }
 
-fn read_memories(store: &KnowledgeStore<'_>, extracted: &mut Extracted) -> Result<()> {
+fn read_memories(store: &KnowledgeStore<'_>, now: i64, extracted: &mut Extracted) -> Result<()> {
     let db = store.connection();
     let has_memory: bool = db
         .query_row(
@@ -361,21 +361,39 @@ fn read_memories(store: &KnowledgeStore<'_>, extracted: &mut Extracted) -> Resul
     if !has_memory {
         return Ok(());
     }
-    let mut stmt = db.prepare(
-        "SELECT m.id, m.kind, m.content, m.state FROM memory m
+    let has_supported: bool = db
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='view' AND name='supported_memory'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    let sql = if has_supported {
+        "SELECT m.id, m.kind, m.content, m.state, m.valid_until, m.sources, m.missing_support
+         FROM supported_memory m
          WHERE m.project=? AND m.kind IN ('decision','constraint','procedural')
-         ORDER BY m.id",
-    )?;
+         ORDER BY m.id"
+    } else {
+        "SELECT m.id, m.kind, m.content, m.state, m.valid_until, 1, 0
+         FROM memory m
+         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural')
+         ORDER BY m.id"
+    };
+    let mut stmt = db.prepare(sql)?;
     let rows = stmt.query_map([store.project()], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
+            r.get::<_, Option<i64>>(4)?,
+            r.get::<_, i64>(5)?,
+            r.get::<_, i64>(6)?,
         ))
     })?;
     for row in rows {
-        let (id, kind, content, state) = row?;
+        let (id, kind, content, state, valid_until, sources, missing_support) = row?;
         if memora_storage::sensitive(&content) {
             extracted.skipped_sensitive += 1;
             continue;
@@ -386,9 +404,18 @@ fn read_memories(store: &KnowledgeStore<'_>, extracted: &mut Extracted) -> Resul
             "procedural" => NodeKind::Workflow,
             _ => NodeKind::Decision,
         };
-        let approved = state == "active";
+        let expired = valid_until.is_some_and(|until| until <= now);
+        let stale = sources == 0 || missing_support != 0;
+        let approved = state == "active" && !expired && !stale;
+        let effective = if expired {
+            "expired"
+        } else if stale && matches!(state.as_str(), "active" | "pending") {
+            "stale"
+        } else {
+            state.as_str()
+        };
         let name = clip(&content, 80);
-        let digest = content_digest(&[&id.to_string(), &kind, &content, &state]);
+        let digest = content_digest(&[&id.to_string(), &kind, &content, effective]);
         let node = Node {
             id: node_id_from(
                 store.project(),
@@ -418,7 +445,7 @@ fn read_memories(store: &KnowledgeStore<'_>, extracted: &mut Extracted) -> Resul
                 origin: Origin::Memory,
             },
             digest,
-            source_digest: state,
+            source_digest: effective.into(),
             memory_id: Some(id),
             symbol_id: None,
             path: None,
