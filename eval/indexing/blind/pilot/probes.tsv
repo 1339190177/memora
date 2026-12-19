@@ -1,0 +1,12 @@
+id	indexed	first	first_symbol	hybrid12	hybrid50	original50	lexical50
+9	1	crates/session-analysis/src/types.rs	clip_excerpt	0	0	0	0
+11	1	scripts/research-skills/catalog.py	_redact_secrets	0	0	0	0
+19	1	apps/paper-agent/test/test_acquisition_settlement.py	AcquisitionSettlementTest::test_failed_terminal_write_leaves_restart_recovery_record::save	0	0	0	0
+21	1	server/internal/httpapi/artifact_collector.go	artifactFailure	0	19	19	21
+22	1	apps/notebook/backend/drafts.py	StoredDraftError	2	2	2	0
+24	1	agent/harness/go/fstools/scoped.go	ScopedTextFiles::readLocked	0	0	0	0
+25	1	crates/pero-agent-ui/src/agent_tree.rs	depth_of	0	20	19	0
+26	1	apps/paper-agent/backend/paper_agent/source_text.py	SourceText	0	0	0	30
+31	1	apps/compute/evidence/verify.py	main	0	0	0	0
+32	1	crates/pero-ui/src/project_compute.rs	project_compute_derives_status_and_keeps_missing_evidence_missing	0	0	0	0
+46	1	clients/electron/src/main/browser-use/download.ts	readDownload::fail	0	11	10	13

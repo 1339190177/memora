@@ -18,6 +18,8 @@ from schedule import groups
 
 def draw(root, db, port):
     prior = [q for g in groups() for _, _, q in g]
+    with (HERE / "pilot" / "cases.tsv").open() as stream:
+        prior.extend(csv.DictReader(stream, delimiter="\t"))
     seen = {q["path"] for q in prior + descriptions(root) + list(go_cases(root))[:40]}
     asked = {q["query"] for q in prior}
     pools = {k: [] for k in ("Rust", "JS_TS", "Python", "Go")}
@@ -40,7 +42,7 @@ def draw(root, db, port):
                 Path(path).suffix, "JS_TS"
             )
             key = hashlib.sha256(
-                f"pero-blind-v5/{path}:{name}:{line}".encode()
+                f"pero-blind-v6/{path}:{name}:{line}".encode()
             ).digest()
             pools[lane].append((key, path, name, line, end))
     for pool in pools.values():
@@ -68,6 +70,12 @@ def draw(root, db, port):
                         continue
                     if (
                         q in asked
+                        or not q.endswith(("？", "。", "?"))
+                        or re.search(
+                            r"provided code|this (?:method|snippet)|above code|given (?:function|code)|所给代码|给定的代码",
+                            q,
+                            re.IGNORECASE,
+                        )
                         or not (20 if zh else 55) <= len(q) <= 300
                         or bool(re.search("[一-龥]", q)) != zh
                         or re.search(
