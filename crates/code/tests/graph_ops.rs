@@ -118,6 +118,19 @@ fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
             .iter()
             .any(|kind| kind == "HANDLES_ROUTE")
     );
+    for kind in [
+        "CALLS",
+        "IMPORTS",
+        "USES_TYPE",
+        "IMPLEMENTS",
+        "READS_FIELD",
+        "TESTS",
+    ] {
+        assert!(
+            capabilities.relation_types.iter().any(|item| item == kind),
+            "{capabilities:?}"
+        );
+    }
     let snapshot = index.snapshot_ndjson()?;
     assert!(
         snapshot.contains("\"record_type\":\"symbol\"")

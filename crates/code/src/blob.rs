@@ -18,6 +18,15 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("trigram.rs"),
             include_str!("chunk.rs"),
             include_str!("imports.rs"),
+            include_str!("lang/mod.rs"),
+            include_str!("lang/walk.rs"),
+            include_str!("lang/semantic.rs"),
+            include_str!("lang/go.rs"),
+            include_str!("lang/java.rs"),
+            include_str!("lang/kotlin.rs"),
+            include_str!("lang/c.rs"),
+            include_str!("lang/cpp.rs"),
+            include_str!("relations.rs"),
             include_str!("../../memory/src/domain.rs"),
         ] {
             h.update(src.as_bytes());
@@ -50,6 +59,8 @@ impl Key {
         let grammar = match extension {
             "js" | "jsx" | "mjs" | "cjs" => "js",
             "ts" | "mts" | "cts" => "ts",
+            "kt" | "kts" => "kt",
+            "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => "cpp",
             other => other,
         }
         .to_owned();
