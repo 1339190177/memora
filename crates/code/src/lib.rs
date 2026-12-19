@@ -3,6 +3,7 @@
 mod automatic;
 mod blob;
 mod chunk;
+mod go;
 mod graph;
 mod imports;
 mod modules;
@@ -223,6 +224,47 @@ impl<'a> CodeIndex<'a> {
                 tree::Change::Unchanged => {
                     remaining.remove(path);
                     report.reused += 1;
+                }
+                tree::Change::Document { digest, src } => {
+                    if remaining.remove(path) {
+                        tx.execute(
+                            "DELETE FROM code_file WHERE project=? AND path=?",
+                            params![self.project, path],
+                        )?;
+                    }
+                    tx.execute(
+                        "INSERT INTO code_file(project,path,digest) VALUES(?,?,?)",
+                        params![self.project, path, digest],
+                    )?;
+                    let file = tx.last_insert_rowid();
+                    if Path::new(path).ends_with("go.mod") {
+                        changes = None;
+                        if let Some(module) = src
+                            .lines()
+                            .find_map(|line| {
+                                let mut words = line.split_whitespace();
+                                (words.next()? == "module").then(|| words.next()).flatten()
+                            })
+                            .filter(|m| !memora_storage::sensitive(m))
+                        {
+                            tx.execute(
+                                "INSERT INTO code_go_module(file,module) VALUES(?,?)",
+                                params![file, module],
+                            )?;
+                        }
+                    } else {
+                        let text = src
+                            .lines()
+                            .filter(|line| !memora_storage::sensitive(line))
+                            .map(search::terms)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        tx.execute(
+                            "INSERT INTO code_text(rowid,path,body) VALUES(?,?,?)",
+                            params![file, search::terms(path), text],
+                        )?;
+                    }
+                    report.updated += 1;
                 }
                 entry => {
                     let (blob, parsed) = match entry {

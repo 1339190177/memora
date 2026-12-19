@@ -991,3 +991,93 @@ fn edit_relinks_unchanged_callers_aliases_and_ambiguous_names() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn go_definitions_calls_and_module_scope_follow_working_bytes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir(root.join("plan"))?;
+    fs::write(root.join("go.mod"), "module example.org/demo\n")?;
+    fs::write(
+        root.join("main.go"),
+        r#"package main
+import (
+    p "example.org/demo/plan"
+    "external/other"
+)
+func Start() { p.Build(); other.Build(); local() }
+"#,
+    )?;
+    fs::write(root.join("local.go"), "package main\nfunc local() {}\n")?;
+    fs::write(
+        root.join("plan/build.go"),
+        "package plan\ntype Plan struct{}\nfunc Build() {}\nfunc (p *Plan) Save() {}\n",
+    )?;
+    fs::write(root.join("bad.ts"), "export function Build() {}")?;
+    git(&root, &["add", "."]);
+    let center = Center::open(":memory:", &root)?;
+    let engine = center.engine();
+    let index = engine.code_index();
+    let search = |q| index.search(q, 5, false, &[]);
+    assert_eq!(search("Start")?.hits[0].location.path, "main.go");
+    assert_eq!(index.refresh()?.linked_calls, 2);
+    assert_eq!(
+        index.dependencies("main.go")?.imports[0].target,
+        "plan/build.go"
+    );
+    let caller = &search("Start")?.hits[0];
+    assert_eq!(caller.callees.len(), 2);
+    assert!(caller.callees.iter().any(|l| l.path == "plan/build.go"
+        && l.start == 3
+        && l.resolution.as_deref() == Some("go_import")));
+    assert_eq!(search("Plan::Save")?.hits[0].location.start, 4);
+    fs::write(root.join("go.mod"), "module unrelated.org/demo\n")?;
+    assert_eq!(search("Start")?.hits[0].callees.len(), 1);
+    assert!(index.dependencies("main.go")?.imports.is_empty());
+    assert_eq!(index.refresh()?.linked_calls, 1);
+    Ok(())
+}
+
+#[test]
+fn tracked_documents_have_no_symbols_and_recheck_digest_and_visibility() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("intro.md"),
+        "# 入门\n纸张索引说明\napi_key=private_marker\n",
+    )?;
+    fs::write(
+        root.join("data.sql"),
+        "-- example\nCREATE TABLE invoice_rows (id INT);\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let report = index.refresh()?;
+    assert_eq!((report.symbols, report.chunks, report.modules), (0, 0, 0));
+    let find = |q| index.search(q, 3, false, &[]);
+    assert_eq!(find("索引说明")?.hits[0].location.start, 2);
+    let doc = &find("纸张索引")?.hits[0];
+    assert_eq!(
+        (doc.location.kind.as_str(), doc.location.start),
+        ("text", 2)
+    );
+    assert_eq!(find("intro.md")?.hits[0].location.path, "intro.md");
+    assert!(find("private_marker")?.hits.is_empty());
+    assert_eq!(find("invoice_rows")?.hits[0].location.start, 2);
+    fs::write(root.join("intro.md"), "NewGuideName")?;
+    assert!(find("纸张索引")?.hits.is_empty());
+    fs::write(root.join(".gitignore"), "data.sql\n")?;
+    assert!(find("invoice_rows")?.hits.is_empty());
+    assert_eq!(index.refresh()?.removed, 1);
+    assert_eq!(find("NewGuideName")?.hits.len(), 1);
+    assert_eq!(
+        db.connection()
+            .query_row("SELECT count(*) FROM code_text", [], |r| r.get::<_, i64>(0))?,
+        1
+    );
+    Ok(())
+}

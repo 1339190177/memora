@@ -221,11 +221,11 @@ memora --project . inbox --limit 5
 
 从 Auggie 冷启动到 Memora 的默认策略，见 [Pero 索引与检索算法复盘](docs/pero-indexing-retrospective.md)。
 
-在桌面或 Web 工作台打开 Git 项目后，Memora 自动索引 Git 已跟踪、未命中忽略规则的 Rust、JS、TS、JSX、TSX 和 Python 源码。包括未提交的修改。新文件需先加入 Git。即使通过 `git add -f` 跟踪，匹配 `.gitignore`、`.git/info/exclude` 或 Git 全局忽略规则的文件也会被排除。工作台约每两秒检查一次最近打开的项目。数据库包含源码片段，请妥善保管。
+在桌面或 Web 工作台打开 Git 项目后，Memora 自动索引 Git 已跟踪、未命中忽略规则的 Rust、Go、JS、TS、JSX、TSX 和 Python 源码，包括未提交的修改。Markdown、MDX 和 SQL 使用独立的全文索引，命中时返回源文件行号，不生成向量。新文件需先加入 Git。即使通过 `git add -f` 跟踪，匹配 `.gitignore`、`.git/info/exclude` 或 Git 全局忽略规则的文件也会被排除。工作台收到文件变化事件后会合并短时间内的连续保存，并保留每两秒一次的检查。数据库包含源码片段，请妥善保管。
 
 Web 工作台可从「项目记忆」点击「查找代码」。检索时按已覆盖符号的比例调整语义权重。工作台和显式启用代码检索的 MCP 进程按项目复用向量矩阵，每个进程最多保留 256 MiB 向量数据。设置 `MEMORA_INDEX_MATRIX=0` 可改用 SQLite 流式扫描。单次 CLI 默认使用流式扫描。
 
-首次建库期间可运行 `memora code "AppChatScope"` 查找字面量。返回的 `literal_only: true` 和 `kind: "text"` 表示匹配行。结构索引就绪后，查询会返回符号、正文片段和调用关系。没有启动本机模型时也可以使用这些功能。
+首次建库期间可运行 `memora code "AppChatScope"` 查找字面量。返回的 `literal_only: true` 和 `kind: "text"` 表示字面命中。首条声明可以附带局部解析的首段预览。结构索引就绪后，查询会返回符号、正文片段和调用关系。默认查询遇到唯一的非生成代码名称，校验文件可见性和内容后可跳过向量推理。没有启动本机模型时也可以使用这些功能。
 
 在 **本地模型** 中启动 `Qwen3-Embedding-0.6B-Q8_0`，向量端口保留 `18885`。勾选随工作台启动即可自动恢复。工作台默认生成符号和模块的短摘要向量。混合检索会为前 8 个结果中缺少向量的命中片段请求正文向量，后续查询可使用它们。`--lexical` 会跳过模型调用和正文请求。侧栏分开显示语义覆盖和正文片段数。
 

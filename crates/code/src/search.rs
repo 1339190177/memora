@@ -1,5 +1,6 @@
 mod bilingual;
 mod dispatch;
+mod documents;
 mod expand;
 mod first;
 #[cfg(feature = "local-model")]
@@ -955,6 +956,9 @@ impl CodeIndex<'_> {
             let _ = self.request_bodies(&requests);
         }
         timer.lap("search.request", requests.len());
+        if !scores.values().any(|c| c.exact) {
+            self.add_documents(task, limit, &mut verified, &mut hits)?;
+        }
         let mut stale = verified
             .checked
             .iter()
@@ -1027,10 +1031,23 @@ fn verify(cache: &mut Verified, root: &Path, path: &str, hash: String) -> Result
     if let Some(src) = cache.checked.get(path) {
         return Ok(src.as_ref() == Some(&hash));
     }
+    Ok(verified_source(cache, root, path, hash)?.is_some())
+}
+
+fn verified_source(
+    cache: &mut Verified,
+    root: &Path,
+    path: &str,
+    hash: String,
+) -> Result<Option<String>> {
+    if !cache.allowed.contains(path) {
+        return Ok(None);
+    }
     let src = read(root, path)?.filter(|s| digest(s) == hash);
-    let valid = src.is_some();
-    cache.checked.insert(path.into(), valid.then_some(hash));
-    Ok(valid)
+    cache
+        .checked
+        .insert(path.into(), src.as_ref().map(|_| hash));
+    Ok(src)
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -1106,12 +1123,22 @@ impl CodeIndex<'_> {
             result.stale.push(path.into());
             return Ok(result);
         }
-        let mut stmt = self.db.prepare(
-            "SELECT f.path,f.digest,i.line,i.local,i.original,t.path,t.digest
-            FROM code_import i JOIN code_file f ON f.id=i.file JOIN code_file t ON t.id=i.target
-            WHERE f.project=?1 AND t.project=?1 AND (i.file=?2 OR i.target=?2)
-            ORDER BY f.path,i.line,i.local,t.path",
-        )?;
+        // A Go import is a package, not a file. Report only files with a
+        // resolved call and require the matching module manifest to be live.
+        let mut stmt = self.db.prepare(if path.ends_with(".go") {
+            "SELECT DISTINCT f.path,f.digest,i.line,i.local,c.name,t.path,t.digest,m.path,m.digest
+             FROM code_import i JOIN code_file f ON f.id=i.file
+             JOIN code_symbol s ON s.file=i.file JOIN code_call c ON c.caller=s.id AND c.receiver=i.local
+             JOIN code_symbol d ON d.id=c.target JOIN code_file t ON t.id=d.file
+             JOIN code_file m ON m.id=c.declared
+             WHERE c.resolution='go_import' AND f.project=?1 AND t.project=?1 AND m.project=?1
+             AND (i.file=?2 OR t.id=?2) ORDER BY f.path,i.line,i.local,c.name"
+        } else {
+            "SELECT f.path,f.digest,i.line,i.local,i.original,t.path,t.digest,NULL,NULL
+             FROM code_import i JOIN code_file f ON f.id=i.file JOIN code_file t ON t.id=i.target
+             WHERE f.project=?1 AND t.project=?1 AND (i.file=?2 OR i.target=?2)
+             ORDER BY f.path,i.line,i.local,t.path"
+        })?;
         let mut rows = stmt.query(params![self.project, file])?;
         while let Some(r) = rows.next()? {
             let edge = Dependency {
@@ -1123,6 +1150,11 @@ impl CodeIndex<'_> {
             };
             if !verify(&mut cache, root, &edge.source, r.get(1)?)?
                 || !verify(&mut cache, root, &edge.target, r.get(6)?)?
+            {
+                continue;
+            }
+            if let Some(manifest) = r.get_ref(7)?.as_str_or_null()?
+                && !verify(&mut cache, root, manifest, r.get(8)?)?
             {
                 continue;
             }

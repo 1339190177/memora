@@ -87,7 +87,7 @@ pub(super) fn visible(root: &Path) -> Result<Option<(Vec<String>, usize)>> {
             skipped += 1;
             continue;
         };
-        if parse::grammar(Path::new(path)).is_none() {
+        if !TrackedTree::supports(Path::new(path)) {
             continue;
         }
         if ignored.contains(bytes) {
@@ -128,7 +128,7 @@ pub struct TrackedTree {
 
 impl TrackedTree {
     pub fn supports(path: &Path) -> bool {
-        parse::grammar(path).is_some()
+        parse::grammar(path).is_some() || text_file(path) || path.ends_with("go.mod")
     }
 
     pub fn read(project: &str) -> Result<Self> {
@@ -196,7 +196,15 @@ pub(super) struct ParsedFile {
     pub imports: Vec<crate::imports::Import>,
 }
 
+pub(super) fn text_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("md" | "mdx" | "markdown" | "sql")
+    )
+}
+
 pub(super) enum Change {
+    Document { digest: String, src: String },
     Skipped,
     Unchanged,
     Updated(crate::blob::Key, ParsedFile),
@@ -221,6 +229,9 @@ impl TrackedTree {
             timer.lap("file.read_hash", 1);
             if previous.get(path) == Some(&digest) {
                 return Ok(Change::Unchanged);
+            }
+            if text_file(Path::new(path)) || Path::new(path).ends_with("go.mod") {
+                return Ok(Change::Document { digest, src });
             }
             let key = crate::blob::Key::new(path, &src, digest.clone());
             if let Some(id) = cache.lookup(&key) {

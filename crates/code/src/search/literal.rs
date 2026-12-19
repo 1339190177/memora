@@ -69,7 +69,8 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
                             .is_some_and(|word| {
                                 matches!(
                                     word,
-                                    "fn" | "struct"
+                                    "fn" | "func"
+                                        | "struct"
                                         | "enum"
                                         | "type"
                                         | "trait"
@@ -113,32 +114,7 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
     let mut hits: Vec<Hit> = lines
         .into_iter()
         .take(limit)
-        .map(|((_, _, path, n), snippet)| Hit {
-            location: Location {
-                path: path.clone(),
-                name: task.into(),
-                kind: "text".into(),
-                start: n,
-                end: n,
-                call_line: None,
-                resolution: None,
-                confidence: None,
-            },
-            snippet,
-            snippet_start: n,
-            snippet_end: n,
-            purpose: None,
-            calls: vec![],
-            callers: vec![],
-            callees: vec![],
-            expanded_from: None,
-            imported_from: None,
-            implementation_basis: None,
-            identifier: None,
-            lexical_rank: None,
-            similarity: None,
-            references: vec![],
-        })
+        .map(|((_, _, path, n), snippet)| line_hit(path, task, n, snippet))
         .collect();
     if identifier(task)
         && let Some(first) = hits.first_mut()
@@ -155,4 +131,33 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
         project: root.to_string_lossy().into_owned(),
         checked: Default::default(),
     })
+}
+
+pub(super) fn line_hit(path: &str, task: &str, n: usize, snippet: String) -> Hit {
+    Hit {
+        location: Location {
+            path: path.into(),
+            name: task.into(),
+            kind: "text".into(),
+            start: n,
+            end: n,
+            call_line: None,
+            resolution: None,
+            confidence: None,
+        },
+        snippet,
+        snippet_start: n,
+        snippet_end: n,
+        purpose: None,
+        calls: vec![],
+        callers: vec![],
+        callees: vec![],
+        expanded_from: None,
+        imported_from: None,
+        implementation_basis: None,
+        identifier: None,
+        lexical_rank: None,
+        similarity: None,
+        references: vec![],
+    }
 }

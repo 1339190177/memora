@@ -7,6 +7,7 @@ use tree_sitter::{Language, Node, Parser};
 
 pub fn grammar(path: &Path) -> Option<Language> {
     Some(match path.extension()?.to_str()? {
+        "go" => tree_sitter_go::LANGUAGE.into(),
         "rs" => tree_sitter_rust::LANGUAGE.into(),
         "js" | "jsx" | "cjs" | "mjs" => tree_sitter_javascript::LANGUAGE.into(),
         "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -40,6 +41,8 @@ fn definition(node: Node) -> Option<&'static str> {
         | "function_declaration"
         | "generator_function_declaration"
         | "method_definition"
+        | "method_declaration"
+        | "method_elem"
         | "method_signature" => "function",
         "variable_declarator"
             if matches!(
@@ -54,9 +57,13 @@ fn definition(node: Node) -> Option<&'static str> {
         }
         "trait_item" | "interface_declaration" => "interface",
         "enum_item" | "enum_declaration" => "enum",
-        "type_item" | "type_alias_declaration" => "alias",
+        "type_spec" => match node.child_by_field_name("type")?.kind() {
+            "interface_type" => "interface",
+            _ => "type",
+        },
+        "type_alias" | "type_item" | "type_alias_declaration" => "alias",
         "macro_definition" => "macro",
-        "const_item" | "static_item" => "constant",
+        "const_spec" | "const_item" | "static_item" => "constant",
         _ => return None,
     })
 }
@@ -82,6 +89,7 @@ fn called(
         kind => {
             let (method, object) = match kind {
                 "field_expression" => ("field", "value"),
+                "selector_expression" => ("field", "operand"),
                 "member_expression" => ("property", "object"),
                 "scoped_identifier" => ("name", "path"),
                 "attribute" => ("attribute", "object"),
@@ -152,6 +160,19 @@ pub fn extract(
         {
             owner = text(ty, src).to_owned();
         }
+        if node.kind() == "method_declaration"
+            && let Some(parameter) = node
+                .child_by_field_name("receiver")
+                .and_then(|n| n.named_child(0))
+            && let Some(ty) = parameter.child_by_field_name("type")
+        {
+            owner = text(ty, src)
+                .trim_start_matches('*')
+                .split('[')
+                .next()
+                .unwrap_or_default()
+                .into();
+        }
         if let Some(kind) = definition(node)
             && let Some(id) = node.child_by_field_name("name")
         {
@@ -180,6 +201,9 @@ pub fn extract(
             let docs = src[start.start_byte()..node.start_byte()].trim();
             let mut attr = node.prev_named_sibling();
             let mut is_test = name.starts_with("test_") || name.ends_with("_test");
+            if language == tree_sitter_go::LANGUAGE.into() && name.starts_with("Test") {
+                is_test = true;
+            }
             while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
                 let label = text(a, src).split(['(', ']']).next().unwrap_or("");
                 is_test |= label == "#[test" || label.ends_with("::test");

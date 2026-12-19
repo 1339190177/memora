@@ -45,6 +45,7 @@ impl PathDeps {
     }
 }
 pub struct Resolver {
+    go: crate::go::Packages,
     modules: HashMap<(i64, String), Option<(i64, i64)>>,
     files: Files,
     parents: HashMap<i64, i64>,
@@ -200,6 +201,7 @@ impl Resolver {
             .collect::<rusqlite::Result<_>>()?;
         let mut modules = HashMap::new();
         let mut parents = HashMap::new();
+        let mut go = crate::go::Packages::load(db, project)?;
         let mut bindings: HashMap<i64, HashMap<String, Option<Binding>>> = HashMap::new();
         let mut stmt = db.prepare(
             "SELECT i.rowid,i.file,f.path,i.local,i.module,i.original,i.target
@@ -211,6 +213,10 @@ impl Resolver {
             let file = row.get(1)?;
             let module = row.get_ref(4)?.as_str()?;
             let original = row.get_ref(5)?.as_str()?;
+            if row.get_ref(2)?.as_str()?.ends_with(".go") {
+                go.import(file, row.get(3)?, module);
+                continue;
+            }
             let value = if module.is_empty() {
                 Some(Binding {
                     file,
@@ -266,6 +272,7 @@ impl Resolver {
             update.execute(params![target, id])?;
         }
         Ok(Self {
+            go,
             modules,
             files,
             bindings,
@@ -302,6 +309,9 @@ impl Resolver {
     // No binding permits the existing heuristic. An explicit but unresolved
     // import blocks fallback, including after its target is removed.
     pub fn lookup(&self, file: i64, path: &str, receiver: &str, name: &str) -> Lookup {
+        if path.ends_with(".go") {
+            return self.go.lookup(file, Path::new(path), receiver, name);
+        }
         let local = if receiver.is_empty() { name } else { receiver };
         if let Some(slot) = self.bindings.get(&file).and_then(|m| m.get(local)) {
             let Some(b) = slot else {

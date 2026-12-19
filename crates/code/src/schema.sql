@@ -150,3 +150,11 @@ CREATE TABLE IF NOT EXISTS code_arm(
  site INTEGER NOT NULL, name TEXT NOT NULL, receiver TEXT NOT NULL,
  PRIMARY KEY(dispatcher,branch,site,name,receiver));
 CREATE INDEX IF NOT EXISTS code_arm_by_route ON code_arm(route,tag,op_hash);
+
+-- Non-code text is never scheduled for symbol or passage embedding.
+CREATE VIRTUAL TABLE IF NOT EXISTS code_text USING fts5(path,body);
+CREATE TABLE IF NOT EXISTS code_go_module(
+ file INTEGER PRIMARY KEY REFERENCES code_file ON DELETE CASCADE, module TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS remove_code_text AFTER DELETE ON code_file
+ WHEN old.path GLOB '*.md' OR old.path GLOB '*.markdown' OR old.path GLOB '*.mdx' OR old.path GLOB '*.sql'
+ BEGIN DELETE FROM code_text WHERE rowid=old.id; END;

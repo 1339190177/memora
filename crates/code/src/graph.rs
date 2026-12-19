@@ -30,6 +30,7 @@ fn language(path: &str) -> u8 {
     match Path::new(path).extension().and_then(|s| s.to_str()) {
         Some("rs") => 1,
         Some("py") => 2,
+        Some("go") => 4,
         _ => 3,
     }
 }
@@ -189,7 +190,13 @@ pub fn link(
             // Priority breaks resolution ties. Confidence only controls retrieval.
             let (strength, basis, confidence) = match receiver {
                 _ if matches!(&lookup,Lookup::Bound(t) if d.file==t.file && d.owner==t.owner) => {
-                    if bound.unwrap().manifest.is_some() {
+                    if path.ends_with(".go") {
+                        if bound.unwrap().imported {
+                            (8, "go_import", 0.95)
+                        } else {
+                            (8, "go_package", 0.9)
+                        }
+                    } else if bound.unwrap().manifest.is_some() {
                         (8, "path_dependency", 0.85)
                     } else if bound.unwrap().imported {
                         (8, "explicit_import", 1.0)
