@@ -20,6 +20,10 @@ pub struct ImpactReport {
     pub importers: Vec<SymbolCard>,
     pub routes: Vec<RouteHit>,
     pub tests: Vec<SymbolCard>,
+    pub type_consumers: Vec<Neighbor>,
+    pub implementors: Vec<Neighbor>,
+    pub field_readers: Vec<Neighbor>,
+    pub type_uses: Vec<Neighbor>,
     pub siblings: Vec<SymbolCard>,
     pub cochange: Vec<CochangeHit>,
     pub dependents_count: usize,
@@ -58,6 +62,10 @@ impl CodeIndex<'_> {
             importers: Vec::new(),
             routes: Vec::new(),
             tests: Vec::new(),
+            type_consumers: Vec::new(),
+            implementors: Vec::new(),
+            field_readers: Vec::new(),
+            type_uses: Vec::new(),
             siblings: Vec::new(),
             cochange: Vec::new(),
             dependents_count: 0,
@@ -78,12 +86,33 @@ impl CodeIndex<'_> {
             .neighbors;
         report.importers = self.importers_of(symbol)?;
         report.routes = self.routes_of(symbol)?;
-        report.tests = report
+        report.type_uses = self
+            .graph_neighbors(name, file, "USES_TYPE", "out", 1)?
+            .neighbors;
+        report.type_consumers = self
+            .graph_neighbors(name, file, "USES_TYPE", "in", depth)?
+            .neighbors;
+        report.implementors = self
+            .graph_neighbors(name, file, "IMPLEMENTS", "in", 1)?
+            .neighbors;
+        report.field_readers = self
+            .graph_neighbors(name, file, "READS_FIELD", "in", 1)?
+            .neighbors;
+        let mut tests = report
             .callers
             .iter()
             .filter(|n| n.symbol.is_test)
             .map(|n| n.symbol.clone())
-            .collect();
+            .collect::<Vec<_>>();
+        for neighbor in self
+            .graph_neighbors(name, file, "TESTS", "in", 1)?
+            .neighbors
+        {
+            if !tests.iter().any(|t| t.id == neighbor.symbol.id) {
+                tests.push(neighbor.symbol);
+            }
+        }
+        report.tests = tests;
         report.siblings = self.siblings_of(symbol)?;
         if let Ok(repo) = GitRepo::open(self.project)
             && let Ok(pairs) = repo.cochange("HEAD", &symbol.path, 128)
@@ -130,6 +159,20 @@ impl CodeIndex<'_> {
                 "{} graph-backed dependents (callers + importers)",
                 report.dependents_count
             ));
+        }
+        if !report.type_uses.is_empty() {
+            factors.push(format!(
+                "uses types {}",
+                report
+                    .type_uses
+                    .iter()
+                    .map(|n| n.symbol.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !report.type_consumers.is_empty() {
+            factors.push(format!("{} type consumers", report.type_consumers.len()));
         }
         if !report.cochange.is_empty() {
             factors.push(format!(

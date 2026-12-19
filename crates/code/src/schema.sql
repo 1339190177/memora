@@ -42,6 +42,18 @@ CREATE TABLE IF NOT EXISTS code_import(
  PRIMARY KEY(file,local,module,original,line));
 CREATE INDEX IF NOT EXISTS imports_by_target ON code_import(target);
 CREATE INDEX IF NOT EXISTS imports_by_name ON code_import(local,file);
+CREATE TABLE IF NOT EXISTS code_rel(
+ src INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
+ kind TEXT NOT NULL,
+ name TEXT NOT NULL,
+ receiver TEXT NOT NULL DEFAULT '',
+ line INTEGER NOT NULL,
+ target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
+ resolution TEXT,
+ confidence REAL,
+ PRIMARY KEY(src,kind,name,receiver,line));
+CREATE INDEX IF NOT EXISTS code_rel_by_kind ON code_rel(kind,target);
+CREATE INDEX IF NOT EXISTS code_rel_incoming ON code_rel(target);
 CREATE TABLE IF NOT EXISTS code_impl(
  file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
  trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,

@@ -1,0 +1,186 @@
+//! Shared definition walker for the newly added languages. Each family still
+//! supplies node-kind rules for symbols, owners, calls and imports.
+use super::semantic;
+use super::{Family, docs_before, fingerprint, ident_ok, line, site, text};
+use crate::graph::Site;
+use crate::imports::Import;
+use crate::parse::Symbol;
+use std::collections::BTreeSet;
+use tree_sitter::Node;
+
+pub struct Spec {
+    pub family: Family,
+    pub definition: for<'a> fn(Node<'a>, &'a str) -> Option<Def<'a>>,
+    pub owner: fn(Node, &str, &str) -> Option<String>,
+    pub call: fn(Node, &str) -> Option<Site>,
+    pub imports: fn(Node, &str) -> Vec<Import>,
+}
+
+pub struct Def<'a> {
+    pub kind: &'static str,
+    pub name_node: Node<'a>,
+    pub name: String,
+    pub owner: Option<String>,
+}
+
+pub fn extract(
+    spec: &Spec,
+    root: Node,
+    src: &str,
+    with_chunks: bool,
+) -> (Vec<Symbol>, Vec<Import>) {
+    let mut symbols: Vec<Symbol> = Vec::new();
+    let mut stack = vec![(root, String::new(), None::<usize>)];
+    while let Some((node, mut owner, mut parent)) = stack.pop() {
+        if let Some(next) = (spec.owner)(node, src, &owner) {
+            owner = next;
+        }
+        if let Some(i) = parent
+            && let Some(call) = (spec.call)(node, src)
+            && symbols[i].calls.len() < 1024
+        {
+            symbols[i].calls.insert(call);
+        }
+        if let Some(def) = (spec.definition)(node, src) {
+            if !ident_ok(&def.name) {
+                // skip malformed names but keep walking children
+            } else {
+                if let Some(explicit) = def.owner {
+                    owner = explicit;
+                }
+                owner = if owner.is_empty() {
+                    def.name.clone()
+                } else if owner == def.name || owner.ends_with(&format!("::{}", def.name)) {
+                    owner
+                } else {
+                    format!("{owner}::{}", def.name)
+                };
+                if owner.len() <= 512 {
+                    parent = Some(symbols.len());
+                    let docs = docs_before(node, src);
+                    let (signature, body_hash) = fingerprint(node, def.name_node, src, &def.name);
+                    symbols.push(Symbol {
+                        http: Default::default(),
+                        is_test: semantic::is_test_name(spec.family, &def.name, node, src),
+                        name: def.name,
+                        qualified: owner.clone(),
+                        kind: def.kind.into(),
+                        start: node.start_position().row + 1,
+                        end: node.end_position().row + 1,
+                        chunks: if with_chunks {
+                            crate::chunk::split(node, src, docs)
+                        } else {
+                            Vec::new()
+                        },
+                        calls: BTreeSet::new(),
+                        types: BTreeSet::new(),
+                        implements: BTreeSet::new(),
+                        fields: BTreeSet::new(),
+                        tests: BTreeSet::new(),
+                        signature,
+                        body_hash,
+                    });
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            stack.push((child, owner.clone(), parent));
+        }
+    }
+    symbols.sort_by_key(|s| s.start);
+    semantic::attach(spec.family, root, src, &mut symbols);
+    (symbols, (spec.imports)(root, src))
+}
+
+pub fn name_field<'a>(node: Node<'a>, src: &'a str) -> Option<(Node<'a>, String)> {
+    let id = node.child_by_field_name("name")?;
+    let name = text(id, src);
+    ident_ok(name).then(|| (id, name.to_owned()))
+}
+
+pub fn call_named(node: Node, src: &str, function_field: &str) -> Option<Site> {
+    let mut function = node.child_by_field_name(function_field)?;
+    while matches!(
+        function.kind(),
+        "parenthesized_expression" | "generic_function" | "instantiation_expression"
+    ) {
+        function = function
+            .child_by_field_name("function")
+            .or_else(|| function.named_child(0))?;
+    }
+    match function.kind() {
+        "identifier" | "type_identifier" | "simple_identifier" | "field_identifier" => site(
+            text(function, src),
+            "",
+            line(function),
+            super::col(function),
+        ),
+        "selector_expression"
+        | "member_expression"
+        | "field_expression"
+        | "field_access"
+        | "navigation_expression" => {
+            let (method, object) = match function.kind() {
+                "selector_expression" => ("field", "operand"),
+                "member_expression" => ("property", "object"),
+                "field_access" => ("field", "object"),
+                "field_expression" => ("field", "argument"),
+                _ => ("", ""),
+            };
+            if function.kind() == "navigation_expression" {
+                let name_node =
+                    function.named_child(function.named_child_count().saturating_sub(1))?;
+                let recv = function.named_child(0).map(|n| text(n, src)).unwrap_or("");
+                let receiver = if super::ident_ok(recv) { recv } else { "*" };
+                return site(
+                    text(name_node, src),
+                    receiver,
+                    line(name_node),
+                    super::col(name_node),
+                );
+            }
+            let name_node = function.child_by_field_name(method)?;
+            let recv = function
+                .child_by_field_name(object)
+                .map(|n| text(n, src))
+                .unwrap_or("");
+            let receiver = if super::simple_receiver(recv, ".") || matches!(recv, "self" | "this") {
+                recv
+            } else {
+                "*"
+            };
+            site(
+                text(name_node, src),
+                receiver,
+                line(name_node),
+                super::col(name_node),
+            )
+        }
+        "qualified_identifier" | "scoped_identifier" => {
+            let raw = text(function, src);
+            let name = raw.rsplit("::").next().unwrap_or(raw);
+            let receiver = raw.rsplit_once("::").map(|(o, _)| o).unwrap_or("");
+            site(name, receiver, line(function), super::col(function))
+        }
+        _ => None,
+    }
+}
+
+pub fn bind_import(out: &mut Vec<Import>, node: Node, module: &str, original: &str, local: &str) {
+    if module.len() > 512
+        || local.is_empty()
+        || local.len() > 180
+        || original.len() > 180
+        || module.contains(['\n', '\r', '\0'])
+        || memora_storage::sensitive(module)
+    {
+        return;
+    }
+    out.push(Import {
+        local: local.into(),
+        module: module.into(),
+        original: original.into(),
+        line: node.start_position().row + 1,
+    });
+}

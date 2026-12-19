@@ -141,6 +141,17 @@ impl CodeIndex<'_> {
     pub fn snapshot_ndjson(&self) -> Result<String> {
         self.refresh()?;
         let mut lines = Vec::new();
+        let mut counts = serde_json::Map::<String, serde_json::Value>::new();
+        for kind in [
+            "CALLS",
+            "IMPORTS",
+            "USES_TYPE",
+            "IMPLEMENTS",
+            "READS_FIELD",
+            "TESTS",
+        ] {
+            counts.insert(kind.into(), serde_json::json!(0));
+        }
         let (calls_total, calls_resolved): (i64, i64) = self.db.query_row(
             "SELECT count(*), COALESCE(SUM(c.target IS NOT NULL),0) FROM code_call c
              JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file
@@ -158,9 +169,10 @@ impl CodeIndex<'_> {
         let (external_total, external_resolved) = self.call_scope_counts(false)?;
         lines.push(serde_json::json!({
             "record_type": "header",
-            "schema_version": "1.0",
+            "schema_version": "1.1",
             "stable_id_version": STABLE_ID_VERSION,
             "project": self.project,
+            "relation_counts": counts,
             "calls_total": calls_total,
             "calls_resolved": calls_resolved,
             "calls_unresolved": calls_unresolved,
@@ -292,6 +304,8 @@ impl CodeIndex<'_> {
                 "confidence": confidence,
                 "provenance": provenance::from_resolution(resolution.as_deref(), confidence),
             }));
+            let next = counts.get("CALLS").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+            counts.insert("CALLS".into(), serde_json::json!(next));
         }
         let mut import_edges = self.db.prepare(
             "SELECT f.path,i.module,t.path,i.line FROM code_import i
@@ -317,6 +331,52 @@ impl CodeIndex<'_> {
                 "confidence": 1.0,
                 "provenance": Provenance::Extracted,
             }));
+            let next = counts.get("IMPORTS").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+            counts.insert("IMPORTS".into(), serde_json::json!(next));
+        }
+        let mut rels = self.db.prepare(
+            "SELECT f.path,s.qualified,s.kind,tf.path,t.qualified,t.kind,c.line,c.kind,c.resolution,c.confidence,c.name
+             FROM code_rel c
+             JOIN code_symbol s ON s.id=c.src
+             JOIN code_file f ON f.id=s.file
+             LEFT JOIN code_symbol t ON t.id=c.target
+             LEFT JOIN code_file tf ON tf.id=t.file
+             WHERE f.project=? ORDER BY f.path,c.line,c.kind",
+        )?;
+        let mut rows = rels.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            let from_path: String = row.get(0)?;
+            let from_id = identity::stable_id(
+                &from_path,
+                &row.get::<_, String>(2)?,
+                &row.get::<_, String>(1)?,
+            );
+            let kind: String = row.get(7)?;
+            let to_id = match row.get::<_, Option<String>>(3)? {
+                Some(path) => identity::stable_id(
+                    &path,
+                    &row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    &row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                ),
+                None => format!("unresolved:{}", row.get::<_, String>(10)?),
+            };
+            let resolution: Option<String> = row.get(8)?;
+            let confidence: Option<f64> = row.get(9)?;
+            lines.push(serde_json::json!({
+                "record_type": "relation",
+                "from_id": from_id,
+                "to_id": to_id,
+                "type": kind,
+                "line": row.get::<_, i64>(6)?,
+                "resolution": resolution,
+                "confidence": confidence,
+                "provenance": provenance::from_resolution(resolution.as_deref(), confidence),
+            }));
+            let next = counts.get(&kind).and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+            counts.insert(kind, serde_json::json!(next));
+        }
+        if let Some(header) = lines.first_mut() {
+            header["relation_counts"] = serde_json::Value::Object(counts);
         }
         Ok(lines
             .into_iter()
@@ -447,13 +507,13 @@ impl CodeIndex<'_> {
                 parse_failed_files += 1;
                 continue;
             };
-            let Some(language) = crate::parse::grammar(Path::new(path)) else {
+            if crate::parse::grammar(Path::new(path)).is_none() {
                 parse_failed_files += 1;
                 continue;
-            };
+            }
             match indexed.get(path) {
                 None => {
-                    if crate::parse::extract(language, &src).is_err() {
+                    if crate::parse::extract_path(Path::new(path), &src).is_err() {
                         parse_failed_files += 1;
                     } else {
                         unindexed_files += 1;
@@ -508,9 +568,21 @@ impl CodeIndex<'_> {
                 "python".into(),
                 "javascript".into(),
                 "typescript".into(),
+                "go".into(),
+                "java".into(),
+                "kotlin".into(),
+                "c".into(),
+                "cpp".into(),
             ],
             inventory_only_languages: Vec::new(),
-            relation_types: vec!["CALLS".into(), "IMPORTS".into()],
+            relation_types: vec![
+                "CALLS".into(),
+                "IMPORTS".into(),
+                "USES_TYPE".into(),
+                "IMPLEMENTS".into(),
+                "READS_FIELD".into(),
+                "TESTS".into(),
+            ],
             change_types: vec![
                 "added".into(),
                 "removed".into(),
@@ -639,8 +711,44 @@ impl CodeIndex<'_> {
         relation: &str,
         depth: usize,
     ) -> Result<Vec<Neighbor>> {
-        if relation != "CALLS" && relation != "calls" {
+        let relation = crate::relations::normalize(relation);
+        if !crate::relations::known(&relation) {
             return Ok(Vec::new());
+        }
+        if direction == "both" {
+            let mut inbound = self.neighbors_of(symbol, "in", &relation, depth)?;
+            let mut outbound = self.neighbors_of(symbol, "out", &relation, depth)?;
+            inbound.append(&mut outbound);
+            return Ok(inbound);
+        }
+        let kinds: Vec<&str> = if relation == "ALL" {
+            vec![
+                "CALLS",
+                "IMPORTS",
+                "USES_TYPE",
+                "IMPLEMENTS",
+                "READS_FIELD",
+                "TESTS",
+            ]
+        } else {
+            vec![relation.as_str()]
+        };
+        let mut out = Vec::new();
+        for kind in kinds {
+            out.extend(self.neighbors_kind(symbol, direction, kind, depth)?);
+        }
+        Ok(out)
+    }
+
+    fn neighbors_kind(
+        &self,
+        symbol: &SymbolCard,
+        direction: &str,
+        relation: &str,
+        depth: usize,
+    ) -> Result<Vec<Neighbor>> {
+        if relation == "IMPORTS" {
+            return self.import_neighbors(symbol, direction);
         }
         let mut out = Vec::new();
         let mut frontier = vec![(symbol.path.clone(), symbol.qualified.clone())];
@@ -649,27 +757,13 @@ impl CodeIndex<'_> {
         for _ in 0..depth.min(4) {
             let mut next = Vec::new();
             for (current_path, current) in &frontier {
-                let sql = if direction == "out" {
-                    "SELECT tf.path,t.name,t.qualified,t.kind,t.first_line,t.last_line,t.snippet,t.is_test,
-                            COALESCE(t.signature,''),COALESCE(t.stable_id,''),c.line,c.resolution,c.confidence
-                     FROM code_call c
-                     JOIN code_symbol s ON s.id=c.caller
-                     JOIN code_file f ON f.id=s.file
-                     JOIN code_symbol t ON t.id=c.target
-                     JOIN code_file tf ON tf.id=t.file
-                     WHERE f.project=? AND f.path=? AND s.qualified=?"
-                } else {
-                    "SELECT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.snippet,s.is_test,
-                            COALESCE(s.signature,''),COALESCE(s.stable_id,''),c.line,c.resolution,c.confidence
-                     FROM code_call c
-                     JOIN code_symbol t ON t.id=c.target
-                     JOIN code_file tf ON tf.id=t.file
-                     JOIN code_symbol s ON s.id=c.caller
-                     JOIN code_file f ON f.id=s.file
-                     WHERE tf.project=? AND tf.path=? AND t.qualified=?"
-                };
+                let sql = neighbor_sql(relation, direction);
                 let mut stmt = self.db.prepare(sql)?;
-                let mut rows = stmt.query(params![self.project, current_path, current])?;
+                let mut rows = if relation == "CALLS" {
+                    stmt.query(params![self.project, current_path, current])?
+                } else {
+                    stmt.query(params![self.project, current_path, current, relation])?
+                };
                 while let Some(row) = rows.next()? {
                     let path: String = row.get(0)?;
                     let qualified: String = row.get(2)?;
@@ -700,7 +794,7 @@ impl CodeIndex<'_> {
                     out.push(Neighbor {
                         symbol: card,
                         direction: direction.into(),
-                        relation: "CALLS".into(),
+                        relation: relation.into(),
                         line: row.get::<_, i64>(10)? as usize,
                         provenance: provenance::from_resolution(resolution.as_deref(), confidence),
                         resolution,
@@ -708,17 +802,93 @@ impl CodeIndex<'_> {
                     });
                 }
             }
-            if direction == "both" {
-                // handled below
-            }
             frontier = next;
         }
-        if direction == "both" {
-            let mut inbound = self.neighbors_of(symbol, "in", relation, depth)?;
-            let mut outbound = self.neighbors_of(symbol, "out", relation, depth)?;
-            inbound.append(&mut outbound);
-            return Ok(inbound);
+        Ok(out)
+    }
+
+    fn import_neighbors(&self, symbol: &SymbolCard, direction: &str) -> Result<Vec<Neighbor>> {
+        let sql = if direction == "out" {
+            "SELECT COALESCE(t.path, i.module), i.local, i.module, i.line
+             FROM code_import i
+             JOIN code_file f ON f.id=i.file
+             LEFT JOIN code_file t ON t.id=i.target
+             WHERE f.project=? AND f.path=?"
+        } else {
+            "SELECT f.path, i.local, i.module, i.line
+             FROM code_import i
+             JOIN code_file f ON f.id=i.file
+             JOIN code_file t ON t.id=i.target
+             WHERE t.project=? AND t.path=?"
+        };
+        let mut stmt = self.db.prepare(sql)?;
+        let mut rows = stmt.query(params![self.project, symbol.path])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            out.push(Neighbor {
+                symbol: SymbolCard {
+                    id: format!("file:{path}"),
+                    path: path.clone(),
+                    name: row.get(1)?,
+                    qualified: path,
+                    kind: "file".into(),
+                    start: 1,
+                    end: 1,
+                    signature: String::new(),
+                    is_test: false,
+                    snippet: String::new(),
+                },
+                direction: direction.into(),
+                relation: "IMPORTS".into(),
+                line: row.get::<_, i64>(3)? as usize,
+                resolution: Some("import".into()),
+                confidence: Some(1.0),
+                provenance: Provenance::Extracted,
+            });
         }
         Ok(out)
+    }
+}
+
+fn neighbor_sql(relation: &str, direction: &str) -> &'static str {
+    if relation == "CALLS" {
+        if direction == "out" {
+            "SELECT tf.path,t.name,t.qualified,t.kind,t.first_line,t.last_line,t.snippet,t.is_test,
+                    COALESCE(t.signature,''),COALESCE(t.stable_id,''),c.line,c.resolution,c.confidence
+             FROM code_call c
+             JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file
+             JOIN code_symbol t ON t.id=c.target
+             JOIN code_file tf ON tf.id=t.file
+             WHERE f.project=? AND f.path=? AND s.qualified=?"
+        } else {
+            "SELECT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.snippet,s.is_test,
+                    COALESCE(s.signature,''),COALESCE(s.stable_id,''),c.line,c.resolution,c.confidence
+             FROM code_call c
+             JOIN code_symbol t ON t.id=c.target
+             JOIN code_file tf ON tf.id=t.file
+             JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file
+             WHERE tf.project=? AND tf.path=? AND t.qualified=?"
+        }
+    } else if direction == "out" {
+        "SELECT tf.path,t.name,t.qualified,t.kind,t.first_line,t.last_line,t.snippet,t.is_test,
+                COALESCE(t.signature,''),COALESCE(t.stable_id,''),c.line,c.resolution,c.confidence
+         FROM code_rel c
+         JOIN code_symbol s ON s.id=c.src
+         JOIN code_file f ON f.id=s.file
+         JOIN code_symbol t ON t.id=c.target
+         JOIN code_file tf ON tf.id=t.file
+         WHERE f.project=? AND f.path=? AND s.qualified=? AND c.kind=?"
+    } else {
+        "SELECT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.snippet,s.is_test,
+                COALESCE(s.signature,''),COALESCE(s.stable_id,''),c.line,c.resolution,c.confidence
+         FROM code_rel c
+         JOIN code_symbol t ON t.id=c.target
+         JOIN code_file tf ON tf.id=t.file
+         JOIN code_symbol s ON s.id=c.src
+         JOIN code_file f ON f.id=s.file
+         WHERE tf.project=? AND tf.path=? AND t.qualified=? AND c.kind=?"
     }
 }
