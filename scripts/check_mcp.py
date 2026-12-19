@@ -57,9 +57,12 @@ def run(binary, root, server=None):
         handoff_tools = {"session_handoff." + s for s in
                          ("create", "list", "get", "accept", "consume", "cancel",
                           "export", "import", "pull", "resume")}
+        work_tools = {"handoff." + s for s in
+                      ("prepare", "get", "accept", "context", "complete", "list",
+                       "reject", "cancel", "refresh", "renew", "recover")}
         memory_tools = {"memory." + s for s in
                         ("list", "search", "recall", "explain", "store", "update", "supersede")}
-        assert names == memory_tools | handoff_tools
+        assert names == memory_tools | handoff_tools | work_tools
         seq = 2
 
         def call(name, expect_error=False, **args):
@@ -78,13 +81,22 @@ def run(binary, root, server=None):
             if not expect_error:
                 return json.loads(result["content"][0]["text"])
 
-        return proc, call, handoff
+        def work(name, expect_error=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "handoff." + name, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if not expect_error:
+                return json.loads(result["content"][0]["text"])
+            return result["content"][0]["text"]
 
-    enabled, _, _ = client("project", code=True)
+        return proc, call, handoff, work
+
+    enabled, _, _, _ = client("project", code=True)
     enabled.stdin.close()
     assert enabled.wait(timeout=5) == 0
-    writer, write, write_handoff = client("writer")
-    reader, read, read_handoff = client("reader")
+    writer, write, write_handoff, write_work = client("writer")
+    reader, read, read_handoff, read_work = client("reader")
     try:
         first = write("store", kind="decision", topic="cache", content="Cache uses oak")
         assert read("list") == []
@@ -137,6 +149,46 @@ def run(binary, root, server=None):
         write_handoff("create", True, source_session_id="cloud-session", source_agent_id="cursor",
                       objective="Resume the review inbox", summary="Inbox filters are drafted",
                       changed_files=["../secret"], source_sequence=4)
+        prepared = write_work(
+            "prepare",
+            work_item={
+                "title": "Continue the review inbox",
+                "goal": "Finish empty-state copy for the review inbox",
+                "acceptance_criteria": ["empty inbox has copy"],
+            },
+            reason="agent_switch",
+            target={"agent": "reader", "role": "implementer"},
+            source_session={"provider": "claude_code", "native_session_id": "writer-session-1"},
+            progress={"next_steps": ["Add empty-state copy"]},
+            context_request={"query": "review inbox", "include_memory": True, "budget_bytes": 8192},
+            idempotency_key="mcp-work-1",
+        )
+        assert prepared["status"] == "prepared"
+        fetched = read_work("get", handoff_id=prepared["handoff_id"])
+        assert fetched["handoff"]["id"] == prepared["handoff_id"]
+        write_work("accept", True, handoff_id=prepared["handoff_id"], expected_version=prepared["version"])
+        accepted = read_work(
+            "accept",
+            handoff_id=prepared["handoff_id"],
+            expected_version=prepared["version"],
+            target_session={"provider": "other", "native_session_id": "reader-session-1"},
+        )
+        assert accepted["status"] == "accepted"
+        context = read_work("context", handoff_id=prepared["handoff_id"], section="task")
+        assert context["section"] == "task" and context["digest"]
+        completed = read_work(
+            "complete",
+            handoff_id=prepared["handoff_id"],
+            expected_version=accepted["version"],
+            outcome="continued",
+            result={"summary": "Read the pack and continued", "verification": [
+                {"name": "unit tests", "status": "not_run"}
+            ]},
+        )
+        assert completed["handoff"]["status"] == "completed"
+        assert completed["work_item"]["status"] == "open"
+        write_work("prepare", True, work_item={"title": "bad", "goal": "Authorization: Bearer abc"},
+                   reason="agent_switch")
     finally:
         for proc in (writer, reader):
             proc.stdin.close()

@@ -283,6 +283,7 @@ impl MemoraService {
                 warnings
             },
         };
+        let _ = self.persist_resume_pack(&handoff, &context_pack, now);
         Ok(ResumePack {
             handoff,
             workspace,
@@ -290,5 +291,38 @@ impl MemoraService {
             context_pack,
             brief,
         })
+    }
+
+    fn persist_resume_pack(
+        &self,
+        handoff: &Handoff,
+        pack: &ResumeContextPack,
+        now: i64,
+    ) -> Result<()> {
+        let mut content = memora_handoff::empty_content("pending", "pending", now);
+        content.task = serde_json::json!({
+            "objective": pack.objective,
+            "summary": pack.summary,
+        });
+        content.progress = serde_json::json!({
+            "pending_steps": pack.pending_steps,
+            "blockers": pack.blockers,
+        });
+        content.decisions = pack
+            .decisions
+            .iter()
+            .map(|item| serde_json::json!({"summary": item, "provenance": "declared"}))
+            .collect();
+        content.memory_context = pack
+            .memory_selected
+            .iter()
+            .map(|id| serde_json::json!({"memory_id": id, "provenance": "approved"}))
+            .collect();
+        content.budget.limit_bytes = pack.budget_bytes;
+        content.warnings = pack.warnings.clone();
+        content.revision.capture_source = "caller_reported".into();
+        memora_handoff::WorkStore::new(self.store.connection(), self.store.project())?
+            .persist_session_pack(handoff.id, content, now)?;
+        Ok(())
     }
 }

@@ -150,6 +150,7 @@ The server does not scan or approve records. It exposes these tools.
 | `memory.explain` | Show an approved memory and its contributing agent labels |
 | `memory.store`, `memory.update`, `memory.supersede` | Submit proposals that stay pending until review |
 | `session_handoff.*` | Create, transfer, accept and resume structured session handoffs |
+| `handoff.*` | Prepare, accept, read and complete WorkItem handoffs with immutable Context Packs |
 
 ## CLI reference
 

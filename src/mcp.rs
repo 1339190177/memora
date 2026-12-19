@@ -1,6 +1,10 @@
 use crate::{Center, Kind, MemoraService, Proposal, State};
 use anyhow::{Result, ensure};
-use memora_handoff::{HandoffDraft, HandoffStatus, TargetConstraints};
+use memora_handoff::{
+    ContextRequestInput, DecisionInput, HandoffDraft, HandoffResult, HandoffStatus, PrepareRequest,
+    ProgressInput, SessionRefInput, TargetConstraints, TargetInput, VerificationItem,
+    WorkHandoffStatus, WorkItemInput, WorkspaceInput,
+};
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -165,6 +169,170 @@ struct HandoffPull {
     remote: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkItemArg {
+    id: Option<String>,
+    title: Option<String>,
+    goal: Option<String>,
+    #[serde(default)]
+    acceptance_criteria: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TargetArg {
+    agent: Option<String>,
+    role: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SessionArg {
+    provider: Option<String>,
+    native_session_id: Option<String>,
+    imported_session_ref: Option<String>,
+    previous_native_session_id: Option<String>,
+}
+
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProgressArg {
+    #[serde(default)]
+    completed: Vec<String>,
+    #[serde(default)]
+    in_progress: Vec<String>,
+    #[serde(default)]
+    next_steps: Vec<String>,
+    #[serde(default)]
+    blockers: Vec<String>,
+    #[serde(default)]
+    open_questions: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DecisionArg {
+    summary: String,
+    rationale: Option<String>,
+    #[serde(default)]
+    memory_ids: Vec<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceArg {
+    branch: Option<String>,
+    base_commit: Option<String>,
+    working_tree_clean: Option<bool>,
+    #[serde(default)]
+    changed_paths: Vec<String>,
+    capture_source: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ContextArg {
+    query: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default)]
+    symbols: Vec<String>,
+    include_memory: Option<bool>,
+    include_code: Option<bool>,
+    include_domain: Option<bool>,
+    include_sessions: Option<bool>,
+    budget_bytes: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkPrepare {
+    work_item: WorkItemArg,
+    reason: String,
+    target: Option<TargetArg>,
+    source_session: Option<SessionArg>,
+    #[serde(default)]
+    progress: ProgressArg,
+    #[serde(default)]
+    decisions: Vec<DecisionArg>,
+    workspace: Option<WorkspaceArg>,
+    context_request: Option<ContextArg>,
+    idempotency_key: Option<String>,
+    expires_at: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkHandoffId {
+    handoff_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkAccept {
+    handoff_id: String,
+    expected_version: i64,
+    target_session: Option<SessionArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkContext {
+    handoff_id: String,
+    section: Option<String>,
+    cursor: Option<String>,
+    max_bytes: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct VerificationArg {
+    name: String,
+    status: String,
+    execution_ref: Option<String>,
+    commit: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ResultArg {
+    summary: String,
+    #[serde(default)]
+    completed: Vec<String>,
+    #[serde(default)]
+    remaining: Vec<String>,
+    #[serde(default)]
+    blockers: Vec<String>,
+    #[serde(default)]
+    verification: Vec<VerificationArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkComplete {
+    handoff_id: String,
+    expected_version: i64,
+    outcome: String,
+    result: ResultArg,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkList {
+    status: Option<String>,
+    work_item_id: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkVersioned {
+    handoff_id: String,
+    expected_version: i64,
+    reason: Option<String>,
+}
+
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum KindInput {
@@ -213,6 +381,28 @@ impl From<ProposalInput> for Proposal {
 
 fn now() -> i64 {
     UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64
+}
+
+fn session_input(session: SessionArg) -> SessionRefInput {
+    SessionRefInput {
+        provider: session.provider,
+        native_session_id: session.native_session_id,
+        imported_session_ref: session.imported_session_ref,
+        previous_native_session_id: session.previous_native_session_id,
+    }
+}
+
+fn context_input(request: ContextArg) -> ContextRequestInput {
+    ContextRequestInput {
+        query: request.query,
+        files: request.files,
+        symbols: request.symbols,
+        include_memory: request.include_memory.unwrap_or(true),
+        include_code: request.include_code.unwrap_or(false),
+        include_domain: request.include_domain.unwrap_or(false),
+        include_sessions: request.include_sessions.unwrap_or(false),
+        budget_bytes: request.budget_bytes.unwrap_or(8192),
+    }
 }
 
 struct Server {
@@ -598,6 +788,217 @@ impl Server {
     )]
     fn handoff_resume(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
         self.call(|db| db.handoff_resume(&p.id, now()))
+    }
+
+    #[tool(
+        name = "handoff.prepare",
+        description = "Create or attach a WorkItem, freeze an immutable Context Pack, and open a prepared handoff."
+    )]
+    fn work_prepare(&self, Parameters(p): Parameters<WorkPrepare>) -> Reply {
+        let code_enabled = self.code.is_some();
+        self.call(|db| {
+            db.work_handoff_prepare(
+                &self.actor,
+                &PrepareRequest {
+                    work_item: WorkItemInput {
+                        id: p.work_item.id,
+                        title: p.work_item.title,
+                        goal: p.work_item.goal,
+                        acceptance_criteria: p.work_item.acceptance_criteria,
+                        external_ref: None,
+                    },
+                    reason: p.reason,
+                    target: p.target.map(|target| TargetInput {
+                        agent: target.agent,
+                        role: target.role,
+                    }),
+                    source_session: p.source_session.map(session_input),
+                    progress: ProgressInput {
+                        completed: p.progress.completed,
+                        in_progress: p.progress.in_progress,
+                        next_steps: p.progress.next_steps,
+                        blockers: p.progress.blockers,
+                        open_questions: p.progress.open_questions,
+                    },
+                    decisions: p
+                        .decisions
+                        .into_iter()
+                        .map(|decision| DecisionInput {
+                            summary: decision.summary,
+                            rationale: decision.rationale,
+                            memory_ids: decision.memory_ids,
+                            evidence_refs: vec![],
+                        })
+                        .collect(),
+                    workspace: p.workspace.map(|workspace| WorkspaceInput {
+                        branch: workspace.branch,
+                        base_commit: workspace.base_commit,
+                        working_tree_clean: workspace.working_tree_clean,
+                        changed_paths: workspace.changed_paths,
+                        capture_source: workspace.capture_source,
+                    }),
+                    context_request: p.context_request.map(context_input).unwrap_or_default(),
+                    idempotency_key: p.idempotency_key,
+                    expires_at: p.expires_at,
+                },
+                code_enabled,
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.get",
+        description = "Read handoff status, participants, version, pack summary, freshness and recent events."
+    )]
+    fn work_get(&self, Parameters(p): Parameters<WorkHandoffId>) -> Reply {
+        self.call(|db| db.work_handoff_get(&p.handoff_id, now()))
+    }
+
+    #[tool(
+        name = "handoff.accept",
+        description = "Accept a prepared handoff as the current MCP actor and take a lease."
+    )]
+    fn work_accept(&self, Parameters(p): Parameters<WorkAccept>) -> Reply {
+        let session = p.target_session.map(session_input);
+        self.call(|db| {
+            db.work_handoff_accept(
+                &self.actor,
+                &p.handoff_id,
+                p.expected_version,
+                session.as_ref(),
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.context",
+        description = "Read an immutable Context Pack by section using a server-issued cursor."
+    )]
+    fn work_context(&self, Parameters(p): Parameters<WorkContext>) -> Reply {
+        self.call(|db| {
+            db.work_handoff_context(
+                &p.handoff_id,
+                p.section.as_deref(),
+                p.cursor.as_deref(),
+                p.max_bytes,
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.complete",
+        description = "Record the successor result and close the handoff without completing the WorkItem."
+    )]
+    fn work_complete(&self, Parameters(p): Parameters<WorkComplete>) -> Reply {
+        self.call(|db| {
+            db.work_handoff_complete(
+                &self.actor,
+                &p.handoff_id,
+                p.expected_version,
+                &p.outcome,
+                HandoffResult {
+                    summary: p.result.summary,
+                    completed: p.result.completed,
+                    remaining: p.result.remaining,
+                    blockers: p.result.blockers,
+                    verification: p
+                        .result
+                        .verification
+                        .into_iter()
+                        .map(|item| VerificationItem {
+                            name: item.name,
+                            status: item.status,
+                            execution_ref: item.execution_ref,
+                            commit: item.commit,
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.list",
+        description = "List WorkItem handoffs in the bound project."
+    )]
+    fn work_list(&self, Parameters(p): Parameters<WorkList>) -> Reply {
+        self.call(|db| {
+            let status = p
+                .status
+                .as_deref()
+                .map(WorkHandoffStatus::parse)
+                .transpose()?;
+            db.work_handoff_list(
+                status,
+                p.work_item_id.as_deref(),
+                p.limit.unwrap_or(20).min(100),
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.reject",
+        description = "Reject a prepared handoff as the target actor."
+    )]
+    fn work_reject(&self, Parameters(p): Parameters<WorkVersioned>) -> Reply {
+        self.call(|db| {
+            db.work_handoff_reject(
+                &self.actor,
+                &p.handoff_id,
+                p.expected_version,
+                p.reason.as_deref(),
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.cancel",
+        description = "Cancel a prepared or accepted WorkItem handoff."
+    )]
+    fn work_cancel(&self, Parameters(p): Parameters<WorkVersioned>) -> Reply {
+        self.call(|db| {
+            db.work_handoff_cancel(&self.actor, &p.handoff_id, p.expected_version, now())
+        })
+    }
+
+    #[tool(
+        name = "handoff.refresh",
+        description = "Assemble a new immutable Context Pack and keep the previous snapshot."
+    )]
+    fn work_refresh(&self, Parameters(p): Parameters<WorkVersioned>) -> Reply {
+        let code_enabled = self.code.is_some();
+        self.call(|db| {
+            db.work_handoff_refresh(
+                &self.actor,
+                &p.handoff_id,
+                p.expected_version,
+                code_enabled,
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "handoff.renew",
+        description = "Renew the accepted handoff lease as the current owner."
+    )]
+    fn work_renew(&self, Parameters(p): Parameters<WorkVersioned>) -> Reply {
+        self.call(|db| db.work_handoff_renew(&self.actor, &p.handoff_id, p.expected_version, now()))
+    }
+
+    #[tool(
+        name = "handoff.recover",
+        description = "Recover a handoff after lease expiry so another actor can reclaim it."
+    )]
+    fn work_recover(&self, Parameters(p): Parameters<WorkHandoffId>) -> Reply {
+        self.call(|db| db.work_handoff_recover(&self.actor, &p.handoff_id, now()))
     }
 }
 #[tool_handler(router = self.tool_router)]

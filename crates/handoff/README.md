@@ -1,6 +1,6 @@
 # memora-handoff
 
-`memora-handoff` 提供 project-scoped 的结构化 session handoff，以及云端 / 远端 Agent 到本地 Memora 的跨端搬运。
+`memora-handoff` 是 Handoff 领域与持久化 crate。它保存 WorkItem、SessionRef、不可变 Context Pack 和追加式审计事件，并继续提供 project-scoped 的结构化 session handoff，以及云端 / 远端 Agent 到本地 Memora 的跨端搬运。
 
 它只传递接手任务所需的工作上下文，包括目标、摘要、决策、待办、阻塞、项目相对文件、artifact 引用和 Git 边界。凭据、环境变量、MCP 配置、原始系统提示词和完整 transcript 必须留在源运行时或受控的历史服务中。
 
@@ -44,4 +44,6 @@ CLI：`memora handoff create|list|show|export|import|push|pull|accept|consume|ca
 
 MCP：`session_handoff.create|list|get|accept|consume|cancel|export|import|pull|resume`
 
-`session_handoff.resume` 和 `session_handoff.accept` 返回的 `context_pack` 是当前本地恢复快照。它不包含凭据、原始 transcript 或运行时 token。Context Pack 目前随响应生成，后续版本会增加持久化版本和分页读取。
+WorkItem MCP：`handoff.prepare|get|accept|context|complete|list|reject|cancel|refresh|renew|recover`
+
+`session_handoff.resume` 和 `session_handoff.accept` 返回的 `context_pack` 是当前本地恢复快照，并会写入不可变 `handoff_context_pack`。它不包含凭据、原始 transcript 或运行时 token。WorkItem 交接通过 `handoff.context` 按 section 和 cursor 读取已持久化快照。
