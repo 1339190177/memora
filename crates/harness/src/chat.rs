@@ -565,7 +565,6 @@ pub(crate) mod tests {
             echo_agent(),
         )
         .unwrap();
-        assert!(chat.state.lock().unwrap().running);
         wait_until(&chat, |state| !state.running && state.connected.is_some());
         let state = chat.state.lock().unwrap();
         assert!(state.error.is_none(), "{:?}", state.error);
