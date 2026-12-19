@@ -1,4 +1,4 @@
-"""Recompute macro file metrics and paired timings from ranks.tsv, Python 3."""
+"""Recompute macro file metrics and paired timings from ranks.tsv and recheck.tsv, Python 3."""
 
 import csv
 import json
@@ -72,8 +72,29 @@ def changes(rows, before, after):
             print(f"  Files +{files_in} -{files_out}")
 
 
+def recheck(data):
+    by_id = {r["id"]: r for r in data}
+    with (ROOT / "recheck.tsv").open(encoding="utf-8") as f:
+        for trial in csv.DictReader(f, delimiter="\t"):
+            row = by_id.pop(trial["id"])
+            assert trial["before_status"] in {"ok", "index_failed"}
+            for stage in ("main59", "ranking59", "chunks", "combined"):
+                failed = stage.endswith("59") and trial["before_status"] == "index_failed"
+                ranks = json.loads(trial[stage + "_ranks"])
+                times = json.loads(trial[stage + "_ms"])
+                assert len(ranks) == len(row["gold"])
+                assert len(times) == (0 if failed else 3)
+                assert all(math.isfinite(ms) and ms > 0 for ms in times)
+                if failed:
+                    assert not any(ranks)
+                row[stage + "_ranks"] = ranks
+                row[stage + "_ms"] = times
+    assert not by_id
+
+
 if __name__ == "__main__":
     data = list(load())
+    recheck(data)
     main = [r for r in data if r["suite"] != "independent"]
     assert len(data) == 210 and len(main) == 170
     for group in ("main", "RepoQA", "ContextBench", "multi", "independent"):
@@ -84,16 +105,22 @@ if __name__ == "__main__":
         else:
             rows = [r for r in data if r["suite"] == group]
         print(group, len(rows), "Hit1 Recall1 Hit5 Recall5 P50 P95 Max [delta]")
-        for batch in (A, B, ("au",)):
+        for batch in (A, B, ("au",), ("main59", "ranking59"), ("chunks", "combined")):
             before = None
             for stage in batch:
                 if stage == "au" and group == "independent":
                     continue
-                delta = timing(rows, stage, before) if before else ""
-                print(stage, *score(rows, stage), *timing(rows, stage), delta)
+                timed = [r for r in rows if r[stage + "_ms"]]
+                delta = timing(timed, stage, before) if before else ""
+                print(stage, *score(rows, stage), *timing(timed, stage), delta)
                 if before and group in ("main", "independent"):
                     changes(rows, before, stage)
                 before = stage
         print("Final minus paired base", timing(rows, "final", "base2"))
         if group in ("main", "independent"):
             changes(rows, "base2", "final")
+            print("Ranking before and after resource chunking")
+            changes(rows, "ranking59", "combined")
+            for a, b in [("base2", "chunks"), ("final", "combined")]:
+                diff = [r["id"] for r in rows if r[a + "_ranks"] != r[b + "_ranks"]]
+                print(a, "vs", b, "changed target ranks", diff)
