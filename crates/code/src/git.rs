@@ -406,4 +406,75 @@ impl GitRepo {
         ranked.truncate(16);
         Ok(ranked)
     }
+
+    /// Count file pairs that changed together in the same commits.
+    pub fn cochange_pairs(
+        &self,
+        rev: &str,
+        paths: &BTreeSet<String>,
+        max_commits: usize,
+    ) -> Result<Vec<(String, String, usize)>> {
+        let rev = self.resolve(rev)?;
+        let max_commits = max_commits.clamp(1, 256);
+        let out = run(
+            &self.root,
+            &[
+                "-c",
+                "i18n.logOutputEncoding=UTF-8",
+                "log",
+                "--no-relative",
+                "-z",
+                "--name-only",
+                "--pretty=format:--memora-commit--",
+                "-n",
+                &max_commits.to_string(),
+                &rev,
+            ],
+        )?;
+        let text = String::from_utf8_lossy(&out);
+        let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let mut current = BTreeSet::new();
+        let mut flush = |current: &mut BTreeSet<String>| {
+            if current.len() <= 1 || current.len() > 50 {
+                current.clear();
+                return;
+            }
+            let selected = current
+                .iter()
+                .filter(|path| paths.contains(*path))
+                .cloned()
+                .collect::<Vec<_>>();
+            for left in 0..selected.len() {
+                for right in (left + 1)..selected.len() {
+                    *counts
+                        .entry((selected[left].clone(), selected[right].clone()))
+                        .or_default() += 1;
+                }
+            }
+            current.clear();
+        };
+        for token in text.split('\0') {
+            let token = token.trim_start_matches('\n');
+            if token.is_empty() {
+                continue;
+            }
+            if token == "--memora-commit--" || token.starts_with("--memora-commit--") {
+                flush(&mut current);
+                let rest = token.trim_start_matches("--memora-commit--").trim();
+                if !rest.is_empty() {
+                    current.insert(rest.to_owned());
+                }
+                continue;
+            }
+            current.insert(token.to_owned());
+        }
+        flush(&mut current);
+        let mut pairs = counts
+            .into_iter()
+            .map(|((left, right), count)| (left, right, count))
+            .collect::<Vec<_>>();
+        pairs.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+        pairs.truncate(4096);
+        Ok(pairs)
+    }
 }

@@ -52,17 +52,38 @@ fn type_owner(symbols: &[Symbol], line: usize) -> Option<usize> {
     best.or_else(|| owner_at(symbols, line))
 }
 
-fn push_type(symbols: &mut [Symbol], index: usize, name: &str, line: usize) {
+#[derive(Clone, Copy)]
+enum TypeRelation {
+    Uses,
+    Parameter,
+    Return,
+}
+
+fn push_type(
+    symbols: &mut [Symbol],
+    index: usize,
+    name: &str,
+    line: usize,
+    relation: TypeRelation,
+) {
     if primitive(name) || !ident_ok(name) {
         return;
     }
     if symbols[index].name == name {
         return;
     }
-    if let Some(site) = site(name, "", line, 0)
-        && symbols[index].types.len() < 256
-    {
-        symbols[index].types.insert(site);
+    if let Some(site) = site(name, "", line, 0) {
+        if !matches!(relation, TypeRelation::Uses) && symbols[index].types.len() < 256 {
+            symbols[index].types.insert(site.clone());
+        }
+        let sites = match relation {
+            TypeRelation::Uses => &mut symbols[index].types,
+            TypeRelation::Parameter => &mut symbols[index].param_types,
+            TypeRelation::Return => &mut symbols[index].return_types,
+        };
+        if sites.len() < 256 {
+            sites.insert(site);
+        }
     }
 }
 
@@ -147,37 +168,62 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         "constraint",
     ] {
         if let Some(child) = node.child_by_field_name(key) {
-            walk_type_names(child, src, &mut names);
+            let relation = match key {
+                "return_type" | "result" => TypeRelation::Return,
+                _ => TypeRelation::Uses,
+            };
+            let mut found = Vec::new();
+            walk_type_names(child, src, &mut found);
+            names.extend(found.into_iter().map(|(name, line)| (name, line, relation)));
         }
     }
     if let Some(params) = node.child_by_field_name("parameters") {
-        walk_type_names(params, src, &mut names);
+        let mut found = Vec::new();
+        walk_type_names(params, src, &mut found);
+        names.extend(
+            found
+                .into_iter()
+                .map(|(name, line)| (name, line, TypeRelation::Parameter)),
+        );
     }
     if matches!(
         node.kind(),
         "parameter" | "formal_parameter" | "typed_parameter"
     ) && let Some(ty) = node.child_by_field_name("type")
     {
-        walk_type_names(ty, src, &mut names);
+        let mut found = Vec::new();
+        walk_type_names(ty, src, &mut found);
+        names.extend(
+            found
+                .into_iter()
+                .map(|(name, line)| (name, line, TypeRelation::Parameter)),
+        );
     }
     let at = line(node);
     let Some(index) = owner_at(symbols, at) else {
         return;
     };
-    for (name, line) in names {
-        push_type(symbols, index, &name, line);
+    for (name, line, relation) in names {
+        push_type(symbols, index, &name, line, relation);
     }
 }
 
+#[derive(Clone, Copy)]
+enum InheritanceRelation {
+    Implements,
+    Extends,
+    Inherits,
+}
+
 fn collect_implements(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) {
-    let mut names = Vec::new();
+    let mut names: Vec<(String, InheritanceRelation)> = Vec::new();
     match family {
         Family::Rust if node.kind() == "impl_item" => {
             if let Some(trait_name) = node
                 .child_by_field_name("trait")
                 .and_then(|n| type_name(n, src))
             {
-                names.push(trait_name);
+                names.push((trait_name, InheritanceRelation::Implements));
             }
         }
         Family::TypeScript | Family::JavaScript
@@ -192,7 +238,11 @@ fn collect_implements(family: Family, node: Node, src: &str, symbols: &mut [Symb
             if let Some(bases) = node.child_by_field_name("superclasses") {
                 let mut collected = Vec::new();
                 walk_type_names(bases, src, &mut collected);
-                names.extend(collected.into_iter().map(|(n, _)| n));
+                names.extend(
+                    collected
+                        .into_iter()
+                        .map(|(name, _)| (name, InheritanceRelation::Inherits)),
+                );
             }
         }
         Family::Java
@@ -206,11 +256,15 @@ fn collect_implements(family: Family, node: Node, src: &str, symbols: &mut [Symb
         {
             if let Some(super_class) = node.child_by_field_name("superclass") {
                 if let Some(name) = type_name(super_class, src) {
-                    names.push(name);
+                    names.push((name, InheritanceRelation::Extends));
                 } else {
                     let mut collected = Vec::new();
                     walk_type_names(super_class, src, &mut collected);
-                    names.extend(collected.into_iter().map(|(n, _)| n));
+                    names.extend(
+                        collected
+                            .into_iter()
+                            .map(|(name, _)| (name, InheritanceRelation::Extends)),
+                    );
                 }
             }
             if let Some(interfaces) = node
@@ -219,7 +273,11 @@ fn collect_implements(family: Family, node: Node, src: &str, symbols: &mut [Symb
             {
                 let mut collected = Vec::new();
                 walk_type_names(interfaces, src, &mut collected);
-                names.extend(collected.into_iter().map(|(n, _)| n));
+                names.extend(
+                    collected
+                        .into_iter()
+                        .map(|(name, _)| (name, InheritanceRelation::Implements)),
+                );
             }
         }
         Family::Kotlin if node.kind() == "class_declaration" => {
@@ -231,7 +289,11 @@ fn collect_implements(family: Family, node: Node, src: &str, symbols: &mut [Symb
                 ) {
                     let mut collected = Vec::new();
                     walk_type_names(child, src, &mut collected);
-                    names.extend(collected.into_iter().map(|(n, _)| n));
+                    names.extend(
+                        collected
+                            .into_iter()
+                            .map(|(name, _)| (name, InheritanceRelation::Inherits)),
+                    );
                 }
             }
         }
@@ -241,7 +303,7 @@ fn collect_implements(family: Family, node: Node, src: &str, symbols: &mut [Symb
                 && let Some(ty) = node.child_by_field_name("type")
                 && let Some(name) = type_name(ty, src)
             {
-                names.push(name);
+                names.push((name, InheritanceRelation::Inherits));
             }
         }
         Family::Cpp if matches!(node.kind(), "class_specifier" | "struct_specifier") => {
@@ -250,7 +312,12 @@ fn collect_implements(family: Family, node: Node, src: &str, symbols: &mut [Symb
                 if child.kind() == "base_class_clause" {
                     let mut collected = Vec::new();
                     walk_type_names(child, src, &mut collected);
-                    names.extend(collected.into_iter().map(|(n, _)| n));
+                    for (name, _) in collected {
+                        names.push((name.clone(), InheritanceRelation::Inherits));
+                        // Preserve the existing C++ graph contract while the
+                        // more precise inheritance relation is introduced.
+                        names.push((name, InheritanceRelation::Implements));
+                    }
                 }
             }
         }
@@ -275,29 +342,38 @@ fn collect_implements(family: Family, node: Node, src: &str, symbols: &mut [Symb
     let Some(index) = index else {
         return;
     };
-    for name in names {
+    for (name, relation) in names {
         if primitive(&name) || name == symbols[index].name {
             continue;
         }
-        if let Some(site) = site(&name, "", at, 0)
-            && symbols[index].implements.len() < 64
-        {
-            symbols[index].implements.insert(site);
+        if let Some(site) = site(&name, "", at, 0) {
+            let sites = match relation {
+                InheritanceRelation::Implements => &mut symbols[index].implements,
+                InheritanceRelation::Extends => &mut symbols[index].extends,
+                InheritanceRelation::Inherits => &mut symbols[index].inherits,
+            };
+            if sites.len() < 64 {
+                sites.insert(site);
+            }
         }
     }
 }
 
-fn heritage(node: Node, src: &str, names: &mut Vec<String>) {
+fn heritage(node: Node, src: &str, names: &mut Vec<(String, InheritanceRelation)>) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        if matches!(
-            child.kind(),
-            "class_heritage" | "extends_clause" | "implements_clause" | "extends_type_clause"
-        ) {
-            let mut collected = Vec::new();
-            walk_type_names(child, src, &mut collected);
-            names.extend(collected.into_iter().map(|(n, _)| n));
-        }
+        let relation = match child.kind() {
+            "extends_clause" | "extends_type_clause" => InheritanceRelation::Extends,
+            "implements_clause" => InheritanceRelation::Implements,
+            "class_heritage" => {
+                heritage(child, src, names);
+                continue;
+            }
+            _ => continue,
+        };
+        let mut collected = Vec::new();
+        walk_type_names(child, src, &mut collected);
+        names.extend(collected.into_iter().map(|(name, _)| (name, relation)));
     }
 }
 
@@ -332,9 +408,10 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
     } else {
         return;
     };
-    if is_call_target(node) || is_assignment_lhs(node) {
+    if is_call_target(node) {
         return;
     }
+    let write = is_assignment_lhs(node);
     if !ident_ok(name) {
         return;
     }
@@ -347,10 +424,17 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
     let Some(index) = owner_at(symbols, at) else {
         return;
     };
-    if let Some(site) = site(name, recv, at, 0)
-        && symbols[index].fields.len() < 256
-    {
-        symbols[index].fields.insert(site);
+    if let Some(site) = site(name, recv, at, 0) {
+        if symbols[index].accesses.len() < 256 {
+            symbols[index].accesses.insert(site.clone());
+        }
+        if write {
+            if symbols[index].writes.len() < 256 {
+                symbols[index].writes.insert(site);
+            }
+        } else if symbols[index].fields.len() < 256 {
+            symbols[index].fields.insert(site);
+        }
     }
 }
 

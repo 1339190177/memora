@@ -128,6 +128,9 @@ fn route_requires_matching_transport_tag_operation_and_branch() -> Result<()> {
     let hits = lookup("preview")?;
     assert_eq!(hits.hits[0].location.name, "preview");
     assert!(hits.hits[0].implementation_basis.is_none());
+    let snapshot = index.snapshot_ndjson()?;
+    assert!(snapshot.contains("HANDLES_ROUTE"), "{snapshot}");
+    assert!(snapshot.contains("external:route:/rpc"), "{snapshot}");
     let target = lookup("Which backend implements preview?")?;
     assert_eq!(target.hits[0].location.name, "read");
     assert_eq!(target.hits[0].implementation_basis, Some("dispatch"));

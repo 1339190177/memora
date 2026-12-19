@@ -8,9 +8,10 @@ members = [
     "crates/storage",
     "crates/model",
     "crates/runtime",
+    "crates/knowledge",
     "crates/handoff",
 ]
-exclude = ["desktop", "liquid-glass"]
+exclude = ["desktop", "experiment/liquid-glass"]
 resolver = "3"
 
 [package]

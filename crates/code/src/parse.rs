@@ -1,8 +1,9 @@
+mod boundaries;
 mod facts;
 mod http;
 mod types;
 use crate::graph::Site;
-use crate::lang::{self, Family};
+use crate::lang::{self, Family, site};
 use anyhow::{Context, Result};
 use std::{collections::BTreeSet, path::Path};
 use tree_sitter::{Language, Node, Parser};
@@ -29,12 +30,66 @@ pub struct Symbol {
     /// Parameter, return, field and alias type references.
     #[serde(default)]
     pub types: BTreeSet<Site>,
+    /// Types used by callable parameters.
+    #[serde(default)]
+    pub param_types: BTreeSet<Site>,
+    /// Types returned by a callable.
+    #[serde(default)]
+    pub return_types: BTreeSet<Site>,
     /// Trait, interface, superclass or embedded-type implementations.
     #[serde(default)]
     pub implements: BTreeSet<Site>,
+    /// Explicit superclass relations.
+    #[serde(default)]
+    pub extends: BTreeSet<Site>,
+    /// Inheritance or embedding relations without an explicit interface.
+    #[serde(default)]
+    pub inherits: BTreeSet<Site>,
     /// Field reads that are not themselves call targets.
     #[serde(default)]
     pub fields: BTreeSet<Site>,
+    /// Field writes detected on assignment left-hand sides.
+    #[serde(default)]
+    pub writes: BTreeSet<Site>,
+    /// All field accesses, including reads and writes.
+    #[serde(default)]
+    pub accesses: BTreeSet<Site>,
+    /// Constructor calls.
+    #[serde(default)]
+    pub constructs: BTreeSet<Site>,
+    /// Calls explicitly awaited by the caller.
+    #[serde(default)]
+    pub async_calls: BTreeSet<Site>,
+    /// Direct parameter-to-call argument forwarding.
+    #[serde(default)]
+    pub data_flows: BTreeSet<Site>,
+    /// Literal HTTP or RPC operation requests detected by the local parser.
+    #[serde(default)]
+    pub http_calls: BTreeSet<Site>,
+    /// Named event channels emitted by this symbol.
+    #[serde(default)]
+    pub emits: BTreeSet<Site>,
+    /// Named event channels listened to by this symbol.
+    #[serde(default)]
+    pub listens_on: BTreeSet<Site>,
+    /// Tool or MCP handlers registered by this symbol.
+    #[serde(default)]
+    pub handles_tool: BTreeSet<Site>,
+    /// gRPC service boundaries declared by this symbol.
+    #[serde(default)]
+    pub handles_grpc: BTreeSet<Site>,
+    /// GraphQL resolver or operation boundaries declared by this symbol.
+    #[serde(default)]
+    pub handles_graphql: BTreeSet<Site>,
+    /// tRPC procedures declared by this symbol.
+    #[serde(default)]
+    pub handles_trpc: BTreeSet<Site>,
+    /// Configuration keys or resources configured by this symbol.
+    #[serde(default)]
+    pub configures: BTreeSet<Site>,
+    /// Named resources this symbol depends on.
+    #[serde(default)]
+    pub resource_depends_on: BTreeSet<Site>,
     /// Name-based test links collected at parse time. Call-based TESTS edges
     /// are added after the call graph is resolved.
     #[serde(default)]
@@ -49,10 +104,60 @@ pub struct Symbol {
     pub body_hash: String,
 }
 
+/// Semantic relation sites persisted for both working-tree and revision graphs.
+/// Keeping this registry beside the extraction model prevents the two indexers
+/// from silently drifting apart as relation families are added.
+pub fn relation_sites(symbol: &Symbol) -> Vec<(&'static str, &BTreeSet<Site>)> {
+    vec![
+        ("USES_TYPE", &symbol.types),
+        ("PARAM_TYPE", &symbol.param_types),
+        ("RETURNS_TYPE", &symbol.return_types),
+        ("IMPLEMENTS", &symbol.implements),
+        ("EXTENDS", &symbol.extends),
+        ("INHERITS", &symbol.inherits),
+        ("READS_FIELD", &symbol.fields),
+        ("WRITES_FIELD", &symbol.writes),
+        ("ACCESSES", &symbol.accesses),
+        ("CONSTRUCTS", &symbol.constructs),
+        ("ASYNC_CALLS", &symbol.async_calls),
+        ("DATA_FLOWS", &symbol.data_flows),
+        ("HTTP_CALLS", &symbol.http_calls),
+        ("EMITS", &symbol.emits),
+        ("LISTENS_ON", &symbol.listens_on),
+        ("HANDLES_TOOL", &symbol.handles_tool),
+        ("HANDLES_GRPC", &symbol.handles_grpc),
+        ("HANDLES_GRAPHQL", &symbol.handles_graphql),
+        ("HANDLES_TRPC", &symbol.handles_trpc),
+        ("CONFIGURES", &symbol.configures),
+        ("RESOURCE_DEPENDS_ON", &symbol.resource_depends_on),
+        ("TESTS", &symbol.tests),
+    ]
+}
+
 fn text<'a>(node: Node, src: &'a str) -> &'a str {
     &src[node.byte_range()]
 }
-fn definition(node: Node) -> Option<&'static str> {
+fn definition(node: Node, src: &str) -> Option<&'static str> {
+    if node.kind() == "variable_declarator" {
+        let value = node.child_by_field_name("value")?;
+        if matches!(value.kind(), "arrow_function" | "function_expression") {
+            return Some("function");
+        }
+        let raw = text(value, src);
+        return (raw.contains("publicProcedure")
+            || raw.contains("protectedProcedure")
+            || raw.contains("router(")
+            || raw.contains("gql`")
+            || raw.contains("graphql`")
+            || raw.contains("register_tool")
+            || raw.contains("registerTool")
+            || raw.contains("dependsOn")
+            || raw.contains("depends_on")
+            || raw.contains("MessagePattern")
+            || raw.contains("GrpcMethod")
+            || raw.contains("@tool"))
+        .then_some("constant");
+    }
     Some(match node.kind() {
         "function_item"
         | "function_signature_item"
@@ -61,14 +166,6 @@ fn definition(node: Node) -> Option<&'static str> {
         | "generator_function_declaration"
         | "method_definition"
         | "method_signature" => "function",
-        "variable_declarator"
-            if matches!(
-                node.child_by_field_name("value")?.kind(),
-                "arrow_function" | "function_expression"
-            ) =>
-        {
-            "function"
-        }
         "struct_item" | "class_definition" | "class_declaration" | "abstract_class_declaration" => {
             "type"
         }
@@ -201,7 +298,8 @@ fn extract_with(
     parser.set_language(&language)?;
     let tree = parser.parse(src, None).context("incomplete code parse")?;
     if !family.legacy() {
-        let (symbols, imports) = lang::extract_new(family, tree.root_node(), src, with_chunks);
+        let (mut symbols, imports) = lang::extract_new(family, tree.root_node(), src, with_chunks);
+        boundaries::attach(src, &mut symbols);
         return Ok((symbols, imports, trait_impls(tree.root_node(), src)));
     }
     let server = http::Server::collect(tree.root_node(), src);
@@ -212,8 +310,8 @@ fn extract_with(
     while let Some((node, mut owner, mut parent)) = stack.pop() {
         if let Some(i) = parent
             && let Some(call) = called(node, src, &types, &server, &symbols[i].qualified)
-            && symbols[i].calls.len() < 1024
         {
+            let relation = call_relation(node);
             let symbol = &mut symbols[i];
             if node.kind() == "macro_invocation"
                 && call.name == "json"
@@ -223,14 +321,35 @@ fn extract_with(
                 symbol.calls.insert(value);
             }
             server.record(&mut symbol.http, node, src, &symbol.qualified, &call);
-            symbol.calls.insert(call);
+            for (_, line, operation) in &symbol.http.requests {
+                if let Some(request) = site(operation, "http", *line, 0)
+                    && symbol.http_calls.len() < 256
+                {
+                    symbol.http_calls.insert(request);
+                }
+            }
+            if forwards_parameter(node, src) && symbol.data_flows.len() < 1024 {
+                symbol.data_flows.insert(call.clone());
+            }
+            match relation {
+                "CONSTRUCTS" if symbol.constructs.len() < 1024 => {
+                    symbol.constructs.insert(call);
+                }
+                "ASYNC_CALLS" if symbol.async_calls.len() < 1024 => {
+                    symbol.async_calls.insert(call);
+                }
+                _ if symbol.calls.len() < 1024 => {
+                    symbol.calls.insert(call);
+                }
+                _ => {}
+            }
         }
         if node.kind() == "impl_item"
             && let Some(ty) = node.child_by_field_name("type")
         {
             owner = short_type(text(ty, src));
         }
-        if let Some(kind) = definition(node)
+        if let Some(kind) = definition(node, src)
             && let Some(id) = node.child_by_field_name("name")
         {
             let name = text(id, src);
@@ -288,8 +407,26 @@ fn extract_with(
                 chunks,
                 calls: BTreeSet::new(),
                 types: BTreeSet::new(),
+                param_types: BTreeSet::new(),
+                return_types: BTreeSet::new(),
                 implements: BTreeSet::new(),
+                extends: BTreeSet::new(),
+                inherits: BTreeSet::new(),
                 fields: BTreeSet::new(),
+                writes: BTreeSet::new(),
+                accesses: BTreeSet::new(),
+                constructs: BTreeSet::new(),
+                async_calls: BTreeSet::new(),
+                data_flows: BTreeSet::new(),
+                http_calls: BTreeSet::new(),
+                emits: BTreeSet::new(),
+                listens_on: BTreeSet::new(),
+                handles_tool: BTreeSet::new(),
+                handles_grpc: BTreeSet::new(),
+                handles_graphql: BTreeSet::new(),
+                handles_trpc: BTreeSet::new(),
+                configures: BTreeSet::new(),
+                resource_depends_on: BTreeSet::new(),
                 tests: BTreeSet::new(),
                 signature,
                 body_hash,
@@ -304,6 +441,7 @@ fn extract_with(
     }
     symbols.sort_by_key(|s| s.start);
     lang::semantic::attach(family, tree.root_node(), src, &mut symbols);
+    boundaries::attach(src, &mut symbols);
     Ok((
         symbols,
         crate::imports::extract(tree.root_node(), src),
@@ -440,6 +578,97 @@ fn call_target_ident(node: Node) -> Option<Node> {
         "attribute" => function.child_by_field_name("attribute"),
         _ => None,
     }
+}
+
+/// Classify a call site using syntax that is stable across the supported
+/// tree-sitter grammars. Explicit constructor and await sites get dedicated
+/// relation families while ordinary calls remain CALLS.
+pub(crate) fn call_relation(node: Node) -> &'static str {
+    if node.kind() == "new_expression" {
+        return "CONSTRUCTS";
+    }
+    let mut current = node.parent();
+    while let Some(parent) = current {
+        if matches!(parent.kind(), "await_expression" | "await") {
+            return "ASYNC_CALLS";
+        }
+        if matches!(
+            parent.kind(),
+            "function_item"
+                | "function_definition"
+                | "function_declaration"
+                | "method_definition"
+                | "method_declaration"
+                | "function_expression"
+                | "arrow_function"
+        ) {
+            break;
+        }
+        current = parent.parent();
+    }
+    "CALLS"
+}
+
+pub(crate) fn forwards_parameter(node: Node, src: &str) -> bool {
+    let Some(arguments) = node
+        .child_by_field_name("arguments")
+        .or_else(|| node.child_by_field_name("argument_list"))
+    else {
+        return false;
+    };
+    let mut current = node.parent();
+    let function = loop {
+        let Some(ancestor) = current else {
+            return false;
+        };
+        if matches!(
+            ancestor.kind(),
+            "function_item"
+                | "function_definition"
+                | "function_declaration"
+                | "method_definition"
+                | "method_declaration"
+                | "function_expression"
+                | "arrow_function"
+        ) {
+            break ancestor;
+        }
+        current = ancestor.parent();
+    };
+    let Some(parameters) = function.child_by_field_name("parameters") else {
+        return false;
+    };
+    let mut names = BTreeSet::new();
+    let mut stack = vec![parameters];
+    while let Some(current) = stack.pop() {
+        if let Some(name) = current.child_by_field_name("name") {
+            names.insert(text(name, src).to_owned());
+        } else if matches!(
+            current.kind(),
+            "identifier" | "simple_identifier" | "shorthand_property_identifier_pattern"
+        ) {
+            names.insert(text(current, src).to_owned());
+        }
+        let mut cursor = current.walk();
+        for child in current.named_children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    let mut stack = vec![arguments];
+    while let Some(current) = stack.pop() {
+        if matches!(
+            current.kind(),
+            "identifier" | "simple_identifier" | "shorthand_property_identifier"
+        ) && names.contains(text(current, src))
+        {
+            return true;
+        }
+        let mut cursor = current.walk();
+        for child in current.named_children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    false
 }
 
 fn fingerprint(node: Node, src: &str, name: &str) -> (String, String) {

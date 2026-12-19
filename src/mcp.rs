@@ -91,8 +91,14 @@ struct DiffQuery {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SnapshotQuery {
+    revision: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SymbolsQuery {
     file: Option<String>,
+    revision: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -100,6 +106,7 @@ struct EdgesQuery {
     from: Option<String>,
     to: Option<String>,
     relation: Option<String>,
+    revision: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -516,7 +523,7 @@ impl Server {
 
     #[tool(
         name = "code.neighbors",
-        description = "List resolved neighbors of one symbol for CALLS, IMPORTS, USES_TYPE, IMPLEMENTS, READS_FIELD, TESTS, or ALL."
+        description = "List resolved neighbors of one symbol for CALLS, IMPORTS, typed, field, event, service, configuration, resource, TESTS, or ALL relations."
     )]
     fn code_neighbors(&self, Parameters(p): Parameters<NeighborQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
@@ -562,9 +569,12 @@ impl Server {
         name = "code.snapshot",
         description = "Export the working-tree graph as NDJSON records."
     )]
-    fn code_snapshot(&self) -> Reply {
+    fn code_snapshot(&self, Parameters(p): Parameters<SnapshotQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
-        self.call(|db| db.code_snapshot())
+        self.call(|db| match p.revision.as_deref() {
+            Some(revision) => db.code_snapshot_head(revision),
+            None => db.code_snapshot(),
+        })
     }
 
     #[tool(
@@ -573,7 +583,10 @@ impl Server {
     )]
     fn code_symbols(&self, Parameters(p): Parameters<SymbolsQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
-        self.call(|db| db.code_symbols(p.file.as_deref()))
+        self.call(|db| match p.revision.as_deref() {
+            Some(revision) => db.code_symbols_head(revision, p.file.as_deref()),
+            None => db.code_symbols(p.file.as_deref()),
+        })
     }
 
     #[tool(
@@ -582,7 +595,15 @@ impl Server {
     )]
     fn code_edges(&self, Parameters(p): Parameters<EdgesQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
-        self.call(|db| db.code_edges(p.from.as_deref(), p.to.as_deref(), p.relation.as_deref()))
+        self.call(|db| match p.revision.as_deref() {
+            Some(revision) => db.code_edges_head(
+                revision,
+                p.from.as_deref(),
+                p.to.as_deref(),
+                p.relation.as_deref(),
+            ),
+            None => db.code_edges(p.from.as_deref(), p.to.as_deref(), p.relation.as_deref()),
+        })
     }
 
     #[tool(

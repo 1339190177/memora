@@ -37,9 +37,22 @@ pub fn extract(
         }
         if let Some(i) = parent
             && let Some(call) = (spec.call)(node, src)
-            && symbols[i].calls.len() < 1024
         {
-            symbols[i].calls.insert(call);
+            if crate::parse::forwards_parameter(node, src) && symbols[i].data_flows.len() < 1024 {
+                symbols[i].data_flows.insert(call.clone());
+            }
+            match crate::parse::call_relation(node) {
+                "CONSTRUCTS" if symbols[i].constructs.len() < 1024 => {
+                    symbols[i].constructs.insert(call);
+                }
+                "ASYNC_CALLS" if symbols[i].async_calls.len() < 1024 => {
+                    symbols[i].async_calls.insert(call);
+                }
+                _ if symbols[i].calls.len() < 1024 => {
+                    symbols[i].calls.insert(call);
+                }
+                _ => {}
+            }
         }
         if let Some(def) = (spec.definition)(node, src) {
             if !ident_ok(&def.name) {
@@ -76,8 +89,26 @@ pub fn extract(
                         },
                         calls: BTreeSet::new(),
                         types: BTreeSet::new(),
+                        param_types: BTreeSet::new(),
+                        return_types: BTreeSet::new(),
                         implements: BTreeSet::new(),
+                        extends: BTreeSet::new(),
+                        inherits: BTreeSet::new(),
                         fields: BTreeSet::new(),
+                        writes: BTreeSet::new(),
+                        accesses: BTreeSet::new(),
+                        constructs: BTreeSet::new(),
+                        async_calls: BTreeSet::new(),
+                        data_flows: BTreeSet::new(),
+                        http_calls: BTreeSet::new(),
+                        emits: BTreeSet::new(),
+                        listens_on: BTreeSet::new(),
+                        handles_tool: BTreeSet::new(),
+                        handles_grpc: BTreeSet::new(),
+                        handles_graphql: BTreeSet::new(),
+                        handles_trpc: BTreeSet::new(),
+                        configures: BTreeSet::new(),
+                        resource_depends_on: BTreeSet::new(),
                         tests: BTreeSet::new(),
                         signature,
                         body_hash,

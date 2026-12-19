@@ -124,11 +124,18 @@ enum CodeGraph {
         head: String,
     },
     /// Export the working-tree graph as NDJSON.
-    Snapshot,
+    Snapshot {
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
+    },
     /// Export symbol records as NDJSON.
     Symbols {
         #[arg(long)]
         file: Option<String>,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// Export relation records as NDJSON.
     Edges {
@@ -138,6 +145,9 @@ enum CodeGraph {
         to: Option<String>,
         #[arg(long)]
         relation: Option<String>,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// Report working-tree index coverage.
     Health,
@@ -654,23 +664,44 @@ fn main() -> Result<()> {
                     } => output(service.code_impact(&symbol, file.as_deref(), depth)?),
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
-                    CodeGraph::Snapshot => {
-                        print!("{}", service.code_snapshot()?);
+                    CodeGraph::Snapshot { head } => {
+                        let snapshot = match head {
+                            Some(revision) => service.code_snapshot_head(&revision)?,
+                            None => service.code_snapshot()?,
+                        };
+                        print!("{snapshot}");
                         Ok(())
                     }
-                    CodeGraph::Symbols { file } => {
-                        print!("{}", service.code_symbols(file.as_deref())?);
+                    CodeGraph::Symbols { file, head } => {
+                        let symbols = match head {
+                            Some(revision) => {
+                                service.code_symbols_head(&revision, file.as_deref())?
+                            }
+                            None => service.code_symbols(file.as_deref())?,
+                        };
+                        print!("{symbols}");
                         Ok(())
                     }
-                    CodeGraph::Edges { from, to, relation } => {
-                        print!(
-                            "{}",
-                            service.code_edges(
+                    CodeGraph::Edges {
+                        from,
+                        to,
+                        relation,
+                        head,
+                    } => {
+                        let edges = match head {
+                            Some(revision) => service.code_edges_head(
+                                &revision,
                                 from.as_deref(),
                                 to.as_deref(),
-                                relation.as_deref()
-                            )?
-                        );
+                                relation.as_deref(),
+                            )?,
+                            None => service.code_edges(
+                                from.as_deref(),
+                                to.as_deref(),
+                                relation.as_deref(),
+                            )?,
+                        };
+                        print!("{edges}");
                         Ok(())
                     }
                     CodeGraph::Health => output(service.code_health()?),

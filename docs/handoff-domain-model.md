@@ -1,9 +1,9 @@
 # Memora Handoff：Domain Model 与 MCP API Specification
 
-> Status: Implemented  
-> Date: 2026-12-19  
-> Repository: https://github.com/phodal/memora  
-> Related: #12 Memora Knowledge / Domain IR / Context Graph  
+> Status: Implemented
+> Date: 2026-12-19
+> Repository: https://github.com/phodal/memora
+> Related: #12 Memora Knowledge / Domain IR / Context Graph
 > Implementation note: `memora-handoff` is the Handoff domain and persistence crate. It owns WorkItem, SessionRef, ContextPack, HandoffEvent, EvidenceRef, and the existing `session_handoff` transport table. `memora-runtime` owns orchestration and ContextEngine integration. `session_handoff.*` remains the cross-device transport API.
 
 ## 0. 摘要与设计决策
