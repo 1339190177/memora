@@ -1,12 +1,13 @@
 //! In-memory graph for one Git revision. Historical `commit` / `diff` analysis
 //! parses blobs at that ref and never mutates the working-tree index.
 use crate::{
-    git::GitRepo,
+    git::{self, GitRepo},
     graph,
     identity::{self, assign_ids},
     parse,
     provenance::{self, Provenance},
     resolve::PathDeps,
+    revcache::{self, CachedParse},
 };
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -31,6 +32,26 @@ struct ParseCache {
     order: VecDeque<(String, String)>,
 }
 
+impl From<CachedParse> for ParsedUnit {
+    fn from(value: CachedParse) -> Self {
+        Self {
+            symbols: value.symbols,
+            imports: value.imports,
+            impls: value.impls,
+        }
+    }
+}
+
+impl From<&ParsedUnit> for CachedParse {
+    fn from(value: &ParsedUnit) -> Self {
+        Self {
+            symbols: value.symbols.clone(),
+            imports: value.imports.clone(),
+            impls: value.impls.clone(),
+        }
+    }
+}
+
 fn parse_cache() -> &'static Mutex<ParseCache> {
     static CACHE: OnceLock<Mutex<ParseCache>> = OnceLock::new();
     CACHE.get_or_init(|| {
@@ -50,35 +71,36 @@ fn cache_grammar(path: &str) -> String {
     }
 }
 
-fn parse_cached(path: &str, src: &str) -> Result<Arc<ParsedUnit>> {
-    let digest = blake3::hash(src.as_bytes()).to_hex().to_string();
-    let key = (cache_grammar(path), digest);
-    {
-        let mut cache = parse_cache().lock().unwrap();
-        if let Some(hit) = cache.entries.get(&key).cloned() {
-            cache.order.retain(|item| item != &key);
-            cache.order.push_back(key);
-            return Ok(hit);
-        }
-    }
-    let (symbols, imports, impls) = parse::extract_path(Path::new(path), src)?;
-    let unit = Arc::new(ParsedUnit {
-        symbols,
-        imports,
-        impls,
-    });
-    let mut cache = parse_cache().lock().unwrap();
+fn remember(cache: &mut ParseCache, key: (String, String), unit: Arc<ParsedUnit>) {
     if !cache.entries.contains_key(&key) {
         cache.order.push_back(key.clone());
     }
-    cache.entries.insert(key, unit.clone());
+    cache.entries.insert(key, unit);
     while cache.entries.len() > PARSE_CACHE_LIMIT {
         let Some(oldest) = cache.order.pop_front() else {
             break;
         };
         cache.entries.remove(&oldest);
     }
-    Ok(unit)
+}
+
+fn parse_one(path: &str, src: &str) -> Result<ParsedUnit> {
+    let Some(language) = parse::grammar(Path::new(path)) else {
+        anyhow::bail!("unsupported grammar");
+    };
+    let Some(family) = crate::lang::Family::of(Path::new(path)) else {
+        anyhow::bail!("unsupported grammar");
+    };
+    let (symbols, imports, impls) = parse::extract_graph(language, family, src)?;
+    Ok(ParsedUnit {
+        symbols,
+        imports,
+        impls,
+    })
+}
+
+fn cache_key(path: &str, src: &str) -> (String, String) {
+    (cache_grammar(path), revcache::digest(src))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -124,12 +146,59 @@ pub struct RevisionGraph {
 
 impl RevisionGraph {
     pub fn load(repo: &GitRepo, rev: &str) -> Result<Self> {
-        let mut graph = Self::load_unresolved(repo, rev)?;
+        Self::load_cached(repo, rev, None)
+    }
+
+    pub fn load_cached(repo: &GitRepo, rev: &str, db: Option<&Connection>) -> Result<Self> {
+        let mut graph = Self::load_unresolved_cached(repo, rev, db, None)?;
         graph.resolve_links()?;
         Ok(graph)
     }
 
     pub fn load_unresolved(repo: &GitRepo, rev: &str) -> Result<Self> {
+        Self::load_unresolved_cached(repo, rev, None, None)
+    }
+
+    pub fn load_unresolved_cached(
+        repo: &GitRepo,
+        rev: &str,
+        db: Option<&Connection>,
+        paths: Option<&[String]>,
+    ) -> Result<Self> {
+        let rev = repo.resolve(rev)?;
+        let mut graph = Self {
+            rev: rev.clone(),
+            manifests: repo.manifests(&rev)?,
+            ..Self::default()
+        };
+        let paths = match paths {
+            Some(paths) => paths
+                .iter()
+                .filter(|path| !git::skip_revision_path(path))
+                .filter(|path| parse::grammar(Path::new(path)).is_some())
+                .cloned()
+                .collect::<Vec<_>>(),
+            None => repo.source_files(&rev)?,
+        };
+        let blobs = repo.blobs(&rev, &paths)?;
+        let parsed = parse_many(&blobs, db)?;
+        for (path, src) in blobs {
+            if let Some(unit) = parsed.get(&path) {
+                graph.add_parsed(&path, &src, unit)?;
+            }
+        }
+        Ok(graph)
+    }
+
+    /// Rebuild `head` by reusing parse products for paths whose blobs did not
+    /// change. Only added or modified files are read from Git again.
+    pub fn load_reusing(
+        repo: &GitRepo,
+        rev: &str,
+        db: Option<&Connection>,
+        previous: &Self,
+        changed: &BTreeSet<String>,
+    ) -> Result<Self> {
         let rev = repo.resolve(rev)?;
         let mut graph = Self {
             rev: rev.clone(),
@@ -137,11 +206,31 @@ impl RevisionGraph {
             ..Self::default()
         };
         let paths = repo.source_files(&rev)?;
-        let blobs = repo.blobs(&rev, &paths)?;
-        let parsed = parse_many(&blobs)?;
-        for (path, src) in blobs {
-            if let Some(unit) = parsed.get(&path) {
-                graph.add_parsed(&path, &src, unit)?;
+        let mut reuse = Vec::new();
+        let mut reload = Vec::new();
+        for path in paths {
+            if !changed.contains(&path)
+                && previous.parsed.contains_key(&path)
+                && previous.files.contains_key(&path)
+            {
+                reuse.push(path);
+            } else {
+                reload.push(path);
+            }
+        }
+        for path in reuse {
+            if let Some(unit) = previous.parsed.get(&path) {
+                let digest = previous.files.get(&path).cloned().unwrap_or_default();
+                graph.add_parsed_digest(&path, &digest, unit)?;
+            }
+        }
+        if !reload.is_empty() {
+            let blobs = repo.blobs(&rev, &reload)?;
+            let parsed = parse_many(&blobs, db)?;
+            for (path, src) in blobs {
+                if let Some(unit) = parsed.get(&path) {
+                    graph.add_parsed(&path, &src, unit)?;
+                }
             }
         }
         Ok(graph)
@@ -156,7 +245,7 @@ impl RevisionGraph {
         for (path, src) in files {
             blobs.insert((*path).to_owned(), (*src).to_owned());
         }
-        let parsed = parse_many(&blobs)?;
+        let parsed = parse_many(&blobs, None)?;
         for (path, src) in blobs {
             if let Some(unit) = parsed.get(&path) {
                 graph.add_parsed(&path, &src, unit)?;
@@ -166,12 +255,19 @@ impl RevisionGraph {
         Ok(graph)
     }
 
-    fn add_parsed(&mut self, path: &str, src: &str, unit: &ParsedUnit) -> Result<()> {
-        let symbols = unit.symbols.clone();
-        let imports = unit.imports.clone();
-        self.parsed.insert(path.to_owned(), Arc::new(unit.clone()));
-        self.files.insert(path.to_owned(), src.to_owned());
-        for import in imports {
+    fn add_parsed(&mut self, path: &str, src: &str, unit: &Arc<ParsedUnit>) -> Result<()> {
+        self.add_parsed_digest(path, &revcache::digest(src), unit)
+    }
+
+    fn add_parsed_digest(
+        &mut self,
+        path: &str,
+        digest: &str,
+        unit: &Arc<ParsedUnit>,
+    ) -> Result<()> {
+        self.parsed.insert(path.to_owned(), unit.clone());
+        self.files.insert(path.to_owned(), digest.to_owned());
+        for import in &unit.imports {
             self.externals.insert(import.module.clone());
             self.relations.push(RevRelation {
                 from_id: format!("file:{path}"),
@@ -185,8 +281,8 @@ impl RevisionGraph {
                 call_receiver: String::new(),
             });
         }
-        let ids = assign_ids(path, &symbols);
-        for (symbol, id) in symbols.into_iter().zip(ids) {
+        let ids = assign_ids(path, &unit.symbols);
+        for (symbol, id) in unit.symbols.iter().zip(ids) {
             for call in &symbol.calls {
                 self.relations.push(RevRelation {
                     from_id: id.clone(),
@@ -240,13 +336,13 @@ impl RevisionGraph {
             self.symbols.push(RevSymbol {
                 id,
                 path: path.to_owned(),
-                name: symbol.name,
-                qualified: symbol.qualified,
-                kind: symbol.kind,
+                name: symbol.name.clone(),
+                qualified: symbol.qualified.clone(),
+                kind: symbol.kind.clone(),
                 start: symbol.start,
                 end: symbol.end,
-                signature: symbol.signature,
-                body_hash: symbol.body_hash,
+                signature: symbol.signature.clone(),
+                body_hash: symbol.body_hash.clone(),
                 is_test: symbol.is_test,
                 language: identity::language(path).into(),
             });
@@ -268,9 +364,9 @@ impl RevisionGraph {
     fn resolve_links_in(&mut self, db: &Connection) -> Result<()> {
         let project = "revision";
         let mut file_ids = BTreeMap::new();
-        for (path, src) in &self.files {
+        for (path, digest) in &self.files {
             db.prepare_cached("INSERT INTO code_file(project,path,digest) VALUES(?,?,?)")?
-                .execute(params![project, path, src.len().to_string()])?;
+                .execute(params![project, path, digest])?;
             file_ids.insert(path.clone(), db.last_insert_rowid());
         }
         for (manifest, src) in &self.manifests {
@@ -289,9 +385,6 @@ impl RevisionGraph {
             let Some(unit) = self.parsed.get(path) else {
                 continue;
             };
-            let symbols = unit.symbols.clone();
-            let imports = unit.imports.clone();
-            let impls = unit.impls.clone();
             let file = file_ids[path];
             db.execute_batch(
                 "CREATE TABLE IF NOT EXISTS code_impl(
@@ -299,7 +392,7 @@ impl RevisionGraph {
                     trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,
                     PRIMARY KEY(file,trait_name,type_name,line));",
             )?;
-            for item in impls {
+            for item in &unit.impls {
                 db.prepare_cached(
                     "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
                 )?
@@ -310,7 +403,7 @@ impl RevisionGraph {
                     item.line as i64
                 ])?;
             }
-            for binding in imports {
+            for binding in &unit.imports {
                 db.prepare_cached(
                     "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
                 )?
@@ -322,8 +415,8 @@ impl RevisionGraph {
                     binding.line as i64
                 ])?;
             }
-            let ids = assign_ids(path, &symbols);
-            for (symbol, stable) in symbols.into_iter().zip(ids) {
+            let ids = assign_ids(path, &unit.symbols);
+            for (symbol, stable) in unit.symbols.iter().zip(ids) {
                 db.prepare_cached(
                     "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash)
                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -345,7 +438,7 @@ impl RevisionGraph {
                 )?;
                 let id = db.last_insert_rowid();
                 symbol_ids.insert(stable, id);
-                for site in symbol.calls {
+                for site in &symbol.calls {
                     db.prepare_cached(
                         "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type) VALUES(?,?,?,?,?,?,?)
                          ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
@@ -515,35 +608,71 @@ impl RevisionGraph {
     }
 }
 
-fn parse_many(blobs: &BTreeMap<String, String>) -> Result<BTreeMap<String, ParsedUnit>> {
-    let items: Vec<_> = blobs.iter().collect();
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2)
-        .clamp(1, 8);
-    let chunk = items.len().div_ceil(workers).max(1);
+fn parse_many(
+    blobs: &BTreeMap<String, String>,
+    db: Option<&Connection>,
+) -> Result<BTreeMap<String, Arc<ParsedUnit>>> {
+    if let Some(db) = db {
+        revcache::ensure(db)?;
+    }
     let mut parsed = BTreeMap::new();
-    std::thread::scope(|scope| {
-        let mut joins = Vec::new();
-        for group in items.chunks(chunk) {
-            joins.push(scope.spawn(move || {
-                let mut local = Vec::new();
-                for (path, src) in group {
-                    if parse::grammar(Path::new(path)).is_none() {
-                        continue;
+    let mut misses = Vec::new();
+    for (path, src) in blobs {
+        if parse::grammar(Path::new(path)).is_none() {
+            continue;
+        }
+        let key = cache_key(path, src);
+        if let Some(hit) = parse_cache().lock().unwrap().entries.get(&key).cloned() {
+            parsed.insert(path.clone(), hit);
+            continue;
+        }
+        if let Some(db) = db
+            && let Some(cached) = revcache::load(db, &key.0, &key.1)?
+        {
+            let unit = Arc::new(ParsedUnit::from(cached));
+            remember(&mut parse_cache().lock().unwrap(), key, unit.clone());
+            parsed.insert(path.clone(), unit);
+            continue;
+        }
+        misses.push((path.clone(), src.clone(), key));
+    }
+    if !misses.is_empty() {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(1, 8);
+        let chunk = misses.len().div_ceil(workers).max(1);
+        let mut fresh = Vec::new();
+        std::thread::scope(|scope| {
+            let mut joins = Vec::new();
+            for group in misses.chunks(chunk) {
+                joins.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    for (path, src, key) in group {
+                        local.push((path.clone(), key.clone(), parse_one(path, src)?));
                     }
-                    local.push(((*path).clone(), parse_cached(path, src)?));
-                }
-                Ok::<_, anyhow::Error>(local)
-            }));
-        }
-        for join in joins {
-            for (path, unit) in join.join().unwrap()? {
-                parsed.insert(path, (*unit).clone());
+                    Ok::<_, anyhow::Error>(local)
+                }));
             }
+            for join in joins {
+                fresh.extend(join.join().unwrap()?);
+            }
+            Ok::<_, anyhow::Error>(())
+        })?;
+        if let Some(db) = db {
+            let tx = db.unchecked_transaction()?;
+            for (_, key, unit) in &fresh {
+                revcache::store(&tx, &key.0, &key.1, &CachedParse::from(unit))?;
+            }
+            revcache::prune(&tx)?;
+            tx.commit()?;
         }
-        Ok::<_, anyhow::Error>(())
-    })?;
+        for (path, key, unit) in fresh {
+            let unit = Arc::new(unit);
+            remember(&mut parse_cache().lock().unwrap(), key, unit.clone());
+            parsed.insert(path, unit);
+        }
+    }
     Ok(parsed)
 }
 

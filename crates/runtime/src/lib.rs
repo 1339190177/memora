@@ -156,6 +156,27 @@ impl MemoraService {
     pub fn code_snapshot(&self) -> Result<String> {
         self.engine().code_snapshot()
     }
+    #[cfg(feature = "code")]
+    pub fn code_symbols(&self, file: Option<&str>) -> Result<String> {
+        self.engine().code_symbols(file)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_edges(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+    ) -> Result<String> {
+        self.engine().code_edges(from, to, relation)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_health(&self) -> Result<memora_context::code::HealthReport> {
+        self.engine().code_health()
+    }
+    #[cfg(feature = "code")]
+    pub fn code_capabilities(&self) -> memora_context::code::Capabilities {
+        self.engine().code_capabilities()
+    }
 }
 
 /// Re-export the L0 crates so hosts can depend on runtime alone later.

@@ -18,6 +18,7 @@ mod provenance;
 mod query;
 mod relations;
 mod resolve;
+mod revcache;
 mod revision;
 mod search;
 mod tree;
@@ -30,7 +31,9 @@ pub use identity::STABLE_ID_VERSION;
 pub use impact::{CochangeHit, ImpactReport, RouteHit};
 pub use profile::IndexTimer;
 pub use provenance::Provenance;
-pub use query::{DefResult, ExplainResult, Neighbor, NeighborResult, SymbolCard};
+pub use query::{
+    Capabilities, DefResult, ExplainResult, HealthReport, Neighbor, NeighborResult, SymbolCard,
+};
 pub use revision::{RevRelation, RevSymbol, RevisionGraph};
 pub use tree::TrackedTree;
 #[cfg(feature = "local-model")]
@@ -702,6 +705,7 @@ impl<'a> CodeIndex<'a> {
     }
 
     pub fn commit_change(&self, rev: &str) -> Result<(CommitInfo, ChangeSet)> {
+        revcache::ensure(self.db)?;
         let repo = GitRepo::open(self.project)?;
         let info = repo.commit(rev)?;
         let parent = info
@@ -710,15 +714,16 @@ impl<'a> CodeIndex<'a> {
             .cloned()
             .unwrap_or_else(|| info.id.clone());
         let set = if info.parents.is_empty() {
-            diff::diff_root(&repo, &info.id)?
+            diff::diff_root(Some(self.db), &repo, &info.id)?
         } else {
-            diff::diff_refs(&repo, &parent, &info.id)?
+            diff::diff_refs(Some(self.db), &repo, &parent, &info.id)?
         };
         Ok((info, set))
     }
 
     pub fn diff_change(&self, base: &str, head: &str) -> Result<ChangeSet> {
+        revcache::ensure(self.db)?;
         let repo = GitRepo::open(self.project)?;
-        diff::diff_refs(&repo, base, head)
+        diff::diff_refs(Some(self.db), &repo, base, head)
     }
 }

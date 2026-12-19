@@ -135,7 +135,7 @@ fn java_indexes_symbols_imports_types_and_diff() -> Result<()> {
         diff.files
             .iter()
             .flat_map(|f| &f.changes)
-            .any(|c| c.name == "added"),
+            .any(|c| c.name == "added" || c.name == "App::added"),
         "{diff:?}"
     );
     Ok(())

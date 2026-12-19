@@ -7,6 +7,35 @@ use crate::{
 use anyhow::{Result, ensure};
 use rusqlite::params;
 use serde::Serialize;
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct HealthReport {
+    pub status: String,
+    pub source_files: usize,
+    pub indexed_files: usize,
+    pub symbols: usize,
+    pub resolved_calls: usize,
+    pub unresolved_calls: usize,
+    pub skipped: usize,
+    pub unindexed_files: usize,
+    pub parse_failed_files: usize,
+    pub stale_files: usize,
+    pub flagged_files: usize,
+    pub flagged_percentage: f64,
+    pub threshold_percentage: f64,
+    pub parse_cache_entries: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Capabilities {
+    pub semantic_languages: Vec<String>,
+    pub inventory_only_languages: Vec<String>,
+    pub relation_types: Vec<String>,
+    pub change_types: Vec<String>,
+    pub features: Vec<String>,
+    pub stable_id_version: String,
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SymbolCard {
@@ -355,6 +384,224 @@ impl CodeIndex<'_> {
             .collect::<Vec<_>>()
             .join("\n")
             + "\n")
+    }
+
+    pub fn symbols_ndjson(&self, file: Option<&str>) -> Result<String> {
+        self.refresh()?;
+        let mut lines = Vec::new();
+        let mut symbols = self.db.prepare(
+            "SELECT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.snippet,s.is_test,
+                    COALESCE(s.signature,''), COALESCE(s.stable_id,'')
+             FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=? ORDER BY f.path,s.first_line,s.qualified",
+        )?;
+        let mut rows = symbols.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if file.is_some_and(|want| want != path) {
+                continue;
+            }
+            let kind: String = row.get(3)?;
+            let qualified: String = row.get(2)?;
+            let stored: String = row.get(9)?;
+            let id = if stored.is_empty() {
+                identity::stable_id(&path, &kind, &qualified)
+            } else {
+                stored
+            };
+            lines.push(
+                serde_json::json!({
+                    "record_type": "symbol",
+                    "id": id,
+                    "kind": kind,
+                    "name": row.get::<_, String>(1)?,
+                    "qualified": qualified,
+                    "path": path,
+                    "start": row.get::<_, i64>(4)?,
+                    "end": row.get::<_, i64>(5)?,
+                    "signature": row.get::<_, String>(8)?,
+                    "is_test": row.get::<_, i64>(7)? != 0,
+                    "language": identity::language(&path),
+                })
+                .to_string(),
+            );
+        }
+        if lines.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(lines.join("\n") + "\n")
+    }
+
+    pub fn edges_ndjson(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+    ) -> Result<String> {
+        let snapshot = self.snapshot_ndjson()?;
+        let mut lines = Vec::new();
+        for line in snapshot.lines() {
+            let record: serde_json::Value = serde_json::from_str(line)?;
+            if record.get("record_type").and_then(|v| v.as_str()) != Some("relation") {
+                continue;
+            }
+            if relation
+                .is_some_and(|want| record.get("type").and_then(|v| v.as_str()) != Some(want))
+            {
+                continue;
+            }
+            if from.is_some_and(|want| record.get("from_id").and_then(|v| v.as_str()) != Some(want))
+            {
+                continue;
+            }
+            if to.is_some_and(|want| record.get("to_id").and_then(|v| v.as_str()) != Some(want)) {
+                continue;
+            }
+            lines.push(record.to_string());
+        }
+        if lines.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(lines.join("\n") + "\n")
+    }
+
+    pub fn health(&self) -> Result<HealthReport> {
+        crate::revcache::ensure(self.db)?;
+        let tree = crate::tree::TrackedTree::read(self.project)?;
+        let mut indexed = BTreeMap::new();
+        let mut files = self
+            .db
+            .prepare("SELECT path,digest FROM code_file WHERE project=?")?;
+        let mut rows = files.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            indexed.insert(row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+        }
+        let symbols = self.db.query_row(
+            "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=?",
+            [self.project],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let resolved_calls = self.db.query_row(
+            "SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file WHERE f.project=? AND c.target IS NOT NULL",
+            [self.project],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let unresolved_calls = self.db.query_row(
+            "SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file WHERE f.project=? AND c.target IS NULL",
+            [self.project],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let root = Path::new(self.project);
+        let mut source_files = 0usize;
+        let mut unindexed_files = 0usize;
+        let mut parse_failed_files = 0usize;
+        let mut stale_files = 0usize;
+        let mut seen = std::collections::BTreeSet::new();
+        for (path, _) in &tree.files {
+            source_files += 1;
+            seen.insert(path.clone());
+            let Some(src) = crate::read(root, path)? else {
+                parse_failed_files += 1;
+                continue;
+            };
+            if crate::parse::grammar(Path::new(path)).is_none() {
+                parse_failed_files += 1;
+                continue;
+            }
+            match indexed.get(path) {
+                None => {
+                    if crate::parse::extract_path(Path::new(path), &src).is_err() {
+                        parse_failed_files += 1;
+                    } else {
+                        unindexed_files += 1;
+                    }
+                }
+                Some(digest) if digest != &crate::digest(&src) => stale_files += 1,
+                Some(_) => {}
+            }
+        }
+        for path in indexed.keys() {
+            if !seen.contains(path) && crate::parse::grammar(Path::new(path)).is_some() {
+                stale_files += 1;
+            }
+        }
+        let indexed_files = indexed
+            .keys()
+            .filter(|path| crate::parse::grammar(Path::new(path)).is_some())
+            .count();
+        let flagged_files = unindexed_files + parse_failed_files + stale_files;
+        let flagged_percentage = if source_files == 0 {
+            0.0
+        } else {
+            100.0 * flagged_files as f64 / source_files as f64
+        };
+        let status = if (source_files > 0 && symbols == 0) || flagged_percentage >= 5.0 {
+            "degraded"
+        } else {
+            "ok"
+        };
+        Ok(HealthReport {
+            status: status.into(),
+            source_files,
+            indexed_files,
+            symbols,
+            resolved_calls,
+            unresolved_calls,
+            skipped: tree.skipped,
+            unindexed_files,
+            parse_failed_files,
+            stale_files,
+            flagged_files,
+            flagged_percentage,
+            threshold_percentage: 5.0,
+            parse_cache_entries: crate::revcache::entries(self.db)?,
+        })
+    }
+
+    pub fn capabilities() -> Capabilities {
+        Capabilities {
+            semantic_languages: vec![
+                "rust".into(),
+                "python".into(),
+                "javascript".into(),
+                "typescript".into(),
+                "go".into(),
+                "java".into(),
+                "kotlin".into(),
+                "c".into(),
+                "cpp".into(),
+            ],
+            inventory_only_languages: Vec::new(),
+            relation_types: vec![
+                "CALLS".into(),
+                "IMPORTS".into(),
+                "USES_TYPE".into(),
+                "IMPLEMENTS".into(),
+                "READS_FIELD".into(),
+                "TESTS".into(),
+            ],
+            change_types: vec![
+                "added".into(),
+                "removed".into(),
+                "renamed".into(),
+                "moved".into(),
+                "signature_changed".into(),
+                "body_changed".into(),
+            ],
+            features: vec![
+                "semantic_diff".into(),
+                "revision_parse_cache".into(),
+                "impact".into(),
+                "snapshot".into(),
+                "symbols".into(),
+                "edges".into(),
+                "health".into(),
+            ],
+            stable_id_version: STABLE_ID_VERSION.into(),
+        }
     }
 
     fn call_scope_counts(&self, internal: bool) -> Result<(i64, i64)> {

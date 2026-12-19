@@ -8,8 +8,8 @@ use anyhow::{Result, ensure};
 #[cfg(feature = "local-model")]
 pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
 pub use memora_code::{
-    ChangeSet, CommitInfo, DefResult, ExplainResult, Hit, ImpactReport, Location, NeighborResult,
-    Report, Results as CodeResults, SymbolCard, TrackedTree,
+    Capabilities, ChangeSet, CommitInfo, DefResult, ExplainResult, HealthReport, Hit, ImpactReport,
+    Location, NeighborResult, Report, Results as CodeResults, SymbolCard, TrackedTree,
 };
 use memora_code::{CodeIndex, Hint, Results};
 use serde::Serialize;
@@ -75,6 +75,23 @@ impl ContextEngine<'_> {
     }
     pub fn code_snapshot(&self) -> Result<String> {
         self.code_index().snapshot_ndjson()
+    }
+    pub fn code_symbols(&self, file: Option<&str>) -> Result<String> {
+        self.code_index().symbols_ndjson(file)
+    }
+    pub fn code_edges(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+    ) -> Result<String> {
+        self.code_index().edges_ndjson(from, to, relation)
+    }
+    pub fn code_health(&self) -> Result<HealthReport> {
+        self.code_index().health()
+    }
+    pub fn code_capabilities(&self) -> Capabilities {
+        memora_code::CodeIndex::capabilities()
     }
     pub fn code(
         &self,

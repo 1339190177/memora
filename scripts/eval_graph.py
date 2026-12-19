@@ -2,6 +2,7 @@
 """Reproduce semantic-diff, incremental, and real-commit graph metrics."""
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import shutil
@@ -13,19 +14,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target" / "release" / "memora"
-
-# Release-vs-release baseline from PR head 32318a3, measured with
-# `target/release/memora` on the same machine as the current run.
-BASELINE = {
-    "profile": "release",
-    "commit": "32318a3",
-    "full_index_ms": 1809.03,
-    "single_file_update_ms": 248.56,
-    "impact_ms": 98.13,
-    "commit_21905dd_ms": 6016.64,
-    "diff_21905dd_ms": 6043.41,
-}
-
 
 def run(args, cwd=ROOT, check=True):
     return subprocess.run(args, cwd=cwd, check=check, text=True, capture_output=True)
@@ -80,10 +68,35 @@ def edit_function_body(path: Path) -> None:
     path.write_text(text.replace(old, new, 1))
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the report as JSON on stdout. This is the default.",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        help="Optional path for the JSON report. Tracked files are never written.",
+    )
+    parser.add_argument(
+        "--skip-build",
+        action="store_true",
+        help="Reuse an existing target/release/memora binary.",
+    )
+    return parser.parse_args()
+
+
 def main() -> int:
-    run(["cargo", "build", "--locked", "--release"])
+    args = parse_args()
+    if not args.skip_build:
+        run(["cargo", "build", "--locked", "--release"])
+    if not BIN.exists():
+        raise RuntimeError(f"missing release binary {BIN}")
     metrics = labeled_metrics()
     report = {
+        "binary": "target/release/memora",
         "fixture_precision": metrics["precision"],
         "fixture_recall": metrics["recall"],
         "fixture_tp": metrics["tp"],
@@ -195,25 +208,50 @@ def main() -> int:
                 report["errors"].append(f"{rev}: {exc}")
             report["commits"].append(entry)
 
-        focus = next((c for c in report["commits"] if c.get("rev", "").startswith("21905dd")), None)
+        focus_rev = git(ROOT, "rev-parse", "21905dd")
+        parent = git(ROOT, "rev-parse", "21905dd~1")
+        commit_db = Path(folder) / "commit-cache.sqlite3"
+        diff_db = Path(folder) / "diff-cache.sqlite3"
+        _, commit_cold_ms, code = cli(commit_db, work, "code", "commit", "21905dd")
+        if code != 0:
+            report["errors"].append("cold commit 21905dd failed")
+        _, diff_cold_ms, code = cli(
+            diff_db, work, "code", "diff", "--base", parent, "--head", "21905dd"
+        )
+        if code != 0:
+            report["errors"].append("cold diff 21905dd failed")
+        _, commit_warm_ms, code = cli(commit_db, work, "code", "commit", "21905dd")
+        if code != 0:
+            report["errors"].append("warm commit 21905dd failed")
+        _, diff_warm_ms, code = cli(
+            diff_db, work, "code", "diff", "--base", parent, "--head", "21905dd"
+        )
+        if code != 0:
+            report["errors"].append("warm diff 21905dd failed")
+
+        focus = next((c for c in report["commits"] if c.get("rev") == focus_rev), None)
         impact_samples = [c["impact_ms"] for c in report["commits"] if "impact_ms" in c]
         report["latency"] = {
             "binary": "target/release/memora",
             "profile": "release",
-            "before": BASELINE,
             "after": {
                 "full_index_ms": report["incremental"].get("full_index_ms"),
                 "single_file_update_ms": report["incremental"].get("single_file_update_ms"),
                 "impact_ms": round(min(impact_samples), 2) if impact_samples else None,
                 "commit_21905dd_ms": None if focus is None else focus.get("commit_ms"),
                 "diff_21905dd_ms": None if focus is None else focus.get("diff_ms"),
+                "commit_21905dd_cold_ms": round(commit_cold_ms, 2),
+                "diff_21905dd_cold_ms": round(diff_cold_ms, 2),
+                "commit_21905dd_warm_ms": round(commit_warm_ms, 2),
+                "diff_21905dd_warm_ms": round(diff_warm_ms, 2),
                 "commit_21905dd_files": None if focus is None else focus.get("changed_files"),
             },
         }
 
-    out = ROOT / "eval" / "graph" / "last-run.json"
-    out.write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps(report, indent=2))
+    payload = json.dumps(report, indent=2) + "\n"
+    if args.out:
+        args.out.write_text(payload)
+    print(payload, end="")
     failed = (
         report["errors"]
         or not report["fixture_ok"]

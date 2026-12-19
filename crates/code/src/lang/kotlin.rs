@@ -6,7 +6,7 @@ use crate::imports::Import;
 use crate::parse::Symbol;
 use tree_sitter::Node;
 
-pub fn extract(root: Node, src: &str) -> (Vec<Symbol>, Vec<Import>) {
+pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Import>) {
     walk::extract(
         &Spec {
             family: Family::Kotlin,
@@ -17,6 +17,7 @@ pub fn extract(root: Node, src: &str) -> (Vec<Symbol>, Vec<Import>) {
         },
         root,
         src,
+        with_chunks,
     )
 }
 

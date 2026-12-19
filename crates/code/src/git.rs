@@ -64,6 +64,10 @@ fn safe_ref(name: &str) -> Result<&str> {
     Ok(name)
 }
 
+pub(crate) fn skip_revision_path(path: &str) -> bool {
+    crate::vendored(path)
+}
+
 fn safe_path(path: &str) -> Result<&str> {
     ensure!(
         !path.is_empty()
@@ -270,7 +274,7 @@ impl GitRepo {
     pub fn manifests(&self, rev: &str) -> Result<Vec<(std::path::PathBuf, String)>> {
         let rev = self.resolve(rev)?;
         let out = run(&self.root, &["ls-tree", "-r", "-z", "--name-only", &rev])?;
-        let mut found = Vec::new();
+        let mut paths = Vec::new();
         for bytes in out.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             let Ok(path) = std::str::from_utf8(bytes) else {
                 continue;
@@ -278,12 +282,21 @@ impl GitRepo {
             let name = Path::new(path);
             if (name.ends_with("Cargo.toml")
                 || name.file_name().and_then(|s| s.to_str()) == Some("go.mod"))
-                && let Some(src) = self.blob(&rev, path)?
+                && !skip_revision_path(path)
             {
-                found.push((std::path::PathBuf::from(path), src));
+                paths.push(path.to_owned());
             }
         }
-        Ok(found)
+        let blobs = self.blobs(&rev, &paths)?;
+        Ok(paths
+            .into_iter()
+            .filter_map(|path| {
+                blobs
+                    .get(&path)
+                    .cloned()
+                    .map(|src| (std::path::PathBuf::from(path), src))
+            })
+            .collect())
     }
 
     pub fn source_files(&self, rev: &str) -> Result<Vec<String>> {

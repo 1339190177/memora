@@ -260,18 +260,76 @@ pub fn docs_before<'a>(node: Node, src: &'a str) -> &'a str {
 }
 
 pub fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (String, String) {
-    let raw = text(node, src);
     let signature = declaration(node, src);
     let start = node.start_byte();
-    let rel = name_node.start_byte().saturating_sub(start);
-    let mut masked = raw.to_owned();
-    if rel + name.len() <= masked.len() && masked.get(rel..rel + name.len()) == Some(name) {
-        masked.replace_range(rel..rel + name.len(), "_");
+    let mut ranges = Vec::new();
+    if text(name_node, src) == name {
+        ranges.push((name_node.start_byte(), name_node.end_byte()));
+    }
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if let Some(target) = call_target_ident(current)
+            && text(target, src) == name
+        {
+            ranges.push((target.start_byte(), target.end_byte()));
+        }
+        let mut cursor = current.walk();
+        for child in current.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    let mut masked = text(node, src).to_owned();
+    for (from, to) in ranges.into_iter().rev() {
+        let rel_from = from.saturating_sub(start);
+        let rel_to = to.saturating_sub(start);
+        if rel_to <= masked.len() && masked.get(rel_from..rel_to) == Some(name) {
+            masked.replace_range(rel_from..rel_to, "\u{1e}");
+        }
     }
     (
         signature,
         blake3::hash(masked.as_bytes()).to_hex().to_string(),
     )
+}
+
+fn call_target_ident(node: Node) -> Option<Node> {
+    match node.kind() {
+        "call_expression" | "call" => {
+            let mut function = node
+                .child_by_field_name("function")
+                .or_else(|| node.named_child(0))?;
+            while matches!(
+                function.kind(),
+                "parenthesized_expression" | "generic_function" | "instantiation_expression"
+            ) {
+                function = function
+                    .child_by_field_name("function")
+                    .or_else(|| function.named_child(0))?;
+            }
+            match function.kind() {
+                "identifier" | "type_identifier" | "simple_identifier" | "field_identifier" => {
+                    Some(function)
+                }
+                "selector_expression" | "field_expression" | "field_access" => {
+                    function.child_by_field_name("field")
+                }
+                "member_expression" => function.child_by_field_name("property"),
+                "navigation_expression" => {
+                    function.named_child(function.named_child_count().saturating_sub(1))
+                }
+                "qualified_identifier" | "scoped_identifier" => {
+                    function.child_by_field_name("name").or_else(|| {
+                        function.named_child(function.named_child_count().saturating_sub(1))
+                    })
+                }
+                _ => None,
+            }
+        }
+        "method_invocation" => node.child_by_field_name("name"),
+        _ => None,
+    }
 }
 
 fn body_node(node: Node) -> Option<Node> {
@@ -325,13 +383,14 @@ pub fn extract_new(
     family: Family,
     root: Node,
     src: &str,
+    with_chunks: bool,
 ) -> (Vec<crate::parse::Symbol>, Vec<crate::imports::Import>) {
     match family {
-        Family::Go => go::extract(root, src),
-        Family::Java => java::extract(root, src),
-        Family::Kotlin => kotlin::extract(root, src),
-        Family::C => c::extract(root, src),
-        Family::Cpp => cpp::extract(root, src),
+        Family::Go => go::extract(root, src, with_chunks),
+        Family::Java => java::extract(root, src, with_chunks),
+        Family::Kotlin => kotlin::extract(root, src, with_chunks),
+        Family::C => c::extract(root, src, with_chunks),
+        Family::Cpp => cpp::extract(root, src, with_chunks),
         _ => (Vec::new(), Vec::new()),
     }
 }

@@ -23,7 +23,12 @@ pub struct Def<'a> {
     pub owner: Option<String>,
 }
 
-pub fn extract(spec: &Spec, root: Node, src: &str) -> (Vec<Symbol>, Vec<Import>) {
+pub fn extract(
+    spec: &Spec,
+    root: Node,
+    src: &str,
+    with_chunks: bool,
+) -> (Vec<Symbol>, Vec<Import>) {
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut stack = vec![(root, String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
@@ -62,7 +67,11 @@ pub fn extract(spec: &Spec, root: Node, src: &str) -> (Vec<Symbol>, Vec<Import>)
                         kind: def.kind.into(),
                         start: node.start_position().row + 1,
                         end: node.end_position().row + 1,
-                        chunks: crate::chunk::split(node, src, docs),
+                        chunks: if with_chunks {
+                            crate::chunk::split(node, src, docs)
+                        } else {
+                            Vec::new()
+                        },
                         calls: BTreeSet::new(),
                         types: BTreeSet::new(),
                         implements: BTreeSet::new(),

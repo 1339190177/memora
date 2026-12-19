@@ -121,6 +121,117 @@ fn rust_fixture_suite_is_exact() -> Result<()> {
     )?;
     assert_exact(&multiline, &[("signature_changed", "function", "greet")]);
 
+    let self_call_to_underscore = diff_sources(
+        &[("app.js", "function f() {\n  return f();\n}\n")],
+        &[("app.js", "function f() {\n  return _();\n}\n")],
+    )?;
+    assert_exact(
+        &self_call_to_underscore,
+        &[("body_changed", "function", "f")],
+    );
+
+    let recursive = diff_sources(
+        &[(
+            "lib.rs",
+            "fn fact(n: u64) -> u64 {\n    if n <= 1 { 1 } else { n * fact(n - 1) }\n}\n",
+        )],
+        &[(
+            "lib.rs",
+            "fn factorial(n: u64) -> u64 {\n    if n <= 1 { 1 } else { n * factorial(n - 1) }\n}\n",
+        )],
+    )?;
+    assert_exact(&recursive, &[("renamed", "function", "factorial")]);
+
+    let same_name_local = diff_sources(
+        &[(
+            "lib.rs",
+            "fn keep() {\n    1;\n}\nfn get() -> i32 {\n    let get = 1;\n    get\n}\n",
+        )],
+        &[(
+            "lib.rs",
+            "fn keep() {\n    1;\n}\nfn set() -> i32 {\n    let set = 1;\n    set\n}\n",
+        )],
+    )?;
+    assert_exact(
+        &same_name_local,
+        &[("removed", "function", "get"), ("added", "function", "set")],
+    );
+
+    let moved_renamed = diff_sources(
+        &[
+            ("a.rs", "fn travel() {\n    1;\n}\n"),
+            ("b.rs", "fn stay() {\n    2;\n}\n"),
+        ],
+        &[
+            ("a.rs", "fn placeholder() {\n    0;\n}\n"),
+            (
+                "b.rs",
+                "fn stay() {\n    2;\n}\nfn journey() {\n    1;\n}\n",
+            ),
+        ],
+    )?;
+    assert_exact(
+        &moved_renamed,
+        &[
+            ("moved", "function", "journey"),
+            ("added", "function", "placeholder"),
+        ],
+    );
+    assert!(
+        moved_renamed
+            .files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| {
+                c.kind == "moved"
+                    && c.old_name.as_deref() == Some("travel")
+                    && c.new_name.as_deref() == Some("journey")
+                    && c.old_path.as_deref() == Some("a.rs")
+                    && c.new_path.as_deref() == Some("b.rs")
+            }),
+        "{moved_renamed:?}"
+    );
+
+    let ambiguous_move = diff_sources(
+        &[
+            ("a.rs", "fn a() {\n    1;\n}\n"),
+            ("b.rs", "fn b() {\n    1;\n}\n"),
+            ("c.rs", "fn stay() {\n    2;\n}\n"),
+        ],
+        &[
+            ("a.rs", "fn gone_a() {\n    0;\n}\n"),
+            ("b.rs", "fn gone_b() {\n    3;\n}\n"),
+            ("c.rs", "fn stay() {\n    2;\n}\nfn c() {\n    1;\n}\n"),
+        ],
+    )?;
+    assert!(
+        ambiguous_move
+            .files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .all(|c| c.kind != "moved"),
+        "ambiguous identical bodies must not invent a move: {ambiguous_move:?}"
+    );
+
+    let duplicate_methods = diff_sources(
+        &[(
+            "lib.rs",
+            "trait T {\n    fn f(&self);\n}\nstruct S;\nimpl S {\n    fn f(&self) {}\n}\n",
+        )],
+        &[(
+            "lib.rs",
+            "trait T {\n    fn f(&self, n: i32);\n}\nstruct S;\nimpl S {\n    fn f(&self, n: i32) {}\n}\n",
+        )],
+    )?;
+    assert_exact(
+        &duplicate_methods,
+        &[
+            ("signature_changed", "function", "T::f"),
+            ("signature_changed", "function", "S::f"),
+            ("body_changed", "interface", "T"),
+        ],
+    );
+
     let literal = diff_sources(
         &[("lib.rs", "fn greet() {\n    let _ = \"a b\";\n}\n")],
         &[("lib.rs", "fn greet() {\n    let _ = \"a  b\";\n}\n")],
@@ -134,7 +245,7 @@ fn rust_fixture_suite_is_exact() -> Result<()> {
     assert_exact(
         &trait_sig,
         &[
-            ("signature_changed", "function", "f"),
+            ("signature_changed", "function", "T::f"),
             ("body_changed", "interface", "T"),
         ],
     );
@@ -228,7 +339,7 @@ fn typescript_and_javascript_fixture_suite_is_exact() -> Result<()> {
     assert_exact(
         &method,
         &[
-            ("signature_changed", "function", "greet"),
+            ("signature_changed", "function", "Api.greet"),
             ("body_changed", "interface", "Api"),
         ],
     );
