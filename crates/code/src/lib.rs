@@ -574,7 +574,7 @@ impl<'a> CodeIndex<'a> {
                     .prepare_cached("INSERT INTO code_names3(rowid,qualified) VALUES(?,?)")?
                     .execute(params![id, sym.qualified])?;
             }
-            for site in sym.calls {
+            for site in &sym.calls {
                 self.db
                     .prepare_cached(
                         "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type) VALUES(?,?,?,?,?,?,?) ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
@@ -589,13 +589,7 @@ impl<'a> CodeIndex<'a> {
                         site.inferred_type
                     ])?;
             }
-            for (kind, sites) in [
-                ("USES_TYPE", &sym.types),
-                ("IMPLEMENTS", &sym.implements),
-                ("READS_FIELD", &sym.fields),
-                ("WRITES_FIELD", &sym.writes),
-                ("TESTS", &sym.tests),
-            ] {
+            for (kind, sites) in parse::relation_sites(&sym) {
                 for site in sites {
                     self.db
                         .prepare_cached(

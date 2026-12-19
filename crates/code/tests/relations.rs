@@ -121,10 +121,20 @@ fn neighbors_accept_every_persisted_relation() -> Result<()> {
     let index = CodeIndex::new(&db, root.to_str().unwrap());
     for relation in [
         "CALLS",
+        "CONSTRUCTS",
+        "ASYNC_CALLS",
         "IMPORTS",
         "USES_TYPE",
+        "PARAM_TYPE",
+        "RETURNS_TYPE",
         "IMPLEMENTS",
+        "EXTENDS",
+        "INHERITS",
+        "OVERRIDES",
         "READS_FIELD",
+        "WRITES_FIELD",
+        "ACCESSES",
+        "DATA_FLOWS",
         "TESTS",
         "ALL",
     ] {
@@ -334,5 +344,86 @@ fn test_hold() { hold(Vec::new()); }
         )?;
         assert_eq!(is_test, 0, "{name} misclassified as a test");
     }
+    Ok(())
+}
+
+#[test]
+fn emits_construct_async_type_inheritance_access_and_override_edges() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "service.ts",
+        r#"
+interface Input { value: string }
+class Output { value = "" }
+class Base {
+    run(value: Input): Output { return new Output(); }
+}
+class Child extends Base {
+    async run(value: Input): Promise<Output> {
+        const result = new Output();
+        await load(result);
+        result.value = value.value;
+        return result;
+    }
+}
+function caller(value: Input): Output {
+    const child = new Child();
+    return child.run(value);
+}
+async function load(value: Output): Promise<Output> { return value; }
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for kind in [
+        "CONSTRUCTS",
+        "ASYNC_CALLS",
+        "PARAM_TYPE",
+        "RETURNS_TYPE",
+        "EXTENDS",
+        "OVERRIDES",
+        "ACCESSES",
+        "DATA_FLOWS",
+    ] {
+        assert!(count_kind(&db, kind) >= 1, "{kind} edge missing");
+    }
+    let snapshot = index.snapshot_ndjson()?;
+    for kind in [
+        "CONSTRUCTS",
+        "ASYNC_CALLS",
+        "PARAM_TYPE",
+        "RETURNS_TYPE",
+        "EXTENDS",
+        "OVERRIDES",
+        "ACCESSES",
+        "DATA_FLOWS",
+    ] {
+        assert!(snapshot.contains(kind), "{kind} absent from snapshot");
+    }
+    let revision = memora_code::RevisionGraph::from_sources(
+        "test-revision",
+        &[(
+            "service.ts",
+            r#"
+interface Input { value: string }
+class Output {}
+class Base {
+    run(value: Input): Output { return new Output(); }
+}
+class Child extends Base {
+    run(value: Input): Output { return new Output(); }
+}
+"#,
+        )],
+    )?;
+    assert!(
+        revision
+            .relations
+            .iter()
+            .any(|relation| relation.kind == "OVERRIDES"),
+        "committed revision graph omitted OVERRIDES: {:?}",
+        revision.relations
+    );
     Ok(())
 }

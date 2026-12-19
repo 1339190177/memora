@@ -299,13 +299,7 @@ impl RevisionGraph {
                     call_receiver: call.receiver.clone(),
                 });
             }
-            for (kind, sites) in [
-                ("USES_TYPE", &symbol.types),
-                ("IMPLEMENTS", &symbol.implements),
-                ("READS_FIELD", &symbol.fields),
-                ("WRITES_FIELD", &symbol.writes),
-                ("TESTS", &symbol.tests),
-            ] {
+            for (kind, sites) in parse::relation_sites(symbol) {
                 for site in sites {
                     self.relations.push(RevRelation {
                         from_id: id.clone(),
@@ -454,13 +448,7 @@ impl RevisionGraph {
                         site.inferred_type
                     ])?;
                 }
-                for (kind, sites) in [
-                    ("USES_TYPE", &symbol.types),
-                    ("IMPLEMENTS", &symbol.implements),
-                    ("READS_FIELD", &symbol.fields),
-                    ("WRITES_FIELD", &symbol.writes),
-                    ("TESTS", &symbol.tests),
-                ] {
+                for (kind, sites) in parse::relation_sites(symbol) {
                     for site in sites {
                         db.prepare_cached(
                             "INSERT INTO code_rel(src,kind,name,receiver,line) VALUES(?,?,?,?,?)
@@ -510,7 +498,19 @@ impl RevisionGraph {
         for relation in &mut self.relations {
             if !matches!(
                 relation.kind.as_str(),
-                "USES_TYPE" | "IMPLEMENTS" | "READS_FIELD" | "WRITES_FIELD" | "TESTS"
+                "USES_TYPE"
+                    | "PARAM_TYPE"
+                    | "RETURNS_TYPE"
+                    | "IMPLEMENTS"
+                    | "EXTENDS"
+                    | "INHERITS"
+                    | "READS_FIELD"
+                    | "WRITES_FIELD"
+                    | "ACCESSES"
+                    | "CONSTRUCTS"
+                    | "ASYNC_CALLS"
+                    | "DATA_FLOWS"
+                    | "TESTS"
             ) {
                 continue;
             }
@@ -532,6 +532,34 @@ impl RevisionGraph {
                     Some(relation.confidence),
                 );
             }
+        }
+        let mut overrides = db.prepare(
+            "SELECT s.stable_id,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
+             FROM code_rel c
+             JOIN code_symbol s ON s.id=c.src
+             JOIN code_symbol t ON t.id=c.target
+             WHERE c.kind='OVERRIDES'",
+        )?;
+        let mut override_rows = overrides.query([])?;
+        while let Some(row) = override_rows.next()? {
+            let Some(target) = row.get::<_, Option<String>>(4)? else {
+                continue;
+            };
+            let resolution = row
+                .get::<_, Option<String>>(5)?
+                .unwrap_or_else(|| "derived".into());
+            let confidence = row.get::<_, Option<f64>>(6)?.unwrap_or(0.85);
+            self.relations.push(RevRelation {
+                from_id: row.get(0)?,
+                to_id: target,
+                kind: "OVERRIDES".into(),
+                line: row.get::<_, i64>(1)? as usize,
+                resolution: resolution.clone(),
+                confidence,
+                provenance: provenance::from_resolution(Some(&resolution), Some(confidence)),
+                call_name: row.get(2)?,
+                call_receiver: row.get(3)?,
+            });
         }
         let mut resolved = BTreeMap::new();
         let mut stmt = db.prepare(
