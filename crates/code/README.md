@@ -84,6 +84,8 @@ flowchart TB
 
 交互式 `def`、`explain`、`neighbors` 和 `impact` 支持 `--head <revision>`。这条路径直接读取 `RevisionGraph`，不会刷新或读取工作树索引，结果包含 `view: "committed_tree"` 和解析后的完整提交 SHA。未传 `--head` 时结果标记为 `working_tree`。
 
+`snapshot`、`symbols` 和 `edges` 支持 `--profile full|fast|syntax-only`。输出 header 和 summary 会声明 `profile`、`profile_limits`、`relation_set` 与 `skipped_relation_families`。`full` 保留全部已实现关系，`fast` 保留高精度调用和边界/资源关系，`syntax-only` 只保留文件与符号清单。
+
 详见[宿主架构](../../docs/architecture.md)和[分阶段实测](../../eval/indexing/scheduling.md)。
 
 各方案的实测收益、退化与选择依据见 [Pero 索引与检索算法复盘](../../docs/pero-indexing-retrospective.md)。

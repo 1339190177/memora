@@ -9,8 +9,8 @@ use anyhow::{Result, ensure};
 pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
 pub use memora_code::{
     Capabilities, ChangeSet, CommitInfo, DefResult, ExplainResult, FileChecks, HealthReport, Hit,
-    ImpactReport, Location, NeighborResult, Report, Results as CodeResults, SymbolCard,
-    TrackedTree,
+    ImpactReport, IndexProfile, Location, NeighborResult, Report, Results as CodeResults,
+    SymbolCard, TrackedTree,
 };
 use memora_code::{CodeIndex, Hint, Results};
 use serde::Serialize;
@@ -115,14 +115,41 @@ impl ContextEngine<'_> {
     pub fn code_snapshot(&self) -> Result<String> {
         self.code_index().snapshot_ndjson()
     }
+    pub fn code_snapshot_profile(&self, profile: IndexProfile) -> Result<String> {
+        self.code_index().snapshot_ndjson_profile(profile)
+    }
     pub fn code_snapshot_head(&self, revision: &str) -> Result<String> {
         self.code_index().snapshot_revision_ndjson(revision)
+    }
+    pub fn code_snapshot_head_profile(
+        &self,
+        revision: &str,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        self.code_index()
+            .snapshot_revision_ndjson_profile(revision, profile)
     }
     pub fn code_symbols(&self, file: Option<&str>) -> Result<String> {
         self.code_index().symbols_ndjson(file)
     }
+    pub fn code_symbols_profile(
+        &self,
+        file: Option<&str>,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        self.code_index().symbols_ndjson_profile(file, profile)
+    }
     pub fn code_symbols_head(&self, revision: &str, file: Option<&str>) -> Result<String> {
         self.code_index().symbols_revision_ndjson(revision, file)
+    }
+    pub fn code_symbols_head_profile(
+        &self,
+        revision: &str,
+        file: Option<&str>,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        self.code_index()
+            .symbols_revision_ndjson_profile(revision, file, profile)
     }
     pub fn code_edges(
         &self,
@@ -131,6 +158,16 @@ impl ContextEngine<'_> {
         relation: Option<&str>,
     ) -> Result<String> {
         self.code_index().edges_ndjson(from, to, relation)
+    }
+    pub fn code_edges_profile(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        self.code_index()
+            .edges_ndjson_profile(from, to, relation, profile)
     }
     pub fn code_edges_head(
         &self,
@@ -141,6 +178,17 @@ impl ContextEngine<'_> {
     ) -> Result<String> {
         self.code_index()
             .edges_revision_ndjson(revision, from, to, relation)
+    }
+    pub fn code_edges_head_profile(
+        &self,
+        revision: &str,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        self.code_index()
+            .edges_revision_ndjson_profile(revision, from, to, relation, profile)
     }
     pub fn code_health(&self) -> Result<HealthReport> {
         self.code_index().health()
