@@ -78,7 +78,7 @@ flowchart TD
 | L1 | [memora-handoff](../crates/handoff/src/lib.rs) | 结构化 session handoff、portable envelope、Git ref 传输与工作区新鲜度检查 | `HandoffStore` |
 | L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；`workbench` 特性下的 sync、indexing、模型进程、ACP 会话、connect 与命令分发 | `MemoraService`、`Workbench` |
 | L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
-| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`session_handoff.*`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` |
+| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`session_handoff.*`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
 | L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
 | L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，进程内调用 `MemoraService` 与 `WorkbenchHandle` | `desktop/src/studio/client.rs` |
 
@@ -105,7 +105,7 @@ flowchart TD
 
 ### 代码图查询、语义 diff 与影响分析
 
-`memora-code` 在现有 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot`，原有 `memora code <query>` 检索保持不变。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff` 和 `code.snapshot`，不重复注册 `code.search`。
+`memora-code` 在现有 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities`，原有 `memora code <query>` 检索保持不变。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff`、`code.snapshot`、`code.symbols`、`code.edges`、`code.health` 和 `code.capabilities`，不重复注册 `code.search`。
 
 稳定 ID 采用 `compound-v1`，由路径、种类和限定名构成，行号不参与。语义 diff 识别 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。关系和变更带有 `extracted`、`inferred` 或 `ambiguous` 来源以及置信度。`dependents_count` 来自已解析的调用图，不是词法扫描。风险分为 `high`、`medium`、`low`，并列出可解释因素。评测入口是 `python3 scripts/eval_graph.py`。
 

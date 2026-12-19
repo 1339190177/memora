@@ -53,6 +53,18 @@ struct DiffQuery {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SymbolsQuery {
+    file: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EdgesQuery {
+    from: Option<String>,
+    to: Option<String>,
+    relation: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Recall {
     task: String,
     budget: Option<usize>,
@@ -316,6 +328,42 @@ impl Server {
     fn code_snapshot(&self) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
         self.call(|db| db.code_snapshot())
+    }
+
+    #[tool(
+        name = "code.symbols",
+        description = "Export working-tree symbol records as NDJSON."
+    )]
+    fn code_symbols(&self, Parameters(p): Parameters<SymbolsQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_symbols(p.file.as_deref()))
+    }
+
+    #[tool(
+        name = "code.edges",
+        description = "Export working-tree relation records as NDJSON, optionally filtered by from, to, or relation."
+    )]
+    fn code_edges(&self, Parameters(p): Parameters<EdgesQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_edges(p.from.as_deref(), p.to.as_deref(), p.relation.as_deref()))
+    }
+
+    #[tool(
+        name = "code.health",
+        description = "Report working-tree index coverage, unresolved calls, and parse-cache size."
+    )]
+    fn code_health(&self) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_health())
+    }
+
+    #[tool(
+        name = "code.capabilities",
+        description = "Report supported languages, relation types, change types, and graph features."
+    )]
+    fn code_capabilities(&self) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| Ok(db.code_capabilities()))
     }
 
     #[tool(
@@ -588,6 +636,10 @@ async fn serve_async(service: MemoraService, actor: String, enable_code: bool) -
             "code.commit",
             "code.diff",
             "code.snapshot",
+            "code.symbols",
+            "code.edges",
+            "code.health",
+            "code.capabilities",
         ] {
             tool_router.remove_route(name);
         }

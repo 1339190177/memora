@@ -125,6 +125,24 @@ enum CodeGraph {
     },
     /// Export the working-tree graph as NDJSON.
     Snapshot,
+    /// Export symbol records as NDJSON.
+    Symbols {
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Export relation records as NDJSON.
+    Edges {
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        relation: Option<String>,
+    },
+    /// Report working-tree index coverage.
+    Health,
+    /// Report supported languages, relations, and graph features.
+    Capabilities,
 }
 
 #[derive(Subcommand)]
@@ -159,7 +177,7 @@ enum Command {
         path: String,
     },
     /// Find definitions, call sites and optional local conversation evidence.
-    /// Graph verbs live under the same command: `memora code def|explain|neighbors|impact|commit|diff|snapshot`.
+    /// Graph verbs live under the same command: `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities`.
     Code {
         query: Option<String>,
         #[arg(long, default_value_t = 8)]
@@ -508,6 +526,23 @@ fn main() -> Result<()> {
                         print!("{}", service.code_snapshot()?);
                         Ok(())
                     }
+                    CodeGraph::Symbols { file } => {
+                        print!("{}", service.code_symbols(file.as_deref())?);
+                        Ok(())
+                    }
+                    CodeGraph::Edges { from, to, relation } => {
+                        print!(
+                            "{}",
+                            service.code_edges(
+                                from.as_deref(),
+                                to.as_deref(),
+                                relation.as_deref()
+                            )?
+                        );
+                        Ok(())
+                    }
+                    CodeGraph::Health => output(service.code_health()?),
+                    CodeGraph::Capabilities => output(service.code_capabilities()),
                 };
             }
             let query = query.context("provide a search query or a graph subcommand")?;
