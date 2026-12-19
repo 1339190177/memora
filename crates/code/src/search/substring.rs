@@ -49,20 +49,42 @@ impl CodeIndex<'_> {
             return Ok(());
         }
         let mut docs = self.db.prepare(
-            "SELECT f.id,p.postings FROM code_file f CROSS JOIN code_blob_ref r ON r.file=f.id
-            CROSS JOIN code_positions p ON p.blob=r.blob WHERE f.project=? ORDER BY f.path",
+            "SELECT f.id,r.blob,p.postings FROM code_file f CROSS JOIN code_blob_ref r ON r.file=f.id
+            LEFT JOIN code_positions p ON p.blob=r.blob WHERE f.project=? ORDER BY f.path",
         )?;
+        let mut segments = if key.len() >= 8
+            && self
+                .db
+                .prepare_cached("SELECT 1 FROM sqlite_master WHERE name='code_trigram_ref'")?
+                .exists([])?
+        {
+            Some(self.db.prepare(
+                "SELECT r.base,t.postings FROM code_trigram_ref r JOIN code_trigram t ON t.id=r.segment WHERE r.blob=?")?)
+        } else {
+            None
+        };
         let mut passages=self.db.prepare("SELECT c.symbol,c.id,c.body FROM code_symbol s CROSS JOIN code_chunk c ON c.symbol=s.id
              WHERE s.file=? ORDER BY s.id,c.id")?;
         let mut files = docs.query([self.project])?;
         let mut count = 0;
         while let Some(file) = files.next()? {
             let short = key.len() < 8;
-            let candidates = if short {
-                Default::default()
-            } else {
-                crate::trigram::candidates(file.get_ref(1)?.as_blob()?, key)
-            };
+            let mut candidates = Default::default();
+            if !short {
+                if let Some(old) = file.get_ref(2)?.as_blob_or_null()? {
+                    candidates = crate::trigram::legacy(old, key);
+                } else if let Some(stmt) = segments.as_mut() {
+                    let mut blocks = stmt.query([file.get::<_, i64>(1)?])?;
+                    while let Some(row) = blocks.next()? {
+                        crate::trigram::append(
+                            &mut candidates,
+                            row.get::<_, u32>(0)? as usize,
+                            row.get_ref(1)?.as_blob()?,
+                            key,
+                        );
+                    }
+                }
+            }
             if !short && candidates.is_empty() {
                 continue;
             }

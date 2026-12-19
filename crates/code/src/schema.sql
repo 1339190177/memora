@@ -126,6 +126,14 @@ CREATE INDEX IF NOT EXISTS code_blob_users ON code_blob_ref(blob);
 -- text and allows an exact substring check against the original row.
 CREATE VIRTUAL TABLE IF NOT EXISTS code_names3 USING fts5(
  qualified,content='',contentless_delete=1,tokenize='trigram',detail=full);
+-- Legacy blobs remain readable until each project refreshes.
+CREATE TABLE IF NOT EXISTS code_trigram(
+ id INTEGER PRIMARY KEY, key BLOB UNIQUE NOT NULL, postings BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS code_trigram_ref(
+ blob INTEGER NOT NULL REFERENCES code_blob ON DELETE CASCADE,
+ base INTEGER NOT NULL, segment INTEGER NOT NULL REFERENCES code_trigram,
+ PRIMARY KEY(blob,base)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS code_trigram_users ON code_trigram_ref(segment);
 CREATE TABLE IF NOT EXISTS code_positions(
  blob INTEGER PRIMARY KEY REFERENCES code_blob ON DELETE CASCADE, postings BLOB NOT NULL);
 

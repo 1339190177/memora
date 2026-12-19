@@ -87,3 +87,46 @@ fn linked_documents_survive_donor_changes_until_last_projection_is_deleted() -> 
     b.refresh()?;
     check(0)
 }
+
+#[test]
+fn edit_reuses_unchanged_trigram_segments_and_collects_orphans() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let src = (0..200)
+        .map(|i| format!("fn part{i}() {{ let s = \"bodyNeedle{i}\"; }}\n"))
+        .collect::<String>();
+    let path = root.join("many.rs");
+    fs::write(&path, &src)?;
+    for args in [["init", "-q"], ["add", "many.rs"]] {
+        assert!(
+            Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    db.execute_batch("CREATE TEMP TABLE previous AS SELECT id,key FROM code_trigram")?;
+    fs::write(&path, src.replace("bodyNeedle0", "updatedWord"))?;
+    index.refresh()?;
+    let reused: i64 = db.query_row(
+        "SELECT count(*) FROM code_trigram JOIN previous USING(id,key)",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(reused >= 2);
+    assert!(!db.prepare("SELECT 1 FROM code_trigram t WHERE NOT EXISTS(SELECT 1 FROM code_trigram_ref WHERE segment=t.id)")?.exists([])?);
+    for (key, name) in [("odyNeedle199", "part199"), ("pdatedWor", "part0")] {
+        assert!(
+            index
+                .search(&format!("\"{key}\""), 12, false, &[])?
+                .hits
+                .iter()
+                .any(|hit| hit.location.name == name)
+        );
+    }
+    Ok(())
+}

@@ -283,6 +283,8 @@ impl<'a> CodeIndex<'a> {
         timer.lap("refresh.files", total);
         if report.updated > 0 || report.removed > 0 {
             tx.execute("DELETE FROM code_blob WHERE NOT EXISTS (SELECT 1 FROM code_blob_ref WHERE blob=code_blob.id)",[])?;
+            // Collect only after the new blobs have linked unchanged segments.
+            tx.execute("DELETE FROM code_trigram WHERE NOT EXISTS (SELECT 1 FROM code_trigram_ref WHERE segment=code_trigram.id)",[])?;
             let mut paths = resolve::PathDeps::default();
             for (manifest, src) in tree::cargo_manifests(root)? {
                 paths.collect(&manifest, &src);
