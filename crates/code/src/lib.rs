@@ -262,7 +262,22 @@ impl<'a> CodeIndex<'a> {
         &self,
         tree: &TrackedTree,
         checks: Option<&mut FileChecks>,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<Report> {
+        self.refresh_inner(tree, checks, progress, false)
+    }
+
+    /// Explicit maintenance also compacts existing and shared FTS indexes.
+    pub fn refresh_and_optimize(&self) -> Result<Report> {
+        self.refresh_inner(&TrackedTree::read(self.project)?, None, |_, _| Ok(()), true)
+    }
+
+    fn refresh_inner(
+        &self,
+        tree: &TrackedTree,
+        checks: Option<&mut FileChecks>,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
+        optimize: bool,
     ) -> Result<Report> {
         let mut timer = IndexTimer::start();
         let root = Path::new(self.project);
@@ -466,6 +481,25 @@ impl<'a> CodeIndex<'a> {
         )? as usize;
         progress(total, total)?;
         timer.lap("refresh.count", report.symbols);
+        // A parser upgrade replaces the old postings with deletes + inserts.
+        // Merge once at the end, never on ordinary saves or watcher polls.
+        // FTS tables span projects, so shared databases require explicit opt-in.
+        let bulk_reparse = report.updated > 32
+            && previous.len() > 32
+            && previous.values().filter(|digest| digest.is_empty()).count() > previous.len() / 2;
+        if optimize
+            || (bulk_reparse
+                && !tx
+                    .prepare("SELECT 1 FROM code_file WHERE project<>? LIMIT 1")?
+                    .exists([self.project])?)
+        {
+            tx.execute_batch(
+                "INSERT INTO code_terms(code_terms) VALUES('optimize');
+                 INSERT INTO code_passages(code_passages) VALUES('optimize');",
+            )?;
+            timer.lap("refresh.fts_optimize", report.chunks);
+            progress(total, total)?;
+        }
         tx.commit()?;
         if let Some(checks) = checks {
             *checks = FileChecks::record(tree, &hashes);

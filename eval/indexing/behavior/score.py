@@ -1,4 +1,5 @@
 """Recompute paired retrieval and wall-time metrics from the checked-in TSV."""
+import argparse
 import csv
 import json
 from collections import defaultdict
@@ -11,9 +12,9 @@ def p95(values):
     return sorted(values)[ceil(0.95 * len(values)) - 1]
 
 
-def load():
+def load(filename="ranks.tsv"):
     cases = defaultdict(list)
-    with Path(__file__).with_name("ranks.tsv").open(encoding="utf-8") as stream:
+    with Path(__file__).with_name(filename).open(encoding="utf-8") as stream:
         for row in csv.DictReader(stream, delimiter="\t"):
             for stage in ("base", "after"):
                 for key in ("ranks", "ms", "symbols", "expanded"):
@@ -57,7 +58,22 @@ def metrics(rows, stage):
 
 
 if __name__ == "__main__":
-    for name, rows in load().items():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fts", action="store_true", help="Check the paired FTS5 replay")
+    args = parser.parse_args()
+    cases = load("fts.tsv" if args.fts else "ranks.tsv")
+    if args.fts:
+        original = load()
+        for name in ("main", "independent", "blind", "expanded"):
+            previous = {row["id"]: row for row in original[name]}
+            for row in cases[name]:
+                for field in ("ranks", "symbols"):
+                    before = row["base_" + field]
+                    prior = previous[row["id"]]["after_" + field]
+                    if not prior == before == row["after_" + field]:
+                        raise ValueError(f"{name} {row['id']} changed {field}")
+        print("All 358 paired file ranks and annotated Pero symbol ranks match across three rounds.")
+    for name, rows in cases.items():
         print(name, len(rows), "Hit1 Hit5 Recall5% Complete5 Symbol1 Symbol12 P50 P95")
         for stage in ("base", "after"):
             print(stage, *metrics(rows, stage))

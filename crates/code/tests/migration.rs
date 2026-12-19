@@ -89,3 +89,68 @@ fn behavior_is_scoped_to_the_function_and_follows_refresh() -> Result<()> {
     assert_eq!(summary()?, initial);
     Ok(())
 }
+
+#[test]
+fn compact_fts_after_parser_upgrade_and_on_explicit_request() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    for i in 0..40 {
+        fs::write(
+            root.join(format!("task{i}.rs")),
+            format!("fn task_{i}() {{ validate_input(); }}"),
+        )?;
+    }
+    git(&root, &["add", "."]);
+    let db = rusqlite::Connection::open_in_memory()?;
+    let index = memora_code::CodeIndex::new(&db, root.to_str().unwrap());
+    let segments = || {
+        db.query_row(
+            "SELECT (SELECT count(DISTINCT segid) FROM code_terms_idx),
+                (SELECT count(DISTINCT segid) FROM code_passages_idx)",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+    };
+    let hits = || -> Result<Vec<_>> {
+        Ok(index
+            .search("validate input", 12, false, &[])?
+            .hits
+            .into_iter()
+            .map(|hit| (hit.location.path, hit.lexical_rank))
+            .collect())
+    };
+    index.refresh()?;
+    for i in 0..3 {
+        fs::write(
+            root.join(format!("task{i}.rs")),
+            format!("fn task_{i}() {{ validate_input(); save(); }}"),
+        )?;
+        assert_eq!(index.refresh()?.updated, 1);
+    }
+    let fragmented = segments()?;
+    assert!(fragmented.0 > 1 && fragmented.1 > 1);
+    assert_eq!(index.refresh()?.updated, 0);
+    assert_eq!(segments()?, fragmented);
+    let expected = hits()?;
+    assert!(!expected.is_empty());
+    assert_eq!(index.refresh_and_optimize()?.updated, 0);
+    assert_eq!(segments()?, (1, 1));
+    assert_eq!(hits()?, expected);
+    db.execute("UPDATE code_blob SET version=x'00'", [])?;
+    assert_eq!(index.refresh()?.updated, 40);
+    assert_eq!(segments()?, (1, 1));
+
+    // A parser change in one project must not compact a shared database.
+    db.execute(
+        "INSERT INTO code_file(project,path,digest) VALUES('other','other.rs','v1')",
+        [],
+    )?;
+    db.execute("UPDATE code_blob SET version=x'01'", [])?;
+    assert_eq!(index.refresh()?.updated, 40);
+    let shared = segments()?;
+    assert!(shared.0 > 1 && shared.1 > 1);
+    index.refresh_and_optimize()?;
+    assert_eq!(segments()?, (1, 1));
+    Ok(())
+}
