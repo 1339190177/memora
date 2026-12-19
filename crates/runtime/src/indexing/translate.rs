@@ -9,6 +9,11 @@ use std::{
 };
 
 const BUDGET: Duration = Duration::from_millis(300);
+/// Skip English retrieval when the remaining adoption budget cannot cover a
+/// typical lexical pass. Completed translations and finished expansions are
+/// never discarded solely because the wall clock crossed the original budget.
+const EXPAND_FLOOR: Duration = Duration::from_millis(25);
+
 struct Task {
     text: String,
     until: Instant,
@@ -23,6 +28,22 @@ pub(crate) struct Translator {
     tx: SyncSender<Task>,
     next: u64,
     pending: Option<(i64, u64, Ticket, CodeResults, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExpandPlan {
+    Run,
+    SkipBudget,
+    SkipLate,
+}
+
+pub(crate) fn plan(now: Instant, until: Instant) -> ExpandPlan {
+    match until.checked_duration_since(now) {
+        Some(left) if left >= EXPAND_FLOOR => ExpandPlan::Run,
+        Some(left) if left.is_zero() => ExpandPlan::SkipLate,
+        Some(_) => ExpandPlan::SkipBudget,
+        None => ExpandPlan::SkipLate,
+    }
 }
 
 impl Drop for Translator {
@@ -156,13 +177,14 @@ impl Translator {
         Some((Self::receive(ticket)?, first, limit, until))
     }
     pub(crate) fn receive(ticket: Ticket) -> Option<String> {
-        let left = ticket.until.checked_duration_since(Instant::now())?;
-        // Leave room for the independent lexical pass and visibility check.
-        let text = ticket
-            .message
-            .recv_timeout(left.saturating_sub(Duration::from_millis(80)))
-            .ok()?;
+        let mut timer = memora_context::code::IndexTimer::start();
+        let text = match ticket.until.checked_duration_since(Instant::now()) {
+            Some(left) if !left.is_zero() => ticket.message.recv_timeout(left).ok()?,
+            _ => ticket.message.try_recv().ok()?,
+        };
+        timer.lap("query.expand.translate", text.len());
         if text.trim().is_empty() || text.len() > 1024 || memora_memory::sensitive(&text) {
+            timer.record("query.expand.skip", "invalid", 1, 0);
             return None;
         }
         Some(text)
@@ -183,5 +205,54 @@ impl CliTranslation {
     pub fn finish(self) -> Option<String> {
         let Self(_worker, ticket) = self;
         Translator::receive(ticket)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn remaining_budget_starts_expansion_only_when_a_lexical_pass_can_finish() {
+        let start = Instant::now();
+        let until = start + BUDGET;
+        assert_eq!(plan(start, until), ExpandPlan::Run);
+        assert_eq!(
+            plan(until - Duration::from_millis(25), until),
+            ExpandPlan::Run
+        );
+        assert_eq!(
+            plan(until - Duration::from_millis(24), until),
+            ExpandPlan::SkipBudget
+        );
+        assert_eq!(plan(until, until), ExpandPlan::SkipLate);
+        assert_eq!(
+            plan(until + Duration::from_millis(1), until),
+            ExpandPlan::SkipLate
+        );
+    }
+
+    #[test]
+    fn ready_translation_is_kept_after_the_deadline() {
+        let (reply, message) = mpsc::channel();
+        reply.send("open file".into()).unwrap();
+        let ticket = Ticket {
+            until: Instant::now() - Duration::from_millis(5),
+            message,
+        };
+        assert_eq!(Translator::receive(ticket).as_deref(), Some("open file"));
+    }
+
+    #[test]
+    fn missing_translation_does_not_wait_past_the_deadline() {
+        let (_reply, message) = mpsc::channel::<String>();
+        let ticket = Ticket {
+            until: Instant::now() - Duration::from_millis(1),
+            message,
+        };
+        let start = Instant::now();
+        assert!(Translator::receive(ticket).is_none());
+        assert!(start.elapsed() < Duration::from_millis(50));
     }
 }

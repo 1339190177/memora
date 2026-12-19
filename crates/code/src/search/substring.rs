@@ -24,13 +24,8 @@ impl CodeIndex<'_> {
         }
         let phrase = format!("\"{}\"", key.replace('"', "\"\""));
         let args = params![phrase, key, self.project];
-        let mut names = self.db.prepare(&format!(
-            "SELECT s.id,s.name FROM code_names3 g CROSS JOIN code_symbol s ON {}=+g.rowid
-            CROSS JOIN code_file f ON f.id=s.file
-            WHERE code_names3 MATCH ?1 AND instr(lower(s.qualified),lower(?2))>0
-            AND f.project=?3 ORDER BY length(s.qualified),s.id LIMIT 96",
-            self.fts_keys()?.0
-        ))?;
+        let lookup = self.lookup()?;
+        let mut names = self.db.prepare_cached(self.name_sql(lookup))?;
         let mut rows = names.query(args)?;
         let mut count = 0;
         while let Some(r) = rows.next()? {

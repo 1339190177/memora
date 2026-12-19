@@ -17,6 +17,16 @@ enum Kind {
     Body,
 }
 
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Brief => "brief",
+            Self::Module => "module",
+            Self::Body => "body",
+        }
+    }
+}
+
 struct Work {
     priority: Priority,
     kind: Kind,
@@ -41,6 +51,37 @@ impl Batch {
     pub fn priority(&self) -> Priority {
         self.0[0].work.priority
     }
+    pub fn kind(&self) -> &'static str {
+        self.0[0].work.kind.label()
+    }
+    pub fn bytes(&self) -> usize {
+        self.0.iter().map(|i| i.text.len()).sum()
+    }
+    pub fn tokens(&self) -> usize {
+        self.0.iter().map(|i| tokens(&i.text)).sum()
+    }
+    pub fn copies(&self) -> usize {
+        self.0.iter().map(|i| i.work.copies).sum()
+    }
+}
+
+fn tokens(text: &str) -> usize {
+    let mut n = 0;
+    let mut in_word = false;
+    for c in text.chars() {
+        if ('\u{3400}'..='\u{9fff}').contains(&c) {
+            n += 1;
+            in_word = false;
+        } else if c.is_alphanumeric() || c == '_' {
+            if !in_word {
+                n += 1;
+                in_word = true;
+            }
+        } else {
+            in_word = false;
+        }
+    }
+    n
 }
 
 pub struct AutoQueue<'a> {
@@ -238,25 +279,76 @@ impl AutoQueue<'_> {
         if helper && matches!(priority, Priority::Demand | Priority::Changed) {
             return Ok(None);
         }
+        let limit = limit.clamp(1, 32);
         let mut items = Vec::new();
         let mut size = 0;
-        while let Some(w) = pending.front() {
-            if w.priority != priority || items.len() >= limit.clamp(1, 32) {
-                break;
+        // Interactive edits keep arrival order. Other priorities pack a short
+        // window so one long summary cannot stall later short inputs.
+        let pack = !matches!(priority, Priority::Demand | Priority::Changed);
+        if pack {
+            let mut window = Vec::new();
+            while window.len() < 64 {
+                match pending.front() {
+                    Some(w) if w.priority == priority => window.push(pending.pop_front().unwrap()),
+                    _ => break,
+                }
             }
-            let text = w.kind.input(self.db, self.project, w.row)?;
-            if (size + text.len() > bytes && !items.is_empty()) || (helper && text.len() > 1024) {
-                break;
+            let mut deferred = VecDeque::new();
+            for w in window {
+                if items.len() >= limit {
+                    deferred.push_back(w);
+                    continue;
+                }
+                let text = w.kind.input(self.db, self.project, w.row)?;
+                if helper && text.len() > 1024 {
+                    deferred.push_back(w);
+                    continue;
+                }
+                if size + text.len() > bytes && !items.is_empty() {
+                    deferred.push_back(w);
+                    continue;
+                }
+                size += text.len();
+                items.push(Item {
+                    key: w.kind.key(&ns, &text),
+                    text,
+                    work: w,
+                });
             }
-            size += text.len();
-            items.push(Item {
-                key: w.kind.key(&ns, &text),
-                text,
-                work: pending.pop_front().unwrap(),
-            });
+            for w in deferred.into_iter().rev() {
+                pending.push_front(w);
+            }
+        } else {
+            while let Some(w) = pending.front() {
+                if w.priority != priority || items.len() >= limit {
+                    break;
+                }
+                let text = w.kind.input(self.db, self.project, w.row)?;
+                if (size + text.len() > bytes && !items.is_empty()) || (helper && text.len() > 1024)
+                {
+                    break;
+                }
+                size += text.len();
+                items.push(Item {
+                    key: w.kind.key(&ns, &text),
+                    text,
+                    work: pending.pop_front().unwrap(),
+                });
+            }
         }
-        timer.lap("batch.prepare", items.len());
-        Ok((!items.is_empty()).then_some(Batch(items)))
+        if let Some(batch) = (!items.is_empty()).then_some(Batch(items)) {
+            timer.record(
+                "batch.prepare",
+                batch.kind(),
+                batch.texts().len(),
+                batch.bytes(),
+            );
+            timer.record("batch.tokens", batch.kind(), batch.tokens(), batch.copies());
+            Ok(Some(batch))
+        } else {
+            timer.lap("batch.prepare", 0);
+            Ok(None)
+        }
     }
 
     pub fn retry(&mut self, batch: Batch) {

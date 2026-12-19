@@ -31,7 +31,63 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             END;
         ")?;
     }
+    // Project-scoped lookups keep a shared document from fanning out to every
+    // worktree before the current checkout is applied. Search stays readable
+    // on a legacy database until this refresh backfills the new columns.
+    if db
+        .prepare("SELECT 1 FROM pragma_table_info('code_symbol') WHERE name='fts'")?
+        .exists([])?
+    {
+        if !db
+            .prepare("SELECT 1 FROM pragma_table_info('code_symbol') WHERE name='project'")?
+            .exists([])?
+        {
+            db.execute_batch(
+                "
+                ALTER TABLE code_symbol ADD COLUMN project TEXT;
+                ALTER TABLE code_chunk ADD COLUMN project TEXT;
+            ",
+            )?;
+        }
+        db.execute_batch(
+            "
+            UPDATE code_symbol SET project=(
+                SELECT project FROM code_file WHERE id=code_symbol.file)
+            WHERE project IS NULL;
+            UPDATE code_chunk SET project=(
+                SELECT f.project FROM code_symbol s JOIN code_file f ON f.id=s.file
+                WHERE s.id=code_chunk.symbol)
+            WHERE project IS NULL;
+            CREATE INDEX IF NOT EXISTS code_definition_scope
+                ON code_symbol(project, coalesce(fts,id));
+            CREATE INDEX IF NOT EXISTS code_passage_scope
+                ON code_chunk(project, coalesce(fts,id));
+            CREATE INDEX IF NOT EXISTS code_symbol_project ON code_symbol(project, fts);
+            CREATE INDEX IF NOT EXISTS code_chunk_project ON code_chunk(project, fts);
+        ",
+        )?;
+    }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lookup {
+    /// Current project owns every definition and passage document.
+    Local,
+    /// Shared documents, filtered by the denormalized project column.
+    Scoped,
+    /// Legacy mapping used until the next refresh installs project columns.
+    Mapped,
+}
+
+impl Lookup {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Scoped => "scoped",
+            Self::Mapped => "mapped",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -41,19 +97,131 @@ pub(super) struct Documents {
 }
 
 impl CodeIndex<'_> {
-    // Use =+fts_table.rowid on the other side of these expressions. Unary
-    // plus strips the implicit integer affinity, letting SQLite seek the
-    // coalesce expression index once per FTS hit instead of scanning it.
-    // An existing index can still be queried read-only before its first refresh.
-    pub(super) fn fts_keys(&self) -> Result<(&'static str, &'static str)> {
-        if self
+    fn has_column(&self, table: &str, column: &str) -> Result<bool> {
+        Ok(self
             .db
-            .prepare_cached("SELECT 1 FROM sqlite_master WHERE name='code_definition_users'")?
-            .exists([])?
+            .prepare_cached("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")?
+            .exists(params![table, column])?)
+    }
+
+    fn owns_documents(&self) -> Result<bool> {
+        if self.has_column("code_symbol", "project")? {
+            let foreign_symbols = self
+                .db
+                .prepare_cached(
+                    "SELECT 1 FROM code_symbol WHERE project=? AND fts IS NOT NULL LIMIT 1",
+                )?
+                .exists([self.project])?;
+            let foreign_chunks = self
+                .db
+                .prepare_cached(
+                    "SELECT 1 FROM code_chunk WHERE project=? AND fts IS NOT NULL LIMIT 1",
+                )?
+                .exists([self.project])?;
+            return Ok(!foreign_symbols && !foreign_chunks);
+        }
+        if !self.has_column("code_symbol", "fts")? {
+            return Ok(true);
+        }
+        let foreign_symbols = self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM code_symbol s JOIN code_file f ON f.id=s.file
+                 WHERE f.project=? AND s.fts IS NOT NULL LIMIT 1",
+            )?
+            .exists([self.project])?;
+        let foreign_chunks = self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol
+                 JOIN code_file f ON f.id=s.file
+                 WHERE f.project=? AND c.fts IS NOT NULL LIMIT 1",
+            )?
+            .exists([self.project])?;
+        Ok(!foreign_symbols && !foreign_chunks)
+    }
+
+    // Direct rowid lookup is used only after proving every current-project
+    // symbol and chunk still owns its document. Deleting the donor tree leaves
+    // the remaining checkout holding foreign fts pointers, so that case stays
+    // on the mapped or scoped path.
+    pub(super) fn lookup(&self) -> Result<Lookup> {
+        if self.owns_documents()? {
+            Ok(Lookup::Local)
+        } else if self.has_column("code_symbol", "project")?
+            && self.has_column("code_chunk", "project")?
         {
-            Ok(("coalesce(s.fts,s.id)", "coalesce(c.fts,c.id)"))
+            Ok(Lookup::Scoped)
         } else {
-            Ok(("s.id", "c.id"))
+            Ok(Lookup::Mapped)
+        }
+    }
+
+    pub(super) fn definition_sql(&self, lookup: Lookup) -> &'static str {
+        match lookup {
+            Lookup::Local => {
+                "SELECT s.id FROM code_terms CROSS JOIN code_symbol s ON s.id=+code_terms.rowid
+                 CROSS JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
+                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150"
+            }
+            Lookup::Scoped => {
+                "SELECT s.id FROM code_terms CROSS JOIN code_symbol s
+                 ON s.project=? AND coalesce(s.fts,s.id)=+code_terms.rowid
+                 WHERE code_terms MATCH ?
+                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150"
+            }
+            Lookup::Mapped => {
+                "SELECT s.id FROM code_terms CROSS JOIN code_symbol s ON coalesce(s.fts,s.id)=+code_terms.rowid
+                 CROSS JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
+                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150"
+            }
+        }
+    }
+
+    pub(super) fn passage_sql(&self, lookup: Lookup) -> &'static str {
+        match lookup {
+            Lookup::Local => {
+                "SELECT s.id,c.id,c.body FROM code_passages CROSS JOIN code_chunk c ON c.id=+code_passages.rowid
+                 CROSS JOIN code_symbol s ON s.id=c.symbol CROSS JOIN code_file f ON f.id=s.file
+                 WHERE f.project=? AND code_passages MATCH ?
+                 ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600"
+            }
+            Lookup::Scoped => {
+                "SELECT s.id,c.id,c.body FROM code_passages CROSS JOIN code_chunk c
+                 ON c.project=? AND coalesce(c.fts,c.id)=+code_passages.rowid
+                 CROSS JOIN code_symbol s ON s.id=c.symbol
+                 WHERE code_passages MATCH ?
+                 ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600"
+            }
+            Lookup::Mapped => {
+                "SELECT s.id,c.id,c.body FROM code_passages CROSS JOIN code_chunk c ON coalesce(c.fts,c.id)=+code_passages.rowid
+                 CROSS JOIN code_symbol s ON s.id=c.symbol CROSS JOIN code_file f ON f.id=s.file
+                 WHERE f.project=? AND code_passages MATCH ?
+                 ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600"
+            }
+        }
+    }
+
+    pub(super) fn name_sql(&self, lookup: Lookup) -> &'static str {
+        match lookup {
+            Lookup::Local => {
+                "SELECT s.id,s.name FROM code_names3 g CROSS JOIN code_symbol s ON s.id=+g.rowid
+                 CROSS JOIN code_file f ON f.id=s.file
+                 WHERE code_names3 MATCH ?1 AND instr(lower(s.qualified),lower(?2))>0
+                 AND f.project=?3 ORDER BY length(s.qualified),s.id LIMIT 96"
+            }
+            Lookup::Scoped => {
+                "SELECT s.id,s.name FROM code_names3 g CROSS JOIN code_symbol s
+                 ON s.project=?3 AND coalesce(s.fts,s.id)=+g.rowid
+                 WHERE code_names3 MATCH ?1 AND instr(lower(s.qualified),lower(?2))>0
+                 ORDER BY length(s.qualified),s.id LIMIT 96"
+            }
+            Lookup::Mapped => {
+                "SELECT s.id,s.name FROM code_names3 g CROSS JOIN code_symbol s ON coalesce(s.fts,s.id)=+g.rowid
+                 CROSS JOIN code_file f ON f.id=s.file
+                 WHERE code_names3 MATCH ?1 AND instr(lower(s.qualified),lower(?2))>0
+                 AND f.project=?3 ORDER BY length(s.qualified),s.id LIMIT 96"
+            }
         }
     }
 

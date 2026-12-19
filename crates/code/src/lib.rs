@@ -388,11 +388,11 @@ impl<'a> CodeIndex<'a> {
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,fts)
-                 VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,fts,project)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
                 file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
-                snippet, serde_json::to_string(&calls)?, sym.is_test, doc
+                snippet, serde_json::to_string(&calls)?, sym.is_test, doc, self.project
             ])?;
             let id = self.db.last_insert_rowid();
             if let [(route, tag)] = sym.http.endpoints.as_slice() {
@@ -462,10 +462,10 @@ impl<'a> CodeIndex<'a> {
                 let (vector, model): (Option<&[u8]>, Option<&str>) = (None, None);
                 reused += usize::from(vector.is_some());
                 self.db.prepare_cached(
-                    "INSERT INTO code_chunk(symbol,first_line,last_line,body,prefix,vector,model,fts)
-                     VALUES(?,?,?,?,?,?,?,?)",
+                    "INSERT INTO code_chunk(symbol,first_line,last_line,body,prefix,vector,model,fts,project)
+                     VALUES(?,?,?,?,?,?,?,?,?)",
                 )?.execute(params![
-                    id, chunk.first as i64, chunk.last as i64, chunk.body, chunk.prefix, vector, model, passage
+                    id, chunk.first as i64, chunk.last as i64, chunk.body, chunk.prefix, vector, model, passage, self.project
                 ])?;
                 if passage.is_some() {
                     continue;
