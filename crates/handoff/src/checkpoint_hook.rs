@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 pub const HOOK_BEGIN: &str = "# >>> memora checkpoint hook >>>";
 pub const HOOK_END: &str = "# <<< memora checkpoint hook <<<";
 const PREPARE_COMMIT_MSG: &str = "prepare-commit-msg";
+const COMMIT_MSG: &str = "commit-msg";
 const POST_COMMIT: &str = "post-commit";
-const MANAGED_HOOKS: [&str; 2] = [PREPARE_COMMIT_MSG, POST_COMMIT];
+const MANAGED_HOOKS: [&str; 3] = [PREPARE_COMMIT_MSG, COMMIT_MSG, POST_COMMIT];
+const SCISSORS_MARK: &str = ">8";
 
 #[derive(Clone, Debug)]
 pub struct HookInstallRequest {
@@ -36,6 +38,7 @@ pub struct HookFileStatus {
 pub struct HookStatus {
     pub hooks_path: String,
     pub prepare_commit_msg: HookFileStatus,
+    pub commit_msg: HookFileStatus,
     pub post_commit: HookFileStatus,
 }
 
@@ -60,6 +63,7 @@ pub fn install_hooks(repo: &Path, request: &HookInstallRequest) -> Result<HookSt
     let hooks_dir = resolve_hooks_dir(repo)?;
     fs::create_dir_all(&hooks_dir)
         .with_context(|| format!("cannot create hooks directory {}", hooks_dir.display()))?;
+    validate_managed_hooks(&hooks_dir)?;
     for name in MANAGED_HOOKS {
         install_one(&hooks_dir, name, request)?;
     }
@@ -79,6 +83,7 @@ pub fn hook_status(repo: &Path) -> Result<HookStatus> {
     Ok(HookStatus {
         hooks_path: hooks_dir.display().to_string(),
         prepare_commit_msg: file_status(&hooks_dir, PREPARE_COMMIT_MSG)?,
+        commit_msg: file_status(&hooks_dir, COMMIT_MSG)?,
         post_commit: file_status(&hooks_dir, POST_COMMIT)?,
     })
 }
@@ -104,6 +109,33 @@ pub fn skip_commit_source(source: Option<&str>) -> bool {
     )
 }
 
+pub fn skip_commit_msg(repo: &Path) -> bool {
+    git_path_exists(repo, "MERGE_HEAD") || git_path_exists(repo, "SQUASH_MSG")
+}
+
+pub fn commit_message_has_user_content(message: &str) -> bool {
+    let (body, _) = split_commit_comments(message);
+    body.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.is_empty() && !trimmed.starts_with('#')
+    })
+}
+
+fn git_path_exists(repo: &Path, name: &str) -> bool {
+    git_stdout(repo, &["rev-parse", "--git-path", name])
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(|text| {
+            let path = PathBuf::from(text.trim());
+            if path.is_absolute() {
+                path
+            } else {
+                repo.join(path)
+            }
+        })
+        .is_some_and(|path| path.exists())
+}
+
 pub fn insert_harness_session_trailer(message: &str, session_id: &str) -> Result<String> {
     let session_id = session_id.trim();
     ensure!(!session_id.is_empty(), "session id is required");
@@ -111,17 +143,13 @@ pub fn insert_harness_session_trailer(message: &str, session_id: &str) -> Result
         !session_id.contains('\n') && !session_id.contains('\r') && session_id.len() <= 256,
         "session id is invalid"
     );
-    if has_harness_session_trailer(message) {
+    if has_harness_session_trailer(message) || !commit_message_has_user_content(message) {
         return Ok(message.to_string());
     }
     let (body, comments) = split_commit_comments(message);
     let body = body.trim_end_matches(['\r', '\n']);
     let mut out = String::new();
-    if body.is_empty() {
-        out.push_str("Harness-Session: ");
-        out.push_str(session_id);
-        out.push('\n');
-    } else if last_paragraph_is_trailers(body) {
+    if last_paragraph_is_trailers(body) {
         out.push_str(body);
         out.push('\n');
         out.push_str("Harness-Session: ");
@@ -150,17 +178,29 @@ pub fn insert_harness_session_trailer(message: &str, session_id: &str) -> Result
     Ok(out)
 }
 
+fn validate_managed_hooks(hooks_dir: &Path) -> Result<()> {
+    for name in MANAGED_HOOKS {
+        let path = hooks_dir.join(name);
+        if !path.exists() {
+            continue;
+        }
+        let existing = read_hook_text(&path)?;
+        ensure_shell_hook(&path, &existing)?;
+    }
+    Ok(())
+}
+
 fn install_one(hooks_dir: &Path, name: &str, request: &HookInstallRequest) -> Result<()> {
     let path = hooks_dir.join(name);
     let block = managed_block(name, request);
     if !path.exists() {
-        write_hook(&path, &format!("#!/bin/sh\n{block}"))?;
+        write_hook(&path, &format!("#!/bin/sh\n{block}"), true)?;
         return Ok(());
     }
     let existing = read_hook_text(&path)?;
     ensure_shell_hook(&path, &existing)?;
     let updated = upsert_block(&existing, &block);
-    write_hook(&path, &updated)?;
+    write_hook(&path, &updated, false)?;
     Ok(())
 }
 
@@ -182,7 +222,7 @@ fn uninstall_one(hooks_dir: &Path, name: &str) -> Result<()> {
             .with_context(|| format!("cannot remove unused hook {}", path.display()))?;
         return Ok(());
     }
-    write_hook(&path, &stripped)?;
+    write_hook(&path, &stripped, false)?;
     Ok(())
 }
 
@@ -208,11 +248,35 @@ fn file_status(hooks_dir: &Path, name: &str) -> Result<HookFileStatus> {
 
 fn managed_block(name: &str, request: &HookInstallRequest) -> String {
     let executable = sh_quote(&request.executable.display().to_string());
-    let project = sh_quote(&request.project.display().to_string());
-    let db = sh_quote(&request.db.display().to_string());
+    let db = sh_quote(&absolutize_path(&request.db).display().to_string());
     format!(
-        "{HOOK_BEGIN}\n# Managed by memora checkpoint hook. Failures never abort git commit.\n(\n  MEMORA_BIN={executable}\n  if [ -x \"$MEMORA_BIN\" ]; then\n    \"$MEMORA_BIN\" --project {project} --db {db} checkpoint hook {name} \"$@\"\n  elif command -v memora >/dev/null 2>&1; then\n    memora --project {project} --db {db} checkpoint hook {name} \"$@\"\n  fi\n) || true\n{HOOK_END}\n"
+        "{HOOK_BEGIN}\n# Managed by memora checkpoint hook. Failures never abort git commit.\n(\n  MEMORA_BIN={executable}\n  MEMORA_DB={db}\n  MEMORA_PROJECT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)\n  if [ -x \"$MEMORA_BIN\" ]; then\n    \"$MEMORA_BIN\" --project \"$MEMORA_PROJECT\" --db \"$MEMORA_DB\" checkpoint hook {name} \"$@\"\n  elif command -v memora >/dev/null 2>&1; then\n    memora --project \"$MEMORA_PROJECT\" --db \"$MEMORA_DB\" checkpoint hook {name} \"$@\"\n  fi\n) || true\n{HOOK_END}\n"
     )
+}
+
+pub fn absolutize_path(path: &Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    clean_path(&joined)
+}
+
+fn clean_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 fn upsert_block(existing: &str, block: &str) -> String {
@@ -357,7 +421,8 @@ fn looks_like_foreign_script(text: &str) -> bool {
         || lower.contains("perl")
 }
 
-fn write_hook(path: &Path, contents: &str) -> Result<()> {
+fn write_hook(path: &Path, contents: &str, create_new: bool) -> Result<()> {
+    let previous_mode = existing_mode(path);
     let tmp = path.with_extension("memora-tmp");
     {
         let mut file = OpenOptions::new()
@@ -370,21 +435,42 @@ fn write_hook(path: &Path, contents: &str) -> Result<()> {
         file.sync_all()?;
     }
     fs::rename(&tmp, path).with_context(|| format!("cannot replace hook {}", path.display()))?;
-    set_executable(path)?;
+    if create_new {
+        set_mode(path, 0o755)?;
+    } else if let Some(mode) = previous_mode {
+        set_mode(path, mode)?;
+    } else {
+        set_mode(path, 0o755)?;
+    }
     Ok(())
 }
 
-fn set_executable(path: &Path) -> Result<()> {
+fn existing_mode(path: &Path) -> Option<u32> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(path)?.permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions)?;
+        fs::metadata(path)
+            .ok()
+            .map(|metadata| metadata.permissions().mode())
     }
     #[cfg(not(unix))]
     {
         let _ = path;
+        None
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(path)?.permissions();
+        permissions.set_mode(mode);
+        fs::set_permissions(path, permissions)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
     }
     Ok(())
 }
@@ -394,9 +480,11 @@ fn sh_quote(value: &str) -> String {
 }
 
 fn split_commit_comments(message: &str) -> (&str, &str) {
-    let mut split_at = message.len();
-    let mut cursor = message.len();
-    let mut saw_comment = false;
+    let scissors_at = find_scissors(message);
+    let region_end = scissors_at.unwrap_or(message.len());
+    let mut split_at = region_end;
+    let mut cursor = region_end;
+    let mut saw_comment = scissors_at.is_some();
     while cursor > 0 {
         let line_start = message[..cursor]
             .rfind('\n')
@@ -412,7 +500,7 @@ fn split_commit_comments(message: &str) -> (&str, &str) {
             if line_start == 0 {
                 break;
             }
-            cursor = line_start - 1;
+            cursor = line_start.saturating_sub(1);
             continue;
         }
         break;
@@ -422,6 +510,18 @@ fn split_commit_comments(message: &str) -> (&str, &str) {
     } else {
         (message, "")
     }
+}
+
+fn find_scissors(message: &str) -> Option<usize> {
+    let mut offset = 0;
+    for line in message.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+        if trimmed.starts_with('#') && trimmed.contains(SCISSORS_MARK) {
+            return Some(offset);
+        }
+        offset += line.len();
+    }
+    None
 }
 
 fn last_paragraph_is_trailers(body: &str) -> bool {
@@ -515,7 +615,7 @@ mod tests {
         fs::create_dir_all(&hooks)?;
         let user = "#!/bin/sh\necho user-hook\n";
         fs::write(hooks.join(PREPARE_COMMIT_MSG), user)?;
-        set_executable(&hooks.join(PREPARE_COMMIT_MSG))?;
+        set_mode(&hooks.join(PREPARE_COMMIT_MSG), 0o755)?;
         let installed = install_hooks(dir.path(), &request(dir.path()))?;
         assert!(installed.prepare_commit_msg.installed);
         assert!(installed.prepare_commit_msg.user_hook);
@@ -578,6 +678,82 @@ mod tests {
         let status = hook_status(&worktree)?;
         assert!(status.prepare_commit_msg.installed);
         uninstall_hooks(&worktree)?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_commit_message_is_left_untouched() {
+        let message = "\n# Please enter the commit message\n# Changes:\n";
+        assert!(!commit_message_has_user_content(message));
+        assert_eq!(
+            insert_harness_session_trailer(message, "sess-1").unwrap(),
+            message
+        );
+    }
+
+    #[test]
+    fn trailer_is_inserted_before_commit_v_scissors_and_diff() {
+        let message = "Add retry helper\n\n# Please enter the commit message\n# ------------------------ >8 ------------------------\n# Do not modify or remove the line above.\ndiff --git a/work.rs b/work.rs\n+fn work() {}\n";
+        let updated = insert_harness_session_trailer(message, "sess-v").unwrap();
+        let trailer_at = updated.find("Harness-Session: sess-v").unwrap();
+        let scissors_at = updated.find(">8").unwrap();
+        let diff_at = updated.find("diff --git").unwrap();
+        assert!(trailer_at < scissors_at);
+        assert!(trailer_at < diff_at);
+        assert!(updated.contains("diff --git a/work.rs b/work.rs"));
+    }
+
+    #[test]
+    fn installed_hook_resolves_worktree_and_absolute_db() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        init_repo(dir.path());
+        let relative_db = PathBuf::from("center.sqlite3");
+        let mut req = request(dir.path());
+        req.db = relative_db;
+        install_hooks(dir.path(), &req)?;
+        let hooks = resolve_hooks_dir(dir.path())?;
+        let body = fs::read_to_string(hooks.join(COMMIT_MSG))?;
+        assert!(body.contains("git rev-parse --show-toplevel"));
+        assert!(!body.contains(&format!("--project '{}'", dir.path().display())));
+        let absolute_db = absolutize_path(Path::new("center.sqlite3"));
+        assert!(absolute_db.is_absolute());
+        assert!(body.contains(&absolute_db.display().to_string()));
+        uninstall_hooks(dir.path())?;
+        Ok(())
+    }
+
+    #[test]
+    fn refused_hook_does_not_partially_install() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        init_repo(dir.path());
+        let hooks = resolve_hooks_dir(dir.path())?;
+        fs::write(
+            hooks.join(POST_COMMIT),
+            "#!/usr/bin/env python3\nprint('nope')\n",
+        )?;
+        let err = install_hooks(dir.path(), &request(dir.path())).unwrap_err();
+        assert!(err.to_string().contains("non-shell"));
+        assert!(!hooks.join(PREPARE_COMMIT_MSG).exists());
+        assert!(!hooks.join(COMMIT_MSG).exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_preserves_existing_hook_permissions() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        init_repo(dir.path());
+        let hooks = resolve_hooks_dir(dir.path())?;
+        let path = hooks.join(PREPARE_COMMIT_MSG);
+        fs::write(&path, "#!/bin/sh\necho user-hook\n")?;
+        let mut permissions = fs::metadata(&path)?.permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&path, permissions)?;
+        install_hooks(dir.path(), &request(dir.path()))?;
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o700);
+        uninstall_hooks(dir.path())?;
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o700);
         Ok(())
     }
 }

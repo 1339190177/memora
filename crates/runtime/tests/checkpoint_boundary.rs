@@ -132,7 +132,11 @@ fn hook_install_status_uninstall_in_repo_and_worktree() -> Result<()> {
     let installed = service.checkpoint_hook_install(Path::new("/usr/bin/true"), &db)?;
     assert!(installed.prepare_commit_msg.installed);
     assert!(installed.prepare_commit_msg.user_hook);
+    assert!(installed.commit_msg.installed);
     assert!(installed.post_commit.installed);
+    let commit_msg = fs::read_to_string(hooks.join("commit-msg"))?;
+    assert!(commit_msg.contains("git rev-parse --show-toplevel"));
+    assert!(!commit_msg.contains(&format!("--project '{}'", dir.path().display())));
     let status = service.checkpoint_hook_status()?;
     assert_eq!(status.hooks_path, installed.hooks_path);
     let body = fs::read_to_string(hooks.join("prepare-commit-msg"))?;
@@ -227,6 +231,47 @@ fn prepare_commit_msg_is_noop_without_recent_session() -> Result<()> {
     fs::write(&message, "No session\n")?;
     service.checkpoint_prepare_commit_msg(&message, Some("message"), 1_800_000_000)?;
     assert_eq!(fs::read_to_string(&message)?, "No session\n");
+    Ok(())
+}
+
+#[test]
+fn prepare_commit_msg_does_not_fill_an_empty_interactive_message() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let service = open_service(dir.path())?;
+    create_episode(
+        &service,
+        "Add retry helper",
+        "sess-live",
+        "work.rs",
+        1_700_000_100,
+        1_700_000_200,
+    )?;
+    let message = dir.path().join("COMMIT_EDITMSG");
+    let empty = "\n# Please enter the commit message\n";
+    fs::write(&message, empty)?;
+    service.checkpoint_prepare_commit_msg(&message, None, 1_700_000_250)?;
+    assert_eq!(fs::read_to_string(&message)?, empty);
+    fs::write(&message, "Interactive retry\n")?;
+    service.checkpoint_commit_msg(&message, 1_700_000_250)?;
+    assert!(fs::read_to_string(&message)?.contains("Harness-Session: sess-live"));
+    Ok(())
+}
+
+#[test]
+fn hook_install_absolutizes_relative_db_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let service = open_service(dir.path())?;
+    service.checkpoint_hook_install(Path::new("/usr/bin/true"), Path::new("center.sqlite3"))?;
+    let hooks = dir.path().join(".git/hooks");
+    let body = fs::read_to_string(hooks.join("commit-msg"))?;
+    let absolute = std::env::current_dir()?.join("center.sqlite3");
+    assert!(
+        body.contains(&absolute.display().to_string()),
+        "{body}\n{}",
+        absolute.display()
+    );
     Ok(())
 }
 

@@ -9,10 +9,10 @@ use memora_handoff::{
     CheckpointChange, CheckpointCommit, CheckpointDraft, CheckpointPr, CheckpointSlice,
     CheckpointStore, CheckpointValidation, CheckpointView, CorrelateReport, EntireImportReport,
     HookInstallRequest, HookStatus, IntentCorrelationPacket, SessionCandidate, WorkCheckpoint,
-    commit_files, correlate_commits, extract_paths, has_harness_session_trailer, hook_status,
-    import_entire, insert_harness_session_trailer, install_hooks, packet_from_views,
-    parse_event_time, redact_mcp, render_markdown, skip_commit_source, trailer_line,
-    uninstall_hooks,
+    absolutize_path, commit_files, commit_message_has_user_content, correlate_commits,
+    extract_paths, has_harness_session_trailer, hook_status, import_entire,
+    insert_harness_session_trailer, install_hooks, packet_from_views, parse_event_time, redact_mcp,
+    render_markdown, skip_commit_msg, skip_commit_source, trailer_line, uninstall_hooks,
 };
 use rusqlite::params;
 use std::collections::BTreeMap;
@@ -168,7 +168,7 @@ impl MemoraService {
             &HookInstallRequest {
                 executable: executable.to_path_buf(),
                 project: self.project_path(),
-                db: db.to_path_buf(),
+                db: absolutize_path(db),
             },
         )
     }
@@ -191,7 +191,7 @@ impl MemoraService {
             return Ok(());
         }
         let original = fs::read_to_string(message_file)?;
-        if has_harness_session_trailer(&original) {
+        if has_harness_session_trailer(&original) || !commit_message_has_user_content(&original) {
             return Ok(());
         }
         let Some(session_id) = self.resolve_harness_session(now)? else {
@@ -202,6 +202,13 @@ impl MemoraService {
             fs::write(message_file, updated)?;
         }
         Ok(())
+    }
+
+    pub fn checkpoint_commit_msg(&self, message_file: &Path, now: i64) -> Result<()> {
+        if skip_commit_msg(&self.project_path()) {
+            return Ok(());
+        }
+        self.checkpoint_prepare_commit_msg(message_file, None, now)
     }
 
     pub fn checkpoint_post_commit(&self, actor: &str, now: i64) -> Result<CorrelateReport> {

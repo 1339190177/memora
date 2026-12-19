@@ -516,7 +516,7 @@ enum CheckpointCmd {
 
 #[derive(Subcommand)]
 enum CheckpointHookCmd {
-    /// Install managed prepare-commit-msg and post-commit hooks.
+    /// Install managed prepare-commit-msg, commit-msg and post-commit hooks.
     Install,
     /// Remove only the Memora-managed hook block.
     Uninstall,
@@ -528,6 +528,8 @@ enum CheckpointHookCmd {
         source: Option<String>,
         commit: Option<String>,
     },
+    /// Insert a Harness-Session trailer after the user message exists.
+    CommitMsg { message_file: PathBuf },
     /// Correlate only the newly created HEAD commit. Never fails a commit.
     PostCommit,
 }
@@ -734,7 +736,9 @@ fn insert_env_trailer(
         return Ok(());
     }
     let original = std::fs::read_to_string(message_file)?;
-    if memora::handoff::has_harness_session_trailer(&original) {
+    if memora::handoff::has_harness_session_trailer(&original)
+        || !memora::handoff::commit_message_has_user_content(&original)
+    {
         return Ok(());
     }
     let updated = memora::handoff::insert_harness_session_trailer(&original, session)?;
@@ -831,6 +835,23 @@ fn main() -> Result<()> {
             }
         } else if let Some(session) = env_harness_session() {
             let _ = insert_env_trailer(message_file, source.as_deref(), &session);
+        }
+        return Ok(());
+    }
+    if let Command::Checkpoint {
+        action:
+            CheckpointCmd::Hook {
+                action: CheckpointHookCmd::CommitMsg { message_file },
+            },
+    } = &args.command
+    {
+        if db.exists() {
+            let project = args.project.clone().unwrap_or_else(|| PathBuf::from("."));
+            if let Ok(service) = MemoraService::open(&db, project) {
+                let _ = service.checkpoint_commit_msg(message_file, now());
+            }
+        } else if let Some(session) = env_harness_session() {
+            let _ = insert_env_trailer(message_file, None, &session);
         }
         return Ok(());
     }
@@ -1226,9 +1247,9 @@ fn main() -> Result<()> {
                 }
                 CheckpointHookCmd::Uninstall => output(service.checkpoint_hook_uninstall()?),
                 CheckpointHookCmd::Status => output(service.checkpoint_hook_status()?),
-                CheckpointHookCmd::PrepareCommitMsg { .. } | CheckpointHookCmd::PostCommit => {
-                    Ok(())
-                }
+                CheckpointHookCmd::PrepareCommitMsg { .. }
+                | CheckpointHookCmd::CommitMsg { .. }
+                | CheckpointHookCmd::PostCommit => Ok(()),
             },
             CheckpointCmd::Export {
                 id,

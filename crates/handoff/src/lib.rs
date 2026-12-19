@@ -33,9 +33,10 @@ pub use checkpoint_export::{
     PacketSession, packet_from_views, redact_export, render_markdown,
 };
 pub use checkpoint_hook::{
-    HOOK_BEGIN, HOOK_END, HookFileStatus, HookInstallRequest, HookStatus,
-    has_harness_session_trailer, hook_status, insert_harness_session_trailer, install_hooks,
-    resolve_hooks_dir, skip_commit_source, uninstall_hooks,
+    HOOK_BEGIN, HOOK_END, HookFileStatus, HookInstallRequest, HookStatus, absolutize_path,
+    commit_message_has_user_content, has_harness_session_trailer, hook_status,
+    insert_harness_session_trailer, install_hooks, resolve_hooks_dir, skip_commit_msg,
+    skip_commit_source, uninstall_hooks,
 };
 
 pub use domain::{

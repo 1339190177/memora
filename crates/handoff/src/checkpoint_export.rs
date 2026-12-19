@@ -5,7 +5,7 @@
 
 use crate::checkpoint::{
     CheckpointAudit, CheckpointChange, CheckpointPr, CheckpointValidation, CheckpointView,
-    looks_like_local_path, redact_mcp,
+    contains_local_fs_path, redact_mcp,
 };
 use serde::{Deserialize, Serialize};
 
@@ -82,7 +82,11 @@ pub fn render_markdown(packet: &IntentCorrelationPacket) -> String {
         return out;
     }
     for checkpoint in &packet.checkpoints {
-        out.push_str(&format!("## {} — {}\n\n", checkpoint.id, checkpoint.intent));
+        out.push_str(&format!(
+            "## {} — {}\n\n",
+            checkpoint.id,
+            md_cell(&checkpoint.intent)
+        ));
         out.push_str(&format!("- Review: {}\n", checkpoint.review_status));
         if let Some(branch) = &checkpoint.branch {
             out.push_str(&format!("- Branch: {branch}\n"));
@@ -97,8 +101,8 @@ pub fn render_markdown(packet: &IntentCorrelationPacket) -> String {
             for session in &checkpoint.sessions {
                 out.push_str(&format!(
                     "| {} | {} | {} | {} |\n",
-                    session.session_id,
-                    session.agent.as_deref().unwrap_or(""),
+                    md_cell(&session.session_id),
+                    md_cell(session.agent.as_deref().unwrap_or("")),
                     opt_i64(session.started_at),
                     opt_i64(session.ended_at)
                 ));
@@ -124,9 +128,9 @@ pub fn render_markdown(packet: &IntentCorrelationPacket) -> String {
             for validation in &checkpoint.validations {
                 out.push_str(&format!(
                     "| {} | {} | {} |\n",
-                    validation.kind,
-                    validation.status,
-                    validation.command.as_deref().unwrap_or("")
+                    md_cell(&validation.kind),
+                    md_cell(&validation.status),
+                    md_cell(validation.command.as_deref().unwrap_or(""))
                 ));
             }
             out.push('\n');
@@ -138,9 +142,9 @@ pub fn render_markdown(packet: &IntentCorrelationPacket) -> String {
                 out.push_str(&format!(
                     "| `{}` | {} | {} | {} |\n",
                     commit.commit_sha,
-                    commit.confidence,
-                    commit.method,
-                    commit.reason.as_deref().unwrap_or("")
+                    md_cell(&commit.confidence),
+                    md_cell(&commit.method),
+                    md_cell(commit.reason.as_deref().unwrap_or(""))
                 ));
             }
             out.push('\n');
@@ -244,17 +248,15 @@ pub fn redact_export(view: CheckpointView) -> CheckpointView {
 }
 
 pub fn redact_text(value: &str) -> String {
-    if looks_like_local_path(value) {
-        return "redacted_local_path".into();
+    if contains_local_fs_path(value) {
+        "redacted_local_path".into()
+    } else {
+        value.to_string()
     }
-    let mut out = value.to_string();
-    for marker in ["/tmp/", "/home/", "/Users/", "/var/", ":\\"] {
-        if out.contains(marker) {
-            out = "redacted_local_path".into();
-            break;
-        }
-    }
-    out
+}
+
+fn md_cell(value: &str) -> String {
+    value.replace('|', "\\|").replace('\n', " ")
 }
 
 fn opt_i64(value: Option<i64>) -> String {
@@ -371,5 +373,52 @@ mod tests {
         assert!(markdown.contains("Harness-Session"));
         assert!(!markdown.contains("full transcript"));
         assert!(!markdown.contains("/tmp/project"));
+    }
+
+    #[test]
+    fn redacts_embedded_absolute_paths_in_json_and_markdown() {
+        for command in [
+            "python /workspace/x/check.py",
+            "/opt/tools/run.sh --fast",
+            "cat /mnt/data/out.json",
+            r"type C:\tools\out.json",
+        ] {
+            let mut view = sample_view();
+            view.checkpoint.intent = format!("Run {command}");
+            view.validations[0].command = Some(command.into());
+            view.validations[0].evidence_ref = Some(command.into());
+            let packet = packet_from_views(vec![view], false, 30);
+            let encoded = serde_json::to_string(&packet).unwrap();
+            let markdown = render_markdown(&packet);
+            assert!(
+                !encoded.contains("/workspace/")
+                    && !encoded.contains("/opt/")
+                    && !encoded.contains("/mnt/")
+                    && !encoded.contains(r"C:\tools"),
+                "{encoded}"
+            );
+            assert!(
+                !markdown.contains("/workspace/")
+                    && !markdown.contains("/opt/")
+                    && !markdown.contains("/mnt/")
+                    && !markdown.contains(r"C:\tools"),
+                "{markdown}"
+            );
+            assert_eq!(
+                packet.checkpoints[0].validations[0].command.as_deref(),
+                Some("redacted_local_path")
+            );
+        }
+    }
+
+    #[test]
+    fn markdown_escapes_table_pipes_without_escaping_backticks() {
+        let mut view = sample_view();
+        view.checkpoint.intent = "Keep `retry_payment` | retry".into();
+        view.validations[0].command = Some("cargo test | tee out.txt".into());
+        let packet = packet_from_views(vec![view], false, 30);
+        let markdown = render_markdown(&packet);
+        assert!(markdown.contains("Keep `retry_payment` \\| retry"));
+        assert!(markdown.contains("cargo test \\| tee out.txt"));
     }
 }
