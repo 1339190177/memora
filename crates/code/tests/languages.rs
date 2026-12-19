@@ -103,7 +103,7 @@ fn java_indexes_symbols_imports_types_and_diff() -> Result<()> {
         ),
         (
             "src/app/App.java",
-            "package app;\nimport java.util.List;\nimport util.Item;\npublic class App implements Runnable {\n  public void run() { Item item = new Item(); item.work(); }\n}\nclass AppTest {\n  @Test public void testRun() { new App().run(); }\n}\n",
+            "package app;\nimport java.util.List;\nimport util.Item;\ninterface Worker { void run(); }\npublic class App implements Worker {\n  public void run() { Item item = new Item(); item.work(); }\n}\nclass AppTest {\n  @Test public void testRun() { new App().run(); }\n}\n",
         ),
     ])?;
     let root = tmp.path().canonicalize()?;
@@ -115,16 +115,16 @@ fn java_indexes_symbols_imports_types_and_diff() -> Result<()> {
     let neighbors =
         index.graph_neighbors("Item", Some("src/util/Item.java"), "USES_TYPE", "in", 1)?;
     assert!(
-        neighbors
-            .neighbors
-            .iter()
-            .any(|n| n.symbol.name == "run" || n.symbol.name == "App"),
+        neighbors.neighbors.iter().any(|n| n.symbol.name == "run"),
         "{neighbors:?}"
     );
     let implements =
         index.graph_neighbors("App", Some("src/app/App.java"), "IMPLEMENTS", "out", 1)?;
     assert!(
-        implements.definitions.iter().any(|d| d.name == "App"),
+        implements
+            .neighbors
+            .iter()
+            .any(|n| n.symbol.name == "Worker" && n.relation == "IMPLEMENTS"),
         "{implements:?}"
     );
     let diff = diff_sources(
@@ -145,7 +145,7 @@ fn java_indexes_symbols_imports_types_and_diff() -> Result<()> {
 fn kotlin_indexes_symbols_imports_types_and_diff() -> Result<()> {
     let (tmp, db) = project(&[
         (
-            "src/Item.kt",
+            "util/Item.kt",
             "package util\nclass Item(val name: String) {\n  fun work(): String { return name }\n}\n",
         ),
         (
@@ -156,10 +156,10 @@ fn kotlin_indexes_symbols_imports_types_and_diff() -> Result<()> {
     let root = tmp.path().canonicalize()?;
     let index = CodeIndex::new(&db, root.to_str().unwrap());
     index.refresh()?;
-    assert_symbol(&index, "Item", "src/Item.kt")?;
-    assert_symbol(&index, "work", "src/Item.kt")?;
+    assert_symbol(&index, "Item", "util/Item.kt")?;
+    assert_symbol(&index, "work", "util/Item.kt")?;
     assert_symbol(&index, "App", "src/App.kt")?;
-    let work = index.impact("work", Some("src/Item.kt"), 1)?;
+    let work = index.impact("work", Some("util/Item.kt"), 1)?;
     assert!(
         work.callers.iter().any(|n| n.symbol.name == "run"),
         "{work:?}"
@@ -270,6 +270,43 @@ fn cpp_indexes_symbols_includes_types_and_diff() -> Result<()> {
             .any(|c| c.name == "added"),
         "{diff:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn external_imports_do_not_bind_same_name_local_files() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "app.go",
+            "package app\nimport \"fmt\"\nfunc Run() { fmt.Println(\"x\") }\n",
+        ),
+        ("fmt.go", "package fmt\nfunc Println(s string) {}\n"),
+        (
+            "App.java",
+            "import java.util.List;\nclass App { List items; }\n",
+        ),
+        ("MyList.java", "class MyList {}\n"),
+        ("List.java", "class List {}\n"),
+        ("app.c", "#include <stdio.h>\nint run(void) { return 0; }\n"),
+        ("stdio.h", "int puts(const char *s);\n"),
+        ("app.cpp", "#include <vector>\nint run() { return 0; }\n"),
+        ("vector", "struct vector { int n; };\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let unresolved = |path: &str, module: &str| -> Result<i64> {
+        Ok(db.query_row(
+            "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
+             WHERE f.path=? AND i.module=? AND i.target IS NULL",
+            [path, module],
+            |r| r.get(0),
+        )?)
+    };
+    assert_eq!(unresolved("app.go", "fmt")?, 1);
+    assert_eq!(unresolved("App.java", "java.util")?, 1);
+    assert_eq!(unresolved("app.c", "stdio.h")?, 1);
+    assert_eq!(unresolved("app.cpp", "vector")?, 1);
     Ok(())
 }
 

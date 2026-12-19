@@ -104,6 +104,7 @@ pub fn includes(root: Node, src: &str) -> Vec<Import> {
     while let Some(node) = stack.pop() {
         if node.kind() == "preproc_include" {
             let path = field(node, "path", src).unwrap_or("").trim();
+            let system = path.starts_with('<');
             let module = path.trim_matches(|c| matches!(c, '"' | '<' | '>'));
             if !module.is_empty() {
                 let local = module
@@ -112,7 +113,13 @@ pub fn includes(root: Node, src: &str) -> Vec<Import> {
                     .unwrap_or(module)
                     .trim_end_matches(".h")
                     .trim_end_matches(".hpp");
-                walk::bind_import(&mut out, node, module, "*", local);
+                walk::bind_import(
+                    &mut out,
+                    node,
+                    module,
+                    if system { "system" } else { "quoted" },
+                    local,
+                );
             }
         }
         let mut cursor = node.walk();

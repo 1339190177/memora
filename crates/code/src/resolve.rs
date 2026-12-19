@@ -143,51 +143,48 @@ fn javascript(files: &Files, path: &Path, module: &str) -> Option<i64> {
     one(files, candidates)
 }
 
+fn slash_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn path_boundary_match(candidate: &str, suffix: &str) -> bool {
+    candidate == suffix || candidate.ends_with(&format!("/{suffix}"))
+}
+
 fn go_package(files: &Files, path: &Path, module: &str) -> Option<i64> {
-    let last = module.rsplit('/').next().unwrap_or(module);
-    if last.is_empty() {
+    let import = module.trim_matches('/');
+    if import.is_empty() {
         return None;
     }
-    let mut matches = Vec::new();
-    for (candidate, id) in files {
+    let mut dirs = std::collections::BTreeSet::new();
+    for candidate in files.keys() {
         if candidate.extension().and_then(|s| s.to_str()) != Some("go") {
             continue;
         }
         let dir = candidate.parent().unwrap_or(Path::new(""));
-        if (dir.file_name().and_then(|s| s.to_str()) == Some(last)
-            || candidate.file_stem().and_then(|s| s.to_str()) == Some(last))
-            && candidate != path
+        let dir_path = slash_path(dir);
+        if dir_path.is_empty() {
+            continue;
+        }
+        if import == dir_path
+            || import.ends_with(&format!("/{dir_path}"))
+            || path_boundary_match(&dir_path, import)
         {
-            matches.push(*id);
+            dirs.insert(dir.to_owned());
         }
     }
-    matches.sort_unstable();
-    matches.dedup();
-    unique_id(&matches).or_else(|| {
-        // Same-package files share a directory; pick any other file in a unique matching dir.
-        let mut dirs = std::collections::BTreeSet::new();
-        for candidate in files.keys() {
-            if candidate.extension().and_then(|s| s.to_str()) != Some("go") {
-                continue;
-            }
-            let dir = candidate.parent().unwrap_or(Path::new(""));
-            if dir.file_name().and_then(|s| s.to_str()) == Some(last) {
-                dirs.insert(dir.to_owned());
-            }
-        }
-        if dirs.len() != 1 {
-            return None;
-        }
-        let dir = dirs.into_iter().next()?;
-        files
-            .iter()
-            .find(|(candidate, _)| {
-                candidate.parent() == Some(dir.as_path())
-                    && candidate.extension().and_then(|s| s.to_str()) == Some("go")
-                    && *candidate != path
-            })
-            .map(|(_, id)| *id)
-    })
+    if dirs.len() != 1 {
+        return None;
+    }
+    let dir = dirs.into_iter().next()?;
+    files
+        .iter()
+        .find(|(candidate, _)| {
+            candidate.parent() == Some(dir.as_path())
+                && candidate.extension().and_then(|s| s.to_str()) == Some("go")
+                && *candidate != path
+        })
+        .map(|(_, id)| *id)
 }
 
 fn java_type(files: &Files, module: &str, name: &str, ext: &str) -> Option<i64> {
@@ -198,13 +195,16 @@ fn java_type(files: &Files, module: &str, name: &str, ext: &str) -> Option<i64> 
         }
         rel.push_str(name);
     }
+    if rel.is_empty() {
+        return None;
+    }
     let suffix = format!("{rel}.{ext}");
     let mut matches = files
         .iter()
         .filter(|(candidate, _)| {
             candidate
                 .to_str()
-                .is_some_and(|p| p.ends_with(&suffix) || p.ends_with(&format!("{name}.{ext}")))
+                .is_some_and(|p| path_boundary_match(&p.replace('\\', "/"), &suffix))
         })
         .map(|(_, id)| *id)
         .collect::<Vec<_>>();
@@ -213,17 +213,20 @@ fn java_type(files: &Files, module: &str, name: &str, ext: &str) -> Option<i64> 
     unique_id(&matches)
 }
 
-fn include_file(files: &Files, path: &Path, module: &str) -> Option<i64> {
+fn include_file(files: &Files, path: &Path, module: &str, system: bool) -> Option<i64> {
+    if system {
+        return None;
+    }
     if let Some(parent) = path.parent()
         && let Some(base) = normalize(parent, module)
         && let Some(id) = files.get(&base)
     {
         return Some(*id);
     }
-    let name = Path::new(module).file_name()?;
+    let suffix = module.replace('\\', "/");
     let mut matches = files
         .iter()
-        .filter(|(candidate, _)| candidate.file_name() == Some(name))
+        .filter(|(candidate, _)| path_boundary_match(&slash_path(candidate), &suffix))
         .map(|(_, id)| *id)
         .collect::<Vec<_>>();
     matches.sort_unstable();
@@ -282,7 +285,7 @@ fn binding(files: &Files, path: &Path, module: &str, name: &str) -> Option<Bindi
         "java" => java_type(files, module, name, "java")?,
         "kt" | "kts" => java_type(files, module, name, "kt")?,
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => {
-            include_file(files, path, module)?
+            include_file(files, path, module, name == "system")?
         }
         _ => javascript(files, path, module)?,
     };
