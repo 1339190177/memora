@@ -339,6 +339,162 @@ def run(binary, root, server=None):
             proc.stdin.close()
             assert proc.wait(timeout=5) == 0
 
+    check_session_binding(binary, root, server)
+
+
+def mcp_session_client(binary, root, db, agent=None, session=None, server=None):
+    command = [server or binary, "--db", str(db), "--project", str(root), "mcp"]
+    if agent is not None:
+        command.extend(["--agent", agent])
+    if session is not None:
+        command.extend(["--session", session])
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    seq = 0
+
+    def send(method, params, notify=False):
+        nonlocal seq
+        msg = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not notify:
+            seq += 1
+            msg["id"] = seq
+        proc.stdin.write(json.dumps(msg) + "\n")
+        proc.stdin.flush()
+        if notify:
+            return None
+        reply = json.loads(proc.stdout.readline())
+        while reply.get("method") == "notifications/tools/list_changed":
+            reply = json.loads(proc.stdout.readline())
+        assert reply["id"] == seq and "result" in reply, reply
+        return reply["result"]
+
+    send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                        "clientInfo": {"name": agent or "mcp", "version": "1"}})
+    send("notifications/initialized", {}, notify=True)
+
+    def work(name, **args):
+        result = send("tools/call", {"name": "handoff." + name, "arguments": args})
+        assert not result.get("isError"), result
+        return json.loads(result["content"][0]["text"])
+
+    return proc, work
+
+
+def check_session_binding(binary, root, server=None):
+    bound = root / "session-bind"
+    bound.mkdir()
+    db = bound / "bind.db"
+    base = [server or binary, "--db", str(db), "--project", str(bound)]
+
+    for invalid in ("../escape", "sess/../x", "file:transcript", "a" * 257):
+        failed = subprocess.run([*base, "mcp", "--session", invalid],
+                                input="", capture_output=True, text=True, timeout=5)
+        assert failed.returncode != 0, invalid
+        assert "native session id" in failed.stderr or "opaque identifier" in failed.stderr, failed.stderr
+
+    blank, blank_work = mcp_session_client(binary, bound, db, agent="claude", session="   ",
+                                           server=server)
+    try:
+        prepared = blank_work(
+            "prepare",
+            work_item={"title": "Blank session stays unbound",
+                       "goal": "Whitespace --session must not inject an empty SessionRef"},
+            reason="agent_switch",
+        )
+        view = blank_work("get", handoff_id=prepared["handoff_id"])
+        assert view["handoff"]["from_session"]["native_session_id"] is None
+    finally:
+        blank.stdin.close()
+        assert blank.wait(timeout=5) == 0
+
+    default_agent, default_work = mcp_session_client(binary, bound, db, session="default-sess",
+                                                     server=server)
+    try:
+        prepared = default_work(
+            "prepare",
+            work_item={"title": "Bind default MCP agent",
+                       "goal": "Default --agent mcp stores provider other"},
+            reason="agent_switch",
+            target={"agent": "codex", "role": "implementer"},
+        )
+        view = default_work("get", handoff_id=prepared["handoff_id"])
+        assert view["handoff"]["from_session"]["native_session_id"] == "default-sess"
+        assert view["handoff"]["from_session"]["provider"] == "other"
+    finally:
+        default_agent.stdin.close()
+        assert default_agent.wait(timeout=5) == 0
+
+    writer, write_work = mcp_session_client(binary, bound, db, agent="claude",
+                                            session="  claude-native-1  ", server=server)
+    try:
+        prepared = write_work(
+            "prepare",
+            work_item={"title": "Bind Claude session",
+                       "goal": "Implicit source_session comes from --session"},
+            reason="agent_switch",
+            target={"agent": "codex", "role": "implementer"},
+        )
+        view = write_work("get", handoff_id=prepared["handoff_id"])
+        assert view["handoff"]["from_session"]["native_session_id"] == "claude-native-1"
+        assert view["handoff"]["from_session"]["provider"] == "claude_code"
+        overridden = write_work(
+            "prepare",
+            work_item={"title": "Explicit source session wins",
+                       "goal": "Explicit source_session overrides --session"},
+            reason="agent_switch",
+            target={"agent": "codex", "role": "implementer"},
+            source_session={"provider": "claude_code", "native_session_id": "explicit-writer"},
+            idempotency_key="explicit-source",
+        )
+        view = write_work("get", handoff_id=overridden["handoff_id"])
+        assert view["handoff"]["from_session"]["native_session_id"] == "explicit-writer"
+    finally:
+        writer.stdin.close()
+        assert writer.wait(timeout=5) == 0
+
+    reader, read_work = mcp_session_client(binary, bound, db, agent="codex",
+                                           session="codex-native-1", server=server)
+    try:
+        accepted = read_work("accept", handoff_id=prepared["handoff_id"],
+                             expected_version=prepared["version"])
+        assert accepted["status"] == "accepted"
+        view = read_work("get", handoff_id=prepared["handoff_id"])
+        assert view["handoff"]["target_session"]["native_session_id"] == "codex-native-1"
+        assert view["handoff"]["target_session"]["provider"] == "codex"
+    finally:
+        reader.stdin.close()
+        assert reader.wait(timeout=5) == 0
+
+    writer, write_work = mcp_session_client(binary, bound, db, agent="claude",
+                                            session="claude-native-2", server=server)
+    try:
+        prepared = write_work(
+            "prepare",
+            work_item={"title": "Override target session",
+                       "goal": "Explicit target_session overrides --session"},
+            reason="agent_switch",
+            target={"agent": "codex", "role": "implementer"},
+            idempotency_key="override-target",
+        )
+    finally:
+        writer.stdin.close()
+        assert writer.wait(timeout=5) == 0
+
+    reader, read_work = mcp_session_client(binary, bound, db, agent="codex",
+                                           session="codex-native-2", server=server)
+    try:
+        accepted = read_work(
+            "accept",
+            handoff_id=prepared["handoff_id"],
+            expected_version=prepared["version"],
+            target_session={"provider": "codex", "native_session_id": "explicit-reader"},
+        )
+        assert accepted["status"] == "accepted"
+        view = read_work("get", handoff_id=prepared["handoff_id"])
+        assert view["handoff"]["target_session"]["native_session_id"] == "explicit-reader"
+    finally:
+        reader.stdin.close()
+        assert reader.wait(timeout=5) == 0
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:

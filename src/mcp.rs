@@ -2,8 +2,8 @@ use crate::{Center, Kind, MemoraService, Proposal, State};
 use anyhow::{Result, ensure};
 use memora_handoff::{
     ContextRequestInput, DecisionInput, HandoffDraft, HandoffResult, HandoffStatus, PrepareRequest,
-    ProgressInput, SessionRefInput, TargetConstraints, TargetInput, VerificationItem,
-    WorkHandoffStatus, WorkItemInput, WorkspaceInput,
+    ProgressInput, SessionProvider, SessionRefInput, TargetConstraints, TargetInput,
+    VerificationItem, WorkHandoffStatus, WorkItemInput, WorkspaceInput, validate_session_input,
 };
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -588,6 +588,32 @@ fn session_input(session: SessionArg) -> SessionRefInput {
         native_session_id: session.native_session_id,
         imported_session_ref: session.imported_session_ref,
         previous_native_session_id: session.previous_native_session_id,
+    }
+}
+
+/// Trim `--session` and drop blank values so they are treated as unset.
+fn normalize_bound_session(session_id: Option<String>) -> Result<Option<String>> {
+    let Some(session_id) = session_id else {
+        return Ok(None);
+    };
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    validate_session_input(&SessionRefInput {
+        native_session_id: Some(trimmed.to_string()),
+        ..Default::default()
+    })?;
+    Ok(Some(trimmed.to_string()))
+}
+
+/// Bind the process `--session` using the canonical provider for `--agent`.
+/// Default `--agent mcp` maps to `other`; `claude` maps to `claude_code`.
+fn bound_session_ref(actor: &str, native_session_id: &str) -> SessionRefInput {
+    SessionRefInput {
+        provider: Some(SessionProvider::parse(actor).as_str().to_string()),
+        native_session_id: Some(native_session_id.to_string()),
+        ..Default::default()
     }
 }
 
@@ -1278,12 +1304,8 @@ impl Server {
         let code_enabled = self.code.is_some();
         let source_session = p.source_session.map(session_input).or_else(|| {
             self.session_id
-                .as_ref()
-                .map(|native_session_id| SessionRefInput {
-                    provider: Some(self.actor.clone()),
-                    native_session_id: Some(native_session_id.clone()),
-                    ..Default::default()
-                })
+                .as_deref()
+                .map(|native_session_id| bound_session_ref(&self.actor, native_session_id))
         });
         self.call(|db| {
             db.work_handoff_prepare(
@@ -1351,12 +1373,8 @@ impl Server {
     fn work_accept(&self, Parameters(p): Parameters<WorkAccept>) -> Reply {
         let session = p.target_session.map(session_input).or_else(|| {
             self.session_id
-                .as_ref()
-                .map(|native_session_id| SessionRefInput {
-                    provider: Some(self.actor.clone()),
-                    native_session_id: Some(native_session_id.clone()),
-                    ..Default::default()
-                })
+                .as_deref()
+                .map(|native_session_id| bound_session_ref(&self.actor, native_session_id))
         });
         self.call(|db| {
             db.work_handoff_accept(
@@ -1690,23 +1708,13 @@ pub async fn serve_service(service: MemoraService, actor: String, enable_code: b
     serve_async(service, actor, enable_code, None).await
 }
 
-/// Serve an existing service with a provider-native session identity.
-#[tokio::main]
-pub async fn serve_service_with_session(
-    service: MemoraService,
-    actor: String,
-    enable_code: bool,
-    session_id: Option<String>,
-) -> Result<()> {
-    serve_async(service, actor, enable_code, session_id).await
-}
-
 async fn serve_async(
     service: MemoraService,
     actor: String,
     enable_code: bool,
     session_id: Option<String>,
 ) -> Result<()> {
+    let session_id = normalize_bound_session(session_id)?;
     let mut tool_router = Server::tool_router();
     if !enable_code {
         tool_router.map.retain(|name, _| !name.starts_with("code."));
@@ -1736,4 +1744,40 @@ async fn serve_async(
         .waiting()
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_session_is_treated_as_unset() {
+        assert_eq!(normalize_bound_session(None).unwrap(), None);
+        assert_eq!(normalize_bound_session(Some(String::new())).unwrap(), None);
+        assert_eq!(normalize_bound_session(Some("   \t".into())).unwrap(), None);
+    }
+
+    #[test]
+    fn bound_session_is_trimmed_and_validated() {
+        assert_eq!(
+            normalize_bound_session(Some("  sess-1  ".into())).unwrap(),
+            Some("sess-1".into())
+        );
+        assert!(normalize_bound_session(Some("../escape".into())).is_err());
+        assert!(normalize_bound_session(Some("a".repeat(257))).is_err());
+        assert!(normalize_bound_session(Some("file:transcript".into())).is_err());
+    }
+
+    #[test]
+    fn bound_session_provider_follows_agent() {
+        let default = bound_session_ref("mcp", "sess-default");
+        assert_eq!(default.provider.as_deref(), Some("other"));
+        assert_eq!(default.native_session_id.as_deref(), Some("sess-default"));
+
+        let claude = bound_session_ref("claude", "sess-claude");
+        assert_eq!(claude.provider.as_deref(), Some("claude_code"));
+
+        let codex = bound_session_ref("codex", "sess-codex");
+        assert_eq!(codex.provider.as_deref(), Some("codex"));
+    }
 }
