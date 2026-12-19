@@ -149,6 +149,9 @@ The server does not scan or approve records. It exposes these tools.
 | `memory.recall` | Assemble approved context within a UTF-8 byte budget |
 | `memory.explain` | Show an approved memory and its contributing agent labels |
 | `memory.store`, `memory.update`, `memory.supersede` | Submit proposals that stay pending until review |
+| `knowledge.build` | Extract Domain IR from project docs, crates, memories and indexed symbols |
+| `knowledge.query`, `knowledge.inspect`, `knowledge.expand` | Search and inspect eligible Domain IR nodes and typed paths |
+| `knowledge.recall` | Assemble a task Context Pack with coverage gaps and grounding |
 
 ## CLI reference
 
@@ -173,6 +176,8 @@ memora web
 | Create a proposal from observations | `memora distill "Run tests before release" 42 57` |
 | Approve a record | `memora review 42 approve` |
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
+| Build Domain IR from project sources | `memora knowledge build` |
+| Assemble a task Context Pack | `memora context-pack "prepare release"` |
 | Propose summaries with a local model | `memora consolidate` |
 | Build the vector index | `memora embed` |
 
@@ -212,6 +217,7 @@ Memora does not download model weights. Configure trusted local `llama-server` i
 - [`memora-storage`](crates/storage) and [`memora-model`](crates/model) provide shared SQLite access and local model clients.
 - [`memora-memory`](crates/memory) stores imported evidence, proposals and review history in SQLite.
 - [`memora-code`](crates/code) builds a local source index and resolves code relationships. It does not depend on `memora-memory`.
+- [`memora-knowledge`](crates/knowledge) stores Domain IR nodes and typed relations with provenance and review state.
 - [`memora-context`](crates/context) retrieves approved memories and packs them into a byte budget.
 - [`memora-runtime`](crates/runtime) owns `MemoraService` and workbench orchestration.
 - [`src/lib.rs`](src/lib.rs) keeps the `Center` facade. CLI, MCP, the web adapter and the desktop app call `MemoraService`.

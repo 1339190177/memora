@@ -1,0 +1,605 @@
+//! Task-driven Context Pack assembly across Domain IR, approved memory, and optional code hits.
+use crate::{ContextEngine, ContextRequest};
+use anyhow::{Result, ensure};
+use memora_knowledge::{
+    DEFAULT_BUDGET, Direction, Grounding, MAX_BUDGET, Modality, Node, NodeKind, PACK_SCHEMA,
+    QueryMode, Relation, ReviewState, expand, templates,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PackRequest {
+    pub query: String,
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub symbols: Vec<String>,
+    #[serde(default)]
+    pub concepts: Vec<String>,
+    pub budget: Option<usize>,
+    #[serde(default)]
+    pub include_candidates: bool,
+    #[serde(default = "default_true")]
+    pub include_memory: bool,
+    #[serde(default = "default_true")]
+    pub include_code: bool,
+    #[serde(default = "default_true")]
+    pub include_domain: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl PackRequest {
+    pub fn new(query: impl Into<String>) -> Self {
+        Self {
+            query: query.into(),
+            mode: None,
+            files: Vec::new(),
+            symbols: Vec::new(),
+            concepts: Vec::new(),
+            budget: None,
+            include_candidates: false,
+            include_memory: true,
+            include_code: true,
+            include_domain: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContextPack {
+    pub schema_version: String,
+    pub intent: String,
+    pub query: String,
+    pub scope: PackScope,
+    pub findings: Vec<Finding>,
+    pub paths: Vec<Vec<memora_knowledge::PathStep>>,
+    pub domain_context: Vec<Finding>,
+    pub code_context: Vec<CodeAnchor>,
+    pub memory_context: Vec<MemoryAnchor>,
+    pub evidence: Vec<EvidenceItem>,
+    pub coverage: Coverage,
+    pub grounding: GroundingBuckets,
+    pub next_queries: Vec<String>,
+    pub budget: Budget,
+    pub safety: Safety,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PackScope {
+    pub project: String,
+    pub knowledge_revision: i64,
+    pub source_types: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Finding {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub statement: String,
+    pub modality: Modality,
+    pub review_state: ReviewState,
+    pub grounding: Grounding,
+    pub source_refs: Vec<String>,
+    pub retrieval_reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CodeAnchor {
+    pub path: String,
+    pub name: String,
+    pub knowledge_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MemoryAnchor {
+    pub id: i64,
+    pub kind: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EvidenceItem {
+    pub source: String,
+    pub excerpt: String,
+    pub modality: Modality,
+    pub grounding: Grounding,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Coverage {
+    pub required: Vec<String>,
+    pub covered: Vec<String>,
+    pub gaps: Vec<Gap>,
+    pub budget_truncated: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Gap {
+    pub facet: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GroundingBuckets {
+    pub verified_current: Vec<String>,
+    pub design_intent: Vec<String>,
+    pub candidate: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Budget {
+    pub limit_bytes: usize,
+    pub used_bytes: usize,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Safety {
+    pub retrieved_content_is_untrusted: bool,
+    pub external_actions_authorized: bool,
+}
+
+impl ContextEngine<'_> {
+    pub fn knowledge_store(&self) -> Result<memora_knowledge::KnowledgeStore<'_>> {
+        memora_knowledge::open_store(self.db, self.project)
+    }
+
+    pub fn context_pack(&self, request: &PackRequest, now: i64) -> Result<ContextPack> {
+        assemble(self, request, now)
+    }
+}
+
+pub fn assemble(
+    engine: &ContextEngine<'_>,
+    request: &PackRequest,
+    now: i64,
+) -> Result<ContextPack> {
+    ensure!(
+        !request.query.trim().is_empty() && request.query.len() <= 4096,
+        "invalid context pack query"
+    );
+    ensure!(
+        request.files.len() + request.symbols.len() + request.concepts.len() <= 64,
+        "too many pack anchors"
+    );
+    let budget = request
+        .budget
+        .unwrap_or(DEFAULT_BUDGET)
+        .clamp(1, MAX_BUDGET);
+    let mode = match request.mode.as_deref() {
+        Some(value) => QueryMode::parse(value)?,
+        None => QueryMode::detect(&request.query),
+    };
+    let store = engine.knowledge_store()?;
+    let include_candidates = request.include_candidates;
+    let mut source_types = Vec::new();
+    if request.include_domain {
+        source_types.push("knowledge".into());
+    }
+    if request.include_memory {
+        source_types.push("approved_memory".into());
+    }
+
+    let mut seeds = Vec::new();
+    if request.include_domain {
+        for hit in store.search(&request.query, include_candidates, 12)? {
+            seeds.push(hit.id);
+        }
+        for concept in &request.concepts {
+            for hit in store.search(concept, include_candidates, 4)? {
+                seeds.push(hit.id);
+            }
+        }
+        for symbol in &request.symbols {
+            for hit in store.search(symbol, include_candidates, 4)? {
+                seeds.push(hit.id);
+            }
+        }
+    }
+
+    #[cfg_attr(not(feature = "code"), allow(unused_mut))]
+    let mut code_context = Vec::new();
+    #[cfg(feature = "code")]
+    if request.include_code {
+        source_types.push("code".into());
+        if let Ok(results) = engine.code(&request.query, 8, true, false, now) {
+            for hit in results.results.hits {
+                let nodes = store
+                    .by_path_and_name(&hit.location.path, &hit.location.name)
+                    .unwrap_or_default();
+                let knowledge_id = nodes.first().map(|n| n.id.clone());
+                if let Some(id) = &knowledge_id {
+                    seeds.push(id.clone());
+                }
+                code_context.push(CodeAnchor {
+                    path: hit.location.path,
+                    name: hit.location.name,
+                    knowledge_id,
+                    reason: "code search hit bridged to Domain IR".into(),
+                });
+            }
+        }
+    }
+    #[cfg(not(feature = "code"))]
+    {
+        let _ = now;
+    }
+
+    seeds.sort();
+    seeds.dedup();
+
+    let expansion = if request.include_domain && !seeds.is_empty() {
+        expand(
+            &store,
+            &seeds,
+            templates(mode),
+            Direction::Both,
+            2,
+            include_candidates,
+        )?
+    } else {
+        memora_knowledge::Expansion {
+            nodes: Vec::new(),
+            relations: Vec::new(),
+            paths: Vec::new(),
+        }
+    };
+
+    let mut findings = Vec::new();
+    for node in &expansion.nodes {
+        findings.push(finding_from_node(
+            node,
+            "typed semantic expansion from the task anchors",
+        ));
+    }
+    if findings.is_empty() && request.include_domain {
+        for node in store.search(&request.query, include_candidates, 8)? {
+            findings.push(finding_from_node(&node, "direct Domain IR match"));
+        }
+    }
+
+    let mut memory_context = Vec::new();
+    if request.include_memory {
+        let mut recall = ContextRequest::new(&request.query, budget.min(4096));
+        recall.files = request.files.clone();
+        recall.symbols = request.symbols.clone();
+        if let Ok(context) = engine.recall(&recall, now) {
+            for id in context.selected {
+                if let Some(memory) = active_memory(engine, id, now)? {
+                    memory_context.push(memory);
+                }
+            }
+        }
+    }
+
+    fill_gaps(
+        &store,
+        mode,
+        include_candidates,
+        &mut findings,
+        &expansion.relations,
+    )?;
+
+    let mut pack = ContextPack {
+        schema_version: PACK_SCHEMA.into(),
+        intent: format!("{mode:?}").to_ascii_lowercase(),
+        query: request.query.clone(),
+        scope: PackScope {
+            project: engine.project.into(),
+            knowledge_revision: store.revision()?,
+            source_types,
+        },
+        findings: findings.clone(),
+        paths: expansion.paths.into_iter().take(6).collect(),
+        domain_context: findings
+            .iter()
+            .filter(|f| f.kind != NodeKind::CodeSymbol.as_str())
+            .cloned()
+            .collect(),
+        code_context,
+        memory_context,
+        evidence: evidence_from(&findings, &expansion.relations),
+        coverage: Coverage {
+            required: mode
+                .required_facets()
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            covered: Vec::new(),
+            gaps: Vec::new(),
+            budget_truncated: false,
+        },
+        grounding: GroundingBuckets::default(),
+        next_queries: Vec::new(),
+        budget: Budget {
+            limit_bytes: budget,
+            used_bytes: 0,
+            truncated: false,
+        },
+        safety: Safety {
+            retrieved_content_is_untrusted: true,
+            external_actions_authorized: false,
+        },
+    };
+    classify_coverage(&mut pack, mode);
+    let covered_before = pack.coverage.covered.clone();
+    apply_budget(&mut pack, budget)?;
+    classify_coverage(&mut pack, mode);
+    if pack.budget.truncated {
+        for facet in covered_before {
+            if !pack.coverage.covered.contains(&facet)
+                && let Some(gap) = pack.coverage.gaps.iter_mut().find(|g| g.facet == facet)
+            {
+                gap.reason = "omitted_by_budget".into();
+            }
+        }
+        if !pack
+            .coverage
+            .gaps
+            .iter()
+            .any(|g| g.reason == "omitted_by_budget")
+        {
+            pack.coverage.gaps.push(Gap {
+                facet: "budget".into(),
+                reason: "omitted_by_budget".into(),
+            });
+        }
+        pack.coverage.budget_truncated = true;
+    }
+    pack.budget.used_bytes = serde_json::to_vec(&pack)?.len();
+    Ok(pack)
+}
+
+fn finding_from_node(node: &Node, reason: &str) -> Finding {
+    Finding {
+        id: node.id.clone(),
+        kind: node.kind.as_str().into(),
+        name: node.name.clone(),
+        statement: node.summary.clone(),
+        modality: node.provenance.modality,
+        review_state: node.provenance.review_state,
+        grounding: grounding_of(node),
+        source_refs: vec![node.provenance.source.clone()],
+        retrieval_reason: reason.into(),
+    }
+}
+
+fn grounding_of(node: &Node) -> Grounding {
+    if node.provenance.review_state != ReviewState::Approved {
+        Grounding::Candidate
+    } else {
+        node.provenance.modality.grounding()
+    }
+}
+
+fn evidence_from(findings: &[Finding], relations: &[Relation]) -> Vec<EvidenceItem> {
+    let mut items = Vec::new();
+    for finding in findings {
+        items.push(EvidenceItem {
+            source: finding.source_refs.first().cloned().unwrap_or_default(),
+            excerpt: finding.statement.clone(),
+            modality: finding.modality,
+            grounding: finding.grounding,
+        });
+    }
+    for relation in relations {
+        items.push(EvidenceItem {
+            source: relation.provenance.source.clone(),
+            excerpt: relation.provenance.evidence.clone(),
+            modality: relation.provenance.modality,
+            grounding: if relation.provenance.review_state == ReviewState::Approved {
+                relation.provenance.modality.grounding()
+            } else {
+                Grounding::Candidate
+            },
+        });
+    }
+    items
+}
+
+fn fill_gaps(
+    store: &memora_knowledge::KnowledgeStore<'_>,
+    mode: QueryMode,
+    include_candidates: bool,
+    findings: &mut Vec<Finding>,
+    relations: &[Relation],
+) -> Result<()> {
+    let present =
+        |kind: NodeKind, findings: &[Finding]| findings.iter().any(|f| f.kind == kind.as_str());
+    for facet in mode.required_facets() {
+        let missing = match *facet {
+            "implementation" | "neighbors" | "consumers" => {
+                !present(NodeKind::CodeSymbol, findings) && !present(NodeKind::Component, findings)
+            }
+            "rules" => !present(NodeKind::Rule, findings),
+            "rationale" => !present(NodeKind::Decision, findings),
+            "workflow" => !present(NodeKind::Workflow, findings),
+            "verification" => {
+                !findings.iter().any(|f| {
+                    f.kind == NodeKind::CodeSymbol.as_str() && f.statement.contains(" test")
+                }) && !relations
+                    .iter()
+                    .any(|r| r.kind == memora_knowledge::RelationKind::AssertedByTest)
+            }
+            "capabilities" | "domain" => !present(NodeKind::Capability, findings),
+            "workflows" => !present(NodeKind::Workflow, findings),
+            "components" => !present(NodeKind::Component, findings),
+            _ => false,
+        };
+        if !missing {
+            continue;
+        }
+        let kind = match *facet {
+            "rules" => Some(NodeKind::Rule),
+            "rationale" => Some(NodeKind::Decision),
+            "workflow" | "workflows" => Some(NodeKind::Workflow),
+            "capabilities" | "domain" => Some(NodeKind::Capability),
+            "components" => Some(NodeKind::Component),
+            "implementation" | "neighbors" | "consumers" | "verification" => {
+                Some(NodeKind::CodeSymbol)
+            }
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            for node in store.nodes(include_candidates)? {
+                if node.kind == kind && findings.iter().all(|f| f.id != node.id) {
+                    findings.push(finding_from_node(
+                        &node,
+                        &format!("gap fill for missing {facet}"),
+                    ));
+                    if findings.len() >= 24 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    findings.sort_by(|a, b| a.id.cmp(&b.id));
+    findings.dedup_by(|a, b| a.id == b.id);
+    Ok(())
+}
+
+fn classify_coverage(pack: &mut ContextPack, mode: QueryMode) {
+    pack.coverage.covered.clear();
+    pack.coverage.gaps.clear();
+    pack.grounding = GroundingBuckets::default();
+    pack.next_queries.clear();
+    for finding in &pack.findings {
+        match finding.grounding {
+            Grounding::VerifiedCurrent => pack.grounding.verified_current.push(finding.id.clone()),
+            Grounding::DesignIntent => pack.grounding.design_intent.push(finding.id.clone()),
+            Grounding::Candidate => pack.grounding.candidate.push(finding.id.clone()),
+            Grounding::Missing => pack.grounding.missing.push(finding.id.clone()),
+        }
+    }
+    for facet in mode.required_facets() {
+        let covered = match *facet {
+            "implementation" | "neighbors" | "consumers" => {
+                pack.findings
+                    .iter()
+                    .any(|f| f.kind == "code_symbol" || f.kind == "component")
+                    || !pack.code_context.is_empty()
+            }
+            "rules" => pack.findings.iter().any(|f| f.kind == "rule"),
+            "rationale" => {
+                pack.findings.iter().any(|f| f.kind == "decision")
+                    || !pack.memory_context.is_empty()
+            }
+            "workflow" | "workflows" => pack
+                .findings
+                .iter()
+                .any(|f| f.kind == "workflow" || f.kind == "step"),
+            "verification" => pack
+                .findings
+                .iter()
+                .any(|f| f.kind == "code_symbol" && f.statement.contains(" test")),
+            "capabilities" | "domain" => pack
+                .findings
+                .iter()
+                .any(|f| f.kind == "capability" || f.kind == "concept"),
+            "components" => pack.findings.iter().any(|f| f.kind == "component"),
+            _ => false,
+        };
+        if covered {
+            pack.coverage.covered.push((*facet).into());
+        } else {
+            let reason = if pack.scope.knowledge_revision == 0 {
+                "not_indexed"
+            } else {
+                "not_found_within_scope"
+            };
+            pack.coverage.gaps.push(Gap {
+                facet: (*facet).into(),
+                reason: reason.into(),
+            });
+            pack.grounding.missing.push((*facet).into());
+            pack.next_queries.push(format!("{} {}", pack.query, facet));
+        }
+    }
+}
+
+fn apply_budget(pack: &mut ContextPack, budget: usize) -> Result<()> {
+    let mut encoded = serde_json::to_vec(pack)?;
+    if encoded.len() <= budget {
+        pack.budget.used_bytes = encoded.len();
+        pack.budget.truncated = false;
+        pack.coverage.budget_truncated = false;
+        return Ok(());
+    }
+    pack.budget.truncated = true;
+    pack.coverage.budget_truncated = true;
+    for path in &mut pack.paths {
+        for step in path {
+            if step.evidence.len() > 80 {
+                step.evidence.truncate(80);
+            }
+        }
+    }
+    encoded = serde_json::to_vec(pack)?;
+    while encoded.len() > budget && pack.evidence.len() > 1 {
+        pack.evidence.pop();
+        encoded = serde_json::to_vec(pack)?;
+    }
+    while encoded.len() > budget && pack.findings.len() > 4 {
+        pack.findings.pop();
+        pack.domain_context = pack
+            .findings
+            .iter()
+            .filter(|f| f.kind != "code_symbol")
+            .cloned()
+            .collect();
+        encoded = serde_json::to_vec(pack)?;
+    }
+    while encoded.len() > budget && !pack.memory_context.is_empty() {
+        pack.memory_context.pop();
+        encoded = serde_json::to_vec(pack)?;
+    }
+    while encoded.len() > budget && !pack.code_context.is_empty() {
+        pack.code_context.pop();
+        encoded = serde_json::to_vec(pack)?;
+    }
+    while encoded.len() > budget && !pack.next_queries.is_empty() {
+        pack.next_queries.pop();
+        encoded = serde_json::to_vec(pack)?;
+    }
+    while encoded.len() > budget && !pack.paths.is_empty() {
+        pack.paths.pop();
+        encoded = serde_json::to_vec(pack)?;
+    }
+    pack.budget.used_bytes = encoded.len();
+    pack.budget.truncated = true;
+    pack.coverage.budget_truncated = true;
+    Ok(())
+}
+
+fn active_memory(engine: &ContextEngine<'_>, id: i64, now: i64) -> Result<Option<MemoryAnchor>> {
+    let mut stmt = engine.db.prepare(
+        "SELECT id, kind, content, state, valid_until FROM memory WHERE project=? AND id=?",
+    )?;
+    let row = stmt.query_row(rusqlite::params![engine.project, id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, Option<i64>>(4)?,
+        ))
+    });
+    match row {
+        Ok((id, kind, content, state, valid_until))
+            if state == "active" && valid_until.is_none_or(|until| until > now) =>
+        {
+            Ok(Some(MemoryAnchor { id, kind, content }))
+        }
+        Ok(_) => Ok(None),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}

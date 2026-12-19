@@ -51,6 +51,15 @@ def run(binary, root, server=None):
             assert health["status"] in {"ok", "degraded"} and health["symbols"] >= 1
             capabilities = json.loads(send("tools/call", {"name": "code.capabilities", "arguments": {}}, 7)["content"][0]["text"])
             assert "rust" in capabilities["semantic_languages"]
+        knowledge = {n for n in names if n.startswith("knowledge.")}
+        names -= knowledge
+        assert knowledge == {"knowledge." + s for s in
+                             ("build", "query", "inspect", "expand", "recall")}
+        built = json.loads(send("tools/call", {"name": "knowledge.build", "arguments": {}}, 8)["content"][0]["text"])
+        assert built["revision"] >= 1
+        packed = json.loads(send("tools/call", {"name": "knowledge.recall", "arguments": {"query": "project memory review"}}, 9)["content"][0]["text"])
+        assert packed["schema_version"] == "memora.context-pack/v1"
+        assert packed["safety"]["retrieved_content_is_untrusted"] is True
         assert names == {"memory." + s for s in
                          ("list", "search", "recall", "explain", "store", "update", "supersede")}
         seq = 2

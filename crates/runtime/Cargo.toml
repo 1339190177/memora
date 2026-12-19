@@ -28,6 +28,7 @@ agent-client-protocol = { version = "=3.5.0", features = ["process"], optional =
 anyhow = "1"
 blake3 = { version = "1", optional = true }
 memora-context = { path = "../context" }
+memora-knowledge = { path = "../knowledge" }
 memora-memory = { path = "../memory" }
 memora-model = { path = "../model" }
 memora-storage = { path = "../storage" }

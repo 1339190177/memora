@@ -1113,6 +1113,7 @@ dependencies = [
  "getrandom 0.4.4",
  "memora-context",
  "memora-decision",
+ "memora-knowledge",
  "memora-memory",
  "memora-model",
  "memora-runtime",
@@ -1158,6 +1159,7 @@ dependencies = [
  "blake3",
  "memora-code",
  "memora-decision",
+ "memora-knowledge",
  "memora-memory",
  "memora-model",
  "rusqlite",
@@ -1169,6 +1171,21 @@ dependencies = [
 [[package]]
 name = "memora-decision"
 version = "0.0.2"
+
+[[package]]
+name = "memora-knowledge"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "memora-memory",
+ "memora-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
 
 [[package]]
 name = "memora-memory"
@@ -1205,6 +1222,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "memora-context",
+ "memora-knowledge",
  "memora-memory",
  "memora-model",
  "memora-storage",
