@@ -209,8 +209,8 @@ Memora does not download model weights. Configure trusted local `llama-server` i
 - [`memora-code`](crates/code) builds a local source index and resolves code relationships. It does not depend on `memora-memory`.
 - [`memora-context`](crates/context) retrieves approved memories and packs them into a byte budget.
 - [`memora-runtime`](crates/runtime) owns `MemoraService` and workbench orchestration.
-- [`src/lib.rs`](src/lib.rs) keeps the `Center` facade. CLI, MCP and the web adapter call `MemoraService`.
-- [`desktop/`](desktop) is a separate workspace. It starts the loopback workbench and talks to `POST /api` through [`desktop/src/studio/client.rs`](desktop/src/studio/client.rs).
+- [`src/lib.rs`](src/lib.rs) keeps the `Center` facade. CLI, MCP, the web adapter and the desktop app call `MemoraService`.
+- [`desktop/`](desktop) is a separate workspace. The native UI dispatches workbench commands in-process through [`desktop/src/studio/client.rs`](desktop/src/studio/client.rs). Opening the current session in a browser still starts the loopback HTTP adapter on the same runtime handle.
 
 Rust hosts can depend on `memora` with `--no-default-features` and bind a project with `Center::open` or `MemoraService::open`. See [architecture and source formats](docs/architecture.md), [reference projects](docs/references.md) and [evaluation results](eval/README.md) for deeper details.
 

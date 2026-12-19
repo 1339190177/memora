@@ -13,6 +13,7 @@ use gpui_kit::{
     *,
 };
 use memora::web::Workbench;
+use memora_runtime::MemoraService;
 use serde_json::Value;
 use std::path::PathBuf;
 use studio::{Studio, StudioEvent};
@@ -307,10 +308,13 @@ fn main() -> Result<()> {
         let project = args
             .project
             .ok_or_else(|| anyhow::anyhow!("MCP requires --project"))?;
-        return memora::mcp::serve_with_code(memora::Center::open(db, project)?, agent, code);
+        return memora::mcp::serve_service(MemoraService::open(db, project)?, agent, code);
     }
     let updater = std::sync::Arc::new(std::sync::Mutex::new(update::Updater::new(&home)));
-    let app = Workbench::open(db.clone(), home, args.project, 0)?;
+    // Native UI talks to this handle in-process. The HTTP adapter shares it so
+    // "open in browser" still has a loopback URL for the same workbench.
+    let host = MemoraService::open_workbench(db.clone(), home, args.project)?;
+    let app = Workbench::share(host.clone(), 0)?;
     let models = app.models.clone();
     let url = app.url();
     std::thread::spawn(move || app.run());
@@ -359,15 +363,14 @@ fn main() -> Result<()> {
                     WindowAppearance::Dark | WindowAppearance::VibrantDark
                 );
                 native::appearance(dark, cx);
-                let origin = url.split('#').next().unwrap_or(&url).to_owned();
-                let key = url.split('#').nth(1).unwrap_or("").to_owned();
+                let host = host.clone();
                 let (sender, events) = async_channel::unbounded::<String>();
                 let notify = sender.clone();
                 update::Updater::request(&updater, "auto", &notify);
                 let updates = sender.clone();
                 let updater = updater.clone();
                 cx.new(|cx| {
-                    let studio = cx.new(|cx| Studio::new(origin, key, models, dark, win, cx));
+                    let studio = cx.new(|cx| Studio::new(host, models, dark, win, cx));
                     cx.subscribe(
                         &studio,
                         move |this: &mut Desktop, _, event: &StudioEvent, cx| {

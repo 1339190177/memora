@@ -2,7 +2,7 @@
 //!
 //! Host adapters (CLI, MCP, Web HTTP, Desktop) open a [`MemoraService`] and call
 //! through it. Enable the `workbench` feature for sync, indexing, model workers,
-//! ACP chat, connect, and [`Workbench`] command dispatch.
+//! ACP chat, connect, [`Workbench`] command dispatch, and [`WorkbenchHandle`].
 
 #[cfg(feature = "workbench")]
 mod agents;
@@ -14,6 +14,8 @@ pub mod chat_dock;
 mod connect;
 #[cfg(feature = "workbench")]
 mod context;
+#[cfg(feature = "workbench")]
+mod host;
 #[cfg(feature = "workbench")]
 mod indexing;
 #[cfg(feature = "workbench")]
@@ -27,6 +29,8 @@ mod sync;
 #[cfg(feature = "workbench")]
 mod workbench;
 
+#[cfg(feature = "workbench")]
+pub use host::WorkbenchHandle;
 #[cfg(feature = "workbench")]
 pub use workbench::{Command, Workbench};
 

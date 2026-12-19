@@ -15,7 +15,8 @@ use gpui_kit::{
     ImageFormat, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px,
     rgba,
 };
-use memora::web::models::Models;
+use memora_runtime::WorkbenchHandle;
+use memora_runtime::models::Models;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -73,8 +74,7 @@ pub(crate) enum Dialog {
 }
 
 pub struct Studio {
-    origin: String,
-    key: String,
+    host: WorkbenchHandle,
     models: Arc<Mutex<Models>>,
     project: i64,
     projects: Vec<Value>,
@@ -155,8 +155,7 @@ impl EventEmitter<StudioEvent> for Studio {}
 
 impl Studio {
     pub fn new(
-        origin: String,
-        key: String,
+        host: WorkbenchHandle,
         models: Arc<Mutex<Models>>,
         dark: bool,
         window: &mut Window,
@@ -235,8 +234,7 @@ impl Studio {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
-            origin,
-            key,
+            host,
             models,
             project: 0,
             projects: Vec::new(),
@@ -460,13 +458,12 @@ impl Studio {
     where
         F: FnOnce(&mut Self, Result<Value, String>, &mut Context<Self>) + 'static,
     {
-        let origin = self.origin.clone();
-        let key = self.key.clone();
+        let host = self.host.clone();
         let project = self.project;
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { client::post(&origin, &key, project, &body) })
+                .spawn(async move { client::post(&host, project, &body) })
                 .await;
             this.update(cx, |this, cx| done(this, result, cx)).ok();
         })

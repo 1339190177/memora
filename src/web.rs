@@ -1,12 +1,13 @@
 //! Memora local workspace HTTP adapter.
 //! Loopback routing, session auth, and static assets live here. Application
 //! lifecycle and command dispatch go through `memora-runtime`. MCP has no access
-//! to this API. Desktop and other local hosts use the same `/api` contract.
+//! to this API. Browser clients use `/api`. Desktop UI calls the runtime in-process
+//! and starts this adapter only to open the current session in an external browser.
 use crate::{Center, MemoraService};
 use anyhow::{Context as _, Result};
 pub use memora_runtime::models;
 pub use memora_runtime::native;
-use memora_runtime::{Command, Workbench as App};
+use memora_runtime::{Command, Workbench as App, WorkbenchHandle};
 use serde_json::json;
 use std::io::Read;
 use std::path::PathBuf;
@@ -15,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 pub struct Workbench {
-    app: App,
+    app: WorkbenchHandle,
     pub models: Arc<Mutex<models::Models>>,
     server: Server,
     origin: String,
@@ -27,19 +28,33 @@ impl Workbench {
         Self::bind_service(center.into_service(), port)
     }
     pub fn bind_service(service: MemoraService, port: u16) -> Result<Self> {
-        let (server, origin, key) = Self::prepare(port)?;
         let home = std::env::home_dir().context("no home")?;
         let (db, project) = service.into_store().into_parts();
-        Self::attach(
-            App::from_store(crate::MemoryStore::registered(db, project), home)?,
-            server,
-            origin,
-            key,
+        Self::share(
+            WorkbenchHandle::from_app(App::from_store(
+                crate::MemoryStore::registered(db, project),
+                home,
+            )?),
+            port,
         )
     }
     pub fn open(db: PathBuf, home: PathBuf, project: Option<PathBuf>, port: u16) -> Result<Self> {
+        Self::share(WorkbenchHandle::open(db, home, project)?, port)
+    }
+    /// Serve an already opened runtime workbench on loopback HTTP.
+    ///
+    /// Desktop uses this so the "open in browser" action can share the same
+    /// in-process [`WorkbenchHandle`] as the native UI.
+    pub fn share(app: WorkbenchHandle, port: u16) -> Result<Self> {
         let (server, origin, key) = Self::prepare(port)?;
-        Self::attach(App::open(db, home, project)?, server, origin, key)
+        let models = app.models();
+        Ok(Self {
+            app,
+            models,
+            server,
+            origin,
+            key,
+        })
     }
     fn prepare(port: u16) -> Result<(Server, String, String)> {
         let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -48,16 +63,6 @@ impl Workbench {
         getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
         let key = blake3::hash(&bytes).to_hex().to_string();
         Ok((server, origin, key))
-    }
-    fn attach(app: App, server: Server, origin: String, key: String) -> Result<Self> {
-        let models = app.models.clone();
-        Ok(Self {
-            app,
-            models,
-            server,
-            origin,
-            key,
-        })
     }
     pub fn url(&self) -> String {
         format!("{}/#{}", self.origin, self.key)

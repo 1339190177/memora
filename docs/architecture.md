@@ -49,7 +49,7 @@ flowchart TD
     CLI --> APP
     MCP --> APP
     WEB --> APP
-    DESK --> WEB
+    DESK --> APP
     APP --> CTX
     APP --> MEM
     APP --> CODE
@@ -76,14 +76,14 @@ flowchart TD
 | L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
 | L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、可选 `code.search` |
 | L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
-| L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，经回环 `/api` 调用同一工作台 | `desktop/src/studio/client.rs` |
+| L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，进程内调用 `MemoraService` 与 `WorkbenchHandle` | `desktop/src/studio/client.rs` |
 
 ### crate 依赖规则
 
 - L0 不依赖 L1–L3。`memora-storage` 只管连接与共享原语；`memora-model` 收口本机 HTTP 模型协议。
 - L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索，不写审核状态。
 - L2 `memora-runtime` 依赖 L1 与 L0。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP 与模型进程泄漏进 `--no-default-features` 构建。
-- L3 只做协议适配。CLI / MCP 打开 `MemoraService`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
+- L3 只做协议适配。CLI / MCP / Desktop 打开 `MemoraService`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
 - `desktop/` 与 `liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
 
 ### 根 crate 特性矩阵
@@ -101,7 +101,9 @@ flowchart TD
 
 ### 桌面与外部宿主契约
 
-`desktop/` 以 `default-features = false` 依赖根 crate，并打开 `web` 与 `cli`：前者启动回环工作台，后者保留桌面二进制的 `mcp` 子命令。原生页面不直接打开 SQLite。所有资料读写走 [`desktop/src/studio/client.rs`](../desktop/src/studio/client.rs) 记录的契约：
+`desktop/` 直接依赖 [`memora-runtime`](../crates/runtime)，通过 `MemoraService::open` 启动 `mcp` 子命令，通过 `MemoraService::open_workbench` 打开进程内 [`WorkbenchHandle`](../crates/runtime/src/host.rs)。原生页面不直接打开 SQLite。资料读写走 [`desktop/src/studio/client.rs`](../desktop/src/studio/client.rs)：把与浏览器相同的 runtime `Command` JSON（`op` 字段）交给 `WorkbenchHandle::dispatch_json`。
+
+工具栏「在浏览器打开」需要回环 URL，因此桌面仍会启动 Web HTTP 适配层，并与原生 UI 共享同一个 `WorkbenchHandle`。浏览器契约保持不变：
 
 - 工作台 URL 形如 `http://127.0.0.1:<port>/#<key>`。
 - `POST /api`，JSON 体为 runtime `Command`（`op` 字段）。
@@ -277,7 +279,7 @@ Context Lab 先单独计算可注入记忆，再针对人工试算的候选重�
 
 ## 工作台与 Context Lab
 
-`web` 特性把工作台的 HTML、CSS 和脚本编入二进制，运行时不需要 Node、CDN 或外部模型。`desktop/` 是独立的 macOS 桌面入口。GPUI 负责窗口、标题栏、系统模糊背景、工作台页面，以及在外部浏览器打开的操作。原生页面与浏览器使用同一套文案和本机 API。液态玻璃风格由半透明叠层、背景模糊、边缘高光、指针光斑和动态轨迹组成，支持深浅外观与减少动态效果。原生面板构建使用 Pero 的主题与 GPUI Kit 补丁，不启动 Pero Host。
+`web` 特性把工作台的 HTML、CSS 和脚本编入二进制，运行时不需要 Node、CDN 或外部模型。`desktop/` 是独立的 macOS 桌面入口。GPUI 负责窗口、标题栏、系统模糊背景、工作台页面，以及在外部浏览器打开的操作。原生页面进程内调用 runtime 命令，浏览器继续使用同一套文案和本机 `/api`。液态玻璃风格由半透明叠层、背景模糊、边缘高光、指针光斑和动态轨迹组成，支持深浅外观与减少动态效果。原生面板构建使用 Pero 的主题与 GPUI Kit 补丁，不启动 Pero Host。
 
 本机工作台绑定一个数据库和回环端口。`workspace` 以规范化目录保存项目和最近打开次序。全局查询通过独立的只读操作访问该数据库。每个标签页独立选择项目，切换时清空原项目的选择、编辑和试算状态。扫描与整理进度按项目分开。MCP 不提供目录切换、全局读取或扫描能力。每次启动生成内存密钥，入口脚本从 URL 片段读取密钥，移除片段并在该标签页的 sessionStorage 中保留。数据请求使用同源 POST、会话头和 Origin 校验。正文按文本渲染，页面不加载远程资源。这个入口属于本机审核人，禁止配置为 Agent 工具或对外代理。
 

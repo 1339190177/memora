@@ -1,13 +1,15 @@
 //! Local, project-bound memory. Time is supplied by the caller in Unix seconds.
 //!
 //! Host adapters open [`MemoraService`] from `memora-runtime`. [`Center`] remains
-//! the compatibility facade for existing Rust callers, tests, and `desktop/`.
+//! the compatibility facade for existing Rust callers and tests.
 pub use memora_context::{Context, ContextEngine, ContextRequest, RecallTrace, session};
 pub use memora_memory::{Inventory, MemoryStore, Scan, Source, domain::*};
 #[cfg(feature = "local-model")]
 pub use memora_memory::{embedding, reflection};
 #[cfg(feature = "local-model")]
 pub use memora_model as model;
+#[cfg(feature = "web")]
+pub use memora_runtime::WorkbenchHandle;
 pub use memora_runtime::{self as runtime, MemoraService};
 pub use memora_storage as storage;
 use std::path::Path;
