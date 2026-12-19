@@ -39,8 +39,12 @@ def run(binary, root, server=None):
             result = send("tools/call", {"name": "code.search", "arguments": {"query": "project_marker"}}, 3)
             hits = json.loads(result["content"][0]["text"])
             assert hits["hits"][0]["path"] == "lib.rs" and "history" not in hits
-        assert names == {"memory." + s for s in
-                         ("list", "search", "recall", "explain", "store", "update", "supersede")}
+        handoff_tools = {"session_handoff." + s for s in
+                         ("create", "list", "get", "accept", "consume", "cancel",
+                          "export", "import", "pull", "resume")}
+        memory_tools = {"memory." + s for s in
+                        ("list", "search", "recall", "explain", "store", "update", "supersede")}
+        assert names == memory_tools | handoff_tools
         seq = 2
 
         def call(name, expect_error=False, **args):
@@ -51,13 +55,21 @@ def run(binary, root, server=None):
             if not expect_error:
                 return json.loads(result["content"][0]["text"])
 
-        return proc, call
+        def handoff(name, expect_error=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "session_handoff." + name, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if not expect_error:
+                return json.loads(result["content"][0]["text"])
 
-    enabled, _ = client("project", code=True)
+        return proc, call, handoff
+
+    enabled, _, _ = client("project", code=True)
     enabled.stdin.close()
     assert enabled.wait(timeout=5) == 0
-    writer, write = client("writer")
-    reader, read = client("reader")
+    writer, write, write_handoff = client("writer")
+    reader, read, read_handoff = client("reader")
     try:
         first = write("store", kind="decision", topic="cache", content="Cache uses oak")
         assert read("list") == []
@@ -87,6 +99,29 @@ def run(binary, root, server=None):
         read("recall", True, include_pending=True, **hints)
         cli("review", rule, "revoke")
         assert read("recall", **hints)["selected"] == []
+        created = write_handoff(
+            "create",
+            source_session_id="cloud-session",
+            source_agent_id="cursor",
+            source_runtime="cursor-cloud",
+            objective="Resume the review inbox",
+            summary="Inbox filters are drafted",
+            pending_steps=["Add empty-state copy"],
+            changed_files=["src/mcp.rs"],
+            source_sequence=3,
+            idempotency_key="mcp-handoff-1",
+        )
+        assert created["status"] == "open"
+        listed = read_handoff("list")
+        assert listed[0]["id"] == created["id"]
+        fetched = read_handoff("get", id=str(created["id"]))
+        assert fetched["objective"] == "Resume the review inbox"
+        write_handoff("create", True, source_session_id="cloud-session", source_agent_id="cursor",
+                      objective="Resume the review inbox", summary="Authorization: Bearer abc",
+                      source_sequence=3)
+        write_handoff("create", True, source_session_id="cloud-session", source_agent_id="cursor",
+                      objective="Resume the review inbox", summary="Inbox filters are drafted",
+                      changed_files=["../secret"], source_sequence=4)
     finally:
         for proc in (writer, reader):
             proc.stdin.close()
@@ -97,4 +132,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         run(sys.argv[1] if len(sys.argv) > 1 else "target/debug/memora", pathlib.Path(folder),
             sys.argv[2] if len(sys.argv) > 2 else None)
-    print("Default memory tools, opt-in code search, review and revocation passed")
+    print("Default memory and handoff tools, opt-in code search, review and revocation passed")

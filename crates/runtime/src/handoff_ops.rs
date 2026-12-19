@@ -1,0 +1,198 @@
+use crate::MemoraService;
+use anyhow::{Context as _, Result};
+use memora_context::{Context, ContextRequest};
+use memora_handoff::{
+    Handoff, HandoffDraft, HandoffEnvelope, HandoffStatus, WorkspaceReport,
+    attach_workspace_metadata, export_envelope, fetch_refs, inspect_workspace, parse_envelope,
+    push_ref, read_envelope_file, read_ref, render_brief, write_envelope_file, write_ref,
+};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ResumePack {
+    pub handoff: Handoff,
+    pub workspace: WorkspaceReport,
+    pub memory_context: Option<Context>,
+    pub brief: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TransferReport {
+    pub handoff: Handoff,
+    pub reference: Option<String>,
+    pub path: Option<PathBuf>,
+    pub imported: Vec<Handoff>,
+}
+
+impl MemoraService {
+    fn handoff_store(&self) -> Result<memora_handoff::HandoffStore<'_>> {
+        memora_handoff::HandoffStore::new(self.store.connection(), self.store.project())
+    }
+
+    fn workspace(&self) -> PathBuf {
+        PathBuf::from(self.store.project())
+    }
+
+    pub fn handoff_create(&self, mut draft: HandoffDraft, now: i64) -> Result<Handoff> {
+        attach_workspace_metadata(&self.workspace(), &mut draft)?;
+        self.handoff_store()?.create(draft, now)
+    }
+
+    pub fn handoff_list(
+        &self,
+        status: Option<HandoffStatus>,
+        limit: usize,
+        now: i64,
+    ) -> Result<Vec<Handoff>> {
+        self.handoff_store()?.list(status, limit, now)
+    }
+
+    pub fn handoff_get(&self, key: &str, now: i64) -> Result<Handoff> {
+        self.handoff_store()?.resolve(key, now)
+    }
+
+    pub fn handoff_export(
+        &self,
+        key: &str,
+        path: Option<&Path>,
+        now: i64,
+    ) -> Result<TransferReport> {
+        let handoff = self.handoff_get(key, now)?;
+        let envelope = export_envelope(&handoff)?;
+        if let Some(path) = path {
+            write_envelope_file(path, &envelope)?;
+        }
+        let reference = if memora_handoff::is_work_tree(&self.workspace()) {
+            Some(write_ref(
+                &self.workspace(),
+                &handoff.portable_id,
+                &envelope,
+            )?)
+        } else {
+            None
+        };
+        Ok(TransferReport {
+            reference,
+            path: path.map(Path::to_path_buf),
+            imported: vec![],
+            handoff,
+        })
+    }
+
+    pub fn handoff_import_envelope(&self, envelope: HandoffEnvelope, now: i64) -> Result<Handoff> {
+        memora_handoff::verify_envelope(&envelope)?;
+        self.handoff_store()?.import_payload(envelope.payload, now)
+    }
+
+    pub fn handoff_import_file(&self, path: &Path, now: i64) -> Result<Handoff> {
+        self.handoff_import_envelope(read_envelope_file(path)?, now)
+    }
+
+    pub fn handoff_import_json(&self, json: &str, now: i64) -> Result<Handoff> {
+        self.handoff_import_envelope(parse_envelope(json.as_bytes())?, now)
+    }
+
+    pub fn handoff_push(&self, key: &str, remote: &str, now: i64) -> Result<TransferReport> {
+        let exported = self.handoff_export(key, None, now)?;
+        let reference = push_ref(&self.workspace(), remote, &exported.handoff.portable_id)?;
+        Ok(TransferReport {
+            reference: Some(reference),
+            path: None,
+            imported: vec![],
+            handoff: exported.handoff,
+        })
+    }
+
+    pub fn handoff_pull(
+        &self,
+        remote: &str,
+        key: Option<&str>,
+        now: i64,
+    ) -> Result<TransferReport> {
+        let tokens = if let Some(key) = key {
+            let handoff_token = self
+                .handoff_store()?
+                .resolve(key, now)
+                .ok()
+                .map(|handoff| handoff.portable_id)
+                .unwrap_or_else(|| key.to_string());
+            fetch_refs(&self.workspace(), remote, Some(&handoff_token))?
+        } else {
+            fetch_refs(&self.workspace(), remote, None)?
+        };
+        let mut imported = Vec::new();
+        for token in tokens {
+            let envelope = read_ref(&self.workspace(), &token)?;
+            imported.push(self.handoff_import_envelope(envelope, now)?);
+        }
+        let handoff = imported
+            .first()
+            .cloned()
+            .context("no handoff refs were imported")?;
+        Ok(TransferReport {
+            reference: Some(memora_handoff::git_ref_name(&handoff.portable_id)?),
+            path: None,
+            imported,
+            handoff,
+        })
+    }
+
+    pub fn handoff_accept(
+        &self,
+        key: &str,
+        actor: &str,
+        successor_session_id: &str,
+        capabilities: &[String],
+        now: i64,
+    ) -> Result<ResumePack> {
+        let current = self.handoff_get(key, now)?;
+        let accepted = self.handoff_store()?.accept(
+            current.id,
+            actor,
+            successor_session_id,
+            capabilities,
+            now,
+        )?;
+        self.handoff_resume_record(accepted, now)
+    }
+
+    pub fn handoff_consume(
+        &self,
+        key: &str,
+        successor_session_id: &str,
+        now: i64,
+    ) -> Result<Handoff> {
+        let current = self.handoff_get(key, now)?;
+        self.handoff_store()?
+            .consume(current.id, successor_session_id, now)
+    }
+
+    pub fn handoff_cancel(&self, key: &str, now: i64) -> Result<Handoff> {
+        let current = self.handoff_get(key, now)?;
+        self.handoff_store()?.cancel(current.id, now)
+    }
+
+    pub fn handoff_resume(&self, key: &str, now: i64) -> Result<ResumePack> {
+        let handoff = self.handoff_get(key, now)?;
+        self.handoff_resume_record(handoff, now)
+    }
+
+    fn handoff_resume_record(&self, handoff: Handoff, now: i64) -> Result<ResumePack> {
+        let workspace = inspect_workspace(&self.workspace(), &handoff)?;
+        let mut request = ContextRequest::new(&handoff.objective, 4096);
+        request.files = handoff.changed_files.clone();
+        let memory_context = self.recall(&request, now).ok();
+        let memory_text = memory_context
+            .as_ref()
+            .map(|context| context.text.as_str())
+            .unwrap_or("");
+        let brief = render_brief(&handoff, &workspace, memory_text);
+        Ok(ResumePack {
+            handoff,
+            workspace,
+            memory_context,
+            brief,
+        })
+    }
+}
