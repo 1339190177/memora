@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Episodic,
     Semantic,
@@ -10,6 +10,7 @@ pub enum Kind {
     Decision,
     Preference,
     Constraint,
+    ClosedNegative,
 }
 
 impl Kind {
@@ -28,6 +29,16 @@ impl Kind {
             (
                 Self::Procedural,
                 &["how to ", "cargo test", "go test", "步骤", "运行测试"],
+            ),
+            (
+                Self::ClosedNegative,
+                &[
+                    "do not retry",
+                    "rejected approach",
+                    "closed negative",
+                    "不再尝试",
+                    "已否决",
+                ],
             ),
         ] {
             if clues.iter().any(|s| t.contains(s)) {

@@ -443,7 +443,7 @@ fn read_memories(store: &KnowledgeStore<'_>, now: i64, extracted: &mut Extracted
         }
         extracted.sources += 1;
         let node_kind = match kind.as_str() {
-            "constraint" => NodeKind::Rule,
+            "constraint" | "closed_negative" => NodeKind::Rule,
             "procedural" => NodeKind::Workflow,
             _ => NodeKind::Decision,
         };

@@ -384,6 +384,44 @@ impl MemoryStore {
         tx.commit()?;
         Ok(())
     }
+    pub fn bind_locus(&self, memory_id: i64, locus: &crate::CodeLocus) -> Result<()> {
+        let exists: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memory WHERE id=? AND project=?)",
+            params![memory_id, self.project],
+            |r| r.get(0),
+        )?;
+        ensure!(exists, "memory is not in the bound project");
+        crate::locus::bind(&self.db, memory_id, locus)
+    }
+    pub fn loci(&self, memory_id: i64) -> Result<Vec<crate::CodeLocus>> {
+        crate::locus::list(&self.db, memory_id)
+    }
+    pub fn record_vitality(
+        &self,
+        memory_id: i64,
+        surface: &str,
+        head_commit: Option<&str>,
+        task: &str,
+        now: i64,
+    ) -> Result<()> {
+        crate::vitality::record(&self.db, memory_id, surface, head_commit, task, now)
+    }
+    pub fn vitality(&self, memory_id: i64) -> Result<Vec<crate::VitalityReceipt>> {
+        crate::vitality::list(&self.db, memory_id)
+    }
+    pub fn record_audit(
+        &self,
+        memory_id: Option<i64>,
+        actor: &str,
+        action: &str,
+        now: i64,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO audit(memory_id,at,actor,action) VALUES(?1,?2,?3,?4)",
+            params![memory_id, now, actor, action],
+        )?;
+        Ok(())
+    }
 }
 
 pub(crate) fn summary(
