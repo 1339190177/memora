@@ -352,13 +352,22 @@ fn copy_fallback(src: &str) -> Vec<Import> {
 
 fn needs_fixed_padding(src: &str) -> bool {
     src.lines().any(|line| {
-        let trimmed = line.trim_start();
+        let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with("*>") {
             return false;
         }
-        line.chars().take_while(|c| *c == ' ').count() < 6
-            && line.chars().take_while(|c| *c == '\t').count() == 0
+        !looks_fixed_format(line)
     })
+}
+
+fn looks_fixed_format(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() < 7 {
+        return chars.first().is_some_and(|c| c.is_whitespace());
+    }
+    let sequence_ok = chars[..6].iter().all(|c| c.is_ascii_digit() || *c == ' ');
+    let indicator_ok = matches!(chars[6], ' ' | '*' | '/' | '-' | 'D' | 'd');
+    sequence_ok && indicator_ok
 }
 
 fn pad_fixed(src: &str) -> String {

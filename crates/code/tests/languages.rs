@@ -797,6 +797,84 @@ fn cobol_free_format_nested_quoted_and_replacing_copy() -> Result<()> {
 }
 
 #[test]
+fn cobol_fixed_format_sequence_numbers_and_free_format_lines() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "SEQ.cbl",
+            "000100 IDENTIFICATION DIVISION.\n000200 PROGRAM-ID. APROG.\n000300 PROCEDURE DIVISION.\n000400 A-PARA.\n000500     STOP RUN.\n",
+        ),
+        (
+            "SEQID.cbl",
+            "000100 IDENTIFICATION DIVISION.                                         IDAREA01\n000150* COMMENT\n000200 PROGRAM-ID. SEQID.\n000300 PROCEDURE DIVISION.\n000400 B-PARA.\n001000     STOP RUN.\n",
+        ),
+        (
+            "FREE.cbl",
+            "IDENTIFICATION DIVISION.\nPROGRAM-ID. FREE-PROG.\nPROCEDURE DIVISION.\nFREE-PARA.\n    DISPLAY \"HI\".\n    STOP RUN.\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "APROG", "SEQ.cbl")?;
+    assert_symbol(&index, "A-PARA", "SEQ.cbl")?;
+    assert_symbol(&index, "SEQID", "SEQID.cbl")?;
+    assert_symbol(&index, "B-PARA", "SEQID.cbl")?;
+    assert_symbol(&index, "FREE-PROG", "FREE.cbl")?;
+    assert_symbol(&index, "FREE-PARA", "FREE.cbl")?;
+    let fake: i64 = db.query_row(
+        "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.path IN ('SEQ.cbl','SEQID.cbl') AND s.name GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(fake, 0, "sequence numbers must not become symbols");
+    let free = index.def("FREE-PARA", Some("FREE.cbl"))?;
+    assert_eq!(free.definitions[0].start, 4);
+    Ok(())
+}
+
+#[test]
+fn protobuf_same_rpc_name_in_two_services_keeps_distinct_types() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "single.proto",
+            "syntax = \"proto3\";\nmessage A {}\nmessage B {}\nmessage C {}\nmessage D {}\nservice S1 { rpc Get(A) returns (B); }\nservice S2 { rpc Get(C) returns (D); }\n",
+        ),
+        (
+            "multi.proto",
+            "syntax = \"proto3\";\nmessage A {}\nmessage B {}\nmessage C {}\nmessage D {}\nservice S1 {\n  rpc Get(A) returns (B);\n}\nservice S2 {\n  rpc Get(C) returns (D);\n}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    for path in ["single.proto", "multi.proto"] {
+        let s1 = index.graph_neighbors("S1::Get", Some(path), "USES_TYPE", "out", 1)?;
+        let s2 = index.graph_neighbors("S2::Get", Some(path), "USES_TYPE", "out", 1)?;
+        let names = |result: &memora_code::NeighborResult| {
+            result
+                .neighbors
+                .iter()
+                .map(|n| n.symbol.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let left = names(&s1);
+        let right = names(&s2);
+        assert!(
+            left.iter().any(|n| n == "A") && left.iter().any(|n| n == "B"),
+            "{path} {s1:?}"
+        );
+        assert!(!left.iter().any(|n| n == "C" || n == "D"), "{path} {s1:?}");
+        assert!(
+            right.iter().any(|n| n == "C") && right.iter().any(|n| n == "D"),
+            "{path} {s2:?}"
+        );
+        assert!(!right.iter().any(|n| n == "A" || n == "B"), "{path} {s2:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn existing_languages_still_index_and_diff() -> Result<()> {
     for (path, src, added_src, name) in [
         (

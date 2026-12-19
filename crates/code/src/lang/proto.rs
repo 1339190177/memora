@@ -236,25 +236,48 @@ fn scalar(name: &str) -> bool {
 }
 
 fn owner_for(node: Node, src: &str, symbols: &[Symbol]) -> Option<usize> {
+    let at = line(node);
     if node.kind() == "rpc"
         && let Some((_, name)) = proto_name(node, src)
-        && let Some(index) = symbols
-            .iter()
-            .position(|symbol| symbol.kind == "function" && symbol.name == name)
     {
-        return Some(index);
+        let service = enclosing_name(node, src, "service");
+        if let Some(index) = symbols.iter().position(|symbol| {
+            symbol.kind == "function"
+                && symbol.name == name
+                && symbol.start <= at
+                && at <= symbol.end
+                && service.as_ref().is_none_or(|owner| {
+                    symbol.qualified == format!("{owner}::{name}")
+                        || symbol.qualified.ends_with(&format!("::{owner}::{name}"))
+                })
+        }) {
+            return Some(index);
+        }
     }
     let mut current = node.parent();
     while let Some(parent) = current {
         if matches!(parent.kind(), "message" | "oneof" | "service" | "enum")
             && let Some((_, name)) = proto_name(parent, src)
-            && let Some(index) = symbols.iter().position(|symbol| symbol.name == name)
+            && let Some(index) = symbols
+                .iter()
+                .position(|symbol| symbol.name == name && symbol.start <= at && at <= symbol.end)
         {
             return Some(index);
         }
         current = parent.parent();
     }
-    owner_at(symbols, line(node))
+    owner_at(symbols, at)
+}
+
+fn enclosing_name(node: Node, src: &str, kind: &str) -> Option<String> {
+    let mut current = node.parent();
+    while let Some(parent) = current {
+        if parent.kind() == kind {
+            return proto_name(parent, src).map(|(_, name)| name);
+        }
+        current = parent.parent();
+    }
+    None
 }
 
 fn owner_at(symbols: &[Symbol], line: usize) -> Option<usize> {
