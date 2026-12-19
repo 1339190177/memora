@@ -507,6 +507,18 @@ impl<'a> CheckpointStore<'a> {
         ids.into_iter().map(|id| self.show(&id)).collect()
     }
 
+    pub fn for_branch(&self, branch: &str) -> Result<Vec<CheckpointView>> {
+        validate::optional_text(Some(branch), "branch", 256)?;
+        let mut stmt = self.db.prepare(
+            "SELECT id FROM work_checkpoint
+             WHERE project=? AND branch=? ORDER BY updated_at DESC, id DESC",
+        )?;
+        let ids = stmt
+            .query_map(params![self.project, branch], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ids.into_iter().map(|id| self.show(&id)).collect()
+    }
+
     pub fn find_by_external(&self, source: &str, external_id: &str) -> Result<Option<String>> {
         Ok(self
             .db
@@ -975,12 +987,82 @@ pub fn redact_mcp(mut view: CheckpointView) -> CheckpointView {
     view
 }
 
-fn looks_like_local_path(value: &str) -> bool {
-    value.contains("/tmp/")
-        || value.contains("/home/")
-        || value.contains("/Users/")
-        || value.contains(":\\")
-        || value.starts_with('/')
+pub(crate) fn looks_like_local_path(value: &str) -> bool {
+    contains_local_fs_path(value)
+}
+
+pub(crate) fn contains_local_fs_path(value: &str) -> bool {
+    if value.contains(":\\") {
+        return true;
+    }
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if is_windows_drive_path(bytes, index) {
+            return true;
+        }
+        if is_home_path(bytes, index) && unix_path_boundary(bytes, index) {
+            return true;
+        }
+        if bytes[index] == b'/'
+            && unix_path_boundary(bytes, index)
+            && unix_absolute_path(bytes, index)
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn is_home_path(bytes: &[u8], index: usize) -> bool {
+    index + 1 < bytes.len() && bytes[index] == b'~' && bytes[index + 1] == b'/'
+}
+
+fn unix_path_boundary(bytes: &[u8], index: usize) -> bool {
+    if index == 0 {
+        return true;
+    }
+    let previous = bytes[index - 1];
+    if previous == b'/' {
+        return false;
+    }
+    if index >= 2 && bytes[index - 1] == b'/' && bytes[index - 2] == b':' {
+        return false;
+    }
+    !(previous.is_ascii_alphanumeric() || matches!(previous, b'.' | b'_' | b'-' | b':'))
+}
+
+fn unix_absolute_path(bytes: &[u8], index: usize) -> bool {
+    let rest = &bytes[index + 1..];
+    let mut saw_segment = false;
+    let mut saw_slash = false;
+    for byte in rest {
+        if *byte == b'/' {
+            if saw_segment {
+                saw_slash = true;
+            }
+            continue;
+        }
+        if byte.is_ascii_whitespace()
+            || matches!(*byte, b'"' | b'\'' | b'`' | b',' | b';' | b')' | b']')
+        {
+            break;
+        }
+        saw_segment = true;
+        if saw_slash {
+            return true;
+        }
+    }
+    saw_segment
+}
+
+fn is_windows_drive_path(bytes: &[u8], index: usize) -> bool {
+    index + 2 < bytes.len()
+        && bytes[index].is_ascii_alphabetic()
+        && bytes[index + 1] == b':'
+        && matches!(bytes[index + 2], b'\\' | b'/')
+        && (index == 0 || !bytes[index - 1].is_ascii_alphanumeric())
 }
 
 fn import_entire_ref(
@@ -1642,6 +1724,11 @@ fn validate_checkpoint_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+fn is_real_session_id(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("native")
+}
+
 fn trailer_value(line: &str, key: &str) -> Option<String> {
     let lower = line.to_ascii_lowercase();
     let prefix = format!("{}:", key.to_ascii_lowercase());
@@ -2055,6 +2142,9 @@ fn resolve_trailer(
                 }))
         }
         "Harness-Session" => {
+            if !is_real_session_id(value) {
+                return Ok(None);
+            }
             if let Some(candidate) = candidates
                 .iter()
                 .find(|candidate| candidate.session_id == value)
@@ -2558,5 +2648,21 @@ mod tests {
         let count: i64 = db.query_row("SELECT count(*) FROM checkpoint", [], |row| row.get(0))?;
         assert_eq!(count, 1);
         Ok(())
+    }
+
+    #[test]
+    fn local_path_detection_covers_single_segment_and_home_paths() {
+        assert!(contains_local_fs_path("cat /secret.env"));
+        assert!(contains_local_fs_path("rm /tmpfile"));
+        assert!(contains_local_fs_path("/etc"));
+        assert!(contains_local_fs_path("python ~/check.py"));
+        assert!(contains_local_fs_path("cat ~/.env"));
+        assert!(contains_local_fs_path("FOO=~/bar"));
+        assert!(!contains_local_fs_path(
+            "https://github.com/phodal/memora/pull/63"
+        ));
+        assert!(!contains_local_fs_path("src/main.rs"));
+        assert!(!contains_local_fs_path("ordinary text"));
+        assert!(!contains_local_fs_path("and/or"));
     }
 }

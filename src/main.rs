@@ -512,6 +512,50 @@ enum CheckpointCmd {
     ImportEntire,
     /// Print a Memora-Checkpoint trailer for opt-in commit hooks.
     Trailer { id: String },
+    /// Install, inspect or run optional Git capture hooks.
+    Hook {
+        #[command(subcommand)]
+        action: CheckpointHookCmd,
+    },
+    /// Export a portable evidence packet for confirmed checkpoints.
+    Export {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        commit: Option<String>,
+        #[arg(long)]
+        pr: Option<String>,
+        #[arg(long)]
+        branch: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        include_proposed: bool,
+        #[arg(long, default_value = "json")]
+        format: String,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CheckpointHookCmd {
+    /// Install managed prepare-commit-msg, commit-msg and post-commit hooks.
+    Install,
+    /// Remove only the Memora-managed hook block.
+    Uninstall,
+    /// Show the resolved hooks path and installation state.
+    Status,
+    /// Insert a Harness-Session trailer. Never fails a commit.
+    PrepareCommitMsg {
+        message_file: PathBuf,
+        source: Option<String>,
+        commit: Option<String>,
+    },
+    /// Insert a Harness-Session trailer after the user message exists.
+    CommitMsg { message_file: PathBuf },
+    /// Correlate only the newly created HEAD commit. Never fails a commit.
+    PostCommit,
 }
 
 #[derive(Subcommand)]
@@ -696,6 +740,60 @@ fn output(data: impl serde::Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&data)?);
     Ok(())
 }
+fn env_harness_session() -> Option<String> {
+    for key in ["MEMORA_HARNESS_SESSION", "HARNESS_SESSION"] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+fn insert_env_trailer(
+    message_file: &std::path::Path,
+    source: Option<&str>,
+    session: &str,
+) -> Result<()> {
+    if memora::handoff::skip_commit_source(source)
+        || memora::handoff::skip_commit_msg(std::path::Path::new("."))
+        || session.trim().is_empty()
+        || session.trim().eq_ignore_ascii_case("native")
+    {
+        return Ok(());
+    }
+    let original = std::fs::read_to_string(message_file)?;
+    if memora::handoff::has_harness_session_trailer(&original)
+        || !memora::handoff::commit_message_has_user_content(&original)
+    {
+        return Ok(());
+    }
+    let updated = memora::handoff::insert_harness_session_trailer(&original, session)?;
+    if updated != original {
+        std::fs::write(message_file, updated)?;
+    }
+    Ok(())
+}
+fn write_export(
+    exported: memora::runtime::CheckpointExportOutput,
+    destination: Option<&std::path::Path>,
+) -> Result<()> {
+    let body = if exported.format == "markdown" {
+        exported.markdown.unwrap_or_default()
+    } else {
+        serde_json::to_string_pretty(&exported.packet)?
+    };
+    if let Some(path) = destination {
+        std::fs::write(path, body)?;
+    } else {
+        print!("{body}");
+        if !body.ends_with('\n') {
+            println!();
+        }
+    }
+    Ok(())
+}
 fn main() -> Result<()> {
     let args = Args::parse();
     let home = args.home.or_else(std::env::home_dir).context("no home")?;
@@ -741,6 +839,62 @@ fn main() -> Result<()> {
             };
             if !output_hook.text.is_empty() {
                 println!("{}", output_hook.text);
+            }
+        }
+        return Ok(());
+    }
+    if let Command::Checkpoint {
+        action:
+            CheckpointCmd::Hook {
+                action:
+                    CheckpointHookCmd::PrepareCommitMsg {
+                        message_file,
+                        source,
+                        ..
+                    },
+            },
+    } = &args.command
+    {
+        if db.exists() {
+            let project = args.project.clone().unwrap_or_else(|| PathBuf::from("."));
+            if let Ok(service) = MemoraService::open(&db, project) {
+                let _ =
+                    service.checkpoint_prepare_commit_msg(message_file, source.as_deref(), now());
+            }
+        } else if let Some(session) = env_harness_session() {
+            let _ = insert_env_trailer(message_file, source.as_deref(), &session);
+        }
+        return Ok(());
+    }
+    if let Command::Checkpoint {
+        action:
+            CheckpointCmd::Hook {
+                action: CheckpointHookCmd::CommitMsg { message_file },
+            },
+    } = &args.command
+    {
+        if db.exists() {
+            let project = args.project.clone().unwrap_or_else(|| PathBuf::from("."));
+            if let Ok(service) = MemoraService::open(&db, project) {
+                let _ = service.checkpoint_commit_msg(message_file, now());
+            }
+        } else if let Some(session) = env_harness_session()
+            && !memora::handoff::skip_commit_msg(std::path::Path::new("."))
+        {
+            let _ = insert_env_trailer(message_file, None, &session);
+        }
+        return Ok(());
+    }
+    if let Command::Checkpoint {
+        action: CheckpointCmd::Hook {
+            action: CheckpointHookCmd::PostCommit,
+        },
+    } = &args.command
+    {
+        if db.exists() {
+            let project = args.project.clone().unwrap_or_else(|| PathBuf::from("."));
+            if let Ok(service) = MemoraService::open(&db, project) {
+                let _ = service.checkpoint_post_commit("hook", now());
             }
         }
         return Ok(());
@@ -1128,6 +1282,42 @@ fn main() -> Result<()> {
             CheckpointCmd::Trailer { id } => {
                 println!("{}", service.checkpoint_trailer(&id)?);
                 Ok(())
+            }
+            CheckpointCmd::Hook { action } => match action {
+                CheckpointHookCmd::Install => {
+                    let executable =
+                        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("memora"));
+                    output(service.checkpoint_hook_install(&executable, &db)?)
+                }
+                CheckpointHookCmd::Uninstall => output(service.checkpoint_hook_uninstall()?),
+                CheckpointHookCmd::Status => output(service.checkpoint_hook_status()?),
+                CheckpointHookCmd::PrepareCommitMsg { .. }
+                | CheckpointHookCmd::CommitMsg { .. }
+                | CheckpointHookCmd::PostCommit => Ok(()),
+            },
+            CheckpointCmd::Export {
+                id,
+                commit,
+                pr,
+                branch,
+                limit,
+                include_proposed,
+                format,
+                output: destination,
+            } => {
+                let exported = service.checkpoint_export(
+                    memora::runtime::CheckpointExport {
+                        id,
+                        commit,
+                        pr,
+                        branch,
+                        limit,
+                        include_proposed,
+                        format,
+                    },
+                    t,
+                )?;
+                write_export(exported, destination.as_deref())
             }
         },
         Command::Handoff { action } => match *action {

@@ -79,7 +79,7 @@ flowchart TD
 | L1 | [memora-handoff](../crates/handoff/src/lib.rs) | Handoff 领域与持久化：WorkItem、SessionRef、ContextPack、审计事件、原生 work checkpoint 图，以及 session handoff 传输、envelope 与工作区新鲜度 | `HandoffStore`、`WorkStore`、`CheckpointStore` |
 | L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；`workbench` 特性下的 sync、indexing、模型进程、ACP 会话、connect 与命令分发 | `MemoraService`、`Workbench` |
 | L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
-| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、`checkpoint.list` / `checkpoint.show` / `checkpoint.correlate` / `checkpoint.for_commit` / `checkpoint.for_pr` / `checkpoint.record`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
+| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、`checkpoint.list` / `checkpoint.show` / `checkpoint.correlate` / `checkpoint.for_commit` / `checkpoint.for_pr` / `checkpoint.record` / `checkpoint.export`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
 | L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
 | L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，进程内调用 `MemoraService` 与 `WorkbenchHandle` | `desktop/src/studio/client.rs` |
 
@@ -93,7 +93,7 @@ flowchart TD
 
 ### 原生 Checkpoint 与 Episode 关联
 
-Memora 把一次工作记成 SQLite 证据图：intent / prompt → session → changes → validation → commit / PR。表名使用 `work_checkpoint*`，避免与采集进度表 `checkpoint` 冲突。检查点默认 `review_status = proposed`，确认或拒绝后才改变关联主张。提交关联分四档：提交说明中的 `Memora-Checkpoint` / `Harness-Session` / `Entire-Checkpoint` trailer 为 `explicit`；时间重叠且至少一条变更路径重合为 `high`；时间重叠且工作树 cwd 匹配为 `medium`；仅时间重叠为 `low`。启发式链接保持 proposed。启用 `code` 时，`memora-runtime` 用 `memora-code` 语义 diff 填充符号变更；`--no-default-features` 下降为文件级。`memora checkpoint import-entire` 只读本地 `entire/checkpoints/v1` 与 `refs/entire/checkpoints/*`，导入 metadata、prompt 摘录、`files_touched` 与 summary，不保存完整 transcript，也不改写 Git ref。
+Memora 把一次工作记成 SQLite 证据图：intent / prompt → session → changes → validation → commit / PR。表名使用 `work_checkpoint*`，避免与采集进度表 `checkpoint` 冲突。检查点默认 `review_status = proposed`，确认或拒绝后才改变关联主张。提交关联分四档：提交说明中的 `Memora-Checkpoint` / `Harness-Session` / `Entire-Checkpoint` trailer 为 `explicit`；时间重叠且至少一条变更路径重合为 `high`；时间重叠且工作树 cwd 匹配为 `medium`；仅时间重叠为 `low`。启发式链接保持 proposed。启用 `code` 时，`memora-runtime` 用 `memora-code` 语义 diff 填充符号变更；`--no-default-features` 下降为文件级。`memora checkpoint import-entire` 只读本地 `entire/checkpoints/v1` 与 `refs/entire/checkpoints/*`，导入 metadata、prompt 摘录、`files_touched` 与 summary，不保存完整 transcript，也不改写 Git ref。可选的 `memora checkpoint hook install` 通过 `git rev-parse --git-path hooks` 写入带分隔标记的 `prepare-commit-msg` / `commit-msg` / `post-commit` 块：仅在已有非空提交说明、非 merge/squash 且尚无 trailer 时写入 `Harness-Session`，空说明仍按 Git 默认取消提交；`post-commit` 只关联当前工作树新建的 `HEAD`；数据库缺失或出错时以 0 退出。`memora checkpoint export` 与 MCP `checkpoint.export` 默认只导出已确认检查点，生成 `memora.checkpoint.packet.v1` JSON 或 Markdown，并去掉本地路径与原始 transcript。
 
 ### 根 crate 特性矩阵
 
