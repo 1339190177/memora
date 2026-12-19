@@ -8,9 +8,10 @@ publish = false
 [features]
 default = []
 code = ["dep:memora-code"]
-local-model = ["memora-code?/local-model", "memora-memory/local-model", "dep:ureq"]
+local-model = ["memora-code?/local-model", "memora-memory/local-model", "dep:ureq", "dep:memora-decision"]
 
 [dependencies]
+memora-decision = {path = "../decision", optional = true}
 memora-code = { path = "../code", optional = true }
 memora-memory = { path = "../memory" }
 anyhow = "1"

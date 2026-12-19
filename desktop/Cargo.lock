@@ -5051,12 +5051,17 @@ dependencies = [
  "anyhow",
  "blake3",
  "memora-code",
+ "memora-decision",
  "memora-memory",
  "rusqlite",
  "serde",
  "serde_json",
  "ureq",
 ]
+
+[[package]]
+name = "memora-decision"
+version = "0.0.2"
 
 [[package]]
 name = "memora-desktop"

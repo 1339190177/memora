@@ -11,6 +11,10 @@ use std::{
 enum RerankMode {
     Always,
     Auto,
+    /// Local Laya Code R2 over the first 12 candidates.
+    Laya,
+    /// R2 with one adaptive graph expansion.
+    Gar,
 }
 
 #[derive(Parser)]
@@ -79,7 +83,7 @@ enum Command {
         /// Include extractive purpose summaries and experimental module-based query expansion.
         #[arg(long)]
         modules: bool,
-        /// Ask the local chat model to choose among up to eight excerpts.
+        /// Rerank with local chat (default), Laya Code R2 or graph-assisted R2.
         /// `--rerank=auto` skips the model for a clear semantic winner. A graph-supported
         /// first result can still be kept without a chat call.
         #[arg(long, value_enum, num_args=0..=1, require_equals=true, default_missing_value="always", conflicts_with_all=["lexical", "rerank_full", "refine"])]
@@ -285,6 +289,8 @@ fn main() -> Result<()> {
             } else if let Some(mode) = rerank {
                 let policy = match mode {
                     RerankMode::Always => memora::code::RerankPolicy::Always,
+                    RerankMode::Laya => memora::code::RerankPolicy::Laya,
+                    RerankMode::Gar => memora::code::RerankPolicy::Gar,
                     RerankMode::Auto => memora::code::RerankPolicy::Auto,
                 };
                 engine.code_with_rerank_policy(&query, options, t, policy)?

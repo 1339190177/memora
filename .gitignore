@@ -1,6 +1,7 @@
 /target/
 /local/
 .env*
+!/.env.example
 *.db*
 *.sqlite*
 *.json
