@@ -7,8 +7,8 @@ use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Bounds, BoxShadow, Div, ElementId, Entity, FontWeight, Hsla, IntoElement,
-    ParentElement, Pixels, Stateful, Styled, Window, canvas, div, linear_color_stop, linear_gradient,
-    px, rgba, svg,
+    ParentElement, Pixels, Stateful, Styled, Window, canvas, div, linear_color_stop,
+    linear_gradient, px, rgba, svg,
 };
 
 /// Corner radii. Panes and sheets share one step, inner cards another.
