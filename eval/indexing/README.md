@@ -1,5 +1,7 @@
 # Pero 项目自动索引与查询
 
+最新的[三项 P0 分步实测](p0/README.md)包含 Go、Markdown 和 SQL，以及限制回原文件范围的对照。下文保留扩展范围之前的实验数据。
+
 在 Apple M4 Max（16 核 CPU、40 核 GPU、64 GB 内存）上用 release 工作台、本机 llama-server b12973 和 Qwen3-Embedding-0.6B Q8_0 测量。所有实验在[同一 Pero 提交](https://github.com/phodal/pero/tree/bab5d83356144475b18861f72b718d992dbc7770)的独立 Git 副本上执行。6,171 个跟踪文件中有 3,307 个受支持源码文件、40,675 个符号、3,340 条文件和目录摘要、58,663 个正文片段。索引库与个人记忆库分离。
 
 - [完整复盘，从 Auggie 冷启动到本地调度与召回取舍](../../docs/pero-indexing-retrospective.md)
