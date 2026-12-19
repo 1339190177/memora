@@ -306,11 +306,52 @@ enum Command {
         #[arg(long)]
         code: bool,
     },
+    /// Build, query, inspect, or review Domain IR, or assemble a task Context Pack.
+    Knowledge {
+        #[command(subcommand)]
+        command: KnowledgeCmd,
+    },
+    /// Assemble a task-driven Context Pack from Domain IR, memory, and code.
+    ContextPack {
+        query: String,
+        #[arg(long, default_value = "auto")]
+        mode: String,
+        #[arg(long, default_value_t = 8192)]
+        budget: usize,
+        #[arg(long)]
+        candidates: bool,
+    },
     /// Create, transfer and resume structured session handoffs.
     Handoff {
         #[command(subcommand)]
         action: Box<HandoffCmd>,
     },
+}
+
+#[derive(Subcommand)]
+enum KnowledgeCmd {
+    /// Extract Domain IR from docs, crates, memories, and indexed symbols.
+    Build,
+    /// Search eligible Domain IR nodes.
+    Query {
+        query: String,
+        #[arg(long, default_value_t = 12)]
+        limit: usize,
+        #[arg(long)]
+        candidates: bool,
+    },
+    /// Inspect one node or relation with provenance and review history.
+    Inspect { id: String },
+    /// Expand typed relations from one node.
+    Expand {
+        id: String,
+        #[arg(long, default_value = "auto")]
+        mode: String,
+        #[arg(long)]
+        candidates: bool,
+    },
+    /// Review a node or relation. Local only.
+    Review { id: String, action: String },
 }
 
 #[derive(Subcommand)]
@@ -746,6 +787,43 @@ fn main() -> Result<()> {
         ),
         Command::Reindex => service.reindex(),
         Command::Mcp { agent, code } => mcp::serve_with_code(service.into(), agent, code),
+        Command::Knowledge { command } => match command {
+            KnowledgeCmd::Build => output(service.knowledge_build(t)?),
+            KnowledgeCmd::Query {
+                query,
+                limit,
+                candidates,
+            } => output(service.knowledge_query(&query, candidates, limit, t)?),
+            KnowledgeCmd::Inspect { id } => output(service.knowledge_inspect(&id, t)?),
+            KnowledgeCmd::Expand {
+                id,
+                mode,
+                candidates,
+            } => output(service.knowledge_expand(
+                &id,
+                memora::knowledge::QueryMode::parse(&mode)?,
+                candidates,
+                t,
+            )?),
+            KnowledgeCmd::Review { id, action } => output(service.knowledge_review(
+                &id,
+                memora::knowledge::ReviewAction::parse(&action)?,
+                "local",
+                t,
+            )?),
+        },
+        Command::ContextPack {
+            query,
+            mode,
+            budget,
+            candidates,
+        } => {
+            let mut request = memora::PackRequest::new(query);
+            request.mode = Some(mode);
+            request.budget = Some(budget);
+            request.include_candidates = candidates;
+            output(service.context_pack(&request, t)?)
+        }
         Command::Handoff { action } => match *action {
             HandoffCmd::Create(create) => {
                 let HandoffCreate {

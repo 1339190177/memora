@@ -1114,6 +1114,7 @@ dependencies = [
  "memora-context",
  "memora-decision",
  "memora-handoff",
+ "memora-knowledge",
  "memora-memory",
  "memora-model",
  "memora-runtime",
@@ -1164,6 +1165,7 @@ dependencies = [
  "blake3",
  "memora-code",
  "memora-decision",
+ "memora-knowledge",
  "memora-memory",
  "memora-model",
  "rusqlite",
@@ -1187,6 +1189,21 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "memora-knowledge"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "memora-memory",
+ "memora-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -1225,6 +1242,7 @@ dependencies = [
  "blake3",
  "memora-context",
  "memora-handoff",
+ "memora-knowledge",
  "memora-memory",
  "memora-model",
  "memora-storage",

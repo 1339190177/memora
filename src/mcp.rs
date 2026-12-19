@@ -51,6 +51,40 @@ struct CommitQuery {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct KnowledgeQuery {
+    query: String,
+    limit: Option<usize>,
+    #[serde(default)]
+    include_candidates: bool,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeId {
+    id: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeExpand {
+    id: String,
+    mode: Option<String>,
+    #[serde(default)]
+    include_candidates: bool,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct KnowledgePack {
+    query: String,
+    mode: Option<String>,
+    budget: Option<usize>,
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default)]
+    symbols: Vec<String>,
+    #[serde(default)]
+    include_candidates: bool,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct DiffQuery {
     base: String,
     head: String,
@@ -567,6 +601,65 @@ impl Server {
     fn code_capabilities(&self) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
         self.call(|db| Ok(db.code_capabilities()))
+    }
+
+    #[tool(
+        name = "knowledge.build",
+        description = "Extract Domain IR from this project's docs, crates, approved memories, and indexed symbols. Heuristic relations stay pending."
+    )]
+    fn knowledge_build(&self) -> Reply {
+        self.call(|db| db.knowledge_build(now()))
+    }
+
+    #[tool(
+        name = "knowledge.query",
+        description = "Search Domain IR nodes for the bound project. Pending candidates are omitted unless include_candidates is true."
+    )]
+    fn knowledge_query(&self, Parameters(p): Parameters<KnowledgeQuery>) -> Reply {
+        self.call(|db| {
+            db.knowledge_query(
+                &p.query,
+                p.include_candidates,
+                p.limit.unwrap_or(12).min(50),
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "knowledge.inspect",
+        description = "Inspect one Domain IR node or relation, including provenance and review history."
+    )]
+    fn knowledge_inspect(&self, Parameters(p): Parameters<KnowledgeId>) -> Reply {
+        self.call(|db| db.knowledge_inspect(&p.id, now()))
+    }
+
+    #[tool(
+        name = "knowledge.expand",
+        description = "Expand typed Domain IR relations from one node. Ineligible nodes cannot bridge the default graph."
+    )]
+    fn knowledge_expand(&self, Parameters(p): Parameters<KnowledgeExpand>) -> Reply {
+        self.call(|db| {
+            let mode = match p.mode.as_deref() {
+                Some(value) => crate::knowledge::QueryMode::parse(value)?,
+                None => crate::knowledge::QueryMode::Auto,
+            };
+            db.knowledge_expand(&p.id, mode, p.include_candidates, now())
+        })
+    }
+
+    #[tool(
+        name = "knowledge.recall",
+        description = "Assemble a task-driven Context Pack with Domain IR paths, approved memory, optional code hits, coverage gaps, and grounding."
+    )]
+    fn knowledge_recall(&self, Parameters(p): Parameters<KnowledgePack>) -> Reply {
+        let mut request = crate::PackRequest::new(p.query);
+        request.mode = p.mode;
+        request.budget = p.budget;
+        request.files = p.files;
+        request.symbols = p.symbols;
+        request.include_candidates = p.include_candidates;
+        self.call(|db| db.context_pack(&request, now()))
     }
 
     #[tool(

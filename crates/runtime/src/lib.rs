@@ -44,7 +44,8 @@ mod handoff_ops;
 mod work_ops;
 
 use anyhow::Result;
-use memora_context::{Context, ContextEngine, ContextRequest};
+use memora_context::{Context, ContextEngine, ContextPack, ContextRequest, PackRequest};
+use memora_knowledge::{BuildReport, KnowledgeStore, QueryMode, ReviewAction};
 use memora_memory::MemoryStore;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
@@ -74,12 +75,13 @@ impl DerefMut for MemoraService {
 
 impl MemoraService {
     pub fn open(path: impl AsRef<Path>, project: impl AsRef<Path>) -> Result<Self> {
-        Ok(Self {
-            store: MemoryStore::open(path, project)?,
-        })
+        let store = MemoryStore::open(path, project)?;
+        memora_knowledge::ensure_schema(store.connection())?;
+        Ok(Self { store })
     }
 
     pub fn from_store(store: MemoryStore) -> Self {
+        let _ = memora_knowledge::ensure_schema(store.connection());
         Self { store }
     }
 
@@ -105,6 +107,61 @@ impl MemoraService {
 
     pub fn recall(&self, request: &ContextRequest, now: i64) -> Result<Context> {
         self.context(request, now)
+    }
+
+    pub fn knowledge(&self) -> Result<KnowledgeStore<'_>> {
+        KnowledgeStore::new(self.store.connection(), self.store.project())
+    }
+
+    pub fn knowledge_build(&self, now: i64) -> Result<BuildReport> {
+        memora_knowledge::build(&self.knowledge()?, now)
+    }
+
+    pub fn knowledge_query(
+        &self,
+        query: &str,
+        include_candidates: bool,
+        limit: usize,
+        now: i64,
+    ) -> Result<Vec<memora_knowledge::Node>> {
+        self.knowledge()?
+            .search(query, include_candidates, limit, now)
+    }
+
+    pub fn knowledge_inspect(&self, id: &str, now: i64) -> Result<memora_knowledge::Inspection> {
+        self.knowledge()?.inspect(id, now)
+    }
+
+    pub fn knowledge_review(
+        &self,
+        id: &str,
+        action: ReviewAction,
+        actor: &str,
+        now: i64,
+    ) -> Result<memora_knowledge::ReviewState> {
+        self.knowledge()?.review(id, action, actor, now)
+    }
+
+    pub fn context_pack(&self, request: &PackRequest, now: i64) -> Result<ContextPack> {
+        self.engine().context_pack(request, now)
+    }
+
+    pub fn knowledge_expand(
+        &self,
+        id: &str,
+        mode: QueryMode,
+        include_candidates: bool,
+        now: i64,
+    ) -> Result<memora_knowledge::Expansion> {
+        memora_knowledge::expand(
+            &self.knowledge()?,
+            &[id.to_string()],
+            memora_knowledge::templates(mode),
+            memora_knowledge::Direction::Both,
+            2,
+            include_candidates,
+            now,
+        )
     }
 
     #[cfg(feature = "code")]

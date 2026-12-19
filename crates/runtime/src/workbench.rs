@@ -149,6 +149,27 @@ pub enum Command {
         #[serde(default)]
         trial: Vec<i64>,
     },
+    KnowledgeBuild,
+    KnowledgeQuery {
+        query: String,
+        #[serde(default)]
+        include_candidates: bool,
+        limit: Option<usize>,
+    },
+    KnowledgeInspect {
+        id: String,
+    },
+    KnowledgePack {
+        query: String,
+        mode: Option<String>,
+        budget: Option<usize>,
+        #[serde(default)]
+        include_candidates: bool,
+    },
+    KnowledgeReview {
+        id: String,
+        action: String,
+    },
 }
 #[derive(Serialize)]
 struct Entry {
@@ -418,6 +439,47 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
         Command::Distill { ids, content, kind } => {
             json!({"id":store.distill("local",ids,content,kind,now)?})
         }
+        Command::KnowledgeBuild => {
+            json!(memora_knowledge::build(
+                &memora_knowledge::KnowledgeStore::new(store.connection(), store.project())?,
+                now
+            )?)
+        }
+        Command::KnowledgeQuery {
+            query,
+            include_candidates,
+            limit,
+        } => {
+            json!(
+                memora_knowledge::KnowledgeStore::new(store.connection(), store.project())?
+                    .search(&query, include_candidates, limit.unwrap_or(12).min(50), now,)?
+            )
+        }
+        Command::KnowledgeInspect { id } => json!(
+            memora_knowledge::KnowledgeStore::new(store.connection(), store.project())?
+                .inspect(&id, now)?
+        ),
+        Command::KnowledgePack {
+            query,
+            mode,
+            budget,
+            include_candidates,
+        } => {
+            let mut request = memora_context::PackRequest::new(query);
+            request.mode = mode;
+            request.budget = budget;
+            request.include_candidates = include_candidates;
+            json!(ContextEngine::for_store(store).context_pack(&request, now)?)
+        }
+        Command::KnowledgeReview { id, action } => json!({
+            "state": memora_knowledge::KnowledgeStore::new(store.connection(), store.project())?
+                .review(
+                    &id,
+                    memora_knowledge::ReviewAction::parse(&action)?,
+                    "local",
+                    now
+                )?
+        }),
         Command::Lab {
             task,
             budget,
@@ -482,15 +544,14 @@ pub struct Workbench {
 impl Workbench {
     pub fn from_store(store: MemoryStore, home: PathBuf) -> Result<Self> {
         let (db, project) = store.into_parts();
+        memora_knowledge::ensure_schema(&db)?;
         Self::assemble(Library::new(db, home, Some(&project))?)
     }
     pub fn open(db: PathBuf, home: PathBuf, project: Option<PathBuf>) -> Result<Self> {
         let initial = project.as_deref().map(MemoryStore::directory).transpose()?;
-        Self::assemble(Library::new(
-            MemoryStore::database(db)?,
-            home,
-            initial.as_deref(),
-        )?)
+        let db = MemoryStore::database(db)?;
+        memora_knowledge::ensure_schema(&db)?;
+        Self::assemble(Library::new(db, home, initial.as_deref())?)
     }
     pub(crate) fn assemble(mut library: Library) -> Result<Self> {
         let models = Arc::new(Mutex::new(models::Models::load(
