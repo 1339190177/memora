@@ -1081,3 +1081,39 @@ fn tracked_documents_have_no_symbols_and_recheck_digest_and_visibility() -> Resu
     );
     Ok(())
 }
+
+#[test]
+fn mixed_query_finds_folded_identifiers_but_respects_live_visibility() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("event.rs"), "fn PublishNotice() {}")?;
+    fs::write(
+        root.join("publishnotice.go"),
+        "package notice\nfunc Other() {}",
+    )?;
+    fs::write(root.join("Cargo.toml"), "# ManifestOnlyMarker\n")?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    assert!(
+        index
+            .search("ManifestOnlyMarker", 4, false, &[])?
+            .hits
+            .is_empty()
+    );
+    index.refresh()?;
+    let lookup = || index.search("谁调用 publishnotice", 4, false, &[]);
+    let result = lookup()?;
+    assert!(
+        result
+            .hits
+            .iter()
+            .any(|hit| hit.location.name == "PublishNotice"
+                && hit.identifier.as_deref() == Some("publishnotice"))
+    );
+    fs::write(root.join(".gitignore"), "event.rs\n")?;
+    assert!(lookup()?.hits.iter().all(|h| h.location.path != "event.rs"));
+    Ok(())
+}

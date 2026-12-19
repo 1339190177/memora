@@ -138,14 +138,21 @@ fn anchors(task: &str) -> (String, bool) {
 
 impl CodeIndex<'_> {
     pub(super) fn passages(&self, task: &str, query: &str, scores: &mut Scores) -> Result<bool> {
+        // Do not fetch passage bodies for the top-k sorter unless we need
+        // to verify a quoted literal or a qualified access.
+        let literals = clues(task, self.modules);
+        let body = if literals.is_empty() {
+            "NULL"
+        } else {
+            "c.body"
+        };
         let mut stmt = self.db.prepare(&format!(
-            "SELECT s.id,c.id,c.body FROM code_passages CROSS JOIN code_chunk c ON {}=+code_passages.rowid
+            "SELECT s.id,c.id,{body} FROM code_passages CROSS JOIN code_chunk c ON {}=+code_passages.rowid
              CROSS JOIN code_symbol s ON s.id=c.symbol CROSS JOIN code_file f ON f.id=s.file
              WHERE f.project=? AND code_passages MATCH ?
              ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600",
         self.fts_keys()?.1))?;
         let (anchor, precise) = anchors(task);
-        let literals = clues(task, self.modules);
         for q in [query, anchor.as_str()] {
             if q.is_empty() {
                 continue;

@@ -54,7 +54,7 @@ pub(super) fn cargo_manifests(root: &Path) -> Result<Vec<(PathBuf, String)>> {
 /// Use the same allowlist for opening, watching, literal search and validating
 /// hits. Git normally keeps tracked files even if an ignore rule now matches.
 /// Explicitly subtract those, including force-added files. No untracked reads.
-pub(super) fn visible(root: &Path) -> Result<Option<(Vec<String>, usize)>> {
+pub(super) fn visible(root: &Path, manifests: bool) -> Result<Option<(Vec<String>, usize)>> {
     let list = |extra: &[&str]| {
         git(root)
             .args(["ls-files", "--cached", "-z", "--deduplicate"])
@@ -87,7 +87,9 @@ pub(super) fn visible(root: &Path) -> Result<Option<(Vec<String>, usize)>> {
             skipped += 1;
             continue;
         };
-        if !TrackedTree::supports(Path::new(path)) {
+        if !(TrackedTree::supports(Path::new(path))
+            || manifests && Path::new(path).ends_with("Cargo.toml"))
+        {
             continue;
         }
         if ignored.contains(bytes) {
@@ -143,7 +145,7 @@ impl TrackedTree {
             root.is_absolute() && root.canonicalize()? == root,
             "expected canonical project"
         );
-        let Some((paths, skipped)) = visible(root)? else {
+        let Some((paths, skipped)) = visible(root, false)? else {
             return Ok(None);
         };
         let repository = repository_key(root)?;

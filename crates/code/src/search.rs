@@ -420,30 +420,45 @@ impl CodeIndex<'_> {
         if tokens.is_empty() {
             return Ok(());
         }
-        let mut stmt = self.db.prepare(
-            "SELECT s.id,s.name,f.path FROM code_file f JOIN code_symbol s ON s.file=f.id
-            WHERE f.project=? AND s.kind IN ('function','type','enum','interface','macro')",
+        // Tokens are ASCII. Probe a case-insensitive name index rather than
+        // transferring and folding every definition in the project.
+        let mut stmt = self.db.prepare_cached(
+            "SELECT s.id,s.name FROM code_symbol s CROSS JOIN code_file f ON s.file=f.id
+             WHERE s.name COLLATE NOCASE IN (SELECT value FROM json_each(?1))
+             AND f.project=?2 AND s.kind IN ('function','type','enum','interface','macro')",
         )?;
-        let mut rows = stmt.query([self.project])?;
+        let mut rows = stmt.query(params![serde_json::to_string(&tokens)?, self.project])?;
         let mut counts = HashMap::new();
         while let Some(r) = rows.next()? {
-            let id = r.get(0)?;
             let name = r.get_ref(1)?.as_str()?.to_ascii_lowercase();
-            if tokens.contains(&name) {
-                let c = scores.entry(id).or_default();
-                if self.modules {
-                    *counts.entry(name.clone()).or_insert(0usize) += 1;
-                }
-                c.identifier = Some(name);
-                c.identifier_score = 1.25;
-            } else if let Some(c) = scores.get_mut(&id)
-                && let Some(stem) = Path::new(r.get_ref(2)?.as_str()?)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
+            let c = scores.entry(r.get(0)?).or_default();
+            if self.modules {
+                *counts.entry(name.clone()).or_insert(0usize) += 1;
+            }
+            c.identifier = Some(name);
+            c.identifier_score = 1.25;
+        }
+        // File names only boost existing candidates, never introduce all
+        // definitions from a potentially very large file.
+        let mut files = self
+            .db
+            .prepare_cached("SELECT id,path FROM code_file WHERE project=?")?;
+        let mut defs = self.db.prepare_cached("SELECT id FROM code_symbol WHERE file=? AND kind IN ('function','type','enum','interface','macro')")?;
+        let mut rows = files.query([self.project])?;
+        while let Some(row) = rows.next()? {
+            if let Some(stem) = Path::new(row.get_ref(1)?.as_str()?)
+                .file_stem()
+                .and_then(|s| s.to_str())
                 && tokens.contains(&stem.to_ascii_lowercase())
             {
-                c.identifier = Some(stem.to_string());
-                c.identifier_score = 0.55;
+                for id in defs.query_map([row.get::<_, i64>(0)?], |r| r.get::<_, i64>(0))? {
+                    if let Some(c) = scores.get_mut(&id?)
+                        && c.identifier_score != 1.25
+                    {
+                        c.identifier = Some(stem.to_string());
+                        c.identifier_score = 0.55;
+                    }
+                }
             }
         }
         // Repeated names provide weaker module clues than unique identifiers.
@@ -558,7 +573,7 @@ impl CodeIndex<'_> {
     ) -> Result<Results> {
         let mut timer = crate::IndexTimer::start();
         if !self.has_index()? {
-            let paths = visible(self.project)?;
+            let paths = visible_sources(self.project, false)?;
             timer.lap("search.visible", paths.len());
             let result = literal::search(Path::new(self.project), &paths, task, limit);
             timer.lap("search.literal", paths.len());
@@ -631,12 +646,6 @@ impl CodeIndex<'_> {
             timer.lap("search.visibility_wait", paths.len());
             Ok((paths, q, precise))
         })?;
-        let mut paths = paths;
-        for (manifest, _) in crate::tree::cargo_manifests(Path::new(self.project))? {
-            if let Some(path) = manifest.to_str() {
-                paths.push(path.to_owned());
-            }
-        }
         let mut verified = Verified::new(paths);
         if let Some(first) = original {
             // A ticket crosses HTTP requests. Re-read the original evidence
@@ -997,13 +1006,19 @@ fn generated(path: &str) -> bool {
         .any(|p| matches!(p, "generated" | "__generated__"))
 }
 
+// Include tracked manifest paths as graph evidence only. Read and verify
+// a manifest on demand, never return it as a literal search result.
 fn visible(project: &str) -> Result<Vec<String>> {
+    visible_sources(project, true)
+}
+
+fn visible_sources(project: &str, manifests: bool) -> Result<Vec<String>> {
     let root = Path::new(project);
     ensure!(
         root.is_absolute() && root.canonicalize()? == root,
         "project directory changed"
     );
-    Ok(crate::tree::visible(root)?
+    Ok(crate::tree::visible(root, manifests)?
         .map(|(paths, _)| paths)
         .unwrap_or_default())
 }

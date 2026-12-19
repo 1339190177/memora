@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS code_symbol(
  calls TEXT NOT NULL, is_test INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS code_by_file ON code_symbol(file);
 CREATE INDEX IF NOT EXISTS code_by_name ON code_symbol(name);
+CREATE INDEX IF NOT EXISTS code_by_folded_name ON code_symbol(name COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS code_by_qualified ON code_symbol(qualified);
 CREATE TABLE IF NOT EXISTS code_chunk(
  id INTEGER PRIMARY KEY, symbol INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
