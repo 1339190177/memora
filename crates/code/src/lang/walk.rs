@@ -98,6 +98,7 @@ pub fn extract(
                         constructs: BTreeSet::new(),
                         async_calls: BTreeSet::new(),
                         data_flows: BTreeSet::new(),
+                        http_calls: BTreeSet::new(),
                         tests: BTreeSet::new(),
                         signature,
                         body_hash,

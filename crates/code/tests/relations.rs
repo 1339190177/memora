@@ -135,6 +135,7 @@ fn neighbors_accept_every_persisted_relation() -> Result<()> {
         "WRITES_FIELD",
         "ACCESSES",
         "DATA_FLOWS",
+        "HTTP_CALLS",
         "TESTS",
         "ALL",
     ] {
@@ -425,5 +426,23 @@ class Child extends Base {
         "committed revision graph omitted OVERRIDES: {:?}",
         revision.relations
     );
+    Ok(())
+}
+
+#[test]
+fn emits_http_call_edges_with_external_targets() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "client.js",
+        "// serde marker keeps the narrow request extractor active\nfunction send(value) { rpc(\"save\", value); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert!(
+        count_kind(&db, "HTTP_CALLS") >= 1,
+        "HTTP_CALLS edge missing"
+    );
+    let snapshot = index.snapshot_ndjson()?;
+    assert!(snapshot.contains("external:http:save"), "{snapshot}");
     Ok(())
 }

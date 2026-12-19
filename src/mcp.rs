@@ -260,7 +260,7 @@ impl Server {
 
     #[tool(
         name = "code.neighbors",
-        description = "List resolved neighbors of one symbol for CALLS, CONSTRUCTS, ASYNC_CALLS, IMPORTS, USES_TYPE, PARAM_TYPE, RETURNS_TYPE, IMPLEMENTS, EXTENDS, INHERITS, OVERRIDES, READS_FIELD, WRITES_FIELD, ACCESSES, DATA_FLOWS, TESTS, or ALL."
+        description = "List resolved neighbors of one symbol for CALLS, CONSTRUCTS, ASYNC_CALLS, IMPORTS, USES_TYPE, PARAM_TYPE, RETURNS_TYPE, IMPLEMENTS, EXTENDS, INHERITS, OVERRIDES, READS_FIELD, WRITES_FIELD, ACCESSES, DATA_FLOWS, HTTP_CALLS, TESTS, or ALL."
     )]
     fn code_neighbors(&self, Parameters(p): Parameters<NeighborQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;

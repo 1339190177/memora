@@ -1,7 +1,7 @@
 mod http;
 mod types;
 use crate::graph::Site;
-use crate::lang::{self, Family};
+use crate::lang::{self, Family, site};
 use anyhow::{Context, Result};
 use std::{collections::BTreeSet, path::Path};
 use tree_sitter::{Language, Node, Parser};
@@ -57,6 +57,9 @@ pub struct Symbol {
     /// Direct parameter-to-call argument forwarding.
     #[serde(default)]
     pub data_flows: BTreeSet<Site>,
+    /// Literal HTTP or RPC operation requests detected by the local parser.
+    #[serde(default)]
+    pub http_calls: BTreeSet<Site>,
     /// Name-based test links collected at parse time. Call-based TESTS edges
     /// are added after the call graph is resolved.
     #[serde(default)]
@@ -74,7 +77,7 @@ pub struct Symbol {
 /// Semantic relation sites persisted for both working-tree and revision graphs.
 /// Keeping this registry beside the extraction model prevents the two indexers
 /// from silently drifting apart as relation families are added.
-pub fn relation_sites(symbol: &Symbol) -> [(&'static str, &BTreeSet<Site>); 13] {
+pub fn relation_sites(symbol: &Symbol) -> [(&'static str, &BTreeSet<Site>); 14] {
     [
         ("USES_TYPE", &symbol.types),
         ("PARAM_TYPE", &symbol.param_types),
@@ -88,6 +91,7 @@ pub fn relation_sites(symbol: &Symbol) -> [(&'static str, &BTreeSet<Site>); 13] 
         ("CONSTRUCTS", &symbol.constructs),
         ("ASYNC_CALLS", &symbol.async_calls),
         ("DATA_FLOWS", &symbol.data_flows),
+        ("HTTP_CALLS", &symbol.http_calls),
         ("TESTS", &symbol.tests),
     ]
 }
@@ -266,6 +270,13 @@ fn extract_with(
                 symbol.calls.insert(value);
             }
             server.record(&mut symbol.http, node, src, &symbol.qualified, &call);
+            for (_, line, operation) in &symbol.http.requests {
+                if let Some(request) = site(operation, "http", *line, 0)
+                    && symbol.http_calls.len() < 256
+                {
+                    symbol.http_calls.insert(request);
+                }
+            }
             if forwards_parameter(node, src) && symbol.data_flows.len() < 1024 {
                 symbol.data_flows.insert(call.clone());
             }
@@ -348,6 +359,7 @@ fn extract_with(
                 constructs: BTreeSet::new(),
                 async_calls: BTreeSet::new(),
                 data_flows: BTreeSet::new(),
+                http_calls: BTreeSet::new(),
                 tests: BTreeSet::new(),
                 signature,
                 body_hash,

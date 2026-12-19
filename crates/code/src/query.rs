@@ -354,6 +354,7 @@ impl CodeIndex<'_> {
              LEFT JOIN code_file tf ON tf.id=t.file
              WHERE f.project=? ORDER BY f.path,c.line,c.kind",
         )?;
+        let mut seen_http = std::collections::BTreeSet::new();
         let mut rows = rels.query([self.project])?;
         while let Some(row) = rows.next()? {
             let from_path: String = row.get(0)?;
@@ -363,14 +364,26 @@ impl CodeIndex<'_> {
                 &row.get::<_, String>(1)?,
             );
             let kind: String = row.get(7)?;
-            let to_id = match row.get::<_, Option<String>>(3)? {
-                Some(path) => identity::stable_id(
-                    &path,
-                    &row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                    &row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                ),
-                None => format!("unresolved:{}", row.get::<_, String>(10)?),
+            let to_id = if kind == "HTTP_CALLS" {
+                format!("external:http:{}", row.get::<_, String>(10)?)
+            } else {
+                match row.get::<_, Option<String>>(3)? {
+                    Some(path) => identity::stable_id(
+                        &path,
+                        &row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                        &row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    ),
+                    None => format!("unresolved:{}", row.get::<_, String>(10)?),
+                }
             };
+            if kind == "HTTP_CALLS" && seen_http.insert(to_id.clone()) {
+                lines.push(serde_json::json!({
+                    "record_type": "external",
+                    "id": to_id.clone(),
+                    "kind": "http",
+                    "value": row.get::<_, String>(10)?,
+                }));
+            }
             let resolution: Option<String> = row.get(8)?;
             let confidence: Option<f64> = row.get(9)?;
             lines.push(serde_json::json!({

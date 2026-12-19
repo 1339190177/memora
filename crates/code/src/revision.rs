@@ -301,17 +301,35 @@ impl RevisionGraph {
             }
             for (kind, sites) in parse::relation_sites(symbol) {
                 for site in sites {
+                    let (to_id, resolution, confidence, provenance) = if kind == "HTTP_CALLS" {
+                        (
+                            format!("external:http:{}", site.name),
+                            "pattern".into(),
+                            0.7,
+                            Provenance::Inferred,
+                        )
+                    } else {
+                        (
+                            format!("unresolved:{}", site.name),
+                            "unresolved".into(),
+                            0.0,
+                            Provenance::Ambiguous,
+                        )
+                    };
                     self.relations.push(RevRelation {
                         from_id: id.clone(),
-                        to_id: format!("unresolved:{}", site.name),
+                        to_id,
                         kind: kind.into(),
                         line: site.line,
-                        resolution: "unresolved".into(),
-                        confidence: 0.0,
-                        provenance: Provenance::Ambiguous,
+                        resolution,
+                        confidence,
+                        provenance,
                         call_name: site.name.clone(),
                         call_receiver: site.receiver.clone(),
                     });
+                    if kind == "HTTP_CALLS" {
+                        self.externals.insert(format!("http:{}", site.name));
+                    }
                 }
             }
             if let [(route, _)] = symbol.http.endpoints.as_slice() {

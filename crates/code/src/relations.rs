@@ -6,11 +6,12 @@ use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-pub const RELATION_TYPES: [&str; 18] = [
+pub const RELATION_TYPES: [&str; 19] = [
     "CALLS",
     "CONSTRUCTS",
     "ASYNC_CALLS",
     "DATA_FLOWS",
+    "HTTP_CALLS",
     "IMPORTS",
     "USES_TYPE",
     "PARAM_TYPE",
@@ -171,6 +172,12 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
     for (id, target, resolution, confidence) in updates {
         write.execute(params![target, resolution, confidence, id])?;
     }
+    db.execute(
+        "UPDATE code_rel SET resolution='pattern',confidence=0.7
+         WHERE kind='HTTP_CALLS' AND src IN
+         (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
+        [project],
+    )?;
 
     db.execute(
         "DELETE FROM code_rel WHERE kind='TESTS' AND receiver='call'
