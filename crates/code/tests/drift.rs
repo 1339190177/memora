@@ -60,6 +60,18 @@ fn drift_states_are_distinguished() -> Result<()> {
         detect_drift(&db, &project, &current)?.kind,
         DriftKind::Current
     );
+    let nameless = LocusRef {
+        path: current.path.clone(),
+        stable_id: String::new(),
+        symbol_name: "keep".into(),
+        body_hash: String::new(),
+        file_digest: String::new(),
+        signature: String::new(),
+    };
+    assert_eq!(
+        detect_drift(&db, &project, &nameless)?.kind,
+        DriftKind::Current
+    );
 
     fs::write(
         tmp.path().join("lib.rs"),

@@ -114,6 +114,21 @@ fn approved_memory_enters_pack_and_pending_does_not() -> Result<()> {
             .iter()
             .any(|warning| warning.contains("code_provider"))
     );
+    let view = service.work_handoff_get(&prepared.handoff_id, 6)?;
+    assert_ne!(
+        view.freshness,
+        Some(memora_handoff::PackFreshness::Stale),
+        "{view:?}"
+    );
+    let page = service.work_handoff_context(
+        &prepared.handoff_id,
+        Some("memory_context"),
+        None,
+        None,
+        7,
+    )?;
+    let packed = page.content.to_string();
+    assert!(packed.contains("\"provenance\":\"approved\"") || packed.contains("approved"));
     Ok(())
 }
 

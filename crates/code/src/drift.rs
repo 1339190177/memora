@@ -150,6 +150,17 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
         current_stable_id: None,
     };
     let live_src = read_worktree(project, &locus.path);
+    if live_src.is_some()
+        && let (Some(live), Ok(Some(indexed))) = (
+            live_src.as_ref().map(|src| file_digest(src)),
+            indexed_digest(db, project, &locus.path),
+        )
+        && indexed != live
+        && table_ready(db)
+    {
+        let _ = CodeIndex::new(db, project).refresh();
+    }
+    let live_src = read_worktree(project, &locus.path);
     if live_src.is_none() {
         let symbols = load_symbols(db, project)?;
         if let Some(found) = find_moved_or_renamed(&symbols, locus) {
@@ -185,13 +196,12 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
     }
 
     let same_path: Vec<_> = symbols.iter().filter(|s| s.path == locus.path).collect();
-    if let Some(renamed) = same_path.iter().find(|s| {
-        (!locus.body_hash.is_empty() && s.body_hash == locus.body_hash)
-            || (!locus.signature.is_empty()
-                && s.signature == locus.signature
-                && !names_match(s, locus))
-    }) && !locus.symbol_name.is_empty()
-        && !names_match(renamed, locus)
+    if let Some(current) = same_path.iter().find(|s| names_match(s, locus)) {
+        return Ok(classify_match(hint, locus, current, &live_digest));
+    }
+
+    if !locus.symbol_name.is_empty()
+        && let Some(renamed) = unique_rename(&same_path, locus)
     {
         hint.kind = DriftKind::SymbolRenamed;
         hint.current_path = Some(renamed.path.clone());
@@ -200,11 +210,7 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
         return Ok(hint);
     }
 
-    if let Some(moved) = symbols.iter().find(|s| {
-        s.path != locus.path
-            && (names_match(s, locus)
-                || (!locus.body_hash.is_empty() && s.body_hash == locus.body_hash))
-    }) {
+    if let Some(moved) = unique_move(&symbols, locus) {
         hint.kind = DriftKind::SymbolMoved;
         hint.current_path = Some(moved.path.clone());
         hint.current_name = Some(moved.qualified.clone());
@@ -259,14 +265,52 @@ fn classify_match(
     hint
 }
 
+fn unique_rename<'a>(same_path: &[&'a LiveSymbol], locus: &LocusRef) -> Option<&'a LiveSymbol> {
+    if locus.body_hash.is_empty() {
+        return None;
+    }
+    let matches: Vec<_> = same_path
+        .iter()
+        .copied()
+        .filter(|s| s.body_hash == locus.body_hash && !names_match(s, locus))
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
+}
+
+fn unique_move<'a>(symbols: &'a [LiveSymbol], locus: &LocusRef) -> Option<&'a LiveSymbol> {
+    let matches: Vec<_> = symbols
+        .iter()
+        .filter(|s| {
+            s.path != locus.path
+                && ((!locus.body_hash.is_empty() && s.body_hash == locus.body_hash)
+                    || (!locus.stable_id.is_empty() && s.stable_id == locus.stable_id)
+                    || (locus.body_hash.is_empty()
+                        && names_match(s, locus)
+                        && symbols
+                            .iter()
+                            .filter(|other| names_match(other, locus))
+                            .count()
+                            == 1))
+        })
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
+}
+
 fn find_moved_or_renamed<'a>(
     symbols: &'a [LiveSymbol],
     locus: &LocusRef,
 ) -> Option<&'a LiveSymbol> {
-    symbols.iter().find(|s| {
-        (!locus.body_hash.is_empty() && s.body_hash == locus.body_hash)
-            || names_match(s, locus)
-            || (!locus.stable_id.is_empty() && s.stable_id == locus.stable_id)
+    unique_move(symbols, locus).or_else(|| {
+        let same_path: Vec<_> = symbols.iter().filter(|s| s.path == locus.path).collect();
+        unique_rename(&same_path, locus)
     })
 }
 
