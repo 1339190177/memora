@@ -1,0 +1,978 @@
+use super::ids::{self, endpoint_id_from_hex, endpoint_id_hex};
+use crate::domain::{DEFAULT_LEASE_SECS, HandoffResult, validate_result};
+use anyhow::{Context as _, Result, ensure};
+use iroh::{PublicKey, SecretKey, Signature};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PeerIdentity {
+    pub endpoint_id: String,
+    pub agent_label: String,
+    pub session_ref_id: String,
+}
+
+impl PeerIdentity {
+    pub fn new(
+        endpoint_id: impl Into<String>,
+        agent_label: impl Into<String>,
+        session_ref_id: impl Into<String>,
+    ) -> Result<Self> {
+        let identity = Self {
+            endpoint_id: endpoint_id.into(),
+            agent_label: agent_label.into(),
+            session_ref_id: session_ref_id.into(),
+        };
+        identity.validate()?;
+        Ok(identity)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        endpoint_id_from_hex(&self.endpoint_id)?;
+        ids::agent_label(&self.agent_label)?;
+        ids::session_ref_id(&self.session_ref_id)?;
+        Ok(())
+    }
+
+    pub fn same_endpoint(&self, other: &Self) -> bool {
+        self.endpoint_id == other.endpoint_id
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionEventKind {
+    SessionCreated {
+        coordinator_id: String,
+    },
+    HandoffUpdated {
+        portable_id: String,
+        envelope_digest: String,
+        status: String,
+    },
+    LeaseAcquired {
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        lease_until: i64,
+    },
+    LeaseRenewed {
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        lease_until: i64,
+    },
+    LeaseReleased {
+        owner: PeerIdentity,
+        lease_epoch: u64,
+    },
+    Heartbeat {
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        heartbeat_at: i64,
+    },
+    ProgressNote {
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        note: String,
+    },
+    HandoffCompleted {
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        outcome: String,
+        result: HandoffResult,
+    },
+}
+
+impl SessionEventKind {
+    pub fn lease_epoch(&self) -> Option<u64> {
+        match self {
+            Self::LeaseAcquired { lease_epoch, .. }
+            | Self::LeaseRenewed { lease_epoch, .. }
+            | Self::LeaseReleased { lease_epoch, .. }
+            | Self::Heartbeat { lease_epoch, .. }
+            | Self::ProgressNote { lease_epoch, .. }
+            | Self::HandoffCompleted { lease_epoch, .. } => Some(*lease_epoch),
+            Self::SessionCreated { .. } | Self::HandoffUpdated { .. } => None,
+        }
+    }
+
+    pub fn event_type(&self) -> &'static str {
+        match self {
+            Self::SessionCreated { .. } => "session_created",
+            Self::HandoffUpdated { .. } => "handoff_updated",
+            Self::LeaseAcquired { .. } => "lease_acquired",
+            Self::LeaseRenewed { .. } => "lease_renewed",
+            Self::LeaseReleased { .. } => "lease_released",
+            Self::Heartbeat { .. } => "heartbeat",
+            Self::ProgressNote { .. } => "progress_note",
+            Self::HandoffCompleted { .. } => "handoff_completed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SessionEvent {
+    pub session_id: String,
+    pub seq: u64,
+    pub author: PeerIdentity,
+    pub coordinator_id: String,
+    pub timestamp: i64,
+    pub kind: SessionEventKind,
+    pub signature: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct LeaseSnapshot {
+    pub lease_owner: Option<PeerIdentity>,
+    pub lease_epoch: u64,
+    pub lease_until: Option<i64>,
+    pub heartbeat_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SessionSyncRequest {
+    pub session_id: String,
+    pub after_seq: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SessionRequest {
+    Create {
+        session_id: String,
+        author: PeerIdentity,
+    },
+    Acquire {
+        session_id: String,
+        owner: PeerIdentity,
+        ttl_secs: Option<u64>,
+    },
+    Renew {
+        session_id: String,
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        ttl_secs: Option<u64>,
+    },
+    Release {
+        session_id: String,
+        owner: PeerIdentity,
+        lease_epoch: u64,
+    },
+    Heartbeat {
+        session_id: String,
+        owner: PeerIdentity,
+        lease_epoch: u64,
+    },
+    Progress {
+        session_id: String,
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        note: String,
+    },
+    Complete {
+        session_id: String,
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        outcome: String,
+        result: HandoffResult,
+    },
+    HandoffUpdated {
+        session_id: String,
+        author: PeerIdentity,
+        portable_id: String,
+        envelope_digest: String,
+        status: String,
+    },
+    Sync(SessionSyncRequest),
+}
+
+impl SessionRequest {
+    pub fn session_id(&self) -> &str {
+        match self {
+            Self::Create { session_id, .. }
+            | Self::Acquire { session_id, .. }
+            | Self::Renew { session_id, .. }
+            | Self::Release { session_id, .. }
+            | Self::Heartbeat { session_id, .. }
+            | Self::Progress { session_id, .. }
+            | Self::Complete { session_id, .. }
+            | Self::HandoffUpdated { session_id, .. } => session_id,
+            Self::Sync(request) => &request.session_id,
+        }
+    }
+
+    fn claimed_endpoint(&self) -> Option<&str> {
+        match self {
+            Self::Create { author, .. } | Self::HandoffUpdated { author, .. } => {
+                Some(&author.endpoint_id)
+            }
+            Self::Acquire { owner, .. }
+            | Self::Renew { owner, .. }
+            | Self::Release { owner, .. }
+            | Self::Heartbeat { owner, .. }
+            | Self::Progress { owner, .. }
+            | Self::Complete { owner, .. } => Some(&owner.endpoint_id),
+            Self::Sync(_) => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct SessionKey {
+    secret: SecretKey,
+}
+
+impl SessionKey {
+    pub fn generate() -> Self {
+        Self {
+            secret: SecretKey::generate(),
+        }
+    }
+
+    pub fn from_secret(secret: SecretKey) -> Self {
+        Self { secret }
+    }
+
+    pub fn secret(&self) -> &SecretKey {
+        &self.secret
+    }
+
+    pub fn public(&self) -> PublicKey {
+        self.secret.public()
+    }
+
+    pub fn endpoint_id(&self) -> String {
+        endpoint_id_hex(self.secret.public())
+    }
+
+    pub fn sign(&self, message: &[u8]) -> String {
+        ids::hex_encode(&self.secret.sign(message).to_bytes())
+    }
+}
+
+#[derive(Clone)]
+struct CoordClock {
+    origin: Instant,
+    skew: Arc<Mutex<Duration>>,
+}
+
+impl CoordClock {
+    fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+            skew: Arc::new(Mutex::new(Duration::ZERO)),
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.origin.elapsed() + *self.skew.lock().expect("clock")
+    }
+
+    fn advance(&self, delta: Duration) {
+        *self.skew.lock().expect("clock") += delta;
+    }
+}
+
+struct LeaseState {
+    owner: Option<PeerIdentity>,
+    epoch: u64,
+    deadline: Option<Duration>,
+    lease_until: Option<i64>,
+    heartbeat_at: Option<i64>,
+}
+
+impl LeaseState {
+    fn snapshot(&self) -> LeaseSnapshot {
+        LeaseSnapshot {
+            lease_owner: self.owner.clone(),
+            lease_epoch: self.epoch,
+            lease_until: self.lease_until,
+            heartbeat_at: self.heartbeat_at,
+        }
+    }
+
+    fn active(&self, now: Duration) -> bool {
+        self.owner.is_some() && self.deadline.is_some_and(|deadline| now < deadline)
+    }
+}
+
+struct SessionLog {
+    events: Vec<SessionEvent>,
+    lease: LeaseState,
+}
+
+pub struct SessionCoordinator {
+    key: SessionKey,
+    clock: CoordClock,
+    sessions: Mutex<HashMap<String, SessionLog>>,
+}
+
+impl SessionCoordinator {
+    pub fn new(key: SessionKey) -> Self {
+        Self {
+            key,
+            clock: CoordClock::new(),
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn coordinator_id(&self) -> String {
+        self.key.endpoint_id()
+    }
+
+    pub fn public_key(&self) -> PublicKey {
+        self.key.public()
+    }
+
+    /// Test-only monotonic clock advance. Lease expiry never uses wall clocks.
+    pub fn advance_clock(&self, delta: Duration) {
+        self.clock.advance(delta);
+    }
+
+    pub fn apply(&self, verified_endpoint: &str, request: SessionRequest) -> Result<SessionEvent> {
+        ids::session_id(request.session_id())?;
+        if let Some(claimed) = request.claimed_endpoint() {
+            ensure!(
+                claimed == verified_endpoint,
+                "request endpoint_id does not match the verified peer identity"
+            );
+        }
+        match request {
+            SessionRequest::Sync(_) => anyhow::bail!("sync is not a mutating request"),
+            SessionRequest::Create { session_id, author } => self.create(session_id, author),
+            SessionRequest::Acquire {
+                session_id,
+                owner,
+                ttl_secs,
+            } => self.acquire(session_id, owner, ttl_secs),
+            SessionRequest::Renew {
+                session_id,
+                owner,
+                lease_epoch,
+                ttl_secs,
+            } => self.renew(session_id, owner, lease_epoch, ttl_secs),
+            SessionRequest::Release {
+                session_id,
+                owner,
+                lease_epoch,
+            } => self.release(session_id, owner, lease_epoch),
+            SessionRequest::Heartbeat {
+                session_id,
+                owner,
+                lease_epoch,
+            } => self.heartbeat(session_id, owner, lease_epoch),
+            SessionRequest::Progress {
+                session_id,
+                owner,
+                lease_epoch,
+                note,
+            } => self.progress(session_id, owner, lease_epoch, note),
+            SessionRequest::Complete {
+                session_id,
+                owner,
+                lease_epoch,
+                outcome,
+                result,
+            } => self.complete(session_id, owner, lease_epoch, outcome, result),
+            SessionRequest::HandoffUpdated {
+                session_id,
+                author,
+                portable_id,
+                envelope_digest,
+                status,
+            } => self.handoff_updated(session_id, author, portable_id, envelope_digest, status),
+        }
+    }
+
+    pub fn sync(&self, request: &SessionSyncRequest) -> Result<Vec<SessionEvent>> {
+        ids::session_id(&request.session_id)?;
+        let sessions = self.sessions.lock().expect("sessions");
+        let log = sessions
+            .get(&request.session_id)
+            .context("session not found")?;
+        let events: Vec<_> = log
+            .events
+            .iter()
+            .filter(|event| event.seq > request.after_seq)
+            .cloned()
+            .collect();
+        ensure!(
+            events.len() <= super::frame::MAX_SYNC_EVENTS,
+            "sync batch exceeds event limit"
+        );
+        let bytes = serde_json::to_vec(&events)?;
+        ensure!(
+            bytes.len() <= super::frame::MAX_SYNC_BYTES,
+            "sync batch exceeds byte limit"
+        );
+        Ok(events)
+    }
+
+    pub fn lease(&self, session_id: &str) -> Result<LeaseSnapshot> {
+        let sessions = self.sessions.lock().expect("sessions");
+        let log = sessions.get(session_id).context("session not found")?;
+        Ok(log.lease.snapshot())
+    }
+
+    fn create(&self, session_id: String, author: PeerIdentity) -> Result<SessionEvent> {
+        author.validate()?;
+        let mut sessions = self.sessions.lock().expect("sessions");
+        ensure!(
+            !sessions.contains_key(&session_id),
+            "session already exists"
+        );
+        let event = self.sign_event(
+            &session_id,
+            1,
+            author,
+            SessionEventKind::SessionCreated {
+                coordinator_id: self.coordinator_id(),
+            },
+        )?;
+        sessions.insert(
+            session_id,
+            SessionLog {
+                events: vec![event.clone()],
+                lease: LeaseState {
+                    owner: None,
+                    epoch: 0,
+                    deadline: None,
+                    lease_until: None,
+                    heartbeat_at: None,
+                },
+            },
+        );
+        Ok(event)
+    }
+
+    fn acquire(
+        &self,
+        session_id: String,
+        owner: PeerIdentity,
+        ttl_secs: Option<u64>,
+    ) -> Result<SessionEvent> {
+        owner.validate()?;
+        let ttl = ttl_duration(ttl_secs)?;
+        let now_mono = self.clock.elapsed();
+        let display_until = ids::unix_now() + ttl.as_secs() as i64;
+        let mut sessions = self.sessions.lock().expect("sessions");
+        let log = sessions.get_mut(&session_id).context("session not found")?;
+        if log.lease.active(now_mono) {
+            let current = log.lease.owner.as_ref().expect("active lease owner");
+            ensure!(
+                current.same_endpoint(&owner),
+                "lease is held by another endpoint"
+            );
+        }
+        log.lease.epoch = log.lease.epoch.saturating_add(1);
+        log.lease.owner = Some(owner.clone());
+        log.lease.deadline = Some(now_mono + ttl);
+        log.lease.lease_until = Some(display_until);
+        log.lease.heartbeat_at = Some(ids::unix_now());
+        let seq = next_seq(log)?;
+        let event = self.sign_event(
+            &session_id,
+            seq,
+            owner.clone(),
+            SessionEventKind::LeaseAcquired {
+                owner,
+                lease_epoch: log.lease.epoch,
+                lease_until: display_until,
+            },
+        )?;
+        log.events.push(event.clone());
+        Ok(event)
+    }
+
+    fn renew(
+        &self,
+        session_id: String,
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        ttl_secs: Option<u64>,
+    ) -> Result<SessionEvent> {
+        owner.validate()?;
+        let ttl = ttl_duration(ttl_secs)?;
+        let now_mono = self.clock.elapsed();
+        let display_until = ids::unix_now() + ttl.as_secs() as i64;
+        let mut sessions = self.sessions.lock().expect("sessions");
+        let log = sessions.get_mut(&session_id).context("session not found")?;
+        self.require_fenced_owner(log, &owner, lease_epoch, now_mono)?;
+        log.lease.deadline = Some(now_mono + ttl);
+        log.lease.lease_until = Some(display_until);
+        log.lease.heartbeat_at = Some(ids::unix_now());
+        let seq = next_seq(log)?;
+        let event = self.sign_event(
+            &session_id,
+            seq,
+            owner.clone(),
+            SessionEventKind::LeaseRenewed {
+                owner,
+                lease_epoch,
+                lease_until: display_until,
+            },
+        )?;
+        log.events.push(event.clone());
+        Ok(event)
+    }
+
+    fn release(
+        &self,
+        session_id: String,
+        owner: PeerIdentity,
+        lease_epoch: u64,
+    ) -> Result<SessionEvent> {
+        owner.validate()?;
+        let now_mono = self.clock.elapsed();
+        let mut sessions = self.sessions.lock().expect("sessions");
+        let log = sessions.get_mut(&session_id).context("session not found")?;
+        self.require_fenced_owner(log, &owner, lease_epoch, now_mono)?;
+        log.lease.owner = None;
+        log.lease.deadline = None;
+        log.lease.lease_until = None;
+        let seq = next_seq(log)?;
+        let event = self.sign_event(
+            &session_id,
+            seq,
+            owner.clone(),
+            SessionEventKind::LeaseReleased { owner, lease_epoch },
+        )?;
+        log.events.push(event.clone());
+        Ok(event)
+    }
+
+    fn heartbeat(
+        &self,
+        session_id: String,
+        owner: PeerIdentity,
+        lease_epoch: u64,
+    ) -> Result<SessionEvent> {
+        owner.validate()?;
+        let now_mono = self.clock.elapsed();
+        let heartbeat_at = ids::unix_now();
+        let mut sessions = self.sessions.lock().expect("sessions");
+        let log = sessions.get_mut(&session_id).context("session not found")?;
+        self.require_fenced_owner(log, &owner, lease_epoch, now_mono)?;
+        log.lease.heartbeat_at = Some(heartbeat_at);
+        let seq = next_seq(log)?;
+        let event = self.sign_event(
+            &session_id,
+            seq,
+            owner.clone(),
+            SessionEventKind::Heartbeat {
+                owner,
+                lease_epoch,
+                heartbeat_at,
+            },
+        )?;
+        log.events.push(event.clone());
+        Ok(event)
+    }
+
+    fn progress(
+        &self,
+        session_id: String,
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        note: String,
+    ) -> Result<SessionEvent> {
+        owner.validate()?;
+        crate::validate::text(&note, "progress note", 2_000, true)?;
+        let now_mono = self.clock.elapsed();
+        let mut sessions = self.sessions.lock().expect("sessions");
+        let log = sessions.get_mut(&session_id).context("session not found")?;
+        self.require_fenced_owner(log, &owner, lease_epoch, now_mono)?;
+        let seq = next_seq(log)?;
+        let event = self.sign_event(
+            &session_id,
+            seq,
+            owner.clone(),
+            SessionEventKind::ProgressNote {
+                owner,
+                lease_epoch,
+                note,
+            },
+        )?;
+        log.events.push(event.clone());
+        Ok(event)
+    }
+
+    fn complete(
+        &self,
+        session_id: String,
+        owner: PeerIdentity,
+        lease_epoch: u64,
+        outcome: String,
+        result: HandoffResult,
+    ) -> Result<SessionEvent> {
+        owner.validate()?;
+        validate_result(&outcome, &result)?;
+        let now_mono = self.clock.elapsed();
+        let mut sessions = self.sessions.lock().expect("sessions");
+        let log = sessions.get_mut(&session_id).context("session not found")?;
+        self.require_fenced_owner(log, &owner, lease_epoch, now_mono)?;
+        let seq = next_seq(log)?;
+        let event = self.sign_event(
+            &session_id,
+            seq,
+            owner.clone(),
+            SessionEventKind::HandoffCompleted {
+                owner,
+                lease_epoch,
+                outcome,
+                result,
+            },
+        )?;
+        log.events.push(event.clone());
+        Ok(event)
+    }
+
+    fn handoff_updated(
+        &self,
+        session_id: String,
+        author: PeerIdentity,
+        portable_id: String,
+        envelope_digest: String,
+        status: String,
+    ) -> Result<SessionEvent> {
+        author.validate()?;
+        ids::portable_id(&portable_id)?;
+        ensure!(
+            envelope_digest.starts_with("blake3:"),
+            "envelope digest is invalid"
+        );
+        ensure!(
+            matches!(
+                status.as_str(),
+                "open" | "accepted" | "consumed" | "cancelled" | "expired"
+            ),
+            "unknown handoff status"
+        );
+        let mut sessions = self.sessions.lock().expect("sessions");
+        let log = sessions.get_mut(&session_id).context("session not found")?;
+        let seq = next_seq(log)?;
+        let event = self.sign_event(
+            &session_id,
+            seq,
+            author,
+            SessionEventKind::HandoffUpdated {
+                portable_id,
+                envelope_digest,
+                status,
+            },
+        )?;
+        log.events.push(event.clone());
+        Ok(event)
+    }
+
+    fn require_fenced_owner(
+        &self,
+        log: &SessionLog,
+        owner: &PeerIdentity,
+        lease_epoch: u64,
+        now_mono: Duration,
+    ) -> Result<()> {
+        ensure!(log.lease.active(now_mono), "lease is not active");
+        let current = log.lease.owner.as_ref().context("lease owner missing")?;
+        ensure!(
+            current.same_endpoint(owner),
+            "lease owner endpoint does not match"
+        );
+        ensure!(
+            log.lease.epoch == lease_epoch,
+            "stale lease_epoch fencing token"
+        );
+        Ok(())
+    }
+
+    fn sign_event(
+        &self,
+        session_id: &str,
+        seq: u64,
+        author: PeerIdentity,
+        kind: SessionEventKind,
+    ) -> Result<SessionEvent> {
+        let mut event = SessionEvent {
+            session_id: session_id.to_string(),
+            seq,
+            author,
+            coordinator_id: self.coordinator_id(),
+            timestamp: ids::unix_now(),
+            kind,
+            signature: String::new(),
+        };
+        event.signature = self.key.sign(&unsigned_bytes(&event)?);
+        Ok(event)
+    }
+}
+
+#[derive(Default)]
+pub struct SessionReplica {
+    pub session_id: String,
+    pub events: Vec<SessionEvent>,
+    pub lease: LeaseSnapshot,
+}
+
+impl SessionReplica {
+    pub fn ingest(&mut self, coordinator: PublicKey, events: &[SessionEvent]) -> Result<()> {
+        for event in events {
+            self.ingest_one(coordinator, event)?;
+        }
+        Ok(())
+    }
+
+    pub fn ingest_one(&mut self, coordinator: PublicKey, event: &SessionEvent) -> Result<()> {
+        ids::session_id(&event.session_id)?;
+        verify_event(coordinator, event)?;
+        if self.session_id.is_empty() {
+            self.session_id = event.session_id.clone();
+        }
+        ensure!(
+            event.session_id == self.session_id,
+            "event session_id mismatch"
+        );
+        let expected = self.events.last().map(|item| item.seq + 1).unwrap_or(1);
+        if event.seq < expected {
+            return Ok(());
+        }
+        ensure!(event.seq == expected, "session event seq gap");
+        apply_lease(&mut self.lease, event)?;
+        self.events.push(event.clone());
+        Ok(())
+    }
+}
+
+pub fn verify_event(coordinator: PublicKey, event: &SessionEvent) -> Result<()> {
+    ensure!(
+        event.coordinator_id == endpoint_id_hex(coordinator),
+        "event coordinator_id mismatch"
+    );
+    event.author.validate()?;
+    let signature = parse_signature(&event.signature)?;
+    coordinator
+        .verify(&unsigned_bytes(event)?, &signature)
+        .map_err(|_| anyhow::anyhow!("session event signature rejected"))?;
+    Ok(())
+}
+
+fn apply_lease(lease: &mut LeaseSnapshot, event: &SessionEvent) -> Result<()> {
+    match &event.kind {
+        SessionEventKind::LeaseAcquired {
+            owner,
+            lease_epoch,
+            lease_until,
+        } => {
+            lease.lease_owner = Some(owner.clone());
+            lease.lease_epoch = *lease_epoch;
+            lease.lease_until = Some(*lease_until);
+            lease.heartbeat_at = Some(event.timestamp);
+        }
+        SessionEventKind::LeaseRenewed {
+            lease_epoch,
+            lease_until,
+            ..
+        } => {
+            ensure!(
+                lease.lease_epoch == *lease_epoch,
+                "replica saw mismatched lease_epoch"
+            );
+            lease.lease_until = Some(*lease_until);
+            lease.heartbeat_at = Some(event.timestamp);
+        }
+        SessionEventKind::LeaseReleased { lease_epoch, .. } => {
+            ensure!(
+                lease.lease_epoch == *lease_epoch,
+                "replica saw mismatched lease_epoch"
+            );
+            lease.lease_owner = None;
+            lease.lease_until = None;
+        }
+        SessionEventKind::Heartbeat {
+            lease_epoch,
+            heartbeat_at,
+            ..
+        } => {
+            ensure!(
+                lease.lease_epoch == *lease_epoch,
+                "replica saw mismatched lease_epoch"
+            );
+            lease.heartbeat_at = Some(*heartbeat_at);
+        }
+        SessionEventKind::ProgressNote { lease_epoch, .. }
+        | SessionEventKind::HandoffCompleted { lease_epoch, .. } => {
+            ensure!(
+                lease.lease_epoch == *lease_epoch,
+                "replica saw mismatched lease_epoch"
+            );
+        }
+        SessionEventKind::SessionCreated { .. } | SessionEventKind::HandoffUpdated { .. } => {}
+    }
+    Ok(())
+}
+
+fn unsigned_bytes(event: &SessionEvent) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Unsigned<'a> {
+        session_id: &'a str,
+        seq: u64,
+        author: &'a PeerIdentity,
+        coordinator_id: &'a str,
+        timestamp: i64,
+        kind: &'a SessionEventKind,
+    }
+    Ok(serde_json::to_vec(&Unsigned {
+        session_id: &event.session_id,
+        seq: event.seq,
+        author: &event.author,
+        coordinator_id: &event.coordinator_id,
+        timestamp: event.timestamp,
+        kind: &event.kind,
+    })?)
+}
+
+fn parse_signature(value: &str) -> Result<Signature> {
+    let bytes = ids::hex_decode(value)?;
+    ensure!(bytes.len() == 64, "signature must be 64 bytes");
+    let mut raw = [0u8; 64];
+    raw.copy_from_slice(&bytes);
+    Ok(Signature::from_bytes(&raw))
+}
+
+fn next_seq(log: &SessionLog) -> Result<u64> {
+    Ok(log.events.last().map(|event| event.seq + 1).unwrap_or(1))
+}
+
+fn ttl_duration(ttl_secs: Option<u64>) -> Result<Duration> {
+    let secs = ttl_secs.unwrap_or(DEFAULT_LEASE_SECS as u64);
+    ensure!((1..=86_400).contains(&secs), "lease ttl is out of range");
+    Ok(Duration::from_secs(secs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::HandoffResult;
+
+    fn identity(key: &SessionKey, label: &str) -> PeerIdentity {
+        PeerIdentity::new(key.endpoint_id(), label, format!("sess-{label}")).unwrap()
+    }
+
+    #[test]
+    fn coordinator_fences_stale_epoch_and_same_label() {
+        let coord_key = SessionKey::generate();
+        let coordinator = SessionCoordinator::new(coord_key);
+        let a = SessionKey::generate();
+        let b = SessionKey::generate();
+        let owner_a = identity(&a, "codex");
+        let owner_b = identity(&b, "codex");
+        coordinator
+            .apply(
+                &owner_a.endpoint_id,
+                SessionRequest::Create {
+                    session_id: "sess_demo".into(),
+                    author: owner_a.clone(),
+                },
+            )
+            .unwrap();
+        let acquired = coordinator
+            .apply(
+                &owner_a.endpoint_id,
+                SessionRequest::Acquire {
+                    session_id: "sess_demo".into(),
+                    owner: owner_a.clone(),
+                    ttl_secs: Some(1),
+                },
+            )
+            .unwrap();
+        assert_eq!(acquired.kind.lease_epoch(), Some(1));
+        assert!(
+            coordinator
+                .apply(
+                    &owner_b.endpoint_id,
+                    SessionRequest::Acquire {
+                        session_id: "sess_demo".into(),
+                        owner: owner_b.clone(),
+                        ttl_secs: Some(30),
+                    },
+                )
+                .is_err()
+        );
+        coordinator.advance_clock(Duration::from_secs(2));
+        let takeover = coordinator
+            .apply(
+                &owner_b.endpoint_id,
+                SessionRequest::Acquire {
+                    session_id: "sess_demo".into(),
+                    owner: owner_b.clone(),
+                    ttl_secs: Some(30),
+                },
+            )
+            .unwrap();
+        assert_eq!(takeover.kind.lease_epoch(), Some(2));
+        assert!(
+            coordinator
+                .apply(
+                    &owner_a.endpoint_id,
+                    SessionRequest::Renew {
+                        session_id: "sess_demo".into(),
+                        owner: owner_a.clone(),
+                        lease_epoch: 1,
+                        ttl_secs: Some(30),
+                    },
+                )
+                .is_err()
+        );
+        assert!(
+            coordinator
+                .apply(
+                    &owner_a.endpoint_id,
+                    SessionRequest::Progress {
+                        session_id: "sess_demo".into(),
+                        owner: owner_a.clone(),
+                        lease_epoch: 1,
+                        note: "stale".into(),
+                    },
+                )
+                .is_err()
+        );
+        assert!(
+            coordinator
+                .apply(
+                    &owner_a.endpoint_id,
+                    SessionRequest::Complete {
+                        session_id: "sess_demo".into(),
+                        owner: owner_a.clone(),
+                        lease_epoch: 1,
+                        outcome: "continued".into(),
+                        result: HandoffResult {
+                            summary: "done".into(),
+                            ..HandoffResult::default()
+                        },
+                    },
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn replica_rejects_tampered_signature() {
+        let coord_key = SessionKey::generate();
+        let coordinator = SessionCoordinator::new(coord_key.clone());
+        let author = identity(&SessionKey::generate(), "codex");
+        let event = coordinator
+            .apply(
+                &author.endpoint_id.clone(),
+                SessionRequest::Create {
+                    session_id: "sess_sig".into(),
+                    author,
+                },
+            )
+            .unwrap();
+        let mut replica = SessionReplica::default();
+        replica.ingest_one(coord_key.public(), &event).unwrap();
+        let mut tampered = event;
+        tampered.signature.replace_range(0..2, "00");
+        assert!(replica.ingest_one(coord_key.public(), &tampered).is_err());
+    }
+}
