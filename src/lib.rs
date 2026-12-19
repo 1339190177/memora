@@ -5,6 +5,7 @@
 pub use memora_context::{
     Context, ContextEngine, ContextPack, ContextRequest, PackRequest, RecallTrace, session,
 };
+pub use memora_handoff as handoff;
 pub use memora_memory::{Inventory, MemoryStore, Scan, Source, domain::*};
 #[cfg(feature = "local-model")]
 pub use memora_memory::{embedding, reflection};
@@ -13,6 +14,7 @@ pub use memora_model as model;
 #[cfg(feature = "web")]
 pub use memora_runtime::WorkbenchHandle;
 pub use memora_runtime::{self as runtime, MemoraService};
+pub use memora_runtime::{ResumePack, TransferReport};
 pub use memora_storage as storage;
 use std::path::Path;
 

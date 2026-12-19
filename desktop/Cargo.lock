@@ -5007,6 +5007,7 @@ dependencies = [
  "blake3",
  "getrandom 0.4.4",
  "memora-context",
+ "memora-handoff",
  "memora-memory",
  "memora-model",
  "memora-runtime",
@@ -5079,6 +5080,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "memora-handoff"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "memora-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "memora-memory"
 version = "0.0.2"
 dependencies = [
@@ -5112,6 +5125,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "memora-context",
+ "memora-handoff",
  "memora-memory",
  "memora-model",
  "memora-storage",

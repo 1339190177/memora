@@ -57,7 +57,7 @@ The workspace is a four-layer stack. Dependencies point downward only.
 | Layer | Crates | Responsibility |
 | --- | --- | --- |
 | L0 Foundation | [`memora-storage`](crates/storage), [`memora-model`](crates/model) | Shared SQLite access and local model clients |
-| L1 Domain engines | [`memora-memory`](crates/memory), [`memora-code`](crates/code), [`memora-decision`](crates/decision), [`memora-context`](crates/context) | Import and review, code index and search, decision rules, retrieval and byte-budget packing |
+| L1 Domain engines | [`memora-memory`](crates/memory), [`memora-code`](crates/code), [`memora-decision`](crates/decision), [`memora-knowledge`](crates/knowledge), [`memora-context`](crates/context), [`memora-handoff`](crates/handoff) | Import and review, code index and search, decision rules, Domain IR, retrieval and byte-budget packing, structured session handoff |
 | L2 Application runtime | [`memora-runtime`](crates/runtime) | `MemoraService` plus workbench orchestration |
 | L3 Host adapters | [`memora`](src/lib.rs), [`desktop/`](desktop) | CLI, MCP, Web HTTP, and the native desktop app |
 
@@ -152,6 +152,7 @@ The server does not scan or approve records. It exposes these tools.
 | `knowledge.build` | Extract Domain IR from project docs, crates, memories and indexed symbols |
 | `knowledge.query`, `knowledge.inspect`, `knowledge.expand` | Search and inspect eligible Domain IR nodes and typed paths |
 | `knowledge.recall` | Assemble a task Context Pack with coverage gaps and grounding |
+| `session_handoff.*` | Create, transfer, accept and resume structured session handoffs |
 
 ## CLI reference
 
@@ -178,6 +179,7 @@ memora web
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
 | Build Domain IR from project sources | `memora knowledge build` |
 | Assemble a task Context Pack | `memora context-pack "prepare release"` |
+| Hand off a cloud session to local Memora | `memora handoff pull` then `memora handoff resume <id>` |
 | Propose summaries with a local model | `memora consolidate` |
 | Build the vector index | `memora embed` |
 
@@ -219,6 +221,7 @@ Memora does not download model weights. Configure trusted local `llama-server` i
 - [`memora-code`](crates/code) builds a local source index and resolves code relationships. It does not depend on `memora-memory`.
 - [`memora-knowledge`](crates/knowledge) stores Domain IR nodes and typed relations with provenance and review state.
 - [`memora-context`](crates/context) retrieves approved memories and packs them into a byte budget.
+- [`memora-handoff`](crates/handoff) stores structured session handoffs and moves portable envelopes through Git refs.
 - [`memora-runtime`](crates/runtime) owns `MemoraService` and workbench orchestration.
 - [`src/lib.rs`](src/lib.rs) keeps the `Center` facade. CLI, MCP, the web adapter and the desktop app call `MemoraService`.
 - [`desktop/`](desktop) is a separate workspace. The native UI dispatches workbench commands in-process through [`desktop/src/studio/client.rs`](desktop/src/studio/client.rs). Opening the current session in a browser still starts the loopback HTTP adapter on the same runtime handle.

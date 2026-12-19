@@ -39,12 +39,16 @@ pub use workbench::{Command, Workbench};
 #[cfg(all(test, feature = "workbench"))]
 mod navigation_tests;
 
+mod handoff_ops;
+
 use anyhow::Result;
 use memora_context::{Context, ContextEngine, ContextPack, ContextRequest, PackRequest};
 use memora_knowledge::{BuildReport, KnowledgeStore, QueryMode, ReviewAction};
 use memora_memory::MemoryStore;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
+
+pub use handoff_ops::{ResumeContextPack, ResumePack, TransferReport};
 
 /// Unified host entry for a project-bound memory store and context engine.
 ///
@@ -233,6 +237,7 @@ impl MemoraService {
 }
 
 /// Re-export the L0 crates so hosts can depend on runtime alone later.
+pub use memora_handoff as handoff;
 pub use memora_model as model;
 pub use memora_storage as storage;
 
