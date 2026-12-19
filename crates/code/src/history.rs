@@ -95,27 +95,6 @@ fn record_change(
             subject
         ],
     )?;
-    if let Some(old) = &change.old_name
-        && old != &name
-    {
-        db.execute(
-            "INSERT OR IGNORE INTO code_entity_rev(
-                project,commit_id,stable_id,name,path,kind,old_name,old_path,timestamp,subject)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![
-                project,
-                commit,
-                change.stable_id.clone().unwrap_or_default(),
-                old,
-                change.old_path.clone().unwrap_or_else(|| path.to_owned()),
-                change.kind,
-                change.old_name,
-                change.old_path,
-                timestamp,
-                subject
-            ],
-        )?;
-    }
     Ok(())
 }
 
@@ -238,32 +217,56 @@ pub fn query(db: &Connection, project: &str, symbol: &str) -> Result<HistoryRepo
         )
         .optional()?;
     let (floor, tip) = cursor.unwrap_or((None, None));
-    let mut stmt = db.prepare(
-        "SELECT commit_id,kind,path,name,old_name,old_path,stable_id,timestamp,subject
-         FROM code_entity_rev
-         WHERE project=?1 AND (name=?2 OR old_name=?2 OR stable_id=?2 OR name GLOB ?3)
-         ORDER BY timestamp ASC, commit_id ASC, kind ASC",
-    )?;
-    let glob = format!("*::{symbol}");
-    let rows = stmt.query_map(params![project, symbol, glob], |r| {
-        let stable: String = r.get(6)?;
-        Ok(HistoryEvent {
-            commit: r.get(0)?,
-            kind: r.get(1)?,
-            path: r.get(2)?,
-            name: r.get(3)?,
-            old_name: r.get(4)?,
-            old_path: r.get(5)?,
-            stable_id: if stable.is_empty() {
-                None
-            } else {
-                Some(stable)
-            },
-            timestamp: r.get(7)?,
-            subject: r.get(8)?,
-        })
-    })?;
-    let mut events = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut names = vec![symbol.to_owned()];
+    let mut events = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(current) = names.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let mut stmt = db.prepare(
+            "SELECT commit_id,kind,path,name,old_name,old_path,stable_id,timestamp,subject
+             FROM code_entity_rev
+             WHERE project=?1 AND (name=?2 OR old_name=?2 OR stable_id=?2 OR name GLOB ?3 OR name GLOB ?4)
+             ORDER BY timestamp ASC, commit_id ASC, kind ASC",
+        )?;
+        let colon = format!("*::{current}");
+        let dot = format!("*.{current}");
+        let rows = stmt.query_map(params![project, current, colon, dot], |r| {
+            let stable: String = r.get(6)?;
+            Ok(HistoryEvent {
+                commit: r.get(0)?,
+                kind: r.get(1)?,
+                path: r.get(2)?,
+                name: r.get(3)?,
+                old_name: r.get(4)?,
+                old_path: r.get(5)?,
+                stable_id: if stable.is_empty() {
+                    None
+                } else {
+                    Some(stable)
+                },
+                timestamp: r.get(7)?,
+                subject: r.get(8)?,
+            })
+        })?;
+        for event in rows {
+            let event = event?;
+            if matches!(event.kind.as_str(), "renamed" | "moved") {
+                names.push(event.name.clone());
+                if let Some(old) = &event.old_name {
+                    names.push(old.clone());
+                }
+            }
+            events.push(event);
+        }
+    }
+    events.sort_by(|a, b| {
+        a.timestamp
+            .cmp(&b.timestamp)
+            .then(a.commit.cmp(&b.commit))
+            .then(a.kind.cmp(&b.kind))
+    });
     events.dedup_by(|a, b| {
         a.commit == b.commit && a.kind == b.kind && a.name == b.name && a.path == b.path
     });

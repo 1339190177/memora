@@ -183,11 +183,12 @@ fn hook_task(input: &HookInput, mode: &Mode) -> String {
             .or_else(|| input.file.clone())
             .or_else(|| input.tool_name.clone())
             .unwrap_or_default(),
-        Mode::PostFailure => input
-            .error
-            .clone()
-            .or_else(|| input.command.clone())
-            .unwrap_or_default(),
+        Mode::PostFailure => match (&input.error, &input.command) {
+            (Some(error), Some(command)) => format!("{command} {error}"),
+            (Some(error), None) => error.clone(),
+            (None, Some(command)) => command.clone(),
+            (None, None) => String::new(),
+        },
     }
 }
 

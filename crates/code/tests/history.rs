@@ -67,10 +67,15 @@ fn symbol_history_tracks_semantic_evolution() -> Result<()> {
     );
     let renamed = index.symbol_history("journey")?;
     let renamed_kinds: Vec<_> = renamed.events.iter().map(|e| e.kind.as_str()).collect();
-    assert!(
-        renamed_kinds
+    assert!(renamed_kinds.contains(&"added"), "{renamed:?}");
+    assert!(renamed_kinds.contains(&"renamed"), "{renamed:?}");
+    assert_eq!(
+        renamed
+            .events
             .iter()
-            .any(|k| matches!(*k, "renamed" | "moved" | "added" | "removed")),
+            .filter(|event| event.kind == "renamed")
+            .count(),
+        1,
         "{renamed:?}"
     );
     assert!(history.tip.is_some());

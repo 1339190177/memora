@@ -21,13 +21,14 @@ pub struct CodeLocus {
 
 impl CodeLocus {
     pub fn validate(&self) -> Result<()> {
-        ensure!(!self.path.trim().is_empty(), "locus path is required");
+        let path = self.path.trim();
+        ensure!(!path.is_empty(), "locus path is required");
         ensure!(
-            !self.path.contains('\0') && !self.path.starts_with('/'),
+            !path.contains('\0') && !path.starts_with('/'),
             "locus path must be project-relative"
         );
         ensure!(
-            Path::new(self.path.trim())
+            Path::new(path)
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_))),
             "locus path must not contain parent segments"

@@ -144,13 +144,13 @@ fn file_only(project: &str, locus: &CodeLocus) -> DriftHintView {
             "current"
         } else if let Ok(bytes) = std::fs::read(&path) {
             let digest = format!("v7:{}", blake3::hash(&bytes).to_hex());
-            if digest == locus.file_digest {
+            if digest_matches(&digest, &locus.file_digest) {
                 "current"
             } else {
                 "body_changed"
             }
         } else {
-            "current"
+            "unverifiable"
         }
     } else {
         "file_missing"
@@ -165,6 +165,21 @@ fn file_only(project: &str, locus: &CodeLocus) -> DriftHintView {
     }
 }
 
+fn normalize_digest(digest: &str) -> String {
+    if digest.is_empty() || digest.starts_with("v7:") {
+        digest.to_owned()
+    } else {
+        format!("v7:{digest}")
+    }
+}
+
+#[cfg(not(feature = "code"))]
+fn digest_matches(live: &str, stored: &str) -> bool {
+    live == stored
+        || live.strip_prefix("v7:") == Some(stored)
+        || stored.strip_prefix("v7:") == live.strip_prefix("v7:")
+}
+
 pub fn knowledge_hints(service: &MemoraService, now: i64) -> Result<Vec<KnowledgeDrift>> {
     let store = service.knowledge()?;
     let mut out = Vec::new();
@@ -175,13 +190,28 @@ pub fn knowledge_hints(service: &MemoraService, now: i64) -> Result<Vec<Knowledg
         let locus = CodeLocus {
             path: node.path.clone().unwrap_or_default(),
             stable_id: node.symbol_id.clone().unwrap_or_default(),
-            symbol_name: node.name.clone(),
+            symbol_name: if node.symbol_id.is_some() {
+                node.name.clone()
+            } else {
+                String::new()
+            },
             body_hash: String::new(),
-            file_digest: node.source_digest.clone(),
+            file_digest: normalize_digest(&node.source_digest),
             signature: String::new(),
         };
         if locus.path.is_empty() && locus.stable_id.is_empty() {
             continue;
+        }
+        let mut locus = locus;
+        let project_path = std::path::Path::new(service.project()).join(&locus.path);
+        if project_path.is_dir() {
+            let manifest = project_path.join("Cargo.toml");
+            if manifest.is_file() {
+                locus.path = format!("{}/Cargo.toml", locus.path.trim_end_matches('/'));
+                locus.file_digest.clear();
+            } else {
+                continue;
+            }
         }
         let hint = if locus.path.is_empty() {
             detect_symbol_only(service, &locus)?
