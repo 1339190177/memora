@@ -183,12 +183,22 @@ fn hook_task(input: &HookInput, mode: &Mode) -> String {
             .or_else(|| input.file.clone())
             .or_else(|| input.tool_name.clone())
             .unwrap_or_default(),
-        Mode::PostFailure => match (&input.error, &input.command) {
-            (Some(error), Some(command)) => format!("{command} {error}"),
-            (Some(error), None) => error.clone(),
-            (None, Some(command)) => command.clone(),
-            (None, None) => String::new(),
-        },
+        Mode::PostFailure => {
+            let command = input.command.clone().or_else(|| {
+                input
+                    .tool_input
+                    .as_ref()
+                    .and_then(|tool| tool.get("command"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            });
+            match (&input.error, &command) {
+                (Some(error), Some(command)) => format!("{command} {error}"),
+                (Some(error), None) => error.clone(),
+                (None, Some(command)) => command.clone(),
+                (None, None) => String::new(),
+            }
+        }
     }
 }
 

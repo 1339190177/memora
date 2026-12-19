@@ -40,48 +40,100 @@ pub fn populate_locus(service: &MemoraService, locus: &mut CodeLocus) -> Result<
     }
     #[cfg(feature = "code")]
     {
-        if service
-            .connection()
-            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_symbol'")
-            .and_then(|mut s| s.exists([]))
-            .unwrap_or(false)
-        {
-            let mut stmt = service.connection().prepare(
-                "SELECT s.stable_id,s.body_hash,s.signature,f.digest
-                 FROM code_symbol s JOIN code_file f ON f.id=s.file
-                 WHERE f.project=? AND f.path=? AND (s.name=? OR s.qualified=? OR ?='')
-                 LIMIT 1",
-            )?;
-            if let Ok((stable, body, signature, digest)) = stmt.query_row(
-                rusqlite::params![
-                    service.project(),
-                    locus.path,
-                    locus.symbol_name,
-                    locus.symbol_name,
-                    locus.symbol_name
-                ],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                    ))
-                },
-            ) {
-                if locus.stable_id.is_empty() {
-                    locus.stable_id = stable;
-                }
-                if locus.body_hash.is_empty() {
-                    locus.body_hash = body;
-                }
-                if locus.signature.is_empty() {
-                    locus.signature = signature;
-                }
-                if locus.file_digest.is_empty() {
-                    locus.file_digest = digest;
-                }
-            }
+        if !locus.stable_id.is_empty() || !locus.symbol_name.is_empty() {
+            populate_symbol_metadata(service, locus)?;
+        } else if locus.file_digest.is_empty() {
+            populate_file_digest(service, locus)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "code")]
+fn table_ready(service: &MemoraService) -> bool {
+    service
+        .connection()
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_symbol'")
+        .and_then(|mut s| s.exists([]))
+        .unwrap_or(false)
+}
+
+#[cfg(feature = "code")]
+fn column_ready(service: &MemoraService, column: &str) -> bool {
+    service
+        .connection()
+        .prepare("SELECT 1 FROM pragma_table_info('code_symbol') WHERE name=?1")
+        .and_then(|mut s| s.exists([column]))
+        .unwrap_or(false)
+}
+
+#[cfg(feature = "code")]
+fn populate_file_digest(service: &MemoraService, locus: &mut CodeLocus) -> Result<()> {
+    if !table_ready(service) {
+        return Ok(());
+    }
+    let digest: Option<String> = service
+        .connection()
+        .query_row(
+            "SELECT digest FROM code_file WHERE project=? AND path=?",
+            rusqlite::params![service.project(), locus.path],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(digest) = digest
+        && locus.file_digest.is_empty()
+    {
+        locus.file_digest = digest;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "code")]
+fn populate_symbol_metadata(service: &MemoraService, locus: &mut CodeLocus) -> Result<()> {
+    if !table_ready(service)
+        || !column_ready(service, "stable_id")
+        || !column_ready(service, "body_hash")
+        || !column_ready(service, "signature")
+    {
+        return Ok(());
+    }
+    let mut stmt = service.connection().prepare(
+        "SELECT s.stable_id,s.body_hash,s.signature,f.digest
+         FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.project=? AND f.path=?
+           AND ((? != '' AND s.stable_id=?) OR (? != '' AND (s.name=? OR s.qualified=?)))
+         LIMIT 1",
+    )?;
+    if let Ok((stable, body, signature, digest)) = stmt.query_row(
+        rusqlite::params![
+            service.project(),
+            locus.path,
+            locus.stable_id,
+            locus.stable_id,
+            locus.symbol_name,
+            locus.symbol_name,
+            locus.symbol_name
+        ],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        },
+    ) {
+        if locus.stable_id.is_empty() {
+            locus.stable_id = stable;
+        }
+        if locus.body_hash.is_empty() {
+            locus.body_hash = body;
+        }
+        if locus.signature.is_empty() {
+            locus.signature = signature;
+        }
+        if locus.file_digest.is_empty() {
+            locus.file_digest = digest;
         }
     }
     Ok(())

@@ -139,6 +139,15 @@ fn hooks_are_silent_budgeted_and_never_fail() -> Result<()> {
         "{}",
         failure.text
     );
+    let nested = service.hook_post_failure(
+        r#"{"tool_name":"Bash","tool_input":{"command":"cargo test --offline"},"error":"linker gotcha"}"#,
+        8,
+    );
+    assert!(
+        nested.text.contains("linker") || nested.text.contains("offline"),
+        "{}",
+        nested.text
+    );
 
     let recalled = service.recall(
         &memora_context::ContextRequest::new("retry_payment bounded", 4096),
@@ -300,7 +309,54 @@ fn code_history_links_sessions_and_decisions() -> Result<()> {
             .all(|item| item.memory_id != pending),
         "{history:?}"
     );
+
+    let iso = rfc3339(now);
+    let file = root.join(".codex/sessions/year/travel.jsonl");
+    fs::create_dir_all(file.parent().unwrap())?;
+    let header = serde_json::json!({"type":"session_meta","payload":{"cwd": root}});
+    let msg = serde_json::json!({
+        "type":"response_item",
+        "timestamp": iso,
+        "payload":{"role":"assistant","type":"message","content":[{"type":"output_text","text":"travel stays additive in this session"}]}
+    });
+    fs::write(&file, format!("{header}\n{msg}\n"))?;
+    service.scan(&root, false, now + 4)?;
+    let session = service.search(Some("additive in this session"), None, 1, now + 4)?[0].id;
+    service.review(session, Review::Approve, "local", now + 5)?;
+    let linked = service.code_history("travel", now + 6)?;
+    assert!(
+        linked
+            .sessions
+            .iter()
+            .any(|item| item.memory_id == session && item.observed_at == now),
+        "{linked:?}"
+    );
     Ok(())
+}
+
+fn rfc3339(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        tod / 3600,
+        (tod % 3600) / 60,
+        tod % 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    ((y + i64::from(m <= 2)) as i32, m as u32, d as u32)
 }
 
 #[test]
@@ -404,6 +460,85 @@ fn closed_negative_cues_outrank_generic_constraint() {
         Kind::infer("Do not retry the rejected lock rewrite"),
         Kind::ClosedNegative
     );
+}
+
+#[cfg(feature = "code")]
+#[test]
+fn path_only_locus_does_not_bind_a_random_symbol() -> Result<()> {
+    use std::process::Command;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["init", "-q"])
+            .status()?
+            .success()
+    );
+    fs::write(
+        root.join("lib.rs"),
+        "fn keep() {\n    1;\n}\nfn travel() {\n    2;\n}\n",
+    )?;
+    let mut service = MemoraService::open(":memory:", &root)?;
+    service.engine().code_index().refresh()?;
+    let id = service.propose("local", proposal(Kind::Semantic, "file-level note"), 1)?;
+    service.bind_locus(
+        id,
+        &CodeLocus {
+            path: "lib.rs".into(),
+            ..CodeLocus::default()
+        },
+    )?;
+    let loci = service.loci(id)?;
+    assert_eq!(loci.len(), 1, "{loci:?}");
+    assert!(loci[0].stable_id.is_empty(), "{loci:?}");
+    assert!(loci[0].symbol_name.is_empty(), "{loci:?}");
+    assert!(loci[0].body_hash.is_empty(), "{loci:?}");
+    assert!(loci[0].signature.is_empty(), "{loci:?}");
+    assert!(!loci[0].file_digest.is_empty(), "{loci:?}");
+    Ok(())
+}
+
+#[cfg(feature = "code")]
+#[test]
+fn bind_locus_survives_pre_migration_code_symbol() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("lib.rs"), "fn keep() {}\n")?;
+    let mut service = MemoraService::open(":memory:", &root)?;
+    service.connection().execute_batch(
+        "CREATE TABLE IF NOT EXISTS code_file(
+            id INTEGER PRIMARY KEY, project TEXT NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
+            UNIQUE(project,path));
+         CREATE TABLE IF NOT EXISTS code_symbol(
+            id INTEGER PRIMARY KEY, file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
+            name TEXT NOT NULL, qualified TEXT NOT NULL, kind TEXT NOT NULL,
+            first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, snippet TEXT NOT NULL,
+            calls TEXT NOT NULL);",
+    )?;
+    service.connection().execute(
+        "INSERT INTO code_file(project,path,digest) VALUES(?1,'lib.rs','v7:old')",
+        [root.to_str().unwrap()],
+    )?;
+    service.connection().execute(
+        "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls)
+         VALUES(1,'keep','keep','function',1,1,'fn keep() {}','[]')",
+        [],
+    )?;
+    let id = service.propose("local", proposal(Kind::Semantic, "legacy schema"), 1)?;
+    service.bind_locus(
+        id,
+        &CodeLocus {
+            path: "lib.rs".into(),
+            symbol_name: "keep".into(),
+            ..CodeLocus::default()
+        },
+    )?;
+    let loci = service.loci(id)?;
+    assert_eq!(loci.len(), 1, "{loci:?}");
+    assert!(loci[0].stable_id.is_empty(), "{loci:?}");
+    assert_eq!(loci[0].symbol_name, "keep");
+    Ok(())
 }
 
 #[test]
