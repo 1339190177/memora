@@ -332,16 +332,15 @@ impl CodeIndex<'_> {
         let mut files = HashMap::<i64, [f32; 4]>::new();
         let mut members = Vec::new();
         let language = super::language::Language::request(task);
+        let preference = super::source::SourcePreference::new(task);
         let mut rows = stmt.query(params![ids, self.project])?;
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let file: i64 = row.get(1)?;
             let path = row.get_ref(2)?.as_str()?;
-            // Keep hand-written declarations above generated bindings for a
-            // bare, exact identifier. A named path still wins explicitly.
-            if super::generated(path) && scores[&id].exact && !scores[&id].named {
-                scores.get_mut(&id).unwrap().score -= 2.;
-            }
+            // Preserve explicit file requests. Exact names still beat
+            // approximate matches even in generated-only repositories.
+            let weight = preference.weight(path);
             if language.is_some_and(|l| Some(l) == super::language::Language::of(path.as_ref()))
                 && !scores[&id].exact
             {
@@ -356,14 +355,21 @@ impl CodeIndex<'_> {
                 && path
                     .split(['/', '.', '_', '-'])
                     .any(|p| matches!(p, "test" | "tests" | "spec"));
-            members.push((id, file, test));
+            members.push((id, file, test, weight));
         }
-        for (id, file, test) in members {
+        for (id, file, test, weight) in members {
             let c = scores.get_mut(&id).unwrap();
             if c.named {
                 c.score += 1.75;
             }
             c.score += 0.08 * files[&file].iter().sum::<f32>();
+            if !c.named {
+                if c.exact {
+                    c.score -= 3. * (1. - weight);
+                } else {
+                    c.score *= weight;
+                }
+            }
             if test && !c.named && !c.exact && c.references.is_empty() {
                 c.score *= 0.65;
             }
