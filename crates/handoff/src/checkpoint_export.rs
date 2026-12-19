@@ -409,6 +409,8 @@ mod tests {
             "/opt/tools/run.sh --fast",
             "cat /mnt/data/out.json",
             r"type C:\tools\out.json",
+            "cat /secret.env",
+            "python ~/check.py",
         ] {
             let mut view = sample_view();
             view.checkpoint.intent = format!("Run {command}");
@@ -421,14 +423,18 @@ mod tests {
                 !encoded.contains("/workspace/")
                     && !encoded.contains("/opt/")
                     && !encoded.contains("/mnt/")
-                    && !encoded.contains(r"C:\tools"),
+                    && !encoded.contains(r"C:\tools")
+                    && !encoded.contains("/secret.env")
+                    && !encoded.contains("~/check.py"),
                 "{encoded}"
             );
             assert!(
                 !markdown.contains("/workspace/")
                     && !markdown.contains("/opt/")
                     && !markdown.contains("/mnt/")
-                    && !markdown.contains(r"C:\tools"),
+                    && !markdown.contains(r"C:\tools")
+                    && !markdown.contains("/secret.env")
+                    && !markdown.contains("~/check.py"),
                 "{markdown}"
             );
             assert_eq!(
@@ -464,6 +470,25 @@ mod tests {
         assert_eq!(
             packet.checkpoints[0].sessions[0].session_id,
             "redacted_local_path"
+        );
+    }
+
+    #[test]
+    fn export_keeps_urls_and_relative_paths() {
+        let mut view = sample_view();
+        view.checkpoint.intent = "See https://github.com/phodal/memora and src/main.rs".into();
+        view.validations[0].command = Some("cargo test src/main.rs".into());
+        view.pull_requests[0].pr_url = Some("https://github.com/phodal/memora/pull/63".into());
+        let packet = packet_from_views(vec![view], false, 30);
+        let encoded = serde_json::to_string(&packet).unwrap();
+        let markdown = render_markdown(&packet);
+        assert!(encoded.contains("https://github.com/phodal/memora"));
+        assert!(encoded.contains("src/main.rs"));
+        assert!(markdown.contains("https://github.com/phodal/memora"));
+        assert!(markdown.contains("src/main.rs"));
+        assert_eq!(
+            packet.checkpoints[0].validations[0].command.as_deref(),
+            Some("cargo test src/main.rs")
         );
     }
 }

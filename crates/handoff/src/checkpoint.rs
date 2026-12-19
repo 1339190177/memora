@@ -992,13 +992,16 @@ pub(crate) fn looks_like_local_path(value: &str) -> bool {
 }
 
 pub(crate) fn contains_local_fs_path(value: &str) -> bool {
-    if value.starts_with("~/") || value.contains(":\\") {
+    if value.contains(":\\") {
         return true;
     }
     let bytes = value.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
         if is_windows_drive_path(bytes, index) {
+            return true;
+        }
+        if is_home_path(bytes, index) && unix_path_boundary(bytes, index) {
             return true;
         }
         if bytes[index] == b'/'
@@ -1010,6 +1013,10 @@ pub(crate) fn contains_local_fs_path(value: &str) -> bool {
         index += 1;
     }
     false
+}
+
+fn is_home_path(bytes: &[u8], index: usize) -> bool {
+    index + 1 < bytes.len() && bytes[index] == b'~' && bytes[index + 1] == b'/'
 }
 
 fn unix_path_boundary(bytes: &[u8], index: usize) -> bool {
@@ -1047,7 +1054,7 @@ fn unix_absolute_path(bytes: &[u8], index: usize) -> bool {
             return true;
         }
     }
-    false
+    saw_segment
 }
 
 fn is_windows_drive_path(bytes: &[u8], index: usize) -> bool {
@@ -2641,5 +2648,21 @@ mod tests {
         let count: i64 = db.query_row("SELECT count(*) FROM checkpoint", [], |row| row.get(0))?;
         assert_eq!(count, 1);
         Ok(())
+    }
+
+    #[test]
+    fn local_path_detection_covers_single_segment_and_home_paths() {
+        assert!(contains_local_fs_path("cat /secret.env"));
+        assert!(contains_local_fs_path("rm /tmpfile"));
+        assert!(contains_local_fs_path("/etc"));
+        assert!(contains_local_fs_path("python ~/check.py"));
+        assert!(contains_local_fs_path("cat ~/.env"));
+        assert!(contains_local_fs_path("FOO=~/bar"));
+        assert!(!contains_local_fs_path(
+            "https://github.com/phodal/memora/pull/63"
+        ));
+        assert!(!contains_local_fs_path("src/main.rs"));
+        assert!(!contains_local_fs_path("ordinary text"));
+        assert!(!contains_local_fs_path("and/or"));
     }
 }

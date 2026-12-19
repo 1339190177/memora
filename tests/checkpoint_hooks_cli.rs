@@ -35,6 +35,10 @@ fn init_repo(dir: &Path) {
 }
 
 fn run_memora(bin: &Path, dir: &Path, db: &Path, args: &[&str]) {
+    let _ = run_memora_stdout(bin, dir, db, args);
+}
+
+fn run_memora_stdout(bin: &Path, dir: &Path, db: &Path, args: &[&str]) -> String {
     let output = Command::new(bin)
         .arg("--project")
         .arg(dir)
@@ -50,6 +54,7 @@ fn run_memora(bin: &Path, dir: &Path, db: &Path, args: &[&str]) {
         args,
         String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8(output.stdout).unwrap()
 }
 
 fn write_editor(path: &Path, body: &str) {
@@ -308,4 +313,122 @@ fn checkpoint_without_session_does_not_emit_native_trailer() {
     let message = String::from_utf8(git(dir.path(), &["log", "-1", "--format=%B"]).stdout).unwrap();
     assert!(!message.contains("Harness-Session: native"), "{message}");
     assert!(!message.contains("Harness-Session:"), "{message}");
+}
+
+#[test]
+fn cli_export_redacts_single_segment_and_home_paths() {
+    let Some(bin) = memora_bin() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+    let db = dir.path().join("center.sqlite3");
+    let created = run_memora_stdout(
+        &bin,
+        dir.path(),
+        &db,
+        &[
+            "checkpoint",
+            "create",
+            "See https://github.com/phodal/memora and src/main.rs",
+            "--session",
+            "sess-export",
+            "--file",
+            "src/main.rs",
+            "--validation",
+            "test:passed:cat /secret.env",
+            "--pr",
+            "63",
+        ],
+    );
+    let id = created
+        .split("\"id\": \"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .to_string();
+    run_memora(
+        &bin,
+        dir.path(),
+        &db,
+        &["checkpoint", "review", &id, "--approve"],
+    );
+    let json = run_memora_stdout(
+        &bin,
+        dir.path(),
+        &db,
+        &["checkpoint", "export", "--id", &id],
+    );
+    let markdown = run_memora_stdout(
+        &bin,
+        dir.path(),
+        &db,
+        &["checkpoint", "export", "--id", &id, "--format", "markdown"],
+    );
+    assert!(!json.contains("/secret.env"), "{json}");
+    assert!(!markdown.contains("/secret.env"), "{markdown}");
+    assert!(json.contains("redacted_local_path"), "{json}");
+    assert!(markdown.contains("redacted_local_path"), "{markdown}");
+    assert!(json.contains("https://github.com/phodal/memora"), "{json}");
+    assert!(json.contains("src/main.rs"), "{json}");
+    assert!(
+        markdown.contains("https://github.com/phodal/memora"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("src/main.rs"), "{markdown}");
+
+    let home = run_memora_stdout(
+        &bin,
+        dir.path(),
+        &db,
+        &[
+            "checkpoint",
+            "create",
+            "Home path command",
+            "--session",
+            "sess-home",
+            "--file",
+            "src/main.rs",
+            "--validation",
+            "test:passed:python ~/check.py",
+        ],
+    );
+    let home_id = home
+        .split("\"id\": \"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .to_string();
+    run_memora(
+        &bin,
+        dir.path(),
+        &db,
+        &["checkpoint", "review", &home_id, "--approve"],
+    );
+    let home_json = run_memora_stdout(
+        &bin,
+        dir.path(),
+        &db,
+        &["checkpoint", "export", "--id", &home_id],
+    );
+    let home_markdown = run_memora_stdout(
+        &bin,
+        dir.path(),
+        &db,
+        &[
+            "checkpoint",
+            "export",
+            "--id",
+            &home_id,
+            "--format",
+            "markdown",
+        ],
+    );
+    assert!(!home_json.contains("~/check.py"), "{home_json}");
+    assert!(!home_markdown.contains("~/check.py"), "{home_markdown}");
+    assert!(home_json.contains("redacted_local_path"), "{home_json}");
+    assert!(
+        home_markdown.contains("redacted_local_path"),
+        "{home_markdown}"
+    );
 }
