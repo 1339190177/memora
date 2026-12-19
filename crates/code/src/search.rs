@@ -42,7 +42,7 @@ pub struct Location {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f32>,
 }
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct Expansion {
     pub path: String,
     pub name: String,
@@ -52,7 +52,7 @@ pub struct Expansion {
     pub direction: &'static str,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct Hit {
     #[serde(flatten)]
     pub location: Location,
@@ -84,6 +84,8 @@ pub struct Results {
     pub semantic: bool,
     pub offline: bool,
     pub stale: Vec<String>,
+    #[serde(skip)]
+    project: String,
     #[serde(skip)]
     checked: HashMap<String, Option<String>>,
 }
@@ -496,7 +498,7 @@ impl CodeIndex<'_> {
                     .name("memora-code-query".into())
                     .spawn_scoped(scope, move || encode(config.embedding, &prompt(task)))
                     .ok();
-                self.search_inner(task, limit, semantic, hints, pending)
+                self.search_inner(task, limit, semantic, hints, None, pending)
             });
         }
         self.search_inner(
@@ -504,6 +506,7 @@ impl CodeIndex<'_> {
             limit,
             semantic,
             hints,
+            None,
             #[cfg(feature = "local-model")]
             None,
         )
@@ -515,6 +518,7 @@ impl CodeIndex<'_> {
         limit: usize,
         semantic: bool,
         hints: &[Hint],
+        original: Option<&Results>,
         #[cfg(feature = "local-model")] pending: Option<Pending<'_>>,
     ) -> Result<Results> {
         let mut timer = crate::IndexTimer::start();
@@ -598,6 +602,11 @@ impl CodeIndex<'_> {
             }
         }
         let mut verified = Verified::new(paths);
+        if let Some(first) = original {
+            // A ticket crosses HTTP requests. Re-read the original evidence
+            // against this request's fresh Git allowlist, including neighbors.
+            self.validate_branch(first, &mut verified)?;
+        }
         // Locate the original definition through an explicitly imported alias.
         // Changed importers must not transfer a match to an unrelated file.
         let mut aliases = self.db.prepare(
@@ -791,6 +800,22 @@ impl CodeIndex<'_> {
             if !verify(&mut verified, root, &location.path, row.get(5)?)? {
                 continue;
             }
+            // Fusion always retains the original copy of a duplicate.
+            // Preserve its position in both file votes without fetching the
+            // passage, summary and graph neighborhood a second time.
+            if let Some(hit) = original.and_then(|r| {
+                r.hits.iter().find(|h| {
+                    h.location.path == location.path
+                        && h.location.start == location.start
+                        && h.location.name == location.name
+                })
+            }) {
+                hits.push(hit.clone());
+                if hits.len() == width {
+                    break;
+                }
+                continue;
+            }
             let mut incoming = Vec::new();
             let mut outgoing = Vec::new();
             for link in self.neighbors(id, &mut verified, &scores, intent)? {
@@ -909,6 +934,7 @@ impl CodeIndex<'_> {
             semantic,
             offline,
             stale,
+            project: self.project.to_owned(),
             checked: verified.checked,
         })
     }
@@ -972,7 +998,7 @@ fn verify(cache: &mut Verified, root: &Path, path: &str, hash: String) -> Result
     Ok(valid)
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct Dependency {
     pub source: String,
     pub line: usize,

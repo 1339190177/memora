@@ -117,6 +117,7 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
         semantic: false,
         offline: false,
         stale: vec![],
+        project: root.to_string_lossy().into_owned(),
         checked: Default::default(),
     })
 }

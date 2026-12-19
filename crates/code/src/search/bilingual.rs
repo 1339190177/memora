@@ -1,6 +1,6 @@
 //! File-level reciprocal rank fusion. Each file votes once in each branch.
 //! Keep the initial winner and preserve original symbol order for other slots.
-use super::{CodeIndex, Hit, Results, digest, read, visible};
+use super::{CodeIndex, Hit, Results, Verified, verify, visible};
 use anyhow::{Result, ensure};
 use std::{
     collections::{HashMap, HashSet},
@@ -31,55 +31,89 @@ fn files<'a>(original: &'a [Hit], translated: &'a [Hit]) -> Vec<&'a str> {
 }
 
 impl CodeIndex<'_> {
-    pub fn bilingual(
-        &self,
-        mut original: Results,
-        translated: Results,
-        limit: usize,
-    ) -> Result<Results> {
+    pub(super) fn validate_branch(&self, branch: &Results, verified: &mut Verified) -> Result<()> {
         ensure!(
-            !original.literal_only && !translated.literal_only,
+            !branch.literal_only && branch.project == self.project,
             "index unavailable"
         );
-        // A second HTTP request may arrive after an edit or ignore change.
-        let allowed = visible(self.project)?.into_iter().collect::<HashSet<_>>();
-        for (path, hash) in original.checked.iter().chain(&translated.checked) {
+        for (path, hash) in &branch.checked {
             if let Some(hash) = hash {
                 ensure!(
-                    allowed.contains(path)
-                        && read(Path::new(self.project), path)?
-                            .is_some_and(|s| digest(&s) == *hash),
+                    verify(verified, Path::new(self.project), path, hash.clone())?,
                     "source changed during expansion"
                 );
             }
         }
-        let paths = files(&original.hits, &translated.hits)
-            .into_iter()
-            .take(5)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        let mut pool = original.hits;
-        pool.extend(translated.hits);
-        let mut hits = Vec::new();
-        for path in paths {
-            if let Some(pos) = pool.iter().position(|h| h.location.path == path) {
-                hits.push(pool.remove(pos))
-            }
-        }
-        hits.extend(pool);
-        let mut seen = HashSet::new();
-        hits.retain(|hit| {
-            seen.insert((
-                hit.location.path.clone(),
-                hit.location.name.clone(),
-                hit.location.start,
-            ))
-        });
-        hits.truncate(limit);
-        original.hits = hits;
-        original.stale.extend(translated.stale);
-        original.stale.sort();
-        original.stale.dedup();
-        Ok(original)
+        Ok(())
     }
+
+    /// Expand only the lexical branch. Both branches share a single current
+    /// file verification pass, never the allowlist from the previous request.
+    pub fn expand_bilingual(&self, first: Results, text: &str, limit: usize) -> Result<Results> {
+        let text = text.trim();
+        ensure!(
+            !text.is_empty() && text.len() <= 4096 && (1..=50).contains(&limit),
+            "invalid expansion"
+        );
+        let english = self.search_inner(
+            text,
+            limit.max(12),
+            false,
+            &[],
+            Some(&first),
+            #[cfg(feature = "local-model")]
+            None,
+        )?;
+        ensure!(!english.literal_only, "index unavailable");
+        Ok(fuse(first, english, limit))
+    }
+
+    pub fn bilingual(
+        &self,
+        original: Results,
+        translated: Results,
+        limit: usize,
+    ) -> Result<Results> {
+        let mut verified = Verified::new(visible(self.project)?);
+        self.validate_branch(&original, &mut verified)?;
+        self.validate_branch(&translated, &mut verified)?;
+        Ok(fuse(original, translated, limit))
+    }
+}
+
+fn fuse(mut original: Results, translated: Results, limit: usize) -> Results {
+    original.checked.extend(
+        translated
+            .checked
+            .into_iter()
+            .filter(|(_, hash)| hash.is_some()),
+    );
+    let paths = files(&original.hits, &translated.hits)
+        .into_iter()
+        .take(5)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut pool = original.hits;
+    pool.extend(translated.hits);
+    let mut hits = Vec::new();
+    for path in paths {
+        if let Some(pos) = pool.iter().position(|h| h.location.path == path) {
+            hits.push(pool.remove(pos))
+        }
+    }
+    hits.extend(pool);
+    let mut seen = HashSet::new();
+    hits.retain(|hit| {
+        seen.insert((
+            hit.location.path.clone(),
+            hit.location.name.clone(),
+            hit.location.start,
+        ))
+    });
+    hits.truncate(limit);
+    original.hits = hits;
+    original.stale.extend(translated.stale);
+    original.stale.sort();
+    original.stale.dedup();
+    original
 }

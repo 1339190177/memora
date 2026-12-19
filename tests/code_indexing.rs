@@ -851,8 +851,19 @@ fn bilingual_search_pins_the_original_and_rechecks_visibility() -> Result<()> {
     let result = index.bilingual(first, english, 12)?;
     assert_eq!(result.hits[0].location.name, "primary");
     assert_eq!(result.hits[1].location.name, "translated");
+    let primary = || index.search("primary", 12, false, &[]);
+    for text in ["translated", "primary"] {
+        let combined = index.expand_bilingual(primary()?, text, 12)?;
+        let independent = index.bilingual(primary()?, index.search(text, 12, false, &[])?, 12)?;
+        assert_eq!(
+            serde_json::to_value(combined)?,
+            serde_json::to_value(independent)?
+        );
+    }
+    let original = primary()?;
     let (first, english) = pair()?;
     fs::write(root.join(".gitignore"), "a.rs\n")?;
+    assert!(index.expand_bilingual(original, "translated", 12).is_err());
     assert!(index.bilingual(first, english, 12).is_err());
     fs::remove_file(root.join(".gitignore"))?;
     let (first, english) = pair()?;
