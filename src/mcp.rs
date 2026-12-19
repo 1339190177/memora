@@ -717,7 +717,7 @@ impl Server {
         description = "Verify evidence hashes, code loci, and store integrity. Does not change review state."
     )]
     fn verify(&self) -> Reply {
-        self.call(|db| db.verify("mcp", now()))
+        self.call(|db| db.verify_redacted("mcp", now()))
     }
     #[tool(
         name = "memory.explain",

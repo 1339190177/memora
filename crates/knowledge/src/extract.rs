@@ -415,12 +415,12 @@ fn read_memories(store: &KnowledgeStore<'_>, now: i64, extracted: &mut Extracted
     let sql = if has_supported {
         "SELECT m.id, m.kind, m.content, m.state, m.valid_until, m.sources, m.missing_support
          FROM supported_memory m
-         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural')
+         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural','closed_negative')
          ORDER BY m.id"
     } else {
         "SELECT m.id, m.kind, m.content, m.state, m.valid_until, 1, 0
          FROM memory m
-         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural')
+         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural','closed_negative')
          ORDER BY m.id"
     };
     let mut stmt = db.prepare(sql)?;

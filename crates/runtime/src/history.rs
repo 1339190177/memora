@@ -46,10 +46,7 @@ pub fn symbol_history(service: &MemoraService, symbol: &str, now: i64) -> Result
     query.limit = 50;
     if let Ok(page) = service.engine().search_sessions(&query, now) {
         for hit in page.items {
-            if matches!(
-                hit.state,
-                State::Rejected | State::Revoked | State::Superseded | State::Expired
-            ) {
+            if hit.state != State::Active {
                 continue;
             }
             let observed = hit

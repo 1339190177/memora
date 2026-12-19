@@ -117,6 +117,22 @@ fn drift_states_are_distinguished() -> Result<()> {
     let moved_hint = detect_drift(&db, &project, &moved)?;
     assert_eq!(moved_hint.kind, DriftKind::SymbolMoved, "{moved_hint:?}");
 
+    fs::write(tmp.path().join("blob.rs"), [0xff, 0xfe, b'\n'])?;
+    git(tmp.path(), &["add", "blob.rs"]);
+    let binary = detect_drift(
+        &db,
+        &project,
+        &LocusRef {
+            path: "blob.rs".into(),
+            stable_id: String::new(),
+            symbol_name: String::new(),
+            body_hash: String::new(),
+            file_digest: String::new(),
+            signature: String::new(),
+        },
+    )?;
+    assert_ne!(binary.kind, DriftKind::FileMissing, "{binary:?}");
+
     fs::remove_file(tmp.path().join("lib.rs"))?;
     git(tmp.path(), &["add", "-A"]);
     CodeIndex::new(&db, &project).refresh()?;

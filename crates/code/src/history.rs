@@ -241,11 +241,11 @@ pub fn query(db: &Connection, project: &str, symbol: &str) -> Result<HistoryRepo
     let mut stmt = db.prepare(
         "SELECT commit_id,kind,path,name,old_name,old_path,stable_id,timestamp,subject
          FROM code_entity_rev
-         WHERE project=?1 AND (name=?2 OR old_name=?2 OR stable_id=?2 OR name LIKE ?3)
+         WHERE project=?1 AND (name=?2 OR old_name=?2 OR stable_id=?2 OR name GLOB ?3)
          ORDER BY timestamp ASC, commit_id ASC, kind ASC",
     )?;
-    let like = format!("%::{symbol}");
-    let rows = stmt.query_map(params![project, symbol, like], |r| {
+    let glob = format!("*::{symbol}");
+    let rows = stmt.query_map(params![project, symbol, glob], |r| {
         let stable: String = r.get(6)?;
         Ok(HistoryEvent {
             commit: r.get(0)?,

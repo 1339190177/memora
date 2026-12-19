@@ -31,6 +31,15 @@ fn verify_covers_four_states_integrity_and_audit() -> Result<()> {
     service.review(proposal_id, Review::Approve, "local", 4)?;
 
     let report = service.verify("local", 5)?;
+    let redacted = service.verify_redacted("mcp", 5)?;
+    assert!(
+        redacted
+            .memories
+            .iter()
+            .flat_map(|m| m.reasons.iter())
+            .all(|reason| !reason.contains('/')),
+        "{redacted:?}"
+    );
     assert!(report.verified >= 1, "{report:?}");
     assert!(report.integrity.ok, "{:?}", report.integrity);
     let audit = service.explain(proposal_id, 5)?.audit;

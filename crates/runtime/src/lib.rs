@@ -174,6 +174,7 @@ impl MemoraService {
     pub fn context_pack(&self, request: &PackRequest, now: i64) -> Result<ContextPack> {
         let mut pack = self.engine().context_pack(request, now)?;
         self.attach_pack_drift(&mut pack, now)?;
+        rebudget_pack(&mut pack)?;
         let head = hook::head_commit(self.project());
         for memory in &pack.memory_context {
             let _ = self.record_vitality(
@@ -198,12 +199,31 @@ impl MemoraService {
                     .collect();
             }
         }
+        let selected: std::collections::BTreeSet<_> = pack
+            .findings
+            .iter()
+            .chain(pack.domain_context.iter())
+            .map(|finding| finding.id.clone())
+            .collect();
         let knowledge = drift::knowledge_hints(self, now)?;
         pack.drift = knowledge
             .into_iter()
+            .filter(|item| selected.contains(&item.id))
             .map(|item| serde_json::to_value(item).unwrap_or(serde_json::Value::Null))
             .collect();
         Ok(())
+    }
+
+    pub fn verify_redacted(&self, actor: &str, now: i64) -> Result<VerifyReport> {
+        let mut report = verify::verify(self, actor, now)?;
+        for memory in &mut report.memories {
+            memory.reasons = memory
+                .reasons
+                .iter()
+                .map(|reason| redact_reason(reason))
+                .collect();
+        }
+        Ok(report)
     }
 
     pub fn bind_locus(&self, memory_id: i64, locus: &memora_memory::CodeLocus) -> Result<()> {
@@ -321,6 +341,41 @@ impl MemoraService {
     #[cfg(feature = "code")]
     pub fn code_capabilities(&self) -> memora_context::code::Capabilities {
         self.engine().code_capabilities()
+    }
+}
+
+fn rebudget_pack(pack: &mut ContextPack) -> Result<()> {
+    let budget = pack.budget.limit_bytes;
+    let mut encoded = serde_json::to_vec(pack)?;
+    if encoded.len() <= budget {
+        pack.budget.used_bytes = encoded.len();
+        return Ok(());
+    }
+    pack.budget.truncated = true;
+    pack.coverage.budget_truncated = true;
+    while encoded.len() > budget && !pack.drift.is_empty() {
+        pack.drift.pop();
+        encoded = serde_json::to_vec(pack)?;
+    }
+    for index in 0..pack.memory_context.len() {
+        while encoded.len() > budget && !pack.memory_context[index].drift.is_empty() {
+            pack.memory_context[index].drift.pop();
+            encoded = serde_json::to_vec(pack)?;
+        }
+    }
+    pack.budget.used_bytes = encoded.len();
+    anyhow::ensure!(
+        pack.budget.used_bytes <= budget,
+        "context pack exceeds byte budget"
+    );
+    Ok(())
+}
+
+fn redact_reason(reason: &str) -> String {
+    if reason.contains('/') || reason.contains('\\') || reason.contains("source ") {
+        "source_check_failed".into()
+    } else {
+        reason.to_owned()
     }
 }
 

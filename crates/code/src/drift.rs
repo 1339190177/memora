@@ -71,17 +71,17 @@ struct LiveSymbol {
     body_hash: String,
 }
 
-fn file_digest(src: &str) -> String {
-    format!("v7:{}", blake3::hash(src.as_bytes()).to_hex())
-}
-
-fn read_worktree(project: &str, path: &str) -> Option<String> {
+fn read_worktree_bytes(project: &str, path: &str) -> Option<Vec<u8>> {
     let file = Path::new(project).join(path);
     let meta = file.symlink_metadata().ok()?;
     if !meta.is_file() {
         return None;
     }
-    String::from_utf8(std::fs::read(file).ok()?).ok()
+    std::fs::read(file).ok()
+}
+
+fn file_digest_bytes(bytes: &[u8]) -> String {
+    format!("v7:{}", blake3::hash(bytes).to_hex())
 }
 
 fn table_ready(db: &Connection) -> bool {
@@ -90,14 +90,35 @@ fn table_ready(db: &Connection) -> bool {
         .unwrap_or(false)
 }
 
+fn column_ready(db: &Connection, column: &str) -> bool {
+    db.prepare("SELECT 1 FROM pragma_table_info('code_symbol') WHERE name=?1")
+        .and_then(|mut s| s.exists([column]))
+        .unwrap_or(false)
+}
+
 fn load_symbols(db: &Connection, project: &str) -> Result<Vec<LiveSymbol>> {
     if !table_ready(db) {
         return Ok(Vec::new());
     }
-    let mut stmt = db.prepare(
-        "SELECT f.path,s.name,s.qualified,COALESCE(s.stable_id,''),COALESCE(s.signature,''),COALESCE(s.body_hash,'')
-         FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?",
-    )?;
+    let stable = if column_ready(db, "stable_id") {
+        "COALESCE(s.stable_id,'')"
+    } else {
+        "''"
+    };
+    let signature = if column_ready(db, "signature") {
+        "COALESCE(s.signature,'')"
+    } else {
+        "''"
+    };
+    let body = if column_ready(db, "body_hash") {
+        "COALESCE(s.body_hash,'')"
+    } else {
+        "''"
+    };
+    let mut stmt = db.prepare(&format!(
+        "SELECT f.path,s.name,s.qualified,{stable},{signature},{body}
+         FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?"
+    ))?;
     let rows = stmt.query_map([project], |r| {
         Ok(LiveSymbol {
             path: r.get(0)?,
@@ -149,10 +170,10 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
         current_name: None,
         current_stable_id: None,
     };
-    let live_src = read_worktree(project, &locus.path);
-    if live_src.is_some()
+    let live_bytes = read_worktree_bytes(project, &locus.path);
+    if live_bytes.is_some()
         && let (Some(live), Ok(Some(indexed))) = (
-            live_src.as_ref().map(|src| file_digest(src)),
+            live_bytes.as_ref().map(|bytes| file_digest_bytes(bytes)),
             indexed_digest(db, project, &locus.path),
         )
         && indexed != live
@@ -160,10 +181,13 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
     {
         let _ = CodeIndex::new(db, project).refresh();
     }
-    let live_src = read_worktree(project, &locus.path);
-    if live_src.is_none() {
+    let live_bytes = read_worktree_bytes(project, &locus.path);
+    if live_bytes.is_none() {
         let symbols = load_symbols(db, project)?;
-        if let Some(found) = find_moved_or_renamed(&symbols, locus) {
+        if let Some(found) = find_moved_or_renamed(&symbols, locus)
+            && read_worktree_bytes(project, &found.path).is_some()
+            && (found.path != locus.path || !names_match(found, locus))
+        {
             hint.kind = if found.path != locus.path {
                 DriftKind::SymbolMoved
             } else {
@@ -177,8 +201,7 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
         hint.kind = DriftKind::FileMissing;
         return Ok(hint);
     }
-    let live_src = live_src.unwrap();
-    let live_digest = file_digest(&live_src);
+    let live_digest = file_digest_bytes(live_bytes.as_ref().unwrap());
     let symbols = load_symbols(db, project)?;
     if locus.stable_id.is_empty() && locus.symbol_name.is_empty() {
         if !locus.file_digest.is_empty() && locus.file_digest != live_digest {
