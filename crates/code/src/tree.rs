@@ -25,8 +25,9 @@ fn git(root: &Path) -> Command {
     git
 }
 
-/// Tracked Cargo manifests are not source files. Their path dependencies are
-/// resolved during linking and their text is never indexed.
+/// Tracked Cargo manifests and go.mod files are not source files. Their path
+/// dependencies and module paths are resolved during linking and their text
+/// is never indexed.
 pub(super) fn cargo_manifests(root: &Path) -> Result<Vec<(PathBuf, String)>> {
     let out = git(root)
         .args(["ls-files", "--cached", "-z", "--deduplicate", "--", "."])
@@ -41,7 +42,10 @@ pub(super) fn cargo_manifests(root: &Path) -> Result<Vec<(PathBuf, String)>> {
         let Ok(path) = std::str::from_utf8(bytes) else {
             continue;
         };
-        if !Path::new(path).ends_with("Cargo.toml") {
+        let name = Path::new(path);
+        if !name.ends_with("Cargo.toml")
+            && name.file_name().and_then(|s| s.to_str()) != Some("go.mod")
+        {
             continue;
         }
         if let Some(src) = crate::read(root, path)? {

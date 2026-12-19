@@ -311,6 +311,63 @@ fn external_imports_do_not_bind_same_name_local_files() -> Result<()> {
 }
 
 #[test]
+fn go_stdlib_import_does_not_match_local_package_dir() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("pkg/fmt/fmt.go", "package fmt\nfunc Println(s string) {}\n"),
+        (
+            "app.go",
+            "package app\nimport \"fmt\"\nfunc Run() { fmt.Println(\"x\") }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let unresolved: i64 = db.query_row(
+        "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
+         WHERE f.path=? AND i.module=? AND i.target IS NULL",
+        ["app.go", "fmt"],
+        |r| r.get(0),
+    )?;
+    assert_eq!(unresolved, 1);
+    Ok(())
+}
+
+#[test]
+fn go_root_package_import_resolves_via_go_mod() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("go.mod", "module example.com/proj\n\ngo 1.22\n"),
+        (
+            "root.go",
+            "package proj\nfunc Root() string { return \"ok\" }\n",
+        ),
+        (
+            "util/util.go",
+            "package util\nfunc Work() string { return \"u\" }\n",
+        ),
+        (
+            "cmd/app/main.go",
+            "package main\nimport \"example.com/proj\"\nimport \"example.com/proj/util\"\nfunc main() { _ = proj.Root(); _ = util.Work() }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let target = |module: &str| -> Result<String> {
+        Ok(db.query_row(
+            "SELECT t.path FROM code_import i
+             JOIN code_file f ON f.id=i.file
+             JOIN code_file t ON t.id=i.target
+             WHERE f.path=? AND i.module=?",
+            ["cmd/app/main.go", module],
+            |r| r.get(0),
+        )?)
+    };
+    assert_eq!(target("example.com/proj")?, "root.go");
+    assert_eq!(target("example.com/proj/util")?, "util/util.go");
+    Ok(())
+}
+
+#[test]
 fn existing_languages_still_index_and_diff() -> Result<()> {
     for (path, src, added_src, name) in [
         (

@@ -275,7 +275,9 @@ impl GitRepo {
             let Ok(path) = std::str::from_utf8(bytes) else {
                 continue;
             };
-            if path.ends_with("Cargo.toml")
+            let name = Path::new(path);
+            if (name.ends_with("Cargo.toml")
+                || name.file_name().and_then(|s| s.to_str()) == Some("go.mod"))
                 && let Some(src) = self.blob(&rev, path)?
             {
                 found.push((std::path::PathBuf::from(path), src));
