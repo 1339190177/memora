@@ -3,7 +3,7 @@
 //! https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
 use std::{fs::File, io::Read, path::Path};
 
-pub(super) fn qwen_embedding(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn qwen_embedding(path: &Path) -> std::io::Result<bool> {
     // Quantization can follow the tokenizer tables (about 6 MiB for Qwen3).
     let mut bytes = Vec::new();
     File::open(path)?
@@ -68,7 +68,7 @@ fn matches_model(mut data: &[u8]) -> Option<bool> {
             }
             (b"general.size_label", 8) => size = string(&mut data)?.eq_ignore_ascii_case(b"0.6B"),
             (b"qwen3.embedding_length", 4) => {
-                dimensions = number(&mut data)? as usize == crate::embedding::DIM
+                dimensions = number(&mut data)? as usize == memora_memory::embedding::DIM
             }
             (b"general.file_type", 4) => q8 = number(&mut data)? == 7,
             (_, kind) => skip(&mut data, kind)?,

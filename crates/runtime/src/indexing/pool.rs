@@ -1,11 +1,9 @@
 //! Only the controller touches SQLite. Workers have at most one outstanding
 //! batch each. A slow CPU completion never imposes a barrier on Metal.
 use super::{Models, Request};
-use crate::{
-    code::{AutoQueue, Batch, IndexTimer, Priority},
-    embedding, models,
-};
 use anyhow::Result;
+use memora_context::code::{AutoQueue, Batch, IndexTimer, Priority};
+use memora_memory::{embedding, models};
 use std::{
     sync::{Mutex, Weak, mpsc},
     thread,
@@ -87,7 +85,7 @@ impl Lane {
     }
 }
 
-pub(super) struct Pool {
+pub(crate) struct Pool {
     host: Host,
     router: std::sync::Arc<super::router::Router>,
     primary: Lane,

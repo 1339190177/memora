@@ -2,14 +2,12 @@
 //! independently committed vector batches survive a switch or process exit.
 mod pool;
 mod router;
-pub(super) mod translate;
-use super::{Library, models::Models};
-use crate::{
-    Center,
-    code::{IndexTimer, Priority, TrackedTree, VectorProgress},
-    embedding, models,
-};
+pub(crate) mod translate;
+use crate::library::Library;
+use crate::models::Models;
 use anyhow::{Result, ensure};
+use memora_context::code::{IndexTimer, Priority, TrackedTree, VectorProgress};
+use memora_memory::{MemoryStore, embedding, models};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -39,9 +37,9 @@ fn next_batch(size: usize, elapsed: Duration) -> usize {
 static FOREGROUND: AtomicUsize = AtomicUsize::new(0);
 
 #[must_use]
-pub(super) struct Foreground(());
+pub(crate) struct Foreground(());
 
-pub(super) fn foreground() -> Foreground {
+pub(crate) fn foreground() -> Foreground {
     FOREGROUND.fetch_add(1, Ordering::AcqRel);
     Foreground(())
 }
@@ -167,7 +165,7 @@ impl Request {
 /// SQLite has one writer, even in WAL mode. Signal only actual contention:
 /// browsing a project must never starve its initial full-text build.
 #[derive(Default, Clone)]
-pub(super) struct Writes(Arc<AtomicBool>);
+pub(crate) struct Writes(Arc<AtomicBool>);
 
 impl Writes {
     fn prioritize(&self, db: &mut rusqlite::Connection) -> Result<()> {
@@ -186,16 +184,16 @@ impl Writes {
         Ok(())
     }
 
-    pub fn open(&self, path: &str, project: String) -> Result<Center> {
-        let mut db = crate::MemoryStore::database(path)?;
+    pub fn open(&self, path: &str, project: String) -> Result<MemoryStore> {
+        let mut db = MemoryStore::database(path)?;
         self.prioritize(&mut db)?;
-        Ok(Center(crate::MemoryStore::registered(db, project)))
+        Ok(MemoryStore::registered(db, project))
     }
 }
 
-pub(super) struct Indexing {
+pub(crate) struct Indexing {
     pub writes: Writes,
-    matrix: crate::code::VectorCache,
+    matrix: memora_context::code::VectorCache,
     router: Arc<router::Router>,
     pub adaptive: bool,
     tx: mpsc::Sender<Request>,
@@ -274,7 +272,7 @@ impl Indexing {
         self.router.encode(models, port, text)
     }
 
-    pub fn matrix(&self, id: i64) -> Result<&crate::code::VectorCache> {
+    pub fn matrix(&self, id: i64) -> Result<&memora_context::code::VectorCache> {
         ensure!(
             self.current
                 .as_ref()
@@ -313,9 +311,9 @@ fn watch(
         return Ok(());
     };
     ensure!(!db.is_empty(), "code indexing needs a persistent database");
-    let center = Center::open(db, &job.project)?;
+    let center = MemoryStore::open(db, &job.project)?;
     ensure!(center.project() == job.project, "project directory changed");
-    let engine = center.engine();
+    let engine = memora_context::ContextEngine::for_store(&center);
     let index = engine.code_index();
     let version = || {
         center
@@ -503,7 +501,7 @@ fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::{Command, Workbench};
+    use crate::{Command, Workbench};
     use std::{fs, path::Path};
 
     #[test]
@@ -561,7 +559,7 @@ mod tests {
         let first = home.join("first");
         fixture(&first, 3)?;
         fixture(&home.join("second"), 1)?;
-        let mut app = Workbench::open(db.clone(), home.clone(), Some(first.clone()), 0)?;
+        let mut app = Workbench::open(db.clone(), home.clone(), Some(first.clone()))?;
         let a = app.library.initial.unwrap();
         let s = wait(&mut app, a, "waiting_model")?;
         assert_eq!(
@@ -569,8 +567,12 @@ mod tests {
             (Some(3), Some(0))
         );
         assert_eq!(app.library.projects()?["projects"][0]["records"], 0);
-        let a_center = Center::open(&db, &first)?;
-        let search = |query| a_center.engine().code_index().search(query, 4, false, &[]);
+        let a_center = MemoryStore::open(&db, &first)?;
+        let search = |query| {
+            memora_context::ContextEngine::for_store(&a_center)
+                .code_index()
+                .search(query, 4, false, &[])
+        };
         assert_eq!(search("item1")?.hits[0].location.path, "source1.rs");
         assert!(search("private_copy")?.hits.is_empty());
         let foreground = foreground();
@@ -631,7 +633,7 @@ mod tests {
         let folder = home.join("folder");
         fs::create_dir(&folder)?;
         let db = home.join("db");
-        let mut app = Workbench::open(db.clone(), home.clone(), Some(folder.clone()), 0)?;
+        let mut app = Workbench::open(db.clone(), home.clone(), Some(folder.clone()))?;
         let id = app.library.initial.unwrap();
         wait(&mut app, id, "unavailable")?;
         fixture(&folder, 2)?;
@@ -657,7 +659,7 @@ mod tests {
         let db = home.join("db");
         fixture(&home.join("large"), 256)?;
         fixture(&home.join("small"), 1)?;
-        let mut app = Workbench::open(db.clone(), home.clone(), None, 0)?;
+        let mut app = Workbench::open(db.clone(), home.clone(), None)?;
         let open = |app: &mut Workbench, path: &str| -> Result<i64> {
             Ok(
                 app.dispatch(Command::OpenFolder { path: path.into() }, None, 0)?["id"]
@@ -693,8 +695,7 @@ mod tests {
         assert_eq!(open(&mut app, "~/large")?, a);
         assert_eq!(wait(&mut app, a, "waiting_model")?["files"], 256);
         assert_eq!(
-            Center::open(&db, home.join("large"))?
-                .engine()
+            memora_context::ContextEngine::for_store(&MemoryStore::open(&db, home.join("large"))?)
                 .code_index()
                 .refresh()?
                 .reused,

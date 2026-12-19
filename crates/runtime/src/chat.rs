@@ -16,17 +16,17 @@ use std::{
 use tokio::sync::mpsc;
 
 #[derive(Serialize, Default)]
-pub(super) struct Conversation {
+pub(crate) struct Conversation {
     pub messages: Vec<Turn>,
-    pub(super) running: bool,
+    pub(crate) running: bool,
     configuring: bool,
     modes: Option<SessionModeState>,
     model: Option<SessionConfigOption>,
-    pub(super) connected: Option<String>,
-    pub(super) error: Option<&'static str>,
+    pub(crate) connected: Option<String>,
+    pub(crate) error: Option<&'static str>,
 }
 #[derive(Serialize, serde::Deserialize)]
-pub(super) struct Turn {
+pub(crate) struct Turn {
     pub question: String,
     pub answer: String,
     pub reference: Option<i64>,
@@ -42,10 +42,10 @@ enum Command {
     Stop,
 }
 #[derive(Default)]
-pub(super) struct Chat {
-    pub(super) state: Shared,
+pub(crate) struct Chat {
+    pub(crate) state: Shared,
     sender: Option<mpsc::UnboundedSender<Command>>,
-    settings: Option<crate::models::Settings>,
+    settings: Option<memora_memory::models::Settings>,
 }
 impl Chat {
     pub fn snapshot(&self) -> serde_json::Value {
@@ -123,7 +123,7 @@ impl Chat {
         question: String,
         attachment: super::context::Attachment,
         provider: super::agents::Provider,
-        settings: crate::models::Settings,
+        settings: memora_memory::models::Settings,
     ) -> Result<()> {
         ensure!(
             !question.trim().is_empty() && question.len() <= 12000,
@@ -359,7 +359,7 @@ async fn run(
     }).await
 }
 
-fn local_agent(settings: crate::models::Settings) -> impl ConnectTo<Client> {
+fn local_agent(settings: memora_memory::models::Settings) -> impl ConnectTo<Client> {
     let history = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
@@ -391,7 +391,7 @@ fn local_agent(settings: crate::models::Settings) -> impl ConnectTo<Client> {
         let (tx,mut rx)=mpsc::unbounded_channel();
         let worker=tokio::task::spawn_blocking(move||{
             let mut history=history.lock().unwrap();
-            crate::reflection::chat(&settings,&mut history,question,|s|tx.send(s).is_ok())
+            memora_memory::reflection::chat(&settings,&mut history,question,|s|tx.send(s).is_ok())
         });
         loop{
             tokio::select!{
@@ -410,7 +410,7 @@ fn local_agent(settings: crate::models::Settings) -> impl ConnectTo<Client> {
 }
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum Action {
+pub enum Action {
     Read,
     Save,
     Restore {

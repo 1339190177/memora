@@ -1,11 +1,15 @@
-use super::*;
+use crate::library::Filter;
+use crate::workbench::{Command, Workbench};
+use anyhow::{Result, ensure};
+use memora_memory::Review;
+use serde_json::json;
 use std::fs;
 #[test]
 fn empty_first_import_finishes_without_calling_a_model() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path().canonicalize()?;
     fs::create_dir(home.join("empty"))?;
-    let mut app = Workbench::open(home.join("db"), home, None, 0)?;
+    let mut app = Workbench::open(home.join("db"), home, None)?;
     let scope = Some(app.library.open("~/empty")?);
     app.dispatch(Command::ScanAndOrganize, scope, 1)?;
     let start = std::time::Instant::now();
@@ -36,11 +40,11 @@ fn global_browse_keeps_same_named_projects_distinct_and_writes_scoped() -> Resul
             dir.join("AGENTS.md"),
             format!("Use the {name} engine for builds"),
         )?;
-        let mut c = Center::open(&db, &dir)?;
+        let mut c = memora_memory::MemoryStore::open(&db, &dir)?;
         c.scan(&home, false, 1)?;
         ids.push(c.inbox(1, 1)?[0].id);
     }
-    let mut app = Workbench::open(db.clone(), home.clone(), None, 0)?;
+    let mut app = Workbench::open(db.clone(), home.clone(), None)?;
     let list = app.dispatch(Command::Projects, None, 2)?;
     assert!(list["initial"].is_null());
     let projects = list["projects"].as_array().unwrap();
@@ -95,7 +99,7 @@ fn global_browse_keeps_same_named_projects_distinct_and_writes_scoped() -> Resul
     let empty = app.library.open("~/empty")?;
     assert!(app.library.open("~/missing").is_err());
     drop(app);
-    let mut reopened = Workbench::open(db, home.clone(), None, 0)?;
+    let mut reopened = Workbench::open(db, home.clone(), None)?;
     let list = reopened.dispatch(Command::Projects, None, 6)?;
     assert_eq!(list["projects"][0]["id"], empty);
     assert_eq!(list["projects"][0]["records"], 0);

@@ -23,7 +23,7 @@ flowchart LR
 
 ## 核心 crate 和宿主
 
-宿主 `memora` 调用 `memora-context` 和 `memora-memory`。启用 `code` 后，Context Engine 还会调用 `memora-code`。代码索引复用记忆库的敏感内容过滤和可选本机向量客户端。它们按项目共用 SQLite 连接，桌面应用继续独立构建。Phase 1 增加了 L0 的 `memora-storage` / `memora-model` 与 L2 的 `memora-runtime` 骨架；`Center` 兼容门面保持不变。
+宿主 `memora` 调用 `memora-context` 和 `memora-memory`。启用 `code` 后，Context Engine 还会调用 `memora-code`。代码索引复用记忆库的敏感内容过滤和可选本机向量客户端。它们按项目共用 SQLite 连接，桌面应用继续独立构建。Phase 1 增加了 L0 的 `memora-storage` / `memora-model` 与 L2 的 `memora-runtime` 骨架。Phase 2 把工作台的 sync、indexing、模型进程、ACP 与 connect 迁入 `memora-runtime`；`src/web.rs` 只保留 HTTP、鉴权与静态资源。`Center` 兼容门面保持不变。
 
 | 层 | 职责 | 对外入口 |
 |---|---|---|
@@ -32,7 +32,7 @@ flowchart LR
 | [memora-memory](../crates/memory/src/lib.rs) | [采集](../crates/memory/src/collect.rs)、[领域规则](../crates/memory/src/domain.rs)、[证据与审核](../crates/memory/src/store.rs)、可选的本机整理和索引 | `MemoryStore` |
 | [memora-code](../crates/code/src/lib.rs) | [语法解析](../crates/code/src/parse.rs)、增量索引、[符号与调用搜索](../crates/code/src/search.rs) | `CodeIndex` |
 | [memora-context](../crates/context/src/lib.rs) | 只读检索、排序、[字节预算](../crates/context/src/context.rs)、命中解释、试算和[历史会话](../crates/context/src/session.rs) | `ContextEngine::for_store(&store)` |
-| [memora-runtime](../crates/runtime/src/lib.rs) | 应用服务边界骨架，后续承接 sync、indexing、模型进程、ACP 与 connect | `MemoraService` |
+| [memora-runtime](../crates/runtime/src/lib.rs) | 有状态应用编排：sync、indexing、模型进程、ACP 会话与 connect | `MemoraService`、`Workbench` |
 | [memora](../src/lib.rs) | 兼容原有 `Center`，绑定时间、项目、MCP 权限和 UI 协议 | [CLI](../src/main.rs)、[MCP](../src/mcp.rs)、[工作台](../src/web.rs) |
 
 核心 crate 默认都无 UI、MCP 和模型服务依赖。启用 `memora-context/local-model` 时复用记忆库里的向量和本机配置。浏览器和 GPUI 通过相同的工作台命令读取结果。将来拆出记忆 UI 时，可以保留这套命令，单独移动视图与交互状态。
@@ -53,7 +53,7 @@ flowchart LR
 
 [索引与检索架构图](../crates/code/README.md)展示工作台与核心 crate 的边界、Git Blob 解析复用、文件覆盖和 PageRank 调度、位置 Trigram 以及中文双路检索。
 
-桌面和 Web 共享[后台索引任务](../src/web/indexing.rs)。用 `--project` 启动工作台、打开文件夹或从列表进入项目都会激活该项目。一个工作台只处理最后打开的项目。切换时取消旧任务，保留已提交的批次。仅轮询状态不会改变当前项目。非 Git 目录继续提供记忆功能。CLI 可单独执行 `code-index`。代码索引与会话导入、记忆审核及定时同步彼此独立。数据库含源码片段和检索词，应按私有资料保护。
+桌面和 Web 共享[后台索引任务](../crates/runtime/src/indexing.rs)。用 `--project` 启动工作台、打开文件夹或从列表进入项目都会激活该项目。一个工作台只处理最后打开的项目。切换时取消旧任务，保留已提交的批次。仅轮询状态不会改变当前项目。非 Git 目录继续提供记忆功能。CLI 可单独执行 `code-index`。代码索引与会话导入、记忆审核及定时同步彼此独立。数据库含源码片段和检索词，应按私有资料保护。
 
 [工作树扫描](../crates/code/src/tree.rs)只读取 Git 已跟踪的 Rust、JS、TS、JSX、TSX 和 Python 文件，包含已跟踪文件的未提交修改。在 `git ls-files --cached -z` 的结果中减去 `git ls-files --cached --ignored --exclude-standard -z` 的路径。后者包含嵌套的 `.gitignore`、否定模式、`.git/info/exclude` 和全局忽略规则。即使强制加入 Git 索引，命中规则的文件也不会进入可见清单。查询与扫描共用该清单，规则变更后先阻止返回，再由后台刷新删除索引项。跳过符号链接、超过 1 MiB 的文件和非 UTF-8 源码。启动时校验文件摘要，之后约每两秒检查跟踪列表、修改时间和长度，发现变化后重新校验摘要。最多四路并行解析，按 Git 路径顺序单线程写入。刷新会在同一事务中替换旧符号与全文记录，重连调用和导入，生成摘要。SQLite 使用 WAL，前台读取上次提交的快照。若工作台前台写入遇到锁竞争，后台扫描在下个检查点回滚并重试。
 
@@ -67,15 +67,15 @@ Tree-sitter 提取定义、限定名和调用位置。[分块器](../crates/code
 
 #### 双队列与设备
 
-[结构索引提交](../src/web/indexing.rs)后，调度器查询本项目的空向量槽。首轮依次覆盖最近文件、各文件首个定义、文件与目录摘要、其余定义。符号摘要由文件名主干、限定名和最多 10 个词组成。候选词来自前三个调用词和主题词，跳过名称中已有的词与重复词。编辑触发刷新，缺失的变更摘要优先。没有默认的全正文队列。
+[结构索引提交](../crates/runtime/src/indexing.rs)后，调度器查询本项目的空向量槽。首轮依次覆盖最近文件、各文件首个定义、文件与目录摘要、其余定义。符号摘要由文件名主干、限定名和最多 10 个词组成。候选词来自前三个调用词和主题词，跳过名称中已有的词与重复词。编辑触发刷新，缺失的变更摘要优先。没有默认的全正文队列。
 
 成功的混合查询只为前 8 个返回结果中实际显示的片段请求正文。SQLite 的 `code_ref.wanted` 在工作台和 CLI 之间传递请求，按绑定去重，每项目最多 256 个，不记录问题。调度器约每 100 毫秒取一次请求，优先投到主服务。请求入队限时等待写锁 15 毫秒，繁忙或只读时保留搜索结果，后续查询可重试。退出或项目切换后，未处理的请求与空摘要槽供下次恢复。改动会撤销被替换的绑定。
 
-[推理工作线程](../src/web/indexing/pool.rs)各有一个有界通道和最多一个在途请求。只有调度器读写 SQLite，模型计算期间没有写事务。记忆检索、本机对话和记忆整理占用模型时，工作台暂停新批次。兼容的 [llama-server](../src/web/models/workers.rs) 使用统一 KV 池、32 槽、8,192 上下文，最多 32 条输入，按实际耗时调整约 3,000 UTF-8 字节的组批预算。较长的单条输入独立处理。缺少相应参数时继续用单槽自适应小批次。
+[推理工作线程](../crates/runtime/src/indexing/pool.rs)各有一个有界通道和最多一个在途请求。只有调度器读写 SQLite，模型计算期间没有写事务。记忆检索、本机对话和记忆整理占用模型时，工作台暂停新批次。兼容的 [llama-server](../crates/runtime/src/models/workers.rs) 使用统一 KV 池、32 槽、8,192 上下文，最多 32 条输入，按实际耗时调整约 3,000 UTF-8 字节的组批预算。较长的单条输入独立处理。缺少相应参数时继续用单槽自适应小批次。
 
 macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon 上，积压超过 320 个任务时额外启动回环 CPU 服务，线程上限为核心数的一半且不超过 6。环境变量 `MEMORA_INDEX_CPU_THREADS` 可再降低上限，设为 0 关闭辅助推理。两者共用 GGUF、last pooling、1,024 维和单位化处理。CPU 的后台批次只接短摘要，主服务独立领取下一批。辅助失败时交回待办，清空积压、切换项目或停止模型后释放进程。自动索引仅使用工作台启动、模型目录检查通过的服务，主端口为 `18885`。自定义端口只供手动任务。
 
-[工作台查询调度](../src/web/indexing/router.rs)按当前项目隔离。只有索引主服务正忙，辅助进程已验证、仍存活且未接批次时，查询才可使用 CPU。最近一次查询后的 650 毫秒内暂停辅助进程领取后台批次，GPU 可以继续。CPU 请求预算 180 毫秒，进程缺失、权重文件变化或请求失败时走已配置的主端口。没有积压时释放辅助服务，单次查询不会启动辅助进程。会话和其他记忆查询沿用既有路径。CLI 和独立 MCP 不获得工作台的临时 CPU 端口。
+[工作台查询调度](../crates/runtime/src/indexing/router.rs)按当前项目隔离。只有索引主服务正忙，辅助进程已验证、仍存活且未接批次时，查询才可使用 CPU。最近一次查询后的 650 毫秒内暂停辅助进程领取后台批次，GPU 可以继续。CPU 请求预算 180 毫秒，进程缺失、权重文件变化或请求失败时走已配置的主端口。没有积压时释放辅助服务，单次查询不会启动辅助进程。会话和其他记忆查询沿用既有路径。CLI 和独立 MCP 不获得工作台的临时 CPU 端口。
 
 [常驻向量矩阵](../crates/code/src/search/matrix.rs)以数据库、工作树、模型命名空间、作用域和绑定版本为键。每次短读事务核对 `code_revision` 和 `code_filled` 的提交序号。新增向量只追加本工作树涉及的行，解除绑定或替换已有向量则使该快照失效。矩阵只存向量和行号，不保存查询、源码或最终结果。macOS 使用 Accelerate，其他平台采用标量计算。查询重新读取 Git 的跟踪与忽略清单，展示前校验文件摘要。未提交的改动不会因命中内存向量而绕过校验。
 
@@ -87,7 +87,7 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 
 显式 `code-index --embed` 保留[完整片段路径](../crates/code/src/vectors.rs)。替换文件时，先校验本项目同路径的模型标识与向量长度，再复用完全相同的输入。`reused_vectors` 统计这种旧片段保留数量，`cache_hits` 统计新绑定命中的向量引用，`primary_vectors` 与 `cpu_vectors` 统计本次项目激活期间实际完成的推理条数。相同输入在一次批处理里也会去重，引用数和推理条数可能不同。
 
-模型选择器继续支持标准文件名。如果已把权重改成短文件名，[检查器](../src/web/models/gguf.rs)只读取前 8 MiB，按 [GGUF 格式](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)核对小端 v3 元数据中的模型系列、参数规模、维度及 Q8_0 量化类型。元数据缺失、格式不支持或超过读取范围时，仍需按标准文件名选择可信的模型。检查用于识别角色，模型来源与权重完整性应另行确认。
+模型选择器继续支持标准文件名。如果已把权重改成短文件名，[检查器](../crates/runtime/src/models/gguf.rs)只读取前 8 MiB，按 [GGUF 格式](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)核对小端 v3 元数据中的模型系列、参数规模、维度及 Q8_0 量化类型。元数据缺失、格式不支持或超过读取范围时，仍需按标准文件名选择可信的模型。检查用于识别角色，模型来源与权重完整性应另行确认。
 
 [用途与模块索引](../crates/code/src/modules.rs)复用 v3 定义及已过滤的片段词项。首次 `code-index` 补齐旧定义，复用未变的片段和向量。`code_purpose` 按定义保存限定名、最多 12 个调用词和 28 个主题词，删除定义会触发清理。文件按名称、调用和主题的 5、2、1 权重取前 42 词。各级非空父目录汇总每个文件的摘要和文件名，每个摘要词每文件只计一次。没有定义的文件不参与汇总。`modules` 统计文件与目录的总行数。变动时重新汇总本项目，仅变更的路径摘要需要重算向量。用 `--embed` 将路径和词项发给本机向量服务，报告中的 `embedded` 仍只计新增片段向量。
 
@@ -237,8 +237,8 @@ Context Lab 先单独计算可注入记忆，再针对人工试算的候选重�
 
 ## ChatDock 和 ACP
 
-`src/web/chat_dock.rs` 移植自 Pero 的 `crates/pero-ui/src/chat_dock.rs`。Rust 维护收起、输入、浮窗、侧栏与全屏之间的转换。浏览器使用 `web/chat.js`。桌面由 `desktop/src/native.rs` 在工作台旁挂载 Pero ChatPanel，绑定 HostCommand 和 HostEvent。`src/web/native.rs` 只接受本机 Agent，按会话复用 ACP 进程，使用只读连接解析引用，正文不会随跳转传入 URL。
+`crates/runtime/src/chat_dock.rs` 移植自 Pero 的 `crates/pero-ui/src/chat_dock.rs`。Rust 维护收起、输入、浮窗、侧栏与全屏之间的转换。浏览器使用 `web/chat.js`。桌面由 `desktop/src/native.rs` 在工作台旁挂载 Pero ChatPanel，绑定 HostCommand 和 HostEvent。`crates/runtime/src/native.rs` 只接受本机 Agent，按会话复用 ACP 进程，使用只读连接解析引用，正文不会随跳转传入 URL。
 
-`src/web/agents.rs` 只发现已安装的候选命令，首次提问时按所选模式启动进程。`src/web/chat.rs` 使用 agent-client-protocol SDK 建立会话、接收增量消息和取消生成。工作台按项目和 Agent 隔离对话。[context.rs](../src/web/context.rs) 在宿主侧按用户选择组装资料，ACP 进程只收到选定文本。仅本机模式允许自动召回和显式引用。saved_chat 按项目与 Agent 保存用户手动选择的会话快照。恢复对话时新建 ACP 会话，不依赖供应商会话恢复。外部命令的文件及网络访问由命令本身控制。
+`crates/runtime/src/agents.rs` 只发现已安装的候选命令，首次提问时按所选模式启动进程。`crates/runtime/src/chat.rs` 使用 agent-client-protocol SDK 建立会话、接收增量消息和取消生成。工作台按项目和 Agent 隔离对话。[context.rs](../crates/runtime/src/context.rs) 在宿主侧按用户选择组装资料，ACP 进程只收到选定文本。仅本机模式允许自动召回和显式引用。saved_chat 按项目与 Agent 保存用户手动选择的会话快照。恢复对话时新建 ACP 会话，不依赖供应商会话恢复。外部命令的文件及网络访问由命令本身控制。
 
 执行 `cargo build && python3 scripts/check_acp.py` 可在临时数据库上用测试进程检查 stdio 多轮对话、增量消息、拒绝授权与附件隔离。真实推理另需启动本地模型并选择「OpenCode · 本机」。

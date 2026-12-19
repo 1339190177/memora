@@ -1,5 +1,5 @@
 //! Project-local MCP setup. Never expose existing config contents to the WebView.
-use super::Library;
+use crate::library::Library;
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -9,7 +9,7 @@ use std::{fs, io::Write, path::Path};
 
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Client {
+pub enum Client {
     Codex,
     Claude,
     Cursor,
@@ -47,11 +47,11 @@ impl Client {
         Ok(text + "\n")
     }
 
-    pub(super) fn setup(self, library: &Library, project: &str, install: bool) -> Result<Value> {
+    pub(crate) fn setup(self, library: &Library, project: &str, install: bool) -> Result<Value> {
         let (agent, relative) = self.target();
         let root = Path::new(project);
         ensure!(
-            crate::MemoryStore::directory(root)? == project,
+            memora_memory::MemoryStore::directory(root)? == project,
             "项目目录已变更"
         );
         ensure!(
@@ -104,8 +104,12 @@ fn configuration_is_project_scoped_and_preserves_existing_files() -> Result<()> 
     let home = tmp.path().canonicalize()?;
     let root = home.join("Demo 项目");
     fs::create_dir(&root)?;
-    let project = crate::MemoryStore::directory(&root)?;
-    let lib = Library::new(crate::MemoryStore::database(home.join("db"))?, home, None)?;
+    let project = memora_memory::MemoryStore::directory(&root)?;
+    let lib = Library::new(
+        memora_memory::MemoryStore::database(home.join("db"))?,
+        home,
+        None,
+    )?;
     for client in [Client::Codex, Client::Claude, Client::Cursor] {
         let (name, relative) = client.target();
         let preview = client.setup(&lib, &project, false)?;

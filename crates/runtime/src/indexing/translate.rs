@@ -1,6 +1,6 @@
 //! Optional, local CPU translation. Only an explicit pair of absolute paths
 //! enables it. Never send paths, source, or memory to the translation worker.
-use crate::code::CodeResults;
+use memora_context::code::CodeResults;
 use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,

@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 impl Workbench {
-    pub(super) fn set_auto(&self, id: i64, enabled: bool, now: i64) -> Result<Value> {
+    pub(crate) fn set_auto(&self, id: i64, enabled: bool, now: i64) -> Result<Value> {
         let db = &self.library.db;
         if enabled {
             let updated = db.execute(
@@ -24,7 +24,7 @@ impl Workbench {
         self.sync_settings(id, None, now)
     }
 
-    pub(super) fn sync_settings(&self, id: i64, minutes: Option<i64>, now: i64) -> Result<Value> {
+    pub(crate) fn sync_settings(&self, id: i64, minutes: Option<i64>, now: i64) -> Result<Value> {
         let db = &self.library.db;
         match minutes {
             None => (),
@@ -66,7 +66,7 @@ impl Workbench {
         Ok(result)
     }
 
-    pub(super) fn tick(&mut self, now: i64) -> Result<()> {
+    pub fn tick(&mut self, now: i64) -> Result<()> {
         let due = self.library.db.prepare(
             "SELECT workspace_id FROM project_sync WHERE next_at<=? ORDER BY next_at,workspace_id"
         )?.query_map([now], |row| row.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -134,7 +134,7 @@ mod tests {
         fs::create_dir(&project)?;
         let rules = project.join("AGENTS.md");
         fs::write(&rules, "Test before release")?;
-        let open = || Workbench::open(home.join("db"), home.clone(), None, 0);
+        let open = || Workbench::open(home.join("db"), home.clone(), None);
         let mut app = open()?;
         let id = app.library.open("~/Atlas")?;
         app.tick(1)?;
@@ -152,9 +152,14 @@ mod tests {
         assert_eq!(app.sync_settings(id, None, 60)?["checked"], 1);
         app.tick(61)?;
         finish(&app, id);
-        let db = crate::Center::open(home.join("db"), &project)?;
+        let db = memora_memory::MemoryStore::open(home.join("db"), &project)?;
         assert_eq!(db.inbox(10, 62)?.len(), 2);
-        assert!(db.recall("release", 4096, 62)?.selected.is_empty());
+        assert!(
+            memora_context::ContextEngine::for_store(&db)
+                .recall(&memora_context::ContextRequest::new("release", 4096), 62)?
+                .selected
+                .is_empty()
+        );
         app.tick(121)?;
         finish(&app, id);
         assert_eq!(app.sync_settings(id, None, 122)?["observations"], 0);
@@ -175,7 +180,7 @@ mod tests {
             home.join("Atlas/AGENTS.md"),
             "Run all tests before release.",
         )?;
-        let mut app = Workbench::open(home.join("db"), home, None, 0)?;
+        let mut app = Workbench::open(home.join("db"), home, None)?;
         let id = app.library.open("~/Atlas")?;
         assert!(app.set_auto(id, true, 1).is_err());
         assert!(app.sync_settings(id, Some(1), 1)?["auto"].is_null());
