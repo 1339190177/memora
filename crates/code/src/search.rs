@@ -1141,7 +1141,7 @@ impl CodeIndex<'_> {
             return Ok(false);
         }
         let current = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v7:%')",
+            "SELECT EXISTS(SELECT 1 FROM code_file WHERE project=? AND digest LIKE 'v8:%')",
             [self.project],
             |r| r.get::<_, bool>(0),
         )?;

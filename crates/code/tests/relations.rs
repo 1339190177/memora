@@ -121,16 +121,63 @@ fn neighbors_accept_every_persisted_relation() -> Result<()> {
     let index = CodeIndex::new(&db, root.to_str().unwrap());
     for relation in [
         "CALLS",
+        "CONSTRUCTS",
+        "ASYNC_CALLS",
         "IMPORTS",
         "USES_TYPE",
+        "PARAM_TYPE",
+        "RETURNS_TYPE",
         "IMPLEMENTS",
+        "EXTENDS",
+        "INHERITS",
+        "OVERRIDES",
         "READS_FIELD",
+        "WRITES_FIELD",
+        "ACCESSES",
+        "DATA_FLOWS",
+        "HTTP_CALLS",
+        "SIMILAR_TO",
         "TESTS",
         "ALL",
     ] {
         let result = index.graph_neighbors("S", None, relation, "both", 1)?;
         assert_eq!(result.definitions.len(), 1, "{relation}");
     }
+    Ok(())
+}
+
+#[test]
+fn derives_bounded_similar_to_edges_from_exact_body_hashes() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("a.rs", "fn first() { let value = 1; let _ = value; }\n"),
+        ("b.rs", "fn second() { let value = 1; let _ = value; }\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert!(count_kind(&db, "SIMILAR_TO") >= 2);
+    let neighbors = index.graph_neighbors("first", None, "SIMILAR_TO", "out", 1)?;
+    assert!(
+        neighbors
+            .neighbors
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "second"),
+        "{neighbors:?}"
+    );
+    let revision = memora_code::RevisionGraph::from_sources(
+        "similar-revision",
+        &[
+            ("a.rs", "fn first() { let value = 1; let _ = value; }\n"),
+            ("b.rs", "fn second() { let value = 1; let _ = value; }\n"),
+        ],
+    )?;
+    assert!(
+        revision
+            .relations
+            .iter()
+            .any(|relation| relation.kind == "SIMILAR_TO"),
+        "revision graph omitted SIMILAR_TO"
+    );
     Ok(())
 }
 
@@ -302,13 +349,23 @@ fn test_hold() { hold(Vec::new()); }
         hold.neighbors.iter().any(|n| n.symbol.name == "FileChange"),
         "{hold:?}"
     );
-    let writes: i64 = db.query_row(
+    let reads_from_write: i64 = db.query_row(
         "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
          WHERE r.kind='READS_FIELD' AND s.name='write' AND r.name='path'",
         [],
         |r| r.get(0),
     )?;
-    assert_eq!(writes, 0, "assignment LHS should not count as READS_FIELD");
+    assert_eq!(
+        reads_from_write, 0,
+        "assignment LHS should not count as READS_FIELD"
+    );
+    let writes: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         WHERE r.kind='WRITES_FIELD' AND s.name='write' AND r.name='path'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(writes >= 1, "field write missing");
     let reads: i64 = db.query_row(
         "SELECT count(*) FROM code_rel r JOIN code_symbol s ON s.id=r.src
          WHERE r.kind='READS_FIELD' AND s.name='read' AND r.name='path'",
@@ -324,5 +381,204 @@ fn test_hold() { hold(Vec::new()); }
         )?;
         assert_eq!(is_test, 0, "{name} misclassified as a test");
     }
+    Ok(())
+}
+
+#[test]
+fn emits_construct_async_type_inheritance_access_and_override_edges() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "service.ts",
+        r#"
+interface Input { value: string }
+class Output { value = "" }
+class Base {
+    run(value: Input): Output { return new Output(); }
+}
+class Child extends Base {
+    async run(value: Input): Promise<Output> {
+        const result = new Output();
+        await load(result);
+        result.value = value.value;
+        return result;
+    }
+}
+function caller(value: Input): Output {
+    const child = new Child();
+    return child.run(value);
+}
+async function load(value: Output): Promise<Output> { return value; }
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for kind in [
+        "CONSTRUCTS",
+        "ASYNC_CALLS",
+        "PARAM_TYPE",
+        "RETURNS_TYPE",
+        "EXTENDS",
+        "OVERRIDES",
+        "ACCESSES",
+        "DATA_FLOWS",
+    ] {
+        assert!(count_kind(&db, kind) >= 1, "{kind} edge missing");
+    }
+    let snapshot = index.snapshot_ndjson()?;
+    for kind in [
+        "CONSTRUCTS",
+        "ASYNC_CALLS",
+        "PARAM_TYPE",
+        "RETURNS_TYPE",
+        "EXTENDS",
+        "OVERRIDES",
+        "ACCESSES",
+        "DATA_FLOWS",
+    ] {
+        assert!(snapshot.contains(kind), "{kind} absent from snapshot");
+    }
+    let revision = memora_code::RevisionGraph::from_sources(
+        "test-revision",
+        &[(
+            "service.ts",
+            r#"
+interface Input { value: string }
+class Output {}
+class Base {
+    run(value: Input): Output { return new Output(); }
+}
+class Child extends Base {
+    run(value: Input): Output { return new Output(); }
+}
+"#,
+        )],
+    )?;
+    assert!(
+        revision
+            .relations
+            .iter()
+            .any(|relation| relation.kind == "OVERRIDES"),
+        "committed revision graph omitted OVERRIDES: {:?}",
+        revision.relations
+    );
+    Ok(())
+}
+
+#[test]
+fn emits_http_call_edges_with_external_targets() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "client.js",
+        "// serde marker keeps the narrow request extractor active\nfunction send(value) { rpc(\"save\", value); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert!(
+        count_kind(&db, "HTTP_CALLS") >= 1,
+        "HTTP_CALLS edge missing"
+    );
+    let snapshot = index.snapshot_ndjson()?;
+    assert!(snapshot.contains("external:http:save"), "{snapshot}");
+    Ok(())
+}
+
+#[test]
+fn emits_service_boundary_and_event_edges_with_external_targets() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "boundaries.ts",
+        r#"
+@tool("search")
+function searchTool() { return "ok"; }
+
+@GrpcMethod("Greeter", "SayHello")
+function sayHello() { return "ok"; }
+
+function publish(bus: any) {
+    bus.emit("order.created", {});
+    bus.on("order.created", handle);
+    configure("DATABASE_URL");
+    dependsOn("redis");
+}
+
+const router = {
+    list: publicProcedure.query(() => "ok"),
+};
+
+const viewer = gql`query Viewer { viewer { id } }`;
+function handle() {}
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for kind in [
+        "EMITS",
+        "LISTENS_ON",
+        "HANDLES_TOOL",
+        "HANDLES_GRPC",
+        "HANDLES_GRAPHQL",
+        "HANDLES_TRPC",
+        "CONFIGURES",
+        "RESOURCE_DEPENDS_ON",
+    ] {
+        assert!(count_kind(&db, kind) >= 1, "{kind} edge missing");
+    }
+    let snapshot = index.snapshot_ndjson()?;
+    for external in [
+        "external:channel:order.created",
+        "external:tool:search",
+        "external:grpc:Greeter",
+        "external:graphql:query Viewer",
+        "external:trpc:query list",
+        "external:config:DATABASE_URL",
+        "external:resource:redis",
+    ] {
+        assert!(
+            snapshot.contains(external),
+            "{external} absent from snapshot\n{snapshot}"
+        );
+    }
+    let revision = memora_code::RevisionGraph::from_sources(
+        "boundary-revision",
+        &[(
+            "boundaries.ts",
+            r#"
+@tool("search")
+function searchTool() { return "ok"; }
+function publish(bus: any) {
+    bus.emit("order.created", {});
+    bus.on("order.created", handle);
+}
+const router = { list: publicProcedure.query(() => "ok") };
+const viewer = gql`query Viewer { viewer { id } }`;
+function handle() {}
+"#,
+        )],
+    )?;
+    for kind in [
+        "EMITS",
+        "LISTENS_ON",
+        "HANDLES_TOOL",
+        "HANDLES_GRAPHQL",
+        "HANDLES_TRPC",
+    ] {
+        assert!(
+            revision
+                .relations
+                .iter()
+                .any(|relation| relation.kind == kind),
+            "revision graph omitted {kind}: {:?}",
+            revision.relations
+        );
+    }
+    assert!(
+        revision
+            .relations
+            .iter()
+            .any(|relation| relation.to_id == "external:channel:order.created"),
+        "revision graph omitted channel external"
+    );
     Ok(())
 }

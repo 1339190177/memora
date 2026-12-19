@@ -91,8 +91,14 @@ struct DiffQuery {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SnapshotQuery {
+    revision: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SymbolsQuery {
     file: Option<String>,
+    revision: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -100,6 +106,7 @@ struct EdgesQuery {
     from: Option<String>,
     to: Option<String>,
     relation: Option<String>,
+    revision: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -381,7 +388,7 @@ struct WorkVersioned {
 }
 
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 enum KindInput {
     Episodic,
     Semantic,
@@ -389,6 +396,7 @@ enum KindInput {
     Decision,
     Preference,
     Constraint,
+    ClosedNegative,
 }
 
 impl From<KindInput> for Kind {
@@ -400,6 +408,7 @@ impl From<KindInput> for Kind {
             KindInput::Decision => Self::Decision,
             KindInput::Preference => Self::Preference,
             KindInput::Constraint => Self::Constraint,
+            KindInput::ClosedNegative => Self::ClosedNegative,
         }
     }
 }
@@ -516,7 +525,7 @@ impl Server {
 
     #[tool(
         name = "code.neighbors",
-        description = "List resolved neighbors of one symbol for CALLS, IMPORTS, USES_TYPE, IMPLEMENTS, READS_FIELD, TESTS, or ALL."
+        description = "List resolved neighbors of one symbol for CALLS, IMPORTS, typed, field, event, service, configuration, resource, TESTS, or ALL relations."
     )]
     fn code_neighbors(&self, Parameters(p): Parameters<NeighborQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
@@ -562,9 +571,12 @@ impl Server {
         name = "code.snapshot",
         description = "Export the working-tree graph as NDJSON records."
     )]
-    fn code_snapshot(&self) -> Reply {
+    fn code_snapshot(&self, Parameters(p): Parameters<SnapshotQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
-        self.call(|db| db.code_snapshot())
+        self.call(|db| match p.revision.as_deref() {
+            Some(revision) => db.code_snapshot_head(revision),
+            None => db.code_snapshot(),
+        })
     }
 
     #[tool(
@@ -573,7 +585,10 @@ impl Server {
     )]
     fn code_symbols(&self, Parameters(p): Parameters<SymbolsQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
-        self.call(|db| db.code_symbols(p.file.as_deref()))
+        self.call(|db| match p.revision.as_deref() {
+            Some(revision) => db.code_symbols_head(revision, p.file.as_deref()),
+            None => db.code_symbols(p.file.as_deref()),
+        })
     }
 
     #[tool(
@@ -582,7 +597,15 @@ impl Server {
     )]
     fn code_edges(&self, Parameters(p): Parameters<EdgesQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
-        self.call(|db| db.code_edges(p.from.as_deref(), p.to.as_deref(), p.relation.as_deref()))
+        self.call(|db| match p.revision.as_deref() {
+            Some(revision) => db.code_edges_head(
+                revision,
+                p.from.as_deref(),
+                p.to.as_deref(),
+                p.relation.as_deref(),
+            ),
+            None => db.code_edges(p.from.as_deref(), p.to.as_deref(), p.relation.as_deref()),
+        })
     }
 
     #[tool(
@@ -604,11 +627,26 @@ impl Server {
     }
 
     #[tool(
+        name = "code.history",
+        description = "Chronological semantic history for one symbol, with co-temporal sessions and approved decisions."
+    )]
+    fn code_history(&self, Parameters(p): Parameters<SymbolQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| db.code_history(&p.symbol, now()))
+    }
+
+    #[tool(
         name = "knowledge.build",
         description = "Extract Domain IR from this project's docs, crates, approved memories, and indexed symbols. Heuristic relations stay pending."
     )]
     fn knowledge_build(&self) -> Reply {
-        self.call(|db| db.knowledge_build(now()))
+        self.call(|db| {
+            if self.code.is_some() {
+                db.knowledge_build(now())
+            } else {
+                crate::knowledge::build(&db.knowledge()?, now())
+            }
+        })
     }
 
     #[tool(
@@ -658,8 +696,14 @@ impl Server {
         request.budget = p.budget;
         request.files = p.files;
         request.symbols = p.symbols;
-        request.include_candidates = p.include_candidates;
-        self.call(|db| db.context_pack(&request, now()))
+        request.include_code = self.code.is_some();
+        self.call(|db| {
+            ensure!(
+                !p.include_candidates,
+                "knowledge.recall only returns approved knowledge. Use knowledge.query for candidate inspection."
+            );
+            db.context_pack(&request, now())
+        })
     }
 
     #[tool(
@@ -699,6 +743,14 @@ impl Server {
         request.files = p.files;
         request.symbols = p.symbols;
         self.call(|db| db.context(&request, now()))
+    }
+
+    #[tool(
+        name = "memory.verify",
+        description = "Verify evidence hashes, code loci, and store integrity. Does not change review state."
+    )]
+    fn verify(&self) -> Reply {
+        self.call(|db| db.verify_redacted("mcp", now()))
     }
     #[tool(
         name = "memory.explain",
@@ -1160,6 +1212,7 @@ async fn serve_async(service: MemoraService, actor: String, enable_code: bool) -
             "code.edges",
             "code.health",
             "code.capabilities",
+            "code.history",
         ] {
             tool_router.remove_route(name);
         }

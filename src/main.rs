@@ -11,6 +11,7 @@ enum KindArg {
     Decision,
     Preference,
     Constraint,
+    ClosedNegative,
 }
 
 impl From<KindArg> for Kind {
@@ -22,6 +23,7 @@ impl From<KindArg> for Kind {
             KindArg::Decision => Self::Decision,
             KindArg::Preference => Self::Preference,
             KindArg::Constraint => Self::Constraint,
+            KindArg::ClosedNegative => Self::ClosedNegative,
         }
     }
 }
@@ -124,11 +126,18 @@ enum CodeGraph {
         head: String,
     },
     /// Export the working-tree graph as NDJSON.
-    Snapshot,
+    Snapshot {
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
+    },
     /// Export symbol records as NDJSON.
     Symbols {
         #[arg(long)]
         file: Option<String>,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// Export relation records as NDJSON.
     Edges {
@@ -138,11 +147,16 @@ enum CodeGraph {
         to: Option<String>,
         #[arg(long)]
         relation: Option<String>,
+        /// Read a committed Git revision instead of the working tree.
+        #[arg(long)]
+        head: Option<String>,
     },
     /// Report working-tree index coverage.
     Health,
     /// Report supported languages, relations, and graph features.
     Capabilities,
+    /// Chronological semantic history for one symbol.
+    History { symbol: String },
 }
 
 #[derive(Subcommand)]
@@ -326,10 +340,57 @@ enum Command {
         #[command(subcommand)]
         action: Box<HandoffCmd>,
     },
+    /// Verify evidence hashes, code loci, and store integrity.
+    Verify,
+    /// Bind an optional code locus to a memory record.
+    Locus {
+        id: i64,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        stable_id: Option<String>,
+        #[arg(long)]
+        symbol: Option<String>,
+        #[arg(long)]
+        body_hash: Option<String>,
+        #[arg(long)]
+        file_digest: Option<String>,
+        #[arg(long)]
+        signature: Option<String>,
+    },
+    /// Silent harness hooks for coding agents.
+    Hook {
+        #[command(subcommand)]
+        action: HookCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum HookCmd {
+    /// Return approved memories relevant to an upcoming edit.
+    PreEdit,
+    /// Return approved failure-related memories after a command fails.
+    PostFailure,
 }
 
 #[derive(Subcommand)]
 enum KnowledgeCmd {
+    /// Preview indexed Rust operation facts and domain candidates. Only --stage writes model proposals.
+    Discover {
+        /// Project-relative directory or file. Defaults to the whole project.
+        #[arg(long, default_value = "")]
+        scope: String,
+        /// Opt into local model inference over extracted facts only.
+        #[arg(long)]
+        llm_port: Option<u16>,
+        #[arg(long, requires = "llm_port", default_value = "")]
+        model: String,
+        /// Maximum model calls. Static output always covers the entire scope.
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+        #[arg(long, requires = "llm_port")]
+        stage: bool,
+    },
     /// Extract Domain IR from docs, crates, memories, and indexed symbols.
     Build,
     /// Search eligible Domain IR nodes.
@@ -571,6 +632,20 @@ fn main() -> Result<()> {
         app.run();
         return Ok(());
     }
+    if let Command::Hook { action } = &args.command {
+        let stdin = memora::runtime::read_hook_stdin();
+        let project = args.project.clone().unwrap_or_else(|| PathBuf::from("."));
+        if let Ok(service) = MemoraService::open(&db, project) {
+            let output_hook = match action {
+                HookCmd::PreEdit => service.hook_pre_edit(&stdin, now()),
+                HookCmd::PostFailure => service.hook_post_failure(&stdin, now()),
+            };
+            if !output_hook.text.is_empty() {
+                println!("{}", output_hook.text);
+            }
+        }
+        return Ok(());
+    }
     let mut service = MemoraService::open(&db, args.project.unwrap_or_else(|| PathBuf::from(".")))?;
     let t = now();
     match args.command {
@@ -638,27 +713,49 @@ fn main() -> Result<()> {
                     } => output(service.code_impact(&symbol, file.as_deref(), depth)?),
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
-                    CodeGraph::Snapshot => {
-                        print!("{}", service.code_snapshot()?);
+                    CodeGraph::Snapshot { head } => {
+                        let snapshot = match head {
+                            Some(revision) => service.code_snapshot_head(&revision)?,
+                            None => service.code_snapshot()?,
+                        };
+                        print!("{snapshot}");
                         Ok(())
                     }
-                    CodeGraph::Symbols { file } => {
-                        print!("{}", service.code_symbols(file.as_deref())?);
+                    CodeGraph::Symbols { file, head } => {
+                        let symbols = match head {
+                            Some(revision) => {
+                                service.code_symbols_head(&revision, file.as_deref())?
+                            }
+                            None => service.code_symbols(file.as_deref())?,
+                        };
+                        print!("{symbols}");
                         Ok(())
                     }
-                    CodeGraph::Edges { from, to, relation } => {
-                        print!(
-                            "{}",
-                            service.code_edges(
+                    CodeGraph::Edges {
+                        from,
+                        to,
+                        relation,
+                        head,
+                    } => {
+                        let edges = match head {
+                            Some(revision) => service.code_edges_head(
+                                &revision,
                                 from.as_deref(),
                                 to.as_deref(),
-                                relation.as_deref()
-                            )?
-                        );
+                                relation.as_deref(),
+                            )?,
+                            None => service.code_edges(
+                                from.as_deref(),
+                                to.as_deref(),
+                                relation.as_deref(),
+                            )?,
+                        };
+                        print!("{edges}");
                         Ok(())
                     }
                     CodeGraph::Health => output(service.code_health()?),
                     CodeGraph::Capabilities => output(service.code_capabilities()),
+                    CodeGraph::History { symbol } => output(service.code_history(&symbol, t)?),
                 };
             }
             let query = query.context("provide a search query or a graph subcommand")?;
@@ -788,6 +885,13 @@ fn main() -> Result<()> {
         Command::Reindex => service.reindex(),
         Command::Mcp { agent, code } => mcp::serve_with_code(service.into(), agent, code),
         Command::Knowledge { command } => match command {
+            KnowledgeCmd::Discover {
+                scope,
+                llm_port,
+                model,
+                limit,
+                stage,
+            } => output(service.knowledge_discover(&scope, llm_port, &model, limit, stage, t)?),
             KnowledgeCmd::Build => output(service.knowledge_build(t)?),
             KnowledgeCmd::Query {
                 query,
@@ -967,6 +1071,30 @@ fn main() -> Result<()> {
                 output(service.work_handoff_recover(&actor, &id, t)?)
             }
         },
+        Command::Verify => output(service.verify("local", t)?),
+        Command::Locus {
+            id,
+            path,
+            stable_id,
+            symbol,
+            body_hash,
+            file_digest,
+            signature,
+        } => {
+            service.bind_locus(
+                id,
+                &memora::CodeLocus {
+                    path,
+                    stable_id: stable_id.unwrap_or_default(),
+                    symbol_name: symbol.unwrap_or_default(),
+                    body_hash: body_hash.unwrap_or_default(),
+                    file_digest: file_digest.unwrap_or_default(),
+                    signature: signature.unwrap_or_default(),
+                },
+            )?;
+            output(service.loci(id)?)
+        }
+        Command::Hook { .. } => Ok(()),
     }
 }
 

@@ -309,6 +309,12 @@ pub struct Node {
     pub updated_at: i64,
 }
 
+impl Node {
+    pub fn is_code_claim(&self) -> bool {
+        self.provenance.source.starts_with("claim:")
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Relation {
     pub id: String,
@@ -336,6 +342,8 @@ pub struct PathStep {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Inspection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<serde_json::Value>,
     pub node: Option<Node>,
     pub relation: Option<Relation>,
     pub from: Option<Node>,
@@ -347,6 +355,7 @@ pub struct Inspection {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReviewEvent {
+    pub target_digest: Option<String>,
     pub at: i64,
     pub actor: String,
     pub action: String,

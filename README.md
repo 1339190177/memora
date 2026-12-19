@@ -146,7 +146,8 @@ The server does not scan or approve records. It exposes these tools.
 | Tool | Purpose |
 | --- | --- |
 | `memory.search`, `memory.list` | Read approved memories for the bound project |
-| `memory.recall` | Assemble approved context within a UTF-8 byte budget |
+| `memory.recall` | Assemble approved context within a UTF-8 byte budget, with optional code-locus drift hints |
+| `memory.verify` | Check evidence hashes, code loci and store integrity without changing review state |
 | `memory.explain` | Show an approved memory and its contributing agent labels |
 | `memory.store`, `memory.update`, `memory.supersede` | Submit proposals that stay pending until review |
 | `knowledge.build` | Extract Domain IR from project docs, crates, memories and indexed symbols |
@@ -178,6 +179,9 @@ memora web
 | Create a proposal from observations | `memora distill "Run tests before release" 42 57` |
 | Approve a record | `memora review 42 approve` |
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
+| Verify evidence hashes and store integrity | `memora verify` |
+| Show semantic history for a symbol | `memora code history retry_payment` |
+| Preview [domain candidates](crates/knowledge/README.md) from indexed Rust operations | `memora knowledge discover --scope crates/memory` |
 | Build Domain IR from project sources | `memora knowledge build` |
 | Assemble a task Context Pack | `memora context-pack "prepare release"` |
 | Hand off a cloud session to local Memora | `memora handoff pull` then `memora handoff resume <id>` |
@@ -196,7 +200,7 @@ memora code "ContextEngine::simulate"
 memora code-deps src/main.rs
 ```
 
-`code` returns definitions, matching code and likely callers or callees with line ranges. Use `--lexical` to skip model calls, `--no-expand` to disable graph expansion, `--history` to include imported conversations and `--rerank` to opt into local reranking. `code-deps` lists resolved local imports and reverse dependencies.
+`code` returns definitions, matching code and likely callers or callees with line ranges. Use `--lexical` to skip model calls, `--no-expand` to disable graph expansion, `--history` to include imported conversations and `--rerank` to opt into local reranking. `code-deps` lists resolved local imports and reverse dependencies. `memora code history <symbol>` lists chronological semantic changes for that symbol.
 
 Build with `--features jev` for two optional CLI modes. `--rerank=bilingual` fuses the original query with an offline English translation. `--rerank=jev` can send uncertain queries, translations, file paths and code excerpts to TypeSafe. See [setup and Pero measurements](eval/decision/routing.md).
 

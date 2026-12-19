@@ -18,6 +18,7 @@ const KINDS: &[(&str, &str)] = &[
     ("procedural", "操作方法"),
     ("semantic", "知识事实"),
     ("episodic", "会话经历"),
+    ("closed_negative", "已否决方案"),
 ];
 
 const MORE_STATES: &[(&str, &str)] = &[

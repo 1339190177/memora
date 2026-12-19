@@ -77,8 +77,14 @@ impl ContextEngine<'_> {
     pub fn code_snapshot(&self) -> Result<String> {
         self.code_index().snapshot_ndjson()
     }
+    pub fn code_snapshot_head(&self, revision: &str) -> Result<String> {
+        self.code_index().snapshot_revision_ndjson(revision)
+    }
     pub fn code_symbols(&self, file: Option<&str>) -> Result<String> {
         self.code_index().symbols_ndjson(file)
+    }
+    pub fn code_symbols_head(&self, revision: &str, file: Option<&str>) -> Result<String> {
+        self.code_index().symbols_revision_ndjson(revision, file)
     }
     pub fn code_edges(
         &self,
@@ -87,6 +93,16 @@ impl ContextEngine<'_> {
         relation: Option<&str>,
     ) -> Result<String> {
         self.code_index().edges_ndjson(from, to, relation)
+    }
+    pub fn code_edges_head(
+        &self,
+        revision: &str,
+        from: Option<&str>,
+        to: Option<&str>,
+        relation: Option<&str>,
+    ) -> Result<String> {
+        self.code_index()
+            .edges_revision_ndjson(revision, from, to, relation)
     }
     pub fn code_health(&self) -> Result<HealthReport> {
         self.code_index().health()

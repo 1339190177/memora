@@ -1,4 +1,4 @@
-//! Persist and resolve USES_TYPE, IMPLEMENTS, READS_FIELD and TESTS edges.
+//! Persist and resolve semantic relation edges.
 //! CALLS and IMPORTS stay on their existing tables and linker.
 use crate::lang::Family;
 use anyhow::Result;
@@ -6,22 +6,82 @@ use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-pub const KINDS: [&str; 4] = ["USES_TYPE", "IMPLEMENTS", "READS_FIELD", "TESTS"];
+pub const RELATION_TYPES: [&str; 28] = [
+    "CALLS",
+    "CONSTRUCTS",
+    "ASYNC_CALLS",
+    "DATA_FLOWS",
+    "HTTP_CALLS",
+    "IMPORTS",
+    "USES_TYPE",
+    "PARAM_TYPE",
+    "RETURNS_TYPE",
+    "IMPLEMENTS",
+    "EXTENDS",
+    "INHERITS",
+    "OVERRIDES",
+    "READS_FIELD",
+    "WRITES_FIELD",
+    "ACCESSES",
+    "HANDLES_ROUTE",
+    "HANDLES_GRPC",
+    "HANDLES_GRAPHQL",
+    "HANDLES_TRPC",
+    "EMITS",
+    "LISTENS_ON",
+    "HANDLES_TOOL",
+    "CONFIGURES",
+    "RESOURCE_DEPENDS_ON",
+    "SIMILAR_TO",
+    "FILE_CHANGES_WITH",
+    "TESTS",
+];
+
+const EXTERNAL_RELATIONS: [&str; 8] = [
+    "HTTP_CALLS",
+    "EMITS",
+    "LISTENS_ON",
+    "HANDLES_TOOL",
+    "HANDLES_GRPC",
+    "HANDLES_GRAPHQL",
+    "HANDLES_TRPC",
+    "CONFIGURES",
+];
+
+const RESOURCE_RELATIONS: [&str; 1] = ["RESOURCE_DEPENDS_ON"];
+
+pub fn external_descriptor(kind: &str, name: &str) -> Option<(String, String, String)> {
+    let (external_kind, prefix) = match kind {
+        "HTTP_CALLS" => ("http", ""),
+        "EMITS" | "LISTENS_ON" => ("channel", "channel:"),
+        "HANDLES_TOOL" => ("tool", "tool:"),
+        "HANDLES_GRPC" => ("grpc", "grpc:"),
+        "HANDLES_GRAPHQL" => ("graphql", "graphql:"),
+        "HANDLES_TRPC" => ("trpc", "trpc:"),
+        "CONFIGURES" => ("config", "config:"),
+        "RESOURCE_DEPENDS_ON" => ("resource", "resource:"),
+        _ => return None,
+    };
+    let value = name.strip_prefix(prefix).unwrap_or(name);
+    if value.is_empty() {
+        return None;
+    }
+    Some((
+        format!("external:{external_kind}:{value}"),
+        external_kind.to_owned(),
+        value.to_owned(),
+    ))
+}
+
+pub fn is_external(kind: &str) -> bool {
+    EXTERNAL_RELATIONS.contains(&kind) || RESOURCE_RELATIONS.contains(&kind)
+}
 
 pub fn known(relation: &str) -> bool {
-    matches!(
-        relation,
-        "CALLS"
-            | "calls"
-            | "IMPORTS"
-            | "imports"
-            | "ALL"
-            | "all"
-            | "USES_TYPE"
-            | "IMPLEMENTS"
-            | "READS_FIELD"
-            | "TESTS"
-    ) || KINDS.iter().any(|k| k.eq_ignore_ascii_case(relation))
+    relation.eq_ignore_ascii_case("ALL")
+        || RELATION_TYPES
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(relation))
 }
 
 pub fn normalize(relation: &str) -> String {
@@ -100,8 +160,15 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         let kind: String = row.get(4)?;
         let name: String = row.get(5)?;
         let receiver: String = row.get(6)?;
+        if is_external(&kind) {
+            updates.push((row.get::<_, i64>(0)?, None, "pattern", 0.7));
+            continue;
+        }
         let family = Family::of(Path::new(&path)).map(Family::id).unwrap_or(0);
-        let target_name = if kind == "READS_FIELD" && !receiver.is_empty() && receiver != "*" {
+        let target_name = if matches!(kind.as_str(), "READS_FIELD" | "WRITES_FIELD" | "ACCESSES")
+            && !receiver.is_empty()
+            && receiver != "*"
+        {
             if matches!(receiver.as_str(), "self" | "this" | "Self") {
                 caller
                     .rsplit_once("::")
@@ -118,7 +185,19 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         let mut best_score = 0;
         let mut tied = false;
         for def in candidates.into_iter().flatten() {
-            let prefer_type = matches!(kind.as_str(), "USES_TYPE" | "IMPLEMENTS" | "READS_FIELD");
+            let prefer_type = matches!(
+                kind.as_str(),
+                "USES_TYPE"
+                    | "PARAM_TYPE"
+                    | "RETURNS_TYPE"
+                    | "IMPLEMENTS"
+                    | "EXTENDS"
+                    | "INHERITS"
+                    | "READS_FIELD"
+                    | "WRITES_FIELD"
+                    | "ACCESSES"
+                    | "CONSTRUCTS"
+            );
             if prefer_type && !matches!(def.kind.as_str(), "type" | "interface" | "enum" | "alias")
             {
                 continue;
@@ -146,6 +225,12 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
     for (id, target, resolution, confidence) in updates {
         write.execute(params![target, resolution, confidence, id])?;
     }
+    db.execute(
+        "UPDATE code_rel SET resolution='pattern',confidence=0.7
+         WHERE kind='HTTP_CALLS' AND src IN
+         (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
+        [project],
+    )?;
 
     db.execute(
         "DELETE FROM code_rel WHERE kind='TESTS' AND receiver='call'
@@ -200,6 +285,136 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
                     params![type_id, iface.name, iface.id],
                 )?;
             }
+        }
+    }
+    derive_overrides(db, project)?;
+    derive_similar(db, project)?;
+    Ok(())
+}
+
+/// Emit bounded, high-confidence clone hints for symbols with the same
+/// non-trivial body hash and kind. Exact body equality is deliberately used so
+/// this relation remains evidence-backed and cheap to recompute.
+fn derive_similar(db: &Connection, project: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM code_rel WHERE kind='SIMILAR_TO'
+         AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
+        [project],
+    )?;
+    let mut stmt = db.prepare(
+        "SELECT s.id,s.name,s.kind,s.body_hash
+         FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.project=? AND length(s.body_hash) >= 16
+           AND s.kind IN ('function','type','class','interface','enum','macro')
+         ORDER BY s.body_hash,s.id",
+    )?;
+    let rows = stmt
+        .query_map([project], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut insert = db.prepare(
+        "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
+         VALUES(?,'SIMILAR_TO',?,'body_hash',0,?,'body_hash',0.95)",
+    )?;
+    let mut start = 0;
+    while start < rows.len() {
+        let hash = &rows[start].3;
+        let mut end = start + 1;
+        while end < rows.len() && rows[end].3 == *hash {
+            end += 1;
+        }
+        // Avoid a quadratic explosion from generated or boilerplate-heavy
+        // repositories while retaining the first stable 32 candidates.
+        let group = &rows[start..end.min(start + 32)];
+        for (index, source) in group.iter().enumerate() {
+            for target in group.iter().skip(index + 1) {
+                if source.0 == target.0 || source.2 != target.2 {
+                    continue;
+                }
+                insert.execute(params![source.0, target.1, target.0])?;
+                insert.execute(params![target.0, source.1, source.0])?;
+            }
+        }
+        start = end;
+    }
+    Ok(())
+}
+
+fn derive_overrides(db: &Connection, project: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM code_rel WHERE kind='OVERRIDES'
+         AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
+        [project],
+    )?;
+    let mut symbols = db.prepare(
+        "SELECT s.id,s.name,s.qualified,s.kind FROM code_symbol s
+         JOIN code_file f ON f.id=s.file WHERE f.project=?",
+    )?;
+    let rows = symbols
+        .query_map([project], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut by_qualified = HashMap::new();
+    let mut methods = HashMap::new();
+    for (id, _name, qualified, kind) in &rows {
+        by_qualified.insert(qualified.as_str(), *id);
+        if kind == "function" {
+            methods.insert(qualified.as_str(), *id);
+        }
+    }
+    let mut inherited = db.prepare(
+        "SELECT r.src,t.qualified,t.name,t.kind FROM code_rel r
+         JOIN code_symbol t ON t.id=r.target
+         JOIN code_symbol s ON s.id=r.src
+         JOIN code_file f ON f.id=s.file
+         WHERE f.project=? AND r.kind IN ('IMPLEMENTS','EXTENDS','INHERITS') AND r.target IS NOT NULL",
+    )?;
+    let mut rows_inherited = inherited.query([project])?;
+    let mut parents = Vec::new();
+    while let Some(row) = rows_inherited.next()? {
+        parents.push((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ));
+    }
+    let mut insert = db.prepare(
+        "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
+         VALUES(?,'OVERRIDES',?,'derived',1,?,'derived',0.85)",
+    )?;
+    for (owner_id, parent_qualified, _, _) in parents {
+        let Some(owner_qualified) = rows
+            .iter()
+            .find(|(id, _, _, _)| *id == owner_id)
+            .map(|(_, _, qualified, _)| qualified)
+        else {
+            continue;
+        };
+        for (method_qualified, method_id) in &methods {
+            let Some((method_owner, method_name)) = method_qualified.rsplit_once("::") else {
+                continue;
+            };
+            if method_owner != owner_qualified {
+                continue;
+            }
+            let parent_method = format!("{parent_qualified}::{method_name}");
+            let Some(target) = by_qualified.get(parent_method.as_str()) else {
+                continue;
+            };
+            insert.execute(params![method_id, method_name, target])?;
         }
     }
     Ok(())

@@ -19,6 +19,9 @@ impl SourcePreference {
                 "bundle",
                 "bundled",
                 "minified",
+                "distribution",
+                "codegen",
+                "sourcemap",
                 "generated",
                 "打包",
                 "产物",
@@ -36,8 +39,11 @@ impl SourcePreference {
                 "tutorial",
                 "示例",
                 "文档",
+                "演示",
             ]),
             declarations: mentions(&[
+                "types",
+                "类型",
                 "typing",
                 "typings",
                 "declaration",
@@ -66,7 +72,7 @@ impl SourcePreference {
         {
             return 0.55;
         }
-        if !self.docs && directory(&["docs", "examples", "demos", "tutorials"]) {
+        if !self.docs && directory(&["docs", "examples", "demos", "tutorials", "storybook"]) {
             return 0.55;
         }
         if !self.declarations
@@ -97,6 +103,32 @@ mod tests {
         ] {
             assert!(source.weight(path) < 1.);
             assert_eq!(SourcePreference::new(query).weight(path), 1.);
+        }
+    }
+
+    #[test]
+    fn roles_follow_the_request_and_preserve_headers() {
+        let source = SourcePreference::new("find the request handler");
+        for path in [
+            "dist/app.mjs",
+            "web/app.min.js",
+            "api.d.cts",
+            "docs/demo.tsx",
+            "generated/api.rs",
+        ] {
+            assert!(source.weight(path) < 1.);
+        }
+        for path in [
+            "src/dist.rs",
+            "distribution/app.js",
+            "lib/api.h",
+            "src/api.ts",
+        ] {
+            assert_eq!(source.weight(path), 1.);
+        }
+        let requested = SourcePreference::new("打包产物的类型声明和示例");
+        for path in ["dist/app.js", "api.d.ts", "examples/main.rs"] {
+            assert_eq!(requested.weight(path), 1.);
         }
     }
 }

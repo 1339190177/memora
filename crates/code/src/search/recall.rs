@@ -344,11 +344,6 @@ impl CodeIndex<'_> {
             let id: i64 = row.get(0)?;
             let file: i64 = row.get(1)?;
             let path = row.get_ref(2)?.as_str()?;
-            // Keep hand-written declarations above generated bindings for a
-            // bare, exact identifier. A named path still wins explicitly.
-            if super::generated(path) && scores[&id].exact && !scores[&id].named {
-                scores.get_mut(&id).unwrap().score -= 2.;
-            }
             if language.is_some_and(|l| Some(l) == super::language::Language::of(path.as_ref()))
                 && !scores[&id].exact
             {
@@ -368,8 +363,13 @@ impl CodeIndex<'_> {
                 c.score += 1.75;
             }
             c.score += 0.08 * files[&file].iter().sum::<f32>();
-            if !c.named && !c.exact && c.references.is_empty() {
-                c.score *= source_weight;
+            if !c.named && c.references.is_empty() {
+                // Retain the exact-name margin even in generated-only projects.
+                if c.exact {
+                    c.score -= 3. * (1. - source_weight);
+                } else {
+                    c.score *= source_weight;
+                }
             }
         }
         Ok(())
