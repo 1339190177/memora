@@ -1040,6 +1040,16 @@ impl CodeIndex<'_> {
         if !scores.values().any(|c| c.exact) {
             self.add_documents(task, limit, &mut verified, &mut hits)?;
         }
+        if self.expand
+            && prose
+            && preferred.is_none()
+            && !scores.values().any(|c| c.named)
+            && matches!(intent, Intent::General | Intent::Implementation)
+            && let Some(hit) = self.default_assignment(task, &mut verified)?
+        {
+            hits.insert(0, hit);
+            hits.truncate(limit);
+        }
         let mut stale = verified
             .checked
             .iter()
