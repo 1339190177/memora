@@ -217,6 +217,8 @@ struct CheckpointRecord {
     #[serde(default)]
     validations: Vec<String>,
     prompt: Option<String>,
+    started_at: Option<i64>,
+    ended_at: Option<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1299,6 +1301,8 @@ impl Server {
                     pull_requests: p.pull_requests,
                     validations: p.validations,
                     prompt: p.prompt,
+                    started_at: p.started_at,
+                    ended_at: p.ended_at,
                     ..Default::default()
                 },
                 &self.actor,

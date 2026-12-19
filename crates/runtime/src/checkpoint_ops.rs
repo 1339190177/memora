@@ -28,6 +28,8 @@ pub struct CheckpointCreate {
     pub pull_requests: Vec<i64>,
     pub validations: Vec<String>,
     pub prompt: Option<String>,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
 }
 
 impl MemoraService {
@@ -138,7 +140,25 @@ impl MemoraService {
         let repo = self.project_path();
         let branch = request
             .branch
+            .clone()
             .or_else(|| memora_handoff::detect_branch(&repo).ok().flatten());
+        let mut commits = Vec::new();
+        let mut commit_times = Vec::new();
+        for sha in &request.commits {
+            let resolved = resolve_sha(&repo, sha).unwrap_or_else(|| sha.clone());
+            if let Some(stamp) = commit_timestamp(&repo, &resolved) {
+                commit_times.push(stamp);
+            }
+            commits.push(CheckpointCommit {
+                commit_sha: resolved,
+                repo: None,
+                confidence: "explicit".into(),
+                confidence_reason: Some("caller supplied commit".into()),
+                trailer_key: None,
+                review_status: "proposed".into(),
+            });
+        }
+        let (started_at, ended_at) = self.slice_window(&request, &commit_times, now)?;
         let mut slices = Vec::new();
         for (index, session) in request.sessions.iter().enumerate() {
             slices.push(CheckpointSlice {
@@ -150,8 +170,8 @@ impl MemoraService {
                     .prompt
                     .clone()
                     .or_else(|| Some(request.intent.clone())),
-                started_at: Some(now),
-                ended_at: Some(now),
+                started_at: Some(started_at),
+                ended_at: Some(ended_at),
                 evidence_path: None,
                 evidence_position: None,
                 evidence_hash: None,
@@ -168,8 +188,8 @@ impl MemoraService {
                     .prompt
                     .clone()
                     .or_else(|| Some(request.intent.clone())),
-                started_at: Some(now),
-                ended_at: Some(now),
+                started_at: Some(started_at),
+                ended_at: Some(ended_at),
                 evidence_path: None,
                 evidence_position: None,
                 evidence_hash: None,
@@ -188,31 +208,21 @@ impl MemoraService {
                 change_kind: None,
             })
             .collect();
-        let mut commits = Vec::new();
-        for sha in &request.commits {
-            let resolved = resolve_sha(&repo, sha).unwrap_or_else(|| sha.clone());
-            if changes.is_empty()
-                && let Ok(files) = commit_files(&repo, &resolved)
-            {
+        for commit in &commits {
+            if let Ok(files) = commit_files(&repo, &commit.commit_sha) {
                 for path in files {
-                    changes.push(CheckpointChange {
-                        path,
-                        hunk_digest: None,
-                        blob_digest: None,
-                        symbol_name: None,
-                        stable_id: None,
-                        change_kind: None,
-                    });
+                    if !changes.iter().any(|change| change.path == path) {
+                        changes.push(CheckpointChange {
+                            path,
+                            hunk_digest: None,
+                            blob_digest: None,
+                            symbol_name: None,
+                            stable_id: None,
+                            change_kind: None,
+                        });
+                    }
                 }
             }
-            commits.push(CheckpointCommit {
-                commit_sha: resolved,
-                repo: None,
-                confidence: "explicit".into(),
-                confidence_reason: Some("caller supplied commit".into()),
-                trailer_key: None,
-                review_status: "proposed".into(),
-            });
         }
         let pull_requests = request
             .pull_requests
@@ -255,40 +265,46 @@ impl MemoraService {
     fn enrich_changes(&self, draft: &mut CheckpointDraft) -> Result<()> {
         #[cfg(feature = "code")]
         {
-            if let Some(commit) = draft.commits.first()
-                && let Ok((_, diff)) = self.code_commit(&commit.commit_sha)
-            {
-                let mut semantic = Vec::new();
-                for file in diff.files {
-                    if file.changes.is_empty() {
-                        semantic.push(CheckpointChange {
-                            path: file.path,
-                            hunk_digest: None,
-                            blob_digest: None,
-                            symbol_name: None,
-                            stable_id: None,
-                            change_kind: None,
-                        });
-                        continue;
-                    }
-                    for change in file.changes {
-                        semantic.push(CheckpointChange {
-                            path: change
-                                .new_path
-                                .clone()
-                                .or(change.old_path.clone())
-                                .unwrap_or_else(|| file.path.clone()),
-                            hunk_digest: None,
-                            blob_digest: None,
-                            symbol_name: Some(change.name),
-                            stable_id: change.stable_id,
-                            change_kind: Some(change.kind),
-                        });
+            let mut semantic = draft.changes.clone();
+            for commit in &draft.commits {
+                if let Ok((_, diff)) = self.code_commit(&commit.commit_sha) {
+                    for file in diff.files {
+                        if file.changes.is_empty() {
+                            push_change(
+                                &mut semantic,
+                                CheckpointChange {
+                                    path: file.path,
+                                    hunk_digest: None,
+                                    blob_digest: None,
+                                    symbol_name: None,
+                                    stable_id: None,
+                                    change_kind: None,
+                                },
+                            );
+                            continue;
+                        }
+                        for change in file.changes {
+                            push_change(
+                                &mut semantic,
+                                CheckpointChange {
+                                    path: change
+                                        .new_path
+                                        .clone()
+                                        .or(change.old_path.clone())
+                                        .unwrap_or_else(|| file.path.clone()),
+                                    hunk_digest: None,
+                                    blob_digest: None,
+                                    symbol_name: Some(change.name),
+                                    stable_id: change.stable_id,
+                                    change_kind: Some(change.kind),
+                                },
+                            );
+                        }
                     }
                 }
-                if !semantic.is_empty() {
-                    draft.changes = semantic;
-                }
+            }
+            if !semantic.is_empty() {
+                draft.changes = semantic;
             }
         }
         #[cfg(not(feature = "code"))]
@@ -345,6 +361,39 @@ impl MemoraService {
         }
         Ok(grouped.into_values().collect())
     }
+
+    fn slice_window(
+        &self,
+        request: &CheckpointCreate,
+        commit_times: &[i64],
+        now: i64,
+    ) -> Result<(i64, i64)> {
+        if let (Some(started), Some(ended)) = (request.started_at, request.ended_at) {
+            return Ok((started, ended));
+        }
+        let sessions = self.imported_session_candidates()?;
+        let mut stamps = Vec::new();
+        for session in &request.sessions {
+            if let Some(candidate) = sessions.iter().find(|item| item.session_id == *session) {
+                if let Some(started) = candidate.started_at {
+                    stamps.push(started);
+                }
+                if let Some(ended) = candidate.ended_at {
+                    stamps.push(ended);
+                }
+            }
+        }
+        stamps.extend(commit_times.iter().copied());
+        let started = request
+            .started_at
+            .or_else(|| stamps.iter().copied().min())
+            .unwrap_or(now);
+        let ended = request
+            .ended_at
+            .or_else(|| stamps.iter().copied().max())
+            .unwrap_or(now);
+        Ok((started, ended))
+    }
 }
 
 fn parse_validation(value: &str, now: i64) -> Result<CheckpointValidation> {
@@ -381,6 +430,30 @@ fn resolve_sha(repo: &Path, sha: &str) -> Option<String> {
         return None;
     }
     Some(String::from_utf8(output.stdout).ok()?.trim().to_string())
+}
+
+fn commit_timestamp(repo: &Path, sha: &str) -> Option<i64> {
+    let output = Command::new("git")
+        .args(["log", "-1", "--format=%at", sha])
+        .current_dir(repo)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()?.trim().parse().ok()
+}
+
+fn push_change(changes: &mut Vec<CheckpointChange>, change: CheckpointChange) {
+    if !changes.iter().any(|existing| {
+        existing.path == change.path
+            && existing.symbol_name == change.symbol_name
+            && existing.stable_id == change.stable_id
+            && existing.change_kind == change.change_kind
+    }) {
+        changes.push(change);
+    }
 }
 
 fn session_name(agent: &str, path: &str, position: &str) -> String {

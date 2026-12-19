@@ -228,6 +228,7 @@ pub struct CorrelateReport {
 pub struct EntireImportReport {
     pub imported: Vec<String>,
     pub skipped_transcripts: usize,
+    pub skipped: usize,
     pub refs: Vec<String>,
 }
 
@@ -259,8 +260,8 @@ impl<'a> CheckpointStore<'a> {
             Some(id) => id,
             None => self.new_id("wc_")?,
         };
-        if self.load_checkpoint(&id)?.is_some() {
-            return self.record(&id, draft, actor, now);
+        if let Some(existing) = self.load_checkpoint(&id)? {
+            return self.record(&existing.id, draft, actor, now);
         }
         let tx = self.db.unchecked_transaction()?;
         tx.execute(
@@ -309,7 +310,23 @@ impl<'a> CheckpointStore<'a> {
             existing.review_status != "rejected",
             "rejected checkpoints cannot be updated"
         );
+        let id = existing.id.clone();
         let tx = self.db.unchecked_transaction()?;
+        if existing.review_status == "confirmed" {
+            tx.execute(
+                "UPDATE work_checkpoint SET review_status='proposed', updated_at=? WHERE project=? AND id=?",
+                params![now, self.project, id],
+            )?;
+            append_audit(
+                &tx,
+                self.project,
+                &id,
+                actor,
+                "reopened",
+                json!({"from": "confirmed", "to": "proposed", "reason": "new evidence"}),
+                now,
+            )?;
+        }
         tx.execute(
             "UPDATE work_checkpoint SET
                 work_item_id=COALESCE(?, work_item_id),
@@ -328,18 +345,18 @@ impl<'a> CheckpointStore<'a> {
                 id
             ],
         )?;
-        insert_children(&tx, self.project, id, &draft, now)?;
+        insert_children(&tx, self.project, &id, &draft, now)?;
         append_audit(
             &tx,
             self.project,
-            id,
+            &id,
             actor,
             "recorded",
             json!({"source": draft.source}),
             now,
         )?;
         tx.commit()?;
-        self.show(id)
+        self.show(&id)
     }
 
     pub fn list(&self, limit: usize) -> Result<Vec<WorkCheckpoint>> {
@@ -352,17 +369,27 @@ impl<'a> CheckpointStore<'a> {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    pub fn list_all(&self) -> Result<Vec<WorkCheckpoint>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id,project,work_item_id,intent,branch,review_status,created_at,updated_at,source,external_id,cwd
+             FROM work_checkpoint WHERE project=? ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![self.project], checkpoint_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn show(&self, id: &str) -> Result<CheckpointView> {
         let checkpoint = self
             .load_checkpoint(id)?
             .with_context(|| format!("checkpoint {id} was not found"))?;
+        let canonical = checkpoint.id.clone();
         Ok(CheckpointView {
-            slices: self.load_slices(id)?,
-            changes: self.load_changes(id)?,
-            validations: self.load_validations(id)?,
-            commits: self.load_commits(id)?,
-            pull_requests: self.load_prs(id)?,
-            audit: self.load_audit(id)?,
+            slices: self.load_slices(&canonical)?,
+            changes: self.load_changes(&canonical)?,
+            validations: self.load_validations(&canonical)?,
+            commits: self.load_commits(&canonical)?,
+            pull_requests: self.load_prs(&canonical)?,
+            audit: self.load_audit(&canonical)?,
             checkpoint,
         })
     }
@@ -372,9 +399,11 @@ impl<'a> CheckpointStore<'a> {
         let existing = self
             .load_checkpoint(id)?
             .with_context(|| format!("checkpoint {id} was not found"))?;
+        let id = existing.id.clone();
+        let pending_links = self.has_proposed_links(&id)?;
         ensure!(
-            existing.review_status == "proposed",
-            "only proposed checkpoints can be reviewed"
+            existing.review_status == "proposed" || pending_links,
+            "only proposed checkpoints or newly added proposed links can be reviewed"
         );
         let status = if approve { "confirmed" } else { "rejected" };
         let tx = self.db.unchecked_transaction()?;
@@ -393,14 +422,14 @@ impl<'a> CheckpointStore<'a> {
         append_audit(
             &tx,
             self.project,
-            id,
+            &id,
             actor,
             status,
-            json!({"from": "proposed", "to": status}),
+            json!({"from": existing.review_status, "to": status}),
             now,
         )?;
         tx.commit()?;
-        self.show(id)
+        self.show(&id)
     }
 
     pub fn for_commit(&self, sha: &str) -> Result<Vec<CheckpointView>> {
@@ -434,12 +463,17 @@ impl<'a> CheckpointStore<'a> {
         validate::text(symbol, "symbol", 256, true)?;
         let mut stmt = self.db.prepare(
             "SELECT DISTINCT checkpoint_id FROM work_checkpoint_change
-             WHERE project=? AND (symbol_name=? OR stable_id=? OR symbol_name LIKE ?)
+             WHERE project=? AND (symbol_name=? OR stable_id=? OR symbol_name LIKE ? ESCAPE '\\')
              ORDER BY checkpoint_id",
         )?;
         let ids = stmt
             .query_map(
-                params![self.project, symbol, symbol, format!("%{symbol}%")],
+                params![
+                    self.project,
+                    symbol,
+                    symbol,
+                    format!("%{}%", like_escape(symbol))
+                ],
                 |row| row.get::<_, String>(0),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -477,9 +511,29 @@ impl<'a> CheckpointStore<'a> {
         commit: CheckpointCommit,
         now: i64,
     ) -> Result<()> {
-        self.load_checkpoint(checkpoint_id)?
+        let existing = self
+            .load_checkpoint(checkpoint_id)?
             .with_context(|| format!("checkpoint {checkpoint_id} was not found"))?;
-        insert_commit(self.db, self.project, checkpoint_id, &commit)?;
+        if existing.review_status == "rejected" {
+            return Ok(());
+        }
+        let checkpoint_id = existing.id;
+        if existing.review_status == "confirmed" {
+            self.db.execute(
+                "UPDATE work_checkpoint SET review_status='proposed', updated_at=? WHERE project=? AND id=?",
+                params![now, self.project, checkpoint_id],
+            )?;
+            append_audit(
+                self.db,
+                self.project,
+                &checkpoint_id,
+                "correlate",
+                "reopened",
+                json!({"from": "confirmed", "to": "proposed", "reason": "new commit link"}),
+                now,
+            )?;
+        }
+        insert_commit(self.db, self.project, &checkpoint_id, &commit)?;
         self.db.execute(
             "UPDATE work_checkpoint SET updated_at=? WHERE project=? AND id=?",
             params![now, self.project, checkpoint_id],
@@ -489,7 +543,10 @@ impl<'a> CheckpointStore<'a> {
 
     pub fn candidates(&self) -> Result<Vec<SessionCandidate>> {
         let mut out = Vec::new();
-        for checkpoint in self.list(100)? {
+        for checkpoint in self.list_all()? {
+            if checkpoint.review_status == "rejected" {
+                continue;
+            }
             let slices = self.load_slices(&checkpoint.id)?;
             let files = self
                 .load_changes(&checkpoint.id)?
@@ -531,15 +588,41 @@ impl<'a> CheckpointStore<'a> {
     }
 
     fn load_checkpoint(&self, id: &str) -> Result<Option<WorkCheckpoint>> {
+        if let Some(found) = self
+            .db
+            .query_row(
+                "SELECT id,project,work_item_id,intent,branch,review_status,created_at,updated_at,source,external_id,cwd
+                 FROM work_checkpoint WHERE project=? AND id=?",
+                params![self.project, id],
+                checkpoint_row,
+            )
+            .optional()?
+        {
+            return Ok(Some(found));
+        }
         Ok(self
             .db
             .query_row(
                 "SELECT id,project,work_item_id,intent,branch,review_status,created_at,updated_at,source,external_id,cwd
-                 FROM work_checkpoint WHERE project=? AND (id=? OR external_id=?)",
-                params![self.project, id, id],
+                 FROM work_checkpoint WHERE project=? AND external_id=?",
+                params![self.project, id],
                 checkpoint_row,
             )
             .optional()?)
+    }
+
+    fn has_proposed_links(&self, id: &str) -> Result<bool> {
+        let commits: i64 = self.db.query_row(
+            "SELECT count(*) FROM work_checkpoint_commit WHERE project=? AND checkpoint_id=? AND review_status='proposed'",
+            params![self.project, id],
+            |row| row.get(0),
+        )?;
+        let prs: i64 = self.db.query_row(
+            "SELECT count(*) FROM work_checkpoint_pr WHERE project=? AND checkpoint_id=? AND review_status='proposed'",
+            params![self.project, id],
+            |row| row.get(0),
+        )?;
+        Ok(commits + prs > 0)
     }
 
     fn load_slices(&self, id: &str) -> Result<Vec<CheckpointSlice>> {
@@ -783,6 +866,7 @@ pub fn commit_files(repo: &Path, sha: &str) -> Result<Vec<String>> {
             "--name-only",
             "-r",
             "-m",
+            "--root",
             sha,
         ],
     )?;
@@ -855,7 +939,31 @@ pub fn redact_mcp(mut view: CheckpointView) -> CheckpointView {
             commit.repo = None;
         }
     }
+    for validation in &mut view.validations {
+        if validation
+            .command
+            .as_deref()
+            .is_some_and(looks_like_local_path)
+        {
+            validation.command = Some("redacted_local_path".into());
+        }
+        if validation
+            .evidence_ref
+            .as_deref()
+            .is_some_and(looks_like_local_path)
+        {
+            validation.evidence_ref = Some("redacted_local_path".into());
+        }
+    }
     view
+}
+
+fn looks_like_local_path(value: &str) -> bool {
+    value.contains("/tmp/")
+        || value.contains("/home/")
+        || value.contains("/Users/")
+        || value.contains(":\\")
+        || value.starts_with('/')
 }
 
 fn import_entire_ref(
@@ -877,10 +985,10 @@ fn import_entire_ref(
         .count();
     let roots = checkpoint_roots(&files);
     for root in roots {
-        if let Some(id) =
-            import_entire_checkpoint(store, repo, reference, &root, &files, actor, now)?
-        {
-            report.imported.push(id);
+        match import_entire_checkpoint(store, repo, reference, &root, &files, actor, now) {
+            Ok(Some(id)) => report.imported.push(id),
+            Ok(None) => {}
+            Err(_) => report.skipped += 1,
         }
     }
     Ok(())
@@ -913,6 +1021,8 @@ fn import_entire_checkpoint(
                 root.replace('/', "")
             }
         });
+    validate_checkpoint_id(&external_id)?;
+    validate_checkpoint_id(&format!("entire_{external_id}"))?;
     if store
         .find_by_external("entire_import", &external_id)?
         .is_some()
@@ -935,7 +1045,7 @@ fn import_entire_checkpoint(
             let session_root = join_root(root, &index.to_string());
             let session_meta_path = join_root(&session_root, "metadata.json");
             let session_meta = if files.iter().any(|path| path == &session_meta_path) {
-                read_json(repo, reference, &session_meta_path).unwrap_or(json!({}))
+                read_json(repo, reference, &session_meta_path)?
             } else {
                 json!({})
             };
@@ -1148,6 +1258,16 @@ fn insert_children(
     now: i64,
 ) -> Result<()> {
     for slice in &draft.slices {
+        let exists: i64 = db.query_row(
+            "SELECT count(*) FROM work_checkpoint_slice
+             WHERE checkpoint_id=? AND session_id=? AND ifnull(turn_index,-1)=ifnull(?, -1)
+               AND ifnull(prompt_text,'')=ifnull(?, '')",
+            params![id, slice.session_id, slice.turn_index, slice.prompt_text],
+            |row| row.get(0),
+        )?;
+        if exists > 0 {
+            continue;
+        }
         db.execute(
             "INSERT INTO work_checkpoint_slice(
                 checkpoint_id,project,session_id,agent,turn_id,turn_index,prompt_text,
@@ -1171,6 +1291,22 @@ fn insert_children(
         )?;
     }
     for change in &draft.changes {
+        let exists: i64 = db.query_row(
+            "SELECT count(*) FROM work_checkpoint_change
+             WHERE checkpoint_id=? AND path=? AND ifnull(symbol_name,'')=ifnull(?, '')
+               AND ifnull(stable_id,'')=ifnull(?, '') AND ifnull(change_kind,'')=ifnull(?, '')",
+            params![
+                id,
+                change.path,
+                change.symbol_name,
+                change.stable_id,
+                change.change_kind
+            ],
+            |row| row.get(0),
+        )?;
+        if exists > 0 {
+            continue;
+        }
         db.execute(
             "INSERT INTO work_checkpoint_change(
                 checkpoint_id,project,path,hunk_digest,blob_digest,symbol_name,stable_id,change_kind
@@ -1188,6 +1324,22 @@ fn insert_children(
         )?;
     }
     for validation in &draft.validations {
+        let exists: i64 = db.query_row(
+            "SELECT count(*) FROM work_checkpoint_validation
+             WHERE checkpoint_id=? AND kind=? AND status=? AND ifnull(command,'')=ifnull(?, '')
+               AND ifnull(check_identity,'')=ifnull(?, '')",
+            params![
+                id,
+                validation.kind,
+                validation.status,
+                validation.command,
+                validation.check_identity
+            ],
+            |row| row.get(0),
+        )?;
+        if exists > 0 {
+            continue;
+        }
         db.execute(
             "INSERT INTO work_checkpoint_validation(
                 checkpoint_id,project,kind,command,check_identity,status,target_paths,recorded_at,evidence_ref
@@ -1449,47 +1601,105 @@ fn excerpt(text: &str, limit: usize) -> String {
 }
 
 pub fn parse_event_time(value: &str) -> Option<i64> {
-    if let Ok(secs) = value.parse::<i64>() {
-        return Some(secs);
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    parse_rfc3339(value)
+    if let Ok(raw) = trimmed.parse::<i64>() {
+        return Some(normalize_epoch(raw));
+    }
+    parse_rfc3339(trimmed)
 }
 
 fn parse_time(value: Option<&Value>) -> Option<i64> {
     let value = value?;
     if let Some(secs) = value.as_i64() {
-        return Some(secs);
+        return Some(normalize_epoch(secs));
     }
     parse_event_time(value.as_str()?)
 }
 
-fn parse_rfc3339(text: &str) -> Option<i64> {
-    // Accept 2026-12-19T11:26:00Z and offsets without pulling extra crates.
-    let text = text.trim();
-    if text.len() < 19 {
-        return None;
+fn normalize_epoch(raw: i64) -> i64 {
+    if raw >= 1_000_000_000_000 {
+        raw / 1000
+    } else {
+        raw
     }
-    let year: i64 = text.get(0..4)?.parse().ok()?;
-    let month: i64 = text.get(5..7)?.parse().ok()?;
-    let day: i64 = text.get(8..10)?.parse().ok()?;
-    let hour: i64 = text.get(11..13)?.parse().ok()?;
-    let minute: i64 = text.get(14..16)?.parse().ok()?;
-    let second: i64 = text.get(17..19)?.parse().ok()?;
-    let days = days_from_civil(year, month, day)?;
-    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+fn parse_rfc3339(value: &str) -> Option<i64> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 20 {
         return None;
     }
-    let y = if month <= 2 { year - 1 } else { year };
+    let year: i32 = value.get(0..4)?.parse().ok()?;
+    let month: u32 = value.get(5..7)?.parse().ok()?;
+    let day: u32 = value.get(8..10)?.parse().ok()?;
+    if !matches!(bytes.get(4), Some(b'-'))
+        || !matches!(bytes.get(7), Some(b'-'))
+        || !matches!(bytes.get(10), Some(b'T' | b't' | b' '))
+        || !matches!(bytes.get(13), Some(b':'))
+        || !matches!(bytes.get(16), Some(b':'))
+    {
+        return None;
+    }
+    let hour: u32 = value.get(11..13)?.parse().ok()?;
+    let minute: u32 = value.get(14..16)?.parse().ok()?;
+    let second: u32 = value.get(17..19)?.parse().ok()?;
+    if month == 0 || month > 12 || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut rest = &value[19..];
+    if rest.starts_with('.') {
+        let digits = rest[1..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .count();
+        if digits == 0 {
+            return None;
+        }
+        rest = &rest[1 + digits..];
+    }
+    let offset = if rest.eq_ignore_ascii_case("Z") {
+        0
+    } else if rest.len() == 6
+        && matches!(rest.as_bytes()[0], b'+' | b'-')
+        && rest.as_bytes()[3] == b':'
+    {
+        let sign = if rest.starts_with('-') { -1 } else { 1 };
+        let oh: i64 = rest.get(1..3)?.parse().ok()?;
+        let om: i64 = rest.get(4..6)?.parse().ok()?;
+        if oh > 23 || om > 59 {
+            return None;
+        }
+        sign * (oh * 3600 + om * 60)
+    } else {
+        return None;
+    };
+    let days = days_from_civil(year, month, day)?;
+    Some(
+        days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second)
+            - offset,
+    )
+}
+
+fn days_from_civil(year: i32, month: u32, day: u32) -> Option<i64> {
+    let mut y = i64::from(year);
+    let m = i64::from(month);
+    let d = i64::from(day);
+    y -= i64::from(m <= 2);
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
-    let mp = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     Some(era * 146_097 + doe - 719_468)
+}
+
+fn like_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 fn rev_exists(repo: &Path, rev: &str) -> bool {
@@ -1588,11 +1798,14 @@ pub fn correlate_commits(
         links: Vec::new(),
     };
     let project = store.project;
+    let mut session_ids: BTreeMap<String, String> = BTreeMap::new();
     for commit in &commits {
         let trailers = scan_trailers(&commit.message);
         let mut linked = BTreeSet::new();
         for (key, value) in &trailers {
-            if let Some(checkpoint_id) = resolve_trailer(store, key, value, &candidates)? {
+            if let Some(checkpoint_id) =
+                resolve_trailer(store, key, value, &candidates, &mut session_ids, actor, now)?
+            {
                 let hit = CorrelationHit {
                     checkpoint_id: checkpoint_id.clone(),
                     commit_sha: commit.sha.clone(),
@@ -1644,48 +1857,12 @@ pub fn correlate_commits(
             let checkpoint_id = if let Some(id) = candidate.checkpoint_id.clone() {
                 id
             } else {
-                let view = store.create(
-                    CheckpointDraft {
-                        intent: if candidate.intent.trim().is_empty() {
-                            format!("Correlated session {}", candidate.session_id)
-                        } else {
-                            candidate.intent.clone()
-                        },
-                        source: "correlate".into(),
-                        cwd: candidate.cwd.clone(),
-                        slices: vec![CheckpointSlice {
-                            session_id: candidate.session_id.clone(),
-                            agent: candidate.agent.clone(),
-                            turn_id: None,
-                            turn_index: Some(0),
-                            prompt_text: Some(excerpt(&candidate.intent, PROMPT_LIMIT)),
-                            started_at: candidate.started_at,
-                            ended_at: candidate.ended_at,
-                            evidence_path: None,
-                            evidence_position: None,
-                            evidence_hash: None,
-                            cwd: candidate.cwd.clone(),
-                        }],
-                        changes: candidate
-                            .files
-                            .iter()
-                            .filter(|path| validate::project_relative_path(path).is_ok())
-                            .map(|path| CheckpointChange {
-                                path: path.clone(),
-                                hunk_digest: None,
-                                blob_digest: None,
-                                symbol_name: None,
-                                stable_id: None,
-                                change_kind: None,
-                            })
-                            .collect(),
-                        ..CheckpointDraft::default()
-                    },
-                    actor,
-                    now,
-                )?;
-                report.created_checkpoints += 1;
-                view.checkpoint.id
+                let (id, created) =
+                    ensure_session_checkpoint(store, &candidate, &mut session_ids, actor, now)?;
+                if created {
+                    report.created_checkpoints += 1;
+                }
+                id
             };
             store.link_commit(
                 &checkpoint_id,
@@ -1712,11 +1889,85 @@ pub fn correlate_commits(
     Ok(report)
 }
 
+fn session_external_id(candidate: &SessionCandidate) -> String {
+    format!(
+        "session:{}:{}",
+        candidate.agent.as_deref().unwrap_or("unknown"),
+        candidate.session_id
+    )
+}
+
+fn ensure_session_checkpoint(
+    store: &CheckpointStore<'_>,
+    candidate: &SessionCandidate,
+    session_ids: &mut BTreeMap<String, String>,
+    actor: &str,
+    now: i64,
+) -> Result<(String, bool)> {
+    if let Some(id) = candidate.checkpoint_id.clone() {
+        return Ok((id, false));
+    }
+    let key = session_external_id(candidate);
+    if let Some(id) = session_ids.get(&key) {
+        return Ok((id.clone(), false));
+    }
+    if let Some(id) = store.find_by_external("correlate", &key)? {
+        session_ids.insert(key, id.clone());
+        return Ok((id, false));
+    }
+    let view = store.create(
+        CheckpointDraft {
+            intent: if candidate.intent.trim().is_empty() {
+                format!("Correlated session {}", candidate.session_id)
+            } else {
+                candidate.intent.clone()
+            },
+            source: "correlate".into(),
+            external_id: Some(key.clone()),
+            cwd: candidate.cwd.clone(),
+            slices: vec![CheckpointSlice {
+                session_id: candidate.session_id.clone(),
+                agent: candidate.agent.clone(),
+                turn_id: None,
+                turn_index: Some(0),
+                prompt_text: Some(excerpt(&candidate.intent, PROMPT_LIMIT)),
+                started_at: candidate.started_at,
+                ended_at: candidate.ended_at,
+                evidence_path: None,
+                evidence_position: None,
+                evidence_hash: None,
+                cwd: candidate.cwd.clone(),
+            }],
+            changes: candidate
+                .files
+                .iter()
+                .filter(|path| validate::project_relative_path(path).is_ok())
+                .map(|path| CheckpointChange {
+                    path: path.clone(),
+                    hunk_digest: None,
+                    blob_digest: None,
+                    symbol_name: None,
+                    stable_id: None,
+                    change_kind: None,
+                })
+                .collect(),
+            ..CheckpointDraft::default()
+        },
+        actor,
+        now,
+    )?;
+    session_ids.insert(key, view.checkpoint.id.clone());
+    Ok((view.checkpoint.id, true))
+}
+
 fn resolve_trailer(
     store: &CheckpointStore<'_>,
     key: &str,
     value: &str,
     candidates: &[SessionCandidate],
+    session_ids: &mut BTreeMap<String, String>,
+    actor: &str,
+    now: i64,
 ) -> Result<Option<String>> {
     match key {
         "Memora-Checkpoint" => Ok(store.load_checkpoint(value)?.map(|item| item.id)),
@@ -1736,12 +1987,12 @@ fn resolve_trailer(
                 }))
         }
         "Harness-Session" => {
-            if let Some(found) = candidates
+            if let Some(candidate) = candidates
                 .iter()
                 .find(|candidate| candidate.session_id == value)
-                .and_then(|candidate| candidate.checkpoint_id.clone())
             {
-                return Ok(Some(found));
+                let (id, _) = ensure_session_checkpoint(store, candidate, session_ids, actor, now)?;
+                return Ok(Some(id));
             }
             let views = store.for_session(value)?;
             Ok(views.into_iter().next().map(|view| view.checkpoint.id))
@@ -1857,6 +2108,264 @@ mod tests {
                 .review(&view.checkpoint.id, false, "local", 50)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_event_time_normalizes_millis_and_offsets() {
+        assert_eq!(parse_event_time("1797676080123"), Some(1_797_676_080));
+        assert_eq!(
+            parse_event_time("2026-12-19T19:26:00+08:00"),
+            parse_event_time("2026-12-19T11:26:00Z")
+        );
+        assert_eq!(
+            parse_event_time("2026-12-19T06:26:00-05:00"),
+            parse_event_time("2026-12-19T11:26:00Z")
+        );
+        assert_eq!(
+            parse_event_time("2026-12-19T11:26:00.123Z"),
+            parse_event_time("2026-12-19T11:26:00Z")
+        );
+    }
+
+    #[test]
+    fn show_resolves_external_id_to_canonical_children() -> Result<()> {
+        let db = open_in_memory()?;
+        let store = CheckpointStore::new(&db, "/tmp/project")?;
+        let view = store.create(
+            CheckpointDraft {
+                intent: "Imported".into(),
+                source: "entire_import".into(),
+                external_id: Some("01ABC".into()),
+                slices: vec![CheckpointSlice {
+                    session_id: "sess".into(),
+                    agent: None,
+                    turn_id: None,
+                    turn_index: Some(0),
+                    prompt_text: Some("hello".into()),
+                    started_at: Some(1),
+                    ended_at: Some(2),
+                    evidence_path: None,
+                    evidence_position: None,
+                    evidence_hash: None,
+                    cwd: None,
+                }],
+                ..CheckpointDraft::default()
+            },
+            "local",
+            3,
+        )?;
+        let shown = store.show("01ABC")?;
+        assert_eq!(shown.checkpoint.id, view.checkpoint.id);
+        assert_eq!(shown.slices.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn record_does_not_duplicate_children_and_reopens_confirmed() -> Result<()> {
+        let db = open_in_memory()?;
+        let store = CheckpointStore::new(&db, "/tmp/project")?;
+        let draft = CheckpointDraft {
+            id: Some("wc_repeat".into()),
+            intent: "Repeat record".into(),
+            source: "native".into(),
+            slices: vec![CheckpointSlice {
+                session_id: "sess".into(),
+                agent: None,
+                turn_id: None,
+                turn_index: Some(0),
+                prompt_text: Some("Repeat record".into()),
+                started_at: Some(1),
+                ended_at: Some(2),
+                evidence_path: None,
+                evidence_position: None,
+                evidence_hash: None,
+                cwd: None,
+            }],
+            changes: vec![CheckpointChange {
+                path: "src/retry.rs".into(),
+                hunk_digest: None,
+                blob_digest: None,
+                symbol_name: Some("retry_payment".into()),
+                stable_id: None,
+                change_kind: Some("added".into()),
+            }],
+            ..CheckpointDraft::default()
+        };
+        store.create(draft.clone(), "local", 3)?;
+        store.record("wc_repeat", draft, "local", 4)?;
+        let shown = store.show("wc_repeat")?;
+        assert_eq!(shown.slices.len(), 1);
+        assert_eq!(shown.changes.len(), 1);
+        store.review("wc_repeat", true, "local", 5)?;
+        store.record(
+            "wc_repeat",
+            CheckpointDraft {
+                intent: "Repeat record".into(),
+                source: "native".into(),
+                commits: vec![CheckpointCommit {
+                    commit_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                    repo: None,
+                    confidence: "explicit".into(),
+                    confidence_reason: None,
+                    trailer_key: None,
+                    review_status: "proposed".into(),
+                }],
+                ..CheckpointDraft::default()
+            },
+            "local",
+            6,
+        )?;
+        let reopened = store.show("wc_repeat")?;
+        assert_eq!(reopened.checkpoint.review_status, "proposed");
+        assert!(
+            reopened
+                .audit
+                .iter()
+                .any(|event| event.action == "reopened")
+        );
+        let confirmed = store.review("wc_repeat", true, "local", 7)?;
+        assert_eq!(confirmed.checkpoint.review_status, "confirmed");
+        assert_eq!(confirmed.commits[0].review_status, "confirmed");
+        Ok(())
+    }
+
+    #[test]
+    fn for_symbol_escapes_like_wildcards() -> Result<()> {
+        let db = open_in_memory()?;
+        let store = CheckpointStore::new(&db, "/tmp/project")?;
+        store.create(
+            CheckpointDraft {
+                intent: "underscore".into(),
+                source: "native".into(),
+                changes: vec![CheckpointChange {
+                    path: "src/a.rs".into(),
+                    hunk_digest: None,
+                    blob_digest: None,
+                    symbol_name: Some("retry_payment".into()),
+                    stable_id: None,
+                    change_kind: Some("added".into()),
+                }],
+                ..CheckpointDraft::default()
+            },
+            "local",
+            1,
+        )?;
+        store.create(
+            CheckpointDraft {
+                intent: "wildcard trap".into(),
+                source: "native".into(),
+                changes: vec![CheckpointChange {
+                    path: "src/b.rs".into(),
+                    hunk_digest: None,
+                    blob_digest: None,
+                    symbol_name: Some("retryXpayment".into()),
+                    stable_id: None,
+                    change_kind: Some("added".into()),
+                }],
+                ..CheckpointDraft::default()
+            },
+            "local",
+            2,
+        )?;
+        let hits = store.for_symbol("retry_payment")?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].changes[0].symbol_name.as_deref(),
+            Some("retry_payment")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_checkpoints_do_not_receive_new_links() -> Result<()> {
+        let db = open_in_memory()?;
+        let store = CheckpointStore::new(&db, "/tmp/project")?;
+        let view = store.create(
+            CheckpointDraft {
+                intent: "Reject me".into(),
+                source: "native".into(),
+                ..CheckpointDraft::default()
+            },
+            "local",
+            1,
+        )?;
+        store.review(&view.checkpoint.id, false, "local", 2)?;
+        store.link_commit(
+            &view.checkpoint.id,
+            CheckpointCommit {
+                commit_sha: "cccccccccccccccccccccccccccccccccccccccc".into(),
+                repo: None,
+                confidence: "low".into(),
+                confidence_reason: Some("test".into()),
+                trailer_key: None,
+                review_status: "proposed".into(),
+            },
+            3,
+        )?;
+        assert!(store.show(&view.checkpoint.id)?.commits.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn redact_mcp_strips_local_validation_paths() {
+        let view = CheckpointView {
+            checkpoint: WorkCheckpoint {
+                id: "wc".into(),
+                project: "/tmp/project".into(),
+                work_item_id: None,
+                intent: "x".into(),
+                branch: None,
+                review_status: "proposed".into(),
+                created_at: 1,
+                updated_at: 1,
+                source: "native".into(),
+                external_id: None,
+                cwd: Some("/tmp/project".into()),
+            },
+            slices: vec![],
+            changes: vec![],
+            validations: vec![CheckpointValidation {
+                kind: "test".into(),
+                command: Some("/tmp/project/scripts/run.sh".into()),
+                check_identity: None,
+                status: "passed".into(),
+                target_paths: vec![],
+                recorded_at: Some(1),
+                evidence_ref: Some("/home/dev/project/out.txt".into()),
+            }],
+            commits: vec![],
+            pull_requests: vec![],
+            audit: vec![],
+        };
+        let redacted = redact_mcp(view);
+        assert_eq!(
+            redacted.validations[0].command.as_deref(),
+            Some("redacted_local_path")
+        );
+        assert_eq!(
+            redacted.validations[0].evidence_ref.as_deref(),
+            Some("redacted_local_path")
+        );
+    }
+
+    #[test]
+    fn candidates_include_checkpoints_beyond_list_limit() -> Result<()> {
+        let db = open_in_memory()?;
+        let store = CheckpointStore::new(&db, "/tmp/project")?;
+        for index in 0..101 {
+            store.create(
+                CheckpointDraft {
+                    intent: format!("episode {index}"),
+                    source: "native".into(),
+                    ..CheckpointDraft::default()
+                },
+                "local",
+                index,
+            )?;
+        }
+        assert_eq!(store.list(100)?.len(), 100);
+        assert_eq!(store.candidates()?.len(), 101);
         Ok(())
     }
 

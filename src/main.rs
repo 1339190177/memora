@@ -439,6 +439,10 @@ enum CheckpointCmd {
         files: Vec<String>,
         #[arg(long)]
         prompt: Option<String>,
+        #[arg(long)]
+        started: Option<i64>,
+        #[arg(long)]
+        ended: Option<i64>,
     },
     /// Correlate recent commits with checkpoints and imported sessions.
     Correlate {
@@ -997,6 +1001,8 @@ fn main() -> Result<()> {
                 validations,
                 files,
                 prompt,
+                started,
+                ended,
             } => output(service.checkpoint_create(
                 memora::runtime::CheckpointCreate {
                     intent,
@@ -1007,6 +1013,8 @@ fn main() -> Result<()> {
                     validations,
                     files,
                     prompt,
+                    started_at: started,
+                    ended_at: ended,
                     ..Default::default()
                 },
                 "local",
