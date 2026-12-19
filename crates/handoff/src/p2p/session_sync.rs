@@ -196,6 +196,7 @@ pub struct SessionHost {
     endpoint: Endpoint,
     router: Router,
     persist_path: Option<PathBuf>,
+    persist_lock: Arc<Mutex<()>>,
 }
 
 impl SessionHost {
@@ -219,18 +220,19 @@ impl SessionHost {
     }
 
     pub fn persist(&self) -> Result<()> {
-        if let Some(path) = self.persist_path.as_deref() {
-            self.coordinator.persist_to(path, &self.passphrase)?;
-        }
-        Ok(())
+        let Some(path) = self.persist_path.as_deref() else {
+            return Ok(());
+        };
+        let _guard = self.persist_lock.lock().expect("persist");
+        self.coordinator.persist_to(path, &self.passphrase)
     }
 
     pub async fn shutdown(self) -> Result<()> {
-        self.persist()?;
         self.router
             .shutdown()
             .await
             .map_err(|error| anyhow::anyhow!("router shutdown: {error}"))?;
+        self.persist()?;
         close_endpoint(&self.endpoint).await;
         Ok(())
     }
@@ -272,6 +274,7 @@ pub async fn serve_session_with_options(
     })
     .await?;
     let persist_path = options.state_file.clone();
+    let persist_lock = Arc::new(Mutex::new(()));
     if let Some(path) = persist_path.as_deref() {
         coordinator.persist_to(path, &passphrase)?;
     }
@@ -282,7 +285,7 @@ pub async fn serve_session_with_options(
                 coordinator: coordinator.clone(),
                 auth: Arc::new(AuthGate::new(passphrase.clone())),
                 persist_path: persist_path.clone(),
-                persist_lock: Arc::new(Mutex::new(())),
+                persist_lock: persist_lock.clone(),
             },
         )
         .spawn();
@@ -292,6 +295,7 @@ pub async fn serve_session_with_options(
         endpoint,
         router,
         persist_path,
+        persist_lock,
     })
 }
 

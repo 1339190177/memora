@@ -562,6 +562,13 @@ impl SessionCoordinator {
         Ok((Self::restore(key, persisted)?, passphrase))
     }
 
+    pub fn has_session(&self, session_id: &str) -> bool {
+        self.sessions
+            .lock()
+            .expect("sessions")
+            .contains_key(session_id)
+    }
+
     pub fn lease(&self, session_id: &str) -> Result<LeaseSnapshot> {
         let sessions = self.sessions.lock().expect("sessions");
         let log = sessions.get(session_id).context("session not found")?;

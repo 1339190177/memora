@@ -433,7 +433,13 @@ async fn run_session(action: SessionCmd) -> Result<()> {
             after_seq,
         } => {
             let mut client = connect_peer(&peer).await?;
-            let events = client.sync(&session_id, after_seq).await?;
+            // Fresh CLI processes start with an empty replica, so catch up from
+            // seq 0 before honoring a nonzero --after-seq cursor.
+            let events = client.sync(&session_id, 0).await?;
+            let events: Vec<_> = events
+                .into_iter()
+                .filter(|event| event.seq > after_seq)
+                .collect();
             print_json_or_pretty(&events, peer.json)?;
             client.shutdown().await
         }
@@ -559,7 +565,9 @@ async fn session_serve(
         },
     )
     .await?;
-    if let Some(session_id) = session_id {
+    if let Some(session_id) = session_id
+        && !host.coordinator.has_session(&session_id)
+    {
         let author = memora::handoff::p2p::PeerIdentity::new(
             host.coordinator.coordinator_id(),
             agent_label,

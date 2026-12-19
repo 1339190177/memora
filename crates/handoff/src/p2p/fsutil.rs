@@ -3,6 +3,7 @@ use iroh::SecretKey;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::ids::{self, hex_decode, hex_encode};
 
@@ -97,8 +98,14 @@ pub fn reject_symlink(path: &Path) -> Result<()> {
 }
 
 fn temp_path(path: &Path) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(format!(".{}.tmp", ids::unix_now()));
+    tmp.push(format!(
+        ".{}.{}.{}.tmp",
+        ids::unix_now(),
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     PathBuf::from(tmp)
 }
 

@@ -152,6 +152,20 @@ fn session_serve_and_peer_commands_work_offline() {
         "{}",
         String::from_utf8_lossy(&synced.stderr)
     );
+    let delta = peer(&["sync", "--session-id", "sess_cli_live", "--after-seq", "1"]);
+    assert!(
+        delta.status.success(),
+        "{}",
+        String::from_utf8_lossy(&delta.stderr)
+    );
+    let delta_events: serde_json::Value = serde_json::from_slice(&delta.stdout).unwrap();
+    assert!(
+        delta_events
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|event| { event["seq"].as_u64().unwrap() > 1 })
+    );
     let completed = peer(&["complete", "--session-id", "sess_cli_live"]);
     assert!(
         completed.status.success(),
@@ -171,6 +185,34 @@ fn session_serve_and_peer_commands_work_offline() {
     }
     let _ = ticket;
     stop_child(&mut child);
+
+    let restarted_ticket = home.path().join("session-restart.ticket");
+    let mut restarted = Command::new(&bin)
+        .env("HOME", home.path())
+        .args([
+            "handoff",
+            "p2p",
+            "session",
+            "serve",
+            "--offline",
+            "--json",
+            "--passphrase",
+            "cli-session-passphrase",
+            "--ticket-out",
+            restarted_ticket.to_str().unwrap(),
+            "--state-file",
+            state_path.to_str().unwrap(),
+            "--identity",
+            identity.to_str().unwrap(),
+            "--session-id",
+            "sess_cli_live",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_file(&restarted_ticket, Duration::from_secs(10));
+    stop_child(&mut restarted);
 }
 
 fn wait_for_file(path: &Path, timeout: Duration) {
