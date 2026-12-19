@@ -1,4 +1,4 @@
-//! Bounded syntax evidence, in source order. This records co-occurrence,
+//! Bounded syntax evidence, with source positions. This records co-occurrence,
 //! not control-flow reachability. Never copy comments or literal payloads.
 use super::{Symbol, identifier_token, text};
 
@@ -63,7 +63,8 @@ impl Symbol {
             }
         }
         if !names.is_empty() {
-            let entry = format!("{} {event}{names}\n", node.start_position().row + 1);
+            let pos = node.start_position();
+            let entry = format!("{}:{} {event}{names}\n", pos.row + 1, pos.column + 1);
             if self.behavior.len() + entry.len() <= 1024 {
                 self.behavior.push_str(&entry);
             }

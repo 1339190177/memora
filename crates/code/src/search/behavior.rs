@@ -129,24 +129,30 @@ impl Request {
     }
 
     fn strength(&self, summary: &str) -> usize {
-        // The index walk uses a stack. Reconstruct line order only for
-        // candidates under consideration, keeping same-line events together.
+        // Stack traversal reverses siblings. Use both coordinates and skip
+        // old line-only records until the parser fingerprint refreshes them.
         let mut events = summary
             .lines()
             .filter_map(|event| {
-                let (line, event) = event.split_once(' ')?;
+                let (pos, event) = event.split_once(' ')?;
+                let (line, column) = pos.split_once(':')?;
                 let (kind, names) = event.split_once(' ')?;
-                Some((line.parse::<usize>().ok()?, kind, names))
+                Some((
+                    line.parse::<usize>().ok()?,
+                    column.parse::<usize>().ok()?,
+                    kind,
+                    names,
+                ))
             })
             .collect::<Vec<_>>();
-        events.sort_by_key(|&(line, kind, _)| (line, kind != "guard"));
+        events.sort_by_key(|&(line, column, kind, _)| (line, column, kind != "guard"));
         let mut guard = None;
         let mut failure = 0;
         let mut calls = HashSet::new();
         let mut matched_calls = 0;
         let mut written = false;
 
-        for (line, kind, names) in events {
+        for (line, _, kind, names) in events {
             // A list of variables in separate conditions is not a joint guard.
             if self.validation
                 && !self.identifiers.is_empty()
@@ -304,6 +310,30 @@ mod tests {
     use crate::digest;
 
     #[test]
+    fn same_line_calls_follow_source_order_in_both_walkers() {
+        let request = Request::parse("Where does the client read, decode and persist it?").unwrap();
+        for (path, signature) in [
+            ("task.rs", "fn run()"),
+            ("task.ts", "function run()"),
+            ("task.go", "package main\nfunc run()"),
+        ] {
+            for (calls, expected) in [
+                ("read(); decode(); store();", 3),
+                ("store(); decode(); read();", 0),
+            ] {
+                let src = format!("{signature} {{ {calls} }}");
+                let (symbols, _, _) = crate::parse::extract_path(Path::new(path), &src).unwrap();
+                let summary = &symbols.iter().find(|s| s.name == "run").unwrap().behavior;
+                assert_eq!(
+                    request.strength(summary),
+                    expected,
+                    "{path}: {calls} {summary}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn require_multiple_clues_and_ordered_evidence() {
         assert!(
             Request::parse("Merge adjacent strings.\nThe implementation checks each index.")
@@ -313,39 +343,42 @@ mod tests {
         let check =
             Request::parse("Where is the tenant revision check that throws an exception?").unwrap();
         assert_eq!(
-            check.strength("12 throw Conflict\n11 guard tenant revision\n"),
+            check.strength("12:1 throw Conflict\n11:1 guard tenant revision\n"),
             4
         );
         assert_eq!(
-            check.strength("10 throw Conflict\n11 guard tenant revision\n"),
+            check.strength("10:1 throw Conflict\n11:1 guard tenant revision\n"),
             0
         );
         assert_eq!(
-            check.strength("11 guard tenant revision\n40 throw Conflict\n"),
+            check.strength("11:1 guard tenant revision\n40:1 throw Conflict\n"),
             0
         );
         let multiple = Request::parse("Where are userId and tenantId validated?").unwrap();
         assert_eq!(
-            multiple.strength("1 guard userId\n2 guard tenantId\n3 throw Invalid\n"),
+            multiple.strength("1:1 guard userId\n2:1 guard tenantId\n3:1 throw Invalid\n"),
             0
         );
-        assert_eq!(multiple.strength("1 guard userId\n2 throw Invalid\n"), 0);
         assert_eq!(
-            multiple.strength("1 guard userId tenantId\n2 throw Invalid\n"),
+            multiple.strength("1:1 guard userId\n2:1 throw Invalid\n"),
+            0
+        );
+        assert_eq!(
+            multiple.strength("1:1 guard userId tenantId\n2:1 throw Invalid\n"),
             6
         );
         let write =
             Request::parse("Where does the client read a stream, decode and persist it?").unwrap();
         assert_eq!(
-            write.strength("5 call store\n2 call stream read\n3 call decode\n"),
+            write.strength("5:1 call store\n2:1 call stream read\n3:1 call decode\n"),
             3
         );
         assert_eq!(
-            write.strength("1 call store\n2 call stream read\n3 call decode\n"),
+            write.strength("1:1 call store\n2:1 call stream read\n3:1 call decode\n"),
             0
         );
         assert_eq!(
-            write.strength("1 call decode\n2 call decode\n3 call store\n"),
+            write.strength("1:1 call decode\n2:1 call decode\n3:1 call store\n"),
             0
         );
     }
@@ -359,8 +392,8 @@ mod tests {
         db.execute_batch(include_str!("../schema.sql"))?;
         let files = [
             ("definition.ts", ""),
-            ("test/input.ts", "2 guard accountId"),
-            ("logic.ts", "2 guard accountId"),
+            ("test/input.ts", "2:1 guard accountId"),
+            ("logic.ts", "2:1 guard accountId"),
         ];
         for (i, (path, summary)) in files.iter().enumerate() {
             std::fs::create_dir_all(root.join(path).parent().unwrap())?;

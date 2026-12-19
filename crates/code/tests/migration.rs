@@ -83,7 +83,7 @@ fn behavior_is_scoped_to_the_function_and_follows_refresh() -> Result<()> {
     assert!(!initial.contains("suspended") && !initial.contains("private"));
     fs::write(&file, "function check(user: User) { notify(user); }")?;
     index.refresh()?;
-    assert_eq!(summary()?, "1 call notify\n");
+    assert_eq!(summary()?, "1:30 call notify\n");
     fs::write(&file, original)?;
     index.refresh()?;
     assert_eq!(summary()?, initial);
