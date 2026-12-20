@@ -11,11 +11,13 @@ from time import perf_counter_ns
 
 
 @contextmanager
-def client(binary, mode, window=None, *, grants=()):
+def client(binary, mode, window=None, *, grants=(), pins=()):
     with tempfile.TemporaryDirectory() as root:
         cmd = [binary, "--project", root, "--db", str(Path(root) / "db"), "mcp"]
         if mode == "code":
             cmd.append("--code")
+        for name in pins:
+            cmd.extend(["--pin-tool", name])
         for name in grants:
             cmd.extend(["--allow-tool-call", name])
         if window is not None:

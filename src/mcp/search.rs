@@ -151,7 +151,10 @@ struct Intent<'a> {
 impl<'a> Intent<'a> {
     fn parse(query: &'a str, phrases: &'a [String]) -> Self {
         let mut terms: BTreeSet<_> = query
-            .split(|c: char| !c.is_ascii())
+            // Treat snake_case identifiers as arguments. Splitting parse_index
+            // into action words would boost code.health on symbol queries.
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|term| !term.contains('_') || *term == "session_handoff")
             .flat_map(words)
             .collect();
         if !query.is_ascii() {
@@ -222,29 +225,18 @@ impl<'a> Intent<'a> {
             // "Create a checkpoint for PR 7" is a local operation. "Open PR"
             // can also be an adjective in "find checkpoints for open PRs".
             let local = self.any(&["checkpoint", "检查点"]);
-            let mutation = words(action).any(|w| matches!(w, "merge" | "close"))
-                || action.replace("合并请求", "").contains("合并");
-            let create = words(action).any(|w| matches!(w, "open" | "create"))
+            let mutation =
+                self.any(&["merge", "close"]) || action.replace("合并请求", "").contains("合并");
+            let create = self.any(&["open", "create"])
                 || ["创建", "新建", "发起"].iter().any(|w| action.contains(w));
             if mutation || (create && !local) {
                 return true;
             }
         }
-        words(action).any(|w| {
-            matches!(
-                w,
-                "approve"
-                    | "revoke"
-                    | "delete"
-                    | "erase"
-                    | "remove"
-                    | "scan"
-                    | "push"
-                    | "deploy"
-                    | "rename"
-                    | "send"
-            )
-        }) || (!action.contains("已批准") && action.contains("批准"))
+        self.any(&[
+            "approve", "revoke", "delete", "erase", "remove", "scan", "push", "deploy", "rename",
+            "send",
+        ]) || (!action.contains("已批准") && action.contains("批准"))
             || [
                 "删除",
                 "清空",
@@ -534,6 +526,24 @@ mod tests {
             restricted.search("列出已批准的记忆").names[0],
             "memory.list"
         );
+    }
+
+    #[test]
+    fn symbol_names_do_not_override_the_requested_operation() {
+        let enabled = index(true);
+        for (query, expected) in [
+            ("解释函数 parse_index。", "code.explain"),
+            ("查看函数 parse_index 的语义变更历史。", "code.history"),
+            ("Explain function `delete_memory`", "code.explain"),
+            ("code index coverage", "code.health"),
+            ("session_handoff.get", "session_handoff.get"),
+        ] {
+            assert_eq!(
+                enabled.search(query).names.first().copied(),
+                Some(expected),
+                "{query}"
+            );
+        }
     }
 
     #[test]

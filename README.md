@@ -142,13 +142,17 @@ Configure one stdio server per project. Use an absolute project path and give ea
 }
 ```
 
-Each new session lists three core tools plus `tool.search`. The default set is `memory.search`, `memory.recall` and `memory.store`. With `--code` the core set becomes `code.search`, `code.context` and `code.read`.
+By default each new session lists three core tools plus `tool.search`. The default set is `memory.search`, `memory.recall` and `memory.store`. With `--code` the core set becomes `code.search`, `code.context` and `code.read`.
 
 Call `tool.search` with `{"query":"handoff."}`, an exact name or English/Chinese keywords. A namespace prefix returns up to eight definitions per page. Natural-language queries return up to three, with optional `more_names` hints. Search a hint by exact name to load its schema. Pass `next_offset` as `offset` for more. By default, discovered tools stay listed for this connection. Changes to the visible set trigger `notifications/tools/list_changed`.
 
-For long sessions, `memora mcp --tool-window 8` keeps the four core tools and up to eight additional tools in `tools/list`. A successful call helps a listed tool stay visible. This preference fades as new tools are discovered. The minimum window is eight so a full page fits. Search an older tool by exact name to list it again. Enabled tools remain directly callable by name. Discovery never enables code access. Use the window with clients that refresh their list on notifications.
+If a client caches its initial list, pin frequently used tools by exact name. For example, `memora mcp --code --pin-tool code.def --pin-tool code.impact` starts with six tools. Pins stay visible outside the discovery window. Duplicate names count once. Unknown or disabled names fail at startup. Pinning only changes visibility. Calling a pinned tool through `tool.search` still requires both an explicit grant and a search on that connection.
 
-For clients that cache the initial list, grant individual reads at startup. For example, run `memora --project /path/to/project mcp --code --allow-tool-call code.def`. Send both requests to `tool.search` on the same connection.
+If the host knows the task before the first model request, it can call `tool.search` with a short task query and then fetch `tools/list` on the same connection. This lets the model start with relevant tools without permanently pinning a whole group.
+
+For long sessions, `memora mcp --tool-window 8` keeps the four core tools, any pins and up to eight discovered tools in `tools/list`. A successful call helps a listed tool stay visible. This preference fades as new tools are discovered. The minimum window is eight so a full page fits. Search an older tool by exact name to list it again. Enabled tools remain directly callable by name. Discovery never enables code access. Use the window with clients that refresh their list on notifications.
+
+To delegate a read through `tool.search`, grant it at startup. For example, run `memora --project /path/to/project mcp --code --allow-tool-call code.def`. Send both requests to `tool.search` on the same connection.
 
 1. Send `{"query":"code.def"}` and check that `callable` includes `code.def`.
 2. Send `{"call":"code.def","arguments":{"symbol":"OrderFactory"}}` to get the direct handler's result. Repeat reads while the tool remains listed on this connection. If the window evicts it, search again before using `call`.

@@ -422,10 +422,13 @@ enum Command {
     Mcp {
         #[arg(long, default_value = "mcp")]
         agent: String,
-        /// Limit recently discovered tools in tools/list beyond the four core tools
+        /// Limit recently discovered tools in tools/list beyond core and pinned tools
         /// (minimum 8, default unlimited). Does not change call permissions.
         #[arg(long)]
         tool_window: Option<usize>,
+        /// Keep an enabled tool visible from startup, outside the window. Repeat for more tools.
+        #[arg(long, value_name = "NAME")]
+        pin_tool: Vec<String>,
         /// Allow tool.search to invoke one read without a separate client approval.
         /// Repeat for memory.list or, with --code, code.def, code.explain, code.neighbors, code.impact.
         #[arg(long, value_name = "NAME")]
@@ -1459,8 +1462,19 @@ fn main() -> Result<()> {
             session,
             code,
             tool_window,
+            pin_tool,
             allow_tool_call,
-        } => mcp::serve_with_options(service, agent, code, session, tool_window, allow_tool_call),
+        } => mcp::serve_with_catalog(
+            service,
+            agent,
+            code,
+            session,
+            mcp::ToolOptions {
+                tool_window,
+                grants: allow_tool_call,
+                pins: pin_tool,
+            },
+        ),
         Command::Knowledge { command } => match command {
             KnowledgeCmd::Discover {
                 scope,
