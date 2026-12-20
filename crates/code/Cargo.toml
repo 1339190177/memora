@@ -56,11 +56,15 @@ tree-sitter-haskell = "0.24"
 tree-sitter-elixir = "0.3.5"
 tree-sitter-erlang = "0.23.0"
 tree-sitter-ocaml = "0.26"
+tree-sitter-julia = "0.23.1"
+tree-sitter-fsharp = "0.3.13"
 tree-sitter-sequel = "0.3"
 tree-sitter-graphql = "0.3"
+dekobon-tree-sitter-groovy = "0.9"
 tree-sitter-hcl = "1.1"
 tree-sitter-yaml = "0.7"
 tree-sitter-proto = "0.6"
+ts-parser-perl = "2.1.4"
 # crates.io `tree-sitter-cobol` 0.1.0 is a stub binary with no grammar library.
 # arborium-cobol packages the zharinov COBOL grammar at ABI 15, which loads
 # under tree-sitter 0.25.

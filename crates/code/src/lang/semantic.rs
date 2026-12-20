@@ -247,6 +247,8 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::R
         | Family::Elixir
         | Family::Erlang
+        | Family::Julia
+        | Family::FSharp
         | Family::Swift
         | Family::Scala
         | Family::Dart
@@ -254,7 +256,9 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Objc
         | Family::Haskell
         | Family::Cue
-        | Family::Ocaml => false,
+        | Family::Ocaml
+        | Family::Perl
+        | Family::Groovy => false,
     };
     if !interesting {
         return;

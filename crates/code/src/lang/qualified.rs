@@ -1,5 +1,5 @@
 //! Qualified symbol lookup shared by the working and revision graphs.
-use super::{Family, beam, csharp, dart, scala, swift, zig};
+use super::{Family, beam, csharp, dart, julia, perl, scala, swift, zig};
 use crate::imports::Import;
 use std::{
     collections::HashMap,
@@ -20,6 +20,9 @@ pub(crate) fn supports(family: Family) -> bool {
             | Family::Elixir
             | Family::Erlang
             | Family::Ocaml
+            | Family::Perl
+            | Family::Julia
+            | Family::FSharp
             | Family::Swift
             | Family::Scala
             | Family::Dart
@@ -111,6 +114,12 @@ impl<T: Copy> Index<T> {
                 .add(scope.family, scope.file, kind, qualified, signature, target);
             return;
         }
+        if scope.family == Family::Julia && kind == "function" {
+            if let Some(qualified) = julia::method_key(qualified) {
+                self.insert(key(scope, false, qualified), Some(target));
+            }
+            return;
+        }
         let constructor;
         let qualified = if kind == "constructor" && scope.family == Family::Dart {
             constructor = dart::constructor_key(qualified);
@@ -124,7 +133,7 @@ impl<T: Copy> Index<T> {
             // A property can shadow a function, even from an extension in another file.
             "field" if scope.family == Family::Swift => (false, None),
             "field" | "property" | "variable" if scope.family == Family::Dart => (false, None),
-            "variable" if scope.family == Family::Ocaml => (false, None),
+            "variable" if matches!(scope.family, Family::Ocaml | Family::FSharp) => (false, None),
             _ => return,
         };
         if scope.family == Family::Zig && zig::is_public(signature) {
@@ -167,6 +176,7 @@ impl<T: Copy> Index<T> {
         let lookup =
             |qualified: &str, is_type| self.symbols.get(&key(scope, is_type, qualified)).copied();
         match scope.family {
+            Family::Julia => lookup(&in_scope(receiver, name), is_type).flatten(),
             Family::CSharp => csharp::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Php => {
                 if receiver == "*" {
@@ -200,8 +210,21 @@ impl<T: Copy> Index<T> {
                 })
                 .flatten()
             }
+            Family::Perl if !is_type => {
+                perl::resolve_call(receiver, name, |qualified| lookup(qualified, false))
+            }
             Family::Swift => swift::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Scala => scala::resolve_target(caller, receiver, name, is_type, lookup),
+            Family::FSharp => {
+                if let Some(absolute) = receiver.strip_prefix("::") {
+                    return lookup(&in_scope(absolute, name), is_type).flatten();
+                }
+                let caller_scope = caller.rsplit_once("::").map_or("", |(owner, _)| owner);
+                lookup_lexical(caller_scope, &in_scope(receiver, name), |path| {
+                    lookup(path, is_type)
+                })
+                .flatten()
+            }
             Family::Zig => zig::resolve_target(
                 scope.path,
                 caller,
@@ -257,7 +280,9 @@ fn key(scope: Scope<'_>, is_type: bool, qualified: &str) -> Key {
             | Family::ClojureScript
             | Family::R
             | Family::Haskell
-            | Family::Ocaml => Visibility::File(scope.file),
+            | Family::Ocaml
+            | Family::Julia
+            | Family::FSharp => Visibility::File(scope.file),
             Family::Swift => {
                 Visibility::SwiftTarget(swift::target_directory(scope.path).to_owned())
             }

@@ -8,7 +8,7 @@ use std::{
 };
 
 pub(crate) fn supports(family: Family) -> bool {
-    matches!(family, Family::Java | Family::Kotlin)
+    matches!(family, Family::Java | Family::Kotlin | Family::Groovy)
 }
 
 pub(crate) fn typed(inference: Option<&str>) -> bool {
