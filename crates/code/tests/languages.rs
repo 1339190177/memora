@@ -396,6 +396,134 @@ class Ledger {
 }
 
 #[test]
+fn shell_links_literal_calls_and_sources_in_working_and_committed_snapshots() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    use serde_json::Value;
+
+    let (tmp, db) = project(&[
+        (
+            "scripts/common.sh",
+            r#"#!/usr/bin/env bash
+ledger_add() {
+    local amount="$1"
+    echo $((amount + 1))
+}
+ledger_double() {
+    ledger_add "$1"
+}
+colliding() { echo common; }
+"#,
+        ),
+        ("scripts/duplicate.sh", "colliding() { echo duplicate; }\n"),
+        (
+            ".zshrc",
+            r#"source "./scripts/common.sh"
+. ./scripts/duplicate.sh
+autoload -Uz unrelated
+alias wrapped='command echo'
+
+function local_shell() {
+    local -a amounts=(1 2)
+    print $amounts[1]
+}
+function wrapped() { print wrapped; }
+function run_shell() {
+    local_shell
+    ledger_double 2
+    colliding
+    wrapped
+    command ledger_add 3
+    unrelated
+    "$runtime_command"
+}
+function quoted_call() {
+    'wrapped'
+}
+"#,
+        ),
+        ("unrelated.zsh", "unrelated() { print unrelated; }\n"),
+        (
+            "nested/run.zsh",
+            r#"source ./lib.sh
+run_ambiguous() { ambig; }
+"#,
+        ),
+        ("lib.sh", "ambig() { echo root; }\n"),
+        ("nested/lib.sh", "ambig() { echo nested; }\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let bash_add = "compound-v1:scripts/common.sh:function:ledger_add";
+    let bash_double = "compound-v1:scripts/common.sh:function:ledger_double";
+    let zsh_local = "compound-v1:.zshrc:function:local_shell";
+    let zsh_wrapper = "compound-v1:.zshrc:function:wrapped";
+    let zsh_run = "compound-v1:.zshrc:function:run_shell";
+    let zsh_quoted = "compound-v1:.zshrc:function:quoted_call";
+    let zsh_ambiguous = "compound-v1:nested/run.zsh:function:run_ambiguous";
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            let has_edge = |kind: &str, from: &str, to: &str| {
+                rows.iter()
+                    .any(|row| row["type"] == kind && row["from_id"] == from && row["to_id"] == to)
+            };
+            assert!(
+                rows.iter()
+                    .any(|row| row["id"] == bash_add && row["language"] == "bash")
+            );
+            assert!(
+                rows.iter()
+                    .any(|row| row["id"] == zsh_run && row["language"] == "zsh")
+            );
+            let relations = profile != SyntaxOnly;
+            assert_eq!(
+                has_edge("CALLS", bash_double, bash_add),
+                relations,
+                "{snapshot}"
+            );
+            assert_eq!(
+                has_edge("CALLS", zsh_run, zsh_local),
+                relations,
+                "{snapshot}"
+            );
+            assert_eq!(
+                has_edge("CALLS", zsh_run, bash_double),
+                relations,
+                "{snapshot}"
+            );
+            assert_eq!(
+                has_edge("CALLS", zsh_quoted, zsh_wrapper),
+                relations,
+                "{snapshot}"
+            );
+            assert_eq!(
+                has_edge("IMPORTS", "file:.zshrc", "file:scripts/common.sh"),
+                relations,
+                "{snapshot}"
+            );
+            assert!(
+                !rows.iter().any(|row| {
+                    row["type"] == "CALLS"
+                        && (row["from_id"] == zsh_ambiguous
+                            || row["from_id"] == zsh_run
+                                && row["to_id"] != zsh_local
+                                && row["to_id"] != bash_double)
+                }),
+                "{snapshot}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn kotlin_indexes_symbols_imports_types_and_diff() -> Result<()> {
     let (tmp, db) = project(&[
         (

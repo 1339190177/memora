@@ -1,6 +1,6 @@
 //! Resolve direct calls within one project. Preserve ambiguous sites without
 //! traversing them. Re-link unchanged callers when definitions change.
-use crate::lang::{Family, qualified};
+use crate::lang::{Family, qualified, shell};
 use crate::resolve::{Lookup, Resolver};
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -199,6 +199,7 @@ pub(crate) fn link_scope(
 ) -> Result<usize> {
     let resolver = Resolver::load(db, project, paths)?;
     let mut lexical = qualified::Index::default();
+    let mut shell_functions = shell::Functions::default();
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
     let mut methods: HashMap<(u8, String, String), Vec<usize>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
@@ -212,6 +213,12 @@ pub(crate) fn link_scope(
         let name: String = r.get(2)?;
         let kind = r.get_ref(5)?.as_str()?;
         let id = r.get(0)?;
+        if Family::shell(Path::new(&path)).is_some() {
+            if kind == "function" {
+                shell_functions.add(file, &name, &qualified, id);
+            }
+            continue;
+        }
         if let Some(family) =
             Family::of(Path::new(&path)).filter(|family| qualified::supports(*family))
         {
@@ -315,15 +322,40 @@ pub(crate) fn link_scope(
         let name = r.get_ref(4)?.as_str()?;
         let inference = r.get_ref(11)?.as_str_or_null()?;
         let inferred_type = r.get_ref(12)?.as_str_or_null()?;
-        if let Some(family) =
-            Family::of(Path::new(path)).filter(|family| qualified::supports(*family))
-        {
-            let target = lexical.resolve(family, &caller, &receiver, name, false);
-            let (basis, confidence) = match (target, relation_kind) {
-                (Some(_), Some("DATA_FLOWS")) => (Some("argument_flow"), Some(0.95)),
-                (Some(_), _) => (Some("qualified_name"), Some(0.95)),
-                (None, Some(_)) => (Some("unresolved"), Some(0.0)),
-                (None, None) => (None, None),
+        let path_ref = Path::new(path);
+        let scoped_target = if Family::shell(path_ref).is_some() {
+            Some(
+                shell_functions
+                    .resolve(file, name, resolver.shell_sources(file))
+                    .map(|(id, imported)| {
+                        (
+                            id,
+                            if imported {
+                                "explicit_import"
+                            } else {
+                                "local_scope"
+                            },
+                            0.95,
+                        )
+                    }),
+            )
+        } else {
+            Family::of(path_ref)
+                .filter(|family| qualified::supports(*family))
+                .map(|family| {
+                    lexical
+                        .resolve(family, &caller, &receiver, name, false)
+                        .map(|id| (id, "qualified_name", 0.95))
+                })
+        };
+        if let Some(scoped_target) = scoped_target {
+            let (target, basis, confidence) = match (scoped_target, relation_kind) {
+                (Some((id, _, confidence)), Some("DATA_FLOWS")) => {
+                    (Some(id), Some("argument_flow"), Some(confidence))
+                }
+                (Some((id, basis, confidence)), _) => (Some(id), Some(basis), Some(confidence)),
+                (None, Some(_)) => (None, Some("unresolved"), Some(0.0)),
+                (None, None) => (None, None, None),
             };
             if target != r.get(6)?
                 || basis != r.get_ref(7)?.as_str_or_null()?

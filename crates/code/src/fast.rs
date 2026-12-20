@@ -1,12 +1,12 @@
 //! Resolve only explicit call targets for fast graph exports.
 use crate::{
     RevRelation, RevSymbol, RevisionGraph,
-    lang::{Family, qualified},
+    lang::{Family, qualified, shell},
     provenance::Provenance,
     resolve::{Binding, Files, PathDeps, shallow_binding},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -50,6 +50,7 @@ fn insert<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, Option<V>>, key: K, v
 struct Imports<'a> {
     bindings: HashMap<&'a str, Option<Binding>>,
     targets: HashMap<(usize, &'a str), Option<FileId>>,
+    shell_sources: BTreeSet<FileId>,
 }
 
 fn test_file(path: &str) -> bool {
@@ -65,6 +66,7 @@ struct Index<'a> {
     package_defs: HashMap<Package<'a>, Definitions<'a>>,
     package_test_defs: HashMap<Package<'a>, Definitions<'a>>,
     lexical: qualified::Index<&'a RevSymbol>,
+    shell_functions: shell::Functions<&'a RevSymbol>,
     deps: PathDeps,
     callers: HashMap<&'a str, &'a RevSymbol>,
     resources: Candidates<'a>,
@@ -137,6 +139,12 @@ impl<'a> Index<'a> {
                         .as_ref()
                         .map(|b| b.file)
                         .filter(|&target| target != file);
+                    if item.original == shell::TOP_LEVEL_SOURCE
+                        && let Some(target) = target
+                        && Family::shell(Path::new(path)).is_some()
+                    {
+                        imports.shell_sources.insert(target);
+                    }
                     let slot = imports
                         .targets
                         .entry((item.line, &item.module))
@@ -167,6 +175,7 @@ impl<'a> Index<'a> {
             package_defs: HashMap::new(),
             package_test_defs: HashMap::new(),
             lexical: qualified::Index::default(),
+            shell_functions: shell::Functions::default(),
             callers: HashMap::new(),
             resources: HashMap::new(),
             local_resources: HashMap::new(),
@@ -175,6 +184,11 @@ impl<'a> Index<'a> {
             let file = index.file_ids[Path::new(&symbol.path)];
             index.callers.insert(&symbol.id, symbol);
             index.defs[file as usize].add(symbol);
+            if symbol.kind == "function" && Family::shell(Path::new(&symbol.path)).is_some() {
+                index
+                    .shell_functions
+                    .add(file, &symbol.name, &symbol.qualified, symbol);
+            }
             if let Some(family) =
                 Family::of(Path::new(&symbol.path)).filter(|family| qualified::supports(*family))
             {
@@ -217,6 +231,14 @@ impl<'a> Index<'a> {
         let name = edge.call_name.as_str();
         let receiver = edge.call_receiver.as_str();
         let construct = edge.kind == "CONSTRUCTS";
+        if Family::shell(path).is_some() {
+            let (target, imported) = self.shell_functions.resolve(
+                file as i64,
+                name,
+                self.imports[file].shell_sources.iter().copied(),
+            )?;
+            return Some((target, if imported { "import_resolved" } else { "exact" }));
+        }
         if let Some(family) = Family::of(path).filter(|family| qualified::supports(*family)) {
             let target =
                 self.lexical

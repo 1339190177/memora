@@ -13,6 +13,8 @@ impl Language {
                 "java" => Self::Java,
                 "csharp" => Self::CSharp,
                 "php" => Self::Php,
+                "bash" => Self::Bash,
+                "zsh" => Self::Zsh,
                 "kotlin" => Self::Kotlin,
                 "cpp" => Self::Cpp,
                 "rust" => Self::Rust,

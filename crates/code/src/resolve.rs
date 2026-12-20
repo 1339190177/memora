@@ -3,7 +3,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Component, Path, PathBuf},
 };
 
@@ -99,6 +99,7 @@ pub struct Resolver {
     files: Files,
     parents: HashMap<i64, i64>,
     bindings: HashMap<i64, HashMap<String, Option<Binding>>>,
+    shell_sources: HashMap<i64, BTreeSet<i64>>,
     crates: PathDeps,
 }
 
@@ -476,6 +477,16 @@ fn binding(
         file,
         original: "*".into(),
     };
+    if crate::lang::Family::shell(path).is_some() {
+        // A literal source path may be relative to the repository or the
+        // script's directory. Resolve only when the tracked candidate is unique.
+        let candidates: BTreeSet<_> = [Path::new(""), path.parent()?]
+            .into_iter()
+            .filter_map(|base| normalize(base, module))
+            .filter(|candidate| crate::lang::Family::shell(candidate).is_some())
+            .collect();
+        return one(files, candidates).map(module_binding);
+    }
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     let file = match extension.as_str() {
         "rs" => {
@@ -571,6 +582,7 @@ impl Resolver {
         let mut modules = HashMap::new();
         let mut parents = HashMap::new();
         let mut go = crate::go::Packages::load(db, project)?;
+        let mut shell_sources: HashMap<i64, BTreeSet<i64>> = HashMap::new();
         let mut bindings: HashMap<i64, HashMap<String, Option<Binding>>> = HashMap::new();
         let mut stmt = db.prepare(
             "SELECT i.rowid,i.file,f.path,i.local,i.module,i.original,i.target
@@ -600,6 +612,12 @@ impl Resolver {
                 )
             };
             let target = value.as_ref().map(|b| b.file).filter(|id| *id != file);
+            if original == crate::lang::shell::TOP_LEVEL_SOURCE
+                && let Some(target) = target
+                && crate::lang::Family::shell(Path::new(row.get_ref(2)?.as_str()?)).is_some()
+            {
+                shell_sources.entry(file).or_default().insert(target);
+            }
             if target != row.get(6)? {
                 updates.push((row.get::<_, i64>(0)?, target));
             }
@@ -645,9 +663,14 @@ impl Resolver {
             modules,
             files,
             bindings,
+            shell_sources,
             parents,
             crates: paths.clone(),
         })
+    }
+
+    pub(crate) fn shell_sources(&self, file: i64) -> impl Iterator<Item = i64> + '_ {
+        self.shell_sources.get(&file).into_iter().flatten().copied()
     }
 
     fn imported(&self, file: i64, name: &str) -> Option<&Binding> {

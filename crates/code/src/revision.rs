@@ -66,6 +66,9 @@ fn cache_grammar(path: &str) -> String {
     if let Some(kind) = crate::resources::cache_kind(Path::new(path)) {
         return kind.into();
     }
+    if crate::lang::Family::shell(Path::new(path)).is_some() {
+        return crate::identity::language(path).into();
+    }
     match Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())
