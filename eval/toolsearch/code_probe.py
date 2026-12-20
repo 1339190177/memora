@@ -14,6 +14,7 @@ from evidence import project
 from ground import Turn
 from focused import FocusedTurn
 from source_view import SourceTurn, without_attributions
+from select_evidence import select_search
 from staged import CORE, GRANTS, Staged
 from verify_citations import Evidence
 
@@ -50,6 +51,7 @@ def run(proc, args, question):
     focused = getattr(args, "focus_evidence", False)
     source_view = getattr(args, "source_view", False)
     isolate = getattr(args, "isolate_batch", False)
+    selective = getattr(args, "select_evidence", False)
     skipped = []
     turn_type = FocusedTurn if focused else Turn
     if source_view:
@@ -108,7 +110,13 @@ def run(proc, args, question):
                 calls.append(event)
                 if view:
                     text = view.observe(name, params, text, error)
-                    if args.citations:
+                    selected = None
+                    if selective and source_view and turn.projected and name == "code.search" and not error:
+                        selected = select_search(text, turn.roots)
+                    if selected is not None:
+                        text = selected
+                        event["selected"] = True
+                    elif args.citations:
                         text = cite(name, params, text, error)
                     elif args.compact_results == "all" or (
                         args.compact_results == "graph" and name == "tool.search"
@@ -137,11 +145,11 @@ def run(proc, args, question):
         record["review"] = evidence.review(record["answer"])
         if render:
             key = turn.key if focused else None
-            report = evidence.render(task, record["answer"], key)
+            report = evidence.render(task, record["answer"], key, prioritize=selective)
             if source_view and turn.projected:
                 record["original_behavior"] = report["behavior"]
                 prose = without_attributions(record["answer"], report["citations"])
-                report = evidence.render(task, prose, key)
+                report = evidence.render(task, prose, key, prioritize=selective)
             record["report"] = report
     return record
 
@@ -166,10 +174,14 @@ def main():
                         help="Focus host searches on named symbols and stop on complete short bodies")
     parser.add_argument("--source-view", action="store_true",
                         help="Present complete selected functions as continuous numbered source")
-    parser.add_argument("--isolate-batch", action="store_true",
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--select-evidence", action="store_true",
+                        help="Keep target and one-hop search evidence and prioritize requested outcomes")
+    policy.add_argument("--isolate-batch", action="store_true",
                         help="Cancel pending calls after projecting complete source")
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--report-tasks", action="store_true", help="Run the six additional report tasks")
+    suites.add_argument("--select", action="store_true", help="Run the selective evidence holdout")
     suites.add_argument("--batch", action="store_true", help="Run the batch holdout")
     suites.add_argument("--behavior", action="store_true", help="Run the behavior holdout")
     suites.add_argument("--sites", action="store_true", help="Run the cross-file and repeated-site holdout")
@@ -190,10 +202,12 @@ def main():
         parser.error("--focus-evidence requires --render-evidence")
     if args.source_view and not args.focus_evidence:
         parser.error("--source-view requires --focus-evidence")
+    if args.select_evidence and not args.source_view:
+        parser.error("--select-evidence requires --source-view")
     if args.isolate_batch and not args.source_view:
         parser.error("--isolate-batch requires --source-view")
     suite = "render" if args.report_tasks else next(
-        (k for k in ("transfer", "fresh", "audit", "holdout", "sites", "behavior", "batch") if getattr(args, k)), "questions")
+        (k for k in ("transfer", "fresh", "audit", "holdout", "sites", "behavior", "batch", "select") if getattr(args, k)), "questions")
     cases = Path(__file__).with_name(f"code-{suite}.tsv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as home:
         indexed = set()
