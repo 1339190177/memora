@@ -11,8 +11,9 @@ use memora_handoff::{
     HookInstallRequest, HookStatus, IntentCorrelationPacket, SessionCandidate, WorkCheckpoint,
     absolutize_path, commit_files, commit_message_has_user_content, correlate_commits,
     extract_paths, has_harness_session_trailer, hook_status, import_entire, import_entire_remote,
-    insert_harness_session_trailer, install_hooks, packet_from_views, parse_event_time, redact_mcp,
-    render_markdown, skip_commit_msg, skip_commit_source, trailer_line, uninstall_hooks,
+    insert_harness_session_trailer, install_hooks_with_publication, packet_from_views,
+    parse_event_time, redact_mcp, render_markdown, skip_commit_msg, skip_commit_source,
+    trailer_line, uninstall_hooks,
 };
 use rusqlite::params;
 use std::collections::BTreeMap;
@@ -203,13 +204,38 @@ impl MemoraService {
     }
 
     pub fn checkpoint_hook_install(&self, executable: &Path, db: &Path) -> Result<HookStatus> {
-        install_hooks(
+        self.checkpoint_hook_install_with_publication(executable, db, None)
+    }
+
+    pub fn checkpoint_hook_install_with_publication(
+        &self,
+        executable: &Path,
+        db: &Path,
+        remote: Option<&str>,
+    ) -> Result<HookStatus> {
+        install_hooks_with_publication(
             &self.project_path(),
             &HookInstallRequest {
                 executable: executable.to_path_buf(),
                 project: self.project_path(),
                 db: absolutize_path(db),
             },
+            remote,
+        )
+    }
+
+    pub fn checkpoint_publish_after_push(
+        &self,
+        remote: &str,
+        destination: &str,
+        input: &str,
+    ) -> Result<()> {
+        memora_handoff::publish_after_push(
+            &self.checkpoint_store()?,
+            &self.project_path(),
+            remote,
+            destination,
+            input,
         )
     }
 

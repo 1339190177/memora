@@ -8,13 +8,17 @@ use crate::git::{self, git, git_stdin, git_stdout};
 use crate::validate;
 use anyhow::{Context as _, Result, ensure};
 use serde::Serialize;
+use std::io::{Read as _, Seek as _};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 const REF_PREFIX: &str = "refs/memora/checkpoints/v1/";
 const PACKET_PATH: &str = "checkpoint.json";
 const PACKET_LIMIT: usize = 512 * 1024;
 const TRANSPORT_NAME: &str = "memora-checkpoint";
+const PUSH_OBSERVATION_LIMIT: Duration = Duration::from_secs(20);
+const BACKGROUND_GIT_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Serialize)]
 pub struct CheckpointPush {
@@ -35,6 +39,15 @@ pub struct CheckpointPull {
 pub fn push_checkpoint(
     store: &CheckpointStore<'_>,
     repo: &Path,
+    remote: &str,
+    id: &str,
+) -> Result<CheckpointPush> {
+    publish_checkpoint(store, &Transport::new(repo, remote, true)?, remote, id)
+}
+
+fn publish_checkpoint(
+    store: &CheckpointStore<'_>,
+    transport: &Transport<'_>,
     remote: &str,
     id: &str,
 ) -> Result<CheckpointPush> {
@@ -65,7 +78,6 @@ pub fn push_checkpoint(
         "checkpoint packet exceeds the size limit"
     );
 
-    let transport = Transport::new(repo, remote, true)?;
     let parent = transport.fetch(&reference)?;
     if let Some(parent) = &parent {
         let existing = read_packet(transport.path(), parent, &id)?;
@@ -94,22 +106,29 @@ pub fn push_checkpoint(
         "--force-with-lease={reference}:{}",
         parent.as_deref().unwrap_or("")
     );
-    let output = transport
-        .command()
-        .args([
+    let (status, _) = transport.run(
+        transport.command().args([
             "push",
             "--porcelain",
             &lease,
             "--",
             TRANSPORT_NAME,
             &refspec,
-        ])
-        .output()
-        .context("publish checkpoint")?;
+        ]),
+        "publish checkpoint",
+    )?;
+    if !status.success() && matches!(transport.list(&reference), Ok(Some(tip)) if tip == revision) {
+        // A parallel publisher produced the same revision before our lease was checked.
+        return Ok(CheckpointPush {
+            id,
+            reference,
+            revision,
+            published: false,
+        });
+    }
     ensure!(
-        output.status.success(),
-        "checkpoint push to configured remote {remote:?} failed with {}",
-        output.status
+        status.success(),
+        "checkpoint push to configured remote {remote:?} failed with {status}"
     );
     Ok(CheckpointPush {
         id,
@@ -117,6 +136,103 @@ pub fn push_checkpoint(
         revision,
         published: true,
     })
+}
+
+/// Wait for Git to publish the expected branch tips before sending the linked
+/// metadata. Dry runs and rejected updates leave the advertised refs unchanged.
+pub fn publish_after_push(
+    store: &CheckpointStore<'_>,
+    repo: &Path,
+    remote: &str,
+    destination: &str,
+    input: &str,
+) -> Result<()> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut transport = Transport::new(repo, remote, true)?;
+    ensure!(
+        transport.url == destination,
+        "push destination does not match the configured checkpoint remote"
+    );
+    let links = store.publishable_commit_links()?;
+    let mut pending = BTreeMap::new();
+    for line in input.lines() {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        let [_, local, reference, previous] = fields.as_slice() else {
+            anyhow::bail!("malformed Git pre-push input");
+        };
+        if !reference.starts_with("refs/heads/")
+            || local == previous
+            || local.bytes().all(|b| b == b'0')
+        {
+            continue;
+        }
+        validate::git_object_id(Some(local), "pushed commit")?;
+        validate::git_object_id(Some(previous), "previous commit")?;
+        ensure!(
+            matches!(local.len(), 40 | 64) && previous.len() == local.len(),
+            "expected full Git object ids"
+        );
+        git::git_ok(repo, &["check-ref-format", reference])?;
+        let mut ids = BTreeSet::new();
+        for (id, sha) in &links {
+            // A later push can also deliver an earlier checkpoint when its
+            // confirmed commit is still reachable through the pushed branch.
+            if git::resolve_commit(repo, sha)?.is_some() && git::is_ancestor(repo, sha, local)? {
+                ids.insert(id.as_str());
+            }
+        }
+        if !ids.is_empty() {
+            pending.insert(*reference, (*local, ids));
+        }
+    }
+
+    transport.command_timeout = Some(BACKGROUND_GIT_LIMIT);
+    let deadline = Instant::now() + PUSH_OBSERVATION_LIMIT;
+    let mut delivered = BTreeSet::new();
+    let mut failed = Vec::new();
+    while !pending.is_empty() && Instant::now() < deadline {
+        let mut command = transport.command();
+        command
+            .args(["ls-remote", "--refs", "--heads", "--", TRANSPORT_NAME])
+            .args(pending.keys());
+        let (status, stdout) = output_before(
+            &mut command,
+            deadline.min(Instant::now() + BACKGROUND_GIT_LIMIT),
+        )
+        .context("check pushed branch tips")?;
+        ensure!(
+            status.success(),
+            "check pushed branch tips failed with {status}"
+        );
+        for line in std::str::from_utf8(&stdout)?.lines() {
+            let Some((tip, reference)) = line.split_once('\t') else {
+                continue;
+            };
+            if let Some((expected, _)) = pending.get(reference)
+                && tip == *expected
+                && let Some((_, ids)) = pending.remove(reference)
+            {
+                for id in ids {
+                    if delivered.insert(id)
+                        && let Err(error) = publish_checkpoint(store, &transport, remote, id)
+                    {
+                        failed.push(format!("{id}: {error:#}"));
+                    }
+                }
+            }
+        }
+        if pending.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    ensure!(
+        failed.is_empty(),
+        "failed to publish checkpoints: {}",
+        failed.join(", ")
+    );
+    Ok(())
 }
 
 pub(crate) struct Publication<'a> {
@@ -180,13 +296,19 @@ struct Transport<'a> {
     repo: &'a Path,
     url: String,
     bare: tempfile::TempDir,
+    command_timeout: Option<Duration>,
 }
 
 impl<'a> Transport<'a> {
     fn new(repo: &'a Path, remote: &str, push: bool) -> Result<Self> {
         let url = git::checkpoint_remote_url(repo, remote, push)?;
         let bare = git::temporary_checkpoint_repo(repo)?;
-        Ok(Self { repo, url, bare })
+        Ok(Self {
+            repo,
+            url,
+            bare,
+            command_timeout: None,
+        })
     }
 
     fn path(&self) -> &Path {
@@ -203,31 +325,40 @@ impl<'a> Transport<'a> {
         command
     }
 
-    fn fetch(&self, reference: &str) -> Result<Option<String>> {
-        let listed = self
-            .command()
-            .args([
+    fn list(&self, reference: &str) -> Result<Option<String>> {
+        let (status, stdout) = self.run(
+            self.command().args([
                 "ls-remote",
                 "--exit-code",
                 "--refs",
                 "--",
                 TRANSPORT_NAME,
                 reference,
-            ])
-            .output()
-            .context("list checkpoint ref")?;
-        if listed.status.code() == Some(2) {
+            ]),
+            "list checkpoint ref",
+        )?;
+        if status.code() == Some(2) {
             return Ok(None);
         }
-        ensure!(
-            listed.status.success(),
-            "list checkpoint ref failed with {}",
-            listed.status
-        );
+        ensure!(status.success(), "list checkpoint ref failed with {status}");
+        let Some((object, _)) = std::str::from_utf8(&stdout)?
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, listed_ref)| *listed_ref == reference)
+        else {
+            return Ok(None);
+        };
+        validate::git_object_id(Some(object), "remote checkpoint revision")?;
+        Ok(Some(object.to_owned()))
+    }
+
+    fn fetch(&self, reference: &str) -> Result<Option<String>> {
+        if self.list(reference)?.is_none() {
+            return Ok(None);
+        }
         let refspec = format!("{reference}:{reference}");
-        let fetched = self
-            .command()
-            .args([
+        let (status, _) = self.run(
+            self.command().args([
                 "fetch",
                 "--no-tags",
                 "--no-write-fetch-head",
@@ -236,17 +367,50 @@ impl<'a> Transport<'a> {
                 "--",
                 TRANSPORT_NAME,
                 &refspec,
-            ])
-            .output()
-            .context("fetch checkpoint ref")?;
+            ]),
+            "fetch checkpoint ref",
+        )?;
         ensure!(
-            fetched.status.success(),
-            "fetch checkpoint ref failed with {}",
-            fetched.status
+            status.success(),
+            "fetch checkpoint ref failed with {status}"
         );
         let tip = git::resolve_commit(self.path(), reference)?
             .context("checkpoint ref must point to a commit")?;
         Ok(Some(tip))
+    }
+
+    fn run(&self, command: &mut Command, action: &str) -> Result<(ExitStatus, Vec<u8>)> {
+        if let Some(timeout) = self.command_timeout {
+            return output_before(command, Instant::now() + timeout)
+                .with_context(|| action.to_owned());
+        }
+        let output = command.output().with_context(|| action.to_owned())?;
+        Ok((output.status, output.stdout))
+    }
+}
+
+fn output_before(command: &mut Command, deadline: Instant) -> Result<(ExitStatus, Vec<u8>)> {
+    // A file lets the child emit output while we enforce the deadline.
+    let mut stdout = tempfile::tempfile()?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .spawn()?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            stdout.rewind()?;
+            let mut bytes = Vec::new();
+            stdout.read_to_end(&mut bytes)?;
+            return Ok((status, bytes));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("Git command timed out");
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(50)));
     }
 }
 

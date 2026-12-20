@@ -218,11 +218,14 @@ memora web
 | Pull checkpoint evidence for local review | `memora checkpoint pull <id> --remote origin` |
 | Print a commit trailer | `memora checkpoint trailer <id>` |
 | Install optional capture hooks | `memora checkpoint hook install` |
+| Publish reviewed checkpoints after pushes to a chosen remote | `memora checkpoint hook install --publish-remote origin` |
 | Export confirmed checkpoint evidence | `memora checkpoint export --format markdown` |
 | Propose summaries with a local model | `memora consolidate` |
 | Build the vector index | `memora embed` |
 
 Checkpoint push and pull use a dedicated Git ref per checkpoint. Publishing requires a confirmed checkpoint and includes its confirmed commit and PR links. The evidence packet omits prompts, transcripts, and local paths. Pull preserves the remote revision and creates a proposed local checkpoint for review. Pulling the same revision again leaves the local review intact.
+
+Automatic publication is opt-in. The hook waits in the background for the configured push URL to advertise the expected branch tip, then publishes confirmed local checkpoints linked to commits reachable from that tip. A later branch update can retry publication. Use `memora checkpoint push <id> --remote origin` to publish after a push with no branch updates or to retry directly. Background failures are written to `memora-checkpoint-push.log` in the resolved Git hooks directory. `memora checkpoint hook uninstall` removes the managed hook blocks.
 
 ## Code search
 
