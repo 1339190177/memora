@@ -439,6 +439,9 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         port: u16,
     },
+    /// Serve project-scoped ACP over stdio for IDEs and coding agents.
+    #[cfg(feature = "acp")]
+    Acp,
     /// Serve project-scoped MCP over stdio. No scan or approval tools.
     Mcp {
         #[arg(long, default_value = "mcp")]
@@ -1661,6 +1664,8 @@ fn main() -> Result<()> {
             service.consolidate_with_port(port, |i, n| eprintln!("Local inference {i}/{n}"))?,
         ),
         Command::Reindex => service.reindex(),
+        #[cfg(feature = "acp")]
+        Command::Acp => memora::runtime::serve_acp(service),
         Command::Mcp {
             agent,
             session,

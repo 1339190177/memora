@@ -101,10 +101,84 @@ def check(folder):
         server.wait(timeout=5)
 
 
+def rpc(proc, payload):
+    proc.stdin.write(json.dumps(payload) + "\n")
+    proc.stdin.flush()
+
+
+def read_until(proc, predicate, timeout=8):
+    deadline = time.monotonic() + timeout
+    messages = []
+    while time.monotonic() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            break
+        message = json.loads(line)
+        messages.append(message)
+        if predicate(message, messages):
+            return messages
+    raise AssertionError(messages)
+
+
+def check_server(folder):
+    project = folder / "demo"
+    project.mkdir()
+    (project / "AGENTS.md").write_text("Keep ACP sessions bound to one project")
+    cli = ["target/debug/memora", "--db", folder / "test.db",
+           "--home", folder, "--project", project]
+    subprocess.check_output([*cli, "scan"])
+    env = dict(os.environ, MEMORA_ACP_HOLD_MS="400")
+    server = subprocess.Popen([*cli, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, env=env)
+    try:
+        rpc(server, dict(jsonrpc="2.0", id=1, method="initialize",
+                         params=dict(protocolVersion=1, clientCapabilities={})))
+        initialized = read_until(server, lambda message, _: message.get("id") == 1)
+        result = initialized[-1]["result"]
+        assert result["protocolVersion"] == 1, result
+        assert result["agentInfo"]["name"] == "memora", result
+
+        rpc(server, dict(jsonrpc="2.0", id=2, method="session/new",
+                         params=dict(cwd=str(project), mcpServers=[])))
+        created = read_until(server, lambda message, _: message.get("id") == 2)
+        session = created[-1]["result"]["sessionId"]
+        assert session, created
+
+        rpc(server, dict(jsonrpc="2.0", id=3, method="session/prompt",
+                         params=dict(sessionId=session, prompt=[dict(type="text", text="ACP sessions")])))
+        prompted = read_until(
+            server,
+            lambda message, _: message.get("id") == 3,
+        )
+        updates = [message for message in prompted if message.get("method") == "session/update"]
+        assert updates, prompted
+        assert prompted[-1]["result"]["stopReason"] == "end_turn", prompted
+        answer = "".join(
+            update["params"]["update"].get("content", {}).get("text", "")
+            for update in updates
+            if update["params"]["update"].get("sessionUpdate") == "agent_message_chunk"
+        )
+        assert "Memora" in answer or "ACP" in answer, answer
+
+        rpc(server, dict(jsonrpc="2.0", id=4, method="session/prompt",
+                         params=dict(sessionId=session, prompt=[dict(type="text", text="ACP sessions")])))
+        read_until(server, lambda message, _: message.get("method") == "session/update")
+        rpc(server, dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=session)))
+        cancelled = read_until(server, lambda message, _: message.get("id") == 4)
+        assert cancelled[-1]["result"]["stopReason"] == "cancelled", cancelled
+    finally:
+        if server.stdin:
+            server.stdin.close()
+        server.wait(timeout=5)
+        assert server.returncode == 0, server.returncode
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["agent"]:
         agent()
     else:
         with tempfile.TemporaryDirectory() as root:
             check(Path(root))
-        print("ACP session, streamed messages, permission denial and attachment isolation passed")
+        with tempfile.TemporaryDirectory() as root:
+            check_server(Path(root))
+        print("ACP session, streamed messages, permission denial, attachment isolation and memora acp server passed")
