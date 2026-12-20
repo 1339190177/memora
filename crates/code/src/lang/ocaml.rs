@@ -148,6 +148,17 @@ fn visible(
         if scopes.opens.contains(&scope.id()) {
             return false;
         }
+        // A later declaration in an inner module would win the graph lookup
+        // even though it is outside the scope of this call in OCaml.
+        if unqualified
+            && scopes
+                .values
+                .get(&scope.id())
+                .and_then(|values| values.get(name))
+                .is_some_and(|start| *start > node.start_byte())
+        {
+            return false;
+        }
         match scope.kind() {
             "let_binding" | "fun_expression" | "match_case" if unqualified => {
                 if scope.child_by_field_name("pattern").is_some_and(|pattern| {
@@ -184,6 +195,7 @@ fn binds(pattern: Node<'_>, name: &str, src: &str) -> bool {
 struct Scopes<'tree, 'src> {
     types: HashMap<usize, Types<'tree, 'src>>,
     opens: HashSet<usize>,
+    values: HashMap<usize, HashMap<&'src str, usize>>,
 }
 
 #[derive(Default)]
@@ -198,6 +210,21 @@ impl<'tree, 'src> Scopes<'tree, 'src> {
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
             match node.kind() {
+                "let_binding" if module_value(node) => {
+                    if let Some(pattern) = node
+                        .child_by_field_name("pattern")
+                        .filter(|pattern| pattern.kind() == "value_name")
+                        && let Some(scope) =
+                            node.parent().and_then(|definition| definition.parent())
+                    {
+                        // Traversal visits later declarations first.
+                        scopes
+                            .values
+                            .entry(scope.id())
+                            .or_default()
+                            .insert(text(pattern, src), pattern.start_byte());
+                    }
+                }
                 "type_binding" if with_types => {
                     if let Some(name) = node.child_by_field_name("name")
                         && let Some(scope) =

@@ -41,6 +41,12 @@ let qualified (item : Ledgers.item) = Ledgers.add item 1
 let shadowed (add : int -> int) x = add x
 let imported_only amount = foreign_add amount
 
+module Later = struct
+  let outer amount = add { total = 0 } amount
+  let add amount = amount
+  let inner amount = add amount
+end
+
 type first = { cost : int }
 type second = { cost : int }
 let ambiguous () = { cost = 0 }
@@ -118,7 +124,15 @@ end
                 targets("CONTAINS", "compound-v1:ledger.ml:module:Ledgers").contains(empty),
                 "{profile:?}"
             );
-            for (source, target) in [(double, add), (qualified, module_add), (nested, module_add)] {
+            for (source, target) in [
+                (double, add),
+                (qualified, module_add),
+                (nested, module_add),
+                (
+                    "compound-v1:ledger.ml:function:Later::inner",
+                    "compound-v1:ledger.ml:function:Later::add",
+                ),
+            ] {
                 let expected = if profile == IndexProfile::SyntaxOnly {
                     BTreeSet::new()
                 } else {
@@ -130,6 +144,7 @@ end
                 "compound-v1:ledger.ml:function:shadowed",
                 "compound-v1:ledger.ml:function:Ledgers::Shadow::shadowed",
                 "compound-v1:ledger.ml:function:imported_only",
+                "compound-v1:ledger.ml:function:Later::outer",
             ] {
                 assert!(targets("CALLS", source).is_empty(), "{profile:?} {source}");
             }
