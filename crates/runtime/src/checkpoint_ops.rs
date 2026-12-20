@@ -10,7 +10,7 @@ use memora_handoff::{
     CheckpointStore, CheckpointValidation, CheckpointView, CorrelateReport, EntireImportReport,
     HookInstallRequest, HookStatus, IntentCorrelationPacket, SessionCandidate, WorkCheckpoint,
     absolutize_path, commit_files, commit_message_has_user_content, correlate_commits,
-    extract_paths, has_harness_session_trailer, hook_status, import_entire,
+    extract_paths, has_harness_session_trailer, hook_status, import_entire, import_entire_remote,
     insert_harness_session_trailer, install_hooks, packet_from_views, parse_event_time, redact_mcp,
     render_markdown, skip_commit_msg, skip_commit_source, trailer_line, uninstall_hooks,
 };
@@ -155,6 +155,21 @@ impl MemoraService {
 
     pub fn checkpoint_import_entire(&self, actor: &str, now: i64) -> Result<EntireImportReport> {
         import_entire(&self.checkpoint_store()?, &self.project_path(), actor, now)
+    }
+
+    pub fn checkpoint_import_entire_remote(
+        &self,
+        remote: &str,
+        actor: &str,
+        now: i64,
+    ) -> Result<EntireImportReport> {
+        import_entire_remote(
+            &self.checkpoint_store()?,
+            &self.project_path(),
+            remote,
+            actor,
+            now,
+        )
     }
 
     pub fn checkpoint_trailer(&self, id: &str) -> Result<String> {

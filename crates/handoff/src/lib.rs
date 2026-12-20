@@ -27,9 +27,9 @@ pub use checkpoint::{
     CheckpointAudit, CheckpointChange, CheckpointCommit, CheckpointDraft, CheckpointPr,
     CheckpointSlice, CheckpointStore, CheckpointValidation, CheckpointView, Confidence,
     CorrelateReport, CorrelationHit, EntireImportReport, ReviewStatus, SessionCandidate,
-    WorkCheckpoint, commit_files, correlate_commits, extract_paths, import_entire, list_commits,
-    parse_event_time, redact_mcp, scan_trailers, score_correlation, timestamps_overlap,
-    trailer_line,
+    WorkCheckpoint, commit_files, correlate_commits, extract_paths, import_entire,
+    import_entire_remote, list_commits, parse_event_time, redact_mcp, scan_trailers,
+    score_correlation, timestamps_overlap, trailer_line,
 };
 pub use checkpoint_export::{
     IntentCorrelationPacket, PACKET_SCHEMA, PacketAudit, PacketCheckpoint, PacketCommit,

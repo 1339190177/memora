@@ -622,8 +622,12 @@ enum CheckpointCmd {
         #[arg(long, conflicts_with = "approve")]
         reject: bool,
     },
-    /// Import Entire checkpoints from local Git refs without writing Git objects.
-    ImportEntire,
+    /// Import Entire checkpoints from local refs or a configured Git remote.
+    ImportEntire {
+        /// Fetch checkpoints from this configured Git remote before importing.
+        #[arg(long, value_name = "NAME")]
+        remote: Option<String>,
+    },
     /// Print a Memora-Checkpoint trailer for opt-in commit hooks.
     Trailer { id: String },
     /// Install, inspect or run optional Git capture hooks.
@@ -1550,7 +1554,10 @@ fn main() -> Result<()> {
                 ensure!(approve || reject, "pass --approve or --reject");
                 output(service.checkpoint_review(&id, approve, "local", t)?)
             }
-            CheckpointCmd::ImportEntire => output(service.checkpoint_import_entire("local", t)?),
+            CheckpointCmd::ImportEntire { remote } => output(match remote {
+                Some(remote) => service.checkpoint_import_entire_remote(&remote, "local", t)?,
+                None => service.checkpoint_import_entire("local", t)?,
+            }),
             CheckpointCmd::Trailer { id } => {
                 println!("{}", service.checkpoint_trailer(&id)?);
                 Ok(())

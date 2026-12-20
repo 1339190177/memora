@@ -72,6 +72,67 @@ pub fn fetch_refs(repo: &Path, remote: &str, token: Option<&str>) -> Result<Vec<
     list_local_tokens(repo)
 }
 
+pub(crate) fn fetch_entire_checkpoint_refs(repo: &Path, remote: &str) -> Result<tempfile::TempDir> {
+    validate_remote(remote)?;
+    ensure!(
+        is_work_tree(repo),
+        "checkpoint import requires a Git working tree"
+    );
+
+    let remote_config = git(repo)
+        .args(["remote", "get-url", "--", remote])
+        .output()
+        .context("resolve checkpoint remote")?;
+    ensure!(
+        remote_config.status.success(),
+        "unknown Git remote {remote:?}"
+    );
+    let url = String::from_utf8(remote_config.stdout)?;
+    let url = url.trim_end_matches(['\r', '\n']);
+    ensure!(!url.is_empty(), "Git remote {remote:?} has no URL");
+
+    let object_format = git_stdout(repo, &["rev-parse", "--show-object-format"])?;
+    let object_format = String::from_utf8(object_format)?;
+    let object_option = format!("--object-format={}", object_format.trim());
+    let temporary = tempfile::tempdir()?;
+    let init = git(repo)
+        .args(["init", "--bare", "--quiet", &object_option])
+        .arg(temporary.path())
+        .output()
+        .context("initialize temporary checkpoint repository")?;
+    ensure!(
+        init.status.success(),
+        "initialize temporary checkpoint repository failed"
+    );
+
+    let fetch = git(repo)
+        .arg("--git-dir")
+        .arg(temporary.path())
+        .arg("--config-env=remote.memora-entire-import.url=MEMORA_ENTIRE_REMOTE_SOURCE")
+        .env("MEMORA_ENTIRE_REMOTE_SOURCE", url)
+        .args([
+            "fetch",
+            "--depth=1",
+            "--atomic",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--refmap=",
+            "--",
+            "memora-entire-import",
+            "+refs/entire/checkpoints/*:refs/entire/checkpoints/*",
+            "+refs/heads/entire/checkpoints/*:refs/heads/entire/checkpoints/*",
+        ])
+        .output()
+        .context("fetch Entire checkpoints")?;
+    ensure!(
+        fetch.status.success(),
+        "fetch Entire checkpoints from remote {remote:?} failed with {}",
+        fetch.status
+    );
+    Ok(temporary)
+}
+
 fn validate_remote(remote: &str) -> Result<()> {
     validate::text(remote, "git remote", 128, true)?;
     ensure!(
