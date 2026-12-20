@@ -90,7 +90,7 @@ flowchart TB
 
 交互式 `def`、`explain`、`neighbors` 和 `impact` 支持 `--head <revision>`。这条路径直接读取 `RevisionGraph`，不会刷新或读取工作树索引，结果包含 `view: "committed_tree"` 和解析后的完整提交 SHA。未传 `--head` 时结果标记为 `working_tree`。
 
-`snapshot`、`symbols` 和 `edges` 支持 `--profile full|fast|syntax-only`。输出 header 和 summary 会声明 `profile`、`profile_limits`、`relation_set` 与 `skipped_relation_families`。`full` 保留全部已实现关系，`fast` 保留高精度调用和边界/资源关系，`syntax-only` 只保留文件与符号清单。
+`snapshot`、`symbols` 和 `edges` 支持 `--profile full|fast|syntax-only`。输出 header 和 summary 会声明 `profile`、`profile_limits`、`relation_set` 与 `skipped_relation_families`。`full` 保留全部已实现关系，`fast` 保留高精度调用和边界/资源关系，`syntax-only` 在工作树和提交视图中直接构建文件与符号清单，输出 `DEFINES` 和同文件的 `CONTAINS` 结构关系，跳过语义提取、链接和 Git 历史扫描。提交视图为语法清单和完整图使用独立缓存。
 
 详见[宿主架构](../../docs/architecture.md)和[分阶段实测](../../eval/indexing/scheduling.md)。
 

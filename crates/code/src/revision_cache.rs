@@ -1,8 +1,9 @@
-//! Resolved facts for a committed tree. Commit, checkout and history
+//! Graph facts for a committed tree and build depth. Commit, checkout and history
 //! provenance are supplied by the current request.
 use crate::{
     RevRelation, RevSymbol, RevisionGraph, RevisionPathRules, STABLE_ID_VERSION, blob,
     git::{GitRepo, repository_key},
+    revision::RevisionDepth,
     revision_paths::PathSelectionSummary,
 };
 use anyhow::Result;
@@ -24,6 +25,7 @@ struct TreeFacts {
     relations: Vec<RevRelation>,
     externals: BTreeSet<String>,
     path_selection: PathSelectionSummary,
+    unreadable_sources: Vec<String>,
 }
 
 impl TreeFacts {
@@ -36,6 +38,7 @@ impl TreeFacts {
             relations: self.relations,
             externals: self.externals,
             path_selection: self.path_selection,
+            unreadable_sources: self.unreadable_sources,
             ..RevisionGraph::default()
         }
     }
@@ -46,12 +49,13 @@ pub(crate) fn load(
     repo: &GitRepo,
     revision: &str,
     rules: &RevisionPathRules,
+    depth: RevisionDepth,
 ) -> Result<RevisionGraph> {
     let commit = repo.resolve(revision)?;
     let tree = repo.tree_id(&commit)?;
     // Treat the persistent graph cache as optional. A read-only or busy
     // database can still serve a committed graph directly from Git.
-    let key = cache_key(repo, &tree, rules).ok();
+    let key = cache_key(repo, &tree, rules, depth).ok();
     if let Some(key) = key
         && let Ok(Some(facts)) = read(db, &key)
     {
@@ -59,14 +63,15 @@ pub(crate) fn load(
     }
 
     let selected = rules.select(repo, &commit)?;
-    let graph = RevisionGraph::load_selected(repo, &commit, Some(db), &selected)
-        .or_else(|_| RevisionGraph::load_selected(repo, &commit, None, &selected))?;
+    let graph = RevisionGraph::load_selected(repo, &commit, Some(db), &selected, depth)
+        .or_else(|_| RevisionGraph::load_selected(repo, &commit, None, &selected, depth))?;
     let facts = TreeFacts {
         files: graph.files,
         symbols: graph.symbols,
         relations: graph.relations,
         externals: graph.externals,
         path_selection: graph.path_selection,
+        unreadable_sources: graph.unreadable_sources,
     };
     if let Some(key) = key {
         let _ = store(db, &key, &facts);
@@ -74,7 +79,12 @@ pub(crate) fn load(
     Ok(facts.graph(commit, tree))
 }
 
-fn cache_key(repo: &GitRepo, tree: &str, rules: &RevisionPathRules) -> Result<[u8; 32]> {
+fn cache_key(
+    repo: &GitRepo,
+    tree: &str,
+    rules: &RevisionPathRules,
+    depth: RevisionDepth,
+) -> Result<[u8; 32]> {
     static VERSION: OnceLock<[u8; 32]> = OnceLock::new();
     let version = VERSION.get_or_init(|| {
         let base = address(&[
@@ -110,6 +120,7 @@ fn cache_key(repo: &GitRepo, tree: &str, rules: &RevisionPathRules) -> Result<[u
         repo.scope()?.as_bytes(),
         tree.as_bytes(),
         rules.fingerprint(),
+        depth.cache_tag(),
     ]))
 }
 

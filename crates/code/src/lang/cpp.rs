@@ -5,10 +5,10 @@ use super::walk::{self, Def, Spec};
 use super::{Family, declarator_name, ident_ok, text};
 use crate::graph::Site;
 use crate::imports::Import;
-use crate::parse::Symbol;
+use crate::parse::{ExtractMode, Symbol};
 use tree_sitter::Node;
 
-pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Import>) {
+pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
     walk::extract(
         &Spec {
             family: Family::Cpp,
@@ -19,7 +19,7 @@ pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Im
         },
         root,
         src,
-        with_chunks,
+        mode,
     )
 }
 

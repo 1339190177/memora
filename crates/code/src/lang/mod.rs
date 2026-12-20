@@ -409,18 +409,18 @@ pub fn extract_new(
     family: Family,
     root: Node,
     src: &str,
-    with_chunks: bool,
+    mode: crate::parse::ExtractMode,
 ) -> (Vec<crate::parse::Symbol>, Vec<crate::imports::Import>) {
     match family {
-        Family::Go => go::extract(root, src, with_chunks),
-        Family::Java => java::extract(root, src, with_chunks),
-        Family::Kotlin => kotlin::extract(root, src, with_chunks),
-        Family::C => c::extract(root, src, with_chunks),
-        Family::Cpp => cpp::extract(root, src, with_chunks),
-        Family::Sql => sql::extract(root, src, with_chunks),
-        Family::Cobol => cobol::extract(root, src, with_chunks),
-        Family::GraphQl => graphql::extract(root, src, with_chunks),
-        Family::Proto => proto::extract(root, src, with_chunks),
+        Family::Go => go::extract(root, src, mode),
+        Family::Java => java::extract(root, src, mode),
+        Family::Kotlin => kotlin::extract(root, src, mode),
+        Family::C => c::extract(root, src, mode),
+        Family::Cpp => cpp::extract(root, src, mode),
+        Family::Sql => sql::extract(root, src, mode),
+        Family::Cobol => cobol::extract(root, src, mode),
+        Family::GraphQl => graphql::extract(root, src, mode),
+        Family::Proto => proto::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }
