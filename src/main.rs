@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use memora::mcp;
 use memora::{Kind, MemoraService, Proposal, Review, State};
-mod graph_agent;
+mod agent_guide;
 #[cfg(feature = "p2p")]
 mod p2p_cli;
 
@@ -165,9 +165,9 @@ impl GraphSourceArgs {
 #[derive(Subcommand)]
 enum CodeGraph {
     /// Install project instructions for agents using Memora Graph.
-    Setup(graph_agent::GuideArgs),
+    Setup(agent_guide::GuideArgs),
     /// Preview the Memora Graph agent instructions.
-    AgentGuide(graph_agent::GuideArgs),
+    AgentGuide(agent_guide::GuideArgs),
     /// Look up a definition by name.
     Def {
         symbol: String,
@@ -268,6 +268,14 @@ enum CodeGraph {
 }
 
 #[derive(Subcommand)]
+enum MemoryGuideCmd {
+    /// Install project instructions for agents using Memora Memory.
+    Setup(agent_guide::GuideArgs),
+    /// Preview the Memora Memory agent instructions.
+    AgentGuide(agent_guide::GuideArgs),
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// List source paths without persisting their contents.
     Discover {
@@ -288,6 +296,11 @@ enum Command {
     },
     /// Show live source and distinct memory counts by agent.
     Sources,
+    /// Configure project guidance for retrieving task context and prior decisions.
+    Memory {
+        #[command(subcommand)]
+        action: MemoryGuideCmd,
+    },
     /// Index tracked source files in the current Git working tree.
     CodeIndex {
         /// Merge definition and passage FTS segments across this database.
@@ -1059,6 +1072,18 @@ fn checkpoint_publish_worker(
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Command::Memory { action } = &args.command {
+        let (options, install) = match action {
+            MemoryGuideCmd::Setup(options) => (options, true),
+            MemoryGuideCmd::AgentGuide(options) => (options, false),
+        };
+        return agent_guide::run(
+            args.project.as_deref(),
+            agent_guide::Product::Memory,
+            options,
+            install,
+        );
+    }
     if let Command::Code {
         graph: Some(graph), ..
     } = &args.command
@@ -1066,10 +1091,20 @@ fn main() -> Result<()> {
         match graph {
             CodeGraph::SnapshotQuery(query) => return snapshot_query(query),
             CodeGraph::Setup(options) => {
-                return graph_agent::run(args.project.as_deref(), options, true);
+                return agent_guide::run(
+                    args.project.as_deref(),
+                    agent_guide::Product::Graph,
+                    options,
+                    true,
+                );
             }
             CodeGraph::AgentGuide(options) => {
-                return graph_agent::run(args.project.as_deref(), options, false);
+                return agent_guide::run(
+                    args.project.as_deref(),
+                    agent_guide::Product::Graph,
+                    options,
+                    false,
+                );
             }
             _ => {}
         }
@@ -1206,6 +1241,7 @@ fn main() -> Result<()> {
     let mut service = MemoraService::open(&db, args.project.unwrap_or_else(|| PathBuf::from(".")))?;
     let t = now();
     match args.command {
+        Command::Memory { .. } => unreachable!("agent guidance runs before opening the workspace"),
         Command::Discover { archives } => output(service.discover(&home, archives)),
         Command::Scan { archives } => {
             let report = service.scan(&home, archives, t)?;
