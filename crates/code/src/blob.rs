@@ -14,6 +14,7 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("parse.rs"),
             include_str!("parse/behavior.rs"),
             include_str!("parse/value_flow.rs"),
+            include_str!("parse/value_flow/projection.rs"),
             include_str!("parse/http.rs"),
             include_str!("parse/types.rs"),
             include_str!("parse/shadow.rs"),

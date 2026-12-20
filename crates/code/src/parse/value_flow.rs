@@ -2,6 +2,9 @@ use crate::lang::{self, Family};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
+mod projection;
+use projection::{Projection, Value, is_container, is_projection};
+
 fn sole_expression(node: Node<'_>, expression: Node<'_>) -> bool {
     let mut cursor = node.walk();
     let mut children = node
@@ -105,20 +108,6 @@ fn opaque_expression(kind: &str) -> bool {
     )
 }
 
-fn is_container(kind: &str) -> bool {
-    matches!(
-        kind,
-        "array"
-            | "object"
-            | "list"
-            | "tuple"
-            | "set"
-            | "dictionary"
-            | "array_expression"
-            | "tuple_expression"
-    )
-}
-
 const MAX_DEPTH: usize = 64;
 const MAX_VISITS: usize = 8192;
 const MAX_BINDINGS: usize = 128;
@@ -127,7 +116,7 @@ const MAX_LOOP_PASSES: usize = 16;
 
 type Span = (usize, usize);
 type Sources = BTreeSet<Span>;
-type Scope<'a> = BTreeMap<&'a str, Sources>;
+type Scope<'a> = BTreeMap<&'a str, Value<'a>>;
 
 fn span(node: Node<'_>) -> Span {
     (node.start_byte(), node.end_byte())
@@ -141,13 +130,6 @@ fn children<'a>(
         .filter(|child| !child.is_extra())
 }
 
-fn merge_sources(into: &mut Sources, from: Sources) {
-    into.extend(from);
-    while into.len() > MAX_SOURCES {
-        into.pop_last();
-    }
-}
-
 #[derive(Clone, PartialEq, Eq)]
 struct Locals<'a>(Vec<Scope<'a>>);
 
@@ -159,7 +141,7 @@ enum Binding {
 }
 
 impl<'a> Locals<'a> {
-    fn write(&mut self, name: &'a str, sources: Sources, binding: Binding) -> Result<(), ()> {
+    fn write(&mut self, name: &'a str, value: Value<'a>, binding: Binding) -> Result<(), ()> {
         let scope = match binding {
             Binding::Block => self.0.len() - 1,
             Binding::Function => 0,
@@ -169,7 +151,7 @@ impl<'a> Locals<'a> {
                 .rposition(|scope| scope.contains_key(name))
                 .unwrap_or(0),
         };
-        self.0[scope].insert(name, sources);
+        self.0[scope].insert(name, value);
         self.check_size()
     }
 
@@ -180,7 +162,7 @@ impl<'a> Locals<'a> {
         Ok(())
     }
 
-    fn read(&self, name: &str) -> Sources {
+    fn read(&self, name: &str) -> Value<'a> {
         self.0
             .iter()
             .rev()
@@ -190,15 +172,15 @@ impl<'a> Locals<'a> {
     }
 
     fn invalidate(&mut self) {
-        for sources in self.0.iter_mut().flat_map(BTreeMap::values_mut) {
-            sources.clear();
+        for value in self.0.iter_mut().flat_map(BTreeMap::values_mut) {
+            *value = Value::default();
         }
     }
 
     fn join(&mut self, other: Self) -> Result<(), ()> {
         for (scope, other) in self.0.iter_mut().zip(other.0) {
-            for (name, sources) in other {
-                merge_sources(scope.entry(name).or_default(), sources);
+            for (name, value) in other {
+                scope.entry(name).or_default().join(value);
             }
         }
         self.check_size()
@@ -278,7 +260,6 @@ fn analyze(family: Family, definition: Node<'_>, src: &str) -> Result<Analysis, 
         remaining: MAX_VISITS,
         analysis: Analysis::default(),
         parameters: BTreeSet::new(),
-        containers: BTreeSet::new(),
     };
     let mut locals = Locals(vec![Scope::new()]);
     analyzer.seed_parameters(owner, &mut locals)?;
@@ -286,7 +267,7 @@ fn analyze(family: Family, definition: Node<'_>, src: &str) -> Result<Analysis, 
         || (owner.kind() == "arrow_function" && body.kind() != "statement_block")
     {
         let sources = analyzer.value(body, &mut locals, 0)?;
-        analyzer.analysis.returned.extend(sources);
+        analyzer.analysis.returned.extend(sources.sources);
     } else {
         analyzer.statement(body, &mut locals, 0)?;
     }
@@ -299,7 +280,6 @@ struct Analyzer<'a> {
     remaining: usize,
     analysis: Analysis,
     parameters: BTreeSet<Span>,
-    containers: BTreeSet<Span>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -344,7 +324,7 @@ impl<'a> Analyzer<'a> {
         let mut bound = Locals(vec![Scope::new()]);
         self.bind(
             pattern,
-            &Sources::from([origin]),
+            &Value::origin(origin),
             &mut bound,
             Binding::Block,
             0,
@@ -366,7 +346,7 @@ impl<'a> Analyzer<'a> {
         locals: &mut Locals<'a>,
         tail: bool,
         depth: usize,
-    ) -> Result<(bool, Sources), ()> {
+    ) -> Result<(bool, Value<'a>), ()> {
         let scoped = self.family != Family::Python && node.kind() != "statement_list";
         if scoped {
             locals.0.push(Scope::new());
@@ -374,7 +354,7 @@ impl<'a> Analyzer<'a> {
         let mut cursor = node.walk();
         let mut statements = children(node, &mut cursor).peekable();
         let mut falls_through = true;
-        let mut sources = Sources::new();
+        let mut sources = Value::default();
         while falls_through && let Some(mut statement) = statements.next() {
             if tail && statements.peek().is_none() {
                 if statement.kind() == "expression_statement"
@@ -419,7 +399,7 @@ impl<'a> Analyzer<'a> {
             "return_statement" | "return_expression" => {
                 if let Some(expression) = children(node, &mut cursor).next() {
                     let sources = self.value(expression, locals, depth + 1)?;
-                    self.analysis.returned.extend(sources);
+                    self.analysis.returned.extend(sources.sources);
                 }
                 return Ok(false);
             }
@@ -521,7 +501,7 @@ impl<'a> Analyzer<'a> {
                 let name =
                     field("name").or_else(|| field("definition")?.child_by_field_name("name"));
                 if let Some(name) = name {
-                    self.bind(name, &Sources::new(), locals, Binding::Block, depth + 1)?;
+                    self.bind(name, &Value::default(), locals, Binding::Block, depth + 1)?;
                 }
             }
             kind if kind.ends_with("_statement") || opaque_expression(kind) => {
@@ -659,7 +639,7 @@ impl<'a> Analyzer<'a> {
             if !self.parameters.is_empty()
                 && matches!(node.kind(), "call" | "call_expression")
                 && let Some(arguments) = node.child_by_field_name("arguments")
-                && self.argument_contains_parameter(arguments, locals, true, depth + 1)?
+                && self.arguments_forward_parameter(arguments, locals, depth + 1)?
             {
                 self.analysis.forwarded.insert(span(node));
             }
@@ -697,7 +677,7 @@ impl<'a> Analyzer<'a> {
                 values.push(self.value(value, locals, depth + 1)?);
             }
         }
-        let empty = Sources::new();
+        let empty = Value::default();
         for (index, name) in names.enumerate() {
             let value = if values.len() == 1 {
                 values.first()
@@ -712,7 +692,7 @@ impl<'a> Analyzer<'a> {
     fn bind(
         &mut self,
         node: Node<'_>,
-        sources: &Sources,
+        value: &Value<'a>,
         locals: &mut Locals<'a>,
         binding: Binding,
         depth: usize,
@@ -721,29 +701,56 @@ impl<'a> Analyzer<'a> {
         let mut cursor = node.walk();
         match node.kind() {
             "identifier" | "shorthand_property_identifier_pattern" => {
-                locals.write(lang::text(node, self.src), sources.clone(), binding)?;
+                locals.write(lang::text(node, self.src), value.clone(), binding)?;
             }
             "pair_pattern" | "assignment_pattern" | "object_assignment_pattern" => {
                 if let Some(target) = node
                     .child_by_field_name("value")
                     .or_else(|| node.child_by_field_name("left"))
                 {
-                    self.bind(target, sources, locals, binding, depth + 1)?;
+                    self.bind(target, value, locals, binding, depth + 1)?;
                 }
             }
-            "array_pattern" | "object_pattern" | "list_pattern" | "tuple_pattern"
-            | "pattern_list" | "rest_pattern" | "list_splat_pattern" => {
-                let sources = self.without_container_origins(sources.clone());
+            "object_pattern" => {
                 for child in children(node, &mut cursor) {
-                    self.bind(child, &sources, locals, binding, depth + 1)?;
+                    let key = match child.kind() {
+                        "shorthand_property_identifier_pattern" => Some(child),
+                        "pair_pattern" => child.child_by_field_name("key"),
+                        "object_assignment_pattern" => child.child_by_field_name("left"),
+                        _ => None,
+                    };
+                    let member = key.and_then(|key| self.projection_key(key, false));
+                    self.bind(child, &value.project(member), locals, binding, depth + 1)?;
+                }
+            }
+            "array_pattern" | "list_pattern" | "tuple_pattern" | "pattern_list" => {
+                let mut index = 0;
+                let mut position_known = true;
+                for child in node.children(&mut cursor).filter(|child| !child.is_extra()) {
+                    if !child.is_named() {
+                        index += usize::from(child.kind() == ",");
+                        continue;
+                    }
+                    position_known &= !matches!(
+                        child.kind(),
+                        "rest_pattern" | "list_splat_pattern" | "remaining_field_pattern"
+                    );
+                    let element = value.project(position_known.then_some(Projection::Index(index)));
+                    self.bind(child, &element, locals, binding, depth + 1)?;
+                }
+            }
+            "rest_pattern" | "list_splat_pattern" => {
+                let value = value.project(None);
+                for child in children(node, &mut cursor) {
+                    self.bind(child, &value, locals, binding, depth + 1)?;
                 }
             }
             "mut_pattern" => {
                 for child in children(node, &mut cursor) {
-                    self.bind(child, sources, locals, binding, depth + 1)?;
+                    self.bind(child, value, locals, binding, depth + 1)?;
                 }
             }
-            "mutable_specifier" | "_" => {}
+            "mutable_specifier" | "remaining_field_pattern" | "_" => {}
             _ => locals.invalidate(),
         }
         Ok(())
@@ -754,9 +761,9 @@ impl<'a> Analyzer<'a> {
         node: Option<Node<'_>>,
         locals: &mut Locals<'a>,
         depth: usize,
-    ) -> Result<Sources, ()> {
+    ) -> Result<Value<'a>, ()> {
         node.map(|node| self.value(node, locals, depth))
-            .unwrap_or_else(|| Ok(Sources::new()))
+            .unwrap_or_else(|| Ok(Value::default()))
     }
 
     fn value(
@@ -764,37 +771,29 @@ impl<'a> Analyzer<'a> {
         node: Node<'_>,
         locals: &mut Locals<'a>,
         depth: usize,
-    ) -> Result<Sources, ()> {
+    ) -> Result<Value<'a>, ()> {
         self.visit(depth)?;
         let mut cursor = node.walk();
         let field = |name| node.child_by_field_name(name);
         match node.kind() {
             "call" | "call_expression" => {
                 self.invalidate_on_write(node, locals, depth + 1)?;
-                Ok(Sources::from([span(node)]))
+                Ok(Value::origin(span(node)))
             }
-            "identifier" => Ok(locals.read(lang::text(node, self.src))),
-            "attribute" | "member_expression" | "field_expression" | "selector_expression" => {
-                // A named field projects a value from the receiver. Writes to
-                // an untracked target invalidate locals through bind().
-                let receiver = match node.kind() {
-                    "field_expression" => "value",
-                    "selector_expression" => "operand",
-                    _ => "object",
-                };
-                let sources = self.optional_value(field(receiver), locals, depth + 1)?;
-                Ok(self.without_container_origins(sources))
+            "identifier" | "shorthand_property_identifier" => {
+                Ok(locals.read(lang::text(node, self.src)))
             }
-            kind if is_container(kind) => {
-                self.invalidate_on_write(node, locals, depth + 1)?;
-                if !self.parameters.is_empty()
-                    && self.argument_contains_parameter(node, locals, true, depth + 1)?
-                {
-                    let origin = span(node);
-                    self.containers.insert(origin);
-                    return Ok(Sources::from([origin]));
+            kind if is_projection(kind) => {
+                let (receiver, key, computed) = self.projection(node);
+                let value = self.optional_value(receiver, locals, depth + 1)?;
+                if computed && let Some(key) = key {
+                    self.invalidate_on_write(key, locals, depth + 1)?;
                 }
-                Ok(Sources::new())
+                Ok(value.project(key.and_then(|key| self.projection_key(key, computed))))
+            }
+            kind if is_container(kind) => self.container(node, locals, depth, Self::value),
+            "spread_element" | "list_splat" | "dictionary_splat" => {
+                self.optional_value(children(node, &mut cursor).next(), locals, depth + 1)
             }
             "parenthesized"
             | "parenthesized_expression"
@@ -806,9 +805,9 @@ impl<'a> Analyzer<'a> {
                 self.optional_value(children(node, &mut cursor).next(), locals, depth + 1)
             }
             "expression_list" if node.named_child_count() == 1 || self.family == Family::Go => {
-                let mut sources = Sources::new();
+                let mut sources = Value::default();
                 for child in children(node, &mut cursor) {
-                    merge_sources(&mut sources, self.value(child, locals, depth + 1)?);
+                    sources.join(self.value(child, locals, depth + 1)?);
                 }
                 Ok(sources)
             }
@@ -818,7 +817,7 @@ impl<'a> Analyzer<'a> {
             }
             "while_expression" => {
                 self.while_loop(node, locals, depth)?;
-                Ok(Sources::new())
+                Ok(Value::default())
             }
             "binary_expression" | "boolean_operator"
                 if matches!(
@@ -829,95 +828,18 @@ impl<'a> Analyzer<'a> {
             {
                 let mut sources = self.optional_value(field("left"), locals, depth + 1)?;
                 let mut rhs_locals = locals.clone();
-                merge_sources(
-                    &mut sources,
-                    self.optional_value(field("right"), &mut rhs_locals, depth + 1)?,
-                );
+                sources.join(self.optional_value(field("right"), &mut rhs_locals, depth + 1)?);
                 locals.join(rhs_locals)?;
                 Ok(sources)
             }
             kind if opaque_expression(kind) => {
                 self.opaque(node, locals);
-                Ok(Sources::new())
+                Ok(Value::default())
             }
             _ => {
                 self.invalidate_on_write(node, locals, depth + 1)?;
-                Ok(Sources::new())
+                Ok(Value::default())
             }
-        }
-    }
-
-    fn without_container_origins(&self, mut sources: Sources) -> Sources {
-        sources.retain(|source| !self.containers.contains(source));
-        sources
-    }
-
-    fn argument_contains_parameter(
-        &mut self,
-        node: Node<'_>,
-        locals: &Locals<'a>,
-        include_containers: bool,
-        depth: usize,
-    ) -> Result<bool, ()> {
-        self.visit(depth)?;
-        let field = |name| node.child_by_field_name(name);
-        let mut cursor = node.walk();
-        let value = match node.kind() {
-            "identifier" | "shorthand_property_identifier" => {
-                let sources = locals.read(lang::text(node, self.src));
-                return Ok(sources.iter().any(|source| {
-                    self.parameters.contains(source)
-                        || (include_containers && self.containers.contains(source))
-                }));
-            }
-            "attribute" | "member_expression" | "subscript_expression" => {
-                return self.parameter_projection(field("object"), locals, depth);
-            }
-            "selector_expression" => {
-                return self.parameter_projection(field("operand"), locals, depth);
-            }
-            "field_expression" | "subscript" => {
-                return self.parameter_projection(field("value"), locals, depth);
-            }
-            "pair" | "keyword_argument" => field("value"),
-            "spread_element"
-            | "list_splat"
-            | "dictionary_splat"
-            | "variadic_argument"
-            | "parenthesized_expression"
-            | "parenthesized"
-            | "as_expression"
-            | "satisfies_expression"
-            | "non_null_expression" => children(node, &mut cursor).next(),
-            kind if include_containers
-                && (is_container(kind) || matches!(kind, "arguments" | "argument_list")) =>
-            {
-                for child in children(node, &mut cursor) {
-                    if self.argument_contains_parameter(child, locals, true, depth + 1)? {
-                        return Ok(true);
-                    }
-                }
-                None
-            }
-            _ => None,
-        };
-        match value {
-            Some(value) => {
-                self.argument_contains_parameter(value, locals, include_containers, depth + 1)
-            }
-            None => Ok(false),
-        }
-    }
-
-    fn parameter_projection(
-        &mut self,
-        receiver: Option<Node<'_>>,
-        locals: &Locals<'a>,
-        depth: usize,
-    ) -> Result<bool, ()> {
-        match receiver {
-            Some(receiver) => self.argument_contains_parameter(receiver, locals, false, depth + 1),
-            None => Ok(false),
         }
     }
 
@@ -927,7 +849,7 @@ impl<'a> Analyzer<'a> {
         locals: &mut Locals<'a>,
         value: bool,
         depth: usize,
-    ) -> Result<(bool, Sources), ()> {
+    ) -> Result<(bool, Value<'a>), ()> {
         let field = |name| node.child_by_field_name(name);
         let mut cursor = node.walk();
         let python_expression = node.kind() == "conditional_expression";
@@ -944,7 +866,7 @@ impl<'a> Analyzer<'a> {
         };
         if condition.is_some_and(|node| matches!(node.kind(), "let_condition" | "let_chain")) {
             self.opaque(node, locals);
-            return Ok((true, Sources::new()));
+            return Ok((true, Value::default()));
         }
         let go_scope = self.family == Family::Go;
         if go_scope {
@@ -956,7 +878,7 @@ impl<'a> Analyzer<'a> {
         if let Some(condition) = condition {
             self.invalidate_on_write(condition, locals, depth + 1)?;
         }
-        let mut sources = Sources::new();
+        let mut sources = Value::default();
         let mut continued = None;
         self.arm(
             consequence,
@@ -1017,17 +939,17 @@ impl<'a> Analyzer<'a> {
         value: bool,
         depth: usize,
         continued: &mut Option<Locals<'a>>,
-        sources: &mut Sources,
+        sources: &mut Value<'a>,
     ) -> Result<(), ()> {
         let mut arm = locals.clone();
         let falls_through = match node {
             Some(node) if value && node.kind() == "block" && self.family == Family::Rust => {
                 let (falls_through, tail) = self.block(node, &mut arm, true, depth + 1)?;
-                merge_sources(sources, tail);
+                sources.join(tail);
                 falls_through
             }
             Some(node) if value => {
-                merge_sources(sources, self.value(node, &mut arm, depth + 1)?);
+                sources.join(self.value(node, &mut arm, depth + 1)?);
                 true
             }
             Some(node) => self.statement(node, &mut arm, depth + 1)?,
