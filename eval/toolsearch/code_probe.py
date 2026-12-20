@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from evidence import project
+from ground import Turn
 from staged import CORE, GRANTS, Staged
 
 
@@ -36,12 +37,14 @@ def run(proc, args, question):
         raise ValueError("unexpected tool set")
     messages = [dict(role="user", content=question)]
     calls = []
+    turn = Turn(question.rsplit("Answer in at most 120 words. ", 1)[-1]) if args.grounded else None
+    blocked = turn.blocked if turn else []
     start = time.monotonic()
     for _ in range(9):
         payload = dict(model="llama3.1:8b", messages=messages, temperature=0, max_tokens=512)
         if args.staged:
             payload["parallel_tool_calls"] = False
-        if len(calls) < 8:
+        if len(calls) < 8 and not (turn and turn.finish):
             payload["tools"] = tools
         request = Request(f"http://127.0.0.1:{args.port}/v1/chat/completions",
                           json.dumps(payload).encode(), {"Content-Type": "application/json"})
@@ -49,7 +52,7 @@ def run(proc, args, question):
             with urlopen(request, timeout=120) as response:
                 message = json.load(response)["choices"][0]["message"]
         except HTTPError as exc:
-            return dict(calls=calls, failure=exc.read().decode()[:500])
+            return dict(calls=calls, blocked=blocked, failure=exc.read().decode()[:500])
         if not message.get("tool_calls"):
             break
         messages.append(message)
@@ -59,9 +62,17 @@ def run(proc, args, question):
             if len(calls) >= 8:
                 text = "Call budget exhausted"
             else:
-                params = json.loads(fn["arguments"])
+                try:
+                    params = json.loads(fn["arguments"])
+                except (ValueError, TypeError):
+                    return dict(calls=calls, blocked=blocked, failure="Invalid model tool arguments")
+                if not isinstance(params, dict):
+                    return dict(calls=calls, blocked=blocked, failure="Expected an argument object")
                 if name not in CORE:
                     raise ValueError(f"unexpected tool {name}")
+                if turn and (duplicate := turn.repeat(name, params)):
+                    messages.append(dict(role="tool", tool_call_id=item["id"], content=duplicate))
+                    continue
                 result = rpc("tools/call", dict(name=name, arguments=params))
                 error = bool(result.get("isError") or "error" in result)
                 text = result["content"][0]["text"] if "content" in result else json.dumps(result)
@@ -80,8 +91,10 @@ def run(proc, args, question):
                     ):
                         text = project(name, params, text, error)
                 event["result_bytes"] = len(text.encode())
+                if turn:
+                    text = turn.observe(rpc, calls, event, text)
             messages.append(dict(role="tool", tool_call_id=item["id"], content=text))
-    return dict(seconds=round(time.monotonic() - start, 2), calls=calls, answer=message.get("content"))
+    return dict(seconds=round(time.monotonic() - start, 2), calls=calls, blocked=blocked, answer=message.get("content"))
 
 
 def main():
@@ -92,10 +105,13 @@ def main():
     parser.add_argument("--staged", action="store_true")
     parser.add_argument("--compact-results", choices=["graph", "all"],
                         help="Reduce model-visible results after staged discovery")
+    parser.add_argument("--grounded", action="store_true",
+                        help="Spend one in-budget source lookup on the question and stop repeat reads")
+    parser.add_argument("--fresh", action="store_true", help="Use the separate six-question set")
     args = parser.parse_args()
     if args.compact_results and not args.staged:
         parser.error("--compact-results requires --staged")
-    cases = Path(__file__).with_name("code-questions.tsv").read_text().splitlines()
+    cases = Path(__file__).with_name("code-fresh.tsv" if args.fresh else "code-questions.tsv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as home:
         indexed = set()
         for i, line in enumerate(cases, 1):
