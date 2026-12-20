@@ -4,6 +4,7 @@ mod automatic;
 mod blob;
 mod chunk;
 mod compact;
+pub use compact::{CompactSnapshotMatches, CompactSnapshotQuery, query_compact_snapshot};
 mod diff;
 mod drift;
 mod fast;
