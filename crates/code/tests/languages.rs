@@ -1547,6 +1547,7 @@ fn swift_resolves_extension_calls_and_constructors_within_the_target() -> Result
             r#"import Foundation
 struct Ledger {
     var total: Int = 0
+    var callback: () -> Void = {}
 
     func add(_ amount: Int) -> Int {
         return total + amount
@@ -1556,6 +1557,10 @@ struct Ledger {
         func amount() -> Int { return 1 }
     }
 }
+struct Entry {
+    func amount() -> Int { return -1 }
+}
+func callback() {}
 protocol LedgerDelegate {
     func didAdd(_ value: Int)
 }
@@ -1578,6 +1583,10 @@ class Report {
     func shadowed(add: (Int) -> Int) -> Int {
         return add(1)
     }
+
+    func invokeCallback() { callback() }
+    func nestedReceiver(_ entry: Entry) -> Int { return entry.amount() }
+    func nestedConstructor() -> Int { return Entry().amount() }
 
     func ambiguous(_ n: Int) -> Int { return n }
     func ambiguous(value: Int) -> Int { return value }
@@ -1679,6 +1688,21 @@ struct ReportsOnly {
                 ("CALLS", totals("ledgerDouble"), totals("Ledger::twice")),
                 ("CALLS", totals("Ledger::twice"), add.clone()),
                 ("CALLS", totals("delegated"), add.clone()),
+                (
+                    "CALLS",
+                    totals("Ledger::nestedReceiver"),
+                    model("function", "Ledger::Entry::amount"),
+                ),
+                (
+                    "CALLS",
+                    totals("Ledger::nestedConstructor"),
+                    model("function", "Ledger::Entry::amount"),
+                ),
+                (
+                    "CONSTRUCTS",
+                    totals("Ledger::nestedConstructor"),
+                    entry.clone(),
+                ),
                 ("CALLS", totals("nested"), totals("Ledger::Entry::measure")),
                 ("CONSTRUCTS", totals("nested"), entry.clone()),
                 (
@@ -1699,6 +1723,16 @@ struct ReportsOnly {
                 );
             }
             assert!(!edge("CALLS", &totals("Ledger::shadowed"), &add));
+            assert!(!edge(
+                "CALLS",
+                &totals("Ledger::invokeCallback"),
+                &model("function", "callback"),
+            ));
+            assert!(!edge(
+                "CALLS",
+                &totals("Ledger::nestedReceiver"),
+                &model("function", "Entry::amount"),
+            ));
             assert!(!edge("CALLS", &totals("inOtherTarget"), other));
             assert!(!rows.iter().any(|row| {
                 row["type"] == "CALLS"

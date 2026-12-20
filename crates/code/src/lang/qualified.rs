@@ -44,15 +44,17 @@ impl<T> Default for Index<T> {
 
 impl<T: Copy> Index<T> {
     pub(crate) fn add(&mut self, scope: Scope<'_>, kind: &str, qualified: &str, target: T) {
-        let is_type = match kind {
-            "function" | "macro" => false,
-            "type" | "interface" | "enum" | "alias" => true,
+        let (is_type, target) = match kind {
+            "function" | "macro" => (false, Some(target)),
+            "type" | "interface" | "enum" | "alias" => (true, Some(target)),
+            // A property can shadow a function, even from an extension in another file.
+            "field" if scope.family == Family::Swift => (false, None),
             _ => return,
         };
         self.0
             .entry(key(scope, is_type, qualified))
             .and_modify(|slot| *slot = None)
-            .or_insert(Some(target));
+            .or_insert(target);
     }
 
     pub(crate) fn resolve(

@@ -425,24 +425,36 @@ pub(super) fn resolve_target<T>(
     construct: bool,
     lookup: impl Fn(&str, bool) -> Option<Option<T>>,
 ) -> Option<T> {
-    // A Swift call through a type-shaped name still needs a unique type in
-    // the current target. A conflicting function makes it ambiguous.
-    let target = |qualified: &str| {
-        if construct && lookup(qualified, false).is_some() {
-            Some(None)
-        } else {
+    if receiver.is_empty() || construct {
+        return lookup_lexical(caller, &in_scope(receiver, name), |qualified| {
+            if construct && lookup(qualified, false).is_some() {
+                return Some(None);
+            }
             lookup(qualified, construct)
-        }
-    };
-    if !receiver.is_empty() {
-        return target(&in_scope(receiver, name)).flatten();
+        })
+        .flatten();
     }
+
+    lookup_lexical(caller, receiver, |qualified| {
+        let method = || lookup(&in_scope(qualified, name), false);
+        match lookup(qualified, true) {
+            // A visible receiver type shadows outer types with the same name.
+            Some(Some(_)) => Some(method().flatten()),
+            Some(None) => Some(None),
+            // A local extension can define a method on an external type.
+            None => method(),
+        }
+    })
+    .flatten()
+}
+
+fn lookup_lexical<T>(caller: &str, name: &str, lookup: impl Fn(&str) -> Option<T>) -> Option<T> {
     let mut prefix = caller;
     while !prefix.is_empty() {
-        if let Some(found) = target(&in_scope(prefix, name)) {
-            return found;
+        if let Some(found) = lookup(&in_scope(prefix, name)) {
+            return Some(found);
         }
         prefix = prefix.rsplit_once("::").map_or("", |(parent, _)| parent);
     }
-    target(name).flatten()
+    lookup(name)
 }
