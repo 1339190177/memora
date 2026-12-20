@@ -20,7 +20,7 @@ def query(task):
     return re.split(r"[.?!](?:\s|$)", task, maxsplit=1)[0]
 
 
-def candidates(hits, key):
+def candidates(hits, key, render=None):
     """Bound source evidence and favor exact names in the top matching file."""
     def exact(hit):
         return hit["name"].rsplit("::", 1)[-1] == key.rsplit("::", 1)[-1]
@@ -41,6 +41,8 @@ def candidates(hits, key):
             return len({part for part in parts if len(part) > 2 and part in words})
 
         hits = sorted(hits, key=score, reverse=True)
+    if render:
+        return [render(hit) for hit in hits[:3]]
     result = []
     for hit in hits[:3]:
         lines = hit.get("snippet", "").splitlines()[:14]
@@ -53,7 +55,8 @@ def candidates(hits, key):
 class Turn:
     """One host search at most. Never infer or dispatch a delegated operation."""
 
-    def __init__(self, task):
+    def __init__(self, task, render=None):
+        self.render = render
         self.key = query(task)
         self.explicit = bool(re.fullmatch(r"[a-z]\w*(?:[A-Z]|_)\w+", self.key)
                              and re.search(r"(?<![\w./:])" + re.escape(self.key) + r"\b", task))
@@ -97,7 +100,9 @@ class Turn:
             return text
         self.seen["code.search", json.dumps(request["arguments"], sort_keys=True)] = len(calls)
         hits = json.loads(result["content"][0]["text"])["hits"]
-        matches = candidates(hits, self.key)
+        # Keep graph discovery short. Definition lookups benefit from the source body.
+        graph_lookup = name == "tool.search" and params["query"] != "code.def"
+        matches = candidates(hits, self.key, None if graph_lookup else self.render)
         if not matches:
             return text
         extra["symbols"] = [item["symbol"] for item in matches]

@@ -67,6 +67,33 @@ fn stable_ids_survive_line_shifts_and_body_edits() -> Result<()> {
 }
 
 #[test]
+fn call_hops_preserve_the_intermediate_endpoint_in_both_views() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.rs",
+        "fn leaf() {}\nfn middle() { leaf(); }\nfn entry() { middle(); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    for (name, direction, last, line) in [("leaf", "in", "entry", 3), ("entry", "out", "leaf", 2)] {
+        for result in [
+            index.graph_neighbors(name, None, "CALLS", direction, 2)?,
+            index.graph_neighbors_revision("HEAD", name, None, "CALLS", direction, 2)?,
+        ] {
+            let edges = result.neighbors;
+            assert_eq!(edges.len(), 2);
+            assert_eq!(edges[0].symbol.name, "middle");
+            assert_eq!(edges[0].depth, 1);
+            assert!(edges[0].via_id.is_none());
+            assert_eq!(edges[1].symbol.name, last);
+            assert_eq!(edges[1].depth, 2);
+            assert_eq!(edges[1].via_id.as_ref(), Some(&edges[0].symbol.id));
+            assert_eq!(edges[1].line, line);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn def_neighbors_impact_and_snapshot_use_the_resolved_graph() -> Result<()> {
     let (tmp, db) = project(&[
         (

@@ -1,4 +1,4 @@
-"""Run the eight natural retrieval questions against a loopback model."""
+"""Run natural retrieval questions against a loopback model."""
 import argparse
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from citations import cite, cited_hit
 from evidence import project
 from ground import Turn
 from staged import CORE, GRANTS, Staged
@@ -37,7 +38,8 @@ def run(proc, args, question):
         raise ValueError("unexpected tool set")
     messages = [dict(role="user", content=question)]
     calls = []
-    turn = Turn(question.rsplit("Answer in at most 120 words. ", 1)[-1]) if args.grounded else None
+    task = question.rsplit("Answer in at most 120 words. ", 1)[-1]
+    turn = Turn(task, cited_hit if args.citations else None) if args.grounded else None
     blocked = turn.blocked if turn else []
     start = time.monotonic()
     for _ in range(9):
@@ -86,7 +88,9 @@ def run(proc, args, question):
                 calls.append(event)
                 if view:
                     text = view.observe(name, params, text, error)
-                    if args.compact_results == "all" or (
+                    if args.citations:
+                        text = cite(name, params, text, error)
+                    elif args.compact_results == "all" or (
                         args.compact_results == "graph" and name == "tool.search"
                     ):
                         text = project(name, params, text, error)
@@ -107,11 +111,18 @@ def main():
                         help="Reduce model-visible results after staged discovery")
     parser.add_argument("--grounded", action="store_true",
                         help="Spend one in-budget source lookup on the question and stop repeat reads")
-    parser.add_argument("--fresh", action="store_true", help="Use the separate six-question set")
+    parser.add_argument("--citations", action="store_true",
+                        help="Group call edges and attach source locations to individual lines")
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--transfer", action="store_true", help="Use the six citation transfer tasks")
+    suites.add_argument("--fresh", action="store_true", help="Use the separate six-question set")
     args = parser.parse_args()
     if args.compact_results and not args.staged:
         parser.error("--compact-results requires --staged")
-    cases = Path(__file__).with_name("code-fresh.tsv" if args.fresh else "code-questions.tsv").read_text().splitlines()
+    if args.citations and not (args.grounded and args.compact_results == "graph"):
+        parser.error("--citations requires --grounded --staged --compact-results graph")
+    suite = "transfer" if args.transfer else "fresh" if args.fresh else "questions"
+    cases = Path(__file__).with_name(f"code-{suite}.tsv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as home:
         indexed = set()
         for i, line in enumerate(cases, 1):

@@ -30,7 +30,7 @@ fn opts() -> NavigationOptions {
 fn scoped_utf8_read_and_invalidation() -> Result<()> {
     let tmp = repo(&[(
         "lib.rs",
-        "fn refund() { println!(\"还款\"); }\nfn other() {}",
+        "fn refund() {\n  println!(\"还款\");\n}\nfn other() {}",
     )])?;
     let db = Connection::open_in_memory()?;
     let path = tmp.path().canonicalize()?;
@@ -58,10 +58,11 @@ fn scoped_utf8_read_and_invalidation() -> Result<()> {
     let mut cursor = Some(0);
     while let Some(i) = cursor {
         let slice = session.read(&index(), &entry.handle, i, 4)?;
+        assert_eq!(slice.page_start, entry.start + body.matches('\n').count());
         body += &slice.text;
         cursor = slice.next_offset;
     }
-    assert!(body.contains("还款"));
+    assert!(body.contains("还款") && body.contains('\n'));
     assert!(
         NavigationSession::default()
             .read(&index(), &entry.handle, 0, 512)
