@@ -28,6 +28,24 @@ pub(super) fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>,
 }
 
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
+    if node.kind() == "pattern" {
+        let property = node.parent()?;
+        let kind = property_kind(property)?;
+        let mut cursor = property.walk();
+        let mut names = property.children_by_field_name("name", &mut cursor);
+        let first = names.next()?;
+        let second = names.next()?;
+        if node != first && node != second && !names.any(|name| name == node) {
+            return None;
+        }
+        let name_node = node.child_by_field_name("bound_identifier")?;
+        return Some(Def {
+            kind,
+            name_node,
+            name: spelling(name_node, src)?.into(),
+            owner: None,
+        });
+    }
     let kind = match node.kind() {
         "class_declaration" => match field(node, "declaration_kind", src)? {
             "extension" => return None,
@@ -36,11 +54,17 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
         },
         "protocol_declaration" => "interface",
         "function_declaration" | "protocol_function_declaration" | "init_declaration" => "function",
-        "property_declaration" | "protocol_property_declaration" => match node.parent()?.kind() {
-            "class_body" | "enum_class_body" | "protocol_body" => "field",
-            "source_file" => "variable",
-            _ => return None,
-        },
+        "property_declaration" | "protocol_property_declaration" => {
+            let mut cursor = node.walk();
+            if node
+                .children_by_field_name("name", &mut cursor)
+                .nth(1)
+                .is_some()
+            {
+                return None;
+            }
+            property_kind(node)?
+        }
         "typealias_declaration" => "alias",
         _ => return None,
     };
@@ -58,6 +82,20 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
         name: name.into(),
         owner: None,
     })
+}
+
+fn property_kind(node: Node) -> Option<&'static str> {
+    if !matches!(
+        node.kind(),
+        "property_declaration" | "protocol_property_declaration"
+    ) {
+        return None;
+    }
+    match node.parent()?.kind() {
+        "class_body" | "enum_class_body" | "protocol_body" => Some("field"),
+        "source_file" => Some("variable"),
+        _ => None,
+    }
 }
 
 fn spelling<'a>(node: Node, src: &'a str) -> Option<&'a str> {
@@ -146,7 +184,7 @@ fn constructor<'tree>(node: Node<'tree>, src: &str) -> Option<(Node<'tree>, Stri
         if value == "Self" {
             return Some((name, member_scope(node, src)?));
         }
-        if is_type_spelling(value) && matches!(binding(node, value, src), Binding::Unbound) {
+        if is_type_spelling(value) && matches!(binding(node, value, src, false), Binding::Unbound) {
             return Some((name, value.into()));
         }
     } else if name.kind() == "navigation_expression" {
@@ -170,7 +208,7 @@ fn type_receiver<'a>(node: Node<'a>, at: Node<'a>, src: &str) -> Option<(Node<'a
             if name == "Self" {
                 return Some((node, member_scope(at, src)?));
             }
-            (is_type_spelling(name) && matches!(binding(at, name, src), Binding::Unbound))
+            (is_type_spelling(name) && matches!(binding(at, name, src, false), Binding::Unbound))
                 .then(|| (node, name.to_owned()))
         }
         "navigation_expression" => {
@@ -199,7 +237,7 @@ fn call(node: Node, src: &str) -> Option<Site> {
     let function = node.named_child(0)?;
     if function.kind() == "simple_identifier" {
         let name = spelling(function, src)?;
-        if !matches!(binding(node, name, src), Binding::Unbound) {
+        if !matches!(binding(node, name, src, false), Binding::Unbound) {
             return None;
         }
         return site(name, "", line(function), col(function));
@@ -210,7 +248,7 @@ fn call(node: Node, src: &str) -> Option<Site> {
         "self_expression" => member_scope(node, src)?,
         "simple_identifier" => {
             let value = spelling(receiver, src)?;
-            match binding(node, value, src) {
+            match binding(node, value, src, true) {
                 Binding::Typed(scope) => scope,
                 Binding::Hidden => return None,
                 Binding::Unbound => match member_property(node, value, src) {
@@ -244,7 +282,7 @@ enum Binding {
     Typed(String),
 }
 
-fn binding(at: Node, name: &str, src: &str) -> Binding {
+fn binding(at: Node, name: &str, src: &str, infer_type: bool) -> Binding {
     let mut statement = at;
     let mut budget = 256;
     while let Some(parent) = statement.parent() {
@@ -256,13 +294,37 @@ fn binding(at: Node, name: &str, src: &str) -> Binding {
                         return Binding::Hidden;
                     }
                     budget -= 1;
-                    if let Some(value) = local_binding(node, name, src) {
+                    if node.kind() == "guard_statement" && condition_binds(node, name, src) {
+                        return Binding::Hidden;
+                    }
+                    if let Some(value) = local_binding(node, name, src, infer_type) {
                         return value;
                     }
                     prior = node.prev_named_sibling();
                 }
             }
-            "function_declaration" | "init_declaration" => return parameter(parent, name, src),
+            "function_declaration" | "init_declaration" => {
+                let value = parameter(parent, name, src);
+                if !matches!(value, Binding::Unbound) {
+                    return value;
+                }
+            }
+            "if_statement" | "while_statement"
+                if statement.kind() == "statements" && condition_binds(parent, name, src) =>
+            {
+                let mut prior = statement.prev_sibling();
+                let mut in_else = false;
+                while let Some(sibling) = prior {
+                    if sibling.kind() == "else" {
+                        in_else = true;
+                        break;
+                    }
+                    prior = sibling.prev_sibling();
+                }
+                if !in_else {
+                    return Binding::Hidden;
+                }
+            }
             "lambda_literal" | "for_statement" | "catch_block" => return Binding::Hidden,
             _ => {}
         }
@@ -271,16 +333,40 @@ fn binding(at: Node, name: &str, src: &str) -> Binding {
     Binding::Unbound
 }
 
-fn local_binding(node: Node, name: &str, src: &str) -> Option<Binding> {
-    // A conditional binding may introduce a new receiver. Avoid guessing when
-    // a control-flow statement supplies that name via a pattern.
-    if matches!(
-        node.kind(),
-        "guard_statement" | "if_statement" | "switch_statement"
-    ) && text(node, src).contains(name)
+fn condition_binds(node: Node, name: &str, src: &str) -> bool {
+    let mut cursor = node.walk();
+    if node
+        .children_by_field_name("bound_identifier", &mut cursor)
+        .any(|node| spelling(node, src) == Some(name))
     {
-        return Some(Binding::Hidden);
+        return true;
     }
+    node.children_by_field_name("condition", &mut cursor)
+        .filter(|node| node.kind() == "pattern")
+        .any(|node| pattern_binds(node, name, src))
+}
+
+fn pattern_binds(node: Node, name: &str, src: &str) -> bool {
+    let mut patterns = vec![node];
+    while let Some(pattern) = patterns.pop() {
+        if pattern
+            .child_by_field_name("bound_identifier")
+            .and_then(|node| spelling(node, src))
+            == Some(name)
+        {
+            return true;
+        }
+        let mut cursor = pattern.walk();
+        patterns.extend(
+            pattern
+                .named_children(&mut cursor)
+                .filter(|node| node.kind() == "pattern"),
+        );
+    }
+    false
+}
+
+fn local_binding(node: Node, name: &str, src: &str, infer_type: bool) -> Option<Binding> {
     if node.kind() != "property_declaration" {
         return None;
     }
@@ -298,6 +384,9 @@ fn local_binding(node: Node, name: &str, src: &str) -> Option<Binding> {
     if !named(first) {
         return None;
     }
+    if !infer_type {
+        return Some(Binding::Hidden);
+    }
     let mut cursor = node.walk();
     if let Some(annotation) = node
         .named_children(&mut cursor)
@@ -310,23 +399,11 @@ fn local_binding(node: Node, name: &str, src: &str) -> Option<Binding> {
                 .map_or(Binding::Hidden, Binding::Typed),
         );
     }
-    let initializer = node.child_by_field_name("value")?;
-    Some(if initializer.kind() == "call_expression" {
-        initializer
-            .named_child(0)
-            .and_then(|node| {
-                let name = spelling(node, src)?;
-                is_type_spelling(name).then(|| name.to_owned())
-            })
-            .map_or(Binding::Hidden, Binding::Typed)
-    } else if initializer.kind() == "constructor_expression" {
-        initializer
-            .child_by_field_name("constructed_type")
-            .and_then(|node| type_path(node, src))
-            .map_or(Binding::Hidden, Binding::Typed)
-    } else {
-        Binding::Hidden
-    })
+    Some(
+        node.child_by_field_name("value")
+            .and_then(|initializer| constructor(initializer, src))
+            .map_or(Binding::Hidden, |(_, scope)| Binding::Typed(scope)),
+    )
 }
 
 fn parameter(function: Node, name: &str, src: &str) -> Binding {
@@ -359,7 +436,7 @@ fn member_property(at: Node, name: &str, src: &str) -> Option<Binding> {
             let mut cursor = body.walk();
             let mut matches = body
                 .named_children(&mut cursor)
-                .filter_map(|property| local_binding(property, name, src));
+                .filter_map(|property| local_binding(property, name, src, true));
             let first = matches.next()?;
             return if matches.next().is_some() {
                 Some(Binding::Hidden)

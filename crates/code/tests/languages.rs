@@ -1547,7 +1547,7 @@ fn swift_resolves_extension_calls_and_constructors_within_the_target() -> Result
             r#"import Foundation
 struct Ledger {
     var total: Int = 0
-    var callback: () -> Void = {}
+    var first: Int = 0, callback: () -> Void = {}
 
     func add(_ amount: Int) -> Int {
         return total + amount
@@ -1560,6 +1560,9 @@ struct Ledger {
 struct Entry {
     func amount() -> Int { return -1 }
 }
+struct Alternate {
+    func add(_ amount: Int) -> Int { return amount }
+}
 func callback() {}
 protocol LedgerDelegate {
     func didAdd(_ value: Int)
@@ -1568,6 +1571,8 @@ class Report {
     weak var delegate: (any LedgerDelegate)?
     func publish() {
         delegate?.didAdd(1)
+    }
+    func publishThroughSelf() {
         self.delegate?.didAdd(2)
     }
 }
@@ -1577,8 +1582,9 @@ class Report {
             "Sources/Accounting/Features/Totals.swift",
             r#"extension Ledger {
     func twice(_ amount: Int) -> Int {
-        return add(amount) + self.add(amount)
+        return add(amount) * 2
     }
+    func addThroughSelf(_ amount: Int) -> Int { return self.add(amount) }
 
     func shadowed(add: (Int) -> Int) -> Int {
         return add(1)
@@ -1608,6 +1614,34 @@ func delegated(_ receiver: Ledger) -> Int {
 
 func nested() -> Int {
     return Ledger.Entry().measure()
+}
+
+func capture(_ callback: () -> Void) {
+    func nested() { callback() }
+    nested()
+}
+
+func conditionalShadow(_ closure: (() -> Void)?) {
+    if let callback = closure { callback() }
+}
+
+func conditionalElse(_ closure: (() -> Void)?) {
+    if let callback = closure { _ = callback } else { callback() }
+}
+
+func guardShadow(_ closure: (() -> Void)?) {
+    guard let callback = closure else { return }
+    callback()
+}
+
+func conditionalTyped(_ ledger: Ledger, _ flag: Bool) -> Int {
+    if flag { print(ledger) }
+    return ledger.add(2)
+}
+
+func factoryShadow(_ Ledger: () -> Alternate) -> Int {
+    let value = Ledger()
+    return value.add(3)
 }
 
 func inOtherTarget() -> Int {
@@ -1664,8 +1698,11 @@ struct ReportsOnly {
                 &add,
                 &total,
                 &did_add,
+                &model("field", "Ledger::first"),
+                &model("field", "Ledger::callback"),
                 &totals("Ledger::twice"),
                 &totals("Ledger::Entry::measure"),
+                &totals("capture::nested"),
             ] {
                 assert!(
                     rows.iter()
@@ -1687,7 +1724,14 @@ struct ReportsOnly {
                 ("CONSTRUCTS", totals("ledgerDouble"), ledger.clone()),
                 ("CALLS", totals("ledgerDouble"), totals("Ledger::twice")),
                 ("CALLS", totals("Ledger::twice"), add.clone()),
+                ("CALLS", totals("Ledger::addThroughSelf"), add.clone()),
                 ("CALLS", totals("delegated"), add.clone()),
+                ("CALLS", totals("conditionalTyped"), add.clone()),
+                (
+                    "CALLS",
+                    totals("conditionalElse"),
+                    model("function", "callback"),
+                ),
                 (
                     "CALLS",
                     totals("Ledger::nestedReceiver"),
@@ -1715,6 +1759,11 @@ struct ReportsOnly {
                     model("function", "Report::publish"),
                     did_add.clone(),
                 ),
+                (
+                    "CALLS",
+                    model("function", "Report::publishThroughSelf"),
+                    did_add.clone(),
+                ),
             ] {
                 assert_eq!(
                     edge(kind, &from, &to),
@@ -1723,11 +1772,19 @@ struct ReportsOnly {
                 );
             }
             assert!(!edge("CALLS", &totals("Ledger::shadowed"), &add));
-            assert!(!edge(
-                "CALLS",
-                &totals("Ledger::invokeCallback"),
-                &model("function", "callback"),
-            ));
+            for caller in [
+                "Ledger::invokeCallback",
+                "capture::nested",
+                "conditionalShadow",
+                "guardShadow",
+            ] {
+                assert!(
+                    !edge("CALLS", &totals(caller), &model("function", "callback")),
+                    "{profile:?} incorrectly linked {caller} to the global callback"
+                );
+            }
+            assert!(!edge("CALLS", &totals("factoryShadow"), &add));
+            assert!(!edge("CONSTRUCTS", &totals("factoryShadow"), &ledger));
             assert!(!edge(
                 "CALLS",
                 &totals("Ledger::nestedReceiver"),
