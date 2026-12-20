@@ -32,6 +32,22 @@ Use the [synthetic project and read-only prompt](workflows.md#synthetic-workflow
 
 The 150 s timeout counts as a failure. A separate retry finished in 103.08 s and still missed both facts. The candidate ran twice, including e11324e after rebasing onto #138. Both runs gave the same facts and call counts. The last mixed-language fixes were checked via stdio and Rust. Small sample, synthetic data and model latency limit generalization. Row 5 took two more calls. Row 15 needed only the list to answer, so the annotated pair is a conservative discovery target.
 
+## Qoder CLI with DeepSeek
+
+Run the same six tasks, fixture, prompt and read-only proxy with Qoder CLI 1.1.81. Select the model per process with `--model DeepSeek-Flash` or `--model DeepSeek-V4-Pro`. Use `--tools ""`, `--strict-mcp-config`, the isolated Memora server, `--no-session-persistence` and `--output-format stream-json` in print mode. Verify the model and initial tools in the init event, count completed calls at the server and check the final answer for the facts above. Sum the CLI's `total_credits` over the six turns. Credits and latency vary between runs. The usage event used a generic model label and reported zero tokens, so we cannot verify the backend model or infer token costs.
+
+| Model | Build | Answers | Calls | Result bytes | Median seconds | Credits |
+|---|---|---:|---:|---:|---:|---:|
+| Flash | 10d5ead | 3/6 | 23 | 20,480 | 13.02 | 0.585 |
+| Flash | eb000a4 | 5/6 | 15 | 9,329 | 11.39 | 0.311 |
+| Flash | Revised handoff descriptions | 6/6 | 11 | 8,405 | 8.20 | 0.204 |
+| V4 Pro | 10d5ead | 3/6 | 21 | 13,146 | 19.41 | 2.267 |
+| V4 Pro | eb000a4 | 6/6 | 13 | 8,878 | 11.01 | 1.140 |
+
+Both baselines missed rows 3, 4 and 13. Pro also attempted an unavailable tool on row 4 and exceeded the five-call prompt on row 3. A separate Pro replay on eb000a4 passed 6/6 in 14 calls for 0.942 credits. Qoder warned about an unrecognized `uint` schema format. No Flash tool call returned an error.
+
+On eb000a4 Flash saw both handoff tools on row 13 but spent its five calls searching and listing. The list now identifies the field to pass as handoff_id, and the detail description names the goal and acceptance criteria. Flash then used handoff.list followed by handoff.get for the original and both rewrites, recovering the 5 mm requirement. The two additional rewrites are excluded from the table. This is a tuned replay. Row 5 also dropped from three calls to two without a knowledge tool change, so some differences reflect model variability.
+
 ## Fusion, feedback and budgets
 
 On the existing 461 queries, baseline Hit@1 was 358/363. The candidate reached 359/363. Hit@3 stayed 363/363 with three false positives among 98 negatives. They concern approval and ambiguous version checks. On e11324e, lexical, weighted hybrid and reciprocal rank fusion tied. Both hybrid runs triggered embedding activity on 28/461 queries after catalog warmup using Qwen3-Embedding-0.6B-Q8_0 on loopback. RRF stays opt-in. Feedback learns only consecutive successful suggested reads inside one connection and only reranks an existing single-page read shortlist.

@@ -1713,7 +1713,7 @@ impl Server {
 
     #[tool(
         name = "handoff.get",
-        description = "Read WorkItem handoff status, participants, version, pack summary, freshness and recent events."
+        description = "Read WorkItem goal, acceptance criteria, handoff status, participants, version, pack summary, freshness and events."
     )]
     fn work_get(&self, Parameters(p): Parameters<WorkHandoffId>) -> Reply {
         self.call(|db| db.work_handoff_get(&p.handoff_id, now()))
@@ -1805,7 +1805,7 @@ impl Server {
 
     #[tool(
         name = "handoff.list",
-        description = "List WorkItem handoffs in the bound project."
+        description = "List WorkItem handoffs newest first. Use id as handoff_id for handoff.get."
     )]
     fn work_list(&self, Parameters(p): Parameters<WorkList>) -> Reply {
         self.call(|db| {
