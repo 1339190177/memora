@@ -70,6 +70,10 @@ pub struct SymbolCard {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Neighbor {
+    /// Complete working-tree sites for a repeated call, including the primary site.
+    #[serde(skip_serializing_if = "crate::single_site")]
+    pub call_sites: Vec<crate::CallSite>,
+
     /// One-based hop from the query root on the reported traversal.
     pub depth: usize,
     /// Previous symbol on an indirect path. For inbound calls this is the callee.
@@ -1452,7 +1456,7 @@ impl CodeIndex<'_> {
         if relation == "IMPORTS" {
             return self.import_neighbors(symbol, direction);
         }
-        let mut out = Vec::new();
+        let mut out: Vec<Neighbor> = Vec::new();
         let mut frontier = vec![(
             symbol.path.clone(),
             symbol.qualified.clone(),
@@ -1463,6 +1467,9 @@ impl CodeIndex<'_> {
         for hop in 1..=depth.min(4) {
             let mut next = Vec::new();
             for (current_path, current, current_id) in &frontier {
+                // Only coalesce sites belonging to this parent. Other paths to an
+                // already visited node must not inherit its first predecessor.
+                let mut positions = BTreeMap::<(String, String), usize>::new();
                 let sql = neighbor_sql(relation, direction);
                 let mut stmt = self.db.prepare(sql)?;
                 let mut rows = if relation == "CALLS" {
@@ -1473,8 +1480,25 @@ impl CodeIndex<'_> {
                 while let Some(row) = rows.next()? {
                     let path: String = row.get(0)?;
                     let qualified: String = row.get(2)?;
-                    if !seen.insert((path.clone(), qualified.clone())) {
+                    let key = (path.clone(), qualified.clone());
+                    let site = || -> Result<crate::CallSite> {
+                        Ok(crate::CallSite {
+                            line: row.get::<_, i64>(10)? as usize,
+                            col: row.get::<_, i64>(13)? as usize,
+                            resolution: row.get(11)?,
+                            confidence: row.get(12)?,
+                        })
+                    };
+                    if !seen.insert(key.clone()) {
+                        if let Some(&i) = positions.get(&key) {
+                            out[i].call_sites.push(site()?);
+                        }
                         continue;
+                    }
+                    let mut call_sites = Vec::new();
+                    if relation == "CALLS" {
+                        positions.insert(key, out.len());
+                        call_sites.push(site()?);
                     }
                     let kind: String = row.get(3)?;
                     let stored: String = row.get(9)?;
@@ -1498,6 +1522,7 @@ impl CodeIndex<'_> {
                     };
                     next.push((path, qualified, card.id.clone()));
                     out.push(Neighbor {
+                        call_sites,
                         depth: hop,
                         via_id: (hop > 1).then(|| current_id.clone()),
                         symbol: card,
@@ -1535,6 +1560,7 @@ impl CodeIndex<'_> {
         while let Some(row) = rows.next()? {
             let path: String = row.get(0)?;
             out.push(Neighbor {
+                call_sites: Vec::new(),
                 depth: 1,
                 via_id: None,
                 symbol: SymbolCard {
@@ -1699,6 +1725,7 @@ pub(crate) fn revision_neighbors(
                 };
                 next.push(target.clone());
                 output.push(Neighbor {
+                    call_sites: Vec::new(),
                     depth: hop,
                     via_id: (hop > 1).then(|| current.clone()),
                     symbol,
@@ -2054,7 +2081,7 @@ fn neighbor_sql(relation: &str, direction: &str) -> &'static str {
     if relation == "CALLS" {
         if direction == "out" {
             "SELECT tf.path,t.name,t.qualified,t.kind,t.first_line,t.last_line,t.snippet,t.is_test,
-                    COALESCE(t.signature,''),COALESCE(t.stable_id,''),c.line,c.resolution,c.confidence
+                    COALESCE(t.signature,''),COALESCE(t.stable_id,''),c.line,c.resolution,c.confidence,c.col
              FROM code_call c
              JOIN code_symbol s ON s.id=c.caller
              JOIN code_file f ON f.id=s.file
@@ -2063,7 +2090,7 @@ fn neighbor_sql(relation: &str, direction: &str) -> &'static str {
              WHERE f.project=? AND f.path=? AND s.qualified=?"
         } else {
             "SELECT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.snippet,s.is_test,
-                    COALESCE(s.signature,''),COALESCE(s.stable_id,''),c.line,c.resolution,c.confidence
+                    COALESCE(s.signature,''),COALESCE(s.stable_id,''),c.line,c.resolution,c.confidence,c.col
              FROM code_call c
              JOIN code_symbol t ON t.id=c.target
              JOIN code_file tf ON tf.id=t.file

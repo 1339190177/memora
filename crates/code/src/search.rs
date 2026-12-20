@@ -37,6 +37,10 @@ use std::{
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Location {
+    /// Complete working-tree sites for a repeated call, including the primary site.
+    #[serde(skip_serializing_if = "crate::single_site")]
+    pub call_sites: Vec<crate::CallSite>,
+
     pub path: String,
     pub name: String,
     pub kind: String,
@@ -1150,6 +1154,7 @@ fn location(r: &rusqlite::Row) -> rusqlite::Result<Location> {
         start: r.get::<_, i64>(3)? as usize,
         end: r.get::<_, i64>(4)? as usize,
         call_line: None,
+        call_sites: Vec::new(),
         resolution: None,
         confidence: None,
     })

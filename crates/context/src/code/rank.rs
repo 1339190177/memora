@@ -283,6 +283,7 @@ mod tests {
                     start: id,
                     end: id,
                     call_line: None,
+                    call_sites: Vec::new(),
                     resolution: None,
                     confidence: None,
                 },

@@ -65,6 +65,19 @@ pub use search::{
     Dependencies, Dependency, Dispatch, Expansion, Hint, Hit, Location, Reference, Results,
 };
 use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CallSite {
+    pub line: usize,
+    pub col: usize,
+    pub resolution: Option<String>,
+    pub confidence: Option<f64>,
+}
+
+fn single_site(sites: &[CallSite]) -> bool {
+    sites.len() <= 1
+}
+
 use std::{
     collections::BTreeMap,
     path::{Component, Path},

@@ -144,6 +144,7 @@ pub(super) fn line_hit(path: &str, task: &str, n: usize, snippet: String) -> Hit
             start: n,
             end: n,
             call_line: None,
+            call_sites: Vec::new(),
             resolution: None,
             confidence: None,
         },
