@@ -148,6 +148,24 @@ impl Blocks {
         Ok(())
     }
 
+    // Iterate raw term frequencies from the previous snapshot in document
+    // order. Never transfer IDF, norms or pruning bounds between corpora.
+    pub(crate) fn take_postings(&mut self, term: &[u8], mut visit: impl FnMut(usize, u32)) -> bool {
+        let Some(list) = self.lists.remove(term) else {
+            return false;
+        };
+        let mut values = list.freq.into_iter();
+        for block in list.blocks {
+            let mut bits = block.mask;
+            while bits != 0 {
+                let doc = block.window as usize * WIDTH + bits.trailing_zeros() as usize;
+                visit(doc, values.next().expect("one frequency per occupied bit"));
+                bits &= bits - 1;
+            }
+        }
+        true
+    }
+
     pub(crate) fn contains(&self, term: &[u8]) -> bool {
         self.lists.contains_key(term)
     }
@@ -377,6 +395,40 @@ fn maxscore(
     }
     let (optional, essential) = cursors.split_at(split);
     let mut candidates = essential.iter().fold(0u128, |bits, c| bits | c.mask);
+    // Transpose the doc masks into matching-term masks for ordinary ORs.
+    // Every bound is still guarded and the final reduction uses query order.
+    if prune && cursors.len() <= u64::BITS as usize && cursors.len() > 1 {
+        let mut matches = [0u64; WIDTH];
+        for (i, c) in cursors.iter().enumerate() {
+            let mut bits = c.mask & candidates;
+            while bits != 0 {
+                matches[bits.trailing_zeros() as usize] |= 1u64 << i;
+                bits &= bits - 1;
+            }
+        }
+        while candidates != 0 {
+            let d = candidates.trailing_zeros() as usize;
+            let bit = 1u128 << d;
+            candidates ^= bit;
+            let mut hit = matches[d];
+            let mut bound = 0.;
+            while hit != 0 {
+                bound += cursors[hit.trailing_zeros() as usize].block.upper;
+                hit &= hit - 1;
+            }
+            if bound < top.cut {
+                continue;
+            }
+            top.row.fill(0.);
+            hit = matches[d];
+            while hit != 0 {
+                cursors[hit.trailing_zeros() as usize].put(bit, &mut top.row);
+                hit &= hit - 1;
+            }
+            top.offer(docs[d], counts);
+        }
+        return;
+    }
     while candidates != 0 {
         let d = candidates.trailing_zeros();
         let bit = 1u128 << d;

@@ -159,11 +159,19 @@ pub fn memory_hints(service: &MemoraService, ids: &[i64]) -> Result<Vec<RecallDr
 }
 
 pub fn detect_locus(service: &MemoraService, locus: &CodeLocus) -> Result<DriftHintView> {
+    detect_locus_at(service.connection(), service.project(), locus)
+}
+
+pub fn detect_locus_at(
+    db: &rusqlite::Connection,
+    project: &str,
+    locus: &CodeLocus,
+) -> Result<DriftHintView> {
     #[cfg(feature = "code")]
     {
         let hint = memora_code::detect_drift(
-            service.connection(),
-            service.project(),
+            db,
+            project,
             &memora_code::LocusRef {
                 path: locus.path.clone(),
                 stable_id: locus.stable_id.clone(),
@@ -184,7 +192,8 @@ pub fn detect_locus(service: &MemoraService, locus: &CodeLocus) -> Result<DriftH
     }
     #[cfg(not(feature = "code"))]
     {
-        Ok(file_only(service.project(), locus))
+        let _ = db;
+        Ok(file_only(project, locus))
     }
 }
 

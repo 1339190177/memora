@@ -89,6 +89,18 @@ pub(super) fn read_successors(name: &str) -> &'static [&'static str] {
 
 // Use only known result fields. Never copy text from the project into hints.
 pub(super) fn next(name: &str, text: &str) -> &'static [&'static str] {
+    if matches!(name, "memory.search" | "memory.list") {
+        return if text == "[]" {
+            &["memory.recall"]
+        } else {
+            &["memory.explain"]
+        };
+    }
+    if name == "knowledge.inspect"
+        && serde_json::from_str::<Value>(text).is_ok_and(|v| v["node"]["memory_id"].is_i64())
+    {
+        return &["knowledge.expand", "memory.explain"];
+    }
     if let Some(path) = super::reads::from_provider(name) {
         let usable = serde_json::from_str::<Value>(text).is_ok_and(|v| {
             let rows = v.as_array().or_else(|| v["entries"].as_array());
@@ -110,7 +122,6 @@ pub(super) fn next(name: &str, text: &str) -> &'static [&'static str] {
         };
     }
     match name {
-        "memory.search" | "memory.list" if text == "[]" => &["memory.recall"],
         "code.read"
             if serde_json::from_str::<Value>(text).is_ok_and(|v| v["next_offset"].is_number()) =>
         {
@@ -125,6 +136,16 @@ pub(super) fn next(name: &str, text: &str) -> &'static [&'static str] {
 
 impl Server {
     pub(super) fn recovery(&self, name: &str) -> String {
+        if self.profile != super::ToolProfile::Standard
+            && let Some(tool) = self.tool_router.get(name)
+            && let Some(path) = super::reads::required_by(tool)
+            && self.tool_router.get(path.provider).is_some()
+        {
+            return format!(
+                "Refresh the identifier with {}. Use its {} as {} in {}. Avoid repeating unchanged arguments.",
+                path.provider, path.output, path.input, name
+            );
+        }
         let (scope, _) = name.split_once('.').unwrap_or(("", ""));
         let alternatives: &[&str] = match name {
             "code.read" => &["code.context"],

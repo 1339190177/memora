@@ -54,6 +54,7 @@ pub(super) fn rankable_read(name: &str) -> bool {
                     | "anchored"
                     | "traverse"
                     | "verify"
+                    | "lifecycle"
                     | "read"
                     | "context"
                     | "health"
@@ -193,6 +194,8 @@ fn aliases(name: &str) -> &'static str {
             "constraints decision rule conventions guidelines 遵循 规约 规范 召回 决策 约束 规矩 约定 修改前"
         }
         "memory.verify" => "integrity tampered tampering 篡改 校验 验证 完整性 哈希 证据",
+        "memory.lifecycle" => "vitality stale drift health sweep 生命周期 过期 漂移 健康",
+        "memory.lifecycle_sweep" => "review queue stale drifted 复查 待审 清扫 生命周期",
         "memory.explain" => {
             "provenance agent contribute author participants 谁写 编写者 作者 参与 解释 来源 来自 助手 贡献"
         }
@@ -784,6 +787,167 @@ impl Index {
         names
     }
 
+    // Plan bounded reads for clients that cannot refresh their tool catalog.
+    // Only schema-checked providers can bring in an implicit detail read.
+    pub fn plan(&self, query: &str) -> Vec<&str> {
+        let lower = query.to_ascii_lowercase();
+        let task = before_exclusions(&lower);
+        let intent = Intent::parse(task, &self.phrases);
+        let fallback = self.preload(query);
+        if intent.unsupported(task)
+            || intent.any(&[
+                "create", "generate", "record", "accept", "consume", "resume", "reject", "cancel",
+                "renew", "refresh", "export", "import", "prepare", "complete", "store", "update",
+                "build", "pull", "push",
+            ])
+            || [
+                "创建",
+                "记录一",
+                "生成",
+                "接手",
+                "接续",
+                "拒绝",
+                "取消",
+                "续租",
+                "导出",
+                "导入",
+                "准备",
+                "完成交接",
+                "存储",
+                "更新",
+                "构建",
+                "拉取",
+            ]
+            .iter()
+            .any(|v| task.contains(v))
+        {
+            return fallback;
+        }
+        // Preserve exact names and allow a third explicitly requested read.
+        let mut named = Vec::new();
+        for token in task.split_whitespace() {
+            let key = token.trim_matches(|c: char| !c.is_alphanumeric());
+            if let Some(name) = self.names.iter().find(|n| n.as_str() == key) {
+                if !rankable_read(name) {
+                    return fallback;
+                }
+                if !named.contains(&name.as_str()) {
+                    named.push(name.as_str());
+                }
+            }
+        }
+        if named.len() == SHORTLIST && split_steps(task).is_some() {
+            return named;
+        }
+        if !named.is_empty() || (task.ends_with('.') && !task.contains(' ') && task.is_ascii()) {
+            return fallback;
+        }
+        let check = intent.any(&["checkpoint", "检查点"]);
+        let work = intent.any(&["workitem", "工单", "工作项"]);
+        let session = task.contains("session handoff")
+            || task.contains("session transfer")
+            || task.contains("会话交接")
+            || task.contains("会话移交");
+        let knowledge = intent.any(&["knowledge", "知识", "领域"]);
+        let memory = intent.any(&["memory", "记忆"])
+            && (!knowledge || task.contains("project memory") || task.contains("项目记忆"));
+        let mut scopes = Vec::new();
+        for (present, provider) in [
+            (check, "checkpoint.list"),
+            (work, "handoff.list"),
+            (session, "session_handoff.list"),
+            (knowledge, "knowledge.query"),
+            (memory, "memory.list"),
+        ] {
+            if present && self.names.iter().any(|n| n == provider) {
+                scopes.push(provider);
+            }
+        }
+        if scopes.is_empty()
+            || !(intent.read_request()
+                || task.contains('?')
+                || task.contains('？')
+                || task.contains("核对")
+                || task.contains("查")
+                || task.starts_with("i need ")
+                || intent.any(&["latest", "recent", "newest", "current", "最近", "最新"]))
+        {
+            return fallback;
+        }
+        let mut plan = Vec::new();
+        let mut details = Vec::new();
+        for provider in scopes {
+            let Some(path) = reads::from_provider(provider) else {
+                continue;
+            };
+            let mut consumer = path.consumers[0];
+            if provider == "handoff.list" && intent.any(&["context", "上下文", "cursor", "游标"])
+            {
+                consumer = "handoff.context";
+            }
+            // A requested key in the output is not necessarily an input.
+            if !path.available(task)
+                || (provider == "session_handoff.list"
+                    && intent.any(&["latest", "recent", "newest", "最近", "最新"])
+                    && !task.contains("id="))
+            {
+                plan.push(provider);
+            }
+            if self
+                .paths
+                .get(consumer)
+                .is_some_and(|p| p.provider == provider)
+            {
+                details.push(consumer);
+            }
+        }
+        // Prefer details whose fields are absent from the summary when
+        // several scopes compete for the final schema slot.
+        details.sort_by_key(|name| {
+            let missing = match *name {
+                "checkpoint.show" => {
+                    intent.any(&["audit", "author", "file", "path", "session"])
+                        || ["作者", "代理", "路径", "变更文件", "来源会话"]
+                            .iter()
+                            .any(|v| task.contains(v))
+                }
+                "handoff.get" => {
+                    intent.any(&["acceptance", "goal", "criteria", "title"])
+                        || ["验收", "目标", "标题"].iter().any(|v| task.contains(v))
+                }
+                _ => false,
+            };
+            (!missing, !reads::matches_fields(name, task, &intent.terms))
+        });
+        // Source vocabulary can recover lexical misses across languages.
+        // Author lookups need the final slot for the link to the memory.
+        if knowledge
+            && !memory
+            && self.names.iter().any(|n| n == "memory.list")
+            && !intent.any(&["agent", "author", "作者", "代理"])
+        {
+            details.push("memory.list");
+        }
+        // A node's memory_id can lead to authorship even if the query result
+        // needs inspection first. Keep unrelated namespaces separate.
+        if knowledge
+            && intent.any(&["agent", "author", "作者", "代理"])
+            && self.paths.contains_key("memory.explain")
+        {
+            details.push("memory.explain");
+        }
+        for name in details
+            .into_iter()
+            .chain(fallback.into_iter().filter(|n| rankable_read(n)))
+        {
+            if !plan.contains(&name) {
+                plan.push(name);
+            }
+        }
+        plan.truncate(SHORTLIST);
+        plan
+    }
+
     pub fn search(&self, query: &str) -> Matches<'_> {
         self.resolve(query, false)
     }
@@ -1125,6 +1289,75 @@ mod tests {
         let mut tools = Server::tool_router().list_all();
         tools.retain(|t| code || !t.name.starts_with("code."));
         Index::new(tools)
+    }
+
+    #[test]
+    fn profile_plans_are_bounded_and_respect_the_router() {
+        let idx = index(false);
+        assert_eq!(
+            idx.plan("knowledge.query then knowledge.inspect then memory.explain"),
+            ["knowledge.query", "knowledge.inspect", "memory.explain"]
+        );
+        assert_eq!(
+            idx.plan("Who is the author of the domain knowledge?"),
+            ["knowledge.query", "knowledge.inspect", "memory.explain"]
+        );
+        assert_eq!(idx.plan("checkpoint.show"), ["checkpoint.show"]);
+        assert_eq!(idx.plan("checkpoint."), idx.preload("checkpoint."));
+        assert!(idx.plan("delete latest checkpoint").is_empty());
+        let plan = idx.plan("Show the latest checkpoint and session handoff");
+        assert!(plan.contains(&"checkpoint.list") && plan.contains(&"session_handoff.list"));
+        assert!(plan.len() <= SHORTLIST);
+        let mut tools = Server::tool_router().list_all();
+        tools.retain(|t| t.name != "knowledge.inspect");
+        let idx = Index::new(tools);
+        assert!(
+            !idx.plan("Who is the author of the domain knowledge?")
+                .contains(&"knowledge.inspect")
+        );
+    }
+
+    #[test]
+    fn requested_summary_fields_are_reads() {
+        let idx = index(false);
+        for query in [
+            "Show the latest session handoff summary",
+            "最近的会话交接摘要是什么？",
+            "Which idempotency key belongs to the newest session handoff?",
+        ] {
+            let plan = idx.plan(query);
+            assert!(plan.contains(&"session_handoff.list"), "{plan:?}");
+            assert!(plan.iter().all(|n| rankable_read(n)));
+        }
+        for query in [
+            "Create a session handoff",
+            "接手最近的会话交接",
+            "checkpoint.list",
+            "handoff.",
+        ] {
+            assert_eq!(idx.plan(query), idx.preload(query));
+        }
+    }
+
+    #[test]
+    fn schema_links_reject_mismatched_inputs_and_writes() {
+        let router = Server::tool_router();
+        let mut read = router.get("memory.explain").unwrap().clone();
+        assert_eq!(reads::required_by(&read).unwrap().provider, "memory.list");
+        std::sync::Arc::make_mut(&mut read.input_schema)
+            .get_mut("properties")
+            .unwrap()["id"]["type"] = serde_json::json!("string");
+        assert!(reads::required_by(&read).is_none());
+        let mut item = router.get("handoff.context").unwrap().clone();
+        assert_eq!(reads::required_by(&item).unwrap().provider, "handoff.list");
+        item.name = "handoff.cancel".into();
+        assert!(reads::required_by(&item).is_none());
+        item.name = "handoff.get".into();
+        std::sync::Arc::make_mut(&mut item.input_schema).insert(
+            "required".into(),
+            serde_json::json!(["handoff_id", "token"]),
+        );
+        assert!(reads::required_by(&item).is_none());
     }
 
     #[test]

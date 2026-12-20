@@ -88,7 +88,39 @@ mod tests {
         parity(&tx, &cache)?;
         tx.commit()?;
 
+        // A deletion before the boundary shifts every later document ordinal.
+        // Access just one term, then change only the other corpus. A pending
+        // lazy term must not apply the wrong generation's patch.
         let tx = db.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM code_symbol WHERE id=3700;
+                          DELETE FROM code_terms WHERE rowid=3700;",
+        )?;
+        assert_eq!(refresh(&tx)?.shards, 1);
+        assert!(cache.rank(&tx, false, "\"common\"", 10)?.is_some());
+        tx.commit()?;
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM code_chunk WHERE id=4000;
+                          DELETE FROM code_passages WHERE rowid=4000;",
+        )?;
+        refresh(&tx)?;
+        parity(&tx, &cache)?;
+        tx.commit()?;
+
+        // Miss two commits and force a reload, including a newly matching row.
+        for id in [3701, 4097] {
+            let tx = db.transaction()?;
+            tx.execute("UPDATE code_symbol SET fts=NULL WHERE id=?", [id])?;
+            tx.execute(
+                "UPDATE code_terms SET body='rare changed' WHERE rowid=?",
+                [id],
+            )?;
+            refresh(&tx)?;
+            tx.commit()?;
+        }
+        let tx = db.transaction()?;
+        parity(&tx, &cache)?;
         tx.execute_batch("DELETE FROM code_chunk; DELETE FROM code_passages;")?;
         assert_eq!(refresh(&tx)?.shards, 2);
         parity(&tx, &cache)?;

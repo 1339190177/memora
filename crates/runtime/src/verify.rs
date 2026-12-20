@@ -267,15 +267,19 @@ fn check_distill_evidence(service: &MemoraService, evidence: &Evidence) -> Resul
     if let Some(session) = evidence.path.strip_prefix("session:") {
         return Ok(if session.is_empty() {
             EvidenceCheck::Orphaned("supporting session is missing".into())
-        } else {
+        } else if session_resolves(service, session)? {
             EvidenceCheck::Verified
+        } else {
+            EvidenceCheck::Orphaned("supporting session is missing".into())
         });
     }
     if let Some(symbol) = evidence.path.strip_prefix("symbol:") {
         return Ok(if symbol.is_empty() {
             EvidenceCheck::Orphaned("supporting symbol is missing".into())
-        } else {
+        } else if symbol_resolves(service, symbol, &evidence.position)? {
             EvidenceCheck::Verified
+        } else {
+            EvidenceCheck::Orphaned("supporting symbol is missing".into())
         });
     }
     if let Some(conflict) = evidence.path.strip_prefix("conflict:") {
@@ -301,6 +305,124 @@ fn check_distill_evidence(service: &MemoraService, evidence: &Evidence) -> Resul
     Ok(EvidenceCheck::Unverifiable(
         "unrecognized distill evidence reference".into(),
     ))
+}
+
+fn session_resolves(service: &MemoraService, session: &str) -> Result<bool> {
+    let db = service.connection();
+    let project = service.project();
+    if table_has(db, "work_checkpoint_slice")?
+        && db
+            .prepare(
+                "SELECT 1 FROM work_checkpoint_slice
+                 WHERE project=? AND session_id=? LIMIT 1",
+            )?
+            .exists(rusqlite::params![project, session])?
+    {
+        return Ok(true);
+    }
+    if db
+        .prepare(
+            "SELECT 1 FROM evidence e JOIN memory m ON m.id=e.memory_id
+             WHERE m.project=? AND e.live=1 AND e.agent!='distill'
+               AND (
+                 e.path LIKE '%/' || ? OR e.path LIKE '%\\' || ?
+                 OR e.path=? OR e.position=? OR e.position LIKE ? || ':%'
+               )
+             LIMIT 1",
+        )?
+        .exists(rusqlite::params![
+            project, session, session, session, session, session
+        ])?
+    {
+        return Ok(true);
+    }
+    if table_has(db, "graph_node")?
+        && db
+            .prepare(
+                "SELECT 1 FROM graph_node
+                 WHERE project=? AND kind='session' AND key=? LIMIT 1",
+            )?
+            .exists(rusqlite::params![project, session])?
+    {
+        return Ok(true);
+    }
+    if table_has(db, "handoff_session_ref")?
+        && db
+            .prepare(
+                "SELECT 1 FROM handoff_session_ref
+                 WHERE project=? AND (native_session_id=? OR imported_session_ref=? OR id=?)
+                 LIMIT 1",
+            )?
+            .exists(rusqlite::params![project, session, session, session])?
+    {
+        return Ok(true);
+    }
+    if table_has(db, "session_handoff")?
+        && db
+            .prepare(
+                "SELECT 1 FROM session_handoff
+                 WHERE project=? AND (source_session_id=? OR successor_session_id=?)
+                 LIMIT 1",
+            )?
+            .exists(rusqlite::params![project, session, session])?
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn symbol_resolves(service: &MemoraService, symbol: &str, path: &str) -> Result<bool> {
+    let db = service.connection();
+    let project = service.project();
+    if table_has(db, "code_symbol")? && table_has(db, "code_file")? {
+        let found = db
+            .prepare(
+                "SELECT 1 FROM code_symbol s JOIN code_file f ON f.id=s.file
+                 WHERE f.project=? AND (s.stable_id=? OR s.name=? OR s.qualified=?)
+                 LIMIT 1",
+            )?
+            .exists(rusqlite::params![project, symbol, symbol, symbol])?;
+        if found {
+            return Ok(true);
+        }
+    }
+    if table_has(db, "memory_locus")?
+        && db
+            .prepare(
+                "SELECT 1 FROM memory_locus l JOIN memory m ON m.id=l.memory_id
+                 WHERE m.project=? AND (
+                   l.stable_id=? OR l.symbol_name=?
+                   OR (l.path || '#' || l.symbol_name)=?
+                   OR (l.stable_id='' AND l.symbol_name='' AND l.path=?)
+                 )
+                 LIMIT 1",
+            )?
+            .exists(rusqlite::params![project, symbol, symbol, symbol, symbol])?
+    {
+        return Ok(true);
+    }
+    if table_has(db, "work_checkpoint_change")?
+        && db
+            .prepare(
+                "SELECT 1 FROM work_checkpoint_change
+                 WHERE project=? AND (
+                   ifnull(stable_id,'')=? OR ifnull(symbol_name,'')=?
+                   OR (ifnull(stable_id,'')='' AND ifnull(symbol_name,'')='' AND path=?)
+                 )
+                 LIMIT 1",
+            )?
+            .exists(rusqlite::params![project, symbol, symbol, symbol])?
+    {
+        return Ok(true);
+    }
+    let _ = path;
+    Ok(false)
+}
+
+fn table_has(db: &rusqlite::Connection, name: &str) -> Result<bool> {
+    Ok(db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")?
+        .exists([name])?)
 }
 
 fn check_evidence(evidence: &Evidence, content: &str) -> Result<EvidenceCheck> {

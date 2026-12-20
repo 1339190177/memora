@@ -132,6 +132,18 @@ pub struct Signals {
     pub symbol: bool,
     pub locus: bool,
     pub similarity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vitality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub demotion: i32,
+}
+
+fn is_zero(value: &i32) -> bool {
+    *value == 0
 }
 
 fn anchors(text: &str, request: &crate::ContextRequest) -> (bool, bool) {
@@ -280,6 +292,9 @@ pub(crate) fn blend(
         } else {
             0
         };
+        let confirmed_at = m.valid_from.unwrap_or(m.observed_at);
+        let (demotion, lifecycle, vitality, drift) =
+            memora_memory::lifecycle::ranking_signals(db, m.id, confirmed_at, now)?;
         let score = dense
             + i32::from(file) * 2200
             + i32::from(symbol) * 1500
@@ -287,7 +302,8 @@ pub(crate) fn blend(
             + i32::from(locus_symbol) * 1800
             + lexical.map_or(0, |i| 1000 + 500 / (1 + *i as i32))
             + 250 * overlap.min(6) as i32
-            + feedback * 300;
+            + feedback * 300
+            - demotion;
         hits.push((
             score,
             Ranked {
@@ -298,6 +314,10 @@ pub(crate) fn blend(
                     symbol: symbol || locus_symbol,
                     locus,
                     similarity: scores.get(&m.id).copied(),
+                    lifecycle: (lifecycle != "fresh").then_some(lifecycle),
+                    vitality: (vitality != "fresh").then_some(vitality),
+                    drift: (drift != "current").then_some(drift),
+                    demotion,
                 },
                 memory: m,
             },
@@ -312,6 +332,51 @@ pub(crate) fn blend(
         tail.sort_by_key(|(_, m)| !top.protected.contains(&m.memory.id));
     }
     Ok(hits.into_iter().take(100).map(|(_, m)| m).collect())
+}
+
+#[cfg(test)]
+mod ranking_tests {
+    use super::*;
+    use memora_memory::lifecycle::STALE_AFTER;
+    use memora_memory::{Kind, MemoryStore, Proposal, Review};
+
+    #[test]
+    fn stale_vitality_demotes_confirmed_recall() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = MemoryStore::open(":memory:", dir.path())?;
+        let mut ids = Vec::new();
+        for content in [
+            "Keep retry bounded during ranking",
+            "Keep retry bounded during ranking as well",
+        ] {
+            let id = db.propose(
+                "local",
+                Proposal {
+                    kind: Kind::Decision,
+                    content: content.into(),
+                    topic: None,
+                    valid_until: None,
+                    replaces: None,
+                },
+                10,
+            )?;
+            db.review(id, Review::Approve, "local", 11)?;
+            ids.push(id);
+        }
+        let later = 12 + STALE_AFTER;
+        db.record_vitality(ids[0], "memory.recall", None, "retry bounded", later - 10)?;
+        let ranked = blend(
+            db.connection(),
+            db.project(),
+            &crate::ContextRequest::new("retry bounded", 4096),
+            later,
+            false,
+            &HashMap::new(),
+        )?;
+        assert_eq!(ranked[0].memory.id, ids[0]);
+        assert!(ranked[1].signals.demotion > ranked[0].signals.demotion);
+        Ok(())
+    }
 }
 
 #[cfg(all(test, feature = "local-model"))]

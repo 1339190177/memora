@@ -22,6 +22,7 @@ mod examples;
 mod feedback;
 mod guidance;
 mod hybrid;
+mod profile;
 mod reads;
 mod search;
 
@@ -349,6 +350,13 @@ struct AnchoredQuery {
 #[schemars(transform = guidance::optional_inputs)]
 struct DistillList {
     /// Show one distilled candidate by memory id.
+    id: Option<i64>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = guidance::optional_inputs)]
+struct LifecycleQuery {
+    /// Show one confirmed memory by id.
     id: Option<i64>,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -852,6 +860,7 @@ struct Server {
     search_index: OnceLock<search::Index>,
     feedback: Option<Mutex<feedback::Feedback>>,
     compact_tools: bool,
+    profile: ToolProfile,
     // Direct calls use the filtered router. Delegated reads also require visibility.
     listed: Mutex<ListedTools>,
 }
@@ -968,6 +977,7 @@ impl Server {
             .filter_map(|name| self.tool_router.get(name))
             .cloned()
             .map(|mut tool| {
+                self.profile.describe(&mut tool);
                 if !self.compact_tools
                     && let Some(description) = &mut tool.description
                 {
@@ -1410,6 +1420,20 @@ impl Server {
     )]
     fn verify(&self) -> Reply {
         self.call(|db| db.verify_redacted("mcp", now()))
+    }
+    #[tool(
+        name = "memory.lifecycle",
+        description = "Show confirmed-memory lifecycle health from vitality, code-locus drift, and conflict signals. Does not delete records."
+    )]
+    fn lifecycle(&self, Parameters(p): Parameters<LifecycleQuery>) -> Reply {
+        self.call(|db| db.lifecycle_status(p.id, now()))
+    }
+    #[tool(
+        name = "memory.lifecycle_sweep",
+        description = "Queue drifted or critically stale confirmed memories for review. Repeated sweeps reuse pending items and never delete confirmed records."
+    )]
+    fn lifecycle_sweep(&self) -> Reply {
+        self.call(|db| db.lifecycle_sweep("mcp", now()))
     }
     #[tool(
         name = "memory.explain",
@@ -2135,8 +2159,10 @@ impl ServerHandler for Server {
             if name != "tool.search" {
                 let suggestions = self.guide(&name, result);
                 self.outcome(&name, success, suggestions);
+                self.profile.render(&name, result);
             } else if success && let Some(target) = delegated {
                 self.guide(&target, result);
+                self.profile.render(&target, result);
             }
         }
         Ok(response)
@@ -2162,6 +2188,9 @@ impl ServerHandler for Server {
             for tool in &mut tools {
                 guidance::code_usage(tool);
             }
+        }
+        for tool in &mut tools {
+            self.profile.describe(tool);
         }
         tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(rmcp::model::ListToolsResult::with_all_items(tools))
@@ -2266,6 +2295,15 @@ pub async fn serve_with_tool_grants(
     .await
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "mcp-cli", derive(clap::ValueEnum))]
+pub enum ToolProfile {
+    #[default]
+    Standard,
+    Lean,
+    Guided,
+}
+
 /// Per-connection discovery settings. Pinning never enables a disabled tool.
 #[derive(Default)]
 #[cfg_attr(feature = "mcp-cli", derive(clap::Args))]
@@ -2294,9 +2332,15 @@ pub struct ToolOptions {
     /// Reduce schema overhead and shorten discovery help.
     #[cfg_attr(feature = "mcp-cli", arg(long))]
     pub compact_tools: bool,
+    /// Client-selected presentation and bounded read planning. Standard preserves wire results.
+    #[cfg_attr(feature = "mcp-cli", arg(long, value_enum, default_value = "standard"))]
+    pub tool_profile: ToolProfile,
     /// Use call outcomes and repeated searches to rank ambiguous reads in this connection.
     #[cfg_attr(feature = "mcp-cli", arg(long))]
     pub tool_feedback: bool,
+    /// Persist only successful suggested read pairs in a dedicated SQLite file. Enables feedback.
+    #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "PATH"))]
+    pub tool_history: Option<std::path::PathBuf>,
     /// Blend BM25 with Memora embeddings on this loopback port. Sends tool metadata and search text.
     #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "PORT"))]
     pub tool_embedding_port: Option<u16>,
@@ -2340,6 +2384,7 @@ impl ToolGroup {
                 "memory.update",
                 "memory.supersede",
                 "memory.verify",
+                "memory.lifecycle",
             ],
             Self::Session => &[
                 "session_handoff.list",
@@ -2383,7 +2428,9 @@ async fn serve_async(
         groups,
         task,
         compact_tools,
+        tool_profile,
         tool_feedback,
+        tool_history,
         tool_embedding_port,
         tool_rrf,
         tool_task_tokens,
@@ -2397,6 +2444,7 @@ async fn serve_async(
         tool_task_tokens.is_none() || task.is_some(),
         "--tool-task-tokens requires --tool-task"
     );
+    let compact_tools = compact_tools || tool_profile != ToolProfile::Standard;
     let limit = tool_window.unwrap_or(usize::MAX);
     ensure!(
         limit >= search::PREFIX_PAGE,
@@ -2462,7 +2510,12 @@ async fn serve_async(
         );
         let index = search_index.get_or_init(|| search::Index::new(tool_router.list_all()));
         let mut remaining = tool_task_tokens.unwrap_or(usize::MAX);
-        for name in index.preload(query) {
+        let plan = if tool_profile == ToolProfile::Standard {
+            index.preload(query)
+        } else {
+            index.plan(query)
+        };
+        for name in plan {
             if permanent.contains_key(name) {
                 continue;
             }
@@ -2470,7 +2523,9 @@ async fn serve_async(
                 let Some(tool) = tool_router.get(name) else {
                     continue;
                 };
-                let cost = serde_json::to_vec(tool)?.len().div_ceil(4);
+                let mut tool = tool.clone();
+                tool_profile.describe(&mut tool);
+                let cost = serde_json::to_vec(&tool)?.len().div_ceil(4);
                 if cost > remaining {
                     break;
                 }
@@ -2501,8 +2556,12 @@ async fn serve_async(
         session_id,
         tool_router,
         search_index,
-        feedback: tool_feedback.then(Mutex::default),
+        feedback: match tool_history {
+            Some(path) => Some(Mutex::new(feedback::Feedback::open(&path)?)),
+            None => tool_feedback.then(Mutex::default),
+        },
         compact_tools,
+        profile: tool_profile,
     };
     server
         .serve(rmcp::transport::stdio())

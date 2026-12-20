@@ -980,8 +980,9 @@ impl CodeIndex<'_> {
         // Propagate listing errors even if the search returns no candidates.
         verified.allowed.wait()?;
         timer.lap("search.allowlist", verified.allowed.len());
+        let mut previews = HashMap::new();
         if self.expand {
-            self.expand_calls(&mut scores, &mut verified, intent)?;
+            self.expand_calls(&mut scores, &mut verified, intent, &mut previews)?;
         }
         timer.lap("search.expand", scores.len());
         let dispatches = if self.expand {
@@ -1139,7 +1140,11 @@ impl CodeIndex<'_> {
             }
             let mut incoming = Vec::new();
             let mut outgoing = Vec::new();
-            for link in self.neighbors(id, &mut verified, &scores, intent)? {
+            let links = match previews.remove(&id) {
+                Some(verified_links) => verified_links,
+                None => self.neighbors(id, &mut verified, &scores, intent)?,
+            };
+            for link in links {
                 let group = if link.incoming {
                     &mut incoming
                 } else {

@@ -156,6 +156,8 @@ When the host starts a connection for a specific task, try `memora mcp --code --
 - Task discovery can include a preceding read to obtain a missing ID or handle. Use `--tool-task-tokens N` with `--tool-task` to limit extra schemas. The estimate rounds each four JSON bytes up to one token. A low cap can omit a prerequisite.
 - With `--tool-embedding-port`, add `--tool-rrf` to compare reciprocal rank fusion against the default weighted blend. See [coverage and cost measurements](eval/toolsearch/completeness.md).
 - `--tool-feedback` reorders ambiguous single-page reads using recent call outcomes and consecutive repeated searches. Counters and the last query digest expire with the connection.
+- Choose `--tool-profile guided` for clients needing explicit field and retry instructions, or `lean` for shorter hints. Both plan up to three reads with `--tool-task`, compact schemas and omit null object fields in selected read results. The default `standard` keeps the original response shape. [Profile evaluation](eval/toolsearch/efficiency.md)
+- `--tool-history PATH` enables feedback and saves aggregate successful read transitions in a dedicated SQLite file. Use separate paths to isolate projects and clients. No query, argument or result text is saved there.
 - Full `tool.search` results include English and Chinese task examples. Both full and compact modes use the examples to rank tools within the detected domain. The initial list stays the same.
 - Optional `--tool-embedding-port PORT` sends enabled read-only tool descriptions, examples and ambiguous search text (including task hints) to a trusted loopback Memora embedding server (Qwen3-Embedding-0.6B-Q8_0, 1024 dimensions). Exact lookups, browsing, clear action matches and first pages containing writes skip embeddings. Errors preserve lexical ranking. The server must already be running.
 
@@ -176,6 +178,7 @@ The server does not scan or approve records. The available operations include th
 | --- | --- |
 | `memory.search`, `memory.list` | Read approved memories for the bound project |
 | `memory.recall` | Assemble approved context within a UTF-8 byte budget, with optional code-locus drift hints |
+| `memory.lifecycle`, `memory.lifecycle_sweep` | Inspect confirmed-memory health and queue drifted or stale records for review without deleting them |
 | `memory.anchored`, `graph.anchored` | List approved memories and decisions anchored to a file path or symbol |
 | `memory.verify` | Check evidence hashes, code loci and store integrity without changing review state |
 | `memory.explain` | Show an approved memory and its contributing agent labels |
@@ -216,6 +219,7 @@ memora web
 | Approve a record | `memora review 42 approve` |
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
 | Verify evidence hashes and store integrity | `memora verify` |
+| Inspect or sweep memory lifecycle health | `memora lifecycle status` / `memora lifecycle sweep` |
 | Show semantic history for a symbol | `memora code history retry_payment` |
 | Rebuild the cross-domain graph | `memora graph backfill` |
 | Walk two hops from a symbol | `memora graph traverse --stable-id <id> --depth 2` |

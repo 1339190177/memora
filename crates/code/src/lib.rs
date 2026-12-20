@@ -595,6 +595,12 @@ impl<'a> CodeIndex<'a> {
         }
         #[cfg(feature = "maxscore")]
         if self.maxscore.is_some() && self.document_lookup()? == postings::Lookup::Single {
+            // Ranked IDs scatter across large rows with snippets and bodies.
+            // Keep their ownership checks on small pages even on a cold DB.
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS code_max_owners ON code_symbol(id,file);
+                CREATE INDEX IF NOT EXISTS code_max_chunks ON code_chunk(id,symbol);",
+            )?;
             let built = memora_maxscore::refresh(&tx)?;
             timer.lap("refresh.maxscore", built.documents);
             timer.lap("refresh.maxscore_shards", built.shards);

@@ -12,6 +12,12 @@ pub(super) struct ReadPath {
 // The first consumer is the preferred next step after a nonempty result.
 pub(super) const PATHS: &[ReadPath] = &[
     ReadPath {
+        provider: "memory.list",
+        consumers: &["memory.explain"],
+        input: "id",
+        output: "id",
+    },
+    ReadPath {
         provider: "checkpoint.list",
         consumers: &["checkpoint.show"],
         input: "id",
@@ -31,7 +37,7 @@ pub(super) const PATHS: &[ReadPath] = &[
     },
     ReadPath {
         provider: "handoff.list",
-        consumers: &["handoff.get"],
+        consumers: &["handoff.get", "handoff.context"],
         input: "handoff_id",
         output: "id",
     },
@@ -47,18 +53,43 @@ pub(super) fn from_provider(name: &str) -> Option<&'static ReadPath> {
     PATHS.iter().find(|path| path.provider == name)
 }
 
+// rmcp handlers return JSON text, so project only the stable key fields
+// of their output rows. The input side comes from the routed JSON Schema.
+// Namespaces partition otherwise indistinguishable string identifiers.
 pub(super) fn required_by(tool: &Tool) -> Option<&'static ReadPath> {
-    let required = tool.input_schema.get("required")?.as_array()?;
-    PATHS.iter().find(|p| {
-        p.consumers.contains(&tool.name.as_ref()) && required.iter().any(|key| key == p.input)
+    if !super::search::rankable_read(&tool.name) {
+        return None;
+    }
+    let (scope, _) = tool.name.split_once('.')?;
+    let [input] = tool.input_schema.get("required")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let key = input.as_str()?;
+    let ty = tool.input_schema.get("properties")?.get(key)?.get("type")?;
+    PATHS.iter().find(|path| {
+        path.provider
+            .split_once('.')
+            .is_some_and(|(ns, _)| ns == scope)
+            && path.input == key
+            && *ty == path.input_type()
+            && tool.name != path.provider
     })
 }
 
 impl ReadPath {
+    fn input_type(&self) -> &'static str {
+        // Session handoffs also accept portable string identifiers.
+        if self.provider == "memory.list" {
+            "integer"
+        } else {
+            "string"
+        }
+    }
+
     pub fn available(&self, query: &str) -> bool {
         let prefixes: &[&str] = match self.provider {
             "checkpoint.list" => &["wc_"],
-            "handoff.list" => &["wh_", "w-"],
+            "handoff.list" => &["ho_", "wh_", "w-"],
             "knowledge.query" => &["kn_", "dom-"],
             _ => &[],
         };
