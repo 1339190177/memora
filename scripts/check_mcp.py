@@ -392,7 +392,11 @@ def run(binary, root, server=None):
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=root, check=True)
             subprocess.run(["git", "config", "user.name", "dev"], cwd=root, check=True)
-            (root / "lib.rs").write_text("fn project_marker() {}")
+            marker_source = (
+                "fn project_marker() {\n    println!(\"marker\");\n}\n"
+                "fn middle() { project_marker(); }\nfn entry() { middle(); }\n"
+            )
+            (root / "lib.rs").write_text(marker_source)
             subprocess.run(["git", "add", "lib.rs"], cwd=root, check=True)
             subprocess.run(["git", "commit", "-q", "-m", "marker"], cwd=root, check=True)
             cli("code-index")
@@ -408,7 +412,13 @@ def run(binary, root, server=None):
             for target in ("code.explain", "code.neighbors", "code.impact"):
                 args = {"symbol": "project_marker"}
                 direct = send("tools/call", {"name": target, "arguments": args}, 205)
-                assert invoke(target, args) == json.loads(direct["content"][0]["text"])
+                report = invoke(target, args)
+                assert report == json.loads(direct["content"][0]["text"])
+                if target == "code.impact":
+                    first, second = report["callers"]
+                    assert (first["depth"], first["line"]) == (1, 4)
+                    assert (second["depth"], second["line"]) == (2, 5)
+                    assert second["via_id"] == first["symbol"]["id"]
             invoke("code.def", {}, "invalid tool arguments")
             invoke("code.def", {"symbol": "project_marker", "db": "other"}, "invalid tool arguments")
             symbols = send("tools/call", {"name": "code.symbols", "arguments": {}}, 5)["content"][0]["text"]
@@ -475,10 +485,16 @@ def run(binary, root, server=None):
             assert marker["path"] == "lib.rs" and "excerpt" not in marker
             args = {"handle": marker["handle"]}
             source = json.loads(navigate("read", args, 102)["content"][0]["text"])
-            assert source["text"] == "fn project_marker() {}"
+            assert source["text"] == marker_source.rstrip()
+            assert source["start"] == source["page_start"] == 1
+            offset = marker_source.index("\n") + 1
+            page = navigate("read", {**args, "offset": offset}, 216)
+            body = json.loads(page["content"][0]["text"])
+            assert body["start"] == 1 and body["page_start"] == 2
+            assert body["text"] == source["text"][offset:]
             (root / "lib.rs").write_text("fn project_marker() { changed(); }")
             assert navigate("read", args, 103)["isError"]
-            (root / "lib.rs").write_text("fn project_marker() {}")
+            (root / "lib.rs").write_text(marker_source)
             for kind in ("CALLS", "IMPORTS", "USES_TYPE", "IMPLEMENTS", "READS_FIELD", "TESTS"):
                 assert kind in capabilities["relation_types"], capabilities
         knowledge = {n for n in names if n.startswith("knowledge.")}
