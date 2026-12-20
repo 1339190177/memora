@@ -417,6 +417,7 @@ fn collect_api_refs_from_text(text: &str, manifest: &mut Manifest) {
             || token.starts_with("$ref"))
             && !generic_api_token(token)
             && token.len() >= 4
+            && !ignored_reference_host(token)
         {
             manifest.api_refs.insert(token.to_string());
         }
@@ -551,10 +552,106 @@ fn references_api(
 
 fn refs_mention(from: &Manifest, to: &Manifest, to_project: &str) -> bool {
     from.api_refs.iter().any(|reference| {
-        to.names.iter().any(|name| reference.contains(name))
-            || to.api_ids.iter().any(|id| reference.contains(id))
-            || (!to_project.is_empty() && reference.contains(to_project))
+        if ignored_reference_host(reference) {
+            return false;
+        }
+        let tokens = reference_tokens(reference);
+        to.names
+            .iter()
+            .any(|name| specific_api_token(name) && tokens.contains(&name.to_ascii_lowercase()))
+            || to
+                .api_ids
+                .iter()
+                .any(|id| specific_api_token(id) && tokens.contains(&id.to_ascii_lowercase()))
+            || project_path_token(to_project)
+                .is_some_and(|token| specific_api_token(&token) && tokens.contains(&token))
     })
+}
+
+fn reference_tokens(reference: &str) -> BTreeSet<String> {
+    let mut tokens = BTreeSet::new();
+    let trimmed = reference
+        .trim()
+        .trim_start_matches("$ref")
+        .trim_matches('#');
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    for part in without_scheme.split(['/', '?', '#', '&', '=', ':']) {
+        for label in part.split('.') {
+            let token = label
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .to_ascii_lowercase();
+            if !token.is_empty() {
+                tokens.insert(token);
+            }
+        }
+        let token = part
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .to_ascii_lowercase();
+        if !token.is_empty() {
+            tokens.insert(token);
+        }
+    }
+    tokens
+}
+
+fn project_path_token(project: &str) -> Option<String> {
+    Path::new(project)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.to_ascii_lowercase())
+}
+
+fn specific_api_token(value: &str) -> bool {
+    let token = value.trim().to_ascii_lowercase();
+    if token.len() < 5 || generic_api_token(&token) {
+        return false;
+    }
+    !matches!(
+        token.as_str(),
+        "core"
+            | "common"
+            | "server"
+            | "client"
+            | "service"
+            | "shared"
+            | "utils"
+            | "types"
+            | "model"
+            | "models"
+            | "internal"
+    )
+}
+
+fn ignored_reference_host(reference: &str) -> bool {
+    let host = reference
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(reference)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "example.com"
+            | "example.org"
+            | "example.net"
+            | "json-schema.org"
+            | "localhost"
+            | "127.0.0.1"
+            | "w3.org"
+            | "www.w3.org"
+            | "openapi.org"
+            | "schema.org"
+            | "www.schema.org"
+    ) || host.ends_with(".example.com")
+        || host.ends_with(".json-schema.org")
 }
 
 fn depends_on(from: &Manifest, to: &Manifest, to_project: &str) -> bool {
@@ -827,5 +924,21 @@ mod tests {
             &Manifest::default(),
             right.to_str().unwrap()
         ));
+    }
+
+    #[test]
+    fn generic_project_names_and_schema_hosts_do_not_create_api_refs() {
+        let mut from = Manifest::default();
+        from.api_refs
+            .insert("https://json-schema.org/draft/2020-12/schema".into());
+        from.api_refs
+            .insert("https://example.com/core/service".into());
+        from.api_refs
+            .insert("https://docs.internal/scoreboard".into());
+        let mut to = Manifest::default();
+        to.names.insert("core".into());
+        to.names.insert("schema".into());
+        assert!(!refs_mention(&from, &to, "/tmp/core"));
+        assert!(!references_api(&from, &to, "/tmp/docs", "/tmp/core"));
     }
 }

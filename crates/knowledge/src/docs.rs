@@ -14,6 +14,7 @@ const MAX_DOC_BYTES: u64 = 4_194_304;
 const MAX_TEXT_CHARS: usize = 200_000;
 const MAX_STRUCTURED_BYTES: u64 = 262_144;
 pub(crate) const MAX_DECOMPRESSED_BYTES: u64 = 8_388_608;
+const MAX_PDF_TOTAL_DECOMPRESSED_BYTES: u64 = 16_777_216;
 
 #[derive(Clone, Debug)]
 pub struct ExtractedDoc {
@@ -808,10 +809,12 @@ fn pdf_encrypted(bytes: &[u8]) -> bool {
 }
 
 fn pdf_pages(bytes: &[u8]) -> Result<Vec<String>> {
-    let objects = parse_pdf_objects(bytes)?;
+    let mut budget = DecompressBudget::new();
+    let mut objects = parse_pdf_objects(bytes, &mut budget)?;
+    expand_object_streams(&mut objects)?;
     let page_ids = pdf_page_ids(bytes, &objects);
     if page_ids.is_empty() {
-        anyhow::bail!("pdf has no page tree");
+        return pdf_pages_from_streams(bytes, &mut budget);
     }
     let mut pages = Vec::new();
     for page_id in page_ids.into_iter().take(64) {
@@ -838,12 +841,70 @@ fn pdf_pages(bytes: &[u8]) -> Result<Vec<String>> {
     Ok(pages)
 }
 
+struct DecompressBudget {
+    used: u64,
+}
+
+impl DecompressBudget {
+    fn new() -> Self {
+        Self { used: 0 }
+    }
+
+    fn charge(&mut self, decoded: u64) -> Result<()> {
+        self.used = self.used.saturating_add(decoded);
+        if self.used > MAX_PDF_TOTAL_DECOMPRESSED_BYTES {
+            anyhow::bail!("pdf decompressed content exceeds total limit");
+        }
+        Ok(())
+    }
+}
+
+fn pdf_pages_from_streams(bytes: &[u8], budget: &mut DecompressBudget) -> Result<Vec<String>> {
+    let mut pages = Vec::new();
+    let mut offset = 0;
+    while let Some(rel) = find_bytes(&bytes[offset..], b"stream") {
+        let start = offset + rel + 6;
+        let mut data_start = start;
+        if bytes.get(data_start) == Some(&b'\r') {
+            data_start += 1;
+        }
+        if bytes.get(data_start) == Some(&b'\n') {
+            data_start += 1;
+        }
+        let Some(end_rel) = find_bytes(&bytes[data_start..], b"endstream") else {
+            break;
+        };
+        let raw = &bytes[data_start..data_start + end_rel];
+        let header_from = offset + rel;
+        let header_start = header_from.saturating_sub(180);
+        let header = String::from_utf8_lossy(&bytes[header_start..header_from]);
+        if header.contains("/ObjStm") {
+            offset = data_start + end_rel + 9;
+            continue;
+        }
+        let decoded = decode_pdf_stream(&header, raw, budget)?;
+        let text = pdf_text_from_stream(&decoded);
+        pages.push(text);
+        offset = data_start + end_rel + 9;
+        if pages.len() >= 64 {
+            break;
+        }
+    }
+    if pages.iter().all(|page| page.trim().is_empty()) {
+        anyhow::bail!("pdf has no extractable text");
+    }
+    Ok(pages)
+}
+
 struct PdfObject {
     dict: String,
     stream: Option<Vec<u8>>,
 }
 
-fn parse_pdf_objects(bytes: &[u8]) -> Result<std::collections::BTreeMap<u32, PdfObject>> {
+fn parse_pdf_objects(
+    bytes: &[u8],
+    budget: &mut DecompressBudget,
+) -> Result<std::collections::BTreeMap<u32, PdfObject>> {
     let mut objects = std::collections::BTreeMap::new();
     let mut offset = 0;
     while offset < bytes.len() {
@@ -860,7 +921,7 @@ fn parse_pdf_objects(bytes: &[u8]) -> Result<std::collections::BTreeMap<u32, Pdf
         let rest = &bytes[body_at..];
         let end_rel = find_bytes(rest, b"endobj").unwrap_or(rest.len());
         let body = &rest[..end_rel];
-        let (dict, stream) = split_pdf_body(body)?;
+        let (dict, stream) = split_pdf_body(body, budget)?;
         objects.insert(id, PdfObject { dict, stream });
         offset = body_at + end_rel + 6;
     }
@@ -868,6 +929,75 @@ fn parse_pdf_objects(bytes: &[u8]) -> Result<std::collections::BTreeMap<u32, Pdf
         anyhow::bail!("pdf has no objects");
     }
     Ok(objects)
+}
+
+fn expand_object_streams(objects: &mut std::collections::BTreeMap<u32, PdfObject>) -> Result<()> {
+    let stream_ids: Vec<u32> = objects
+        .iter()
+        .filter(|(_, obj)| obj.dict.contains("/Type /ObjStm") || obj.dict.contains("/Type/ObjStm"))
+        .map(|(id, _)| *id)
+        .collect();
+    for stream_id in stream_ids {
+        let Some(stream) = objects.get(&stream_id).and_then(|obj| obj.stream.clone()) else {
+            continue;
+        };
+        let dict = objects
+            .get(&stream_id)
+            .map(|obj| obj.dict.clone())
+            .unwrap_or_default();
+        let count = pdf_dict_int(&dict, "/N").unwrap_or(0) as usize;
+        let first = pdf_dict_int(&dict, "/First").unwrap_or(0) as usize;
+        if count == 0 || first == 0 || first > stream.len() {
+            continue;
+        }
+        let header = String::from_utf8_lossy(&stream[..first]);
+        let nums: Vec<usize> = header
+            .split_whitespace()
+            .filter_map(|token| token.parse().ok())
+            .collect();
+        if nums.len() < count * 2 {
+            continue;
+        }
+        for index in 0..count {
+            let id = nums[index * 2] as u32;
+            let start = first + nums[index * 2 + 1];
+            let end = if index + 1 < count {
+                first + nums[(index + 1) * 2 + 1]
+            } else {
+                stream.len()
+            };
+            if start >= stream.len() || end > stream.len() || start >= end {
+                continue;
+            }
+            let body = &stream[start..end];
+            objects.entry(id).or_insert(PdfObject {
+                dict: String::from_utf8_lossy(body).into_owned(),
+                stream: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn pdf_dict_int(dict: &str, key: &str) -> Option<u32> {
+    let at = dict.find(key)?;
+    dict[at + key.len()..]
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn decode_pdf_stream(dict: &str, raw: &[u8], budget: &mut DecompressBudget) -> Result<Vec<u8>> {
+    let decoded = if dict.contains("/FlateDecode") {
+        inflate_bounded(raw, MAX_DECOMPRESSED_BYTES)?
+    } else if raw.len() as u64 > MAX_DECOMPRESSED_BYTES {
+        anyhow::bail!("pdf stream exceeds decompressed limit");
+    } else {
+        raw.to_vec()
+    };
+    budget.charge(decoded.len() as u64)?;
+    Ok(decoded)
 }
 
 fn find_obj_header(bytes: &[u8]) -> Option<usize> {
@@ -893,7 +1023,7 @@ fn parse_obj_header(bytes: &[u8]) -> Option<(u32, usize)> {
     Some((id, obj_at + 3))
 }
 
-fn split_pdf_body(body: &[u8]) -> Result<(String, Option<Vec<u8>>)> {
+fn split_pdf_body(body: &[u8], budget: &mut DecompressBudget) -> Result<(String, Option<Vec<u8>>)> {
     if let Some(stream_at) = find_bytes(body, b"stream") {
         let dict = String::from_utf8_lossy(&body[..stream_at]).into_owned();
         let mut data_start = stream_at + 6;
@@ -908,13 +1038,7 @@ fn split_pdf_body(body: &[u8]) -> Result<(String, Option<Vec<u8>>)> {
             .strip_suffix(b"\r\n")
             .or_else(|| body[data_start..data_start + end_rel].strip_suffix(b"\n"))
             .unwrap_or(&body[data_start..data_start + end_rel]);
-        let decoded = if dict.contains("/FlateDecode") {
-            inflate_bounded(raw, MAX_DECOMPRESSED_BYTES)?
-        } else if raw.len() as u64 > MAX_DECOMPRESSED_BYTES {
-            anyhow::bail!("pdf stream exceeds decompressed limit");
-        } else {
-            raw.to_vec()
-        };
+        let decoded = decode_pdf_stream(&dict, raw, budget)?;
         Ok((dict, Some(decoded)))
     } else {
         Ok((String::from_utf8_lossy(body).into_owned(), None))
@@ -1155,6 +1279,35 @@ paths:
     }
 
     #[test]
+    fn pdf_without_visible_page_tree_still_extracts_text() {
+        let compressed = objstm_pdf_with_compressed_page_dict();
+        match pdf_blocks(&compressed) {
+            ExtractOutcome::Text(doc) => {
+                assert!(
+                    doc.blocks
+                        .iter()
+                        .any(|block| block.body.contains("Compressed catalog page")),
+                    "{doc:?}"
+                );
+            }
+            other => panic!("expected ObjStm pdf text, got {other:?}"),
+        }
+
+        let bare = bare_stream_pdf_without_page_dict();
+        match pdf_blocks(&bare) {
+            ExtractOutcome::Text(doc) => {
+                assert!(
+                    doc.blocks
+                        .iter()
+                        .any(|block| block.body.contains("Fallback stream text")),
+                    "{doc:?}"
+                );
+            }
+            other => panic!("expected fallback pdf text, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn docx_and_pdf_reject_oversized_decompressed_payloads() {
         let dir = tempfile::tempdir().unwrap();
         let docx = dir.path().join("bomb.docx");
@@ -1236,5 +1389,57 @@ paths:
         }
         body.push_str("trailer << /Root 1 0 R >>\n%%EOF\n");
         body.into_bytes()
+    }
+
+    fn objstm_pdf_with_compressed_page_dict() -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        ];
+        let mut header = String::new();
+        let mut body = String::new();
+        for (index, object) in objects.iter().enumerate() {
+            if index > 0 {
+                header.push(' ');
+            }
+            header.push_str(&format!("{} {}", index + 1, body.len()));
+            body.push_str(object);
+        }
+        header.push(' ');
+        let first = header.len();
+        let decoded = format!("{header}{body}");
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(decoded.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let content = "BT /F1 12 Tf 10 100 Td (Compressed catalog page) Tj ET";
+        let mut pdf = b"%PDF-1.5\n".to_vec();
+        pdf.extend_from_slice(
+            format!(
+                "10 0 obj << /Type /ObjStm /N 3 /First {first} /Length {} /Filter /FlateDecode >> stream\n",
+                compressed.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(b"\nendstream endobj\n");
+        pdf.extend_from_slice(
+            format!(
+                "4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n",
+                content.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(b"trailer << /Root 1 0 R >>\n%%EOF\n");
+        pdf
+    }
+
+    fn bare_stream_pdf_without_page_dict() -> Vec<u8> {
+        let content = "BT /F1 12 Tf 10 100 Td (Fallback stream text) Tj ET";
+        format!(
+            "%PDF-1.1\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\ntrailer << /Size 5 >>\n%%EOF\n",
+            content.len()
+        )
+        .into_bytes()
     }
 }

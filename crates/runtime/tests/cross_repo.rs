@@ -300,3 +300,37 @@ fn path_dependency_requires_canonical_match_not_basename() -> Result<()> {
     let _ = right_svc;
     Ok(())
 }
+
+#[test]
+fn generic_names_and_schema_hosts_do_not_create_api_links() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = tmp.path().join("shared.sqlite3");
+    let core = tmp.path().join("core");
+    let docs = tmp.path().join("docs-api");
+    fs::create_dir_all(&core)?;
+    fs::create_dir_all(&docs)?;
+    fs::write(
+        core.join("Cargo.toml"),
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    fs::write(
+        docs.join("Cargo.toml"),
+        "[package]\nname = \"docsapi\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    fs::write(
+        docs.join("openapi.yaml"),
+        "openapi: 3.0.0\ninfo:\n  title: Docs portal\npaths:\n  /schema:\n    get:\n      summary: See https://json-schema.org/draft/2020-12/schema and https://example.com/core\n",
+    )?;
+
+    let core_svc = MemoraService::open(&db, &core)?;
+    let docs_svc = MemoraService::open(&db, &docs)?;
+    core_svc.graph_sync(1)?;
+    docs_svc.graph_sync(2)?;
+    let edges: i64 = core_svc.connection().query_row(
+        "SELECT count(*) FROM graph_cross_edge WHERE kind='REFERENCES_API'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(edges, 0);
+    Ok(())
+}

@@ -20,4 +20,3 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 memora-memory = { path = "../memory" }
 tempfile = "3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
