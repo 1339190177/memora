@@ -1,5 +1,7 @@
 # Pero 上的 Tantivy Block-Max WAND 与 SQLite FTS5
 
+[真实 CLI 和 MCP](LIVE.md) 记录 MAXSCORE 的冷启动、增量建索引、并发刷新与逐题一致性。
+
 [10 ms 目标复测](TEN_MS.md)继续拆分 Git 启动、图查询重复编译和真实 MCP 耗时。
 
 [完整搜索耗时分解与优化](PIPELINE.md)记录 Git 可见性、SQLite 延迟回表、融合和图扩展的开销，并核对 112 题的完整返回内容与名次。

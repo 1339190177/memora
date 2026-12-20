@@ -3,6 +3,7 @@ members = [
     "crates/memory",
     "crates/context",
     "crates/code",
+    "crates/maxscore",
     "crates/knowledge",
     "crates/decision",
     "crates/storage",
@@ -24,6 +25,7 @@ license = "MIT"
 publish = false
 
 [features]
+maxscore = ["code", "memora-context/maxscore"]
 jev = ["cli", "web", "dep:ureq", "dep:memora-decision", "memora-runtime/cli-translation"]
 default = ["cli", "web"]
 # Loopback HTTP adapter. Pulls workbench orchestration from memora-runtime.

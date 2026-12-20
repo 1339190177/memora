@@ -1,5 +1,6 @@
 //! Fixed docid windows, with one occupancy bit per doc. This is a derived
-//! in-memory view of an immutable Tantivy segment, built before any queries.
+//! in-memory view built either eagerly from one Tantivy segment or lazily
+//! from persisted postings across all shards in a snapshot.
 use crate::aligned::{Stats, WEIGHTS, idf, score};
 use anyhow::{Result, ensure};
 use std::{
@@ -81,6 +82,19 @@ pub struct Blocks {
 impl Blocks {
     pub fn build(stats: &Stats) -> Result<Self> {
         let mut lists = HashMap::new();
+        Self::visit(stats, |key, docs, freq| {
+            lists.insert(key, List::build(&stats.rows, docs, freq));
+            Ok(())
+        })?;
+        Ok(Self { lists })
+    }
+
+    // The runtime stores raw weighted postings. IDF and upper bounds must
+    // be computed over the whole current corpus, never one shard at a time.
+    pub(crate) fn visit(
+        stats: &Stats,
+        mut emit: impl FnMut(Vec<u8>, &[u32], &[u32]) -> Result<()>,
+    ) -> Result<()> {
         let mut streams = stats
             .indexes
             .iter()
@@ -126,12 +140,23 @@ impl Blocks {
                 live[i] = stream.advance();
             }
             docs.sort_unstable();
-            lists.insert(key, List::build(&stats.rows, &docs, &freq));
+            emit(key, &docs, &freq)?;
             for d in docs.drain(..) {
                 freq[d as usize] = 0;
             }
         }
-        Ok(Self { lists })
+        Ok(())
+    }
+
+    pub(crate) fn contains(&self, term: &[u8]) -> bool {
+        self.lists.contains_key(term)
+    }
+
+    pub(crate) fn insert(&mut self, term: &[u8], rows: &[(i64, f64)], docs: &[u32], freq: &[u32]) {
+        if !docs.is_empty() {
+            self.lists
+                .insert(term.to_vec(), List::build(rows, docs, freq));
+        }
     }
 
     // Payload only. Hash table buckets, allocator overhead and scratch excluded.
