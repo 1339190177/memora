@@ -84,6 +84,8 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             "decisions" => "decision",
             "rules" => "rule",
             "functions" => "function",
+            "caller" => "callers",
+            "callee" => "callees",
             "methods" => "method",
             "branches" => "branch",
             "evolved" | "evolution" => "evolve",
@@ -260,6 +262,11 @@ impl<'a> Intent<'a> {
             .filter(|term| !term.contains('_') || *term == "session_handoff")
             .flat_map(words)
             .collect();
+        // A call graph describes source relations, distinct from the project graph.
+        if terms.contains("call") && terms.contains("graph") || query.contains("调用图") {
+            terms.insert("code");
+            terms.insert("callers");
+        }
         if !query.is_ascii() {
             terms.extend(
                 phrases
@@ -806,6 +813,9 @@ mod tests {
             ("list checkpoints then export", "checkpoint.export"),
             ("查看工作项版本，不要取消", "handoff.get"),
             ("blast radius symbol", "code.impact"),
+            ("call graph", "code.explain"),
+            ("调用图", "code.explain"),
+            ("callee", "code.explain"),
             (
                 "import a portable session handoff",
                 "session_handoff.import",

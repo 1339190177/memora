@@ -208,6 +208,16 @@ def run(binary, root, server=None):
         expected = core | {"tool.search"} | set(pins)
         assert [t["name"] for t in initial] == sorted(expected)
 
+        if code:
+            schemas = {t["name"]: t["inputSchema"] for t in initial}
+            for name, field, kind in (("code.search", "limit", "integer"),
+                                      ("code.context", "supplement", "boolean"),
+                                      ("code.context", "inspect", "array"),
+                                      ("code.read", "offset", "integer"),
+                                      ("tool.search", "arguments", "object")):
+                assert schemas[name]["properties"][field]["type"] == kind
+                assert field not in schemas[name].get("required", [])
+
         def invoke(name, args, error=None, **extra):
             result = send("tools/call", {"name": "tool.search", "arguments": {
                 "call": name, "arguments": args, **extra}}, 204)
