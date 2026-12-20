@@ -7,7 +7,7 @@ use crate::parse::{ExtractMode, Symbol};
 use tree_sitter::Node;
 
 pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
-    walk::extract(
+    walk::extract_with_types(
         &Spec {
             family: Family::C,
             definition,
@@ -18,6 +18,7 @@ pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Im
         root,
         src,
         mode,
+        super::semantic::native_type_uses,
     )
 }
 
