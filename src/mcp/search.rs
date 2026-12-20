@@ -1333,11 +1333,39 @@ mod tests {
     }
 
     #[test]
+    fn contributors_need_the_memory_detail_slot() {
+        let idx = index(false);
+        for query in [
+            "Which project memory contributor wrote the policy and what does the domain knowledge say?",
+            "请查领域知识中的存储层名称和项目记忆的贡献者",
+        ] {
+            assert_eq!(
+                idx.plan(query),
+                ["knowledge.query", "memory.list", "memory.explain"]
+            );
+        }
+        assert!(
+            idx.plan("Look up the aliases in domain knowledge")
+                .contains(&"knowledge.query")
+        );
+        let write = "查询存储桶名称并存储项目记忆";
+        assert_eq!(idx.plan(write), idx.preload(write));
+        let mut tools = Server::tool_router().list_all();
+        tools.retain(|t| t.name != "memory.explain");
+        assert!(
+            !Index::new(tools)
+                .plan("Who wrote the project memory and domain knowledge?")
+                .contains(&"memory.explain")
+        );
+    }
+
+    #[test]
     fn requested_summary_fields_are_reads() {
         let idx = index(false);
         for query in [
             "Show the latest session handoff summary",
             "最近的会话交接摘要是什么？",
+            "帮我核对最近的会话交接中的幂等键。",
             "Which idempotency key belongs to the newest session handoff?",
         ] {
             let plan = idx.plan(query);

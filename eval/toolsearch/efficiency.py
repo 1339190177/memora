@@ -98,10 +98,27 @@ def contains(text, value):
     return re.search(r"(?<![\w-])" + pattern + r"(?![\w-])", text, re.I | re.ASCII) is not None
 
 
+def source_fields(name, data):
+    """Bind each expected field to a source memory, independent of call order."""
+    if name == "memory.explain":
+        yield f"{data['memory']['id']}.agents", data["agents"]
+        return
+    if name == "knowledge.inspect":
+        data = [data.get("node") or {}]
+    elif name != "knowledge.query":
+        return
+    for node in data:
+        key = node.get("memory_id")
+        if key is not None:
+            yield f"{key}.aliases", node.get("aliases", [])
+            yield f"{key}.summary", node.get("summary", "")
+
+
 def score(row, trace, answer):
     seen, visible, evidence, path = set(), set(), [], []
     repeats = empty = redundant = errors = bad_id = size = 0
     ids = {}
+    fields = {}
     for q, reply in trace:
         result = reply.get("result", {})
         if q["method"] == "tools/list":
@@ -137,9 +154,19 @@ def score(row, trace, answer):
                 str(v[key]) for v in data if isinstance(v, dict) for key in keys if v.get(key) is not None
             )
         evidence.append(text)
+        if row.get("fields"):
+            for field, value in source_fields(name, data):
+                fields.setdefault(field, []).append(value)
     anchors = row["anchors"].split("|")
     facts = all(contains(answer, a) for a in anchors)
-    grounded = all(any(contains(t, a) for t in evidence) for a in anchors)
+    if row.get("fields"):
+        grounded = all(
+            any(anchor in v if isinstance(v, list) else contains(v, anchor)
+                for v in fields.get(field, []))
+            for anchor, field in zip(anchors, row["fields"].split("|"), strict=True)
+        )
+    else:
+        grounded = all(any(contains(t, a) for t in evidence) for a in anchors)
     return dict(passed=int(facts and grounded), facts=int(facts), grounded=int(grounded),
                 calls=len(path), bytes=size, repeats=repeats, empty=empty, redundant=redundant,
                 errors=errors, unmatched_ids=bad_id, path=",".join(path))

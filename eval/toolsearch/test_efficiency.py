@@ -41,3 +41,24 @@ class EfficiencyTest(unittest.TestCase):
         self.assertFalse(score(dict(anchors="found"), trace, "missing")["passed"])
         self.assertFalse(contains("14 times", "4 times"))
         self.assertFalse(contains("memory:21", "memory:2"))
+
+    def test_evidence_contracts(self):
+        rows = tasks("evidence")
+        self.assertEqual(len({row["query"] for row in rows}), 12)
+        for row in rows:
+            self.assertLessEqual(len(row["query"].encode()), 256)
+            self.assertEqual(len(row["anchors"].split("|")), len(row["fields"].split("|")))
+        row = dict(anchors="memory:7|8 days|author", fields="7.aliases|7.summary|9.agents")
+        node = dict(memory_id=7, aliases=["memory:7"], summary="Hold for 8 days.")
+        detail = dict(memory=dict(id=9), agents=["author"])
+        answer = "memory:7 8 days author"
+
+        def check(n, d):
+            trace = [call("knowledge.query", {}, [n]), call("memory.explain", {}, d)]
+            return score(row, trace, answer)["passed"]
+
+        self.assertTrue(check(node, detail))
+        self.assertFalse(check(dict(node, memory_id=8), detail))
+        self.assertFalse(check(dict(node, aliases=[], source="memory:7"), detail))
+        self.assertFalse(check(node, dict(detail, memory=dict(id=7))))
+        self.assertFalse(check(node, dict(detail, agents=["coauthor"])))

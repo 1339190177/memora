@@ -68,6 +68,7 @@ def seed_media(binary, root):
     with client(binary, "default", fixture=root, pins=["knowledge.build"]) as send:
         call(send, "knowledge.build")
 
+
 def replay(send, target, query, key):
     visible = {t["name"] for t in send("tools/list", {})["tools"]}
 
