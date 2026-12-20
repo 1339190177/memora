@@ -5,6 +5,7 @@ use crate::{
     graph,
     identity::{self, assign_ids},
     parse::{self, ExtractMode},
+    profile::IndexProfile,
     provenance::{self, Provenance},
     relations,
     resolve::PathDeps,
@@ -22,12 +23,7 @@ use std::{
 
 const PARSE_CACHE_LIMIT: usize = 2048;
 
-#[derive(Clone, Debug)]
-pub(crate) struct ParsedUnit {
-    symbols: Vec<parse::Symbol>,
-    imports: Vec<crate::imports::Import>,
-    impls: Vec<parse::TraitImpl>,
-}
+pub(crate) type ParsedUnit = parse::Extracted;
 
 struct ParseCache {
     entries: HashMap<(String, String), Arc<ParsedUnit>>,
@@ -40,6 +36,7 @@ impl From<CachedParse> for ParsedUnit {
             symbols: value.symbols,
             imports: value.imports,
             impls: value.impls,
+            package: value.package,
         }
     }
 }
@@ -50,6 +47,7 @@ impl From<&ParsedUnit> for CachedParse {
             symbols: value.symbols.clone(),
             imports: value.imports.clone(),
             impls: value.impls.clone(),
+            package: value.package.clone(),
         }
     }
 }
@@ -98,12 +96,7 @@ fn remember(cache: &mut ParseCache, key: (String, String), unit: Arc<ParsedUnit>
 }
 
 fn parse_one(path: &str, src: &str, mode: ExtractMode) -> Result<ParsedUnit> {
-    let (symbols, imports, impls) = parse::extract_path_with(Path::new(path), src, mode)?;
-    Ok(ParsedUnit {
-        symbols,
-        imports,
-        impls,
-    })
+    parse::extract_path_with(Path::new(path), src, mode)
 }
 
 fn cache_key(path: &str, src: &str, mode: ExtractMode) -> (String, String) {
@@ -114,10 +107,10 @@ fn cache_key(path: &str, src: &str, mode: ExtractMode) -> (String, String) {
     } else {
         grammar
     };
-    let grammar = if mode == ExtractMode::Syntax {
-        format!("syntax:{grammar}")
-    } else {
-        grammar
+    let grammar = match mode {
+        ExtractMode::Syntax => format!("syntax:{grammar}"),
+        ExtractMode::Fast => format!("fast:{grammar}"),
+        _ => grammar,
     };
     (grammar, revcache::digest(src))
 }
@@ -126,20 +119,31 @@ fn cache_key(path: &str, src: &str, mode: ExtractMode) -> (String, String) {
 #[derive(Clone, Copy)]
 pub(crate) enum RevisionDepth {
     Syntax,
+    Fast,
     Resolved,
 }
 
 impl RevisionDepth {
+    pub(crate) fn for_profile(profile: IndexProfile) -> Self {
+        match profile {
+            IndexProfile::SyntaxOnly => Self::Syntax,
+            IndexProfile::Fast => Self::Fast,
+            IndexProfile::Full => Self::Resolved,
+        }
+    }
+
     pub(crate) fn cache_tag(self) -> &'static [u8] {
         match self {
             Self::Syntax => b"syntax",
+            Self::Fast => b"fast",
             Self::Resolved => b"resolved",
         }
     }
 
-    fn extract_mode(self) -> ExtractMode {
+    pub(crate) fn extract_mode(self) -> ExtractMode {
         match self {
             Self::Syntax => ExtractMode::Syntax,
+            Self::Fast => ExtractMode::Fast,
             Self::Resolved => ExtractMode::Graph,
         }
     }
@@ -210,13 +214,51 @@ impl RevisionGraph {
             .cloned()
             .collect();
         graph.add_blobs(blobs, db, depth.extract_mode())?;
-        if matches!(depth, RevisionDepth::Resolved) {
+        if !matches!(depth, RevisionDepth::Syntax) {
             graph.manifests = repo
                 .tree_blobs(rev, &selected.manifests)?
                 .into_iter()
                 .map(|(path, text)| (PathBuf::from(path), text))
                 .collect();
-            graph.resolve_links()?;
+        }
+        match depth {
+            RevisionDepth::Resolved => graph.resolve_links()?,
+            RevisionDepth::Fast => crate::fast::link(&mut graph),
+            RevisionDepth::Syntax => {}
+        }
+        Ok(graph)
+    }
+
+    pub(crate) fn working_light(
+        tree: &crate::tree::TrackedTree,
+        mode: ExtractMode,
+    ) -> Result<Self> {
+        let mut graph = Self::default();
+        let mut blobs = BTreeMap::new();
+        for path in tree.snapshot_paths() {
+            let source = parse::supports(Path::new(path));
+            match crate::read(&tree.root, path) {
+                Ok(Some(src)) if source => {
+                    blobs.insert(path.to_owned(), src);
+                }
+                Ok(Some(src)) => {
+                    graph.files.insert(path.into(), crate::digest(&src));
+                    if mode == ExtractMode::Fast && git::is_resolution_manifest(Path::new(path)) {
+                        graph.manifests.push((path.into(), src));
+                    }
+                }
+                Ok(None) | Err(_) if source => graph.unreadable_sources.push(path.to_owned()),
+                Ok(None) | Err(_) => {}
+            }
+        }
+        let units = parse_many(&blobs, None, mode)?;
+        for (path, src) in blobs {
+            if let Some(unit) = units.get(&path) {
+                graph.add_parsed_digest(&path, &crate::digest(&src), unit)?;
+            }
+        }
+        if mode == ExtractMode::Fast {
+            crate::fast::link(&mut graph);
         }
         Ok(graph)
     }
@@ -795,7 +837,7 @@ fn parse_many(
             parsed.insert(path.clone(), unit);
             continue;
         }
-        misses.push((path.clone(), src.clone(), key));
+        misses.push((path, src, key));
     }
     if !misses.is_empty() {
         let workers = std::thread::available_parallelism()
@@ -810,7 +852,7 @@ fn parse_many(
                 joins.push(scope.spawn(move || {
                     let mut local = Vec::new();
                     for (path, src, key) in group {
-                        local.push((path.clone(), key.clone(), parse_one(path, src, mode)?));
+                        local.push(((*path).clone(), key.clone(), parse_one(path, src, mode)?));
                     }
                     Ok::<_, anyhow::Error>(local)
                 }));

@@ -5,6 +5,7 @@ mod blob;
 mod chunk;
 mod diff;
 mod drift;
+mod fast;
 mod git;
 mod go;
 mod graph;

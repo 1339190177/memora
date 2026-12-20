@@ -15,12 +15,12 @@ pub struct Target {
     pub imported: bool,
     pub manifest: Option<i64>,
 }
-#[derive(PartialEq)]
-struct Binding {
-    file: i64,
-    original: String,
+#[derive(Clone, PartialEq)]
+pub(crate) struct Binding {
+    pub(crate) file: i64,
+    pub(crate) original: String,
 }
-type Files = HashMap<PathBuf, i64>;
+pub(crate) type Files = HashMap<PathBuf, i64>;
 // Follow a single Rust library-root import through a local path dependency.
 // Match only conventional src/module.rs or src/module/mod.rs in tracked files.
 // Go module paths come from tracked go.mod files so root packages can resolve.
@@ -533,6 +533,30 @@ fn binding(
         file,
         original: name.into(),
     })
+}
+
+/// Resolve an explicit path without the Go directory-suffix fallback.
+pub(crate) fn shallow_binding(
+    files: &Files,
+    path: &Path,
+    module: &str,
+    original: &str,
+    deps: &PathDeps,
+) -> Option<Binding> {
+    if path.extension().is_some_and(|ext| ext == "go")
+        && !module.starts_with("./")
+        && !module.starts_with("../")
+    {
+        let (_, declared) = go_module_for(path, &deps.go_modules)?;
+        if module != declared
+            && !module
+                .strip_prefix(declared)
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return None;
+        }
+    }
+    binding(files, path, module, original, deps)
 }
 
 impl Resolver {

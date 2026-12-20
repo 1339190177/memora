@@ -531,8 +531,14 @@ fn snapshot_profiles_share_inventory_and_isolate_committed_caches() -> Result<()
         "syntax exports populate only the syntax parse cache"
     );
 
-    let full = index.snapshot_revision_ndjson_profile("HEAD", Full)?;
     let fast = index.snapshot_revision_ndjson_profile("HEAD", Fast)?;
+    let full_parses: i64 = db.query_row(
+        "SELECT count(*) FROM code_rev_parse WHERE lang NOT LIKE 'syntax:%' AND lang NOT LIKE 'fast:%'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(full_parses, 0);
+    let full = index.snapshot_revision_ndjson_profile("HEAD", Full)?;
     for (snapshot, profile) in [(&full, Full), (&fast, Fast), (&syntax, SyntaxOnly)] {
         let header = &records_of(snapshot, "header")[0];
         assert_eq!(header["profile"], profile.as_str());
@@ -617,11 +623,141 @@ fn snapshot_profiles_share_inventory_and_isolate_committed_caches() -> Result<()
     let cached: i64 = db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| {
         row.get(0)
     })?;
-    assert_eq!(cached, 2, "fast shares the resolved cache");
+    assert_eq!(cached, 3);
+    assert_eq!(fast, index.snapshot_revision_ndjson_profile("HEAD", Fast)?);
     assert_eq!(
         syntax,
         index.snapshot_revision_ndjson_profile("HEAD", SyntaxOnly)?
     );
+    Ok(())
+}
+
+#[test]
+fn fast_snapshot_links_only_supported_unambiguous_targets() -> Result<()> {
+    use memora_code::IndexProfile::Fast;
+    let (tmp, db) = project(&[
+        (".graphignore", "hidden.ts\n"),
+        ("go.mod", "module example.com/fixture\n"),
+        (
+            "pkg/helpers.go",
+            "package pkg\nfunc Public() {}\nfunc local() {}\n",
+        ),
+        (
+            "pkg/runner.go",
+            "package pkg\nfunc Run() { local(); TestOnly() }\n",
+        ),
+        (
+            "pkg/helpers_test.go",
+            "package pkg\nfunc TestOnly() {}\nfunc TestCaller() { local(); TestOnly() }\n",
+        ),
+        (
+            "pkg/external_test.go",
+            "package pkg_test\nfunc External() {}\n",
+        ),
+        ("mixed/a.go", "package first\nfunc Public() {}\n"),
+        ("mixed/b.go", "package second\n"),
+        (
+            "main.go",
+            concat!(
+                "package main\nimport (p \"example.com/fixture/pkg\"; m \"example.com/fixture/mixed\"; e \"external.com/pkg\")\n",
+                "func Main() { p.Public(); p.local(); p.TestOnly(); p.External(); m.Public(); e.Public() }\n",
+                "func Shadow(p Caller) { p.Public() }\n",
+            ),
+        ),
+        ("api.ts", "export function run() {}\n"),
+        ("hidden.ts", "export function removed() {}\n"),
+        (
+            "runner.ts",
+            concat!(
+                "import { run as invoke } from './api';\nimport { removed } from './hidden';\n",
+                "function local() {}\nfunction duplicate() {}\nfunction duplicate() {}\n",
+                "function caller() { local(); invoke(); duplicate(); removed(); }\n",
+                "function shadowed(invoke: () => void) { invoke(); }\n",
+                "function rebind() { const local = factory(); local(); }\n",
+            ),
+        ),
+        (
+            "Model.java",
+            "class Model { void build() { new Model(); } }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let worktree_index = CodeIndex::new(&db, root.to_str().unwrap()).with_revision_path_rules(
+        RevisionPathRules::from_files(&root, &[".graphignore".into()], &[])?,
+    );
+    for snapshot in [
+        worktree_index.snapshot_ndjson_profile(Fast)?,
+        index.snapshot_revision_ndjson_profile("HEAD", Fast)?,
+    ] {
+        let symbols = records_of(&snapshot, "symbol");
+        let id = |path: &str, name: &str| {
+            symbols
+                .iter()
+                .find(|s| s["path"] == path && s["name"] == name)
+                .unwrap_or_else(|| panic!("missing symbol {path} {name}"))["id"]
+                .as_str()
+                .unwrap()
+        };
+        let calls: Vec<_> = records_of(&snapshot, "relation")
+            .into_iter()
+            .filter(|edge| matches!(edge["type"].as_str(), Some("CALLS" | "CONSTRUCTS")))
+            .collect();
+        for (src, dst, kind, resolution) in [
+            (
+                id("runner.ts", "caller"),
+                id("runner.ts", "local"),
+                "CALLS",
+                "exact",
+            ),
+            (
+                id("runner.ts", "caller"),
+                id("api.ts", "run"),
+                "CALLS",
+                "import_resolved",
+            ),
+            (
+                id("main.go", "Main"),
+                id("pkg/helpers.go", "Public"),
+                "CALLS",
+                "import_resolved",
+            ),
+            (
+                id("pkg/runner.go", "Run"),
+                id("pkg/helpers.go", "local"),
+                "CALLS",
+                "package",
+            ),
+            (
+                id("pkg/helpers_test.go", "TestCaller"),
+                id("pkg/helpers.go", "local"),
+                "CALLS",
+                "package",
+            ),
+            (
+                id("pkg/helpers_test.go", "TestCaller"),
+                id("pkg/helpers_test.go", "TestOnly"),
+                "CALLS",
+                "exact",
+            ),
+            (
+                id("Model.java", "build"),
+                id("Model.java", "Model"),
+                "CONSTRUCTS",
+                "exact",
+            ),
+        ] {
+            assert!(
+                calls.iter().any(|edge| edge["from_id"] == src
+                    && edge["to_id"] == dst
+                    && edge["type"] == kind
+                    && edge["resolution"] == resolution
+                    && edge.get("provenance").is_none()),
+                "missing {src} {kind} {dst}\n{calls:#?}"
+            );
+        }
+        assert_eq!(calls.len(), 7, "unexpected call targets {calls:#?}");
+    }
     Ok(())
 }
 

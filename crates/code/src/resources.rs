@@ -235,7 +235,7 @@ fn terraform(path: &Path, src: &str, mode: ExtractMode) -> Vec<Symbol> {
             }
         }
         let body = block_body(&lines, index, end);
-        let dependencies = if mode.semantic() && index < end {
+        let dependencies = if mode.relations() && index < end {
             terraform_dependencies(&lines[index + 1..=end], start + 1)
         } else {
             Vec::new()
@@ -397,7 +397,7 @@ fn yaml_document(lines: &[&str], start: usize, end: usize, mode: ExtractMode) ->
     let scope = namespace.clone().unwrap_or_else(|| "default".into());
     let qualified = format!("kubernetes:{scope}/{kind}/{name}");
     let body = block_body(lines, start, end);
-    let dependencies = if mode.semantic() {
+    let dependencies = if mode.relations() {
         yaml_dependencies(lines, start, end, &kind, &name)
     } else {
         Vec::new()
@@ -514,7 +514,7 @@ fn yaml_compose(lines: &[&str], mode: ExtractMode) -> Vec<Symbol> {
             .map(|(_, next)| next.saturating_sub(1))
             .unwrap_or_else(|| lines.len().saturating_sub(1));
         let body = block_body(lines, *start, end);
-        let dependencies = if mode.semantic() {
+        let dependencies = if mode.relations() {
             compose_dependencies(lines, *start, end)
         } else {
             Vec::new()
@@ -580,7 +580,7 @@ fn yaml_kustomization(path: &Path, lines: &[&str], mode: ExtractMode) -> Vec<Sym
         lines
             .iter()
             .enumerate()
-            .take(if mode.semantic() { lines.len() } else { 0 })
+            .take(if mode.relations() { lines.len() } else { 0 })
     {
         let trimmed = line.trim();
         if matches!(trimmed, "resources:" | "bases:" | "components:") {
@@ -641,7 +641,7 @@ fn dockerfile(path: &Path, src: &str, mode: ExtractMode) -> Vec<Symbol> {
         lines
             .iter()
             .enumerate()
-            .take(if mode.semantic() { lines.len() } else { 0 })
+            .take(if mode.relations() { lines.len() } else { 0 })
     {
         let trimmed = line.trim();
         let Some(rest) = trimmed.strip_prefix("FROM ") else {

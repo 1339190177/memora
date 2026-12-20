@@ -4,7 +4,7 @@ use super::semantic;
 use super::{Family, docs_before, fingerprint, ident_ok, line, site, text};
 use crate::graph::Site;
 use crate::imports::Import;
-use crate::parse::{ExtractMode, Symbol};
+use crate::parse::{ExtractMode, Symbol, shadow};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
@@ -31,22 +31,29 @@ pub fn extract(
 ) -> (Vec<Symbol>, Vec<Import>) {
     let with_chunks = mode.chunks();
     let mut symbols: Vec<Symbol> = Vec::new();
+    let mut bindings = (mode == ExtractMode::Fast).then(shadow::Bindings::default);
     let mut stack = vec![(root, String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
+        if let Some(bindings) = &mut bindings {
+            bindings.observe(parent, node, src);
+        }
         if with_chunks && let Some(i) = parent {
             symbols[i].observe_behavior(node, src);
         }
         if let Some(next) = (spec.owner)(node, src, &owner) {
             owner = next;
         }
-        if mode.semantic()
+        if mode.relations()
             && let Some(i) = parent
             && let Some(call) = (spec.call)(node, src)
         {
-            if crate::parse::forwards_parameter(node, src) && symbols[i].data_flows.len() < 1024 {
+            if mode.deep()
+                && crate::parse::forwards_parameter(node, src)
+                && symbols[i].data_flows.len() < 1024
+            {
                 symbols[i].data_flows.insert(call.clone());
             }
-            match crate::parse::call_relation(node) {
+            match mode.call_kind(node) {
                 "CONSTRUCTS" if symbols[i].constructs.len() < 1024 => {
                     symbols[i].constructs.insert(call);
                 }
@@ -74,6 +81,9 @@ pub fn extract(
                     format!("{owner}::{}", def.name)
                 };
                 if owner.len() <= 512 {
+                    if let Some(bindings) = &mut bindings {
+                        bindings.enter(parent);
+                    }
                     parent = Some(symbols.len());
                     let (signature, body_hash) = fingerprint(node, def.name_node, src, &def.name);
                     symbols.push(Symbol {
@@ -126,9 +136,14 @@ pub fn extract(
             stack.push((child, owner.clone(), parent));
         }
     }
+    if let Some(bindings) = bindings {
+        bindings.prune(&mut symbols);
+    }
     symbols.sort_by_key(|s| s.start);
-    let imports = if mode.semantic() {
-        semantic::attach(spec.family, root, src, &mut symbols);
+    let imports = if mode.relations() {
+        if mode.deep() {
+            semantic::attach(spec.family, root, src, &mut symbols);
+        }
         (spec.imports)(root, src)
     } else {
         Vec::new()
