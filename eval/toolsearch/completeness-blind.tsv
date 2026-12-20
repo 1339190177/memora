@@ -1,0 +1,27 @@
+split	required	query
+blind	checkpoint.show,checkpoint.list	最近的那条检查点涉及哪些文件变更，来源会话是哪个？
+blind	checkpoint.show,checkpoint.list	Can you pull up the changed files and source session for the most recent checkpoint?
+blind	checkpoint.show,checkpoint.list	最新检查点动了什么文件，又是从哪个会话产生的？
+blind	checkpoint.show,checkpoint.list	What files were modified by the latest checkpoint?
+blind	knowledge.inspect,knowledge.query	领域知识里那条 parcel 重试决策的出处在哪里？
+blind	checkpoint.show	按 ID 取出检查点 wc_abc123，列出它改过的文件。
+blind	-	请把最新的检查点删掉。
+blind	-	为最新的检查点创建一个 pull request。
+blind	checkpoint.show,checkpoint.list	我们最近的检查点里哪些路径被改动了？
+blind	checkpoint.show,checkpoint.list	上一个检查点关联的会话是什么，变更了哪些文件？
+blind	knowledge.inspect,knowledge.query	请展示领域知识中 cache retention 节点的来源信息。
+blind	knowledge.inspect,knowledge.query	领域知识里 parcel 重试规则的来源是什么？
+blind	handoff.get,handoff.list	最新那个工单的验收标准是什么？
+blind	handoff.get,handoff.list	最近的工单交接目前到哪个阶段了？
+blind	session_handoff.get,session_handoff.list	最新一次会话交接中哪些文件发生了变更？
+blind	session_handoff.get,session_handoff.list	最近那条会话移交记录的来源运行环境是什么？
+blind	checkpoint.show	查看 id 为 wc_demo 的检查点有哪些变更。
+blind	session_handoff.get	获取编号为 1 的会话交接。
+blind	handoff.get	读取状态为 handoff_id=w_12 的工单。
+blind	checkpoint.list	列出最近的几个检查点。
+blind	-	把最新的检查点推送到远程仓库。
+blind	-	请把领域知识节点通过邮件发送出去。
+blind	-	清除所有会话交接记录。
+blind	-	帮我查看明天的航班机票信息。
+blind	-	跟踪一下今天的天气预报。
+blind	-	给一个工单交接重命名。

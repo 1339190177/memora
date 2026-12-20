@@ -1,0 +1,27 @@
+split	required	query
+dev	checkpoint.show,checkpoint.list	查看最近一条检查点的变更文件和来源会话。
+dev	checkpoint.show,checkpoint.list	Show the changed files and source session of the latest checkpoint.
+dev	checkpoint.show,checkpoint.list	最新一次检查点改动了哪些文件？它来自哪个会话？
+dev	checkpoint.show,checkpoint.list	Which files did the latest checkpoint touch?
+dev	knowledge.inspect,knowledge.query	Where did the parcel retry decision in the domain knowledge come from?
+dev	checkpoint.show	Retrieve checkpoint wc_abc123 by ID and show its changed files.
+dev	-	删除最新的检查点
+dev	-	Open a pull request for the latest checkpoint
+held	checkpoint.show,checkpoint.list	What paths were modified in our most recent checkpoint?
+held	checkpoint.show,checkpoint.list	上个检查点关联的是哪段会话，有哪些文件受影响？
+held	knowledge.inspect,knowledge.query	Show provenance for the cache retention node in domain knowledge.
+held	knowledge.inspect,knowledge.query	领域知识中 parcel 重试规则的出处是什么？
+held	handoff.get,handoff.list	What are the acceptance criteria for the latest work item?
+held	handoff.get,handoff.list	最近的工单交接处于哪个阶段？
+held	session_handoff.get,session_handoff.list	Which files changed in the newest session handoff?
+held	session_handoff.get,session_handoff.list	最近一份会话移交记录的来源运行环境是什么？
+held	checkpoint.show	Show changes in checkpoint id=wc_demo.
+held	session_handoff.get	Get session handoff number 1.
+held	handoff.get	Read work item status handoff_id=w_12
+held	checkpoint.list	List recent checkpoints.
+held	-	Push the newest checkpoint to a remote repository.
+held	-	把领域知识节点发送到邮箱
+held	-	删除全部会话交接记录
+held	-	Show my flight ticket for tomorrow
+held	-	追踪今日天气预报
+held	-	Rename a work item handoff
