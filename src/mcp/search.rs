@@ -916,6 +916,15 @@ impl Index {
             };
             (!missing, !reads::matches_fields(name, task, &intent.terms))
         });
+        // Source vocabulary can recover lexical misses across languages.
+        // Author lookups need the final slot for the link to the memory.
+        if knowledge
+            && !memory
+            && self.names.iter().any(|n| n == "memory.list")
+            && !intent.any(&["agent", "author", "作者", "代理"])
+        {
+            details.push("memory.list");
+        }
         // A node's memory_id can lead to authorship even if the query result
         // needs inspection first. Keep unrelated namespaces separate.
         if knowledge

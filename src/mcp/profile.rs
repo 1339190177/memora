@@ -36,7 +36,7 @@ impl ToolProfile {
                 "Read evidence for a node by id from knowledge.query. For project memory authors pass node.memory_id to memory.explain."
             }
             "knowledge.query" => {
-                "Find domain nodes with a single keyword in the original language. Try the base verb or another noun on misses. Returns summary, source and aliases. Pending candidates excluded by default."
+                "Search domain knowledge by space-separated keywords (OR). Returns summary, source and aliases. Excludes pending by default."
             }
             "checkpoint.list" => {
                 "List recent checkpoints. Pass id to checkpoint.show for session, file or audit details."
@@ -52,7 +52,10 @@ impl ToolProfile {
         tool.description = Some(hint.into());
         if self == Self::Guided {
             let extra = match tool.name.as_ref() {
-                "memory.search" | "knowledge.query" => {
+                "knowledge.query" => {
+                    " Search several related nouns and base verbs together, including translations. For memory-backed nodes, memory.list can supply original vocabulary."
+                }
+                "memory.search" => {
                     " Try separate short terms for distinct topics. Stop once the evidence suffices."
                 }
                 "tool.search" => " Discovery does not execute the tool.",
@@ -89,9 +92,12 @@ impl ToolProfile {
             text.text = value.to_string();
             if empty && self == Self::Guided && matches!(name, "memory.search" | "knowledge.query")
             {
-                result.content.push(rmcp::model::ContentBlock::text(
-                    "No matches. Retry with a single concrete noun or base verb in the source language. Avoid repeating the same terms."
-                ));
+                let hint = if name == "knowledge.query" {
+                    "No matches. Try translations and synonyms together, separated by spaces. For memory-backed nodes check memory.list for source terms."
+                } else {
+                    "No matches. Try a short keyword in the original language or browse memory.list."
+                };
+                result.content.push(rmcp::model::ContentBlock::text(hint));
             }
         }
     }

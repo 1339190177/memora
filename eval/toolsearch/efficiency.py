@@ -132,7 +132,10 @@ def score(row, trace, answer):
             redundant += bool(found) and found <= visible
             continue
         if isinstance(data, list):
-            ids.setdefault(scope, set()).update(str(v["id"]) for v in data if "id" in v)
+            keys = ("id", "portable_id", "idempotency_key") if scope == "session_handoff" else ("id",)
+            ids.setdefault(scope, set()).update(
+                str(v[key]) for v in data if isinstance(v, dict) for key in keys if v.get(key) is not None
+            )
         evidence.append(text)
     anchors = row["anchors"].split("|")
     facts = all(contains(answer, a) for a in anchors)
