@@ -49,6 +49,8 @@ def run(proc, args, question):
     task = question.rsplit("Answer in at most 120 words. ", 1)[-1]
     focused = getattr(args, "focus_evidence", False)
     source_view = getattr(args, "source_view", False)
+    isolate = getattr(args, "isolate_batch", False)
+    skipped = []
     turn_type = FocusedTurn if focused else Turn
     if source_view:
         turn_type = SourceTurn
@@ -74,7 +76,14 @@ def run(proc, args, question):
         for item in message["tool_calls"]:
             fn = item["function"]
             name = fn["name"]
-            if len(calls) >= 8:
+            if name not in CORE:
+                raise ValueError(f"unexpected tool {name}")
+            if isolate and source_view and turn.projected:
+                # The terminal source is already visible. Pair each outstanding
+                # call ID without dispatching it or claiming a server result.
+                skipped.append(dict(id=item["id"], name=name))
+                text = '{"status":"not_executed"}'
+            elif len(calls) >= 8:
                 text = "Call budget exhausted"
             else:
                 try:
@@ -83,8 +92,6 @@ def run(proc, args, question):
                     return dict(calls=calls, blocked=blocked, failure="Invalid model tool arguments")
                 if not isinstance(params, dict):
                     return dict(calls=calls, blocked=blocked, failure="Expected an argument object")
-                if name not in CORE:
-                    raise ValueError(f"unexpected tool {name}")
                 if turn and (duplicate := turn.repeat(name, params)):
                     messages.append(dict(role="tool", tool_call_id=item["id"], content=duplicate))
                     continue
@@ -124,6 +131,8 @@ def run(proc, args, question):
                   blocked=blocked, answer=message.get("content"))
     if source_view:
         record["source_view"] = turn.projected
+    if isolate:
+        record["skipped"] = skipped
     if evidence and record["answer"]:
         record["review"] = evidence.review(record["answer"])
         if render:
@@ -157,8 +166,11 @@ def main():
                         help="Focus host searches on named symbols and stop on complete short bodies")
     parser.add_argument("--source-view", action="store_true",
                         help="Present complete selected functions as continuous numbered source")
+    parser.add_argument("--isolate-batch", action="store_true",
+                        help="Cancel pending calls after projecting complete source")
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--report-tasks", action="store_true", help="Run the six additional report tasks")
+    suites.add_argument("--batch", action="store_true", help="Run the batch holdout")
     suites.add_argument("--behavior", action="store_true", help="Run the behavior holdout")
     suites.add_argument("--sites", action="store_true", help="Run the cross-file and repeated-site holdout")
     suites.add_argument("--holdout", action="store_true", help="Use the independent evidence tasks")
@@ -178,8 +190,10 @@ def main():
         parser.error("--focus-evidence requires --render-evidence")
     if args.source_view and not args.focus_evidence:
         parser.error("--source-view requires --focus-evidence")
+    if args.isolate_batch and not args.source_view:
+        parser.error("--isolate-batch requires --source-view")
     suite = "render" if args.report_tasks else next(
-        (k for k in ("transfer", "fresh", "audit", "holdout", "sites", "behavior") if getattr(args, k)), "questions")
+        (k for k in ("transfer", "fresh", "audit", "holdout", "sites", "behavior", "batch") if getattr(args, k)), "questions")
     cases = Path(__file__).with_name(f"code-{suite}.tsv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as home:
         indexed = set()

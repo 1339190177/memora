@@ -97,3 +97,5 @@ Of 224 turns, 223 produced answers. The citation reviewer recorded zero edits an
 | 56 Ollama | The candidate correctly identifies tracking, then asserts it is necessary for export. The file path alone cannot prove necessity. | The primary score credits the local operation. Rejecting this extra rationale lowers the candidate to 11/16. |
 
 These are individual sensitivity checks, not a new aggregate rubric. All four blind misses have the required citations, and none is a length failure. On previous tasks enforcing the word limit also removes one candidate pass on 6 (Ollama). The TSV records content grades separately from word counts. A future evaluation should score raw behavioral claims separately from the user-visible report and have an independent reviewer adjudicate unsupported context.
+
+The [batch isolation experiment](batch.md) compares raw answers and final reports separately on these 56 tasks and eight new questions.
