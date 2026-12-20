@@ -54,6 +54,7 @@ pub(super) fn rankable_read(name: &str) -> bool {
                     | "anchored"
                     | "traverse"
                     | "verify"
+                    | "lifecycle"
                     | "read"
                     | "context"
                     | "health"
@@ -193,6 +194,8 @@ fn aliases(name: &str) -> &'static str {
             "constraints decision rule conventions guidelines 遵循 规约 规范 召回 决策 约束 规矩 约定 修改前"
         }
         "memory.verify" => "integrity tampered tampering 篡改 校验 验证 完整性 哈希 证据",
+        "memory.lifecycle" => "vitality stale drift health sweep 生命周期 过期 漂移 健康",
+        "memory.lifecycle_sweep" => "review queue stale drifted 复查 待审 清扫 生命周期",
         "memory.explain" => {
             "provenance agent contribute author participants 谁写 编写者 作者 参与 解释 来源 来自 助手 贡献"
         }

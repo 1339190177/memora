@@ -176,6 +176,7 @@ The server does not scan or approve records. The available operations include th
 | --- | --- |
 | `memory.search`, `memory.list` | Read approved memories for the bound project |
 | `memory.recall` | Assemble approved context within a UTF-8 byte budget, with optional code-locus drift hints |
+| `memory.lifecycle`, `memory.lifecycle_sweep` | Inspect confirmed-memory health and queue drifted or stale records for review without deleting them |
 | `memory.anchored`, `graph.anchored` | List approved memories and decisions anchored to a file path or symbol |
 | `memory.verify` | Check evidence hashes, code loci and store integrity without changing review state |
 | `memory.explain` | Show an approved memory and its contributing agent labels |
@@ -216,6 +217,7 @@ memora web
 | Approve a record | `memora review 42 approve` |
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
 | Verify evidence hashes and store integrity | `memora verify` |
+| Inspect or sweep memory lifecycle health | `memora lifecycle status` / `memora lifecycle sweep` |
 | Show semantic history for a symbol | `memora code history retry_payment` |
 | Rebuild the cross-domain graph | `memora graph backfill` |
 | Walk two hops from a symbol | `memora graph traverse --stable-id <id> --depth 2` |

@@ -19,14 +19,20 @@ fn haskell_resolves_signature_types_and_application_targets() -> Result<()> {
         Ok(())
     };
     git(&["init", "-q"])?;
-    fs::write(
-        root.join("Ledger.hs"),
-        r#"
+    let ledger_src = r#"
 module Fixtures.Ledger where
 data Ledger = Ledger { total :: Int }
 type Current = Ledger
 add :: Ledger -> Int -> Int
-add ledger amount = total ledger + amount
+add ledger 0 = zeroAmount ledger
+  where
+    add value = privateAmount value
+-- The second equation has a separate call site.
+add ledger amount = positiveAmount ledger amount
+zeroAmount ledger = total ledger
+privateAmount ledger = total ledger
+positiveAmount ledger amount = total ledger + amount
+sameLine 0 = zeroAmount (Ledger 0); sameLine amount = positiveAmount (Ledger 0) amount
 double :: Int -> Int
 double amount = add (Ledger 0) amount * 2
 rename' amount = add (Ledger 0) amount
@@ -34,8 +40,8 @@ infix' amount = amount `add` 0
 shadowed add ledger = add ledger
 localShadow ledger = let add v = v in add ledger
 importedOnly amount = foreignAdd amount
-"#,
-    )?;
+"#;
+    fs::write(root.join("Ledger.hs"), ledger_src)?;
     fs::write(
         root.join("Unrelated.hs"),
         "module Unrelated where\nforeignAdd arg = arg\nadd arg = arg\n",
@@ -87,6 +93,47 @@ importedOnly amount = foreignAdd amount
             }
             let add = "compound-v1:Ledger.hs:function:add";
             let ledger = "compound-v1:Ledger.hs:type:Ledger";
+            let equations = rows
+                .iter()
+                .filter(|row| {
+                    row["record_type"] == "symbol"
+                        && row["path"] == "Ledger.hs"
+                        && row["name"] == "add"
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(equations.len(), 1, "{profile:?}");
+            assert_eq!(equations[0]["id"], add);
+            assert_eq!(equations[0]["signature"], "add :: Ledger -> Int -> Int");
+            let line_of = |declaration: &str| {
+                ledger_src
+                    .lines()
+                    .position(|line| line.starts_with(declaration))
+                    .unwrap()
+                    + 1
+            };
+            assert_eq!(equations[0]["start"], line_of("add ledger 0"));
+            assert_eq!(equations[0]["end"], line_of("add ledger amount"));
+            let clause_calls = if profile == IndexProfile::SyntaxOnly {
+                BTreeSet::new()
+            } else {
+                BTreeSet::from([
+                    "compound-v1:Ledger.hs:function:zeroAmount",
+                    "compound-v1:Ledger.hs:function:positiveAmount",
+                ])
+            };
+            assert_eq!(
+                targets("CALLS", add.to_owned()),
+                clause_calls,
+                "{profile:?}"
+            );
+            assert_eq!(
+                targets(
+                    "CALLS",
+                    "compound-v1:Ledger.hs:function:sameLine".to_owned()
+                ),
+                clause_calls,
+                "{profile:?}",
+            );
             let calls = if profile == IndexProfile::SyntaxOnly {
                 BTreeSet::new()
             } else {

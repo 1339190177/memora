@@ -47,6 +47,24 @@ module Later = struct
   let inner amount = add amount
 end
 
+let forward x = x
+let first_binding x = x
+let second_binding x = x
+
+module Bindings = struct
+  let forward x = forward x
+  let after x = forward x
+
+  let rec loop x = if x = 0 then x else loop (x - 1)
+  let rec even x = if x = 0 then true else odd (x - 1)
+  and odd x = if x = 0 then false else even (x - 1)
+
+  let first_binding x = second_binding x
+  and second_binding x = first_binding x
+end
+
+let loop x = x
+
 type first = { cost : int }
 type second = { cost : int }
 let ambiguous () = { cost = 0 }
@@ -129,6 +147,22 @@ end
                 (qualified, module_add),
                 (nested, module_add),
                 (
+                    "compound-v1:ledger.ml:function:Bindings::after",
+                    "compound-v1:ledger.ml:function:Bindings::forward",
+                ),
+                (
+                    "compound-v1:ledger.ml:function:Bindings::loop",
+                    "compound-v1:ledger.ml:function:Bindings::loop",
+                ),
+                (
+                    "compound-v1:ledger.ml:function:Bindings::even",
+                    "compound-v1:ledger.ml:function:Bindings::odd",
+                ),
+                (
+                    "compound-v1:ledger.ml:function:Bindings::odd",
+                    "compound-v1:ledger.ml:function:Bindings::even",
+                ),
+                (
                     "compound-v1:ledger.ml:function:Later::inner",
                     "compound-v1:ledger.ml:function:Later::add",
                 ),
@@ -145,6 +179,9 @@ end
                 "compound-v1:ledger.ml:function:Ledgers::Shadow::shadowed",
                 "compound-v1:ledger.ml:function:imported_only",
                 "compound-v1:ledger.ml:function:Later::outer",
+                "compound-v1:ledger.ml:function:Bindings::forward",
+                "compound-v1:ledger.ml:function:Bindings::first_binding",
+                "compound-v1:ledger.ml:function:Bindings::second_binding",
             ] {
                 assert!(targets("CALLS", source).is_empty(), "{profile:?} {source}");
             }

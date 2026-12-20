@@ -40,7 +40,7 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<walk::Def<'a>> {
         "type_binding" => ("type", node.child_by_field_name("name")?),
         "module_binding" => ("module", named(node, "module_name")?),
         "value_specification" => ("function", named(node, "value_name")?),
-        "let_binding" if module_value(node) => {
+        "let_binding" if node.parent().and_then(value_scope).is_some() => {
             let name = node.child_by_field_name("pattern")?;
             if name.kind() != "value_name" {
                 return None;
@@ -67,10 +67,10 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<walk::Def<'a>> {
     })
 }
 
-fn module_value(node: Node<'_>) -> bool {
-    node.parent()
-        .and_then(|definition| definition.parent())
-        .is_some_and(|parent| matches!(parent.kind(), "structure" | "compilation_unit"))
+fn value_scope(definition: Node<'_>) -> Option<Node<'_>> {
+    definition
+        .parent()
+        .filter(|parent| matches!(parent.kind(), "structure" | "compilation_unit"))
 }
 
 fn imports(root: Node<'_>, src: &str) -> Vec<Import> {
@@ -142,22 +142,25 @@ fn visible(
     src: &str,
     scopes: &Scopes<'_, '_>,
 ) -> bool {
+    let mut check_binding_scope = unqualified;
     let mut parent = node.parent();
     for _ in 0..128 {
         let Some(scope) = parent else { return false };
         if scopes.opens.contains(&scope.id()) {
             return false;
         }
-        // A later declaration in an inner module would win the graph lookup
-        // even though it is outside the scope of this call in OCaml.
-        if unqualified
-            && scopes
-                .values
+        // The graph lookup stops at the nearest scope with this name.
+        // A declaration that is still out of scope makes its result unsafe.
+        if check_binding_scope
+            && let Some(visible_at) = scopes
+                .value_visibility
                 .get(&scope.id())
                 .and_then(|values| values.get(name))
-                .is_some_and(|start| *start > node.start_byte())
         {
-            return false;
+            if *visible_at > node.start_byte() {
+                return false;
+            }
+            check_binding_scope = false;
         }
         match scope.kind() {
             "let_binding" | "fun_expression" | "match_case" if unqualified => {
@@ -195,7 +198,7 @@ fn binds(pattern: Node<'_>, name: &str, src: &str) -> bool {
 struct Scopes<'tree, 'src> {
     types: HashMap<usize, Types<'tree, 'src>>,
     opens: HashSet<usize>,
-    values: HashMap<usize, HashMap<&'src str, usize>>,
+    value_visibility: HashMap<usize, HashMap<&'src str, usize>>,
 }
 
 #[derive(Default)]
@@ -210,19 +213,35 @@ impl<'tree, 'src> Scopes<'tree, 'src> {
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
             match node.kind() {
-                "let_binding" if module_value(node) => {
-                    if let Some(pattern) = node
-                        .child_by_field_name("pattern")
-                        .filter(|pattern| pattern.kind() == "value_name")
-                        && let Some(scope) =
-                            node.parent().and_then(|definition| definition.parent())
-                    {
-                        // Traversal visits later declarations first.
-                        scopes
-                            .values
-                            .entry(scope.id())
-                            .or_default()
-                            .insert(text(pattern, src), pattern.start_byte());
+                "value_definition" => {
+                    if let Some(scope) = value_scope(node) {
+                        let mut cursor = node.walk();
+                        let recursive = node
+                            .children(&mut cursor)
+                            .take_while(|child| child.kind() != "let_binding")
+                            .any(|child| child.kind() == "rec");
+                        // A recursive group introduces its names before its
+                        // right-hand sides. A nonrecursive group introduces
+                        // its names only after the entire group.
+                        let visible_at = if recursive {
+                            node.start_byte()
+                        } else {
+                            node.end_byte()
+                        };
+                        let values = scopes.value_visibility.entry(scope.id()).or_default();
+                        let mut cursor = node.walk();
+                        for binding in node
+                            .named_children(&mut cursor)
+                            .filter(|child| child.kind() == "let_binding")
+                        {
+                            if let Some(pattern) = binding
+                                .child_by_field_name("pattern")
+                                .filter(|pattern| pattern.kind() == "value_name")
+                            {
+                                // Traversal visits later declarations first.
+                                values.insert(text(pattern, src), visible_at);
+                            }
+                        }
                     }
                 }
                 "type_binding" if with_types => {
