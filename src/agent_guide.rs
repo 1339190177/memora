@@ -14,10 +14,10 @@ const END: &str = "<!-- memora-graph:end -->";
 
 #[derive(clap::Args)]
 pub(crate) struct GuideArgs {
-    /// Require committed graph navigation for structural questions.
+    /// Require the documented workflow for enabled tools.
     #[arg(long, conflicts_with = "normal")]
     strict: bool,
-    /// Use the standard graph workflow.
+    /// Use the standard workflow.
     #[arg(long)]
     normal: bool,
 }
@@ -30,11 +30,18 @@ enum Mode {
     Strict,
 }
 
+#[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Product {
+    Graph,
+    Memory,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Activation {
     schema_version: u32,
-    enabled: [String; 1],
+    enabled: Vec<Product>,
     #[serde(default)]
     mode: Mode,
 }
@@ -76,43 +83,66 @@ fn metadata(content: &str) -> Result<Activation> {
         activation.schema_version == 1,
         "unsupported Memora activation version"
     );
-    ensure!(
-        activation.enabled == ["graph"],
-        "unsupported Memora activation product"
-    );
+    match activation.enabled.as_slice() {
+        [Product::Graph]
+        | [Product::Memory]
+        | [Product::Graph, Product::Memory]
+        | [Product::Memory, Product::Graph] => {}
+        _ => bail!("invalid Memora activation products"),
+    }
     Ok(activation)
 }
 
-fn render(mode: Mode, installed: bool) -> Result<String> {
-    let mut content = String::from("# Memora Graph\n\n");
+fn render(activation: &Activation, title: &str, installed: bool) -> Result<String> {
+    let graph = activation.enabled.contains(&Product::Graph);
+    let memory = activation.enabled.contains(&Product::Memory);
+    let mut content = format!("# {title}\n\n");
     if installed {
-        let activation = Activation {
-            schema_version: 1,
-            enabled: ["graph".into()],
-            mode,
-        };
         content.push_str(&format!(
             "{ACTIVATION}{} -->\n\n",
-            serde_json::to_string(&activation)?
+            serde_json::to_string(activation)?
         ));
     }
-    let guidance = match mode {
-        Mode::Normal => {
-            "Use Memora Graph to locate definitions, trace relationships, and assess the scope of code changes. Use committed views when the question refers to a revision. Inspect the working tree when uncommitted changes matter.\n"
+    if matches!(activation.mode, Mode::Strict) {
+        let commands = if graph {
+            "`memora --version` and `memora code capabilities`"
+        } else {
+            "`memora --version`"
+        };
+        content.push_str(&format!(
+            "Before first use in a session, run {commands}.\n\n"
+        ));
+    }
+    if memory {
+        content.push_str(match activation.mode {
+            Mode::Normal => "Use Memora Memory for task context, prior decisions, and evidence from earlier work. Start with a Context Pack when you need to discover that context.\n",
+            Mode::Strict => "For tasks that need prior decisions, project context, or earlier evidence, start with a Memora Context Pack. Report retrieval errors or coverage gaps before using other sources for those questions.\n",
+        });
+        if graph {
+            content.push_str("When a task needs project context and code discovery, start with the Context Pack and follow with Graph. Use the pack to select definitions and relationships to inspect.\n");
         }
-        Mode::Strict => {
-            "Before the first graph query in a session, run `memora --version` and `memora code capabilities`. Use graph navigation for structural questions and impact analysis before changing shared code. Start with `--head HEAD` or the named revision. Use the working tree when uncommitted changes affect the answer. Report graph errors or coverage gaps before relying on focused source reads for those questions.\n"
-        }
-    };
-    content.push_str(guidance);
-    content.push_str(concat!(
-        "\n```sh\n",
-        "memora code def SYMBOL --head HEAD\n",
-        "memora code neighbors SYMBOL --head HEAD --relation CALLS\n",
-        "memora code impact SYMBOL --head HEAD\n",
-        "```\n\n",
-        "Check source and tests for current behavior. Treat inferred graph relationships as leads to verify.\n",
-    ));
+        content.push_str(concat!(
+            "\n```sh\n",
+            "memora context-pack \"TASK\" --budget 4096\n",
+            "memora recall \"QUESTION\" --budget 4096\n",
+            "memora explain RECORD_ID\n",
+            "```\n\n",
+        ));
+    }
+    if graph {
+        content.push_str(match activation.mode {
+            Mode::Normal => "Use Memora Graph to locate definitions, trace relationships, and assess the scope of code changes. Use committed views when the question refers to a revision. Inspect the working tree when uncommitted changes matter.\n",
+            Mode::Strict => "Use graph navigation for structural questions and impact analysis before changing shared code. Start with `--head HEAD` or the named revision. Use the working tree when uncommitted changes affect the answer. Report graph errors or coverage gaps before relying on focused source reads for those questions.\n",
+        });
+        content.push_str(concat!(
+            "\n```sh\n",
+            "memora code def SYMBOL --head HEAD\n",
+            "memora code neighbors SYMBOL --head HEAD --relation CALLS\n",
+            "memora code impact SYMBOL --head HEAD\n",
+            "```\n\n",
+            "Check source and tests for current behavior. Treat inferred graph relationships as leads to verify.\n",
+        ));
+    }
     Ok(content)
 }
 
@@ -163,7 +193,7 @@ fn managed_range(content: &str) -> Result<Option<std::ops::Range<usize>>> {
     Ok(range)
 }
 
-fn instruction(content: &str, claude: bool) -> Result<String> {
+fn instruction(content: &str, claude: bool, title: &str) -> Result<String> {
     let range = managed_range(content)?;
     let newline = if content.contains("\r\n") {
         "\r\n"
@@ -171,14 +201,14 @@ fn instruction(content: &str, claude: bool) -> Result<String> {
         "\n"
     };
     let pointer = if !claude {
-        "Read [.memora/agent-guide.md](.memora/agent-guide.md) for the Memora Graph workflow."
+        format!("Read [.memora/agent-guide.md](.memora/agent-guide.md) for the {title} workflow.")
     } else if content
         .lines()
         .any(|line| matches!(line.trim(), "@AGENTS.md" | "@./AGENTS.md"))
     {
-        "The Memora Graph workflow is imported through AGENTS.md."
+        format!("The {title} workflow is imported through AGENTS.md.")
     } else {
-        "@.memora/agent-guide.md"
+        "@.memora/agent-guide.md".to_owned()
     };
     let block = format!("{BEGIN}{newline}{pointer}{newline}{END}{newline}");
     if let Some(range) = range {
@@ -221,7 +251,12 @@ fn stage(
     Ok(Some(file))
 }
 
-pub(crate) fn run(project: Option<&Path>, args: &GuideArgs, install: bool) -> Result<()> {
+pub(crate) fn run(
+    project: Option<&Path>,
+    product: Product,
+    args: &GuideArgs,
+    install: bool,
+) -> Result<()> {
     let selected = root(project)?;
     let override_mode = if args.strict {
         Some(Mode::Strict)
@@ -234,7 +269,15 @@ pub(crate) fn run(project: Option<&Path>, args: &GuideArgs, install: bool) -> Re
         if install {
             bail!("run setup in a Git worktree or pass --project");
         }
-        print!("{}", render(override_mode.unwrap_or_default(), false)?);
+        let activation = Activation {
+            schema_version: 1,
+            enabled: vec![product],
+            mode: override_mode.unwrap_or_default(),
+        };
+        print!(
+            "{}",
+            render(&activation, title(&activation.enabled), false)?
+        );
         return Ok(());
     };
 
@@ -251,33 +294,64 @@ pub(crate) fn run(project: Option<&Path>, args: &GuideArgs, install: bool) -> Re
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.into()),
     };
+    let agents = root.join("AGENTS.md");
+    let claude = root.join("CLAUDE.md");
+    let _setup_lock = if install {
+        if !existing_directory {
+            for path in [&agents, &claude] {
+                if let Some(source) = read_regular(path)? {
+                    managed_range(&source)
+                        .with_context(|| format!("inspect {}", path.display()))?;
+                }
+            }
+            match fs::create_dir(&directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => ensure!(
+                    fs::symlink_metadata(&directory)?.is_dir(),
+                    "{} must be a directory",
+                    directory.display()
+                ),
+                Err(error) => {
+                    return Err(error).with_context(|| format!("create {}", directory.display()));
+                }
+            }
+        }
+        Some(lock_setup(&directory)?)
+    } else {
+        None
+    };
     let guide = root.join(GUIDE);
     let previous = read_regular(&guide)?;
-    let saved = previous
+    let mut activation = previous
         .as_deref()
         .map(metadata)
         .transpose()
-        .with_context(|| format!("inspect {}", guide.display()))?;
-    let mode = override_mode
-        .or_else(|| saved.map(|activation| activation.mode))
-        .unwrap_or_default();
-    let document = render(mode, true)?;
+        .with_context(|| format!("inspect {}", guide.display()))?
+        .unwrap_or_else(|| Activation {
+            schema_version: 1,
+            enabled: vec![product],
+            mode: Mode::default(),
+        });
+    if !activation.enabled.contains(&product) {
+        activation.enabled.push(product);
+    }
+    activation.enabled.sort_unstable();
+    if let Some(mode) = override_mode {
+        activation.mode = mode;
+    }
+    let title = title(&activation.enabled);
+    let document = render(&activation, title, true)?;
     if !install {
         print!("{document}");
         return Ok(());
     }
 
-    let agents = root.join("AGENTS.md");
-    let claude = root.join("CLAUDE.md");
     let previous_agents = read_regular(&agents)?;
     let previous_claude = read_regular(&claude)?;
-    let agents_content = instruction(previous_agents.as_deref().unwrap_or_default(), false)
+    let agents_content = instruction(previous_agents.as_deref().unwrap_or_default(), false, title)
         .with_context(|| format!("prepare {}", agents.display()))?;
-    let claude_content = instruction(previous_claude.as_deref().unwrap_or_default(), true)
+    let claude_content = instruction(previous_claude.as_deref().unwrap_or_default(), true, title)
         .with_context(|| format!("prepare {}", claude.display()))?;
-    if !existing_directory {
-        fs::create_dir(&directory).with_context(|| format!("create {}", directory.display()))?;
-    }
     let mut staged = Vec::new();
     for (path, before, after) in [
         (&guide, previous.as_deref(), document.as_str()),
@@ -304,4 +378,35 @@ pub(crate) fn run(project: Option<&Path>, args: &GuideArgs, install: bool) -> Re
     }
     println!("{}", guide.display());
     Ok(())
+}
+
+fn lock_setup(directory: &Path) -> Result<fs::File> {
+    let path = directory.join("agent-guide.lock");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => ensure!(
+            metadata.is_file(),
+            "{} must be a regular file",
+            path.display()
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).with_context(|| format!("inspect {}", path.display())),
+    }
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    lock.lock()
+        .with_context(|| format!("lock {}", path.display()))?;
+    Ok(lock)
+}
+
+fn title(enabled: &[Product]) -> &'static str {
+    match enabled {
+        [Product::Graph] => "Memora Graph",
+        [Product::Memory] => "Memora Memory",
+        _ => "Memora Graph and Memory",
+    }
 }

@@ -8,13 +8,87 @@ use std::{
 };
 
 fn command(root: &Path, args: &[&str]) -> Result<Output> {
+    guide_command(root, "code", args)
+}
+
+fn guide_command(root: &Path, entry: &str, args: &[&str]) -> Result<Output> {
     Ok(Command::new(env!("CARGO_BIN_EXE_memora"))
         .current_dir(root)
         .args(["--project"])
         .arg(root)
-        .args(["--db", "missing/db.sqlite", "code"])
+        .args(["--db", "missing/db.sqlite", entry])
         .args(args)
         .output()?)
+}
+
+#[test]
+fn memory_and_graph_share_activation_in_either_setup_order() -> Result<()> {
+    let mut combined = Vec::new();
+    for (first, second) in [("memory", "code"), ("code", "memory")] {
+        let repo = tempfile::tempdir()?;
+        let root = repo.path();
+        let guide = root.join(".memora/agent-guide.md");
+        let setup = guide_command(root, first, &["setup", "--strict"])?;
+        assert!(setup.status.success(), "{setup:?}");
+        let standalone = fs::read_to_string(&guide)?;
+        assert_eq!(
+            standalone.contains("memora context-pack"),
+            first == "memory"
+        );
+        assert_eq!(standalone.contains("memora code def"), first == "code");
+
+        let preview = guide_command(root, second, &["agent-guide"])?;
+        assert!(preview.status.success(), "{preview:?}");
+        assert_eq!(fs::read_to_string(&guide)?, standalone);
+        let setup = guide_command(root, second, &["setup"])?;
+        assert!(setup.status.success(), "{setup:?}");
+        assert_eq!(fs::read(&guide)?, preview.stdout);
+        let installed = String::from_utf8(preview.stdout)?;
+        assert!(installed.contains(r#""enabled":["graph","memory"],"mode":"strict""#));
+        assert!(
+            installed.find("memora context-pack").unwrap()
+                < installed.find("memora code def").unwrap()
+        );
+        assert!(!root.join("missing").exists());
+
+        let reset = guide_command(root, "memory", &["setup", "--normal"])?;
+        assert!(reset.status.success(), "{reset:?}");
+        let normal = fs::read_to_string(&guide)?;
+        assert!(normal.contains(r#""enabled":["graph","memory"],"mode":"normal""#));
+        assert_eq!(
+            fs::read_to_string(root.join("AGENTS.md"))?
+                .matches(".memora/agent-guide.md](")
+                .count(),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("CLAUDE.md"))?
+                .matches("@.memora/agent-guide.md")
+                .count(),
+            1
+        );
+        combined.push(installed);
+    }
+    assert_eq!(combined[0], combined[1]);
+    Ok(())
+}
+
+#[test]
+fn simultaneous_setups_keep_both_products_enabled() -> Result<()> {
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    std::thread::scope(|scope| -> Result<()> {
+        let graph = scope.spawn(|| guide_command(root, "code", &["setup", "--strict"]));
+        let memory = scope.spawn(|| guide_command(root, "memory", &["setup"]));
+        let graph = graph.join().unwrap()?;
+        let memory = memory.join().unwrap()?;
+        assert!(graph.status.success(), "{graph:?}");
+        assert!(memory.status.success(), "{memory:?}");
+        Ok(())
+    })?;
+    let guide = fs::read_to_string(root.join(".memora/agent-guide.md"))?;
+    assert!(guide.contains(r#""enabled":["graph","memory"],"mode":"strict""#));
+    Ok(())
 }
 
 #[test]
