@@ -2041,6 +2041,7 @@ int localDouble(int amount) {
             app_path,
             r#"import 'model/ledger.dart' as book show Ledger, top;
 import 'other/ledger.dart' hide Hidden;
+import 'model/ledger.dart' show Hidden, Ledger show Hidden;
 
 int constructorCall() {
   final ledger = book.Ledger.seeded();
@@ -2062,6 +2063,27 @@ int staticFactory() {
 int privacy(book.Ledger ledger) => ledger._private();
 Object hidden() => Hidden();
 Object omitted() => book.Hidden();
+
+void helper() {}
+void consume(Function callback) {}
+void loopCall() {
+  for (var i = 0; i < 1; i++) { helper(); }
+}
+void loopTyped(List<book.Ledger> ledgers) {
+  for (final book.Ledger ledger in ledgers) { ledger.add(5); }
+}
+void closureTyped(book.Ledger ledger) {
+  consume(() { ledger.add(6); });
+}
+void closureShadow() {
+  consume((void Function() helper) { helper(); });
+}
+void catchCall() {
+  try { throw 1; } catch (error) { helper(); }
+}
+void catchShadow() {
+  try { throw 1; } catch (helper) { helper(); }
+}
 "#,
         ),
         (
@@ -2141,6 +2163,11 @@ class Hidden {}
                 ("CALLS", app("delegated"), add.clone()),
                 ("CALLS", app("importedFunction"), model("function", "top")),
                 ("CALLS", app("unprefixed"), other_add.clone()),
+                ("CONSTRUCTS", app("hidden"), model("type", "Hidden")),
+                ("CALLS", app("loopCall"), app("helper")),
+                ("CALLS", app("loopTyped"), add.clone()),
+                ("CALLS", app("closureTyped"), add.clone()),
+                ("CALLS", app("catchCall"), app("helper")),
                 (
                     "CALLS",
                     app("staticFactory"),
@@ -2164,6 +2191,8 @@ class Hidden {}
             assert!(!edge("CALLS", &app("constructorCall"), &other_add));
             assert!(!edge("CALLS", &app("shadowed"), &other_add));
             assert!(!edge("CALLS", &app("staticFactory"), &add));
+            assert!(!edge("CALLS", &app("closureShadow"), &app("helper")));
+            assert!(!edge("CALLS", &app("catchShadow"), &app("helper")));
             assert!(!edge("CONSTRUCTS", &app("staticFactory"), &ledger));
             assert!(
                 !rows.iter().any(

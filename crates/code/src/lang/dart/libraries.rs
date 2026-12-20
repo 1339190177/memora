@@ -4,7 +4,7 @@ use super::{CREATED, SELECT, field, in_scope, text, walk};
 use crate::imports::Import;
 use crate::lang::qualified::lookup_lexical;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 use tree_sitter::Node;
@@ -44,7 +44,8 @@ pub(super) fn imports(root: Node, src: &str) -> Vec<Import> {
             walk::bind_import(&mut imports, node, uri, "?", alias);
             continue;
         }
-        let mut shows = false;
+        let mut allowed: Option<BTreeSet<&str>> = None;
+        let mut hidden = BTreeSet::new();
         for selection in node
             .named_children(&mut node.walk())
             .filter(|node| node.kind() == "combinator")
@@ -52,22 +53,34 @@ pub(super) fn imports(root: Node, src: &str) -> Vec<Import> {
             let show = selection
                 .child(0)
                 .is_some_and(|token| token.kind() == "show");
-            shows |= show;
-            for item in selection
+            let names = selection
                 .named_children(&mut selection.walk())
                 .filter(|item| item.kind() == "identifier")
-            {
-                let name = text(item, src);
-                let original = if show {
-                    name.to_owned()
+                .map(|item| text(item, src))
+                .collect::<BTreeSet<_>>();
+            if show {
+                if let Some(allowed) = &mut allowed {
+                    allowed.retain(|name| names.contains(name));
                 } else {
-                    format!("!{name}")
-                };
-                walk::bind_import(&mut imports, node, uri, &original, alias);
+                    allowed = Some(names);
+                }
+            } else {
+                hidden.extend(names);
             }
         }
-        if !shows {
+        if let Some(mut allowed) = allowed {
+            allowed.retain(|name| !hidden.contains(name));
+            if allowed.is_empty() {
+                walk::bind_import(&mut imports, node, uri, "!", alias);
+            }
+            for name in allowed {
+                walk::bind_import(&mut imports, node, uri, name, alias);
+            }
+        } else {
             walk::bind_import(&mut imports, node, uri, "*", alias);
+            for name in hidden {
+                walk::bind_import(&mut imports, node, uri, &format!("!{name}"), alias);
+            }
         }
     }
     imports
@@ -97,7 +110,7 @@ impl Imports {
             .or_default();
         match import.original.as_str() {
             "*" => selection.wildcard = true,
-            "?" => {}
+            "?" | "!" => {}
             hidden if hidden.starts_with('!') => {
                 selection.hidden.insert(hidden[1..].to_owned());
             }

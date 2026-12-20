@@ -263,18 +263,8 @@ fn binding(at: Node, name: &str, src: &str, infer_type: bool) -> Option<Option<S
                         return Some(None);
                     }
                     remaining -= 1;
-                    if statement.kind() == "local_variable_declaration" {
-                        if let Some(declaration) =
-                            child_kind(statement, "initialized_variable_declaration")
-                            && let Some(ty) = variable(declaration, name, src, infer_type)
-                        {
-                            return Some(ty);
-                        }
-                        if let Some(pattern) = child_kind(statement, "pattern_variable_declaration")
-                            && contains_identifier(pattern, name, src)
-                        {
-                            return Some(None);
-                        }
+                    if let Some(ty) = local_variable(statement, name, src, infer_type) {
+                        return Some(ty);
                     }
                     prior = statement.prev_named_sibling();
                 }
@@ -311,7 +301,48 @@ fn binding(at: Node, name: &str, src: &str, infer_type: bool) -> Option<Option<S
                     }
                 }
             }
-            "function_expression" | "for_statement" | "catch_clause" | "switch_statement_case" => {
+            "function_expression" => {
+                if let Some(params) = parent.child_by_field_name("parameters")
+                    && let Some(ty) = parameter(params, name, src)
+                {
+                    return Some(ty);
+                }
+            }
+            "for_statement" | "for_element" => {
+                if let Some(init) = parent.child_by_field_name("init")
+                    && init != child
+                    && let Some(ty) = local_variable(init, name, src, infer_type)
+                {
+                    return Some(ty);
+                }
+                if parent.child_by_field_name("value") != Some(child) {
+                    if field(parent, "name", src) == Some(name) {
+                        return Some(child_kind(parent, "type").and_then(|ty| type_name(ty, src)));
+                    }
+                    if pattern_binds(parent, name, src) {
+                        return Some(None);
+                    }
+                }
+            }
+            "try_statement" if child.kind() == "block" => {
+                if let Some(catch) = child.prev_named_sibling()
+                    && catch.kind() == "catch_clause"
+                    && ["exception", "stack_trace"]
+                        .into_iter()
+                        .any(|key| field(catch, key, src) == Some(name))
+                {
+                    return Some(None);
+                }
+            }
+            "switch_statement_case" | "switch_expression_case"
+                if pattern_binds(parent, name, src) =>
+            {
+                return Some(None);
+            }
+            "if_statement" | "if_element"
+                if parent.child_by_field_name("consequence") == Some(child)
+                    && pattern_binds(parent, name, src) =>
+            {
                 return Some(None);
             }
             _ => {}
@@ -321,13 +352,29 @@ fn binding(at: Node, name: &str, src: &str, infer_type: bool) -> Option<Option<S
     None
 }
 
-fn contains_identifier(node: Node, name: &str, src: &str) -> bool {
-    let mut pending = vec![node];
-    while let Some(node) = pending.pop() {
-        if node.kind() == "identifier" && text(node, src) == name {
+fn local_variable(node: Node, name: &str, src: &str, infer_type: bool) -> Option<Option<String>> {
+    if node.kind() != "local_variable_declaration" {
+        return None;
+    }
+    if let Some(declaration) = child_kind(node, "initialized_variable_declaration") {
+        return variable(declaration, name, src, infer_type);
+    }
+    let pattern = child_kind(node, "pattern_variable_declaration")?;
+    pattern_binds(pattern, name, src).then_some(None)
+}
+
+fn pattern_binds(owner: Node, name: &str, src: &str) -> bool {
+    let mut pending: Vec<_> = owner
+        .named_children(&mut owner.walk())
+        .filter(|node| node.kind().ends_with("_pattern"))
+        .collect();
+    while let Some(pattern) = pending.pop() {
+        if pattern.kind() == "variable_pattern" && field(pattern, "name", src) == Some(name) {
             return true;
         }
-        pending.extend(node.named_children(&mut node.walk()));
+        if pattern.kind() != "constant_pattern" {
+            pending.extend(pattern.named_children(&mut pattern.walk()));
+        }
     }
     false
 }
