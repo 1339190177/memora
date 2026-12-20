@@ -37,6 +37,15 @@ def identifier(task):
     return key
 
 
+def complete_function(hit):
+    lines = hit.get("snippet", "").splitlines()
+    return (hit.get("kind") == "function" and 0 < len(lines) <= 32
+            and hit.get("snippet_start") == hit["start"]
+            and hit.get("snippet_end") == hit["end"]
+            and hit["end"] - hit["start"] + 1 == len(lines)
+            and all(len(line) <= 200 for line in lines))
+
+
 class FocusedTurn(Turn):
     """Never synthesize delegated operations or change the model's own arguments."""
 
@@ -47,6 +56,7 @@ class FocusedTurn(Turn):
         self.graph = bool(re.search(
             r"\b(graph|callers?|callees?|directly calls?|who calls|call sites?|upstream|outgoing|where is it called|impact)\b",
             task, re.I))
+        self.multiple = bool(re.search(r"\b(trace|compare|methods|functions)\b", task, re.I))
         self.named = bool(re.fullmatch(NAME, self.key))
         paths = set(re.findall(r"[\w.-]+/[\w./-]+\.\w+", task))
         self.path = next(iter(paths)) if len(paths) == 1 else None
@@ -74,16 +84,13 @@ class FocusedTurn(Turn):
             return []
         if self.direct or self.path:
             return [self.render(selected[0])] if len(selected) == 1 else []
-        if re.search(r"\b(trace|compare|methods|functions)\b", self.task, re.I):
+        if self.multiple:
             # A comparison can intentionally ask for same-name siblings.
             return candidates(hits, self.key, self.render)
         if len(exact) > 1:
             return [self.render(selected[0])] if len(selected) == 1 else []
         hit = exact[0]
-        if (hit.get("kind") == "function" and hit.get("snippet_start") == hit["start"]
-                and hit.get("snippet_end") == hit["end"]
-                and hit["end"] - hit["start"] + 1 == len(hit["snippet"].splitlines()) <= 32
-                and all(len(line) <= 200 for line in hit["snippet"].splitlines())):
+        if complete_function(hit):
             # There is no remaining source gap for this single short function.
             self.finish = True
             hit = dict(hit, callers=[], callees=[])
