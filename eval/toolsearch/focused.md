@@ -60,3 +60,5 @@ for mode in "" "--focus-evidence"; do
   done
 done
 ```
+
+The [follow-up on duplicate sources and repeated call sites](sites.md) retests all 40 prompts and a separate holdout.
