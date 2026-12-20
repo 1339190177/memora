@@ -186,16 +186,19 @@ impl CodeIndex<'_> {
     ) -> Result<Vec<Neighbor>> {
         // Pick the strongest valid site per endpoint and direction. A stale
         // forwarding module also invalidates an otherwise unchanged call.
+        // Bind lookup keys through scalar subqueries here and in importers.
+        // With STAT4, rebinding direct equality parameters can recompile the
+        // whole cached statement for each seed. Keep both index seeks.
         let mut stmt=self.db.prepare_cached("WITH adjacent AS (
-            SELECT caller AS endpoint,1 AS incoming,line,col,resolution,confidence,forwarded,declared FROM code_call WHERE target=?1
+            SELECT caller AS endpoint,1 AS incoming,line,col,resolution,confidence,forwarded,declared FROM code_call WHERE target=(SELECT ?1)
             UNION ALL
-            SELECT target,0,line,col,resolution,confidence,forwarded,declared FROM code_call WHERE caller=?1 AND target IS NOT NULL
+            SELECT target,0,line,col,resolution,confidence,forwarded,declared FROM code_call WHERE caller=(SELECT ?1) AND target IS NOT NULL
         )
         SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.id,a.line,a.incoming,
            a.resolution,a.confidence,s.is_test,b.path,b.digest,d.path,d.digest,s.file,a.col
         FROM adjacent a JOIN code_symbol s ON s.id=a.endpoint JOIN code_file f ON f.id=s.file
         LEFT JOIN code_file b ON b.id=a.forwarded LEFT JOIN code_file d ON d.id=a.declared
-        WHERE f.project=?2 AND s.id!=?1 ORDER BY a.confidence DESC,a.line,a.resolution,a.col")?;
+        WHERE f.project=(SELECT ?2) AND s.id!=?1 ORDER BY a.confidence DESC,a.line,a.resolution,a.col")?;
         let mut rows = stmt.query(params![id, self.project])?;
         let mut links: Vec<Neighbor> = Vec::new();
         let mut positions = HashMap::<(i64, bool), usize>::new();
@@ -257,6 +260,7 @@ impl CodeIndex<'_> {
                 relevance,
             });
         }
+
         links.sort_by(|a, b| {
             b.relevance
                 .total_cmp(&a.relevance)
@@ -279,7 +283,7 @@ impl CodeIndex<'_> {
         seeds.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,f.digest,s.is_test FROM code_symbol s
-            JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND s.id=?2",
+            JOIN code_file f ON f.id=s.file WHERE f.project=(SELECT ?1) AND s.id=(SELECT ?2)",
         )?;
         let mut count = 0;
         for (score, id) in seeds {

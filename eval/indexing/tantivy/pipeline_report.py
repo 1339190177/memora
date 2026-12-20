@@ -1,4 +1,4 @@
-"""Run ABBA timings and a separate profile on the same frozen source database."""
+"""Run ABBA timings, a separate profile, and optionally BAAB on one frozen database."""
 import csv
 import json
 import math
@@ -13,7 +13,17 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 SUITES = {"frozen": HERE.parent / "blind/cases.tsv", "extra": HERE / "bilingual.tsv"}
 ENGINES = ("fts", "maxscore")
-ORDER = ("before", "after", "after", "before", "before", "after")
+TIMING = ("before", "after", "after", "before")
+PROFILE = ("before", "after")
+REPEAT = ("after", "before", "before", "after")
+
+
+def passes(balanced):
+    order = [(variant, False) for variant in TIMING]
+    order.extend((variant, True) for variant in PROFILE)
+    if balanced:
+        order.extend((variant, False) for variant in REPEAT)
+    return enumerate(order)
 
 
 def cases():
@@ -24,7 +34,7 @@ def cases():
                 yield row
 
 
-def run(db, before, after, lab):
+def run(db, before, after, lab, balanced=False):
     lab.mkdir()
     questions = lab / "cases.tsv"
     with questions.open("w") as out:
@@ -32,12 +42,12 @@ def run(db, before, after, lab):
                                 extrasaction="ignore", delimiter="\t", lineterminator="\n")
         writer.writeheader()
         writer.writerows(cases())
-    for i, variant in enumerate(ORDER):
+    for i, (variant, tracing) in passes(balanced):
         env = os.environ.copy()
         env.pop("MEMORA_INDEX_PROFILE", None)
-        if i >= 4:
+        if tracing:
             env["MEMORA_INDEX_PROFILE"] = "1"
-        print(i, variant, "profile" if i >= 4 else "timed", flush=True)
+        print(i, variant, "profile" if tracing else "timed", flush=True)
         exe = before if variant == "before" else after
         with tempfile.TemporaryDirectory(dir=lab) as tmp, (lab / f"{i}.jsonl").open("w") as out, \
                 (lab / f"{i}.log").open("w") as log:
@@ -66,13 +76,13 @@ def profile(path):
     return stages
 
 
-def collect(lab, destination):
+def collect(lab, destination, balanced=False):
     ids = {row["id"]: row["lang"] for row in cases()}
     slots = {(key, engine, r) for key in ids for engine in ENGINES for r in (1, 2)}
     answers, stages = {}, {}
     timings = defaultdict(list)
     snapshot = None
-    for i, variant in enumerate(ORDER):
+    for i, (variant, tracing) in passes(balanced):
         with (lab / f"{i}.jsonl").open() as f:
             info = json.loads(next(f))
             snapshot = snapshot or info
@@ -85,11 +95,11 @@ def collect(lab, destination):
                 answer = (row["lang"], row["rank"], row["symbol_rank"], row["digest"])
                 if answers.setdefault(key, answer) != answer or row["lang"] != ids[key]:
                     raise ValueError(f"answer changed in pass {i} for {key} {engine}")
-                if i < 4:
+                if not tracing:
                     timings[key, variant, engine].append(round(1000 * row["ms"]))
             if pending:
                 raise ValueError(f"missing results in pass {i}")
-        if i >= 4:
+        if tracing:
             stages[variant] = profile(lab / f"{i}.log")
             if stages[variant].keys() != slots:
                 raise ValueError(f"incomplete trace {variant}")
@@ -117,10 +127,13 @@ def stats(values):
 def report(folder):
     with (folder / "paired.tsv").open() as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
+    count = len(rows[0]["before_fts"].split(","))
+    if count not in (4, 8):
+        raise ValueError("expected four or eight samples")
     for row in rows:
         for engine in ENGINES:
             for version in ("before", "after"):
-                if len(row[version + "_" + engine].split(",")) != 4:
+                if len(row[version + "_" + engine].split(",")) != count:
                     raise ValueError("missing timing samples")
     if [r["id"] for r in rows] != [r["id"] for r in cases()]:
         raise ValueError("suite changed")
@@ -138,6 +151,10 @@ def report(folder):
                 delta = [median(b)-median(a) for a, b in zip(*groups)]
                 print(engine, *(stats(sum(group, [])) for group in groups),
                       "faster", sum(d < 0 for d in delta), "delta", round(median(delta)/1000, 2))
+                for variant, group in zip(("before", "after"), groups):
+                    print(variant, engine, "under 10ms", sum(v < 10000 for times in group for v in times),
+                          "of", sum(map(len, group)), "case medians",
+                          sum(median(times) < 10000 for times in group), "of", len(group))
     with (folder / "stages.tsv").open() as f:
         traces = list(csv.DictReader(f, delimiter="\t"))
     for variant in ("before", "after"):
@@ -163,11 +180,15 @@ def report(folder):
 
 
 if __name__ == "__main__":
-    args = list(map(Path, sys.argv[1:]))
+    args = sys.argv[1:]
+    balanced = args[:1] == ["--balanced"]
+    if balanced:
+        args = args[1:]
+    args = list(map(Path, args))
     if len(args) == 5:
-        run(*args[:4])
+        run(*args[:4], balanced=balanced)
     if len(args) in (2, 5):
-        collect(*args[-2:])
+        collect(*args[-2:], balanced=balanced)
     if len(args) not in (1, 2, 5):
-        sys.exit("usage: pipeline_report.py [[DB BEFORE AFTER] NEW_LAB] REPORT_DIR")
+        sys.exit("usage: pipeline_report.py [--balanced] [[DB BEFORE AFTER] NEW_LAB] REPORT_DIR")
     report(args[-1])

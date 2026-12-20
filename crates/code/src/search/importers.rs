@@ -28,7 +28,7 @@ impl CodeIndex<'_> {
             "SELECT i.file,f.path,f.digest,i.line,i.local,i.original,s.name
              FROM code_symbol s JOIN code_import i ON i.target=s.file AND i.original IN (s.name,'*')
              JOIN code_file f ON f.id=i.file
-             WHERE s.id=? AND f.project=? AND i.local!='*'
+             WHERE s.id=(SELECT ?) AND f.project=(SELECT ?) AND i.local!='*'
                AND NOT EXISTS (SELECT 1 FROM code_import j WHERE j.file=i.file AND j.local=i.local
                   AND (j.target IS NOT i.target OR j.original!=i.original))
              ORDER BY f.path,i.line,i.local LIMIT 16",
@@ -82,6 +82,7 @@ impl CodeIndex<'_> {
                 break;
             }
         }
+
         let scale = 0.22 * score.min(4.) / (matches.len().max(1) as f32).sqrt();
         for (id, chunk, edge) in matches {
             let c = scores.entry(id).or_default();
