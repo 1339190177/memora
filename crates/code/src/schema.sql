@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS code_call(
  col INTEGER NOT NULL DEFAULT 0,
  target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
  inference TEXT, inferred_type TEXT, resolution TEXT, confidence REAL,
+ returned INTEGER NOT NULL DEFAULT 0,
  forwarded INTEGER REFERENCES code_file ON DELETE SET NULL,
  declared INTEGER REFERENCES code_file ON DELETE SET NULL,
  PRIMARY KEY(caller,name,receiver,line,col));

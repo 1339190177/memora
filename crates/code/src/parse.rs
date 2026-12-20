@@ -1,4 +1,6 @@
 mod behavior;
+mod return_flow;
+pub(crate) use return_flow::returns_call;
 mod boundaries;
 mod facts;
 mod http;
@@ -256,6 +258,7 @@ fn called(
         receiver: receiver.into(),
         line: name.start_position().row + 1,
         col: name.start_position().column + 1,
+        returned: false,
     })
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -392,6 +395,7 @@ fn extract_with(
         )
     });
     let mut symbols: Vec<Symbol> = vec![];
+    let mut definitions = Vec::new();
     let mut bindings = (mode == ExtractMode::Fast).then(shadow::Bindings::default);
     // An explicit stack also handles very deeply nested generated expressions.
     let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
@@ -404,9 +408,11 @@ fn extract_with(
         }
         if mode.relations()
             && let Some(i) = parent
-            && let Some(call) = called(node, src, semantic.as_ref(), &symbols[i].qualified)
+            && let Some(mut call) = called(node, src, semantic.as_ref(), &symbols[i].qualified)
         {
             let relation = mode.call_kind(node);
+            call.returned =
+                mode.deep() && relation == "CALLS" && returns_call(node, definitions[i]);
             let symbol = &mut symbols[i];
             if let Some((types, server)) = &semantic {
                 if node.kind() == "macro_invocation"
@@ -496,6 +502,7 @@ fn extract_with(
                 } else {
                     Default::default()
                 };
+            definitions.push(node);
             symbols.push(Symbol {
                 behavior: String::new(),
                 facts,

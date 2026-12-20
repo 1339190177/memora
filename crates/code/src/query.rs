@@ -596,13 +596,14 @@ impl CodeIndex<'_> {
             );
             let kind: String = row.get(7)?;
             let name: String = row.get(10)?;
+            let to_path: Option<String> = row.get(3)?;
             let external = crate::relations::external_descriptor(&kind, &name);
             let to_id = if let Some((id, _, _)) = &external {
                 id.clone()
             } else {
-                match row.get::<_, Option<String>>(3)? {
+                match to_path.as_deref() {
                     Some(path) => identity::stable_id(
-                        &path,
+                        path,
                         &row.get::<_, Option<String>>(5)?.unwrap_or_default(),
                         &row.get::<_, Option<String>>(4)?.unwrap_or_default(),
                     ),
@@ -621,7 +622,7 @@ impl CodeIndex<'_> {
             }
             let resolution: Option<String> = row.get(8)?;
             let confidence: Option<f64> = row.get(9)?;
-            lines.push(serde_json::json!({
+            let mut record = serde_json::json!({
                 "record_type": "relation",
                 "from_id": from_id,
                 "to_id": to_id,
@@ -630,7 +631,11 @@ impl CodeIndex<'_> {
                 "resolution": resolution,
                 "confidence": confidence,
                 "provenance": provenance::from_resolution(resolution.as_deref(), confidence),
-            }));
+            });
+            if let Some(path) = to_path.as_deref() {
+                attach_return_flow_evidence(&mut record, path);
+            }
+            lines.push(record);
             let next = counts.get(&kind).and_then(|v| v.as_u64()).unwrap_or(0) + 1;
             counts.insert(kind, serde_json::json!(next));
         }
@@ -1240,6 +1245,7 @@ impl CodeIndex<'_> {
                 "working_tree_export_path_rules".into(),
                 "snapshot_structural_relations".into(),
                 "near_clone_similarity".into(),
+                "direct_return_value_flow".into(),
                 "health".into(),
                 "iac_resources".into(),
                 "resource_dependencies".into(),
@@ -1723,8 +1729,13 @@ fn append_graph_records(
         }
         lines.push(record);
     }
+    let symbol_paths: std::collections::HashMap<_, _> = graph
+        .symbols
+        .iter()
+        .map(|symbol| (symbol.id.as_str(), symbol.path.as_str()))
+        .collect();
     for relation in &graph.relations {
-        lines.push(serde_json::json!({
+        let mut record = serde_json::json!({
             "record_type": "relation",
             "from_id": relation.from_id,
             "to_id": relation.to_id,
@@ -1733,7 +1744,25 @@ fn append_graph_records(
             "resolution": relation.resolution,
             "confidence": relation.confidence,
             "provenance": relation.provenance,
-        }));
+        });
+        if relation.resolution == "return_flow"
+            && let Some(path) = symbol_paths.get(relation.to_id.as_str())
+        {
+            attach_return_flow_evidence(&mut record, path);
+        }
+        lines.push(record);
+    }
+}
+
+fn attach_return_flow_evidence(record: &mut serde_json::Value, path: &str) {
+    if record["type"] == "DATA_FLOWS" && record["resolution"] == "return_flow" {
+        let line = record["line"].as_u64();
+        record["evidence"] = serde_json::json!([{
+            "kind": "return_flow",
+            "file_path": path,
+            "start_line": line,
+            "end_line": line,
+        }]);
     }
 }
 

@@ -31,6 +31,7 @@ pub fn extract(
 ) -> (Vec<Symbol>, Vec<Import>) {
     let with_chunks = mode.chunks();
     let mut symbols: Vec<Symbol> = Vec::new();
+    let mut definitions = Vec::new();
     let mut bindings = (mode == ExtractMode::Fast).then(shadow::Bindings::default);
     let mut stack = vec![(root, String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
@@ -45,15 +46,19 @@ pub fn extract(
         }
         if mode.relations()
             && let Some(i) = parent
-            && let Some(call) = (spec.call)(node, src)
+            && let Some(mut call) = (spec.call)(node, src)
         {
+            let relation = mode.call_kind(node);
+            call.returned = mode.deep()
+                && relation == "CALLS"
+                && crate::parse::returns_call(node, definitions[i]);
             if mode.deep()
                 && crate::parse::forwards_parameter(node, src)
                 && symbols[i].data_flows.len() < 1024
             {
                 symbols[i].data_flows.insert(call.clone());
             }
-            match mode.call_kind(node) {
+            match relation {
                 "CONSTRUCTS" if symbols[i].constructs.len() < 1024 => {
                     symbols[i].constructs.insert(call);
                 }
@@ -85,6 +90,7 @@ pub fn extract(
                         bindings.enter(parent);
                     }
                     parent = Some(symbols.len());
+                    definitions.push(node);
                     let (signature, body_hash) = fingerprint(node, def.name_node, src, &def.name);
                     symbols.push(Symbol {
                         behavior: String::new(),

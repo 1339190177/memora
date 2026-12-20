@@ -103,6 +103,11 @@ struct GoInterface {
 }
 
 pub fn link(db: &Connection, project: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM code_rel WHERE kind='DATA_FLOWS' AND resolution='return_flow'
+         AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
+        [project],
+    )?;
     let mut definitions: HashMap<(u8, String), Vec<Def>> = HashMap::new();
     let mut go_methods: HashMap<(String, String), HashSet<String>> = HashMap::new();
     let mut go_interfaces: Vec<GoInterface> = Vec::new();
@@ -304,6 +309,17 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
     }
     derive_overrides(db, project)?;
     derive_similar(db, project)?;
+    // The call linker has already applied receiver, scope and import evidence.
+    // A return flows from the resolved callee into the caller's return value.
+    db.execute(
+        "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
+         SELECT c.target,'DATA_FLOWS',s.name,'return:' || c.caller || ':' || c.col,
+                c.line,c.caller,'return_flow',c.confidence
+         FROM code_call c JOIN code_symbol s ON s.id=c.caller
+         JOIN code_file f ON f.id=s.file
+         WHERE f.project=? AND c.returned=1 AND c.target IS NOT NULL",
+        [project],
+    )?;
     Ok(())
 }
 

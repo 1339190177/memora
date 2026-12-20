@@ -78,6 +78,7 @@ fn insert(set: &mut BTreeSet<Site>, name: String, receiver: &str, line: usize, c
         col,
         inference: None,
         inferred_type: None,
+        returned: false,
     });
 }
 

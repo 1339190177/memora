@@ -582,7 +582,7 @@ impl RevisionGraph {
                 symbol_ids.insert(stable, id);
                 for site in &symbol.calls {
                     db.prepare_cached(
-                        "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type) VALUES(?,?,?,?,?,?,?)
+                        "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type,returned) VALUES(?,?,?,?,?,?,?,?)
                          ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
                     )?
                     .execute(params![
@@ -592,7 +592,8 @@ impl RevisionGraph {
                         site.line as i64,
                         site.col as i64,
                         site.inference,
-                        site.inferred_type
+                        site.inferred_type,
+                        site.returned
                     ])?;
                 }
                 for (kind, sites) in parse::relation_sites(symbol) {
@@ -618,15 +619,15 @@ impl RevisionGraph {
         }
         graph::link(db, project, &paths)?;
         crate::relations::link(db, project)?;
-        let mut similar = db.prepare(
-            "SELECT s.stable_id,s.name,t.stable_id,c.receiver,c.resolution,c.confidence
+        let mut derived = db.prepare(
+            "SELECT s.stable_id,s.name,t.stable_id,c.receiver,c.resolution,c.confidence,c.kind,c.line
              FROM code_rel c
              JOIN code_symbol s ON s.id=c.src
              JOIN code_symbol t ON t.id=c.target
-             WHERE c.kind='SIMILAR_TO'",
+             WHERE c.kind='SIMILAR_TO' OR (c.kind='DATA_FLOWS' AND c.resolution='return_flow')",
         )?;
-        let mut similar_rows = similar.query([])?;
-        while let Some(row) = similar_rows.next()? {
+        let mut derived_rows = derived.query([])?;
+        while let Some(row) = derived_rows.next()? {
             let resolution = row
                 .get::<_, Option<String>>(4)?
                 .unwrap_or_else(|| "body_hash".into());
@@ -634,8 +635,8 @@ impl RevisionGraph {
             self.relations.push(RevRelation {
                 from_id: row.get(0)?,
                 to_id: row.get(2)?,
-                kind: "SIMILAR_TO".into(),
-                line: 0,
+                kind: row.get(6)?,
+                line: row.get::<_, i64>(7)? as usize,
                 resolution: resolution.clone(),
                 confidence,
                 provenance: provenance::from_resolution(Some(&resolution), Some(confidence)),
