@@ -577,7 +577,8 @@ impl CodeIndex<'_> {
             counts.insert("IMPORTS".into(), serde_json::json!(next));
         }
         let mut rels = self.db.prepare(
-            "SELECT f.path,s.qualified,s.kind,tf.path,t.qualified,t.kind,c.line,c.kind,c.resolution,c.confidence,c.name
+            "SELECT f.path,s.qualified,s.kind,tf.path,t.qualified,t.kind,c.line,c.kind,c.resolution,c.confidence,c.name,
+                    s.stable_id,t.stable_id
              FROM code_rel c
              JOIN code_symbol s ON s.id=c.src
              JOIN code_file f ON f.id=s.file
@@ -589,25 +590,40 @@ impl CodeIndex<'_> {
         let mut rows = rels.query([self.project])?;
         while let Some(row) = rows.next()? {
             let from_path: String = row.get(0)?;
-            let from_id = identity::stable_id(
-                &from_path,
-                &row.get::<_, String>(2)?,
-                &row.get::<_, String>(1)?,
-            );
+            let from_id = match row
+                .get::<_, Option<String>>(11)?
+                .filter(|id| !id.is_empty())
+            {
+                Some(id) => id,
+                None => identity::stable_id(
+                    &from_path,
+                    &row.get::<_, String>(2)?,
+                    &row.get::<_, String>(1)?,
+                ),
+            };
             let kind: String = row.get(7)?;
             let name: String = row.get(10)?;
             let to_path: Option<String> = row.get(3)?;
-            let external = crate::relations::external_descriptor(&kind, &name);
+            let external = to_path
+                .is_none()
+                .then(|| crate::relations::external_descriptor(&kind, &name))
+                .flatten();
             let to_id = if let Some((id, _, _)) = &external {
                 id.clone()
             } else {
                 match to_path.as_deref() {
-                    Some(path) => identity::stable_id(
-                        path,
-                        &row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                        &row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                    ),
-                    None => format!("unresolved:{}", row.get::<_, String>(10)?),
+                    Some(path) => match row
+                        .get::<_, Option<String>>(12)?
+                        .filter(|id| !id.is_empty())
+                    {
+                        Some(id) => id,
+                        None => identity::stable_id(
+                            path,
+                            &row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                            &row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                        ),
+                    },
+                    None => format!("unresolved:{name}"),
                 }
             };
             if let Some((id, external_kind, value)) = external
@@ -1206,11 +1222,11 @@ impl CodeIndex<'_> {
                 "cobol".into(),
                 "graphql".into(),
                 "protobuf".into(),
-            ],
-            inventory_only_languages: vec![
                 "terraform".into(),
                 "hcl".into(),
                 "yaml".into(),
+            ],
+            inventory_only_languages: vec![
                 "dockerfile".into(),
                 "docker-compose".into(),
                 "kustomize".into(),

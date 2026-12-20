@@ -1,15 +1,18 @@
 //! Deterministic resource extraction for configuration and infrastructure files.
 //!
-//! These formats intentionally use a small, dependency-free scanner. The
-//! provider records stable resource symbols and explicit references while
-//! leaving full expression evaluation to a future language-specific parser.
+//! HCL and generic YAML parse syntax into the same resource symbols used by
+//! Kubernetes, Compose, Helm, Kustomize, and Dockerfile extraction.
 use crate::{
     graph::Site,
     imports::Import,
     parse::{ExtractMode, Symbol, TraitImpl},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{collections::BTreeSet, path::Path};
+use tree_sitter::{Language, Node, Parser, Tree};
+
+pub(crate) mod hcl;
+mod yaml_sections;
 
 type Extracted = (Vec<Symbol>, Vec<Import>, Vec<TraitImpl>);
 
@@ -25,57 +28,76 @@ pub(crate) fn supports(path: &Path) -> bool {
 }
 
 pub(crate) fn cache_kind(path: &Path) -> Option<&'static str> {
-    let name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("");
-    let lower = name.to_ascii_lowercase();
-    if name == "Dockerfile" || lower.ends_with(".dockerfile") {
-        return Some("dockerfile");
-    }
-    match path.extension().and_then(|value| value.to_str()) {
-        Some("tf" | "tfvars" | "hcl") => Some("terraform"),
-        Some("yaml" | "yml") if lower == "kustomization.yaml" || lower == "kustomization.yml" => {
-            Some("kustomization")
+    match classify(path)? {
+        Kind::Terraform => Some("terraform"),
+        Kind::Dockerfile => Some("dockerfile"),
+        Kind::Yaml => {
+            let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+            Some(match name.as_str() {
+                "kustomization.yaml" | "kustomization.yml" => "kustomization",
+                "chart.yaml" => "helm-chart",
+                _ if name.contains("compose") => "compose-yaml",
+                _ => "yaml",
+            })
         }
-        Some("yaml" | "yml") if lower == "chart.yaml" => Some("helm-chart"),
-        Some("yaml" | "yml")
-            if lower.contains("compose") || lower == "compose.yaml" || lower == "compose.yml" =>
-        {
-            Some("compose-yaml")
-        }
-        Some("yaml" | "yml") => Some("yaml"),
-        _ => None,
     }
 }
 
+fn classify(path: &Path) -> Option<Kind> {
+    let name = path.file_name()?.to_str()?;
+    if name == "Dockerfile" || name.to_ascii_lowercase().ends_with(".dockerfile") {
+        return Some(Kind::Dockerfile);
+    }
+    Some(
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "tf" | "tfvars" | "hcl" => Kind::Terraform,
+            "yaml" | "yml" => Kind::Yaml,
+            _ => return None,
+        },
+    )
+}
+
 pub(crate) fn extract_path(path: &Path, src: &str, mode: ExtractMode) -> Result<Option<Extracted>> {
-    let kind = if path.file_name().and_then(|value| value.to_str()) == Some("Dockerfile")
-        || path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| value.to_ascii_lowercase().ends_with(".dockerfile"))
-    {
-        Some(Kind::Dockerfile)
-    } else {
-        match path.extension().and_then(|value| value.to_str()) {
-            Some("tf" | "tfvars" | "hcl") => Some(Kind::Terraform),
-            Some("yaml" | "yml") => Some(Kind::Yaml),
-            _ => None,
-        }
-    };
-    let Some(kind) = kind else {
+    let Some(kind) = classify(path) else {
         return Ok(None);
     };
     if src.is_empty() {
         return Ok(Some((Vec::new(), Vec::new(), Vec::new())));
     }
     let symbols = match kind {
-        Kind::Terraform => terraform(path, src, mode),
-        Kind::Yaml => yaml(path, src, mode),
+        Kind::Terraform => hcl::extract(path, src, mode)?,
+        Kind::Yaml => yaml(path, src, mode)?,
         Kind::Dockerfile => dockerfile(path, src, mode),
     };
     Ok(Some((symbols, Vec::new(), Vec::new())))
+}
+
+fn parse(language: Language, source: &str) -> Result<Tree> {
+    let mut parser = Parser::new();
+    parser.set_language(&language)?;
+    parser
+        .parse(source, None)
+        .context("configuration parser returned no tree")
+}
+
+fn node_end_line(node: Node) -> usize {
+    let end = node.end_position();
+    end.row + usize::from(end.column != 0)
+}
+
+fn fragment(node: Node, source: &str, lines: &[&str]) -> String {
+    source[node.byte_range()]
+        .lines()
+        .zip(&lines[node.start_position().row..])
+        .map(|(part, whole_line)| {
+            if memora_storage::sensitive(whole_line) {
+                "[redacted]"
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn clean_line(line: &str) -> String {
@@ -179,187 +201,20 @@ fn symbol(mode: ExtractMode, spec: SymbolSpec) -> Symbol {
     }
 }
 
-fn quoted(line: &str) -> Vec<String> {
-    line.split('"')
-        .enumerate()
-        .filter(|(index, _)| index % 2 == 1)
-        .map(|(_, value)| value.to_owned())
-        .collect()
-}
-
-fn terraform(path: &Path, src: &str, mode: ExtractMode) -> Vec<Symbol> {
+fn yaml(path: &Path, src: &str, mode: ExtractMode) -> Result<Vec<Symbol>> {
     let lines = src.lines().collect::<Vec<_>>();
-    let mut out = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        let trimmed = lines[index].trim_start();
-        let Some(keyword) = [
-            "resource",
-            "data",
-            "module",
-            "variable",
-            "output",
-            "provider",
-            "terraform",
-            "locals",
-        ]
-        .iter()
-        .find(|candidate| trimmed.starts_with(&format!("{candidate} "))) else {
-            index += 1;
-            continue;
-        };
-        let labels = quoted(trimmed);
-        let first = labels.first().cloned().unwrap_or_else(|| {
-            trimmed
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("block")
-                .trim_matches('{')
-                .to_owned()
-        });
-        let second = labels.get(1).cloned();
-        let name = second.clone().unwrap_or_else(|| first.clone());
-        let qualified = match (*keyword, second.as_deref()) {
-            ("resource" | "data", Some(label)) => {
-                format!("terraform.{keyword}.{first}.{label}")
-            }
-            (_, _) => format!("terraform.{keyword}.{name}"),
-        };
-        let start = index + 1;
-        let mut end = index;
-        let mut depth = 0isize;
-        for (offset, line) in lines[index..].iter().enumerate() {
-            depth += line.chars().filter(|character| *character == '{').count() as isize;
-            depth -= line.chars().filter(|character| *character == '}').count() as isize;
-            end = index + offset;
-            if depth <= 0 && offset > 0 {
-                break;
+    match cache_kind(path) {
+        Some("kustomization") => return Ok(yaml_kustomization(path, &lines, mode)),
+        Some("helm-chart") => return Ok(yaml_chart(path, &lines, mode)),
+        Some("compose-yaml") => {
+            let services = yaml_compose(&lines, mode);
+            if !services.is_empty() {
+                return Ok(services);
             }
         }
-        let body = block_body(&lines, index, end);
-        let dependencies = if mode.relations() && index < end {
-            terraform_dependencies(&lines[index + 1..=end], start + 1)
-        } else {
-            Vec::new()
-        };
-        let kind = if matches!(*keyword, "resource" | "data" | "module") {
-            "resource"
-        } else {
-            "config"
-        };
-        out.push(symbol(
-            mode,
-            SymbolSpec {
-                name,
-                qualified,
-                kind: kind.into(),
-                start,
-                end: end + 1,
-                body,
-                signature: trimmed.trim_end_matches('{').trim().to_owned(),
-                dependencies,
-            },
-        ));
-        index = end.saturating_add(1);
+        _ => {}
     }
-    if out.is_empty() && !src.trim().is_empty() {
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("terraform")
-            .to_owned();
-        out.push(symbol(
-            mode,
-            SymbolSpec {
-                name: name.clone(),
-                qualified: format!("terraform.file.{name}"),
-                kind: "config".into(),
-                start: 1,
-                end: lines.len().max(1),
-                body: lines
-                    .iter()
-                    .map(|line| clean_line(line))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                signature: "terraform file".into(),
-                dependencies: Vec::new(),
-            },
-        ));
-    }
-    out
-}
-
-fn terraform_dependencies(lines: &[&str], first_line: usize) -> Vec<Site> {
-    let mut out = Vec::new();
-    for (offset, line) in lines.iter().enumerate() {
-        let line_number = first_line + offset;
-        for token in line
-            .split(|character: char| {
-                !character.is_ascii_alphanumeric() && !matches!(character, '_' | '-' | '.')
-            })
-            .filter(|token| !token.is_empty())
-        {
-            let parts = token.split('.').collect::<Vec<_>>();
-            if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() {
-                continue;
-            }
-            let first = parts[0];
-            let known = matches!(
-                first,
-                "module" | "var" | "local" | "data" | "terraform" | "output" | "each" | "count"
-            ) || first.contains('_');
-            if !known || matches!(first, "http" | "https" | "registry") {
-                continue;
-            }
-            let value = format!("{}.{}", parts[0], parts[1]);
-            if !out
-                .iter()
-                .any(|site: &Site| site.name == value && site.line == line_number)
-            {
-                out.push(site(value, "terraform", line_number));
-            }
-        }
-    }
-    out
-}
-
-fn yaml(path: &Path, src: &str, mode: ExtractMode) -> Vec<Symbol> {
-    let lines = src.lines().collect::<Vec<_>>();
-    let name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("");
-    let lower = name.to_ascii_lowercase();
-    if lower == "kustomization.yaml" || lower == "kustomization.yml" {
-        return yaml_kustomization(path, &lines, mode);
-    }
-    if lower == "chart.yaml" {
-        return yaml_chart(path, &lines, mode);
-    }
-    if lower.contains("compose") || lower == "compose.yaml" || lower == "compose.yml" {
-        let services = yaml_compose(&lines, mode);
-        if !services.is_empty() {
-            return services;
-        }
-    }
-    yaml_documents(&lines, mode)
-}
-
-fn yaml_documents(lines: &[&str], mode: ExtractMode) -> Vec<Symbol> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    for index in 0..=lines.len() {
-        if index != lines.len() && lines[index].trim() != "---" {
-            continue;
-        }
-        if start < index
-            && let Some(symbol) = yaml_document(lines, start, index - 1, mode)
-        {
-            out.push(symbol);
-        }
-        start = index + 1;
-    }
-    out
+    yaml_sections::extract(src, &lines, mode)
 }
 
 fn yaml_document(lines: &[&str], start: usize, end: usize, mode: ExtractMode) -> Option<Symbol> {

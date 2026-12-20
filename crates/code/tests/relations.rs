@@ -1290,7 +1290,7 @@ spec:
     let capabilities = memora_code::CodeIndex::capabilities();
     assert!(
         capabilities
-            .inventory_only_languages
+            .semantic_languages
             .iter()
             .any(|language| language == "terraform")
     );
@@ -1745,5 +1745,142 @@ function handle() {}
             .any(|relation| relation.to_id == "external:channel:order.created"),
         "revision graph omitted channel external"
     );
+    Ok(())
+}
+
+#[test]
+fn hcl_and_yaml_semantics_are_consistent_across_graph_profiles() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    use serde_json::Value;
+
+    let (tmp, db) = project(&[
+        (
+            "infra/variables.tf",
+            "variable \"region\" { default = \"us-east-1\" }\n",
+        ),
+        (
+            "infra/main.tf",
+            r#"resource "aws_s3_bucket" "ledger" {
+  bucket = "ledger-${var.region}"
+  literal = "data.aws_ami.decoy.id"
+  # var.comment
+  tags = [for var in [] : var.shadow]
+  missing = var.remote
+  choice = var.ambiguous
+}
+
+output "ledger_bucket" { value = aws_s3_bucket.ledger[0].bucket }
+data "aws_ami" "decoy" {}
+variable "comment" {}
+variable "shadow" {}
+variable "ambiguous" {}
+"#,
+        ),
+        ("infra/duplicate.tf", "variable \"ambiguous\" {}\n"),
+        (
+            "other/variables.tf",
+            "variable \"region\" {}\nvariable \"remote\" {}\n",
+        ),
+        (
+            "infra/prod.tfvars",
+            r#"region = "us-west-2"
+tags = {
+  env = "prod"
+}
+"#,
+        ),
+        (
+            "infra/service.hcl",
+            "datacenter = \"dc1\"\nvariable \"region\" {}\njob \"ledger\" { ref = var.region }\n",
+        ),
+        (
+            "ledger.yaml",
+            "service:\n  name: ledger\n  limits:\n    memory: 512Mi\nroutes:\n  - path: /add\n---\n{\"display name\": ledger, 'extra:key': enabled}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let bucket = "compound-v1:infra/main.tf:resource:terraform.resource.aws_s3_bucket.ledger";
+    let output = "compound-v1:infra/main.tf:config:terraform.output.ledger_bucket";
+    let region = "compound-v1:infra/variables.tf:config:terraform.variable.region";
+    let yaml = |key| format!("compound-v1:ledger.yaml:section:yaml.section.{key}");
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            let edge = |kind: &str, from: &str, to: &str| {
+                rows.iter()
+                    .find(|row| row["type"] == kind && row["from_id"] == from && row["to_id"] == to)
+            };
+            for id in [
+                bucket.to_owned(),
+                output.to_owned(),
+                region.to_owned(),
+                "compound-v1:infra/prod.tfvars:setting:terraform.setting.region".to_owned(),
+                "compound-v1:infra/prod.tfvars:setting:terraform.setting.tags".to_owned(),
+                "compound-v1:infra/service.hcl:setting:terraform.setting.datacenter".to_owned(),
+                "compound-v1:infra/service.hcl:config:terraform.job.ledger".to_owned(),
+                yaml("service"),
+                yaml("routes"),
+                yaml("display name"),
+                yaml("extra:key"),
+            ] {
+                assert!(
+                    rows.iter().any(|row| row["id"] == id),
+                    "{profile:?} missing {id}"
+                );
+            }
+            assert!(edge("DEFINES", "file:ledger.yaml", &yaml("service")).is_some());
+            assert!(rows.iter().all(|row| row["id"] != yaml("limits")));
+            let semantic = profile != SyntaxOnly;
+            for (kind, from, to) in [
+                ("RESOURCE_DEPENDS_ON", bucket, region),
+                ("RESOURCE_DEPENDS_ON", output, bucket),
+                (
+                    "RESOURCE_DEPENDS_ON",
+                    "compound-v1:infra/service.hcl:config:terraform.job.ledger",
+                    "compound-v1:infra/service.hcl:config:terraform.variable.region",
+                ),
+                ("CONFIGURES", bucket, "external:config:aws_s3_bucket.ledger"),
+            ] {
+                assert_eq!(
+                    edge(kind, from, to).is_some(),
+                    semantic,
+                    "{profile:?} missing {kind} {from} -> {to}: {snapshot}"
+                );
+            }
+            if semantic {
+                assert_eq!(
+                    edge("RESOURCE_DEPENDS_ON", bucket, region).unwrap()["line"],
+                    2
+                );
+            }
+            for address in ["data.aws_ami.decoy", "var.comment", "var.shadow"] {
+                assert!(
+                    !rows.iter().any(|row| {
+                        row["type"] == "RESOURCE_DEPENDS_ON"
+                            && row["from_id"] == bucket
+                            && row["to_id"]
+                                .as_str()
+                                .is_some_and(|id| id.ends_with(address))
+                    }),
+                    "false {address} dependency in {profile:?}"
+                );
+            }
+            for target in [
+                "compound-v1:other/variables.tf:config:terraform.variable.remote",
+                "compound-v1:infra/duplicate.tf:config:terraform.variable.ambiguous",
+                "compound-v1:infra/main.tf:config:terraform.variable.ambiguous",
+            ] {
+                assert!(edge("RESOURCE_DEPENDS_ON", bucket, target).is_none());
+            }
+        }
+    }
     Ok(())
 }

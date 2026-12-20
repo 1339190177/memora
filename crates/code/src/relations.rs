@@ -142,6 +142,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
          JOIN code_file f ON f.id=s.file WHERE f.project=?",
     )?;
     let mut lexical = crate::lang::qualified::Index::default();
+    let mut hcl_targets = crate::resources::hcl::Targets::default();
     let mut rows = stmt.query([project])?;
     while let Some(row) = rows.next()? {
         let path: String = row.get(5)?;
@@ -152,6 +153,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         let kind: String = row.get(4)?;
         let file: i64 = row.get(1)?;
         let id: i64 = row.get(0)?;
+        hcl_targets.add(Path::new(&path), &qualified, id);
         if let Some(family) =
             parsed_family.filter(|family| crate::lang::qualified::supports(*family))
         {
@@ -202,16 +204,23 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         let kind: String = row.get(4)?;
         let name: String = row.get(5)?;
         let receiver: String = row.get(6)?;
-        if kind == "RESOURCE_DEPENDS_ON"
-            && let Some((target, confidence)) = resource_target(&definitions, file, &name)
-        {
-            updates.push((
-                row.get::<_, i64>(0)?,
-                Some(target),
-                "resource_resolved",
-                confidence,
-            ));
-            continue;
+        if kind == "RESOURCE_DEPENDS_ON" {
+            let target = if receiver == crate::resources::hcl::RECEIVER {
+                hcl_targets
+                    .resolve(Path::new(&path), &name)
+                    .map(|target| (target, 0.95))
+            } else {
+                resource_target(&definitions, file, &name)
+            };
+            if let Some((target, confidence)) = target {
+                updates.push((
+                    row.get::<_, i64>(0)?,
+                    Some(target),
+                    "resource_resolved",
+                    confidence,
+                ));
+                continue;
+            }
         }
         if is_external(&kind) {
             updates.push((row.get::<_, i64>(0)?, None, "pattern", 0.7));
