@@ -241,6 +241,8 @@ def run(binary, root, server=None):
         assert "checkpoint.show" in find("checkpoint.")
         assert find("按expected_version=12取消工作项交接")[0] == "handoff.cancel"
         assert find("会话交接记录")[0] == "session_handoff.get"
+        assert find("list checkpoints then display its source conversation") == ["checkpoint.show"]
+        assert not find("list checkpoints then delete the first one")
         assert not requests
         assert find("find")[0] == lexical["find"][1]
         assert find("show memory topic=42删除") == lexical["show memory"]

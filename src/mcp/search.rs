@@ -79,6 +79,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             "commits" => "commit",
             "symbols" => "symbol",
             "agents" => "agent",
+            "items" => "item",
             "contributors" | "contributed" | "contributing" | "contributor" => "contribute",
             "candidates" => "candidate",
             "concepts" => "concept",
@@ -257,17 +258,32 @@ fn before_exclusions(clean: &str) -> &str {
         .unwrap_or(clean)
 }
 
-fn terminal_step(query: &str) -> &str {
-    [" then ", " now ", "然后", "接着", "之后再", "后再"]
-        .iter()
-        .filter_map(|sep| {
-            let (head, tail) = query.rsplit_once(sep)?;
-            // 接着做 describes resuming the same task, not a new action.
-            (*sep != "接着" || (!head.is_empty() && !tail.starts_with('做'))).then(|| tail.trim())
-        })
-        .filter(|tail| !tail.is_empty())
-        .min_by_key(|tail| tail.len())
-        .unwrap_or(query)
+fn split_steps(query: &str) -> Option<(&str, &str)> {
+    [
+        " then ",
+        " now ",
+        "然后",
+        "接着",
+        "随后",
+        "之后再",
+        "后再",
+        "，再",
+        ",再",
+    ]
+    .iter()
+    .filter_map(|sep| {
+        let (head, tail) = query.rsplit_once(sep)?;
+        // 接着做 describes resuming the same task, not a new action.
+        let (head, tail) = (head.trim(), tail.trim());
+        (!head.is_empty() && !tail.is_empty() && (*sep != "接着" || !tail.starts_with('做')))
+            .then_some((head, tail))
+    })
+    .min_by_key(|(_, tail)| tail.len())
+    // Returning a handle describes the output of navigation.
+    .filter(|(_, tail)| {
+        !((tail.starts_with("return ") || tail.starts_with("返回"))
+            && (tail.contains("handle") || tail.contains("句柄")))
+    })
 }
 
 // Numeric MCP arguments often touch Chinese prose with no whitespace.
@@ -303,6 +319,7 @@ fn without_assignments(query: &str) -> String {
 }
 
 struct Intent<'a> {
+    step: &'a str,
     terms: BTreeSet<&'a str>,
 }
 
@@ -341,8 +358,13 @@ impl<'a> Intent<'a> {
         if terms.contains("handed") && (terms.contains("over") || terms.contains("off")) {
             terms.insert("handoff");
         }
-        if terms.contains("会话") && query.contains("留给") {
-            terms.insert("交接");
+        if terms.contains("会话") {
+            if ["留给", "传递", "传输"].iter().any(|w| query.contains(w)) {
+                terms.insert("交接");
+            }
+            if query.contains("打开") && (terms.contains("交接") || terms.contains("移交")) {
+                terms.insert("读取");
+            }
         }
         // Some clients ask for the artifact without naming its namespace.
         // Require paired cues so a bare "graph" or "import" stays ambiguous.
@@ -374,11 +396,13 @@ impl<'a> Intent<'a> {
         if (terms.contains("domain") || terms.contains("knowledge")) && terms.contains("contain") {
             terms.insert("search");
         }
+        if (terms.contains("知识") || terms.contains("领域"))
+            && (query.contains("查找") || query.contains("找出"))
+        {
+            terms.insert("查询");
+        }
         if query.contains("未经审核") || query.contains("未审核") {
             terms.insert("pending");
-        }
-        if query.contains("可移植") && query.contains("会话") && query.contains("传输") {
-            terms.extend(["session", "handoff"]);
         }
         if query.contains("关联") && query.contains("会话") && query.contains("提交") {
             terms.extend(["checkpoint", "correlation"]);
@@ -406,14 +430,16 @@ impl<'a> Intent<'a> {
         if (terms.contains("when") && terms.contains("change")) || query.contains("over time") {
             terms.insert("history");
         }
-        Self { terms }
+        Self { step: query, terms }
     }
 
     fn any(&self, terms: &[&str]) -> bool {
         terms.iter().any(|t| self.terms.contains(t))
     }
 
-    fn scope(&self) -> Option<&'static str> {
+    // Source and decision can describe attributes of a previously selected
+    // result. Explicit objects, including code handles, still change scope.
+    fn scope(&self, inherited: Option<&str>) -> Option<&'static str> {
         if self.any(&["跨域"]) || self.any(&["cross"]) && self.any(&["domain"]) {
             Some("graph.")
         } else if self.any(&["patterns"])
@@ -440,14 +466,12 @@ impl<'a> Intent<'a> {
             Some("knowledge.")
         } else if (self.any(&["证据", "evidence"])
             && self.any(&["hash", "hashes", "哈希", "integrity"]))
-            || self.any(&[
-                "memory", "记忆", "规约", "决策", "规则", "规矩", "约定", "decision", "rule",
-            ])
+            || self.any(&["memory", "记忆", "规约", "规则", "规矩", "约定", "rule"])
+            || (inherited != Some("knowledge.") && self.any(&["decision", "决策"]))
         {
             Some("memory.")
         } else if self.any(&[
             "code",
-            "source",
             "代码",
             "源码",
             "function",
@@ -461,11 +485,52 @@ impl<'a> Intent<'a> {
             "outgoing",
             "入向",
             "出向",
-        ]) {
+        ]) || (self.any(&["source"])
+            && (inherited.is_none() || self.any(&["handle", "snippet", "bytes", "search"])))
+        {
             Some("code.")
         } else {
             None
         }
+    }
+
+    // A generic lookup needs an object or a reference to the previous result.
+    // A bare "show" in an unrelated request must not inherit a namespace.
+    fn detail_request(&self) -> bool {
+        let step = self.step;
+        let lookup = step.split_whitespace().next().is_some_and(|verb| {
+            matches!(
+                verb,
+                "inspect" | "show" | "view" | "get" | "display" | "open" | "read"
+            )
+        }) || ["查看", "检查", "查询", "读取", "打开", "看"]
+            .iter()
+            .any(|v| step.starts_with(v));
+        lookup
+            && (self.any(&[
+                "its", "one", "details", "matching", "that", "详情", "来源", "出处",
+            ]) || (self.any(&["changed", "modified"]) && self.any(&["file"]))
+                || self.any(&[
+                    "handoff",
+                    "workitem",
+                    "checkpoint",
+                    "node",
+                    "交接",
+                    "工单",
+                    "检查点",
+                ])
+                || matches!(
+                    step.trim_end_matches(['.', '?'])
+                        .split_whitespace()
+                        .next_back(),
+                    Some("first" | "last" | "latest" | "newest")
+                )
+                || step
+                    .split_ascii_whitespace()
+                    .any(|w| w.trim_end_matches(['.', '?']) == "it")
+                || ["它", "这条", "一条", "一项", "那项", "该"]
+                    .iter()
+                    .any(|s| step.contains(s)))
     }
 
     fn unsupported(&self, action: &str) -> bool {
@@ -636,70 +701,17 @@ impl Index {
         }
     }
 
-    // Preload the first and final read for a compound task. The discovery
-    // endpoint keeps the final operation first, with normal pagination.
     pub fn preload(&self, query: &str) -> Vec<&str> {
-        let mut names = self.search(query).names;
-        let clean = without_assignments(&query.to_ascii_lowercase());
-        let task = before_exclusions(&clean);
-        let step = terminal_step(task);
-        if step != task
-            && let Some((first, _)) = [" then ", "然后", "接着", "之后再", "后再"]
-                .iter()
-                .filter_map(|sep| task.split_once(sep))
-                .min_by_key(|(head, _)| head.len())
-            && let Some(&prior) = self.search(first.trim()).names.first()
-            && rankable_read(prior)
-        {
-            // Infer "then inspect it" only after resolving an enabled collection
-            // read. A different object or explicit tool keeps its own ranking.
-            let detail = match prior {
-                "knowledge.query" => Some("knowledge.inspect"),
-                "checkpoint.list" => Some("checkpoint.show"),
-                "session_handoff.list" => Some("session_handoff.get"),
-                "handoff.list" => Some("handoff.get"),
-                _ => None,
-            };
-            let action = step
-                .split(['.', '?', '。', '？', '，'])
-                .next()
-                .unwrap_or(step);
-            let intent = Intent::parse(action, &self.phrases);
-            let implicit = intent.scope().is_none()
-                || (action.contains("source session") && !intent.any(&["code", "function"]))
-                || (prior == "knowledge.query"
-                    && action.contains("节点")
-                    && !action.contains("记忆"));
-            let lookup = step
-                .split_whitespace()
-                .next()
-                .is_some_and(|v| matches!(v, "inspect" | "show" | "view" | "get"))
-                || ["查看", "检查", "查询"]
-                    .iter()
-                    .any(|verb| step.starts_with(verb));
-            if lookup
-                && let Some(get) = detail
-                && (implicit || intent.scope().is_some_and(|scope| get.starts_with(scope)))
-                && !Intent::parse(step, &self.phrases).unsupported(step)
-                && !step
-                    .split_whitespace()
-                    .any(|word| word.trim_end_matches('.').contains('.'))
-                && let Some(enabled) = self.names.iter().find(|n| *n == get)
-            {
-                names = vec![enabled.as_str(), prior];
-            } else if names
-                .first()
-                .is_some_and(|name| rankable_read(name) && *name != prior)
-            {
-                names.retain(|n| *n != prior);
-                names.insert(1, prior);
-            }
-        }
+        let mut names = self.resolve(query, true).names;
         names.truncate(SHORTLIST);
         names
     }
 
     pub fn search(&self, query: &str) -> Matches<'_> {
+        self.resolve(query, false)
+    }
+
+    fn resolve(&self, query: &str, preload: bool) -> Matches<'_> {
         let lower = query.to_ascii_lowercase();
         let query = lower.as_str();
         // Keep namespace browsing alphabetical and independent of ranking.
@@ -729,42 +741,83 @@ impl Index {
         // Omit argument values and trailing exclusions before interpreting intent.
         let clean = without_assignments(query);
         let query = before_exclusions(&clean);
-        let step = terminal_step(query);
-        // Returning a handle describes the output of navigation. Reading
-        // from an existing handle remains a separate operation.
-        let step = if step != query
-            && (step.starts_with("return ") || step.starts_with("返回"))
-            && (step.contains("handle") || step.contains("句柄"))
-        {
-            query
-        } else {
-            step
+        let Some((head, step)) = split_steps(query) else {
+            return self.rank_step(Intent::parse(query, &self.phrases), None, None, true);
         };
+        // Only the immediately preceding action supplies a referent. Never
+        // recursively search a chain of instructions or preload a prior write.
+        let previous = split_steps(head).map_or(head, |(_, last)| last);
+        let context = Intent::parse(previous, &self.phrases);
+        let inherited = context.scope(None);
+        let prior = self
+            .rank_step(context, None, None, false)
+            .names
+            .first()
+            .copied()
+            .filter(|n| rankable_read(n));
+        let mut matches =
+            self.rank_step(Intent::parse(step, &self.phrases), inherited, prior, true);
+        if preload
+            && let Some(prior) = prior
+            && matches
+                .names
+                .first()
+                .is_some_and(|name| rankable_read(name) && *name != prior)
+        {
+            matches.names.retain(|n| *n != prior);
+            matches.names.insert(1, prior);
+        }
+        matches
+    }
+
+    fn exact(&self, name: &str) -> Matches<'_> {
+        Matches {
+            names: self
+                .names
+                .iter()
+                .find(|s| s.as_str() == name)
+                .map(String::as_str)
+                .into_iter()
+                .collect(),
+            page_size: SHORTLIST,
+        }
+    }
+
+    fn rank_step(
+        &self,
+        intent: Intent<'_>,
+        inherited: Option<&str>,
+        prior: Option<&str>,
+        allow_hybrid: bool,
+    ) -> Matches<'_> {
+        let step = intent.step;
         for part in step.split_whitespace() {
             let name = part.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
             if let Some((ns, _)) = name.split_once('.')
                 && (ns == "tool" || !family(ns).is_empty())
             {
-                return Matches {
-                    names: self
-                        .names
-                        .iter()
-                        .find(|s| **s == name)
-                        .map(String::as_str)
-                        .into_iter()
-                        .collect(),
-                    page_size: SHORTLIST,
-                };
+                return self.exact(name);
             }
         }
-        let intent = Intent::parse(step, &self.phrases);
-        let scope = intent.scope().or_else(|| {
-            if query == step {
-                None
-            } else {
-                Intent::parse(query, &self.phrases).scope()
-            }
-        });
+        if intent.unsupported(step) {
+            return Matches {
+                names: Vec::new(),
+                page_size: SHORTLIST,
+            };
+        }
+        let explicit = intent.scope(inherited);
+        let scope = explicit.or(inherited);
+        if let Some(previous) = prior
+            && let Some(&detail) = super::guidance::read_successors(previous).first()
+            && matches!(
+                detail.split_once('.'),
+                Some((_, "show" | "inspect" | "get"))
+            )
+            && explicit.is_none_or(|s| detail.starts_with(s))
+            && intent.detail_request()
+        {
+            return self.exact(detail);
+        }
         // Generic verbs without an indexed object match unrelated requests.
         // Keep bare operations searchable for clients exploring by verb.
         let generic = |w: &str| {
@@ -785,13 +838,13 @@ impl Index {
                     | "查询"
             )
         };
-        let weak = scope.is_none()
+        let weak = explicit.is_none()
             && !generic(step)
             && !intent
                 .terms
                 .iter()
                 .any(|&w| !generic(w) && self.postings.contains_key(w));
-        if weak || intent.unsupported(step) {
+        if weak {
             return Matches {
                 names: vec![],
                 page_size: SHORTLIST,
@@ -883,7 +936,10 @@ impl Index {
         }
         // For paginated results only reorder the first page. A timeout on a
         // later page must never change membership across an offset.
-        if !browse
+        // Context extraction is lexical only. At most the final action may
+        // need a semantic lookup, even for a multi-step request.
+        if allow_hybrid
+            && !browse
             && let Some(hybrid) = &self.hybrid
             && ranked.iter().take(SHORTLIST).all(|(n, _)| rankable_read(n))
             && !confident(&ranked)
@@ -993,6 +1049,95 @@ mod tests {
         assert!(
             index
                 .preload("list checkpoints then delete the latest one")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn workflow_paraphrases_agree_on_the_final_read() {
+        for index in [index(false), index(true)] {
+            for row in include_str!("../../eval/toolsearch/workflow-intents.tsv")
+                .lines()
+                .skip(1)
+            {
+                let mut fields = row.split('\t');
+                let (_, target, task) = (
+                    fields.next(),
+                    fields.next().unwrap(),
+                    fields.next().unwrap(),
+                );
+                let expected = match target {
+                    "checkpoint.show" => vec![target, "checkpoint.list"],
+                    "knowledge.inspect" => vec![target, "knowledge.query"],
+                    _ => vec![target],
+                };
+                assert_eq!(index.preload(task), expected, "{task}");
+                assert_eq!(index.search(task).names.first(), Some(&target), "{task}");
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_actions_take_precedence_over_implicit_details() {
+        let idx = index(true);
+        for (task, target) in [
+            (
+                "list checkpoints then show the function definition",
+                "code.def",
+            ),
+            ("list checkpoints then read source by handle", "code.read"),
+            ("list checkpoints then show code.history", "code.history"),
+            ("list checkpoints then search source", "code.search"),
+            ("list work items then show its version", "handoff.get"),
+            (
+                "list session handoffs then inspect the first handoff",
+                "session_handoff.get",
+            ),
+            (
+                "list checkpoints then display changed files",
+                "checkpoint.show",
+            ),
+            (
+                "list checkpoints then inspect that checkpoint",
+                "checkpoint.show",
+            ),
+            ("list checkpoints then view the latest", "checkpoint.show"),
+            ("list checkpoints then export it", "checkpoint.export"),
+            (
+                "list checkpoints then show the memory author",
+                "memory.explain",
+            ),
+            ("先查询领域知识随后查看记忆的来源", "memory.explain"),
+            (
+                "list work item handoffs then cancel the latest one",
+                "handoff.cancel",
+            ),
+            (
+                "list checkpoints then list session handoffs then inspect the first one",
+                "session_handoff.get",
+            ),
+        ] {
+            assert_eq!(idx.search(task).names.first(), Some(&target), "{task}");
+            assert_eq!(idx.preload(task).first(), Some(&target), "{task}");
+        }
+        for task in [
+            "list checkpoints then delete it",
+            "list checkpoints then show code.nonexistent",
+            "list checkpoints then show the weather",
+            "list checkpoints then show the latest weather",
+            "打开浏览器下载附件",
+            "查找机票",
+            "list checkpoints then frobnicate it",
+        ] {
+            assert!(idx.search(task).names.is_empty(), "{task}");
+            assert!(idx.preload(task).is_empty(), "{task}");
+        }
+        let mut tools = Server::tool_router().list_all();
+        tools.retain(|t| t.name != "checkpoint.show");
+        let restricted = Index::new(tools);
+        assert!(
+            restricted
+                .preload("list checkpoints then inspect it")
                 .is_empty()
         );
     }
