@@ -48,8 +48,16 @@ impl PreviousSearch {
             results.prefer_source(query)
         };
         let generated = results.hits.split_off(results.hits.len() - omitted);
+        let deferred = if full {
+            Vec::new()
+        } else {
+            results.defer_secondary_matches(query)
+        };
         results.complete_functions()?;
         let mut page = serde_json::to_value(&results)?;
+        if !deferred.is_empty() {
+            page["secondary_matches"] = json!(deferred);
+        }
         let current = blake3::hash(query.trim().as_bytes());
         let mut shown = HashSet::new();
         for (i, hit) in results.hits.iter().enumerate() {
@@ -82,21 +90,47 @@ impl PreviousSearch {
                     break;
                 }
             }
-            if hit.snippet.len() < 128 {
-                continue;
-            }
-            let keys = || lines(&hit.location.path, hit.snippet_start, &hit.snippet);
-            // Always include the top hit. A retry or full=true restores source.
-            if !full
-                && i > 0
-                && self.query != Some(current)
-                && keys().all(|k| self.shown.contains(&k))
-            {
-                let item = &mut page["hits"][i];
-                item["snippet"] = json!("");
-                item["snippet_repeated"] = json!(true);
-            } else {
+            if hit.snippet.len() >= 128 {
+                let keys = || lines(&hit.location.path, hit.snippet_start, &hit.snippet);
+                // Always include the top hit. A retry or full=true restores source.
+                if !full
+                    && i > 0
+                    && self.query != Some(current)
+                    && keys().all(|k| self.shown.contains(&k))
+                {
+                    let item = &mut page["hits"][i];
+                    item["snippet"] = json!("");
+                    item["snippet_repeated"] = json!(true);
+                    continue;
+                }
                 shown.extend(keys().take(2048usize.saturating_sub(shown.len())));
+            }
+            // Cite individual statements in a covered short function without
+            // altering snippet text or making the client count from an annotation.
+            if i < 3
+                && hit.location.kind == "function"
+                && hit.snippet_start == hit.location.start
+                && hit.snippet_end == hit.location.end
+                && hit.snippet_start > 0
+                && hit.snippet_end >= hit.snippet_start
+                && hit.snippet_end - hit.snippet_start < 12
+                && hit.snippet.lines().count() == hit.snippet_end - hit.snippet_start + 1
+            {
+                page["hits"][i]["line_prefixes"] = json!(
+                    hit.snippet
+                        .lines()
+                        .enumerate()
+                        .filter_map(|(offset, line)| {
+                            let line = line.trim();
+                            (!matches!(line, "" | "{" | "}" | "};")).then(|| {
+                                (
+                                    hit.snippet_start + offset,
+                                    line.chars().take(28).collect::<String>(),
+                                )
+                            })
+                        })
+                        .collect::<std::collections::BTreeMap<_, _>>()
+                );
             }
         }
         if omitted > 0 {

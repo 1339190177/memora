@@ -43,3 +43,16 @@ python3 eval/toolsearch/bench.py target/debug/memora cases.tsv holdout.tsv chall
 The [fixture](workflows.py) initializes a temporary Git project and database, approves three example decisions and seeds the other records. Each new connection checks initial visibility before executing a fixed read path. The fixture key supplies scripted arguments and the anchor checks result content. Neither field is provided to Grok.
 
 The seven discovery suites cover 63 targets. Hit@1 moved from 229/237 to 237/237. Hit@3 stayed at 237/237 and unrelated matches stayed at 0/64. Eight ordering failures and six workflow misses informed tuning. These results measure regression coverage on known prompts. No embedding server was used.
+
+## Qualified method lookups after #124
+
+[Per-turn measurements](grok-qualified.tsv) use the same CLI, source revisions and eight-call cap. The 16 selected source tasks are 1, 3–6, 11–16, 19, 21, 22, 27 and 28 from the numbering above. The sample includes known failures and excludes graph-only tasks. Each turn used its own copy of a fresh index built on 4a7b43e. Baseline turns ran first, then candidate turns, with up to four concurrent CLI processes.
+
+| Build | Strict answers | MCP calls | Result bytes | Median CLI seconds |
+|---|---:|---:|---:|---:|
+| 4a7b43e | 13/16 | 35 | 373,940 | 28.410 |
+| Candidate | 15/16 | 26 | 212,288 | 27.655 |
+
+Manual grading uses the requested behavior and exact source anchors. As above, a cited range only credits its endpoints. The baseline omitted the exact factory addition at 753 on task 4, cited 15–17 without naming the assertion at 16 on task 12 and missed condition line 351 on task 16. The candidate missed only 351. Task 6 dropped from six calls to one and task 27 from three to one. Tasks 12 and 13 increased from two calls each to three and five respectively. A fixed replay of the initial searches for Transaction.apply and Transaction.selection Helix core returned the requested method first in both cases. The baseline ranked unrelated functions first.
+
+A separate retry after clarifying the statement citation hint covered tasks 6, 12, 13 and 16. All four met the grading anchors including 351. Task 13 still spent six calls looking up the field declaration as well as its assignment. Keep these retries separate from the paired scores. The 16 known tasks give limited evidence about other repositories, and CLI timing includes startup and model variance.

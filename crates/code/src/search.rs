@@ -109,7 +109,54 @@ pub struct Results {
     pub(super) ranked_symbols: Vec<i64>,
 }
 
+// Normalize only conventional type-qualified names. A path, extension or
+// arbitrary receiver expression should still go through ordinary retrieval.
+fn qualified_method(token: &str) -> Option<String> {
+    let token = token.strip_suffix("()").unwrap_or(token);
+    if token.contains("::") && token.split("::").all(literal::identifier) {
+        return Some(token.to_owned());
+    }
+    let (owner, member) = token.split_once('.')?;
+    (owner.starts_with(char::is_uppercase)
+        && literal::identifier(owner)
+        && literal::identifier(member))
+    .then(|| format!("{owner}::{member}"))
+}
+
 impl Results {
+    /// For a single qualified method, keep its definition, direct neighbors
+    /// and explicit expansions. Other lexical matches remain available by location.
+    pub fn defer_secondary_matches(&mut self, query: &str) -> Vec<Location> {
+        let Some(name) = qualified_method(query.trim()) else {
+            return Vec::new();
+        };
+        let Some((root, rest)) = self.hits.split_first_mut() else {
+            return Vec::new();
+        };
+        if root.location.name != name
+            || root.location.kind != "function"
+            || rest.iter().any(|h| h.location.name == name)
+        {
+            return Vec::new();
+        }
+        let defer = |hit: &Hit| {
+            hit.expanded_from.is_none()
+                && hit.imported_from.is_none()
+                && hit.references.is_empty()
+                && !root
+                    .callers
+                    .iter()
+                    .chain(&root.callees)
+                    .any(|loc| loc.name == hit.location.name && loc.path == hit.location.path)
+        };
+        rest.sort_by_key(defer);
+        let count = rest.iter().rev().take_while(|h| defer(h)).count();
+        self.hits
+            .drain(self.hits.len() - count..)
+            .map(|h| h.location)
+            .collect()
+    }
+
     /// Complete short leading functions from verified source when chunking
     /// split a guard or return from the matching passage. Keep long bodies bounded.
     pub fn complete_functions(&mut self) -> Result<()> {
@@ -747,13 +794,28 @@ impl CodeIndex<'_> {
             )?;
             // A leading qualified method stays precise when followed by prose.
             // Keep the full question for passage selection and lexical recall.
-            let symbol = task
-                .split_whitespace()
-                .next()
-                .filter(|word| word.contains("::") && word.split("::").all(literal::identifier))
-                .unwrap_or(task);
-            for id in exact.query_map(params![self.project, symbol], |r| r.get::<_, i64>(0))? {
-                scores.entry(id?).or_default().exact = true;
+            let mut words = task.split_whitespace();
+            let leading = words.next().and_then(qualified_method);
+            let symbol = leading.as_deref().unwrap_or(task);
+            // Keep native dotted symbols and literal names ahead of normalization.
+            for key in [task, symbol] {
+                for id in exact.query_map(params![self.project, key], |r| r.get::<_, i64>(0))? {
+                    scores.entry(id?).or_default().exact = true;
+                }
+                if !scores.is_empty() || symbol == task {
+                    break;
+                }
+            }
+            // An explicit comparison or delegation chain can request two
+            // methods in one search. Do not treat ordinary prose as a name.
+            if leading.is_some()
+                && !scores.is_empty()
+                && let Some(other) = words.next().and_then(qualified_method)
+                && other != symbol
+            {
+                for id in exact.query_map(params![self.project, other], |r| r.get::<_, i64>(0))? {
+                    scores.entry(id?).or_default().exact = true;
+                }
             }
             timer.lap("search.exact", scores.len());
             let q = query(task);

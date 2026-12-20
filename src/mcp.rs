@@ -51,7 +51,7 @@ struct Search {
 struct CodeSearch {
     query: String,
     limit: Option<usize>,
-    /// Restore repeated snippets and generated matches.
+    /// Restore repeated snippets, generated matches and methods listed under secondary_matches.
     full: Option<bool>,
 }
 #[derive(Deserialize, JsonSchema)]
