@@ -40,9 +40,12 @@ enum Mode {
         /// Provider-native session ID for implicit handoff references.
         #[arg(long)]
         session: Option<String>,
-        /// Limit non-core tools in tools/list (minimum 8, default unlimited).
+        /// Limit newly discovered tools in tools/list (minimum 8, default unlimited).
         #[arg(long)]
         tool_window: Option<usize>,
+        /// Keep an enabled tool visible from startup, outside the window. Repeat for more tools.
+        #[arg(long, value_name = "NAME")]
+        pin_tool: Vec<String>,
         /// Allow tool.search to invoke one supported read. Repeat for additional grants.
         #[arg(long, value_name = "NAME")]
         allow_tool_call: Vec<String>,
@@ -318,19 +321,23 @@ fn main() -> Result<()> {
         code,
         session,
         tool_window,
+        pin_tool,
         allow_tool_call,
     }) = args.command
     {
         let project = args
             .project
             .ok_or_else(|| anyhow::anyhow!("MCP requires --project"))?;
-        return memora::mcp::serve_with_options(
+        return memora::mcp::serve_with_catalog(
             MemoraService::open(db, project)?,
             agent,
             code,
             session,
-            tool_window,
-            allow_tool_call,
+            memora::mcp::ToolOptions {
+                tool_window,
+                grants: allow_tool_call,
+                pins: pin_tool,
+            },
         );
     }
     let updater = std::sync::Arc::new(std::sync::Mutex::new(update::Updater::new(&home)));

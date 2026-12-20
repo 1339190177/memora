@@ -684,17 +684,26 @@ struct ListedTool {
 
 /// Connection-local visibility only. Calls never add tools or change permissions.
 struct ListedTools {
-    core: [&'static str; 4],
+    // Permanent entries are visible immediately. Only a full search result
+    // marks one as discovered for the separate delegated-call check.
+    permanent: std::collections::BTreeMap<String, bool>,
     recent: Vec<ListedTool>,
     limit: usize,
 }
 
 impl ListedTools {
     fn names(&self) -> impl Iterator<Item = &str> {
-        self.core
-            .iter()
-            .copied()
+        self.permanent
+            .keys()
+            .map(String::as_str)
             .chain(self.recent.iter().map(|t| t.name.as_str()))
+    }
+
+    fn discovered(&self, name: &str) -> bool {
+        self.permanent
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| self.recent.iter().any(|t| t.name == name))
     }
 
     fn used(&mut self, name: &str) {
@@ -717,7 +726,8 @@ impl ListedTools {
         let mut incoming = Vec::new();
         let mut added = 0;
         for name in page.rev() {
-            if self.core.contains(&name) {
+            if let Some(discovered) = self.permanent.get_mut(name) {
+                *discovered = true;
                 continue;
             }
             if let Some(i) = self.recent.iter().position(|t| t.name == name) {
@@ -837,8 +847,7 @@ impl Server {
                 .listed
                 .lock()
                 .map_err(|_| "tool list unavailable")?
-                .names()
-                .any(|n| n == name)
+                .discovered(&name)
             {
                 return Err("discover the tool with query on this connection first".into());
             }
@@ -1928,8 +1937,7 @@ pub async fn serve_with_code(center: Center, actor: String, enable_code: bool) -
         actor,
         enable_code,
         None,
-        None,
-        vec![],
+        ToolOptions::default(),
     )
     .await
 }
@@ -1947,8 +1955,7 @@ pub async fn serve_with_code_and_session(
         actor,
         enable_code,
         session_id,
-        None,
-        vec![],
+        ToolOptions::default(),
     )
     .await
 }
@@ -1963,13 +1970,24 @@ pub async fn serve_with_options(
     tool_window: Option<usize>,
     grants: Vec<String>,
 ) -> Result<()> {
-    serve_async(service, actor, enable_code, session_id, tool_window, grants).await
+    serve_async(
+        service,
+        actor,
+        enable_code,
+        session_id,
+        ToolOptions {
+            tool_window,
+            grants,
+            ..Default::default()
+        },
+    )
+    .await
 }
 
 /// Serve MCP over stdio from a runtime [`MemoraService`].
 #[tokio::main]
 pub async fn serve_service(service: MemoraService, actor: String, enable_code: bool) -> Result<()> {
-    serve_async(service, actor, enable_code, None, None, vec![]).await
+    serve_async(service, actor, enable_code, None, ToolOptions::default()).await
 }
 
 /// Host-selected read grants for clients that cannot refresh their tool list.
@@ -1981,7 +1999,37 @@ pub async fn serve_with_tool_grants(
     session_id: Option<String>,
     grants: Vec<String>,
 ) -> Result<()> {
-    serve_async(service, actor, enable_code, session_id, None, grants).await
+    serve_async(
+        service,
+        actor,
+        enable_code,
+        session_id,
+        ToolOptions {
+            grants,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Per-connection discovery settings. Pinning never enables a disabled tool.
+#[derive(Default)]
+pub struct ToolOptions {
+    pub tool_window: Option<usize>,
+    pub grants: Vec<String>,
+    pub pins: Vec<String>,
+}
+
+/// Serve the configured catalog using the same route and grant checks as the default CLI.
+#[tokio::main]
+pub async fn serve_with_catalog(
+    service: MemoraService,
+    actor: String,
+    enable_code: bool,
+    session_id: Option<String>,
+    options: ToolOptions,
+) -> Result<()> {
+    serve_async(service, actor, enable_code, session_id, options).await
 }
 
 async fn serve_async(
@@ -1989,8 +2037,11 @@ async fn serve_async(
     actor: String,
     enable_code: bool,
     session_id: Option<String>,
-    tool_window: Option<usize>,
-    allowed: Vec<String>,
+    ToolOptions {
+        tool_window,
+        grants: allowed,
+        pins,
+    }: ToolOptions,
 ) -> Result<()> {
     let limit = tool_window.unwrap_or(usize::MAX);
     ensure!(
@@ -2022,10 +2073,19 @@ async fn serve_async(
             "tool.search",
         ]
     };
+    let mut permanent =
+        std::collections::BTreeMap::from(initial.map(|name| (name.to_owned(), false)));
+    for name in pins {
+        ensure!(
+            tool_router.get(&name).is_some(),
+            "disabled or unknown --pin-tool target: {name}"
+        );
+        permanent.insert(name, false);
+    }
     let server = Server {
         grants,
         listed: Mutex::new(ListedTools {
-            core: initial,
+            permanent,
             recent: Default::default(),
             limit,
         }),
@@ -2052,7 +2112,9 @@ mod tests {
     #[test]
     fn discovery_refreshes_recency_without_changing_the_list() {
         let mut listed = ListedTools {
-            core: ["a", "b", "c", "tool.search"],
+            permanent: ["a", "b", "c", "tool.search"]
+                .map(|name| (name.to_owned(), false))
+                .into(),
             recent: Default::default(),
             limit: 3,
         };
@@ -2073,7 +2135,9 @@ mod tests {
     #[test]
     fn successful_use_expires_and_never_displaces_the_returned_page() {
         let mut listed = ListedTools {
-            core: ["a", "b", "c", "tool.search"],
+            permanent: ["a", "b", "c", "tool.search"]
+                .map(|name| (name.to_owned(), false))
+                .into(),
             recent: Default::default(),
             limit: 2,
         };
@@ -2102,7 +2166,9 @@ mod tests {
     #[test]
     fn related_use_breaks_a_tie_before_recency() {
         let mut listed = ListedTools {
-            core: ["a", "b", "c", "tool.search"],
+            permanent: ["a", "b", "c", "tool.search"]
+                .map(|name| (name.to_owned(), false))
+                .into(),
             recent: Default::default(),
             limit: 2,
         };

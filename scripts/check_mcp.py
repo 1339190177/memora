@@ -18,8 +18,14 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode != 0 and "unsupported --allow-tool-call" in refused.stderr, refused
 
-    def client(agent, code=False, grants=(), window=None):
+    for name in ("code.def", "missing", "memory.*"):
+        refused = subprocess.run([server or binary, *base[1:], "mcp", "--pin-tool", name],
+                                 input="", capture_output=True, text=True, timeout=5)
+        assert refused.returncode and "unknown --pin-tool" in refused.stderr, refused
+
+    def client(agent, code=False, grants=(), window=None, pins=()):
         flags = [arg for name in grants for arg in ("--allow-tool-call", name)]
+        flags.extend(arg for name in pins for arg in ("--pin-tool", name))
         if code:
             flags.append("--code")
         if window is not None:
@@ -53,7 +59,8 @@ def run(binary, root, server=None):
         initial = send("tools/list", {}, 2)["tools"]
         core = {"code.search", "code.context", "code.read"} if code else {
             "memory.search", "memory.recall", "memory.store"}
-        assert {t["name"] for t in initial} == core | {"tool.search"}
+        expected = core | {"tool.search"} | set(pins)
+        assert [t["name"] for t in initial] == sorted(expected)
 
         def invoke(name, args, error=None, **extra):
             result = send("tools/call", {"name": "tool.search", "arguments": {
@@ -84,6 +91,33 @@ def run(binary, root, server=None):
                 offset = page["next_offset"]
                 assert offset is None or offset == len(found)
             return found
+
+        if pins:
+            try:
+                # A direct read and a pin both leave the discovery check intact.
+                direct = send("tools/call", {"name": "memory.list", "arguments": {}}, 207)
+                assert not direct.get("isError"), direct
+                if grants:
+                    invoke("memory.list", {}, "discover")
+                assert discover("memory.list") == {"memory.list"} and not changes
+                if grants:
+                    assert invoke("memory.list", {}) == []
+                else:
+                    invoke("memory.list", {}, "not authorized")
+                first = send("tools/call", {"name": "tool.search", "arguments": {
+                    "query": "handoff."}}, 208)
+                page = json.loads(first["content"][0]["text"])
+                assert len(page["tools"]) == window
+                visible = send("tools/list", {}, 209)["tools"]
+                assert [t["name"] for t in visible] == sorted(expected | {t["name"] for t in page["tools"]})
+                assert len(changes) == 1
+                if grants:
+                    assert invoke("memory.list", {}) == []
+                invoke("checkpoint.list", {}, "not authorized")
+            finally:
+                proc.stdin.close()
+                assert proc.wait(timeout=5) == 0
+            return
 
         if window is not None:
             try:
@@ -343,6 +377,9 @@ def run(binary, root, server=None):
     invalid = subprocess.run([server or binary, *base[1:], "mcp", "--tool-window", "7"],
                              input="", capture_output=True, text=True, timeout=5)
     assert invalid.returncode and "--tool-window must be at least 8" in invalid.stderr
+    client("pins", window=8, pins=("memory.list", "memory.list", "tool.search", "checkpoint.list"))
+    client("pins-granted", code=True, window=8, grants=("memory.list",),
+           pins=("code.def", "memory.list", "checkpoint.list"))
     client("window", window=8)
     client("granted-window", window=8, grants=("memory.list",))
     enabled, *_ = client("project", code=True, grants=(
