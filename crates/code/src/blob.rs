@@ -34,6 +34,7 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/csharp.rs"),
             include_str!("lang/php.rs"),
             include_str!("lang/qualified.rs"),
+            include_str!("lang/shell.rs"),
             include_str!("lang/sql.rs"),
             include_str!("lang/cobol.rs"),
             include_str!("lang/graphql.rs"),
@@ -72,6 +73,10 @@ impl Key {
         hash.update(src.as_bytes());
         let grammar = crate::resources::cache_kind(Path::new(path))
             .map(str::to_owned)
+            .or_else(|| {
+                crate::lang::Family::shell(Path::new(path))
+                    .map(|_| crate::identity::language(path).to_owned())
+            })
             .unwrap_or_else(|| {
                 let extension = Path::new(path)
                     .extension()

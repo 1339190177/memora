@@ -35,6 +35,11 @@ pub fn language(path: &str) -> &'static str {
     if name == "Dockerfile" || name.to_ascii_lowercase().ends_with(".dockerfile") {
         return "dockerfile";
     }
+    match crate::lang::Family::shell(path_ref) {
+        Some(crate::lang::Family::Bash) => return "bash",
+        Some(crate::lang::Family::Zsh) => return "zsh",
+        _ => {}
+    }
     let lower_name = name.to_ascii_lowercase();
     if matches!(
         lower_name.as_str(),

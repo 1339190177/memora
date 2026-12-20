@@ -180,7 +180,9 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::GraphQl
         | Family::Proto
         | Family::CSharp
-        | Family::Php => false,
+        | Family::Php
+        | Family::Bash
+        | Family::Zsh => false,
     };
     if !interesting {
         return;

@@ -17,6 +17,7 @@ mod php;
 pub mod proto;
 pub(crate) mod qualified;
 pub mod semantic;
+pub(crate) mod shell;
 pub mod sql;
 mod walk;
 
@@ -37,10 +38,15 @@ pub enum Family {
     Proto,
     CSharp,
     Php,
+    Bash,
+    Zsh,
 }
 
 impl Family {
     pub fn of(path: &Path) -> Option<Self> {
+        if let Some(shell) = Self::shell(path) {
+            return Some(shell);
+        }
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match extension.as_str() {
             "rs" => Self::Rust,
@@ -62,6 +68,24 @@ impl Family {
         })
     }
 
+    pub(crate) fn shell(path: &Path) -> Option<Self> {
+        match path.file_name()?.to_str()? {
+            ".bashrc" | ".bash_profile" | ".bash_login" | ".bash_logout" => {
+                return Some(Self::Bash);
+            }
+            ".zshrc" | ".zshenv" | ".zprofile" | ".zlogin" | ".zlogout" => return Some(Self::Zsh),
+            _ => {}
+        }
+        let extension = path.extension()?.to_str()?;
+        if extension.eq_ignore_ascii_case("sh") || extension.eq_ignore_ascii_case("bash") {
+            Some(Self::Bash)
+        } else if extension.eq_ignore_ascii_case("zsh") {
+            Some(Self::Zsh)
+        } else {
+            None
+        }
+    }
+
     pub fn id(self) -> u8 {
         match self {
             Self::Rust => 1,
@@ -78,6 +102,7 @@ impl Family {
             Self::Proto => 12,
             Self::CSharp => 13,
             Self::Php => 14,
+            Self::Bash | Self::Zsh => 15,
         }
     }
 
@@ -114,6 +139,8 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Proto => tree_sitter_proto::LANGUAGE.into(),
         Family::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
         Family::Php => tree_sitter_php::LANGUAGE_PHP.into(),
+        Family::Bash => tree_sitter_bash::LANGUAGE.into(),
+        Family::Zsh => tree_sitter_zsh::LANGUAGE.into(),
     })
 }
 
@@ -435,6 +462,7 @@ pub fn extract_new(
         Family::Proto => proto::extract(root, src, mode),
         Family::CSharp => csharp::extract(root, src, mode),
         Family::Php => php::extract(root, src, mode),
+        Family::Bash | Family::Zsh => shell::extract(family, root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

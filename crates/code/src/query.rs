@@ -1195,6 +1195,8 @@ impl CodeIndex<'_> {
                 "java".into(),
                 "csharp".into(),
                 "php".into(),
+                "bash".into(),
+                "zsh".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

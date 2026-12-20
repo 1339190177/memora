@@ -74,7 +74,12 @@ pub fn extract(
             }
         }
         if let Some(def) = (spec.definition)(node, src) {
-            if !ident_ok(&def.name) {
+            let valid = if matches!(spec.family, Family::Bash | Family::Zsh) {
+                super::shell::valid_name(&def.name)
+            } else {
+                ident_ok(&def.name)
+            };
+            if !valid {
                 // skip malformed names but keep walking children
             } else {
                 if let Some(explicit) = def.owner {
