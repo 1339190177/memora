@@ -53,7 +53,7 @@ fn type_owner(symbols: &[Symbol], line: usize) -> Option<usize> {
 }
 
 #[derive(Clone, Copy)]
-enum TypeRelation {
+pub(super) enum TypeRelation {
     Uses,
     Parameter,
     Return,
@@ -77,7 +77,7 @@ fn push_type(
     }
 }
 
-fn push_type_site(symbol: &mut Symbol, site: Site, relation: TypeRelation) {
+pub(super) fn push_type_site(symbol: &mut Symbol, site: Site, relation: TypeRelation) {
     if !matches!(relation, TypeRelation::Uses) && symbol.types.len() < 256 {
         symbol.types.insert(site.clone());
     }
@@ -208,7 +208,8 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Lua
         | Family::Swift
         | Family::Scala
-        | Family::Dart => false,
+        | Family::Dart
+        | Family::Zig => false,
     };
     if !interesting {
         return;

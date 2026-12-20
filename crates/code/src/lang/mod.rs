@@ -25,6 +25,7 @@ pub(crate) mod shell;
 pub mod sql;
 mod swift;
 mod walk;
+pub(crate) mod zig;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Family {
@@ -50,6 +51,7 @@ pub enum Family {
     Swift,
     Scala,
     Dart,
+    Zig,
 }
 
 impl Family {
@@ -79,6 +81,7 @@ impl Family {
             "swift" => Self::Swift,
             "scala" | "sc" => Self::Scala,
             "dart" => Self::Dart,
+            "zig" => Self::Zig,
             _ => return None,
         })
     }
@@ -123,6 +126,7 @@ impl Family {
             Self::Swift => 18,
             Self::Scala => 19,
             Self::Dart => 20,
+            Self::Zig => 21,
         }
     }
 
@@ -166,6 +170,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Swift => tree_sitter_swift::LANGUAGE.into(),
         Family::Scala => tree_sitter_scala::LANGUAGE.into(),
         Family::Dart => tree_sitter_dart::LANGUAGE.into(),
+        Family::Zig => tree_sitter_zig::LANGUAGE.into(),
     })
 }
 
@@ -405,9 +410,9 @@ fn call_target_ident(node: Node) -> Option<Node> {
                 "identifier" | "type_identifier" | "simple_identifier" | "field_identifier" => {
                     Some(function)
                 }
-                "selector_expression" | "field_expression" | "field_access" => {
-                    function.child_by_field_name("field")
-                }
+                "selector_expression" | "field_expression" | "field_access" => function
+                    .child_by_field_name("field")
+                    .or_else(|| function.child_by_field_name("member")),
                 "member_expression" => function.child_by_field_name("property"),
                 "navigation_expression" => {
                     function.named_child(function.named_child_count().saturating_sub(1))
@@ -443,7 +448,7 @@ fn body_node(node: Node) -> Option<Node> {
     {
         return value.child_by_field_name("body");
     }
-    None
+    zig::container_body(node)
 }
 
 pub fn declaration(node: Node, src: &str) -> String {
@@ -505,6 +510,7 @@ pub fn extract_new(
         Family::Swift => swift::extract(root, src, mode),
         Family::Scala => scala::extract(root, src, mode),
         Family::Dart => dart::extract(root, src, mode),
+        Family::Zig => zig::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

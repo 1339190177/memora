@@ -138,7 +138,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
     let mut go_methods: HashMap<(String, String), HashSet<String>> = HashMap::new();
     let mut go_interfaces: Vec<GoInterface> = Vec::new();
     let mut stmt = db.prepare(
-        "SELECT s.id,s.file,s.name,s.qualified,s.kind,f.path FROM code_symbol s
+        "SELECT s.id,s.file,s.name,s.qualified,s.kind,f.path,s.signature FROM code_symbol s
          JOIN code_file f ON f.id=s.file WHERE f.project=?",
     )?;
     let mut lexical = crate::lang::qualified::Index::default();
@@ -166,6 +166,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
                 },
                 &kind,
                 &qualified,
+                row.get_ref(6)?.as_str_or_null()?.unwrap_or_default(),
                 id,
             );
         }

@@ -207,6 +207,7 @@ impl<'a> Index<'a> {
                     },
                     &symbol.kind,
                     &symbol.qualified,
+                    &symbol.signature,
                     symbol,
                 );
             }

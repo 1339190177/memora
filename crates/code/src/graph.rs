@@ -206,7 +206,7 @@ pub(crate) fn link_scope(
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
     let mut methods: HashMap<(u8, String, String), Vec<usize>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
-    let mut stmt=db.prepare("SELECT s.id,s.file,s.name,s.qualified,f.path,s.kind FROM code_symbol s JOIN code_file f ON s.file=f.id
+    let mut stmt=db.prepare("SELECT s.id,s.file,s.name,s.qualified,f.path,s.kind,s.signature FROM code_symbol s JOIN code_file f ON s.file=f.id
         WHERE f.project=? AND (s.kind IN ('function','macro','type','interface','enum','alias','object')
            OR (s.kind='field' AND f.path LIKE '%.swift')
            OR (s.kind IN ('constructor','field','property','variable') AND f.path LIKE '%.dart'))")?;
@@ -235,6 +235,7 @@ pub(crate) fn link_scope(
                 },
                 kind,
                 &qualified,
+                r.get_ref(6)?.as_str_or_null()?.unwrap_or_default(),
                 id,
             );
             continue;

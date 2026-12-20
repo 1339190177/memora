@@ -261,6 +261,9 @@ impl<'tree> ValueFlow<'tree> {
                 .as_ref()
                 .is_some_and(|analysis| analysis.forwarded.contains(&span(call)));
         }
+        if family == Family::Zig {
+            return lang::zig::forwards_parameter(call, src);
+        }
         super::forwards_parameter(call, src)
     }
 }
