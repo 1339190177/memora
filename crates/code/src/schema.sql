@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS code_rel(
  target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
  resolution TEXT,
  confidence REAL,
+ inference TEXT, inferred_type TEXT,
+ returned INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(src,kind,name,receiver,line));
 CREATE INDEX IF NOT EXISTS code_rel_by_kind ON code_rel(kind,target);
 CREATE INDEX IF NOT EXISTS code_rel_incoming ON code_rel(target);

@@ -596,21 +596,7 @@ impl RevisionGraph {
                         site.returned
                     ])?;
                 }
-                for (kind, sites) in parse::relation_sites(symbol) {
-                    for site in sites {
-                        db.prepare_cached(
-                            "INSERT INTO code_rel(src,kind,name,receiver,line) VALUES(?,?,?,?,?)
-                             ON CONFLICT(src,kind,name,receiver,line) DO NOTHING",
-                        )?
-                        .execute(params![
-                            id,
-                            kind,
-                            site.name,
-                            site.receiver,
-                            site.line as i64
-                        ])?;
-                    }
-                }
+                crate::relations::insert_sites(db, id, symbol)?;
             }
         }
         let mut paths = PathDeps::default();

@@ -49,7 +49,7 @@ pub fn extract(
             && let Some(mut call) = (spec.call)(node, src)
         {
             let relation = mode.call_kind(node);
-            call.returned = relation == "CALLS"
+            call.returned = matches!(relation, "CALLS" | "ASYNC_CALLS")
                 && returns
                     .as_ref()
                     .is_some_and(|flows| flows[i].contains(node));

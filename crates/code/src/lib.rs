@@ -161,6 +161,9 @@ fn migrate(db: &Connection) -> Result<()> {
         ("code_call", "resolution", "TEXT"),
         ("code_call", "confidence", "REAL"),
         ("code_call", "returned", "INTEGER NOT NULL DEFAULT 0"),
+        ("code_rel", "inference", "TEXT"),
+        ("code_rel", "inferred_type", "TEXT"),
+        ("code_rel", "returned", "INTEGER NOT NULL DEFAULT 0"),
         (
             "code_call",
             "forwarded",
@@ -684,22 +687,7 @@ impl<'a> CodeIndex<'a> {
                         site.returned
                     ])?;
             }
-            for (kind, sites) in parse::relation_sites(&sym) {
-                for site in sites {
-                    self.db
-                        .prepare_cached(
-                            "INSERT INTO code_rel(src,kind,name,receiver,line) VALUES(?,?,?,?,?)
-                             ON CONFLICT(src,kind,name,receiver,line) DO NOTHING",
-                        )?
-                        .execute(params![
-                            id,
-                            kind,
-                            site.name,
-                            site.receiver,
-                            site.line as i64
-                        ])?;
-                }
-            }
+            relations::insert_sites(self.db, id, &sym)?;
             let mut body = String::new();
             if doc.is_none()
                 && let Some(c) = sym.chunks.first()

@@ -28,7 +28,12 @@ fn graph_migrates_and_relinks_without_leaving_old_evidence() -> Result<()> {
         target INTEGER REFERENCES code_symbol ON DELETE SET NULL,PRIMARY KEY(caller,name,receiver,line));
         CREATE TABLE code_symbol(id INTEGER PRIMARY KEY,file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
         name TEXT NOT NULL,qualified TEXT NOT NULL,kind TEXT NOT NULL,first_line INTEGER NOT NULL,
-        last_line INTEGER NOT NULL,snippet TEXT NOT NULL,calls TEXT NOT NULL);")?;
+        last_line INTEGER NOT NULL,snippet TEXT NOT NULL,calls TEXT NOT NULL);
+        CREATE TABLE code_rel(
+            src INTEGER NOT NULL REFERENCES code_symbol ON DELETE CASCADE,
+            kind TEXT NOT NULL, name TEXT NOT NULL, receiver TEXT NOT NULL DEFAULT '',
+            line INTEGER NOT NULL, target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
+            resolution TEXT, confidence REAL, PRIMARY KEY(src,kind,name,receiver,line));")?;
     db.execute_batch(include_str!("../src/schema.sql"))?;
     db.execute(
         "INSERT INTO code_file VALUES(1,?,'api.rs','v3:old')",

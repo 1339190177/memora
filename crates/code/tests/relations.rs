@@ -588,6 +588,104 @@ func initial() int {
 }
 
 #[test]
+fn awaited_return_flow_resolves_imports_in_both_graphs() -> Result<()> {
+    let (repo, db) = project(&[
+        (
+            "flow.ts",
+            concat!(
+                "import { source as load } from './source';\n",
+                "import { source as missing } from './missing';\n",
+                "async function source() { return 'unrelated'; }\n",
+                "async function passThrough() {\n",
+                "    await source();\n",
+                "    const result = await load();\n",
+                "    return result;\n",
+                "}\n",
+                "async function unresolved() { return await missing(); }\n",
+            ),
+        ),
+        (
+            "source.ts",
+            "export async function source() { return 'ok'; }",
+        ),
+        (
+            "flow.py",
+            "async def load(): return 1\nasync def run(): return await load()\n",
+        ),
+        (
+            "lib.rs",
+            "async fn load() -> i32 { 1 }\nasync fn run() -> i32 { load().await }\n",
+        ),
+    ])?;
+    let root = repo.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for snapshot in [
+        index.snapshot_ndjson()?,
+        index.snapshot_revision_ndjson("HEAD")?,
+    ] {
+        let records = snapshot
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        let mut flows: Vec<_> = records
+            .iter()
+            .filter(|edge| edge["resolution"] == "return_flow")
+            .map(|edge| {
+                (
+                    edge["from_id"].as_str().unwrap(),
+                    edge["to_id"].as_str().unwrap(),
+                    edge["evidence"][0]["file_path"].as_str().unwrap(),
+                    edge["evidence"][0]["start_line"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        flows.sort_unstable();
+        assert_eq!(
+            flows,
+            [
+                (
+                    "compound-v1:flow.py:function:load",
+                    "compound-v1:flow.py:function:run",
+                    "flow.py",
+                    2
+                ),
+                (
+                    "compound-v1:lib.rs:function:load",
+                    "compound-v1:lib.rs:function:run",
+                    "lib.rs",
+                    2
+                ),
+                (
+                    "compound-v1:source.ts:function:source",
+                    "compound-v1:flow.ts:function:passThrough",
+                    "flow.ts",
+                    6
+                ),
+            ]
+        );
+        assert!(records.iter().any(|edge| {
+            edge["type"] == "ASYNC_CALLS"
+                && edge["from_id"] == "compound-v1:flow.ts:function:passThrough"
+                && edge["to_id"] == "compound-v1:source.ts:function:source"
+        }));
+        assert!(!records.iter().any(|edge| {
+            edge["type"] == "CALLS"
+                && edge["from_id"] == "compound-v1:flow.ts:function:passThrough"
+                && edge["to_id"] == "compound-v1:source.ts:function:source"
+        }));
+    }
+
+    fs::write(root.join("source.ts"), "export async function renamed() {}")?;
+    index.refresh()?;
+    let flows = index.edges_ndjson(None, None, Some("DATA_FLOWS"))?;
+    assert!(!flows.contains("compound-v1:source.ts:function:source"));
+    assert!(flows.contains("compound-v1:lib.rs:function:load"));
+    Ok(())
+}
+
+#[test]
 fn resource_chunks_survive_the_trigram_byte_limit() -> Result<()> {
     let header = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: example\ndata:\n  value: ";
     for bytes in [1099, 1100, 1101, 6143, 6144, 6145] {

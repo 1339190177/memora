@@ -102,6 +102,32 @@ struct GoInterface {
     name: String,
 }
 
+/// Persist relation sites from either graph builder. Awaited calls retain the
+/// same type evidence as ordinary calls for the shared call resolver.
+pub(crate) fn insert_sites(db: &Connection, id: i64, symbol: &crate::parse::Symbol) -> Result<()> {
+    let mut insert = db.prepare_cached(
+        "INSERT INTO code_rel(src,kind,name,receiver,line,inference,inferred_type,returned)
+         VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(src,kind,name,receiver,line) DO UPDATE SET
+             returned=1,inference=excluded.inference,inferred_type=excluded.inferred_type
+         WHERE excluded.returned AND NOT code_rel.returned",
+    )?;
+    for (kind, sites) in crate::parse::relation_sites(symbol) {
+        for site in sites {
+            insert.execute(params![
+                id,
+                kind,
+                site.name,
+                site.receiver,
+                site.line as i64,
+                site.inference,
+                site.inferred_type,
+                kind == "ASYNC_CALLS" && site.returned,
+            ])?;
+        }
+    }
+    Ok(())
+}
+
 pub fn link(db: &Connection, project: &str) -> Result<()> {
     db.execute(
         "DELETE FROM code_rel WHERE kind='DATA_FLOWS' AND resolution='return_flow'
@@ -158,7 +184,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
          FROM code_rel r
          JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
-         WHERE f.project=?",
+         WHERE f.project=? AND r.kind!='ASYNC_CALLS'",
     )?;
     let mut updates = Vec::new();
     let mut rows = edges.query([project])?;
@@ -317,7 +343,13 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
                 c.line,c.caller,'return_flow',c.confidence
          FROM code_call c JOIN code_symbol s ON s.id=c.caller
          JOIN code_file f ON f.id=s.file
-         WHERE f.project=? AND c.returned=1 AND c.target IS NOT NULL",
+         WHERE f.project=?1 AND c.returned=1 AND c.target IS NOT NULL
+         UNION ALL
+         SELECT r.target,'DATA_FLOWS',s.name,'await:' || r.src,
+                r.line,r.src,'return_flow',r.confidence
+         FROM code_rel r JOIN code_symbol s ON s.id=r.src
+         JOIN code_file f ON f.id=s.file
+         WHERE f.project=?1 AND r.kind='ASYNC_CALLS' AND r.returned=1 AND r.target IS NOT NULL",
         [project],
     )?;
     Ok(())
