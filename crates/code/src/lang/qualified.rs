@@ -124,12 +124,6 @@ impl<T: Copy> Index<T> {
                 .add_module(scope.file, qualified, signature);
             return;
         }
-        if scope.family == Family::Julia && kind == "function" {
-            if let Some(qualified) = julia::method_key(qualified) {
-                self.insert(key(scope, false, qualified), Some(target));
-            }
-            return;
-        }
         let constructor;
         let qualified = if kind == "constructor" && scope.family == Family::Dart {
             constructor = dart::constructor_key(qualified);
@@ -189,6 +183,13 @@ impl<T: Copy> Index<T> {
                 .copied()
                 .flatten();
         }
+        // Julia's lexical analysis supplies a method signature when arity
+        // selects one candidate. The site still carries its source name.
+        let name = if scope.family == Family::Julia && !construct {
+            julia::method_key(inference?)?
+        } else {
+            name
+        };
         self.resolve(scope, caller, receiver, name, construct)
     }
 

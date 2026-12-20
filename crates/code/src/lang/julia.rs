@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use tree_sitter::Node;
 
 pub(super) const CONSTRUCTOR: &str = "julia_constructor";
+const METHOD: &str = "julia_method:";
 
 pub(super) fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
     let scopes = mode.relations().then(|| Scopes::collect(root, src));
@@ -142,11 +143,8 @@ pub(super) fn method_name(node: Node<'_>, src: &str, name: &str) -> String {
     }
 }
 
-pub(super) fn method_key(qualified: &str) -> Option<&str> {
-    // A nested method's owner can also have a parenthesized signature.
-    let tail = qualified.rsplit("::").next()?;
-    let (name, _) = tail.split_once('(')?;
-    Some(&qualified[..qualified.len() - tail.len() + name.len()])
+pub(super) fn method_key(inference: &str) -> Option<&str> {
+    inference.strip_prefix(METHOD)
 }
 
 pub(crate) fn structural_owner<'a>(qualified: &'a str, name: &str) -> Option<&'a str> {
@@ -159,6 +157,42 @@ pub(crate) fn structural_owner<'a>(qualified: &'a str, name: &str) -> Option<&'a
 struct Arity {
     required: usize,
     maximum: Option<usize>,
+    known: bool,
+}
+
+struct Method {
+    arity: Arity,
+    key: String,
+}
+
+enum Vararg {
+    Fixed(usize),
+    Unbounded,
+    Unknown,
+}
+
+fn vararg(parameter: Node<'_>, src: &str) -> Option<Vararg> {
+    if parameter.kind() == "splat_expression" {
+        return Some(Vararg::Unbounded);
+    }
+    let ty = annotation(parameter)?;
+    if !matches!(
+        text(type_name(ty)?, src),
+        "Vararg" | "Core.Vararg" | "Base.Vararg"
+    ) {
+        return None;
+    }
+    let Some(arguments) = children(ty).nth(1) else {
+        return Some(Vararg::Unbounded);
+    };
+    let Some(count) = children(arguments).nth(1) else {
+        return Some(Vararg::Unbounded);
+    };
+    Some(
+        text(count, src)
+            .parse()
+            .map_or(Vararg::Unknown, Vararg::Fixed),
+    )
 }
 
 fn positional_args(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
@@ -169,23 +203,32 @@ fn positional_args(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
 }
 
 impl Arity {
-    fn declaration(arguments: Node<'_>) -> Self {
-        let mut required = 0;
-        let mut positional = 0;
-        let mut variadic = false;
+    fn declaration(arguments: Node<'_>, src: &str) -> Self {
+        let mut required = 0usize;
+        let mut maximum = Some(0usize);
+        let mut known = true;
         for parameter in positional_args(arguments) {
-            match parameter.kind() {
-                "splat_expression" => variadic = true,
-                "named_argument" => positional += 1,
-                _ => {
-                    required += 1;
-                    positional += 1;
+            match vararg(parameter, src) {
+                Some(Vararg::Fixed(count)) => {
+                    required = required.saturating_add(count);
+                    maximum = maximum.map(|max| max.saturating_add(count));
+                }
+                Some(Vararg::Unbounded) => maximum = None,
+                Some(Vararg::Unknown) => {
+                    maximum = None;
+                    known = false;
+                }
+                None => {
+                    required =
+                        required.saturating_add(usize::from(parameter.kind() != "named_argument"));
+                    maximum = maximum.map(|max| max.saturating_add(1));
                 }
             }
         }
         Self {
             required,
-            maximum: (!variadic).then_some(positional),
+            maximum,
+            known,
         }
     }
 
@@ -195,7 +238,7 @@ impl Arity {
 }
 
 enum Binding {
-    Function(Vec<Arity>),
+    Function(Vec<Method>),
     Type { constructible: bool },
     Module { declaration: usize },
     Value,
@@ -241,13 +284,21 @@ impl Scopes {
                 );
             }
             if let Some(def) = definition(node, src) {
+                let key = if def.kind == "function" {
+                    method_name(node, src, &def.name)
+                } else {
+                    def.name.clone()
+                };
                 let scope_binding = match def.kind {
                     "module" => Some(Binding::Module {
                         declaration: node.id(),
                     }),
-                    "function" => head(node)
-                        .and_then(call_parts)
-                        .map(|(_, args)| Binding::Function(vec![Arity::declaration(args)])),
+                    "function" => head(node).and_then(call_parts).map(|(_, args)| {
+                        Binding::Function(vec![Method {
+                            arity: Arity::declaration(args, src),
+                            key: key.clone(),
+                        }])
+                    }),
                     "type" => Some(Binding::Type {
                         constructible: node.kind() == "struct_definition",
                     }),
@@ -255,11 +306,6 @@ impl Scopes {
                 };
                 if let Some(binding) = scope_binding {
                     let namespace = index.namespaces.get_mut(&scope).unwrap();
-                    let key = if def.kind == "function" {
-                        method_name(node, src, &def.name)
-                    } else {
-                        def.name.clone()
-                    };
                     let qualified = in_scope(&namespace.qualified, &key);
                     insert(&mut namespace.bindings, def.name.clone(), binding);
                     let mut bindings = HashMap::new();
@@ -339,7 +385,7 @@ fn insert(bindings: &mut HashMap<String, Binding>, name: String, binding: Bindin
             slot.insert(binding);
         }
         Entry::Occupied(mut slot) => match (slot.get_mut(), binding) {
-            (Binding::Function(arities), Binding::Function(more)) => arities.extend(more),
+            (Binding::Function(methods), Binding::Function(more)) => methods.extend(more),
             // Julia permits methods on a declared struct as outer constructors.
             (
                 Binding::Type {
@@ -444,7 +490,7 @@ fn call(node: Node<'_>, src: &str, scopes: &Scopes) -> Option<Site> {
     let (namespace, binding) = scopes.binding(node, target, src)?;
     let mut site = reference(target, src, namespace)?;
     match binding {
-        Binding::Function(arities) => {
+        Binding::Function(methods) => {
             let mut count = usize::from(children(node).any(|child| child.kind() == "do_clause"));
             for argument in positional_args(arguments) {
                 match argument.kind() {
@@ -453,8 +499,10 @@ fn call(node: Node<'_>, src: &str, scopes: &Scopes) -> Option<Site> {
                     _ => count += 1,
                 }
             }
-            if !arities.iter().any(|arity| arity.accepts(count)) {
-                return None;
+            let mut candidates = methods.iter().filter(|method| method.arity.accepts(count));
+            let candidate = candidates.next()?;
+            if candidate.arity.known && candidates.next().is_none() {
+                site.inference = Some(format!("{METHOD}{}", candidate.key));
             }
         }
         Binding::Type {
