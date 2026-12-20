@@ -295,7 +295,9 @@ impl ExtractMode {
     pub(crate) fn call_kind(self, node: Node) -> &'static str {
         if self == Self::Fast {
             match node.kind() {
-                "new_expression" | "object_creation_expression" => "CONSTRUCTS",
+                "new_expression" | "object_creation_expression" | "instance_expression" => {
+                    "CONSTRUCTS"
+                }
                 _ => "CALLS",
             }
         } else {
@@ -732,7 +734,10 @@ fn call_target_ident(node: Node) -> Option<Node> {
 /// tree-sitter grammars. Explicit constructor and await sites get dedicated
 /// relation families while ordinary calls remain CALLS.
 pub(crate) fn call_relation(node: Node) -> &'static str {
-    if matches!(node.kind(), "new_expression" | "object_creation_expression") {
+    if matches!(
+        node.kind(),
+        "new_expression" | "object_creation_expression" | "instance_expression"
+    ) {
         return "CONSTRUCTS";
     }
     let mut current = node.parent();

@@ -1,0 +1,253 @@
+"""Render references without asking the model to select locations or graph edges."""
+from collections import defaultdict
+import html
+import json
+import re
+
+from ground import query
+from verify_citations import Evidence, FENCE, NAME, SITE, unique
+
+
+def cell(value):
+    """Keep untrusted repo and model text inside one Markdown cell."""
+    text = " ".join(str(value).splitlines())
+    return re.sub(r"([\\|`*_\[\]~])", r"\\\1", html.escape(text, quote=False))
+
+
+def table(columns, rows):
+    return ["|" + "|".join(map(cell, columns)) + "|",
+            "|" + "---|" * len(columns),
+            *["|" + "|".join(cell(row[key]) for key in columns) + "|" for row in rows]]
+
+
+def explanation(answer):
+    """Keep prose only. Never promote a model-supplied citation into evidence."""
+    prose = FENCE.sub("\n", answer or "")
+    sentences = []
+    for text in re.split(r"\n|(?<=[.!?])\s+", prose):
+        text = text.strip()
+        text = re.sub(r" from (?:the )?[`\w./-]+ file,? (?:at )?line \d+\.$", ".", text)
+        if not re.search(r"[a-zA-Z]", text) or text.endswith(":") or text.startswith(("{", "[", "|")):
+            continue
+        if SITE.search(text) or re.search(
+                r"[\w.-]+/[\w./-]+\.\w+|\b\w+\.\w+ file\b|code\.\w+|tool\.\w+|"
+                r"\b(?:callers?|call sites?|resolution|confidence|depth|defined|"
+                r"definition|called (?:by|in)|function calls?)\b|->|→", text, re.I):
+            continue
+        text = re.sub(r"\s*\(line \d+\)| (?:at|on) line \d+", "", text, flags=re.I)
+        if re.search(r"\blines?\s+\d", text, re.I) or text in sentences:
+            continue
+        sentences.append(text)
+    # Keep complete sentences in their original order. On verbose turns favor
+    # conditional behavior over boilerplate. Never generate a new claim.
+    selected = []
+    remaining = 64
+    priority = re.compile(r"\b(if|when|returns?|asserts?|unless|otherwise)\b", re.I)
+    for index, text in sorted(enumerate(sentences), key=lambda p: not priority.search(p[1])):
+        size = len(text.split())
+        if size <= remaining:
+            selected.append((index, text))
+            remaining -= size
+    return " ".join(text for _, text in sorted(selected))
+
+
+def wanted(task, definitions):
+    """Resolve question identifiers against observed definitions, never the answer."""
+    key = query(task)
+    paths = set(re.findall(r"[\w.-]+/(?:[\w./-]+)\.\w+", task))
+    if paths:
+        matches = [(name, site) for name, sites in definitions.items() for site in sites
+                   if site.rsplit(":", 1)[0] in paths and name.split("::")[-1] == key]
+        return matches if len(matches) == 1 else []
+    if not re.fullmatch(NAME, key):
+        return []
+    qualified = task.replace(".", "::")
+    exact = [name for name in definitions if re.search(
+        rf"(?<![\w:]){re.escape(name)}(?!\w)", qualified)]
+    if "::" in key:
+        if key not in exact:
+            return []
+        exact = [name for name in exact if "::" in name]
+        if re.search(r"\b(trace|compare)\b", task, re.I):
+            root = unique(definitions[key])
+            if root:
+                exact += [name for name, sites in definitions.items()
+                          if name.endswith("::" + key.split("::")[-1])
+                          and any(s.rsplit(":", 1)[0] == root.rsplit(":", 1)[0] for s in sites)]
+    elif re.fullmatch(r"\w+", key):
+        exact = [name for name in definitions if name.split("::")[-1] == key]
+    # If an owner is explicitly given, do not substitute a similarly named
+    # method from another class. A top-level function has no owner to check.
+    owner = re.search(r"\b[Ii]n ([A-Z]\w*[A-Z]\w*)[, ]", task)
+    if owner and "::" not in key:
+        exact = [n for n in exact if "::" not in n or n.split("::")[-2] == owner[1]]
+    selected = []
+    for name in dict.fromkeys(exact):
+        site = unique(definitions[name])
+        if site:
+            selected.append((name, site))
+    if len(selected) > 1 and not re.search(r"\b(trace|compare|both|methods|functions)\b", task, re.I):
+        return []
+    return selected
+
+
+class ReportEvidence(Evidence):
+    """One instance per turn. Only successful projections enter this index."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = defaultdict(set)
+        self.focus = None
+        self.handles = {}
+        self.links = defaultdict(list)
+        self.indexed = defaultdict(list)
+
+    def line(self, site, text):
+        super().line(site, text)
+        if self.focus:
+            self.rows[self.focus].add(site)
+
+    def hit(self, hit):
+        site = hit.get("definition") or f"{hit['file']}:{hit['line']}"
+        self.focus = (hit["symbol"], site)
+        super().hit(hit)
+        for field in ("callers", "callees"):
+            for e in hit.get(field, []):
+                if not e.get("call_site"):
+                    continue
+                root = hit["symbol"]
+                incoming = field == "callers"
+                caller, callee = (e["symbol"], root) if incoming else (root, e["symbol"])
+                self.links[self.focus].append(dict(
+                    direction=field, depth=1, caller=caller, callee=callee,
+                    site=e["call_site"], destination=site.rsplit(":", 1)[0] if incoming else e["file"],
+                    chain=[caller, callee],
+                    resolution=e.get("resolution"), confidence=e.get("confidence")))
+        self.focus = None
+
+    def observe(self, name, args, text):
+        super().observe(name, args, text)
+        payload = json.loads(text)
+        data = payload.get("result", payload)
+        target = args.get("call") if name == "tool.search" else name
+        if target == "code.context":
+            self.handles.clear()
+            for entry in data["entries"]:
+                if "location" not in entry:
+                    continue
+                path, _, start = entry["location"].rpartition(":")
+                names = [s.rpartition(":")[0] for s in entry.get("symbols", [])
+                         if s.rpartition(":")[2] == start]
+                symbol = unique(names)
+                if symbol:
+                    self.handles[entry["handle"]] = (symbol, path, int(start), entry["end"])
+        if target == "code.read" and "page_start" in data:
+            found = self.handles.get(args.get("handle"))
+            if not found or found[1:] != (data["path"], data["start"], data["end"]):
+                return
+            symbol, path, start, end = found
+            site = f"{path}:{start}"
+            self.definitions[symbol].add(site)
+            last = data["text"].count("\n")
+            for i in range(last + 1):
+                number = data["page_start"] + i
+                coord = f"{path}:{number}"
+                if (i == 0 and data.get("offset")) or (
+                        i == last and data.get("next_offset")):
+                    continue  # Partial pages may start or end mid-line.
+                if start <= number <= end and coord in self.bodies:
+                    self.rows[symbol, site].add(coord)
+
+    def resolved(self, target, data):
+        """Use typed endpoints from this successful grant, never parse display arrows."""
+        if target not in {"code.explain", "code.impact"} or len(data.get("definitions", [])) != 1:
+            return
+        root = data["definitions"][0]
+        ref = (root["qualified"], f"{root['path']}:{root['start']}")
+        result = []
+        for direction in ("callers", "callees"):
+            edges = data[direction]
+            parents = {root["id"]: (0, root, [root["qualified"]])}
+            for e in sorted(edges, key=lambda x: x.get("depth", 0)):
+                if not e.get("depth"):
+                    continue
+                depth = e["depth"]
+                parent = parents.get(e.get("via_id") if depth > 1 else root["id"])
+                node = e["symbol"]
+                if not parent or parent[0] != depth - 1 or not e["line"] or node["id"] in parents:
+                    continue
+                chain = ([node["qualified"]] + parent[2] if direction == "callers"
+                         else parent[2] + [node["qualified"]])
+                parents[node["id"]] = (depth, node, chain)
+                a, b = (node, parent[1]) if direction == "callers" else (parent[1], node)
+                result.append(dict(direction=direction, depth=depth, chain=chain, caller=a["qualified"],
+                                   callee=b["qualified"], site=f"{a['path']}:{e['line']}",
+                                   destination=b["path"], resolution=e["resolution"],
+                                   confidence=e["confidence"]))
+        if result not in self.indexed[ref]:
+            self.indexed[ref].append(result)
+
+    def render(self, task, answer):
+        refs = wanted(task, self.definitions)
+        production = re.search(r"\bproduction\b|exclud\w* (?:tests|generated|bundles)", task, re.I)
+
+        def in_scope(path):
+            return not production or not re.search(r"(?:^|/)(?:dist|build|tests?|__tests__)/", path)
+
+        refs = [(name, site) for name, site in refs if in_scope(site)]
+        direction = None
+        if re.search(r"\b(outgoing|callees?)\b", task, re.I):
+            direction = "callees"
+        elif re.search(r"\b(callers?|upstream|directly call|who calls|call sites?|where is it called)\b", task, re.I):
+            direction = "callers"
+        graph_only = direction and not re.search(r"\b(what happens|condition|when|return|why)\b", task, re.I)
+        behavior = "" if graph_only else explanation(answer)
+        citations, edges, omitted = [], [], 0
+        for ref in refs:
+            symbol, definition = ref
+            signature = unique(self.bodies.get(definition, ())) if definition in self.rows[ref] else None
+            citations.append(dict(symbol=symbol, site=definition, evidence=signature or "definition"))
+            if not graph_only:
+                statements = []
+                for site in sorted(self.rows[ref] - {definition}, key=lambda s: int(s.rsplit(":", 1)[1])):
+                    body = unique(self.bodies.get(site, ()))
+                    if body and re.search(r"\w", body) and not body.startswith(("//", "/*", "* ")):
+                        statements.append(dict(symbol=symbol, site=site, evidence=body))
+                limit = 8 if len(refs) == 1 else 4
+                citations.extend(statements[:limit])
+                omitted += max(0, len(statements) - limit)
+            if direction:
+                groups = self.indexed.get(ref, [])
+                if groups:
+                    if len(groups) != 1:
+                        continue
+                    candidates = groups[0]
+                else:
+                    candidates = self.links[ref]
+                for edge in candidates:
+                    if not in_scope(edge["site"]) or not in_scope(edge["destination"]):
+                        continue
+                    if edge["direction"] != direction or edge in edges:
+                        continue
+                    if edge["depth"] > 1 and re.search(r"\bdirect(?:ly)?\b", task, re.I):
+                        continue
+                    edges.append(edge)
+        lines = []
+        if behavior:
+            lines.extend(["### Model explanation", cell(behavior), ""])
+        if citations:
+            lines.extend(["### Source references", *table(("symbol", "site", "evidence"), citations)])
+        if omitted:
+            lines.append(f"\n{omitted} additional source lines omitted.")
+        if edges:
+            lines.extend(["", "### Indexed calls", *table(
+                ("depth", "chain", "caller", "site", "destination", "resolution", "confidence"),
+                [dict(e, chain=" → ".join(e["chain"])) for e in edges])])
+        if not refs or (direction and not edges):
+            lines.append("Insufficient evidence for the requested references.")
+        elif direction and re.search(r"\b(?:two hops|depth (?:2|two))\b", task, re.I) and not any(
+                e["depth"] >= 2 for e in edges):
+            lines.append("\nNo second hop was verified.")
+        if not graph_only and not behavior:
+            lines.append("No behavior explanation available.")
+        return dict(behavior=behavior, citations=citations, calls=edges, omitted=omitted, markdown="\n".join(lines))

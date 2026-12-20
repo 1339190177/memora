@@ -1,5 +1,5 @@
 //! Qualified symbol lookup shared by the working and revision graphs.
-use super::{Family, csharp, swift};
+use super::{Family, csharp, scala, swift};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -8,7 +8,7 @@ use std::{
 pub(crate) fn supports(family: Family) -> bool {
     matches!(
         family,
-        Family::CSharp | Family::Php | Family::Ruby | Family::Lua | Family::Swift
+        Family::CSharp | Family::Php | Family::Ruby | Family::Lua | Family::Swift | Family::Scala
     )
 }
 
@@ -46,7 +46,7 @@ impl<T: Copy> Index<T> {
     pub(crate) fn add(&mut self, scope: Scope<'_>, kind: &str, qualified: &str, target: T) {
         let (is_type, target) = match kind {
             "function" | "macro" => (false, Some(target)),
-            "type" | "interface" | "enum" | "alias" => (true, Some(target)),
+            "type" | "interface" | "enum" | "alias" | "object" => (true, Some(target)),
             // A property can shadow a function, even from an extension in another file.
             "field" if scope.family == Family::Swift => (false, None),
             _ => return,
@@ -92,6 +92,7 @@ impl<T: Copy> Index<T> {
             }
             Family::Ruby | Family::Lua => lookup(&in_scope(receiver, name), is_type).flatten(),
             Family::Swift => swift::resolve_target(caller, receiver, name, is_type, lookup),
+            Family::Scala => scala::resolve_target(caller, receiver, name, is_type, lookup),
             _ => None,
         }
     }
@@ -123,4 +124,19 @@ pub(super) fn in_scope(scope: &str, name: &str) -> String {
     } else {
         format!("{scope}::{name}")
     }
+}
+
+/// Distinguish an absent declaration from a binding that must stop lookup.
+pub(super) fn lookup_lexical<T>(
+    mut scope: &str,
+    name: &str,
+    lookup: impl Fn(&str) -> Option<T>,
+) -> Option<T> {
+    while !scope.is_empty() {
+        if let Some(found) = lookup(&in_scope(scope, name)) {
+            return Some(found);
+        }
+        scope = scope.rsplit_once("::").map_or("", |(parent, _)| parent);
+    }
+    lookup(name)
 }

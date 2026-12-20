@@ -1221,6 +1221,7 @@ impl CodeIndex<'_> {
                 "ruby".into(),
                 "lua".into(),
                 "swift".into(),
+                "scala".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

@@ -1,5 +1,5 @@
 //! Swift declarations, extension scopes, and statically identifiable receivers.
-use super::qualified::in_scope;
+use super::qualified::{in_scope, lookup_lexical};
 use super::walk::{self, Def, Spec};
 use super::{Family, col, field, ident_ok, line, site, text};
 use crate::{
@@ -523,15 +523,4 @@ pub(super) fn resolve_target<T>(
         }
     })
     .flatten()
-}
-
-fn lookup_lexical<T>(caller: &str, name: &str, lookup: impl Fn(&str) -> Option<T>) -> Option<T> {
-    let mut prefix = caller;
-    while !prefix.is_empty() {
-        if let Some(found) = lookup(&in_scope(prefix, name)) {
-            return Some(found);
-        }
-        prefix = prefix.rsplit_once("::").map_or("", |(parent, _)| parent);
-    }
-    lookup(name)
 }
