@@ -410,6 +410,17 @@ function loopValue() {
     for (;;) { value = 0; break; }
     return value;
 }
+function objectValue() { return { value: 1 }; }
+function projected() {
+    const result = objectValue();
+    return result.value;
+}
+function mutated() {
+    const result = objectValue();
+    const alias = result;
+    alias.value = 0;
+    return result.value;
+}
 "#;
     let py = r#"def first(): return 1
 def second(): return 2
@@ -501,6 +512,7 @@ func initial() int {
         ("flow.ts", "first", "fallback", 29),
         ("flow.ts", "second", "fallback", 29),
         ("flow.ts", "first", "destructure", 32),
+        ("flow.ts", "objectValue", "projected", 47),
         ("main.py", "first", "branch", 7),
         ("main.py", "second", "branch", 9),
         ("main.py", "first", "fallback", 14),

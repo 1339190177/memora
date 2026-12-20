@@ -585,6 +585,16 @@ impl<'a> Analyzer<'a> {
                 Ok(Sources::from([span(node)]))
             }
             "identifier" => Ok(locals.read(lang::text(node, self.src))),
+            "attribute" | "member_expression" | "field_expression" | "selector_expression" => {
+                // A named field projects a value from the receiver. Writes to
+                // an untracked target invalidate locals through bind().
+                let receiver = match node.kind() {
+                    "field_expression" => "value",
+                    "selector_expression" => "operand",
+                    _ => "object",
+                };
+                self.optional_value(field(receiver), locals, depth + 1)
+            }
             "parenthesized"
             | "parenthesized_expression"
             | "as_expression"
