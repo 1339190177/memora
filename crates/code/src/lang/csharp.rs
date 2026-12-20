@@ -1,4 +1,5 @@
 //! C# declarations and statically identifiable call sites.
+use super::qualified::in_scope;
 use super::walk::{self, Def, Spec};
 use super::{Family, col, field, ident_ok, line, site, text};
 use crate::graph::Site;
@@ -328,18 +329,5 @@ fn in_enclosing_scopes<T>(
             return None;
         }
         scope = scope.rsplit_once("::").map_or("", |(owner, _)| owner);
-    }
-}
-
-pub(crate) fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<Option<T>> {
-    let first = matches.next()?;
-    Some(matches.next().is_none().then_some(first))
-}
-
-fn in_scope(scope: &str, name: &str) -> String {
-    if scope.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{scope}::{name}")
     }
 }

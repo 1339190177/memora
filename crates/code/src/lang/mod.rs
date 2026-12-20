@@ -13,12 +13,14 @@ pub mod go;
 pub mod graphql;
 pub mod java;
 pub mod kotlin;
+mod php;
 pub mod proto;
+pub(crate) mod qualified;
 pub mod semantic;
 pub mod sql;
 mod walk;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Family {
     Rust,
     JavaScript,
@@ -34,6 +36,7 @@ pub enum Family {
     GraphQl,
     Proto,
     CSharp,
+    Php,
 }
 
 impl Family {
@@ -54,6 +57,7 @@ impl Family {
             "graphql" | "gql" => Self::GraphQl,
             "proto" => Self::Proto,
             "cs" => Self::CSharp,
+            "php" => Self::Php,
             _ => return None,
         })
     }
@@ -73,6 +77,7 @@ impl Family {
             Self::GraphQl => 11,
             Self::Proto => 12,
             Self::CSharp => 13,
+            Self::Php => 14,
         }
     }
 
@@ -108,6 +113,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::GraphQl => tree_sitter_graphql::LANGUAGE.into(),
         Family::Proto => tree_sitter_proto::LANGUAGE.into(),
         Family::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+        Family::Php => tree_sitter_php::LANGUAGE_PHP.into(),
     })
 }
 
@@ -428,6 +434,7 @@ pub fn extract_new(
         Family::GraphQl => graphql::extract(root, src, mode),
         Family::Proto => proto::extract(root, src, mode),
         Family::CSharp => csharp::extract(root, src, mode),
+        Family::Php => php::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

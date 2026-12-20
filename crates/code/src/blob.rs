@@ -32,6 +32,8 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/c.rs"),
             include_str!("lang/cpp.rs"),
             include_str!("lang/csharp.rs"),
+            include_str!("lang/php.rs"),
+            include_str!("lang/qualified.rs"),
             include_str!("lang/sql.rs"),
             include_str!("lang/cobol.rs"),
             include_str!("lang/graphql.rs"),

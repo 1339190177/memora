@@ -8,11 +8,11 @@ use crate::parse::{ExtractMode, Symbol, ValueFlow, shadow};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
-pub struct Spec {
+pub struct Spec<Owner, Call> {
     pub family: Family,
     pub definition: for<'a> fn(Node<'a>, &'a str) -> Option<Def<'a>>,
-    pub owner: fn(Node, &str, &str) -> Option<String>,
-    pub call: fn(Node, &str) -> Option<Site>,
+    pub owner: Owner,
+    pub call: Call,
     pub imports: fn(Node, &str) -> Vec<Import>,
 }
 
@@ -24,7 +24,7 @@ pub struct Def<'a> {
 }
 
 pub fn extract(
-    spec: &Spec,
+    spec: &Spec<impl Fn(Node, &str, &str) -> Option<String>, impl Fn(Node, &str) -> Option<Site>>,
     root: Node,
     src: &str,
     mode: ExtractMode,
@@ -32,7 +32,7 @@ pub fn extract(
     let with_chunks = mode.chunks();
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut returns = mode.deep().then(Vec::<ValueFlow>::new);
-    let mut bindings = (mode == ExtractMode::Fast && spec.family != Family::CSharp)
+    let mut bindings = (mode == ExtractMode::Fast && !super::qualified::supports(spec.family))
         .then(shadow::Bindings::default);
     let mut stack = vec![(root, String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
@@ -82,7 +82,9 @@ pub fn extract(
                 }
                 owner = if owner.is_empty() {
                     def.name.clone()
-                } else if spec.family != Family::CSharp
+                } else if spec.family == Family::Php && parent.is_none() {
+                    format!("{owner}\\{}", def.name)
+                } else if !super::qualified::supports(spec.family)
                     && (owner == def.name || owner.ends_with(&format!("::{}", def.name)))
                 {
                     owner
