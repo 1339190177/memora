@@ -1,0 +1,25 @@
+mode	target	initial	rank	first_page	bytes	warm_us
+default	memory.explain	0	0		31	237
+default	memory.recall	1	0		31	275
+default	memory.supersede	0	0		31	376
+default	knowledge.query	0	0		31	244
+default	knowledge.inspect	0	0		31	308
+default	handoff.accept	0	0		31	362
+default	handoff.get	0	0		31	271
+default	handoff.context	0	0		31	276
+default	handoff.renew	0	0		31	319
+default	session_handoff.resume	0	0		31	342
+default	session_handoff.get	0	0		31	241
+default	session_handoff.pull	0	0		31	236
+default	checkpoint.for_commit	0	0		31	269
+default	checkpoint.for_pr	0	0		31	316
+default	session.convert	0	0		31	220
+default	-	0	0		31	225
+default	-	0	0		31	254
+code	code.neighbors	0	0		31	348
+code	code.def	0	0		31	420
+code	code.commit	0	0		31	358
+code	code.history	0	0		31	300
+code	code.health	0	0		31	475
+code	-	0	0		31	317
+code	-	0	0		31	372

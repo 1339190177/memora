@@ -154,7 +154,7 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 每次连接首轮列出三个常用工具和 `tool.search`。默认是 `memory.search`、`memory.recall`、`memory.store`，启用 `--code` 后换成 `code.search`、`code.context`、`code.read`。
 
-向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或英文关键词，每页最多返回八份工具定义。用 `next_offset` 作为下次的 `offset` 翻页。新发现的工具在当前连接内保持可见，服务端会发送 `notifications/tools/list_changed`。已知名称的客户端仍能直接调用已启用的工具。搜索不会开启代码访问。
+向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或中英文关键词。命名空间前缀每页最多返回八份定义。自然语言每页最多返回三份定义，例如“给工作项交接续租”。可按 `more_names` 提示的全名再次检索，加载对应定义。用 `next_offset` 作为下次的 `offset` 翻页。新发现的工具在当前连接内保持可见，服务端会发送 `notifications/tools/list_changed`。已知名称的客户端仍能直接调用已启用的工具。搜索不会开启代码访问。
 
 给各客户端配置相同的绝对项目目录、相同的本地数据库和不同的 `--agent` 标签。stdio 进程不会主动扫描。示例参数用实际绝对路径替换。
 

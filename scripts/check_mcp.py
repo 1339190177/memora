@@ -69,6 +69,16 @@ def run(binary, root, server=None):
             assert not discover("code.") and not changes
             send("tools/call", {"name": "code.search", "arguments": {"query": "project_marker"}},
                  203, expect_unknown=True)
+        # Only full definitions expand the connection. A hint alone stays unlisted.
+        page = json.loads(send("tools/call", {"name": "tool.search", "arguments": {
+            "query": "交接"}}, 205)["content"][0]["text"])
+        shown = {t["name"] for t in page["tools"]}
+        assert len(shown) <= 3 and {"handoff.get", "session_handoff.get"} <= shown
+        visible = {t["name"] for t in send("tools/list", {}, 206)["tools"]}
+        assert shown <= visible and not visible.intersection(page["more_names"])
+        hint = page["more_names"][0]
+        assert discover(hint) == {hint}
+        assert hint in {t["name"] for t in send("tools/list", {}, 207)["tools"]}
         assert "knowledge.build" in discover("build knowledge")
         names = set()
         for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint."):

@@ -14,15 +14,17 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
+
+mod search;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ToolSearch {
-    /// Exact name, namespace prefix, or words in the name and description.
+    /// Exact name, prefix (handoff.), or English/Chinese object and action.
     query: String,
-    /// Continue with next_offset to load another page of up to eight tools.
+    /// Continue with next_offset.
     offset: Option<usize>,
 }
 
@@ -637,6 +639,7 @@ struct Server {
     actor: String,
     session_id: Option<String>,
     tool_router: ToolRouter<Self>,
+    search_index: OnceLock<search::Index>,
     // Discovery changes visibility only. The filtered router owns authorization.
     listed: Mutex<std::collections::HashSet<String>>,
 }
@@ -664,49 +667,28 @@ impl Server {
 impl Server {
     #[tool(
         name = "tool.search",
-        description = "Find and expose tools for memory, knowledge, handoff, checkpoints or enabled code operations. Search by name or keywords, then call the returned tool by name."
+        description = "Find tools by object AND action (memory, domain knowledge, checkpoint, code, session, session_handoff for portable sessions, handoff for WorkItem leases). Call a returned tool directly. Search a more_names entry by exact name to load it."
     )]
     async fn tool_search(
         &self,
         Parameters(p): Parameters<ToolSearch>,
         peer: rmcp::Peer<rmcp::RoleServer>,
     ) -> Reply {
-        let query = p.query.trim().to_ascii_lowercase();
+        let query = p.query.trim();
         if query.is_empty() || query.len() > 256 {
             return Err("expected 1..256 query bytes".into());
         }
-        let mut matches = self.tool_router.list_all();
-        matches.retain(|tool| {
-            if tool.name == "tool.search" {
-                return false;
-            }
-            if query.ends_with('.') {
-                return tool.name.starts_with(&query);
-            }
-            if self.tool_router.get(&query).is_some() {
-                return tool.name == query;
-            }
-            let text = format!(
-                "{} {}",
-                tool.name,
-                tool.description.as_deref().unwrap_or_default()
-            )
-            .to_ascii_lowercase();
-            query.split_whitespace().all(|word| text.contains(word))
-        });
-        matches.sort_by(|a, b| {
-            let rank = |name: &str| {
-                (
-                    name != query,
-                    !name.starts_with(&query),
-                    !name.contains(&query),
-                )
-            };
-            rank(&a.name).cmp(&rank(&b.name)).then(a.name.cmp(&b.name))
-        });
-        let offset = p.offset.unwrap_or_default().min(matches.len());
-        let end = (offset + 8).min(matches.len());
-        let tools = &matches[offset..end];
+        let index = self
+            .search_index
+            .get_or_init(|| search::Index::new(self.tool_router.list_all()));
+        let matches = index.search(query);
+        let names = matches.names;
+        let offset = p.offset.unwrap_or_default().min(names.len());
+        let end = (offset + matches.page_size).min(names.len());
+        let tools: Vec<_> = names[offset..end]
+            .iter()
+            .filter_map(|name| self.tool_router.get(name))
+            .collect();
         let changed = {
             let mut listed = self.listed.lock().map_err(|_| "tool list unavailable")?;
             let before = listed.len();
@@ -716,7 +698,12 @@ impl Server {
         if changed {
             let _ = peer.notify_tool_list_changed().await;
         }
-        Ok(serde_json::json!({"tools": tools, "next_offset": (end < matches.len()).then_some(end)}).to_string())
+        let mut page =
+            serde_json::json!({"tools": tools, "next_offset": (end < names.len()).then_some(end)});
+        if end < names.len() && matches.page_size == search::SHORTLIST {
+            page["more_names"] = serde_json::json!(&names[end..names.len().min(end + 20)]);
+        }
+        Ok(page.to_string())
     }
 
     #[tool(
@@ -1172,7 +1159,7 @@ impl Server {
 
     #[tool(
         name = "session_handoff.accept",
-        description = "Accept a handoff after the successor runtime has independently authenticated and assembled its capabilities. Returns a local resume pack with workspace drift."
+        description = "Accept a structured session handoff after the successor runtime has independently authenticated and assembled its capabilities. Returns a local resume pack with workspace drift."
     )]
     fn handoff_accept(&self, Parameters(p): Parameters<HandoffAccept>) -> Reply {
         let mut capabilities = p.capabilities;
@@ -1200,7 +1187,7 @@ impl Server {
 
     #[tool(
         name = "session_handoff.cancel",
-        description = "Cancel an open or accepted handoff in the bound project."
+        description = "Cancel an open or accepted session handoff in the bound project."
     )]
     fn handoff_cancel(&self, Parameters(p): Parameters<HandoffId>) -> Reply {
         self.call(|db| db.handoff_cancel(&p.id, now()))
@@ -1360,7 +1347,7 @@ impl Server {
 
     #[tool(
         name = "handoff.get",
-        description = "Read handoff status, participants, version, pack summary, freshness and recent events."
+        description = "Read WorkItem handoff status, participants, version, pack summary, freshness and recent events."
     )]
     fn work_get(&self, Parameters(p): Parameters<WorkHandoffId>) -> Reply {
         self.call(|db| db.work_handoff_get(&p.handoff_id, now()))
@@ -1368,7 +1355,7 @@ impl Server {
 
     #[tool(
         name = "handoff.accept",
-        description = "Accept a prepared handoff as the current MCP actor and take a lease."
+        description = "Accept a prepared WorkItem handoff as the current MCP actor and take a lease."
     )]
     fn work_accept(&self, Parameters(p): Parameters<WorkAccept>) -> Reply {
         let session = p.target_session.map(session_input).or_else(|| {
@@ -1737,6 +1724,7 @@ async fn serve_async(
         actor,
         session_id,
         tool_router,
+        search_index: OnceLock::new(),
     };
     server
         .serve(rmcp::transport::stdio())

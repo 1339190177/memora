@@ -1,0 +1,71 @@
+mode	target	initial	rank	first_page	bytes	warm_us
+default	memory.recall	1	0		31	172
+default	memory.search	1	0		31	168
+default	memory.list	0	0		31	143
+default	memory.verify	0	0		31	143
+default	memory.explain	0	0		31	134
+default	memory.store	1	0		31	145
+default	memory.update	0	0		31	153
+default	memory.supersede	0	0		31	139
+default	knowledge.build	0	0		31	140
+default	knowledge.query	0	0		31	131
+default	knowledge.inspect	0	0		31	152
+default	knowledge.expand	0	1	knowledge.expand	436	158
+default	knowledge.recall	0	0		31	156
+default	handoff.prepare	0	0		31	140
+default	handoff.get	0	0		31	130
+default	handoff.list	0	0		31	130
+default	handoff.accept	0	0		31	146
+default	handoff.cancel	0	0		31	132
+default	handoff.context	0	0		31	145
+default	handoff.refresh	0	0		31	142
+default	handoff.reject	0	0		31	136
+default	handoff.complete	0	1	handoff.complete	1543	258
+default	handoff.renew	0	0		31	140
+default	handoff.recover	0	0		31	138
+default	session_handoff.create	0	0		31	144
+default	session_handoff.list	0	1	session_handoff.list	360	163
+default	session_handoff.get	0	0		31	137
+default	session_handoff.accept	0	0		31	142
+default	session_handoff.cancel	0	0		31	134
+default	session_handoff.consume	0	1	session_handoff.consume	391	151
+default	session_handoff.pull	0	0		31	144
+default	session_handoff.export	0	0		31	135
+default	session_handoff.import	0	0		31	145
+default	session_handoff.resume	0	2	session_handoff.accept,session_handoff.resume	1165	223
+default	session.convert	0	0		31	140
+default	session.continue	0	0		31	144
+default	checkpoint.list	0	0		31	138
+default	checkpoint.show	0	0		31	131
+default	checkpoint.for_commit	0	0		31	138
+default	checkpoint.for_pr	0	0		31	138
+default	checkpoint.record	0	0		31	143
+default	checkpoint.correlate	0	1	checkpoint.correlate	451	182
+default	checkpoint.export	0	0		31	151
+default	-	0	0		31	139
+default	-	0	0		31	138
+default	-	0	0		31	130
+default	-	0	0		31	132
+default	-	0	0		31	131
+default	-	0	0		31	129
+default	-	0	0		31	135
+code	code.context	1	0		31	181
+code	code.read	1	0		31	157
+code	code.search	1	0		31	160
+code	code.def	0	0		31	152
+code	code.explain	0	0		31	175
+code	code.neighbors	0	0		31	158
+code	code.impact	0	0		31	174
+code	code.commit	0	0		31	160
+code	code.diff	0	0		31	181
+code	code.snapshot	0	0		31	163
+code	code.symbols	0	0		31	156
+code	code.edges	0	1	code.edges	497	196
+code	code.health	0	0		31	178
+code	code.capabilities	0	0		31	151
+code	code.history	0	0		31	165
+code	-	0	0		31	160
+code	-	0	0		31	164
+code	-	0	0		31	88
+code	-	0	0		31	160
+code	-	0	0		31	159

@@ -1,0 +1,25 @@
+mode	target	query
+default	memory.explain	Which agents contributed to memory 31?
+default	memory.recall	准备重构，先看看之前定了哪些规矩
+default	memory.supersede	旧规则作废，提个不同类型的新记忆替代它
+default	knowledge.query	Look up candidate concepts from the domain model
+default	knowledge.inspect	谁审核过这个知识节点
+default	handoff.accept	接手工作项并锁定给当前执行人
+default	handoff.get	which version is this prepared transfer at
+default	handoff.context	page through frozen context by section
+default	handoff.renew	交接快到期了，帮我延长一下
+default	session_handoff.resume	接续其他助手移交的会话，先比对本地变化
+default	session_handoff.get	show the session handoff with this portable id
+default	session_handoff.pull	fetch shared handoffs from origin
+default	checkpoint.for_commit	What checkpoint goes with this git SHA?
+default	checkpoint.for_pr	合并请求对应的工作检查点
+default	session.convert	把 JSONL 对话转成通用格式
+code	code.neighbors	枚举某个类的 IMPORTS 边，只要出向的
+code	code.def	跳到指定方法的声明位置
+code	code.commit	父提交到本次有哪些实体变化
+code	code.history	when did this function change over time
+code	code.health	how many calls are unresolved in our index
+default	-	删除之前的检查点
+default	-	code.impact
+code	-	create a github pull request
+code	-	今天南京会下雨吗

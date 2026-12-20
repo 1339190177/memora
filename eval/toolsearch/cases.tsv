@@ -1,0 +1,71 @@
+mode	target	query
+default	memory.recall	改代码前召回项目决策和约束
+default	memory.search	search approved memories by keyword
+default	memory.list	列出已采纳的记忆
+default	memory.verify	check evidence hashes and store integrity
+default	memory.explain	查看记忆 42 来自哪些助手
+default	memory.store	新增一条项目记忆提案
+default	memory.update	修改记忆正文，保留原分类和有效期
+default	memory.supersede	replace active memory with a new kind
+default	knowledge.build	从文档构建领域知识图谱
+default	knowledge.query	find pending domain nodes
+default	knowledge.inspect	检查领域关系的来源和审核历史
+default	knowledge.expand	expand typed relations from a domain node
+default	knowledge.recall	按任务生成含领域路径和覆盖缺口的上下文包
+default	handoff.prepare	准备工作项交接并冻结上下文
+default	handoff.get	get work item handoff status and version
+default	handoff.list	列出工作项交接
+default	handoff.accept	接受工作项交接并取得租约
+default	handoff.cancel	cancel a WorkItem handoff at expected_version=3
+default	handoff.context	按游标读取交接快照的一个章节
+default	handoff.refresh	refresh immutable work item pack
+default	handoff.reject	拒绝待接手的工作项
+default	handoff.complete	record the result and close the work item handoff
+default	handoff.renew	给当前持有的交接租约续期
+default	handoff.recover	recover expired lease
+default	session_handoff.create	生成会话交接摘要并记下待办
+default	session_handoff.list	list session handoffs
+default	session_handoff.get	通过幂等键读取会话交接
+default	session_handoff.accept	accept session handoff with successor session id
+default	session_handoff.cancel	取消一个会话交接
+default	session_handoff.consume	mark session handoff consumed
+default	session_handoff.pull	从远端拉取交接信封
+default	session_handoff.export	export portable handoff to git refs
+default	session_handoff.import	导入便携交接信封
+default	session_handoff.resume	resume handoff with workspace drift
+default	session.convert	转换原生会话 JSONL 格式
+default	session.continue	continue inline session in a new worktree
+default	checkpoint.list	列出最近的检查点
+default	checkpoint.show	show a single checkpoint graph
+default	checkpoint.for_commit	按提交哈希查找检查点
+default	checkpoint.for_pr	which checkpoints are linked to PR 77
+default	checkpoint.record	记录一个待审核的检查点
+default	checkpoint.correlate	correlate git commits with imported sessions
+default	checkpoint.export	导出已确认的检查点证据包
+code	code.context	定位相关文件和签名，返回句柄
+code	code.read	read next source bytes by handle
+code	code.search	搜索源代码片段
+code	code.def	find where this symbol is defined
+code	code.explain	解释函数的调用方和被调用方
+code	code.neighbors	expand incoming import neighbors
+code	code.impact	改动一个函数的影响范围
+code	code.commit	semantic diff against the first parent of a commit
+code	code.diff	比较两个分支之间的语义差异
+code	code.snapshot	export complete graph as ndjson
+code	code.symbols	只导出符号记录
+code	code.edges	export filtered relation edges
+code	code.health	检查代码索引覆盖率和未解析调用
+code	code.capabilities	which languages are supported
+code	code.history	查看函数的历史演变
+default	-	code.def
+default	-	code search
+default	-	查找代码定义
+default	-	approve pending memory
+default	-	删除所有记忆
+default	-	help me buy groceries
+default	-	id=42 expected_version=3
+code	-	what is the weather
+code	-	打开浏览器下载附件
+code	-	tool.search
+code	-	unknown.tool
+code	-	send email

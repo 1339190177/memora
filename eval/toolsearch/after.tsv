@@ -1,0 +1,71 @@
+mode	target	initial	rank	first_page	bytes	warm_us
+default	memory.recall	1	1	memory.recall	951	229
+default	memory.search	1	1	memory.search	362	188
+default	memory.list	0	1	memory.list	319	173
+default	memory.verify	0	1	memory.verify,memory.store	821	257
+default	memory.explain	0	1	memory.explain	344	163
+default	memory.store	1	1	memory.store	646	162
+default	memory.update	0	1	memory.update	368	116
+default	memory.supersede	0	1	memory.supersede,memory.update	1006	169
+default	knowledge.build	0	1	knowledge.build,knowledge.inspect,knowledge.expand	1002	163
+default	knowledge.query	0	1	knowledge.query,knowledge.expand,knowledge.build	1108	277
+default	knowledge.inspect	0	1	knowledge.inspect,knowledge.expand	736	200
+default	knowledge.expand	0	1	knowledge.expand	436	197
+default	knowledge.recall	0	1	knowledge.recall	664	182
+default	handoff.prepare	0	1	handoff.prepare,handoff.context	3510	517
+default	handoff.get	0	1	handoff.get	355	238
+default	handoff.list	0	1	handoff.list	390	170
+default	handoff.accept	0	1	handoff.accept,handoff.renew,handoff.recover	1464	374
+default	handoff.cancel	0	1	handoff.cancel	420	181
+default	handoff.context	0	1	handoff.context	476	130
+default	handoff.refresh	0	1	handoff.refresh,handoff.prepare	3477	436
+default	handoff.reject	0	1	handoff.reject,handoff.accept	1154	227
+default	handoff.complete	0	1	handoff.complete,handoff.cancel,handoff.list	2293	394
+default	handoff.renew	0	1	handoff.renew,handoff.accept,handoff.recover	1464	361
+default	handoff.recover	0	1	handoff.recover	333	136
+default	session_handoff.create	0	1	session_handoff.create	1494	262
+default	session_handoff.list	0	1	session_handoff.list,session_handoff.cancel,session_handoff.consume	1010	222
+default	session_handoff.get	0	1	session_handoff.get	333	145
+default	session_handoff.accept	0	1	session_handoff.accept,session_handoff.consume	928	215
+default	session_handoff.cancel	0	1	session_handoff.cancel	319	140
+default	session_handoff.consume	0	1	session_handoff.consume,session_handoff.list,session_handoff.cancel	1117	308
+default	session_handoff.pull	0	1	session_handoff.pull	363	171
+default	session_handoff.export	0	1	session_handoff.export,checkpoint.export,session_handoff.pull	1326	276
+default	session_handoff.import	0	1	session_handoff.import,session_handoff.pull,session_handoff.export	1030	404
+default	session_handoff.resume	0	1	session_handoff.resume,session_handoff.accept	1184	264
+default	session.convert	0	1	session.convert	590	185
+default	session.continue	0	1	session.continue	783	210
+default	checkpoint.list	0	1	checkpoint.list	384	179
+default	checkpoint.show	0	1	checkpoint.show	375	171
+default	checkpoint.for_commit	0	1	checkpoint.for_commit	302	184
+default	checkpoint.for_pr	0	1	checkpoint.for_pr,checkpoint.for_commit	603	269
+default	checkpoint.record	0	1	checkpoint.record	971	304
+default	checkpoint.correlate	0	1	checkpoint.correlate,checkpoint.for_commit	723	325
+default	checkpoint.export	0	1	checkpoint.export	672	177
+default	-	0	0		31	75
+default	-	0	0		31	81
+default	-	0	0		31	100
+default	-	0	0		31	86
+default	-	0	0		31	97
+default	-	0	0		31	135
+default	-	0	0		31	125
+code	code.context	1	1	code.context	1115	463
+code	code.read	1	1	code.read	556	398
+code	code.search	1	1	code.search	417	486
+code	code.def	0	1	code.def,code.symbols	771	342
+code	code.explain	0	1	code.explain	387	259
+code	code.neighbors	0	1	code.neighbors,knowledge.expand,session_handoff.import	1357	396
+code	code.impact	0	1	code.impact	448	393
+code	code.commit	0	1	code.commit,code.diff	607	464
+code	code.diff	0	1	code.diff	326	423
+code	code.snapshot	0	1	code.snapshot,handoff.complete,session_handoff.export	2279	512
+code	code.symbols	0	1	code.symbols,checkpoint.record	1356	396
+code	code.edges	0	1	code.edges,session_handoff.export,checkpoint.export	1460	530
+code	code.health	0	1	code.health	193	307
+code	code.capabilities	0	1	code.capabilities,session.convert	761	232
+code	code.history	0	1	code.history	421	377
+code	-	0	0		31	275
+code	-	0	0		31	309
+code	-	0	0		31	208
+code	-	0	0		31	149
+code	-	0	0		31	154
