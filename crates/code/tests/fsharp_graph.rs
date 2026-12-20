@@ -51,6 +51,17 @@ module Later =
     let before (ledger: Ledger) = add ledger 1
     let add ledger amount = amount
     let after ledger = add ledger 1
+
+let selfWithoutRec x = selfWithoutRec x
+let rec countdown x = if x = 0 then 0 else countdown (x - 1)
+
+module Shadowing =
+    let add ledger amount = add ledger amount
+    let after ledger = add ledger 1
+
+module rec Recursive =
+    module Nested =
+        let countdown x = if x = 0 then 0 else countdown (x - 1)
 "#,
     )?;
     fs::write(
@@ -110,6 +121,11 @@ module Client =
             let ledger = "compound-v1:Ledger.fs:type:Fixtures::Ledger::Ledger";
             let add = "compound-v1:Ledger.fs:function:Fixtures::Ledger::add";
             let double = "compound-v1:Ledger.fs:function:Fixtures::Ledger::double";
+            let nonrecursive = "compound-v1:Ledger.fs:function:Fixtures::Ledger::selfWithoutRec";
+            let recursive = "compound-v1:Ledger.fs:function:Fixtures::Ledger::countdown";
+            let recursive_module =
+                "compound-v1:Ledger.fs:function:Fixtures::Ledger::Recursive::Nested::countdown";
+            let shadowing = "compound-v1:Ledger.fs:function:Fixtures::Ledger::Shadowing::add";
             let signature_type = "compound-v1:Ledger.fsi:type:Fixtures::Ledger::Ledger";
             let signature_add = "compound-v1:Ledger.fsi:function:Fixtures::Ledger::add";
             let signature_create = "compound-v1:Ledger.fsi:function:Fixtures::Ledger::create";
@@ -118,6 +134,10 @@ module Client =
                 ledger,
                 add,
                 double,
+                nonrecursive,
+                recursive,
+                recursive_module,
+                shadowing,
                 signature_type,
                 signature_add,
                 signature_create,
@@ -134,6 +154,12 @@ module Client =
             );
             for (source, target) in [
                 (double, add),
+                (recursive, recursive),
+                (recursive_module, recursive_module),
+                (
+                    "compound-v1:Ledger.fs:function:Fixtures::Ledger::Shadowing::after",
+                    shadowing,
+                ),
                 (
                     "compound-v1:Ledger.fs:function:Fixtures::Ledger::nested",
                     "compound-v1:Ledger.fs:function:Fixtures::Ledger::Detail::add",
@@ -155,6 +181,8 @@ module Client =
                 assert_eq!(targets("CALLS", source), expected, "{profile:?} {source}");
             }
             for source in [
+                nonrecursive,
+                shadowing,
                 "compound-v1:Ledger.fs:function:Fixtures::Ledger::importedOnly",
                 "compound-v1:Ledger.fs:function:Fixtures::Ledger::shadowed",
                 "compound-v1:Ledger.fs:function:Fixtures::Ledger::localShadow",

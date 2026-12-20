@@ -271,6 +271,27 @@ fn binds(pattern: Node<'_>, name: &str, src: &str) -> bool {
     false
 }
 
+fn has_rec(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .any(|child| child.kind() == "rec" && !child.is_missing())
+}
+
+fn hides_own_binding(node: Node<'_>, name: &str, src: &str) -> bool {
+    let Some(module) = module_scope(node) else {
+        return false;
+    };
+    if !binding(node).is_some_and(|(_, binding)| text(binding, src) == name) || has_rec(node) {
+        return false;
+    }
+    // A recursive module or namespace also makes bindings in its nested modules recursive.
+    !std::iter::successors(Some(module), |scope| scope.parent())
+        .take(128)
+        .any(|scope| {
+            matches!(scope.kind(), "named_module" | "module_defn" | "namespace") && has_rec(scope)
+        })
+}
+
 fn visible_call(
     node: Node<'_>,
     receiver: &str,
@@ -299,8 +320,14 @@ fn visible_call(
                 return false;
             }
             let pattern = match scope.kind() {
-                "function_or_value_defn" => named(scope, "function_declaration_left")
-                    .and_then(|left| named(left, "argument_patterns")),
+                "function_or_value_defn" => {
+                    // The resolver would see the current definition before any outer binding.
+                    if receiver.is_empty() && hides_own_binding(scope, name, src) {
+                        return false;
+                    }
+                    named(scope, "function_declaration_left")
+                        .and_then(|left| named(left, "argument_patterns"))
+                }
                 "fun_expression" => named(scope, "argument_patterns"),
                 "rule" => scope.child_by_field_name("pattern"),
                 // Nested expressions can introduce a local function or a receiver alias.
