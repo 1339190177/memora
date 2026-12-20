@@ -1,9 +1,10 @@
-//! Bounded, connection-local evidence. Never retain task text or arguments.
+//! Connection-local outcomes with optional aggregate transition counts. Never retain task text or arguments.
 use super::search::{Matches, SHORTLIST};
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct Feedback {
+    history: Option<rusqlite::Connection>,
     previous_read: Option<String>,
     suggested: &'static [&'static str],
     transitions: HashMap<String, HashMap<String, u8>>,
@@ -12,6 +13,36 @@ pub(super) struct Feedback {
 }
 
 impl Feedback {
+    pub fn open(path: &std::path::Path) -> rusqlite::Result<Self> {
+        let db = rusqlite::Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_millis(100))?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS memora_read_edges (
+            source TEXT NOT NULL, target TEXT NOT NULL,
+            hits INTEGER NOT NULL CHECK(hits BETWEEN 1 AND 255),
+            PRIMARY KEY(source,target)) WITHOUT ROWID",
+        )?;
+        Ok(Self {
+            history: Some(db),
+            ..Default::default()
+        })
+    }
+
+    fn historical(&self, name: &str) -> u8 {
+        if !self.suggested.contains(&name) {
+            return 0;
+        }
+        let (Some(db), Some(source)) = (&self.history, &self.previous_read) else {
+            return 0;
+        };
+        db.query_row(
+            "SELECT hits FROM memora_read_edges WHERE source=?1 AND target=?2",
+            [source.as_str(), name],
+            |row| row.get(0),
+        )
+        .unwrap_or_default()
+    }
+
     pub fn record(&mut self, name: &str, success: bool, suggested: &'static [&'static str]) {
         self.last = None;
         let read = success && super::search::rankable_read(name);
@@ -22,6 +53,14 @@ impl Feedback {
         {
             // Learn only known, successful continuations. The router bounds
             // the key set and repeated transitions saturate per connection.
+            // Contention or a full disk must never turn a completed read into an error.
+            if let Some(db) = &self.history {
+                let _ = db.execute(
+                    "INSERT INTO memora_read_edges VALUES (?1, ?2, 1)
+                    ON CONFLICT(source,target) DO UPDATE SET hits=min(hits+1, 255)",
+                    [previous.as_str(), name],
+                );
+            }
             let count = self
                 .transitions
                 .entry(previous)
@@ -77,6 +116,7 @@ impl Feedback {
                     .saturating_sub(penalty),
                 follows,
                 learned,
+                self.historical(name),
                 self.suggested.first() == Some(&name),
             ))
         });
@@ -87,6 +127,39 @@ impl Feedback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_persists_only_supported_successful_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.sqlite");
+        let next = super::super::guidance::read_successors("knowledge.query");
+        {
+            let mut f = Feedback::open(&file).unwrap();
+            f.record("knowledge.query", true, next);
+            f.record("knowledge.inspect", false, &[]);
+            f.record("knowledge.query", true, next);
+            f.record("memory.list", true, &[]);
+            f.record("knowledge.query", true, next);
+            f.record("knowledge.expand", true, &[]);
+        }
+        let mut f = Feedback::open(&file).unwrap();
+        let count: i64 = f
+            .history
+            .as_ref()
+            .unwrap()
+            .query_row("SELECT count(*) FROM memora_read_edges", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(f.historical("knowledge.expand"), 0);
+        f.record("knowledge.query", true, next);
+        let mut m = Matches {
+            names: vec!["knowledge.inspect", "knowledge.expand"],
+            page_size: SHORTLIST,
+        };
+        f.rerank("domain", &mut m);
+        assert_eq!(m.names[0], "knowledge.expand");
+        assert!(Feedback::default().history.is_none());
+    }
+
     #[test]
     fn completed_reads_break_ties_for_the_next_step() {
         let mut f = Feedback::default();

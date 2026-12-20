@@ -7,17 +7,23 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 
 #[derive(Default)]
-pub struct Cache(Mutex<Option<Snapshot>>);
+pub struct Cache(Mutex<[Option<Corpus>; 2]>);
 
-struct Snapshot {
-    revision: [u8; 16],
-    corpora: [Option<Corpus>; 2],
+struct Previous {
+    blocks: Blocks,
+    // The old and new ordinal ranges of unchanged shards.
+    ranges: Vec<(std::ops::Range<usize>, usize)>,
 }
 
 struct Corpus {
+    revision: [u8; 16],
+    previous: Option<Previous>,
     rows: Vec<(i64, f64)>,
     ranges: HashMap<i64, std::ops::Range<usize>>,
     blocks: Blocks,
@@ -56,6 +62,9 @@ impl Cache {
         };
         // The unrestricted single-token OR is the only expression whose
         // phrase document frequencies are those of the stored postings.
+        if !query.starts_with('"') {
+            return Ok(None);
+        }
         let porter = Porter::new()?;
         let mut terms = Vec::new();
         for clause in query.split(" OR ") {
@@ -76,16 +85,56 @@ impl Cache {
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("MAXSCORE cache poisoned"))?;
-        if guard.as_ref().is_none_or(|s| s.revision != revision) {
-            *guard = Some(Snapshot {
-                revision,
-                corpora: [None, None],
-            });
-        }
-        let slot = &mut guard.as_mut().unwrap().corpora[usize::from(passages)];
+        let slot = &mut guard[usize::from(passages)];
         let kind = i64::from(passages);
-        if slot.is_none() {
-            *slot = Some(Corpus::load(db, kind)?);
+        if slot.as_ref().is_none_or(|old| old.revision != revision) {
+            let mut dirty = HashSet::new();
+            if let Some(old) = slot.as_mut()
+                && db
+                    .prepare_cached(
+                        "SELECT 1 FROM sqlite_schema WHERE name='code_max_delta' AND type='table'",
+                    )?
+                    .exists([])?
+            {
+                let mut stmt = db.prepare_cached(
+                    "SELECT kind,part FROM code_max_delta WHERE parent=? AND revision=?",
+                )?;
+                let mut delta = stmt.query(params![old.revision, revision])?;
+                let mut adjacent = false;
+                while let Some(r) = delta.next()? {
+                    adjacent = true;
+                    if r.get::<_, i64>(0)? == kind {
+                        dirty.insert(r.get::<_, i64>(1)?);
+                    }
+                }
+                if adjacent && dirty.is_empty() {
+                    // Any lazy patch still refers to the *previous* delta.
+                    old.previous = None;
+                    old.revision = revision;
+                }
+            }
+            if slot.as_ref().is_none_or(|old| old.revision != revision) {
+                let mut next = Corpus::load(db, kind, revision)?;
+                if let Some(old) = slot.take()
+                    && !dirty.is_empty()
+                {
+                    let mut ranges = Vec::new();
+                    for (part, range) in old.ranges {
+                        if !dirty.contains(&part) {
+                            let current =
+                                next.ranges.get(&part).context("missing unchanged shard")?;
+                            ensure!(current.len() == range.len(), "changed shard length");
+                            ranges.push((range, current.start));
+                        }
+                    }
+                    ranges.sort_unstable_by_key(|(r, _)| r.start);
+                    next.previous = Some(Previous {
+                        blocks: old.blocks,
+                        ranges,
+                    });
+                }
+                *slot = Some(next);
+            }
         }
         let corpus = slot.as_mut().unwrap();
         let refs = terms.iter().map(String::as_str).collect::<Vec<_>>();
@@ -101,7 +150,7 @@ impl Cache {
 }
 
 impl Corpus {
-    fn load(db: &Connection, kind: i64) -> Result<Self> {
+    fn load(db: &Connection, kind: i64, revision: [u8; 16]) -> Result<Self> {
         let mut stmt =
             db.prepare_cached("SELECT part,data FROM code_max_rows WHERE kind=? ORDER BY part")?;
         let mut records = stmt.query([kind])?;
@@ -134,6 +183,8 @@ impl Corpus {
             *length = crate::aligned::norm(*length, avg);
         }
         Ok(Self {
+            revision,
+            previous: None,
             freq: vec![0; rows.len()],
             rows,
             ranges,
@@ -152,7 +203,32 @@ impl Corpus {
                 continue;
             }
             docs.clear();
-            let mut records = select.query(params![kind, key])?;
+            let reused = self.previous.as_mut().is_some_and(|old| {
+                let mut ranges = old.ranges.iter().peekable();
+                old.blocks.take_postings(key, |old_doc, tf| {
+                    while ranges.peek().is_some_and(|(r, _)| r.end <= old_doc) {
+                        ranges.next();
+                    }
+                    if let Some(&(r, start)) = ranges.peek()
+                        && r.contains(&old_doc)
+                    {
+                        let doc = *start + (old_doc - r.start);
+                        self.freq[doc] = tf;
+                        docs.push(doc as u32);
+                    }
+                })
+            });
+            let mut patch;
+            let mut records = if reused {
+                patch = db.prepare_cached(
+                    "SELECT part,data FROM code_max_terms WHERE kind=?1 AND term=?2
+                    AND part IN (SELECT part FROM code_max_delta WHERE kind=?1) ORDER BY part",
+                )?;
+                patch.query(params![kind, key])?
+            } else {
+                select.query(params![kind, key])?
+            };
+            let retained = docs.len();
             while let Some(record) = records.next()? {
                 let part = record.get::<_, i64>(0)?;
                 let range = self
@@ -167,12 +243,15 @@ impl Corpus {
                     ensure!(
                         range.contains(&d)
                             && tf > 0
-                            && docs.last().is_none_or(|&prev| prev < d as u32),
+                            && docs[retained..].last().is_none_or(|&prev| prev < d as u32),
                         "invalid posting"
                     );
                     docs.push(d as u32);
                     self.freq[d] = tf;
                 }
+            }
+            if retained > 0 && docs.len() != retained {
+                docs.sort_unstable();
             }
             self.blocks.insert(key, &self.rows, &docs, &self.freq);
         }

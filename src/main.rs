@@ -1157,6 +1157,13 @@ fn checkpoint_publish_worker(
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    #[cfg(target_os = "macos")]
+    if matches!(
+        &args.command,
+        Command::Code { graph: None, .. } | Command::Mcp { code: true, .. }
+    ) {
+        memora::code::TrackedTree::prepare_search_git();
+    }
     #[cfg(feature = "maxscore")]
     let maxscore = args.maxscore.then(memora::code::MaxScoreCache::default);
     if let Command::Memory { action } = &args.command {

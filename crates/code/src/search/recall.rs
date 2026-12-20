@@ -194,13 +194,23 @@ impl CodeIndex<'_> {
             BTreeSet::new()
         };
         let lookup = self.document_lookup()?;
-        let with_body = !literals.is_empty() || !context.is_empty();
+        let mut timer = crate::IndexTimer::start();
         for q in [query, anchor.as_str()] {
             if q.is_empty() {
                 continue;
             }
             let mut rank = 0;
-            for row in self.passage_rows(lookup, q, with_body)? {
+            let with_body = !literals.is_empty() || (q == anchor && !context.is_empty());
+            let rows = self.passage_rows(lookup, q, with_body)?;
+            timer.lap(
+                if q == query {
+                    "passages.main"
+                } else {
+                    "passages.anchor"
+                },
+                rows.len(),
+            );
+            for row in rows {
                 let id = row.symbol;
                 let c = scores.entry(id).or_default();
                 if !literals.is_empty() && c.literal < 2 {
@@ -249,6 +259,7 @@ impl CodeIndex<'_> {
                     }
                 }
             }
+            timer.lap("passages.evidence", rank);
         }
         Ok(precise)
     }

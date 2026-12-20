@@ -29,6 +29,9 @@ fn install(db: &Connection) -> Result<()> {
         "
         CREATE TABLE IF NOT EXISTS code_max_meta(
             id INTEGER PRIMARY KEY CHECK(id=1), format INTEGER NOT NULL, revision BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS code_max_delta(
+            kind INTEGER, part INTEGER, parent BLOB NOT NULL, revision BLOB NOT NULL,
+            PRIMARY KEY(kind,part)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS code_max_dirty(
             kind INTEGER, part INTEGER, PRIMARY KEY(kind,part)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS code_max_rows(
@@ -103,10 +106,21 @@ pub fn refresh(tx: &Transaction<'_>) -> Result<Refresh> {
         report.documents += rebuild(tx, &porter, kind as i64, table, part)?;
         report.shards += 1;
     }
+    // Only the immediately preceding generation can contribute unchanged
+    // postings. Both random revisions must match, including across DB copies.
+    tx.execute_batch("DELETE FROM code_max_delta;")?;
+    let revision = tx.query_row("SELECT randomblob(16)", [], |r| r.get::<_, [u8; 16]>(0))?;
+    if format == Some(FORMAT) {
+        tx.execute(
+            "INSERT INTO code_max_delta SELECT kind,part,revision,? FROM code_max_dirty
+                    CROSS JOIN code_max_meta WHERE id=1",
+            [revision],
+        )?;
+    }
     tx.execute_batch("DELETE FROM code_max_dirty;")?;
     tx.execute(
-        "INSERT OR REPLACE INTO code_max_meta VALUES(1,?,randomblob(16))",
-        [FORMAT],
+        "INSERT OR REPLACE INTO code_max_meta VALUES(1,?,?)",
+        params![FORMAT, revision],
     )?;
     Ok(report)
 }

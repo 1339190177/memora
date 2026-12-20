@@ -251,31 +251,39 @@ fn go_stdlib(import: &str, module: Option<&str>) -> bool {
         .is_some_and(|first| !first.contains('.'))
 }
 
-fn go_dir_file(files: &Files, path: &Path, dir: &Path) -> Option<i64> {
-    // An import names a package. Give its file edge a stable representative
-    // across hash seeds and refreshes. Calls still point at the actual definition.
-    files
-        .iter()
-        .filter(|(candidate, _)| {
-            candidate.parent().unwrap_or(Path::new("")) == dir
-                && candidate.extension().and_then(|s| s.to_str()) == Some("go")
-                && candidate.as_path() != path
-        })
-        .min_by_key(|(candidate, _)| {
-            (
-                candidate.to_string_lossy().ends_with("_test.go"),
-                *candidate,
-            )
-        })
-        .map(|(_, id)| *id)
+// Build once per resolver. A directory may have multiple files, and the
+// importing file itself must never stand in for its own package.
+type GoDirs<'a> = HashMap<&'a Path, Vec<(&'a Path, i64)>>;
+fn go_dirs(files: &Files) -> GoDirs<'_> {
+    let mut dirs = GoDirs::new();
+    for (path, &id) in files {
+        if path.extension().is_some_and(|s| s == "go") {
+            dirs.entry(path.parent().unwrap_or(Path::new("")))
+                .or_default()
+                .push((path, id));
+        }
+    }
+    for files in dirs.values_mut() {
+        files.sort_unstable_by_key(|&(path, _)| {
+            (path.to_string_lossy().ends_with("_test.go"), path)
+        });
+    }
+    dirs
 }
 
 fn go_package(
-    files: &Files,
+    files: &GoDirs<'_>,
     path: &Path,
     module: &str,
     modules: &[(PathBuf, String)],
 ) -> Option<i64> {
+    let representative = |dir: &Path| {
+        files
+            .get(dir)?
+            .iter()
+            .find(|(p, _)| *p != path)
+            .map(|(_, id)| *id)
+    };
     let import = module.trim_matches('/');
     if import.is_empty() {
         return None;
@@ -283,7 +291,7 @@ fn go_package(
     if import.starts_with("./") || import.starts_with("../") {
         let base = path.parent().unwrap_or(Path::new(""));
         let dir = normalize(base, import)?;
-        return go_dir_file(files, path, &dir);
+        return representative(&dir);
     }
     let mapped = go_module_for(path, modules);
     if go_stdlib(import, mapped.map(|(_, module)| module)) {
@@ -298,31 +306,18 @@ fn go_package(
                 .map(|rest| dir.join(rest))
         }
     });
-    let mut dirs = std::collections::BTreeSet::new();
-    for candidate in files.keys() {
-        if candidate.extension().and_then(|s| s.to_str()) != Some("go") {
-            continue;
-        }
-        let dir = candidate.parent().unwrap_or(Path::new(""));
-        if let Some(want) = &want {
-            if dir == want.as_path() {
-                dirs.insert(dir.to_owned());
-            }
-            continue;
-        }
-        let dir_path = slash_path(dir);
-        if dir_path.is_empty() {
-            continue;
-        }
-        if import == dir_path || import.ends_with(&format!("/{dir_path}")) {
-            dirs.insert(dir.to_owned());
-        }
+    if let Some(dir) = want {
+        return representative(&dir);
     }
-    if dirs.len() != 1 {
+    let mut matches = files.keys().filter(|dir| {
+        let suffix = slash_path(dir);
+        !suffix.is_empty() && (suffix == import || import.ends_with(&format!("/{suffix}")))
+    });
+    let dir = matches.next()?;
+    if matches.next().is_some() {
         return None;
     }
-    let dir = dirs.into_iter().next()?;
-    go_dir_file(files, path, &dir)
+    representative(dir)
 }
 
 fn java_type(files: &Files, module: &str, name: &str, ext: &str) -> Option<i64> {
@@ -543,7 +538,10 @@ fn binding(
             }
             py(&base)?
         }
-        "go" => return go_package(files, path, module, &crates.go_modules).map(module_binding),
+        "go" => {
+            return go_package(&go_dirs(files), path, module, &crates.go_modules)
+                .map(module_binding);
+        }
         "java" => java_type(files, module, name, "java")?,
         "cs" | "php" | "swift" | "scala" | "sc" => return None,
         "dart" if name != "?" => *files.get(&dart_import(path, module)?)?,
@@ -602,6 +600,7 @@ impl Resolver {
         let mut modules = HashMap::new();
         let mut parents = HashMap::new();
         let mut go = crate::go::Packages::load(db, project)?;
+        let go_files = go_dirs(&files);
         let mut shell_sources: HashMap<i64, BTreeSet<i64>> = HashMap::new();
         let mut bindings: HashMap<i64, HashMap<String, Option<Binding>>> = HashMap::new();
         let mut stmt = db.prepare(
@@ -627,6 +626,17 @@ impl Resolver {
                 Some(Binding {
                     file,
                     original: original.into(),
+                })
+            } else if row.get_ref(2)?.as_str()?.ends_with(".go") {
+                go_package(
+                    &go_files,
+                    Path::new(row.get_ref(2)?.as_str()?),
+                    module,
+                    &paths.go_modules,
+                )
+                .map(|file| Binding {
+                    file,
+                    original: "*".into(),
                 })
             } else {
                 binding(

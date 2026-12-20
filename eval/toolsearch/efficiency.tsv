@@ -1,0 +1,101 @@
+group	anchors	query
+cross	Validate amber routing before rollout|5 mm	I need both the full intent from the latest checkpoint and the acceptance threshold from the newest work item handoff.
+cross	37 hours|demo-session	分别查一下项目记忆的cache 保留时长（小时）和最新检查点的来源会话 ID。
+latest checkpoint	demo-session|codex|native	Show me the source session id, author agent, and source kind of the latest checkpoint.
+newest work item handoff	Check parcel barcode margins|claude_code	帮我核对最近的工单交接里的工作目标、来源会话提供商。
+current project memory	Amber|active	Please show the domestic parcel queue, cache decision lifecycle state from the current project memory.
+cross	Amber|src/parcel.rs	分别查一下领域知识的国内派送队列和最近的会话交接的改动路径。
+newest work item handoff	5 mm|implementer|prepared	帮我核对最近的工单交接里的验收阈值、目标角色、交接状态。
+newest work item handoff	5 mm|claude_code	Show acceptance threshold and original session provider for the newest work item handoff.
+latest session handoff	cursor-cloud|demo-session|Domestic lane is ready	I need the origin runtime, original session id, and summary text from the latest session handoff.
+cross	src/parcel.rs|proposed	分别查一下最近的会话交接的改动路径和最新检查点的审核状态。
+newest work item handoff	Check parcel barcode margins|claude_code|agent_switch	Show me the newest work item handoff goal, original session provider, and handoff reason.
+current project memory	37 hours|4 times|active	What is the current project memory cache retention in hours, parcel retry limit, and cache decision lifecycle state?
+newest work item handoff	Review shipping labels|implementer|Check parcel barcode margins	帮我核对最近的工单交接里的工单标题、目标角色、工作目标。
+newest work item handoff	5 mm|Review shipping labels|prepared	I need the newest work item handoff acceptance threshold, work item title, and handoff status.
+latest checkpoint	src/parcel.rs|demo-session	Please get the latest checkpoint modified file path and source session id.
+project domain knowledge	Amber|memory:2|memory:3	帮我核对领域知识里的国内派送队列、cache 策略的记忆来源别名、retry 策略的记忆来源别名。
+newest work item handoff	Review shipping labels|prepared|agent_switch	Look up newest work item handoff work item title, handoff status, and handoff reason.
+latest session handoff	Delft|Verify parcel checkout|demo-one	Get the latest session handoff pending canary city, objective, and idempotency key.
+newest work item handoff	5 mm|claude_code|agent_switch	帮我核对最近的工单交接里的验收阈值、来源会话提供商、交接原因。
+latest session handoff	src/parcel.rs|demo-one	Latest session handoff 的 changed path 和 idempotency key 是什么？
+project domain knowledge	37 hours|memory:1	Look up the project domain knowledge cache lifetime in hours and the memory source alias of routing policy.
+project domain knowledge	memory:2|memory:1	帮我核对领域知识里的cache 策略的记忆来源别名、路由策略的记忆来源别名。
+latest session handoff	src/parcel.rs|demo-session|Verify parcel checkout	Show me the latest session handoff changed path, original session id, and objective.
+current project memory	Amber|37 hours|codex	从current project memory查domestic parcel queue、cache retention in hours，以及author agent of the retry decision。
+project domain knowledge	4 times|memory:3|memory:1	帮我核对领域知识里的parcel 最大重试次数、retry 策略的记忆来源别名、路由策略的记忆来源别名。
+latest session handoff	Domestic lane is ready|Verify parcel checkout	I need the latest session handoff summary text and its objective — can you retrieve those?
+newest work item handoff	implementer|prepared|claude_code	Check the newest work item handoff target role, handoff status, and original session provider.
+project domain knowledge	4 times|memory:2|memory:3	帮我核对领域知识里的parcel 最大重试次数、cache 策略的记忆来源别名、retry 策略的记忆来源别名。
+cross	Amber|memory:1	I need both the domestic parcel queue from the current project memory and the memory source alias of routing policy from the project domain knowledge.
+current project memory	codex|retry	从current project memory获取author agent of the retry decision和topic key of the parcel retry decision。
+latest session handoff	src/parcel.rs|cursor-cloud|demo-one	帮我核对最近的会话交接里的改动路径、来源运行环境、幂等键。
+cross	agent_switch|demo-session	分别查一下最近的工单交接的交接原因和最新检查点的来源会话 ID。
+current project memory	4 times|retry	Please retrieve the current project memory parcel retry limit and topic key of the parcel retry decision.
+latest checkpoint	src/parcel.rs|native	帮我核对最新检查点里的变更文件路径、来源类型。
+current project memory	4 times|active	Get me the current project memory parcel retry limit along with the cache decision lifecycle state.
+current project memory	Amber|codex|retry	Please show the domestic parcel queue, author agent of the retry decision, topic key of the parcel retry decision from the current project memory.
+cross	Delft|4 times	I need both the pending canary city from the latest session handoff and the max parcel retries from the project domain knowledge.
+project domain knowledge	Amber|memory:3	Tell me the project domain knowledge domestic delivery queue and memory source alias of retry policy.
+cross	cursor-cloud|active	I need both the origin runtime from the latest session handoff and the cache decision lifecycle state from the current project memory.
+project domain knowledge	37 hours|memory:2|memory:1	帮我核对领域知识里的cache 有效小时数、cache 策略的记忆来源别名、路由策略的记忆来源别名。
+cross	native|retry	I need both the source kind from the latest checkpoint and the topic key of the parcel retry decision from the current project memory.
+newest work item handoff	5 mm|Check parcel barcode margins	What is the acceptance threshold and goal on the newest work item handoff?
+newest work item handoff	implementer|Check parcel barcode margins	帮我核对最近的工单交接里的目标角色、工作目标。
+latest checkpoint	proposed|Validate amber routing before rollout	Display review state and full intent for the latest checkpoint.
+latest checkpoint	src/parcel.rs|codex|native	Please show the modified file path, author agent, source kind from the latest checkpoint.
+latest checkpoint	Validate amber routing before rollout|native	帮我核对最新检查点里的完整意图、来源类型。
+current project memory	Amber|37 hours	What's the domestic parcel queue status and cache retention in hours in current project memory?
+project domain knowledge	37 hours|4 times|memory:2	Please show the cache lifetime in hours, max parcel retries, memory source alias of cache policy from the project domain knowledge.
+cross	demo-session|prepared	I need both the original session id from the latest session handoff and the handoff status from the newest work item handoff.
+latest session handoff	demo-session|Verify parcel checkout	Show the original session id and objective from the latest session handoff.
+latest checkpoint	codex|native	Show me the latest checkpoint's author agent and source kind.
+cross	Review shipping labels|src/parcel.rs	分别查一下最近的工单交接的工单标题和最近的会话交接的改动路径。
+latest checkpoint	proposed|Validate amber routing before rollout|native	Please show the review state, full intent, source kind from the latest checkpoint.
+current project memory	Amber|4 times|codex	Please show the domestic parcel queue, parcel retry limit, author agent of the retry decision from the current project memory.
+project domain knowledge	memory:3|memory:1	帮我核对领域知识里的retry 策略的记忆来源别名、路由策略的记忆来源别名。
+latest checkpoint	demo-session|Validate amber routing before rollout	Please show the source session id, full intent from the latest checkpoint.
+project domain knowledge	Amber|37 hours|memory:2	Please show the domestic delivery queue, cache lifetime in hours, memory source alias of cache policy from the project domain knowledge.
+latest session handoff	cursor-cloud|Domestic lane is ready|Verify parcel checkout	帮我核对最近的会话交接里的来源运行环境、摘要原文、目标。
+latest checkpoint	codex|proposed|Validate amber routing before rollout	告诉我latest checkpoint的author agent、review state以及full intent。
+project domain knowledge	Amber|37 hours|4 times	Please show the domestic delivery queue, cache lifetime in hours, max parcel retries from the project domain knowledge.
+cross	4 times|src/parcel.rs	I need both the max parcel retries from the project domain knowledge and the modified file path from the latest checkpoint.
+cross	retry|cursor-cloud	分别查一下项目记忆的重试决策的 topic 键和最近的会话交接的来源运行环境。
+current project memory	Amber|37 hours|retry	Please show the domestic parcel queue, cache retention in hours, topic key of the parcel retry decision from the current project memory.
+cross	Validate amber routing before rollout|src/parcel.rs	分别查一下最新检查点的完整意图和最近的会话交接的改动路径。
+project domain knowledge	4 times|memory:2	Please show the max parcel retries, memory source alias of cache policy from the project domain knowledge.
+newest work item handoff	Review shipping labels|claude_code|agent_switch	Get the newest work item handoff: work item title, original session provider, and handoff reason
+newest work item handoff	prepared|agent_switch	帮我核对最近的工单交接里的交接状态、交接原因。
+project domain knowledge	Amber|37 hours|memory:1	Please show the domestic delivery queue, cache lifetime in hours, memory source alias of routing policy from the project domain knowledge.
+cross	Amber|prepared	I need both the domestic parcel queue from the current project memory and the handoff status from the newest work item handoff.
+project domain knowledge	Amber|memory:2|memory:1	帮我核对领域知识里的国内派送队列、cache 策略的记忆来源别名、路由策略的记忆来源别名。
+latest checkpoint	codex|Validate amber routing before rollout|native	Please show the latest checkpoint's author agent, full intent, and source kind.
+current project memory	Amber|37 hours|active	Please show the domestic parcel queue, cache retention in hours, cache decision lifecycle state from the current project memory.
+current project memory	4 times|codex|retry	帮我核对项目记忆里的parcel 最高重试次数、重试决策的作者代理、重试决策的 topic 键。
+cross	proposed|memory:3	分别查一下最新检查点的审核状态和领域知识的retry 策略的记忆来源别名。
+latest session handoff	src/parcel.rs|demo-session|Domestic lane is ready	Give me the latest session handoff's changed path, original session id, and summary text.
+latest session handoff	cursor-cloud|demo-session	帮我核对最近的会话交接里的来源运行环境、源会话 ID。
+current project memory	Amber|codex	Help me check the domestic parcel queue and author agent of the retry decision in current project memory.
+latest checkpoint	demo-session|proposed	I need the source session id and review state from the latest checkpoint.
+latest checkpoint	proposed|native	帮我核对最新检查点里的审核状态、来源类型。
+latest session handoff	Delft|Domestic lane is ready	请查一下 latest session handoff 里的 pending canary city 和 summary text。
+cross	memory:1|agent_switch	I need both the memory source alias of routing policy from the project domain knowledge and the handoff reason from the newest work item handoff.
+project domain knowledge	37 hours|memory:3|memory:1	帮我核对领域知识里的cache 有效小时数、retry 策略的记忆来源别名、路由策略的记忆来源别名。
+newest work item handoff	prepared|Check parcel barcode margins	Show handoff status and goal from the newest work item handoff.
+latest session handoff	src/parcel.rs|cursor-cloud|Verify parcel checkout	Get changed path, origin runtime, and objective from the latest session handoff.
+cross	37 hours|codex	I need both the cache lifetime in hours from the project domain knowledge and the author agent of the retry decision from the current project memory.
+latest session handoff	cursor-cloud|demo-session|demo-one	What are origin runtime, original session id, and idempotency key of the latest session handoff?
+latest checkpoint	src/parcel.rs|codex|proposed	Show modified file path, author agent, and review state of the latest checkpoint.
+newest work item handoff	Review shipping labels|Check parcel barcode margins|claude_code	帮我核对最近的工单交接里的工单标题、工作目标、来源会话提供商。
+current project memory	Amber|37 hours|4 times	What is the domestic parcel queue, cache retention in hours, and parcel retry limit in current project memory?
+latest checkpoint	src/parcel.rs|demo-session|native	Show me modified file path, source session id, and source kind from the latest checkpoint.
+latest checkpoint	demo-session|codex	帮我核对最新检查点里的来源会话 ID、发起代理。
+project domain knowledge	Amber|37 hours	Show me the domestic delivery queue's project domain knowledge and its cache lifetime in hours.
+current project memory	Amber|active|retry	Please show the domestic parcel queue, cache decision lifecycle state, topic key of the parcel retry decision from the current project memory.
+cross	implementer|37 hours	分别查一下最近的工单交接的目标角色和领域知识的cache 有效小时数。
+newest work item handoff	5 mm|Check parcel barcode margins|claude_code	Please show the acceptance threshold, goal, original session provider from the newest work item handoff.
+latest session handoff	src/parcel.rs|Delft|demo-one	Please show changed path and pending canary city from the latest session handoff, plus the idempotency key.
+latest session handoff	src/parcel.rs|Delft|Domestic lane is ready	帮我核对最近的会话交接里的改动路径、待执行灰度任务的城市、摘要原文。
+cross	agent_switch|37 hours	分别查一下最近的工单交接的交接原因和项目记忆的cache 保留时长（小时）。
+latest session handoff	src/parcel.rs|Delft|demo-session	latest session handoff里changed path、pending canary city和original session id帮我列一下。
+current project memory	Amber|4 times	帮我核对项目记忆里的国内包裹队列、parcel 最高重试次数。
