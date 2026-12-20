@@ -5,6 +5,7 @@
 //! sessions, commits, and knowledge without joining those stores at query time.
 
 use anyhow::{Result, ensure};
+use memora_memory::store::SCOPED;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -15,6 +16,8 @@ const DEFAULT_DEPTH: usize = 2;
 const MAX_DEPTH: usize = 3;
 const DEFAULT_LIMIT: usize = 64;
 const MAX_LIMIT: usize = 256;
+const MAX_VISIT: usize = 1024;
+const MAX_COCHANGE_FILES: usize = 50;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GraphNode {
@@ -84,7 +87,17 @@ pub struct AnchoredMemory {
 }
 
 pub fn ensure_schema(db: &Connection) -> Result<()> {
-    memora_storage::apply_sql(db, include_str!("graph_schema.sql"))
+    memora_storage::apply_sql(db, include_str!("graph_schema.sql"))?;
+    let has_digest = db
+        .prepare("SELECT 1 FROM pragma_table_info('graph_meta') WHERE name='source_digest'")?
+        .exists([])?;
+    if !has_digest {
+        db.execute(
+            "ALTER TABLE graph_meta ADD COLUMN source_digest TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 pub fn table_exists(db: &Connection, name: &str) -> Result<bool> {
@@ -113,11 +126,13 @@ pub fn backfill(db: &Connection, project: &str, root: &Path, now: i64) -> Result
         [project],
         |row| row.get(0),
     )?;
+    let digest = source_digest(db, project)?;
     tx.execute(
-        "INSERT INTO graph_meta(project,synced_at,nodes,edges) VALUES(?1,?2,?3,?4)
+        "INSERT INTO graph_meta(project,synced_at,nodes,edges,source_digest) VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(project) DO UPDATE SET
-           synced_at=excluded.synced_at, nodes=excluded.nodes, edges=excluded.edges",
-        params![project, now, nodes, edges],
+           synced_at=excluded.synced_at, nodes=excluded.nodes, edges=excluded.edges,
+           source_digest=excluded.source_digest",
+        params![project, now, nodes, edges, digest],
     )?;
     tx.commit()?;
     Ok(SyncReport {
@@ -129,14 +144,15 @@ pub fn backfill(db: &Connection, project: &str, root: &Path, now: i64) -> Result
 
 pub fn ensure_synced(db: &Connection, project: &str, root: &Path, now: i64) -> Result<()> {
     ensure_schema(db)?;
-    let synced: Option<i64> = db
+    let stored: Option<String> = db
         .query_row(
-            "SELECT synced_at FROM graph_meta WHERE project=?",
+            "SELECT ifnull(source_digest,'') FROM graph_meta WHERE project=?",
             [project],
             |row| row.get(0),
         )
         .optional()?;
-    if synced.is_none() {
+    let current = source_digest(db, project)?;
+    if stored.as_deref() != Some(current.as_str()) {
         backfill(db, project, root, now)?;
     }
     Ok(())
@@ -151,25 +167,33 @@ pub fn traverse(
 ) -> Result<TraverseReport> {
     ensure_synced(db, project, root, now)?;
     let start = resolve_start(db, project, request)?;
+    ensure!(
+        node_visible(db, project, &start, now)?,
+        "unknown {} {}",
+        start.kind,
+        start.key
+    );
     let depth = request.depth.unwrap_or(DEFAULT_DEPTH).clamp(1, MAX_DEPTH);
     let limit = request.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let node_filter: BTreeSet<_> = request.node_kinds.iter().cloned().collect();
     let edge_filter: BTreeSet<_> = request.edge_kinds.iter().cloned().collect();
 
-    let mut nodes = BTreeMap::<(String, String), GraphNode>::new();
+    let mut walked = BTreeMap::<(String, String), GraphNode>::new();
+    let mut matched = BTreeMap::<(String, String), GraphNode>::new();
     let mut edges = BTreeMap::<(String, String, String, String, String), GraphEdge>::new();
     let mut parent: Parents = BTreeMap::new();
     let mut visited = BTreeSet::new();
     let mut queue = VecDeque::new();
-    nodes.insert((start.kind.clone(), start.key.clone()), start.clone());
+    walked.insert((start.kind.clone(), start.key.clone()), start.clone());
+    matched.insert((start.kind.clone(), start.key.clone()), start.clone());
     visited.insert((start.kind.clone(), start.key.clone()));
     queue.push_back(((start.kind.clone(), start.key.clone()), 0usize));
 
     while let Some(((kind, key), dist)) = queue.pop_front() {
-        if dist >= depth || nodes.len() >= limit {
+        if dist >= depth || visited.len() >= MAX_VISIT {
             continue;
         }
-        let mut neighbors = neighbors(db, project, &kind, &key)?;
+        let mut neighbors = neighbors(db, project, &kind, &key, now)?;
         neighbors.sort();
         for (edge, other) in neighbors {
             if !edge_filter.is_empty() && !edge_filter.contains(&edge.kind) {
@@ -177,13 +201,14 @@ pub fn traverse(
             }
             let other_id = (other.kind.clone(), other.key.clone());
             if visited.contains(&other_id) {
-                if nodes.contains_key(&(kind.clone(), key.clone())) && nodes.contains_key(&other_id)
+                if matched.contains_key(&(kind.clone(), key.clone()))
+                    && matched.contains_key(&other_id)
                 {
                     edges.insert(edge_id(&edge), edge);
                 }
                 continue;
             }
-            if nodes.len() >= limit {
+            if visited.len() >= MAX_VISIT {
                 break;
             }
             visited.insert(other_id.clone());
@@ -191,27 +216,31 @@ pub fn traverse(
                 other_id.clone(),
                 ((kind.clone(), key.clone()), edge.clone()),
             );
-            nodes.insert(other_id.clone(), other);
-            edges.insert(edge_id(&edge), edge);
-            queue.push_back((other_id, dist + 1));
+            walked.insert(other_id.clone(), other.clone());
+            queue.push_back((other_id.clone(), dist + 1));
+            if node_matches(&other, &start, &node_filter) && matched.len() < limit {
+                matched.insert(other_id, other);
+                edges.insert(edge_id(&edge), edge);
+            }
         }
     }
 
-    let mut reached: Vec<_> = nodes.values().cloned().collect();
-    if !node_filter.is_empty() {
-        reached.retain(|node| {
-            node.kind == start.kind && node.key == start.key || node_filter.contains(&node.kind)
-        });
-    }
+    let mut reached: Vec<_> = matched.values().cloned().collect();
     reached.sort();
-    let mut edge_list: Vec<_> = edges.into_values().collect();
+    let mut edge_list: Vec<_> = edges
+        .into_values()
+        .filter(|edge| {
+            matched.contains_key(&(edge.src_kind.clone(), edge.src_key.clone()))
+                && matched.contains_key(&(edge.dst_kind.clone(), edge.dst_key.clone()))
+        })
+        .collect();
     edge_list.sort();
     let mut paths = Vec::new();
     for node in &reached {
         if node.kind == start.kind && node.key == start.key {
             continue;
         }
-        if let Some(path) = reconstruct(&start, node, &nodes, &parent) {
+        if let Some(path) = reconstruct(&start, node, &walked, &parent) {
             paths.push(path);
         }
     }
@@ -246,15 +275,14 @@ pub fn anchored(
     if !table_exists(db, "memory_locus")? {
         return Ok(Vec::new());
     }
-    let mut sql = String::from(
-        "SELECT m.id, m.kind, m.state, m.content, l.path, l.stable_id, l.symbol_name
-         FROM memory_locus l JOIN memory m ON m.id=l.memory_id
-         WHERE m.project=?1",
+    let mut sql = format!(
+        "{SCOPED}
+         SELECT m.id, m.kind, m.status, m.content, l.path, l.stable_id, l.symbol_name
+         FROM memory_locus l JOIN scoped m ON m.id=l.memory_id
+         WHERE m.project=?1"
     );
     if active_only {
-        sql.push_str(" AND m.state='active' AND (m.valid_until IS NULL OR m.valid_until>?2)");
-    } else {
-        sql.push_str(" AND ?2=?2");
+        sql.push_str(" AND m.status='active'");
     }
     if path.is_some() {
         sql.push_str(" AND l.path=?3");
@@ -300,12 +328,152 @@ fn json_text(value: String) -> String {
     value.trim_matches('"').to_string()
 }
 
+fn memory_kind(kind: &str) -> bool {
+    matches!(kind, "memory" | "decision")
+}
+
+fn node_matches(node: &GraphNode, start: &GraphNode, filter: &BTreeSet<String>) -> bool {
+    filter.is_empty()
+        || (node.kind == start.kind && node.key == start.key)
+        || filter.contains(&node.kind)
+}
+
+fn node_visible(db: &Connection, project: &str, node: &GraphNode, now: i64) -> Result<bool> {
+    if !memory_kind(&node.kind) {
+        return Ok(true);
+    }
+    let Ok(id) = node.key.parse::<i64>() else {
+        return Ok(false);
+    };
+    memory_active(db, project, id, now)
+}
+
+fn memory_active(db: &Connection, project: &str, id: i64, now: i64) -> Result<bool> {
+    if !table_exists(db, "memory")? {
+        return Ok(false);
+    }
+    Ok(db
+        .prepare(&format!(
+            "{SCOPED} SELECT 1 FROM scoped WHERE id=?3 AND status='active'"
+        ))?
+        .exists(params![project, now, id])?)
+}
+
+fn source_digest(db: &Connection, project: &str) -> Result<String> {
+    let mut hasher = blake3::Hasher::new();
+    hash_query(
+        db,
+        &mut hasher,
+        "code_file",
+        "SELECT path, digest FROM code_file WHERE project=? ORDER BY path",
+        project,
+    )?;
+    hash_query(
+        db,
+        &mut hasher,
+        "code_symbol",
+        "SELECT s.stable_id, s.name, s.qualified, f.path, f.digest
+         FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.project=?
+         ORDER BY f.path, s.qualified, s.stable_id",
+        project,
+    )?;
+    hash_query(
+        db,
+        &mut hasher,
+        "memory",
+        "SELECT id, kind, state, content, ifnull(valid_until,0) FROM memory WHERE project=? ORDER BY id",
+        project,
+    )?;
+    hash_query(
+        db,
+        &mut hasher,
+        "evidence",
+        "SELECT e.memory_id, e.live FROM evidence e
+         JOIN memory m ON m.id=e.memory_id
+         WHERE m.project=? ORDER BY e.memory_id, e.agent, e.path, e.position",
+        project,
+    )?;
+    hash_query(
+        db,
+        &mut hasher,
+        "memory_locus",
+        "SELECT l.memory_id, l.path, l.stable_id, l.symbol_name
+         FROM memory_locus l JOIN memory m ON m.id=l.memory_id
+         WHERE m.project=?
+         ORDER BY l.memory_id, l.path, l.stable_id, l.symbol_name",
+        project,
+    )?;
+    hash_query(
+        db,
+        &mut hasher,
+        "work_checkpoint",
+        "SELECT id, intent, review_status, updated_at FROM work_checkpoint WHERE project=? ORDER BY id",
+        project,
+    )?;
+    hash_query(
+        db,
+        &mut hasher,
+        "work_checkpoint_change",
+        "SELECT checkpoint_id, path, ifnull(stable_id,''), ifnull(symbol_name,'')
+         FROM work_checkpoint_change WHERE project=?
+         ORDER BY checkpoint_id, path, stable_id, symbol_name",
+        project,
+    )?;
+    hash_query(
+        db,
+        &mut hasher,
+        "work_checkpoint_slice",
+        "SELECT checkpoint_id, session_id FROM work_checkpoint_slice WHERE project=?
+         ORDER BY checkpoint_id, session_id",
+        project,
+    )?;
+    hash_query(
+        db,
+        &mut hasher,
+        "knowledge_node",
+        "SELECT id, present, updated_at, ifnull(memory_id,0), ifnull(symbol_id,'')
+         FROM knowledge_node WHERE project=? ORDER BY id",
+        project,
+    )?;
+    hash_query(
+        db,
+        &mut hasher,
+        "knowledge_relation",
+        "SELECT id, present, updated_at FROM knowledge_relation WHERE project=? ORDER BY id",
+        project,
+    )?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn hash_query(
+    db: &Connection,
+    hasher: &mut blake3::Hasher,
+    table: &str,
+    sql: &str,
+    project: &str,
+) -> Result<()> {
+    hasher.update(table.as_bytes());
+    if !table_exists(db, table)? {
+        return Ok(());
+    }
+    let mut stmt = db.prepare(sql)?;
+    let columns = stmt.column_count();
+    let mut rows = stmt.query([project])?;
+    while let Some(row) = rows.next()? {
+        for index in 0..columns {
+            let value: rusqlite::types::Value = row.get(index)?;
+            hasher.update(format!("{value:?}").as_bytes());
+            hasher.update(b"|");
+        }
+        hasher.update(b"\n");
+    }
+    Ok(())
+}
+
 fn resolve_start(db: &Connection, project: &str, request: &TraverseRequest) -> Result<GraphNode> {
     if let Some(stable_id) = request.stable_id.as_deref().filter(|s| !s.is_empty()) {
         if let Some(node) = load_node(db, project, "code_symbol", stable_id)? {
-            return Ok(node);
-        }
-        if let Some(node) = lookup_symbol(db, project, None, None, Some(stable_id))? {
             return Ok(node);
         }
         anyhow::bail!("unknown code_symbol stable_id {stable_id}");
@@ -348,10 +516,8 @@ fn lookup_symbol(
     name: Option<&str>,
     stable_id: Option<&str>,
 ) -> Result<Option<GraphNode>> {
-    if let Some(stable_id) = stable_id
-        && let Some(node) = load_node(db, project, "code_symbol", stable_id)?
-    {
-        return Ok(Some(node));
+    if let Some(stable_id) = stable_id {
+        return load_node(db, project, "code_symbol", stable_id);
     }
     let mut stmt = db.prepare(
         "SELECT key, label, path, name FROM graph_node
@@ -397,6 +563,7 @@ fn neighbors(
     project: &str,
     kind: &str,
     key: &str,
+    now: i64,
 ) -> Result<Vec<(GraphEdge, GraphNode)>> {
     let mut out = Vec::new();
     let mut stmt = db.prepare(
@@ -424,7 +591,9 @@ fn neighbors(
         } else {
             (edge.src_kind.clone(), edge.src_key.clone())
         };
-        if let Some(node) = load_node(db, project, &other_kind, &other_key)? {
+        if let Some(node) = load_node(db, project, &other_kind, &other_key)?
+            && node_visible(db, project, &node, now)?
+        {
             out.push((edge, node));
         }
     }
@@ -623,13 +792,14 @@ fn project_loci(db: &Connection, project: &str, now: i64) -> Result<()> {
     if !table_exists(db, "memory_locus")? {
         return Ok(());
     }
-    let mut stmt = db.prepare(
-        "SELECT m.id, m.kind, m.content, l.path, l.stable_id, l.symbol_name
-         FROM memory_locus l JOIN memory m ON m.id=l.memory_id
-         WHERE m.project=?
-         ORDER BY m.id, l.path, l.stable_id, l.symbol_name",
-    )?;
-    let rows = stmt.query_map([project], |row| {
+    let mut stmt = db.prepare(&format!(
+        "{SCOPED}
+         SELECT m.id, m.kind, m.content, l.path, l.stable_id, l.symbol_name
+         FROM memory_locus l JOIN scoped m ON m.id=l.memory_id
+         WHERE m.status='active'
+         ORDER BY m.id, l.path, l.stable_id, l.symbol_name"
+    ))?;
+    let rows = stmt.query_map(params![project, now], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             json_text(row.get::<_, String>(1)?),
@@ -942,7 +1112,9 @@ fn project_knowledge(db: &Connection, project: &str, now: i64) -> Result<()> {
                 now,
             )?;
         }
-        if let Some(memory_id) = memory_id {
+        if let Some(memory_id) = memory_id
+            && memory_active(db, project, memory_id, now)?
+        {
             let memory_kind = memory_node_kind(db, memory_id)?;
             let key = memory_id.to_string();
             upsert_node(db, project, memory_kind, &key, &name, &path, "", now)?;
@@ -1096,6 +1268,9 @@ fn project_checkpoint_cochange(db: &Connection, project: &str, now: i64) -> Resu
         grouped.entry(checkpoint).or_default().insert(path);
     }
     for files in grouped.into_values() {
+        if files.len() < 2 || files.len() > MAX_COCHANGE_FILES {
+            continue;
+        }
         let files: Vec<_> = files.into_iter().collect();
         for i in 0..files.len() {
             for j in i + 1..files.len() {
@@ -1382,6 +1557,124 @@ mod tests {
         )?;
         assert_eq!(named.depth, 3);
         assert!(named.nodes.len() <= 3);
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_stable_id_does_not_fall_back_to_another_symbol() -> Result<()> {
+        let (dir, store) = setup();
+        apply_sql(
+            store.connection(),
+            "CREATE TABLE IF NOT EXISTS code_file(
+               id INTEGER PRIMARY KEY, project TEXT NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
+               UNIQUE(project,path));
+             CREATE TABLE IF NOT EXISTS code_symbol(
+               id INTEGER PRIMARY KEY, file INTEGER NOT NULL, name TEXT NOT NULL, qualified TEXT NOT NULL,
+               kind TEXT NOT NULL, first_line INTEGER NOT NULL, last_line INTEGER NOT NULL,
+               snippet TEXT NOT NULL, calls TEXT NOT NULL, stable_id TEXT NOT NULL DEFAULT '');",
+        )?;
+        let project = store.project().to_string();
+        store.connection().execute(
+            "INSERT INTO code_file(project,path,digest) VALUES(?1,'src/retry.rs','d')",
+            [&project],
+        )?;
+        store.connection().execute(
+            "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,stable_id)
+             VALUES(1,'retry','retry','function',1,1,'fn retry(){}','[]','compound-v1:retry')",
+            [],
+        )?;
+        backfill(store.connection(), &project, dir.path(), 10)?;
+        let err = traverse(
+            store.connection(),
+            &project,
+            dir.path(),
+            &TraverseRequest {
+                stable_id: Some("compound-v1:missing".into()),
+                ..Default::default()
+            },
+            11,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("unknown code_symbol stable_id compound-v1:missing"),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_synced_rebuilds_when_code_index_changes() -> Result<()> {
+        let (dir, store) = setup();
+        apply_sql(
+            store.connection(),
+            "CREATE TABLE IF NOT EXISTS code_file(
+               id INTEGER PRIMARY KEY, project TEXT NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
+               UNIQUE(project,path));
+             CREATE TABLE IF NOT EXISTS code_symbol(
+               id INTEGER PRIMARY KEY, file INTEGER NOT NULL, name TEXT NOT NULL, qualified TEXT NOT NULL,
+               kind TEXT NOT NULL, first_line INTEGER NOT NULL, last_line INTEGER NOT NULL,
+               snippet TEXT NOT NULL, calls TEXT NOT NULL, stable_id TEXT NOT NULL DEFAULT '');",
+        )?;
+        let project = store.project().to_string();
+        store.connection().execute(
+            "INSERT INTO code_file(project,path,digest) VALUES(?1,'src/retry.rs','d1')",
+            [&project],
+        )?;
+        store.connection().execute(
+            "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,stable_id)
+             VALUES(1,'retry','retry','function',1,1,'fn retry(){}','[]','compound-v1:retry')",
+            [],
+        )?;
+        backfill(store.connection(), &project, dir.path(), 10)?;
+        store.connection().execute(
+            "INSERT INTO code_file(project,path,digest) VALUES(?1,'src/fresh.rs','d2')",
+            [&project],
+        )?;
+        store.connection().execute(
+            "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,stable_id)
+             VALUES(2,'fresh','fresh','function',1,1,'fn fresh(){}','[]','compound-v1:fresh')",
+            [],
+        )?;
+        ensure_synced(store.connection(), &project, dir.path(), 11)?;
+        let found = traverse(
+            store.connection(),
+            &project,
+            dir.path(),
+            &TraverseRequest {
+                path: Some("src/fresh.rs".into()),
+                name: Some("fresh".into()),
+                ..Default::default()
+            },
+            12,
+        )?;
+        assert_eq!(found.start.key, "compound-v1:fresh");
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_cochange_skips_huge_file_sets() -> Result<()> {
+        let (dir, store) = setup();
+        let project = store.project().to_string();
+        store.connection().execute(
+            "INSERT INTO work_checkpoint(id,project,intent,review_status,created_at,updated_at,source)
+             VALUES('cp-big',?1,'bulk','proposed',5,5,'native')",
+            [&project],
+        )?;
+        for index in 0..60 {
+            store.connection().execute(
+                "INSERT INTO work_checkpoint_change(checkpoint_id,project,path)
+                 VALUES('cp-big',?1,?2)",
+                params![project, format!("src/f{index}.rs")],
+            )?;
+        }
+        backfill(store.connection(), &project, dir.path(), 10)?;
+        let edges: i64 = store.connection().query_row(
+            "SELECT count(*) FROM graph_edge WHERE project=? AND kind='CO_CHANGES_WITH'",
+            [&project],
+            |row| row.get(0),
+        )?;
+        assert_eq!(edges, 0);
         Ok(())
     }
 }
