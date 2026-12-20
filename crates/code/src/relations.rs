@@ -136,6 +136,25 @@ pub(crate) fn insert_sites(db: &Connection, id: i64, symbol: &crate::parse::Symb
     Ok(())
 }
 
+fn declared_field(
+    definitions: &HashMap<(u8, String), Vec<Def>>,
+    family: u8,
+    file: i64,
+    owner: &str,
+    name: &str,
+) -> Option<i64> {
+    let mut fields = definitions
+        .get(&(family, name.to_owned()))?
+        .iter()
+        .filter(|def| {
+            def.file == file
+                && def.kind == "field"
+                && def.qualified.rsplit_once("::") == Some((owner, name))
+        });
+    let field = fields.next()?;
+    fields.next().is_none().then_some(field.id)
+}
+
 fn go_field_target(
     go: &crate::go::Packages,
     definitions: &HashMap<(u8, String), Vec<Def>>,
@@ -158,16 +177,7 @@ fn go_field_target(
     if owners.next().is_some() {
         return None;
     }
-    let mut members = definitions
-        .get(&(family, name.to_owned()))?
-        .iter()
-        .filter(|def| {
-            def.file == declaration.file
-                && def.kind == "field"
-                && def.qualified.rsplit_once("::") == Some((owner, name))
-        });
-    let member = members.next()?;
-    members.next().is_none().then_some(member.id)
+    declared_field(definitions, family, declaration.file, owner, name)
 }
 
 fn rust_field_target(
@@ -195,16 +205,7 @@ fn rust_field_target(
     if owners.next().is_some() {
         return None;
     }
-    let mut fields = definitions
-        .get(&(rust, member.to_owned()))?
-        .iter()
-        .filter(|def| {
-            def.file == owner.file
-                && def.kind == "field"
-                && def.qualified.rsplit_once("::") == Some((owner.qualified.as_str(), member))
-        });
-    let field = fields.next()?;
-    fields.next().is_none().then_some(field.id)
+    declared_field(definitions, rust, owner.file, &owner.qualified, member)
 }
 
 pub fn link(
@@ -376,20 +377,9 @@ pub fn link(
             let target = if row.get_ref(8)?.as_str_or_null()?
                 == Some(crate::lang::script_fields::LOCAL_OWNER)
             {
-                row.get_ref(7)?.as_str_or_null()?.and_then(|owner| {
-                    let qualified = format!("{owner}::{name}");
-                    let mut fields =
-                        definitions
-                            .get(&(family, name.clone()))?
-                            .iter()
-                            .filter(|def| {
-                                def.file == file
-                                    && def.kind == "field"
-                                    && def.qualified == qualified
-                            });
-                    let field = fields.next()?;
-                    fields.next().is_none().then_some(field.id)
-                })
+                row.get_ref(7)?
+                    .as_str_or_null()?
+                    .and_then(|owner| declared_field(&definitions, family, file, owner, &name))
             } else {
                 None
             };
