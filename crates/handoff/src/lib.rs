@@ -8,6 +8,7 @@
 mod checkpoint;
 mod checkpoint_export;
 mod checkpoint_hook;
+mod checkpoint_sync;
 mod domain;
 mod envelope;
 mod error;
@@ -27,9 +28,9 @@ pub use checkpoint::{
     CheckpointAudit, CheckpointChange, CheckpointCommit, CheckpointDraft, CheckpointPr,
     CheckpointSlice, CheckpointStore, CheckpointValidation, CheckpointView, Confidence,
     CorrelateReport, CorrelationHit, EntireImportReport, ReviewStatus, SessionCandidate,
-    WorkCheckpoint, commit_files, correlate_commits, extract_paths, import_entire, list_commits,
-    parse_event_time, redact_mcp, scan_trailers, score_correlation, timestamps_overlap,
-    trailer_line,
+    WorkCheckpoint, commit_files, correlate_commits, extract_paths, import_entire,
+    import_entire_remote, list_commits, parse_event_time, redact_mcp, scan_trailers,
+    score_correlation, timestamps_overlap, trailer_line,
 };
 pub use checkpoint_export::{
     IntentCorrelationPacket, PACKET_SCHEMA, PacketAudit, PacketCheckpoint, PacketCommit,
@@ -38,8 +39,12 @@ pub use checkpoint_export::{
 pub use checkpoint_hook::{
     HOOK_BEGIN, HOOK_END, HookFileStatus, HookInstallRequest, HookStatus, absolutize_path,
     commit_message_has_user_content, has_harness_session_trailer, hook_status,
-    insert_harness_session_trailer, install_hooks, resolve_hooks_dir, skip_commit_msg,
-    skip_commit_source, uninstall_hooks,
+    insert_harness_session_trailer, install_hooks, install_hooks_with_publication,
+    resolve_hooks_dir, skip_commit_msg, skip_commit_source, uninstall_hooks,
+};
+
+pub use checkpoint_sync::{
+    CheckpointPull, CheckpointPush, publish_after_push, pull_checkpoint, push_checkpoint,
 };
 
 pub use domain::{

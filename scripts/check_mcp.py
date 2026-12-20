@@ -18,8 +18,140 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode != 0 and "unsupported --allow-tool-call" in refused.stderr, refused
 
-    def client(agent, code=False, grants=(), window=None):
+    for name in ("code.def", "missing", "memory.*"):
+        refused = subprocess.run([server or binary, *base[1:], "mcp", "--pin-tool", name],
+                                 input="", capture_output=True, text=True, timeout=5)
+        assert refused.returncode and "unknown --pin-tool" in refused.stderr, refused
+
+    for flags in (["--tool-group", "code"], ["--tool-task", " "],
+                  ["--tool-task", "测" * 86], ["--tool-embedding-port", "0"]):
+        refused = subprocess.run([server or binary, *base[1:], "mcp", *flags],
+                                 input="", capture_output=True, text=True, timeout=5)
+        assert refused.returncode and flags[0] in refused.stderr, refused
+
+    def configured(flags, check):
+        proc = subprocess.Popen([server or binary, *base[1:], "mcp", *flags],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        def send(method, **params):
+            msg = dict(jsonrpc="2.0", method=method, params=params)
+            if not method.startswith("notifications/"):
+                msg["id"] = 1
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+            while "id" in msg:
+                reply = json.loads(proc.stdout.readline())
+                if "id" in reply:
+                    return reply.get("result", reply.get("error"))
+        try:
+            send("initialize", protocolVersion="2025-06-18", capabilities={},
+                 clientInfo={"name": "discovery", "version": "1"})
+            send("notifications/initialized")
+            def catalog():
+                return {t["name"]: t["inputSchema"] for t in send("tools/list")["tools"]}
+            def call(name, **args):
+                return send("tools/call", name=name, arguments=args)
+            def find(query, **extra):
+                page = json.loads(call("tool.search", query=query, **extra)["content"][0]["text"])
+                return [t["name"] for t in page["tools"]]
+            check(catalog, call, find)
+        finally:
+            proc.stdin.close()
+            assert proc.wait(timeout=5) == 0
+
+    def preloaded(catalog, call, find):
+        initial = catalog()
+        assert len(initial) == 5 and "memory.list" in initial
+        assert "call" in initial["tool.search"]["properties"]
+        assert not any("$schema" in schema for schema in initial.values())
+        denied = call("tool.search", call="memory.list", arguments={})
+        assert denied["isError"] and "discover" in denied["content"][0]["text"]
+        assert find("memory.list") == ["memory.list"]
+        assert call("tool.search", call="memory.list", arguments={})["_meta"]["memora.dev/nextTools"] == ["memory.recall"]
+        assert catalog() == initial
+        find("handoff.")
+        assert "memory.list" not in catalog()
+        assert call("tool.search", call="memory.list", arguments={})["isError"]
+
+    configured(["--tool-task", "列出已采纳的记忆", "--compact-tools", "--tool-window", "8",
+                "--allow-tool-call", "memory.list"], preloaded)
+
+    def grouped(catalog, call, find):
+        initial = catalog()
+        assert {"code.history", "knowledge.expand", "session_handoff.get", "memory.verify"} <= initial.keys()
+        assert set(initial["tool.search"]["properties"]) == {"query", "offset"}
+        assert call("tool.search", call="memory.list", arguments={})["isError"]
+        assert "code.context" in str(call("code.read", handle="unknown"))
+        assert "memory.list" in str(call("memory.lsit"))
+        assert "memory.search" in str(call("memory.list", limit="bad"))
+        assert catalog() == initial
+        find("handoff.")
+        assert initial.keys() <= catalog().keys()
+
+    configured(["--code", "--compact-tools", "--tool-window", "8", "--pin-tool", "memory.list",
+                "--tool-group", "graph", "--tool-group", "session", "--tool-group", "code",
+                "--tool-group", "memory", "--tool-group", "memory"], grouped)
+
+    def adaptive(catalog, call, find):
+        assert len(catalog()) == 4
+        assert "code.search" not in str(call("code.def", symbol="abc"))
+        assert find("find")[0] == "checkpoint.for_commit"
+        assert find("find")[0] == "checkpoint.for_pr"
+        assert call("checkpoint.for_commit", commit=42)["isError"]
+        assert find("find")[0] == "checkpoint.for_pr"
+        assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
+        page = find("handoff.")
+        assert len(page) == 8 and page == find("handoff.")
+
+    configured(["--tool-task", "code.def", "--tool-feedback"], adaptive)
+
+    # Fixed synthetic unit vectors test fusion, transport and fallback, not model quality.
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+    requests = []
+
+    class Embeddings(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            texts = body["input"]
+            requests.append(texts)
+            def vector(text):
+                if text == "show memory":
+                    return [0]  # Invalid dimension must preserve BM25 ordering.
+                match = text == "find" or text.startswith("checkpoint.for_pr ")
+                return [int(match), int(not match)] + [0] * 1022
+            rows = [dict(index=i, embedding=vector(t)) for i, t in enumerate(texts)]
+            response = json.dumps(dict(model=body["model"], data=rows)).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    def hybrid(catalog, call, find):
+        assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
+        assert not find("code.") and not find("delete all memory") and not requests
+        # Even a high cosine must not promote a mutation over a read.
+        assert find("Fix a typo in the text of an existing memory.")[0] == "memory.list"
+        assert not requests
+        assert find("find")[0] == "checkpoint.for_pr"
+        assert find("show memory")[0] == "memory.explain"
+        assert len(requests) == 3 and len(requests[0]) == 43
+        assert all(not t.startswith("code.") for t in requests[0])
+
+    with HTTPServer(("127.0.0.1", 0), Embeddings) as api:
+        worker = Thread(target=api.serve_forever, daemon=True)
+        worker.start()
+        try:
+            configured(["--tool-embedding-port", str(api.server_port)], hybrid)
+        finally:
+            api.shutdown()
+            worker.join()
+
+    def client(agent, code=False, grants=(), window=None, pins=()):
         flags = [arg for name in grants for arg in ("--allow-tool-call", name)]
+        flags.extend(arg for name in pins for arg in ("--pin-tool", name))
         if code:
             flags.append("--code")
         if window is not None:
@@ -53,7 +185,8 @@ def run(binary, root, server=None):
         initial = send("tools/list", {}, 2)["tools"]
         core = {"code.search", "code.context", "code.read"} if code else {
             "memory.search", "memory.recall", "memory.store"}
-        assert {t["name"] for t in initial} == core | {"tool.search"}
+        expected = core | {"tool.search"} | set(pins)
+        assert [t["name"] for t in initial] == sorted(expected)
 
         def invoke(name, args, error=None, **extra):
             result = send("tools/call", {"name": "tool.search", "arguments": {
@@ -84,6 +217,33 @@ def run(binary, root, server=None):
                 offset = page["next_offset"]
                 assert offset is None or offset == len(found)
             return found
+
+        if pins:
+            try:
+                # A direct read and a pin both leave the discovery check intact.
+                direct = send("tools/call", {"name": "memory.list", "arguments": {}}, 207)
+                assert not direct.get("isError"), direct
+                if grants:
+                    invoke("memory.list", {}, "discover")
+                assert discover("memory.list") == {"memory.list"} and not changes
+                if grants:
+                    assert invoke("memory.list", {}) == []
+                else:
+                    invoke("memory.list", {}, "not authorized")
+                first = send("tools/call", {"name": "tool.search", "arguments": {
+                    "query": "handoff."}}, 208)
+                page = json.loads(first["content"][0]["text"])
+                assert len(page["tools"]) == window
+                visible = send("tools/list", {}, 209)["tools"]
+                assert [t["name"] for t in visible] == sorted(expected | {t["name"] for t in page["tools"]})
+                assert len(changes) == 1
+                if grants:
+                    assert invoke("memory.list", {}) == []
+                invoke("checkpoint.list", {}, "not authorized")
+            finally:
+                proc.stdin.close()
+                assert proc.wait(timeout=5) == 0
+            return
 
         if window is not None:
             try:
@@ -160,7 +320,7 @@ def run(binary, root, server=None):
         assert hint in {t["name"] for t in send("tools/list", {}, 207)["tools"]}
         assert "knowledge.build" in discover("build knowledge")
         names = set()
-        for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint."):
+        for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint.", "graph."):
             names.update(discover(prefix))
         for target in ("memory.store", "session.convert", "knowledge.build", "tool.search",
                        "code.history", "code.explain", "missing"):
@@ -287,10 +447,14 @@ def run(binary, root, server=None):
                       ("prepare", "get", "accept", "context", "complete", "list",
                        "reject", "cancel", "refresh", "renew", "recover")}
         memory_tools = {"memory." + s for s in
-                        ("list", "search", "recall", "explain", "store", "update", "supersede", "verify")}
+                        ("list", "search", "recall", "explain", "store", "update", "supersede", "verify",
+                         "anchored")}
         checkpoint_tools = {"checkpoint." + s for s in
-                            ("list", "show", "correlate", "for_commit", "for_pr", "record", "export")}
+                            ("list", "show", "correlate", "for_commit", "for_pr", "for_symbol",
+                             "record", "export")}
         session_tools = {"session.convert", "session.continue"}
+        graph_tools = {"graph." + s for s in ("backfill", "traverse", "anchored")}
+        names -= graph_tools
         assert names == memory_tools | handoff_tools | work_tools | checkpoint_tools | session_tools
         seq = 2
 
@@ -328,6 +492,15 @@ def run(binary, root, server=None):
                 return json.loads(result["content"][0]["text"])
             return result["content"][0]["text"]
 
+        def graph_tool(name, expect_error=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "graph." + name, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if not expect_error:
+                return json.loads(result["content"][0]["text"])
+            return result["content"][0]["text"]
+
         def session_tool(tool, expect_error=False, raw=False, **args):
             nonlocal seq
             seq += 1
@@ -338,20 +511,23 @@ def run(binary, root, server=None):
             text = result["content"][0]["text"]
             return text if raw else json.loads(text)
 
-        return proc, call, handoff, work, checkpoint, session_tool, invoke
+        return proc, call, handoff, work, checkpoint, session_tool, invoke, graph_tool
 
     invalid = subprocess.run([server or binary, *base[1:], "mcp", "--tool-window", "7"],
                              input="", capture_output=True, text=True, timeout=5)
     assert invalid.returncode and "--tool-window must be at least 8" in invalid.stderr
+    client("pins", window=8, pins=("memory.list", "memory.list", "tool.search", "checkpoint.list"))
+    client("pins-granted", code=True, window=8, grants=("memory.list",),
+           pins=("code.def", "memory.list", "checkpoint.list"))
     client("window", window=8)
     client("granted-window", window=8, grants=("memory.list",))
     enabled, *_ = client("project", code=True, grants=(
         "code.def", "code.explain", "code.neighbors", "code.impact", "memory.list"))
     enabled.stdin.close()
     assert enabled.wait(timeout=5) == 0
-    writer, write, write_handoff, write_work, write_checkpoint, write_session, delegated = client(
+    writer, write, write_handoff, write_work, write_checkpoint, write_session, delegated, write_graph = client(
         "writer", grants=("memory.list",))
-    reader, read, read_handoff, read_work, read_checkpoint, read_session, _ = client("reader")
+    reader, read, read_handoff, read_work, read_checkpoint, read_session, _, read_graph = client("reader")
     try:
         first = write("store", kind="decision", topic="cache", content="Cache uses oak")
         assert delegated("memory.list", {}) == read("list") == []
@@ -374,8 +550,12 @@ def run(binary, root, server=None):
         hints = dict(task="lookup", files=["src/store.rs"])
         assert read("recall", **hints)["selected"] == []
         cli("review", rule, "approve")
+        cli("locus", rule, "--path", "src/store.rs", "--symbol", "MemoryStore")
+        anchored = read("anchored", path="src/store.rs", symbol="MemoryStore")
+        assert anchored[0]["memory_id"] == rule
         result = read("recall", **hints)
-        assert set(result) == {"text", "selected", "over_budget", "bytes"}
+        assert {"text", "selected", "over_budget", "bytes"} <= set(result)
+        assert set(result) <= {"text", "selected", "over_budget", "bytes", "drift"}
         assert result["selected"] == [rule]
         assert read("recall", task="lookup", symbols=["MemoryStore"])["selected"] == [rule]
         assert read("recall", task="lookup", files=["src/other.rs"], symbols=["Store"])["selected"] == []
@@ -461,6 +641,13 @@ def run(binary, root, server=None):
         assert shown["intent"] == "Keep checkpoint links proposed until review"
         assert str(root) not in json.dumps(shown)
         write_checkpoint("record", True, intent="Authorization: Bearer abc")
+        found = read_checkpoint("for_symbol", symbol="mcp")
+        assert isinstance(found, list)
+        synced = write_graph("backfill")
+        assert synced["nodes"] >= 0 and synced["edges"] >= 0
+        walked = read_graph("traverse", kind="checkpoint", key=recorded["id"], depth=2)
+        assert walked["start"]["key"] == recorded["id"]
+        assert "nodes" in walked and "edges" in walked and "paths" in walked
         exported = read_checkpoint("export")
         assert exported["schema_version"] == "memora.checkpoint.packet.v1"
         assert exported["checkpoints"] == []

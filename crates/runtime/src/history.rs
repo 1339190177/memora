@@ -1,9 +1,12 @@
-//! Enrich code symbol history with co-temporal sessions and Decision memories.
+//! Enrich code symbol history with sessions, checkpoints, and Decision memories.
 use crate::MemoraService;
+use crate::graph;
 use anyhow::Result;
 use memora_context::session::SessionQuery;
 use memora_memory::{Kind, State};
+use rusqlite::params;
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 const WINDOW_SECS: i64 = 86_400;
 
@@ -12,12 +15,21 @@ pub struct LinkedSession {
     pub memory_id: i64,
     pub excerpt: String,
     pub observed_at: i64,
+    pub match_kind: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LinkedDecision {
     pub memory_id: i64,
     pub content: String,
+    pub match_kind: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LinkedCheckpoint {
+    pub id: String,
+    pub intent: String,
+    pub match_kind: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -31,6 +43,7 @@ pub struct EnrichedHistory {
     pub events: Vec<serde_json::Value>,
     pub sessions: Vec<LinkedSession>,
     pub decisions: Vec<LinkedDecision>,
+    pub checkpoints: Vec<LinkedCheckpoint>,
 }
 
 pub fn symbol_history(service: &MemoraService, symbol: &str, now: i64) -> Result<EnrichedHistory> {
@@ -41,37 +54,28 @@ pub fn symbol_history(service: &MemoraService, symbol: &str, now: i64) -> Result
     #[cfg(not(feature = "code"))]
     let stamps: Vec<i64> = Vec::new();
 
-    let mut sessions = Vec::new();
-    let mut query = SessionQuery::new(symbol);
-    query.limit = 50;
-    if let Ok(page) = service.engine().search_sessions(&query, now) {
-        for hit in page.items {
-            if hit.state != State::Active {
-                continue;
-            }
-            let observed = session_observed_at(service, hit.id, hit.event_time.as_deref(), now);
-            if in_window(observed, &stamps) || stamps.is_empty() {
-                sessions.push(LinkedSession {
-                    memory_id: hit.id,
-                    excerpt: hit.content.chars().take(160).collect(),
-                    observed_at: observed,
-                });
-            }
-        }
+    let _ = graph::ensure_synced(
+        service.connection(),
+        service.project(),
+        std::path::Path::new(service.project()),
+        now,
+    );
+
+    let ids = resolve_symbol_ids(service, symbol)?;
+    let mut sessions = exact_sessions(service, symbol, &ids, now)?;
+    let mut decisions = exact_decisions(service, &ids, now)?;
+    let mut checkpoints = exact_checkpoints(service, symbol, &ids)?;
+
+    if sessions.is_empty() {
+        sessions = heuristic_sessions(service, symbol, &stamps, now)?;
+    }
+    if decisions.is_empty() {
+        decisions = heuristic_decisions(service, symbol, &stamps, now)?;
+    }
+    if checkpoints.is_empty() {
+        checkpoints = heuristic_checkpoints(service, symbol)?;
     }
 
-    let mut decisions = Vec::new();
-    for memory in service.search(Some(symbol), Some(State::Active), 20, now)? {
-        if memory.kind != Kind::Decision {
-            continue;
-        }
-        if in_window(memory.observed_at, &stamps) || stamps.is_empty() {
-            decisions.push(LinkedDecision {
-                memory_id: memory.id,
-                content: memory.content,
-            });
-        }
-    }
     Ok(EnrichedHistory {
         #[cfg(feature = "code")]
         history,
@@ -81,7 +85,255 @@ pub fn symbol_history(service: &MemoraService, symbol: &str, now: i64) -> Result
         events: Vec::new(),
         sessions,
         decisions,
+        checkpoints,
     })
+}
+
+fn resolve_symbol_ids(service: &MemoraService, symbol: &str) -> Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    ids.insert(symbol.to_string());
+    if graph::table_exists(service.connection(), "code_symbol")?
+        && graph::table_exists(service.connection(), "code_file")?
+    {
+        let mut stmt = service.connection().prepare(
+            "SELECT s.stable_id, s.name, s.qualified FROM code_symbol s
+             JOIN code_file f ON f.id=s.file
+             WHERE f.project=?1 AND (s.stable_id=?2 OR s.name=?2 OR s.qualified=?2)",
+        )?;
+        let rows = stmt.query_map(params![service.project(), symbol], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (stable_id, name, qualified) = row?;
+            if !stable_id.is_empty() {
+                ids.insert(stable_id);
+            }
+            ids.insert(name);
+            ids.insert(qualified);
+        }
+    }
+    Ok(ids)
+}
+
+fn exact_sessions(
+    service: &MemoraService,
+    symbol: &str,
+    ids: &BTreeSet<String>,
+    now: i64,
+) -> Result<Vec<LinkedSession>> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    if graph::table_exists(service.connection(), "work_checkpoint_change")?
+        && graph::table_exists(service.connection(), "work_checkpoint_slice")?
+    {
+        let mut stmt = service.connection().prepare(
+            "SELECT DISTINCT s.session_id
+             FROM work_checkpoint_change c
+             JOIN work_checkpoint_slice s ON s.checkpoint_id=c.checkpoint_id
+             WHERE c.project=?1 AND (
+               c.stable_id=?2 OR c.symbol_name=?2
+               OR c.stable_id IN (SELECT value FROM json_each(?3))
+               OR c.symbol_name IN (SELECT value FROM json_each(?3))
+             )
+             ORDER BY s.session_id",
+        )?;
+        let id_json = serde_json::to_string(&ids.iter().cloned().collect::<Vec<_>>())?;
+        let sessions = stmt
+            .query_map(params![service.project(), symbol, id_json], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for session_id in sessions {
+            let mut query = SessionQuery::new(&session_id);
+            query.limit = 20;
+            if let Ok(page) = service.engine().search_sessions(&query, now) {
+                for hit in page.items {
+                    if hit.state != State::Active || !seen.insert(hit.id) {
+                        continue;
+                    }
+                    out.push(LinkedSession {
+                        memory_id: hit.id,
+                        excerpt: hit.content.chars().take(160).collect(),
+                        observed_at: session_observed_at(
+                            service,
+                            hit.id,
+                            hit.event_time.as_deref(),
+                            now,
+                        ),
+                        match_kind: "exact".into(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn exact_decisions(
+    service: &MemoraService,
+    ids: &BTreeSet<String>,
+    now: i64,
+) -> Result<Vec<LinkedDecision>> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    if !graph::table_exists(service.connection(), "memory_locus")? {
+        return Ok(out);
+    }
+    let id_json = serde_json::to_string(&ids.iter().cloned().collect::<Vec<_>>())?;
+    let mut stmt = service.connection().prepare(
+        "SELECT m.id, m.content, m.kind
+         FROM memory_locus l JOIN memory m ON m.id=l.memory_id
+         WHERE m.project=?1 AND m.state='active'
+           AND (m.valid_until IS NULL OR m.valid_until>?2)
+           AND (l.stable_id IN (SELECT value FROM json_each(?3))
+                OR l.symbol_name IN (SELECT value FROM json_each(?3)))
+         ORDER BY m.id",
+    )?;
+    let rows = stmt.query_map(params![service.project(), now, id_json], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, content, kind) = row?;
+        if kind.trim_matches('"') != "decision" || !seen.insert(id) {
+            continue;
+        }
+        out.push(LinkedDecision {
+            memory_id: id,
+            content,
+            match_kind: "exact".into(),
+        });
+    }
+    Ok(out)
+}
+
+fn exact_checkpoints(
+    service: &MemoraService,
+    symbol: &str,
+    ids: &BTreeSet<String>,
+) -> Result<Vec<LinkedCheckpoint>> {
+    let mut out = Vec::new();
+    if !graph::table_exists(service.connection(), "work_checkpoint_change")? {
+        return Ok(out);
+    }
+    let id_json = serde_json::to_string(&ids.iter().cloned().collect::<Vec<_>>())?;
+    let mut path_clause = String::new();
+    if graph::table_exists(service.connection(), "memory_locus")? {
+        path_clause.push_str(
+            "OR c.path IN (
+               SELECT l.path FROM memory_locus l
+               WHERE l.symbol_name=?2 OR l.stable_id=?2
+                  OR l.symbol_name IN (SELECT value FROM json_each(?3))
+                  OR l.stable_id IN (SELECT value FROM json_each(?3))
+             )",
+        );
+    }
+    if graph::table_exists(service.connection(), "code_symbol")?
+        && graph::table_exists(service.connection(), "code_file")?
+    {
+        path_clause.push_str(
+            " OR c.path IN (
+               SELECT f.path FROM code_symbol s JOIN code_file f ON f.id=s.file
+               WHERE f.project=?1 AND (s.stable_id=?2 OR s.name=?2 OR s.qualified=?2
+                 OR s.stable_id IN (SELECT value FROM json_each(?3)))
+             )",
+        );
+    }
+    let mut stmt = service.connection().prepare(&format!(
+        "SELECT DISTINCT w.id, w.intent
+         FROM work_checkpoint_change c
+         JOIN work_checkpoint w ON w.id=c.checkpoint_id
+         WHERE c.project=?1 AND (
+           c.stable_id=?2 OR c.symbol_name=?2
+           OR c.stable_id IN (SELECT value FROM json_each(?3))
+           OR c.symbol_name IN (SELECT value FROM json_each(?3))
+           {path_clause}
+         )
+         ORDER BY w.id"
+    ))?;
+    let rows = stmt.query_map(params![service.project(), symbol, id_json], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (id, intent) = row?;
+        out.push(LinkedCheckpoint {
+            id,
+            intent,
+            match_kind: "exact".into(),
+        });
+    }
+    Ok(out)
+}
+
+fn heuristic_sessions(
+    service: &MemoraService,
+    symbol: &str,
+    stamps: &[i64],
+    now: i64,
+) -> Result<Vec<LinkedSession>> {
+    let mut sessions = Vec::new();
+    let mut query = SessionQuery::new(symbol);
+    query.limit = 50;
+    if let Ok(page) = service.engine().search_sessions(&query, now) {
+        for hit in page.items {
+            if hit.state != State::Active {
+                continue;
+            }
+            let observed = session_observed_at(service, hit.id, hit.event_time.as_deref(), now);
+            if in_window(observed, stamps) || stamps.is_empty() {
+                sessions.push(LinkedSession {
+                    memory_id: hit.id,
+                    excerpt: hit.content.chars().take(160).collect(),
+                    observed_at: observed,
+                    match_kind: "heuristic".into(),
+                });
+            }
+        }
+    }
+    Ok(sessions)
+}
+
+fn heuristic_decisions(
+    service: &MemoraService,
+    symbol: &str,
+    stamps: &[i64],
+    now: i64,
+) -> Result<Vec<LinkedDecision>> {
+    let mut decisions = Vec::new();
+    for memory in service.search(Some(symbol), Some(State::Active), 20, now)? {
+        if memory.kind != Kind::Decision {
+            continue;
+        }
+        if in_window(memory.observed_at, stamps) || stamps.is_empty() {
+            decisions.push(LinkedDecision {
+                memory_id: memory.id,
+                content: memory.content,
+                match_kind: "heuristic".into(),
+            });
+        }
+    }
+    Ok(decisions)
+}
+
+fn heuristic_checkpoints(service: &MemoraService, symbol: &str) -> Result<Vec<LinkedCheckpoint>> {
+    let mut out = Vec::new();
+    if let Ok(views) = service.checkpoint_for_symbol(symbol) {
+        for view in views {
+            out.push(LinkedCheckpoint {
+                id: view.checkpoint.id,
+                intent: view.checkpoint.intent,
+                match_kind: "heuristic".into(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 fn session_observed_at(

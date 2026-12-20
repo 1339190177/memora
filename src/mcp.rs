@@ -17,6 +17,9 @@ use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
+mod feedback;
+mod guidance;
+mod hybrid;
 mod search;
 
 #[derive(Deserialize, JsonSchema)]
@@ -287,6 +290,33 @@ struct CheckpointCommitQuery {
 #[serde(deny_unknown_fields)]
 struct CheckpointPrQuery {
     number: i64,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CheckpointSymbolQuery {
+    symbol: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GraphTraverse {
+    kind: Option<String>,
+    key: Option<String>,
+    stable_id: Option<String>,
+    path: Option<String>,
+    name: Option<String>,
+    depth: Option<usize>,
+    #[serde(default)]
+    node_kinds: Vec<String>,
+    #[serde(default)]
+    edge_kinds: Vec<String>,
+    limit: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AnchoredQuery {
+    path: Option<String>,
+    stable_id: Option<String>,
+    symbol: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -676,6 +706,8 @@ fn context_input(request: ContextArg) -> ContextRequestInput {
 }
 
 struct ListedTool {
+    // Preloading puts a schema in tools/list but does not satisfy a delegated call.
+    discovered: bool,
     name: String,
     // One successful call adds a window of new discoveries, capped at two.
     // This bounds the influence of a previous task without recording arguments.
@@ -684,17 +716,26 @@ struct ListedTool {
 
 /// Connection-local visibility only. Calls never add tools or change permissions.
 struct ListedTools {
-    core: [&'static str; 4],
+    // Permanent entries are visible immediately. Only a full search result
+    // marks one as discovered for the separate delegated-call check.
+    permanent: std::collections::BTreeMap<String, bool>,
     recent: Vec<ListedTool>,
     limit: usize,
 }
 
 impl ListedTools {
     fn names(&self) -> impl Iterator<Item = &str> {
-        self.core
-            .iter()
-            .copied()
+        self.permanent
+            .keys()
+            .map(String::as_str)
             .chain(self.recent.iter().map(|t| t.name.as_str()))
+    }
+
+    fn discovered(&self, name: &str) -> bool {
+        self.permanent
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| self.recent.iter().any(|t| t.name == name && t.discovered))
     }
 
     fn used(&mut self, name: &str) {
@@ -717,14 +758,18 @@ impl ListedTools {
         let mut incoming = Vec::new();
         let mut added = 0;
         for name in page.rev() {
-            if self.core.contains(&name) {
+            if let Some(discovered) = self.permanent.get_mut(name) {
+                *discovered = true;
                 continue;
             }
             if let Some(i) = self.recent.iter().position(|t| t.name == name) {
-                incoming.push(self.recent.remove(i));
+                let mut tool = self.recent.remove(i);
+                tool.discovered = true;
+                incoming.push(tool);
             } else {
                 added += 1;
                 incoming.push(ListedTool {
+                    discovered: true,
                     name: name.to_owned(),
                     credit: 0,
                 });
@@ -769,6 +814,7 @@ struct Server {
     // Clients approve the outer tool only. Nested access requires a separate host grant.
     grants: std::collections::HashMap<String, ReadHandler>,
     search_index: OnceLock<search::Index>,
+    feedback: Option<Mutex<feedback::Feedback>>,
     // Direct calls use the filtered router. Delegated reads also require visibility.
     listed: Mutex<ListedTools>,
 }
@@ -796,6 +842,17 @@ fn read_handler(name: &str) -> Option<ReadHandler> {
 }
 
 impl Server {
+    fn outcome(&self, name: &str, success: bool) {
+        if let Some(feedback) = &self.feedback
+            && let Ok(mut f) = feedback.lock()
+        {
+            f.record(name, success);
+        }
+        if success && let Ok(mut listed) = self.listed.lock() {
+            listed.used(name);
+        }
+    }
+
     fn call<T: Serialize>(&self, f: impl FnOnce(&mut MemoraService) -> Result<T>) -> Reply {
         let mut service = self
             .service
@@ -837,17 +894,14 @@ impl Server {
                 .listed
                 .lock()
                 .map_err(|_| "tool list unavailable")?
-                .names()
-                .any(|n| n == name)
+                .discovered(&name)
             {
                 return Err("discover the tool with query on this connection first".into());
             }
             let args = p.arguments.ok_or("call requires an arguments object")?;
-            let result = handler(self, serde_json::Value::Object(args))?;
-            if let Ok(mut listed) = self.listed.lock() {
-                listed.used(&name);
-            }
-            return Ok(result);
+            let result = handler(self, serde_json::Value::Object(args));
+            self.outcome(&name, result.is_ok());
+            return result.map_err(|e| format!("{e}. {}", self.recovery(&name)));
         }
         if p.arguments.is_some() {
             return Err("arguments requires call".into());
@@ -859,7 +913,13 @@ impl Server {
         let index = self
             .search_index
             .get_or_init(|| search::Index::new(self.tool_router.list_all()));
-        let matches = index.search(query);
+        let mut matches = index.search(query);
+        if p.offset.unwrap_or_default() == 0
+            && let Some(feedback) = &self.feedback
+            && let Ok(mut f) = feedback.lock()
+        {
+            f.rerank(query, &mut matches);
+        }
         let names = matches.names;
         let offset = p.offset.unwrap_or_default().min(names.len());
         let end = (offset + matches.page_size).min(names.len());
@@ -1149,11 +1209,14 @@ impl Server {
     )]
     fn knowledge_build(&self) -> Reply {
         self.call(|db| {
-            if self.code.is_some() {
-                db.knowledge_build(now())
+            let report = if self.code.is_some() {
+                db.knowledge_build(now())?
             } else {
-                crate::knowledge::build(&db.knowledge()?, now())
-            }
+                let report = crate::knowledge::build(&db.knowledge()?, now())?;
+                db.graph_sync(now())?;
+                report
+            };
+            Ok(report)
         })
     }
 
@@ -1251,6 +1314,22 @@ impl Server {
         request.files = p.files;
         request.symbols = p.symbols;
         self.call(|db| db.context(&request, now()))
+    }
+
+    #[tool(
+        name = "memory.anchored",
+        description = "List approved memories and decisions anchored to a file path, stable_id, or symbol name."
+    )]
+    fn anchored(&self, Parameters(p): Parameters<AnchoredQuery>) -> Reply {
+        self.call(|db| {
+            db.anchored(
+                p.path.as_deref(),
+                p.stable_id.as_deref(),
+                p.symbol.as_deref(),
+                true,
+                now(),
+            )
+        })
     }
 
     #[tool(
@@ -1802,6 +1881,67 @@ impl Server {
     }
 
     #[tool(
+        name = "checkpoint.for_symbol",
+        description = "Find checkpoint graphs that changed a symbol name or stable_id."
+    )]
+    fn checkpoint_for_symbol(&self, Parameters(p): Parameters<CheckpointSymbolQuery>) -> Reply {
+        self.call(|db| {
+            Ok(db
+                .checkpoint_for_symbol(&p.symbol)?
+                .into_iter()
+                .map(crate::handoff::redact_mcp)
+                .collect::<Vec<_>>())
+        })
+    }
+
+    #[tool(
+        name = "graph.backfill",
+        description = "Rebuild persisted cross-domain nodes and edges from memory loci, checkpoints, knowledge, and code co-change."
+    )]
+    fn graph_backfill(&self) -> Reply {
+        self.call(|db| db.graph_sync(now()))
+    }
+
+    #[tool(
+        name = "graph.traverse",
+        description = "Walk the cross-domain graph from a typed node, stable_id, or path+name. Default depth 2, maximum 3."
+    )]
+    fn graph_traverse(&self, Parameters(p): Parameters<GraphTraverse>) -> Reply {
+        self.call(|db| {
+            db.graph_traverse(
+                &crate::runtime::TraverseRequest {
+                    kind: p.kind,
+                    key: p.key,
+                    stable_id: p.stable_id,
+                    path: p.path,
+                    name: p.name,
+                    depth: p.depth,
+                    node_kinds: p.node_kinds,
+                    edge_kinds: p.edge_kinds,
+                    limit: p.limit,
+                },
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "graph.anchored",
+        description = "Reverse-lookup approved memories and decisions anchored to a symbol or file through memory_locus and the cross-domain graph."
+    )]
+    fn graph_anchored(&self, Parameters(p): Parameters<AnchoredQuery>) -> Reply {
+        self.call(|db| {
+            db.anchored(
+                p.path.as_deref(),
+                p.stable_id.as_deref(),
+                p.symbol.as_deref(),
+                true,
+                now(),
+            )
+        })
+    }
+
+    #[tool(
         name = "checkpoint.record",
         description = "Record a proposed native checkpoint from intent, sessions, files, commits and pull requests. Review is required before confirmation."
     )]
@@ -1869,18 +2009,38 @@ impl ServerHandler for Server {
         use rmcp::handler::server::tool::ToolCallContext;
         use rmcp::model::CallToolResponse;
         let name = request.name.clone();
-        let response = self
+        // Delegated reads record their own outcomes only after authorization.
+        let delegated = (name == "tool.search")
+            .then(|| {
+                request
+                    .arguments
+                    .as_ref()?
+                    .get("call")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .flatten();
+        let mut response = self
             .tool_router
             .call(ToolCallContext::new(self, request, context))
-            .await?;
-        // Track completed calls only. Visibility bookkeeping must never turn
-        // a successful business action into a retryable error.
-        if let CallToolResponse::Complete(result) = &response
-            && !result.is_error.unwrap_or(false)
-            && name != "tool.search"
-            && let Ok(mut listed) = self.listed.lock()
-        {
-            listed.used(&name);
+            .await
+            .map_err(|mut error| {
+                if name != "tool.search" {
+                    if self.tool_router.get(&name).is_some() {
+                        self.outcome(&name, false);
+                    }
+                    error.message = format!("{}. {}", error.message, self.recovery(&name)).into();
+                }
+                error
+            })?;
+        if let CallToolResponse::Complete(result) = &mut response {
+            let success = !result.is_error.unwrap_or(false);
+            if name != "tool.search" {
+                self.outcome(&name, success);
+                self.guide(&name, result);
+            } else if success && let Some(target) = delegated {
+                self.guide(&target, result);
+            }
         }
         Ok(response)
     }
@@ -1928,8 +2088,7 @@ pub async fn serve_with_code(center: Center, actor: String, enable_code: bool) -
         actor,
         enable_code,
         None,
-        None,
-        vec![],
+        ToolOptions::default(),
     )
     .await
 }
@@ -1947,8 +2106,7 @@ pub async fn serve_with_code_and_session(
         actor,
         enable_code,
         session_id,
-        None,
-        vec![],
+        ToolOptions::default(),
     )
     .await
 }
@@ -1963,13 +2121,24 @@ pub async fn serve_with_options(
     tool_window: Option<usize>,
     grants: Vec<String>,
 ) -> Result<()> {
-    serve_async(service, actor, enable_code, session_id, tool_window, grants).await
+    serve_async(
+        service,
+        actor,
+        enable_code,
+        session_id,
+        ToolOptions {
+            tool_window,
+            grants,
+            ..Default::default()
+        },
+    )
+    .await
 }
 
 /// Serve MCP over stdio from a runtime [`MemoraService`].
 #[tokio::main]
 pub async fn serve_service(service: MemoraService, actor: String, enable_code: bool) -> Result<()> {
-    serve_async(service, actor, enable_code, None, None, vec![]).await
+    serve_async(service, actor, enable_code, None, ToolOptions::default()).await
 }
 
 /// Host-selected read grants for clients that cannot refresh their tool list.
@@ -1981,7 +2150,111 @@ pub async fn serve_with_tool_grants(
     session_id: Option<String>,
     grants: Vec<String>,
 ) -> Result<()> {
-    serve_async(service, actor, enable_code, session_id, None, grants).await
+    serve_async(
+        service,
+        actor,
+        enable_code,
+        session_id,
+        ToolOptions {
+            grants,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Per-connection discovery settings. Pinning never enables a disabled tool.
+#[derive(Default)]
+#[cfg_attr(feature = "mcp-cli", derive(clap::Args))]
+pub struct ToolOptions {
+    /// Limit recent discoveries beyond core and pinned tools (minimum 8).
+    #[cfg_attr(feature = "mcp-cli", arg(long))]
+    pub tool_window: Option<usize>,
+    /// Allow tool.search to invoke a supported read without separate approval. Repeat for more.
+    #[cfg_attr(
+        feature = "mcp-cli",
+        arg(long = "allow-tool-call", value_name = "NAME")
+    )]
+    pub grants: Vec<String>,
+    /// Keep an enabled tool visible outside the discovery window. Repeat for more.
+    #[cfg_attr(feature = "mcp-cli", arg(long = "pin-tool", value_name = "NAME"))]
+    pub pins: Vec<String>,
+    /// Pin a curated set of tools. Repeat for more groups.
+    #[cfg_attr(feature = "mcp-cli", arg(long = "tool-group", value_enum))]
+    pub groups: Vec<ToolGroup>,
+    /// Preload up to three tools using a short non-sensitive task hint (1..256 bytes).
+    #[cfg_attr(feature = "mcp-cli", arg(long = "tool-task", value_name = "HINT"))]
+    pub task: Option<String>,
+    /// Reduce schema overhead and omit delegated inputs when no reads are granted.
+    #[cfg_attr(feature = "mcp-cli", arg(long))]
+    pub compact_tools: bool,
+    /// Use call outcomes and repeated searches to rank ambiguous reads in this connection.
+    #[cfg_attr(feature = "mcp-cli", arg(long))]
+    pub tool_feedback: bool,
+    /// Blend BM25 with Memora embeddings on this loopback port. Sends tool metadata and search text.
+    #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "PORT"))]
+    pub tool_embedding_port: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "mcp-cli", derive(clap::ValueEnum))]
+pub enum ToolGroup {
+    /// Code analysis (requires --code).
+    Code,
+    /// Reviewed project memories and proposals.
+    Memory,
+    /// Portable session handoffs.
+    Session,
+    /// Domain graph queries.
+    Graph,
+}
+
+impl ToolGroup {
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Code => &[
+                "code.def",
+                "code.explain",
+                "code.neighbors",
+                "code.impact",
+                "code.history",
+            ],
+            Self::Memory => &[
+                "memory.search",
+                "memory.recall",
+                "memory.list",
+                "memory.explain",
+                "memory.store",
+                "memory.update",
+                "memory.supersede",
+                "memory.verify",
+            ],
+            Self::Session => &[
+                "session_handoff.list",
+                "session_handoff.get",
+                "session_handoff.create",
+                "session_handoff.resume",
+            ],
+            Self::Graph => &[
+                "knowledge.query",
+                "knowledge.inspect",
+                "knowledge.expand",
+                "knowledge.recall",
+            ],
+        }
+    }
+}
+
+/// Serve the configured catalog using the same route and grant checks as the default CLI.
+#[tokio::main]
+pub async fn serve_with_catalog(
+    service: MemoraService,
+    actor: String,
+    enable_code: bool,
+    session_id: Option<String>,
+    options: ToolOptions,
+) -> Result<()> {
+    serve_async(service, actor, enable_code, session_id, options).await
 }
 
 async fn serve_async(
@@ -1989,8 +2262,16 @@ async fn serve_async(
     actor: String,
     enable_code: bool,
     session_id: Option<String>,
-    tool_window: Option<usize>,
-    allowed: Vec<String>,
+    ToolOptions {
+        tool_window,
+        grants: allowed,
+        pins,
+        groups,
+        task,
+        compact_tools,
+        tool_feedback,
+        tool_embedding_port,
+    }: ToolOptions,
 ) -> Result<()> {
     let limit = tool_window.unwrap_or(usize::MAX);
     ensure!(
@@ -2012,6 +2293,11 @@ async fn serve_async(
             })?;
         grants.insert(name, handler);
     }
+    if compact_tools {
+        for route in tool_router.map.values_mut() {
+            guidance::compact(&mut route.attr, !grants.is_empty());
+        }
+    }
     let initial = if enable_code {
         ["code.search", "code.context", "code.read", "tool.search"]
     } else {
@@ -2022,11 +2308,58 @@ async fn serve_async(
             "tool.search",
         ]
     };
+    let mut permanent =
+        std::collections::BTreeMap::from(initial.map(|name| (name.to_owned(), false)));
+    for group in groups {
+        for &name in group.names() {
+            ensure!(
+                tool_router.get(name).is_some(),
+                "disabled --tool-group target: {name} (requires --code)"
+            );
+            permanent.insert(name.to_owned(), false);
+        }
+    }
+    for name in pins {
+        ensure!(
+            tool_router.get(&name).is_some(),
+            "disabled or unknown --pin-tool target: {name}"
+        );
+        permanent.insert(name, false);
+    }
+    let search_index = OnceLock::new();
+    if let Some(port) = tool_embedding_port {
+        ensure!(port != 0, "--tool-embedding-port must be nonzero");
+        search_index.get_or_init(|| search::Index::hybrid(tool_router.list_all(), port));
+    }
+    let mut recent = Vec::new();
+    if let Some(hint) = task {
+        let query = hint.trim();
+        ensure!(
+            (1..=256).contains(&query.len()),
+            "--tool-task requires 1..256 query bytes"
+        );
+        let index = search_index.get_or_init(|| search::Index::new(tool_router.list_all()));
+        for name in index
+            .search(query)
+            .names
+            .into_iter()
+            .take(search::SHORTLIST)
+            .rev()
+        {
+            if !permanent.contains_key(name) {
+                recent.push(ListedTool {
+                    name: name.to_owned(),
+                    credit: 0,
+                    discovered: false,
+                });
+            }
+        }
+    }
     let server = Server {
         grants,
         listed: Mutex::new(ListedTools {
-            core: initial,
-            recent: Default::default(),
+            permanent,
+            recent,
             limit,
         }),
         service: Mutex::new(service),
@@ -2035,7 +2368,8 @@ async fn serve_async(
         actor,
         session_id,
         tool_router,
-        search_index: OnceLock::new(),
+        search_index,
+        feedback: tool_feedback.then(Mutex::default),
     };
     server
         .serve(rmcp::transport::stdio())
@@ -2052,7 +2386,9 @@ mod tests {
     #[test]
     fn discovery_refreshes_recency_without_changing_the_list() {
         let mut listed = ListedTools {
-            core: ["a", "b", "c", "tool.search"],
+            permanent: ["a", "b", "c", "tool.search"]
+                .map(|name| (name.to_owned(), false))
+                .into(),
             recent: Default::default(),
             limit: 3,
         };
@@ -2073,7 +2409,9 @@ mod tests {
     #[test]
     fn successful_use_expires_and_never_displaces_the_returned_page() {
         let mut listed = ListedTools {
-            core: ["a", "b", "c", "tool.search"],
+            permanent: ["a", "b", "c", "tool.search"]
+                .map(|name| (name.to_owned(), false))
+                .into(),
             recent: Default::default(),
             limit: 2,
         };
@@ -2102,7 +2440,9 @@ mod tests {
     #[test]
     fn related_use_breaks_a_tie_before_recency() {
         let mut listed = ListedTools {
-            core: ["a", "b", "c", "tool.search"],
+            permanent: ["a", "b", "c", "tool.search"]
+                .map(|name| (name.to_owned(), false))
+                .into(),
             recent: Default::default(),
             limit: 2,
         };

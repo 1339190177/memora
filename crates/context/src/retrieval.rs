@@ -130,6 +130,7 @@ pub struct Signals {
     pub overlap: usize,
     pub file: bool,
     pub symbol: bool,
+    pub locus: bool,
     pub similarity: Option<f32>,
 }
 
@@ -154,6 +155,48 @@ fn anchors(text: &str, request: &crate::ContextRequest) -> (bool, bool) {
             .any(|word| !word.is_empty() && request.symbols.iter().any(|s| s == word));
     }
     (file, symbol)
+}
+
+fn locus_hit(
+    db: &Connection,
+    memory_id: i64,
+    request: &crate::ContextRequest,
+) -> Result<(bool, bool)> {
+    if request.files.is_empty() && request.symbols.is_empty() {
+        return Ok((false, false));
+    }
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_locus')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok((false, false));
+    }
+    let mut stmt = db.prepare(
+        "SELECT path, stable_id, symbol_name FROM memory_locus WHERE memory_id=? ORDER BY path",
+    )?;
+    let rows = stmt.query_map([memory_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut file = false;
+    let mut symbol = false;
+    for row in rows {
+        let (path, stable_id, symbol_name) = row?;
+        file |= request
+            .files
+            .iter()
+            .any(|hint| !hint.is_empty() && hint.trim_start_matches("./") == path);
+        symbol |= request
+            .symbols
+            .iter()
+            .any(|hint| !hint.is_empty() && (hint == &symbol_name || hint == &stable_id));
+    }
+    Ok((file, symbol))
 }
 
 pub(crate) struct Ranked {
@@ -219,8 +262,11 @@ pub(crate) fn blend(
         let overlap = keys.intersection(&text).count();
         let cosine = scores.get(&m.id).copied().unwrap_or_default();
         let (file, symbol) = anchors(&m.content, request);
+        let (locus_file, locus_symbol) = locus_hit(db, m.id, request)?;
+        let locus = locus_file || locus_symbol;
         if !file
             && !symbol
+            && !locus
             && !top.protected.contains(&m.id)
             && cosine < MIN_SIMILARITY
             && lexical.is_none()
@@ -237,6 +283,8 @@ pub(crate) fn blend(
         let score = dense
             + i32::from(file) * 2200
             + i32::from(symbol) * 1500
+            + i32::from(locus_file) * 2400
+            + i32::from(locus_symbol) * 1800
             + lexical.map_or(0, |i| 1000 + 500 / (1 + *i as i32))
             + 250 * overlap.min(6) as i32
             + feedback * 300;
@@ -246,8 +294,9 @@ pub(crate) fn blend(
                 signals: Signals {
                     lexical_rank: lexical.map(|n| n + 1),
                     overlap,
-                    file,
-                    symbol,
+                    file: file || locus_file,
+                    symbol: symbol || locus_symbol,
+                    locus,
                     similarity: scores.get(&m.id).copied(),
                 },
                 memory: m,

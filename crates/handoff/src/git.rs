@@ -72,6 +72,78 @@ pub fn fetch_refs(repo: &Path, remote: &str, token: Option<&str>) -> Result<Vec<
     list_local_tokens(repo)
 }
 
+pub(crate) fn fetch_entire_checkpoint_refs(repo: &Path, remote: &str) -> Result<tempfile::TempDir> {
+    let url = checkpoint_remote_url(repo, remote, false)?;
+    let temporary = temporary_checkpoint_repo(repo)?;
+
+    let fetch = git(repo)
+        .arg("--git-dir")
+        .arg(temporary.path())
+        .arg("--config-env=remote.memora-entire-import.url=MEMORA_ENTIRE_REMOTE_SOURCE")
+        .env("MEMORA_ENTIRE_REMOTE_SOURCE", &url)
+        .args([
+            "fetch",
+            "--depth=1",
+            "--atomic",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--refmap=",
+            "--",
+            "memora-entire-import",
+            "+refs/entire/checkpoints/*:refs/entire/checkpoints/*",
+            "+refs/heads/entire/checkpoints/*:refs/heads/entire/checkpoints/*",
+        ])
+        .output()
+        .context("fetch Entire checkpoints")?;
+    ensure!(
+        fetch.status.success(),
+        "fetch Entire checkpoints from remote {remote:?} failed with {}",
+        fetch.status
+    );
+    Ok(temporary)
+}
+
+pub(crate) fn checkpoint_remote_url(repo: &Path, remote: &str, push: bool) -> Result<String> {
+    validate_remote(remote)?;
+    ensure!(
+        is_work_tree(repo),
+        "checkpoint transport requires a Git working tree"
+    );
+    let mut command = git(repo);
+    command.args(["remote", "get-url"]);
+    if push {
+        command.arg("--push");
+    }
+    let configured = command
+        .args(["--", remote])
+        .output()
+        .context("resolve checkpoint remote")?;
+    ensure!(configured.status.success(), "unknown Git remote {remote:?}");
+    let url = String::from_utf8(configured.stdout)?
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+    ensure!(!url.is_empty(), "Git remote {remote:?} has no URL");
+    Ok(url)
+}
+
+pub(crate) fn temporary_checkpoint_repo(repo: &Path) -> Result<tempfile::TempDir> {
+    let object_format =
+        String::from_utf8(git_stdout(repo, &["rev-parse", "--show-object-format"])?)?;
+    let object_option = format!("--object-format={}", object_format.trim());
+    let temporary = tempfile::tempdir()?;
+    let init = git(repo)
+        .args(["init", "--bare", "--quiet", &object_option])
+        .arg(temporary.path())
+        .output()
+        .context("initialize temporary checkpoint repository")?;
+    ensure!(
+        init.status.success(),
+        "initialize temporary checkpoint repository failed"
+    );
+    Ok(temporary)
+}
+
 fn validate_remote(remote: &str) -> Result<()> {
     validate::text(remote, "git remote", 128, true)?;
     ensure!(
@@ -145,7 +217,7 @@ pub(crate) fn git_stdout(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-fn git_stdin(repo: &Path, args: &[&str], stdin: &[u8]) -> Result<String> {
+pub(crate) fn git_stdin(repo: &Path, args: &[&str], stdin: &[u8]) -> Result<String> {
     let mut child = git(repo)
         .args(args)
         .stdin(Stdio::piped())
