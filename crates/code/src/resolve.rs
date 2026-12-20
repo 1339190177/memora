@@ -116,6 +116,14 @@ fn normalize(base: &Path, relative: &str) -> Option<PathBuf> {
     Some(buf)
 }
 
+pub(crate) fn dart_import(path: &Path, uri: &str) -> Option<PathBuf> {
+    if uri.is_empty() || uri.contains([':', '?', '#', '%', '\\']) {
+        return None;
+    }
+    let target = normalize(path.parent()?, uri)?;
+    (crate::lang::Family::of(&target) == Some(crate::lang::Family::Dart)).then_some(target)
+}
+
 fn one(files: &Files, paths: impl IntoIterator<Item = PathBuf>) -> Option<i64> {
     let mut matches = paths.into_iter().filter_map(|p| files.get(&p));
     let first = *matches.next()?;
@@ -533,6 +541,8 @@ fn binding(
         "go" => go_package(files, path, module, &crates.go_modules)?,
         "java" => java_type(files, module, name, "java")?,
         "cs" | "php" | "swift" | "scala" | "sc" => return None,
+        "dart" if name != "?" => *files.get(&dart_import(path, module)?)?,
+        "dart" => return None,
         "kt" | "kts" => java_type(files, module, name, "kt")?,
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => {
             include_file(files, path, module, name == "system")?

@@ -2009,3 +2009,183 @@ class Ledger {
     }
     Ok(())
 }
+
+#[test]
+fn dart_links_calls_and_constructors_through_library_imports() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+
+    let model_path = "lib/model/ledger.dart";
+    let app_path = "lib/app.dart";
+    let duplicate_path = "lib/other/ledger.dart";
+    let (tmp, db) = project(&[
+        (
+            model_path,
+            r#"class Ledger {
+  int total = 0;
+  Ledger();
+  Ledger.seeded();
+  int add(int amount) => total + amount;
+  int throughThis(int amount) => this.add(amount);
+  int _private() => total;
+  static Ledger factory() => Ledger();
+}
+class Hidden {}
+int top() => 1;
+int localDouble(int amount) {
+  final ledger = Ledger();
+  return ledger.add(amount) * 2;
+}
+"#,
+        ),
+        (
+            app_path,
+            r#"import 'model/ledger.dart' as book show Ledger, top;
+import 'other/ledger.dart' hide Hidden;
+
+int constructorCall() {
+  final ledger = book.Ledger.seeded();
+  return ledger.add(1);
+}
+int constOrNew() => (new book.Ledger.seeded()).add(2);
+int delegated({required book.Ledger? ledger}) => ledger?.add(3) ?? 0;
+book.Ledger passthrough(book.Ledger ledger) => ledger;
+int importedFunction() => book.top();
+int unprefixed() => Ledger().add(4);
+int shadowed(dynamic Function() Ledger) {
+  final ledger = Ledger();
+  return ledger.add(5);
+}
+int staticFactory() {
+  final ledger = book.Ledger.factory();
+  return ledger.add(7);
+}
+int privacy(book.Ledger ledger) => ledger._private();
+Object hidden() => Hidden();
+Object omitted() => book.Hidden();
+"#,
+        ),
+        (
+            duplicate_path,
+            r#"class Ledger {
+  int add(int amount) => -amount;
+}
+class Hidden {}
+"#,
+        ),
+        (
+            "lib/unrelated/ledger.dart",
+            "class Ledger { int add(int amount) => amount; }",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let symbol = |path, kind, name| format!("compound-v1:{path}:{kind}:{name}");
+    let model = |kind, name| symbol(model_path, kind, name);
+    let app = |name| symbol(app_path, "function", name);
+    let ledger = model("type", "Ledger");
+    let add = model("function", "Ledger::add");
+    let constructor = model("constructor", "Ledger::seeded");
+    let other_add = symbol(duplicate_path, "function", "Ledger::add");
+    let total = model("field", "Ledger::total");
+    assert!(
+        CodeIndex::capabilities()
+            .semantic_languages
+            .iter()
+            .any(|name| name == "dart")
+    );
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<serde_json::Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            let edge = |kind: &str, from: &str, to: &str| {
+                rows.iter()
+                    .any(|row| row["type"] == kind && row["from_id"] == from && row["to_id"] == to)
+            };
+            for id in [&ledger, &add, &constructor, &total, &app("constructorCall")] {
+                assert!(
+                    rows.iter()
+                        .any(|row| row["id"] == id.as_str() && row["language"] == "dart"),
+                    "{profile:?} missing {id}"
+                );
+            }
+            assert!(edge("CONTAINS", &ledger, &add));
+            assert!(edge("CONTAINS", &ledger, &constructor));
+            assert!(edge("CONTAINS", &ledger, &total));
+            for (kind, from, to) in [
+                (
+                    "IMPORTS",
+                    format!("file:{app_path}"),
+                    format!("file:{model_path}"),
+                ),
+                (
+                    "CONSTRUCTS",
+                    model("function", "localDouble"),
+                    ledger.clone(),
+                ),
+                ("CALLS", model("function", "localDouble"), add.clone()),
+                (
+                    "CALLS",
+                    model("function", "Ledger::throughThis"),
+                    add.clone(),
+                ),
+                ("CONSTRUCTS", app("constructorCall"), ledger.clone()),
+                ("CALLS", app("constructorCall"), add.clone()),
+                ("CONSTRUCTS", app("constOrNew"), ledger.clone()),
+                ("CALLS", app("constOrNew"), add.clone()),
+                ("CALLS", app("delegated"), add.clone()),
+                ("CALLS", app("importedFunction"), model("function", "top")),
+                ("CALLS", app("unprefixed"), other_add.clone()),
+                (
+                    "CALLS",
+                    app("staticFactory"),
+                    model("function", "Ledger::factory"),
+                ),
+            ] {
+                assert_eq!(
+                    edge(kind, &from, &to),
+                    profile != SyntaxOnly,
+                    "{profile:?} {kind} {from} -> {to}"
+                );
+            }
+            assert_eq!(
+                edge("PARAM_TYPE", &app("passthrough"), &ledger),
+                profile == Full
+            );
+            assert_eq!(
+                edge("RETURNS_TYPE", &app("passthrough"), &ledger),
+                profile == Full
+            );
+            assert!(!edge("CALLS", &app("constructorCall"), &other_add));
+            assert!(!edge("CALLS", &app("shadowed"), &other_add));
+            assert!(!edge("CALLS", &app("staticFactory"), &add));
+            assert!(!edge("CONSTRUCTS", &app("staticFactory"), &ledger));
+            assert!(
+                !rows.iter().any(
+                    |row| row["type"] == "CONSTRUCTS" && row["from_id"] == app("staticFactory")
+                )
+            );
+            assert!(!edge(
+                "CALLS",
+                &app("privacy"),
+                &model("function", "Ledger::_private")
+            ));
+            assert!(!edge(
+                "CONSTRUCTS",
+                &app("hidden"),
+                &symbol(duplicate_path, "type", "Hidden")
+            ));
+            assert!(!edge(
+                "CONSTRUCTS",
+                &app("omitted"),
+                &model("type", "Hidden")
+            ));
+        }
+    }
+    Ok(())
+}

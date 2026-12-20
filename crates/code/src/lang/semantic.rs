@@ -102,7 +102,7 @@ fn walk_type_names(node: Node, src: &str, out: &mut Vec<(String, usize)>) {
 }
 
 fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) {
-    if matches!(family, Family::CSharp | Family::Scala) {
+    if matches!(family, Family::CSharp | Family::Scala | Family::Dart) {
         let (key, relation) = match (family, node.kind()) {
             (Family::CSharp, "method_declaration") => ("returns", TypeRelation::Return),
             (Family::CSharp, "local_function_statement") => ("type", TypeRelation::Return),
@@ -116,10 +116,23 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
             (Family::Scala, "function_definition" | "function_declaration") => {
                 ("return_type", TypeRelation::Return)
             }
+            (Family::Dart, "function_signature" | "getter_signature" | "setter_signature") => {
+                ("return_type", TypeRelation::Return)
+            }
+            (Family::Dart, "formal_parameter") => ("type", TypeRelation::Parameter),
             _ => return,
         };
-        if let Some(site) = node.child_by_field_name(key).and_then(|ty| match family {
+        let ty = node.child_by_field_name(key).or_else(|| {
+            (family == Family::Dart && key == "type")
+                .then(|| {
+                    node.named_children(&mut node.walk())
+                        .find(|item| item.kind() == "type")
+                })
+                .flatten()
+        });
+        if let Some(site) = ty.and_then(|ty| match family {
             Family::Scala => super::scala::type_site(ty, src),
+            Family::Dart => super::dart::type_site(ty, src),
             _ => super::csharp::type_site(ty, src),
         }) && let Some(index) = owner_at(symbols, line(node))
         {
@@ -194,7 +207,8 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Ruby
         | Family::Lua
         | Family::Swift
-        | Family::Scala => false,
+        | Family::Scala
+        | Family::Dart => false,
     };
     if !interesting {
         return;

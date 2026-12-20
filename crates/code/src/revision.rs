@@ -438,7 +438,11 @@ impl RevisionGraph {
                     } else {
                         (
                             format!("unresolved:{}", site.name),
-                            "unresolved".into(),
+                            site.inference
+                                .as_deref()
+                                .filter(|inference| *inference == graph::CONSTRUCTOR_CANDIDATE)
+                                .unwrap_or("unresolved")
+                                .into(),
                             0.0,
                             Provenance::Ambiguous,
                         )
@@ -770,7 +774,8 @@ impl RevisionGraph {
             }
         }
         self.relations.retain(|relation| {
-            relation.kind != "CALLS" || !relation.to_id.starts_with("unresolved:")
+            !relation.to_id.starts_with("unresolved:")
+                || relation.kind != "CALLS" && relation.resolution != graph::CONSTRUCTOR_CANDIDATE
         });
         let mut imports = db.prepare(
             "SELECT f.path,i.line,t.path FROM code_import i

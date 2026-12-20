@@ -182,6 +182,11 @@ impl<'a> Index<'a> {
             hcl_targets: crate::resources::hcl::Targets::default(),
             local_resources: HashMap::new(),
         };
+        for (path, unit) in &graph.parsed {
+            for item in &unit.imports {
+                index.lexical.add_import(Path::new(path), item);
+            }
+        }
         for symbol in &graph.symbols {
             let file = index.file_ids[Path::new(&symbol.path)];
             index.callers.insert(&symbol.id, symbol);
