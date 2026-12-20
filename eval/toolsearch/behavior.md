@@ -13,7 +13,7 @@ One complete candidate report (Ollama 6) had 126 words. Also enforcing the limit
 
 ### Where the improvement came from
 
-- On blind tasks, requested source anchors were present in 15/16 baseline and 16/16 candidate reports. The anchor check requires the correct symbol and every nontrivial source coordinate from the held-out function, ignoring blank lines, comments and delimiters. Correct explanations rose from 6 to 12. Restricting to the 15 pairs with both sets of anchors gives **6 → 11**. All six remaining misses had the necessary source.
+- On blind tasks, requested source anchors were present in 15/16 baseline and 16/16 candidate reports. The anchor check requires the correct symbol and every nontrivial source coordinate from the held-out function, ignoring blank lines, comments and delimiters. Correct explanations rose from 6 to 12. Restricting to the 15 pairs with both sets of anchors gives **6 → 11**. All four remaining misses had the necessary source.
 - llama.cpp gained 6, 13, 16, 24, 33, 41 and 45 on previous tasks, losing 14, 26, 32, 43 and 47. On blind tasks it gained 49, 50, 52, 54, 55 and 56 and retained 51. The other blind task, 53, failed in both arms.
 - Ollama gained 13, 24, 31, 32 and 41 on previous tasks and lost 23 and 47. On blind tasks it gained 50 and lost 55. It still missed the scan on 49 and the compound condition on 53.
 - Across 112 candidate turns, 67 projected complete source. All 67 began with the same MCP arguments as their respective baselines. The other 45 had unchanged content grades. On 25 projected Ollama turns more calls from the same model batch followed the source. Those scored 16 → 19, including all three Ollama losses. The eight Ollama turns with source last scored 8 → 8. These groups differ in question mix. This observation motivates a separate test of how to present multiple responses together.
@@ -33,7 +33,7 @@ The merged baseline includes #119. The historical #124 experiment used an earlie
 - **Correct code, wrong inference.** On 14 llama.cpp saw the two alternatives for emptiness but denied the full-retain case. On 49 it initially interpreted a scan across positions as a prefix check. The continuous view fixed 49 for llama.cpp, while Ollama still missed the loop. Neither model handled the combined threshold on 53. Comments about percentages are only approximations of the expression.
 - **Wrong thing explained.** On 19 and 20 llama.cpp emitted JSON resembling another tool call despite having the relevant source. Both still failed. On 24 both candidates correctly named the assigned field rather than confusing it with the enclosing method. On 13 both identified the resulting selection.
 - **Competing evidence in one batch.** On 23 Ollama's output switched from a correct delegation with extraneous material to a false relationship between same-name methods. The selected method body was followed by separate reader and writer results. On 55 an additional result for the serializer contained an exception handler. Ollama incorrectly inferred that absence of a configuration method always raises that exception. Presence of other evidence is observable, but causality needs an isolated batch experiment.
-- **Report loss.** On 45 llama.cpp's answer about a slice was previously lost along with a path. The new report keeps the return clause. The inline attribution filter is heuristic. It can leave awkward wording. Use the retained raw answer and original rendering when reviewing scores.
+- **Report loss.** On 45 the previous renderer dropped the return clause from the candidate generation along with a path. The baseline generation only described tool use. The new report keeps the return clause. The inline attribution filter is heuristic. It can leave awkward wording. Use the retained raw answer and original rendering when reviewing scores.
 - **Other gaps.** Implicit questions without a unique source, incomplete bodies, and graph-only queries retain the previous strategy. For example, the two-hop questions can still lack a second hop. This experiment does not repair missing retrieval.
 
 ### Manual decisions
@@ -78,3 +78,22 @@ for mode in "" "--source-view"; do
 done
 python3 -B -m unittest discover -s eval/toolsearch
 ```
+
+## Review audit
+
+We compared saved model inputs, raw answers, rendered explanations and cited statements. This was a second reading by the same reviewer, with prior results known. The new questions were held out during development. Grading was not independently blinded.
+
+Of 224 turns, 223 produced answers. The citation reviewer recorded zero edits and its text matched every raw answer. The renderer uses the raw answer directly. It can still omit sentences or change their subject when removing attributions. There is no model rewrite after generation.
+
+| Question and backend | Evidence and raw answer | Effect on the report grade |
+|---|---|---|
+| 14 llama.cpp | A full retain satisfies the second alternative of the OR. The candidate explicitly denied this. | Incorrect before and after rendering. |
+| 23 Ollama | The source returns setStrictness(Strictness.LENIENT). The candidate named the reader and writer as targets. | Incorrect even with a correct citation. The baseline names the right target amid unrelated examples. |
+| 47 both | With options set the function calls errorExit. The only explicit return is nil. Both baseline answers incorrectly said it returns an error, then explained the actual branch. | Rendering removed the false opening from both baselines. Penalizing those two raw claims alone lowers previous-task baseline scores from 63 to 61. The candidates conflate return with exit or support with enablement. |
+| 45 llama.cpp | The candidate described a slice, with a path in the same sentence. | Re-rendering that same generation with the previous filter drops the outcome. This gain involves both generation and rendering. |
+| 49 Ollama | The loop checks successive suffixes. The candidate tests only the initial prefix. | Missing iteration in both raw and rendered answers. |
+| 53 both | A half-full guard gates a shifted spill threshold or an 80% load check. | Neither candidate accurately explains the nested test. |
+| 55 Ollama | The candidate correctly describes both local branches, then asserts a guaranteed exception in the serializer. The extra source shows a handler. | Rendering drops the callee subject and worsens attribution. The unsupported claim already exists in the raw answer. Crediting only the local branches would add one candidate pass. |
+| 56 Ollama | The candidate correctly identifies tracking, then asserts it is necessary for export. The file path alone cannot prove necessity. | The primary score credits the local operation. Rejecting this extra rationale lowers the candidate to 11/16. |
+
+These are individual sensitivity checks, not a new aggregate rubric. All four blind misses have the required citations, and none is a length failure. On previous tasks enforcing the word limit also removes one candidate pass on 6 (Ollama). The TSV records content grades separately from word counts. A future evaluation should score raw behavioral claims separately from the user-visible report and have an independent reviewer adjudicate unsupported context.
