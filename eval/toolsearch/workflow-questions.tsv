@@ -1,0 +1,33 @@
+target	query	anchor	fixture_key
+memory.search	Find the approved memory about cache retention. How many hours?	37 hours	cache
+memory.search	在项目记忆中搜索 cache，缓存保留多久？	37 hours	cache
+memory.search	Which queue is named in the memory containing domestic parcels?	Amber	domestic
+memory.search	在生效记忆里查找 retry，最多几次？	4 times	retry
+memory.list	List the approved project memories and give their count.	3	count
+memory.list	列出已审核通过的项目记忆，哪一条的主题是 cache？	37 hours	-
+memory.recall	Recall project decisions before editing parcel retry behavior. What retry limit applies?	4 times	retry
+memory.recall	修改 parcel 路由前召回项目决策，国内包裹应走哪个队列？	Amber	domestic
+knowledge.query	Search domain knowledge for cache. What retention value is approved?	37 hours	cache
+knowledge.query	在领域知识里查询 parcel，重试上限是多少？	4 times	parcel
+knowledge.recall	Gather approved domain context for parcel delivery. Which queue and retry limit are recorded?	Amber|4 times	parcels|retry
+knowledge.recall	整理 cache 的领域上下文，保留时长是多少？	37 hours	cache
+knowledge.inspect	Search domain knowledge for cache then inspect the matching node. What is its source?	memory:2	cache
+knowledge.inspect	先查询 parcel 领域知识然后查看重试决策节点的来源。	memory:3	parcel
+knowledge.query	Which approved domain decision contains Amber? Give its source ID.	memory:1	Amber
+knowledge.query	在领域知识里搜索 retry，返回相应节点的审核状态。	approved	retry
+checkpoint.list	List recent checkpoints. Give the last intent and review status.	amber|proposed	-
+checkpoint.list	列出最新的检查点，审核状态是什么？	proposed	-
+checkpoint.show	List project checkpoints then show the latest one. Which file did it touch?	src/parcel.rs	-
+checkpoint.show	先列出检查点然后查看最近一条检查点的详情，给出会话 ID。	demo-session	-
+checkpoint.list	Which source created the most recent checkpoint?	native	-
+checkpoint.show	Find the recent checkpoint then show its changed file and source session.	src/parcel.rs|demo-session	-
+session_handoff.list	List open session handoffs. What is the objective?	parcel checkout	-
+session_handoff.list	列出未结束的会话交接，待办步骤在哪个城市执行？	Delft	-
+session_handoff.get	List session handoffs then inspect the first handoff. What source runtime is recorded?	cursor-cloud	-
+session_handoff.get	先列出会话交接然后查看第一条会话交接的变更文件。	src/parcel.rs	-
+session_handoff.list	Which agent left the latest open session handoff?	cursor	-
+session_handoff.get	Get session handoff number 1. What canary is pending?	Delft	1
+handoff.list	List work item handoffs. Which stage is the latest transfer at?	prepared	-
+handoff.list	列出工单交接，接收者角色是什么？	implementer	-
+handoff.get	List work item handoffs then inspect the latest work item. What clearance is required for the barcode?	5 mm	-
+handoff.get	先列出工单交接然后查询该工单详情，给出工单标题。	shipping labels	-

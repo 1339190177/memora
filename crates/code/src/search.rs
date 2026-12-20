@@ -105,6 +105,69 @@ pub struct Results {
     pub(super) ranked_symbols: Vec<i64>,
 }
 
+impl Results {
+    /// Complete short leading functions from verified source when chunking
+    /// split a guard or return from the matching passage. Keep long bodies bounded.
+    pub fn complete_functions(&mut self) -> Result<()> {
+        for hit in self.hits.iter_mut().take(3) {
+            let loc = &hit.location;
+            if loc.kind != "function"
+                || loc.start == 0
+                || loc.end < loc.start
+                || loc.end - loc.start >= 48
+                || (hit.snippet_start == loc.start && hit.snippet_end == loc.end)
+            {
+                continue;
+            }
+            let Some(Some(hash)) = self.checked.get(&loc.path) else {
+                continue;
+            };
+            let Some(src) = read(Path::new(&self.project), &loc.path)? else {
+                continue;
+            };
+            if digest(&src) != *hash {
+                continue;
+            }
+            let body = src
+                .lines()
+                .skip(loc.start - 1)
+                .take(loc.end - loc.start + 1)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if body.len() <= 2048
+                && !body.lines().any(memora_storage::sensitive)
+                && !memora_storage::sensitive(&body)
+            {
+                hit.snippet = body;
+                hit.snippet_start = loc.start;
+                hit.snippet_end = loc.end;
+                hit.opening_lines.clear();
+            }
+        }
+        Ok(())
+    }
+
+    /// Prefer source over generated copies in interactive code retrieval.
+    /// Preserve a generated-only match, explicit paths and requests for bundles.
+    pub fn prefer_source(&mut self, query: &str) -> usize {
+        let preference = source::SourcePreference::new(query);
+        let artifact = |h: &Hit| {
+            preference.deprioritize(&h.location.path) && !query.contains(&h.location.path)
+        };
+        let names = self
+            .hits
+            .iter()
+            .filter(|h| !artifact(h))
+            .map(|h| (h.location.name.clone(), h.location.kind.clone()))
+            .collect::<BTreeSet<_>>();
+        let duplicate = |h: &Hit| {
+            artifact(h) && names.contains(&(h.location.name.clone(), h.location.kind.clone()))
+        };
+        self.hits.sort_by_key(duplicate);
+        self.hits.iter().rev().take_while(|h| duplicate(h)).count()
+    }
+}
+
 /// A reference found in a local message, not proof the code is unchanged since that message.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Reference {
@@ -678,7 +741,14 @@ impl CodeIndex<'_> {
                 "SELECT s.id FROM code_symbol s CROSS JOIN code_file f ON s.file=f.id
              WHERE f.project=?1 AND (s.name=?2 OR s.qualified=?2)",
             )?;
-            for id in exact.query_map(params![self.project, task], |r| r.get::<_, i64>(0))? {
+            // A leading qualified method stays precise when followed by prose.
+            // Keep the full question for passage selection and lexical recall.
+            let symbol = task
+                .split_whitespace()
+                .next()
+                .filter(|word| word.contains("::") && word.split("::").all(literal::identifier))
+                .unwrap_or(task);
+            for id in exact.query_map(params![self.project, symbol], |r| r.get::<_, i64>(0))? {
                 scores.entry(id?).or_default().exact = true;
             }
             timer.lap("search.exact", scores.len());

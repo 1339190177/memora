@@ -243,6 +243,31 @@ fn independent_rebuild_matches_linked_search_order() -> Result<()> {
 }
 
 #[test]
+fn qualified_method_with_trailing_prose_keeps_its_definition() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("lib.rs"),
+        "struct Patch;\nimpl Patch {\n    fn apply(&self) -> bool { false }\n}\n",
+    )?;
+    fs::write(
+        root.join("other.rs"),
+        "struct Document;\nimpl Document {\n    fn apply(&self) { document_length(); }\n}\n",
+    )?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    for query in ["Patch::apply document length", "Patch::apply 文档长度"] {
+        let result = index.search(query, 1, false, &[])?;
+        assert_eq!(result.hits[0].location.name, "Patch::apply");
+        assert!(result.hits[0].snippet.contains("false"));
+    }
+    Ok(())
+}
+
+#[test]
 fn same_symbol_prefers_source_unless_a_bundle_is_named() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;

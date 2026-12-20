@@ -232,7 +232,9 @@ impl NavigationSession {
         index.trace_ranks = !o.inspect.is_empty();
         let allowed = visible(index.project)?;
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
-            Some(index.search(q, o.limit.max(12), o.semantic, &[])?)
+            let mut results = index.search(q, o.limit.max(12), o.semantic, &[])?;
+            results.prefer_source(q);
+            Some(results)
         } else {
             None
         };

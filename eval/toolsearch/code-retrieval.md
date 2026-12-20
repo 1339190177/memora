@@ -40,3 +40,34 @@ Count stdio `tools/call` requests, including server errors marked with `!`. Excl
 
 9. 只用绑定仓库的 Memora MCP，禁止使用终端、文件系统、网页、其他服务或代理。最多调用 8 次。我要改 Axios 的 lib/helpers/combineURLs.js，怕漏改上游。按当前工作区索引往回追两层，排除打包产物。逐条列出谁调谁、相对路径、调用行号和图里记录的解析方式。
 10. 只用绑定仓库的 Memora MCP，禁止使用终端、文件系统、网页、其他服务或代理。最多调用 8 次。准备重构 Axios 的 lib/core/buildFullPath.js，想确认当前索引里 buildFullPath 直接依赖哪些函数。请给出每个调用的目标文件、调用行号、解析置信度，忽略 dist 下的副本。
+
+## Grok efficiency after #117
+
+The [paired results](grok-efficiency.tsv) compare bdfae49 with the candidate before the final qualified-name fix. Tasks 1–10 use the prompts above. Tasks 11–16 use [six additional questions](code-fresh.tsv) with [existing grading anchors](grounding.md). These are regression tests on public snapshots. Each build ran each prompt once through the same Grok CLI setup described above, up to four processes concurrently, alternating launch order. Each turn had a separate database copy, MCP server and empty workspace. No stop hint was added to the prompt.
+
+| Metric | bdfae49 | Candidate |
+|---|---:|---:|
+| Required behavior and line anchors | 14/16 | 14/16 |
+| MCP calls | 80 | 56 |
+| MCP errors | 0 | 0 |
+| Result text in UTF-8 bytes | 577,012 | 363,672 |
+| Median CLI wall time including startup | 38.14 s | 32.26 s |
+| Sum of timed MCP requests | 20.46 s | 3.06 s |
+
+The wall time includes model and service variability. Summed MCP time includes changes in both call count and query mix. The proxy timed requests from forwarding to receiving a response. Calls exclude CLI schema lookup. Both upstream tasks (7 and 9) took seven requests each on main and two each on the candidate, with discovery followed by a single impact call. Tasks 3, 8, 12 and 13 used more calls on the candidate.
+
+Manual grading counts a requested line if it is named or is an endpoint of a cited range. A range that merely contains the line fails. We grade required facts separately from verbosity and optional commentary. Both arms gave the correct regex for task 12, though they also looked for a unit test. Main lost 13 and 14 by citing ranges starting at the annotation instead of the declaration. The candidate recovered 13, missed 14 and said the wrong-length change set was refused on 6 without giving the false return. An earlier exploratory run also missed the exact addition line on 4.
+
+On 6, the original query `ChangeSet::apply document length` missed the method in the top five. After preserving the leading qualified symbol, replaying the same request returned it first with lines 322–324. A separate Grok retry gave both return values in two calls (31.91 s). It used a different query and a larger limit, so this retry cannot isolate the effect of that fix. It is excluded from the table.
+
+### Fixed request replay
+
+Run `python3 eval/toolsearch/replay.py BASELINE CANDIDATE PROJECTS` with debug binaries and the three public checkouts under PROJECTS as R05 (Gson ee61e3f), R07 (Axios 751133e) and R09 (Helix e69292e). The [request list](replay.tsv) keeps the source and context requests from the earlier ten-task run and impact requests from exploratory tasks 7 and 9. It excludes reads with session-specific handles. The script indexes temporary databases, starts a new server per turn and discovers impact before timing delegated calls. It runs baseline, candidate, candidate, baseline. Medians pool both passes per binary. Counts and bytes are per pass.
+
+| Tool | Requests | Main median | Final median | Main bytes | Final bytes |
+|---|---:|---:|---:|---:|---:|
+| code.search | 18 | 96.75 ms | 33.68 ms | 294,489 | 202,738 |
+| code.context | 19 | 183.07 ms | 81.37 ms | 130,895 | 131,717 |
+| code.impact | 7 | 309.10 ms | 68.56 ms | 33,875 | 33,875 |
+
+All seven impact payloads matched. All 19 context file sets matched, with 15 identical responses. Reordering generated copies and prioritizing qualified methods can change excerpts and diagnostics. Search returned 7 full dist hits instead of 73, kept 66 generated locations and marked 19 repeated snippets. The 8,192-document cutoff applies independently to local definition and passage tables. These timings do not establish a crossover point for other corpora.

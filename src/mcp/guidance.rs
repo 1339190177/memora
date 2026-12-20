@@ -19,6 +19,15 @@ pub(super) fn optional_inputs(schema: &mut schemars::Schema) {
     }
 }
 
+pub(super) fn direction(schema: &mut schemars::Schema) {
+    schema.insert(
+        "enum".into(),
+        json!([
+            "in", "out", "both", "incoming", "outgoing", "inbound", "outbound", null
+        ]),
+    );
+}
+
 // Advertise the operations available on this connection. Runtime checks
 // still apply if a client sends a cached or hand-written delegated call.
 pub(super) fn configure(tool: &mut Tool, compact: bool, delegated: bool) {
@@ -47,6 +56,23 @@ pub(super) fn configure(tool: &mut Tool, compact: bool, delegated: bool) {
                 .push_str(" Only callable results accept call + arguments instead of query.");
         }
         tool.description = Some(description.into());
+    }
+}
+
+pub(super) fn code_usage(tool: &mut Tool) {
+    let hint = match tool.name.as_ref() {
+        "code.search" => {
+            "Cite declaration_line and count statements from snippet_start. Stop once requested facts are covered. For call graphs use tool.search. For test assertions use code.context with excerpt_bytes."
+        }
+        "code.context" => "Use for missing source. Skip code.read when excerpts suffice.",
+        "tool.search" => {
+            "For indexed calls use code.explain with symbol and file, code.impact for all upstream hops in one call, code.neighbors for directed edges. Stop when evidence suffices."
+        }
+        _ => return,
+    };
+    if let Some(description) = &mut tool.description {
+        description.to_mut().push(' ');
+        description.to_mut().push_str(hint);
     }
 }
 

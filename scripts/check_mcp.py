@@ -29,8 +29,8 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode and flags[0] in refused.stderr, refused
 
-    def configured(flags, check):
-        proc = subprocess.Popen([server or binary, *base[1:], "mcp", *flags],
+    def configured(flags, check, project_base=base):
+        proc = subprocess.Popen([server or binary, *project_base[1:], "mcp", *flags],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         def send(method, **params):
             msg = dict(jsonrpc="2.0", method=method, params=params)
@@ -77,6 +77,82 @@ def run(binary, root, server=None):
 
     configured(["--tool-task", "列出已采纳的记忆", "--compact-tools", "--tool-window", "8",
                 "--allow-tool-call", "memory.list"], preloaded)
+
+    def evidence(catalog, call, find):
+        assert catalog()["code.search"]["properties"]["full"]["type"] == "boolean"
+        def search(query, **opts):
+            result = call("code.search", query=query, **opts)
+            assert not result.get("isError"), result
+            return json.loads(result["content"][0]["text"])
+
+        java = search("ParcelBuilder disableRetry")
+        method = next(h for h in java["hits"] if h["name"] == "ParcelBuilder::disableRetry")
+        assert method["start"] == 2 and method["declaration_line"] == 3
+        whole = search("splitResponse")["hits"][0]
+        assert whole["snippet_start"] == whole["start"] and whole["snippet_end"] == whole["end"]
+        assert "return false" in whole["snippet"] and "return true" in whole["snippet"]
+        for query in ("normalizeHeaders test unicode", "normalizeHeaders 测试 unicode"):
+            context = call("code.context", query=query, limit=1, excerpt_bytes=1024)
+            entry = json.loads(context["content"][0]["text"])["entries"][0]
+            assert entry["path"] == "src/normalizeHeaders.spec.js"
+            assert "toBe('ok')" in entry["excerpt"]
+        first = search("normalizeHeaders")
+        assert first["hits"][0]["path"] == "src/header.js"
+        assert first["generated_matches"][0]["path"] == "dist/header.js"
+        second = search("normalizeHeaders whitespace")
+        assert second["hits"][0]["snippet"]
+        repeated = [h for h in second["hits"] if h.get("snippet_repeated")]
+        assert repeated and all(h["snippet"] == "" for h in repeated)
+        retry = search("normalizeHeaders whitespace")
+        assert all(h["snippet"] for h in retry["hits"])
+        full = search("normalizeHeaders", full=True)
+        assert "generated_matches" not in full
+        assert any(h["path"] == "dist/header.js" and h["snippet"] for h in full["hits"])
+        assert all(h["snippet"] for h in full["hits"])
+        explicit = search("normalizeHeaders dist/header.js")
+        assert explicit["hits"][0]["path"] == "dist/header.js"
+        assert "generated_matches" not in explicit
+        assert call("memory.search", query="test", full=True)["isError"]
+        only = search("unpackBundleOnly")
+        assert any(h["path"] == "dist/header.js" and h["name"] == "unpackBundleOnly"
+                   and h["snippet"] for h in only["hits"])
+        for read in (False, True):
+            context = call("code.context", query="normalizeHeaders", limit=1, excerpt_bytes=0 if read else 4096)
+            entry = json.loads(context["content"][0]["text"])["entries"][0]
+            if read:
+                assert not call("code.read", handle=entry["handle"]).get("isError")
+            after = search("normalizeHeaders whitespace")
+            assert after["hits"][0]["snippet"] and any(h.get("snippet_repeated") for h in after["hits"])
+        search("normalizeHeaders")
+
+    def independent(catalog, call, find):
+        result = call("code.search", query="normalizeHeaders whitespace")
+        hits = json.loads(result["content"][0]["text"])["hits"]
+        assert len(hits) > 1 and all(h["snippet"] for h in hits)
+        assert not any("snippet_repeated" in h for h in hits)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture = pathlib.Path(tmp)
+        subprocess.run(["git", "init", "-q"], cwd=fixture, check=True)
+        for directory in ("src", "dist"):
+            (fixture / directory).mkdir()
+            (fixture / directory / "header.js").write_text("".join(
+                f"function {name}(value) {{\n" + "  value = value.trim(); // whitespace\n" * 6 + "  return value;\n}\n"
+                for name in ("normalizeHeaders", "normalizeHeadersExtra", "normalizeHeadersAgain")))
+        (fixture / "src/ParcelBuilder.java").write_text(
+            "class ParcelBuilder {\n  @Deprecated\n  public ParcelBuilder disableRetry() { return this; }\n}\n")
+        (fixture / "src/normalizeHeaders.spec.js").write_text(
+            "it('unicode', () => {\n  expect(normalizeHeaders('ok')).toBe('ok');\n});\n")
+        (fixture / "src/split.js").write_text(
+            "function splitResponse(v) {\n  if (!v) return false;\n"
+            + "  v = v.trim(); // " + "padding " * 150 + "\n  return true;\n}\n")
+        with (fixture / "dist/header.js").open("a") as bundle:
+            bundle.write("export function unpackBundleOnly() { return true; }\n")
+        subprocess.run(["git", "add", "src", "dist"], cwd=fixture, check=True)
+        args = [binary, "--db", str(fixture / "fixture.db"), "--project", tmp]
+        subprocess.run([*args, "code-index"], check=True, stdout=subprocess.DEVNULL)
+        configured(["--code"], evidence, args)
+        configured(["--code"], independent, args)
 
     def grouped(catalog, call, find):
         initial = catalog()
@@ -419,6 +495,16 @@ def run(binary, root, server=None):
                     assert (first["depth"], first["line"]) == (1, 4)
                     assert (second["depth"], second["line"]) == (2, 5)
                     assert second["via_id"] == first["symbol"]["id"]
+            for rev in ({}, {"revision": "HEAD"}):
+                for direction, expected, canonical in [
+                    ("outgoing", "project_marker", "out"), ("outbound", "project_marker", "out"),
+                    ("incoming", "entry", "in"), ("inbound", "entry", "in"),
+                ]:
+                    report = invoke("code.neighbors", dict(symbol="middle", direction=direction, **rev))
+                    edge, = report["neighbors"]
+                    assert (edge["symbol"]["name"], edge["direction"]) == (expected, canonical)
+                invoke("code.neighbors", dict(symbol="middle", direction="sideways", **rev),
+                       "expected direction")
             invoke("code.def", {}, "invalid tool arguments")
             invoke("code.def", {"symbol": "project_marker", "db": "other"}, "invalid tool arguments")
             symbols = send("tools/call", {"name": "code.symbols", "arguments": {}}, 5)["content"][0]["text"]
