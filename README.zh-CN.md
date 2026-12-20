@@ -156,6 +156,13 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或英文关键词，每页最多返回八份工具定义。用 `next_offset` 作为下次的 `offset` 翻页。新发现的工具在当前连接内保持可见，服务端会发送 `notifications/tools/list_changed`。已知名称的客户端仍能直接调用已启用的工具。搜索不会开启代码访问。
 
+如果客户端缓存了首轮工具列表，可以启动时逐项授权，例如 `memora --project /path/to/project mcp --code --allow-tool-call code.def`。在同一连接上两次调用 `tool.search`。
+
+1. 传入 `{"query":"code.def"}`，确认返回的 `callable` 包含 `code.def`。
+2. 传入 `{"call":"code.def","arguments":{"symbol":"OrderFactory"}}`，获取原工具的结果。当前连接内再次调用无需重新搜索。
+
+**只授权可以共用 `tool.search` 审批的读取操作。** 客户端看到的是外层调用，可能不会再单独审批目标工具。默认只允许发现。每次指定一个 `--allow-tool-call`，可重复指定。支持 `memory.list`，启用 `--code` 后还支持 `code.def`、`code.explain`、`code.neighbors` 和 `code.impact`。授权涵盖目标工具的完整参数范围，包括它支持的历史版本。未启用或不支持的名称会导致启动失败。授权仅影响通过 `tool.search` 的调用，直接调用仍遵循客户端策略。
+
 给各客户端配置相同的绝对项目目录、相同的本地数据库和不同的 `--agent` 标签。stdio 进程不会主动扫描。示例参数用实际绝对路径替换。
 
 ```json
