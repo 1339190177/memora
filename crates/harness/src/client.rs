@@ -31,7 +31,7 @@ enum Command {
     Prompt {
         session_id: String,
         text: String,
-        cancel_after_update: bool,
+        cancel_after: Option<Duration>,
         reply: oneshot::Sender<Result<ClientReport>>,
     },
     Shutdown,
@@ -122,25 +122,34 @@ impl StdioClient {
     }
 
     pub fn prompt(&self, session_id: &str, text: &str) -> Result<ClientReport> {
-        self.prompt_with_cancel(session_id, text, false)
+        self.prompt_with_cancel(session_id, text, None)
     }
 
     pub fn prompt_and_cancel(&self, session_id: &str, text: &str) -> Result<ClientReport> {
-        self.prompt_with_cancel(session_id, text, true)
+        self.prompt_with_cancel(session_id, text, Some(Duration::ZERO))
+    }
+
+    pub fn prompt_and_cancel_after(
+        &self,
+        session_id: &str,
+        text: &str,
+        delay: Duration,
+    ) -> Result<ClientReport> {
+        self.prompt_with_cancel(session_id, text, Some(delay))
     }
 
     fn prompt_with_cancel(
         &self,
         session_id: &str,
         text: &str,
-        cancel_after_update: bool,
+        cancel_after: Option<Duration>,
     ) -> Result<ClientReport> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Command::Prompt {
                 session_id: session_id.to_string(),
                 text: text.to_string(),
-                cancel_after_update,
+                cancel_after,
                 reply,
             })
             .map_err(|_| anyhow!("ACP client disconnected"))?;
@@ -226,7 +235,7 @@ async fn run_client(
                     Command::Prompt {
                         session_id,
                         text,
-                        cancel_after_update,
+                        cancel_after,
                         reply,
                     } => {
                         {
@@ -244,7 +253,7 @@ async fn run_client(
                             ))
                             .block_task();
                         tokio::pin!(request);
-                        let reply_result = if cancel_after_update {
+                        let reply_result = if let Some(delay) = cancel_after {
                             let started = Instant::now();
                             loop {
                                 tokio::select! {
@@ -258,7 +267,13 @@ async fn run_client(
                                             let state = updates.lock().unwrap();
                                             !state.updates.is_empty() || !state.thoughts.is_empty()
                                         };
-                                        if saw_update || started.elapsed() > Duration::from_secs(5) {
+                                        let waited = started.elapsed();
+                                        let ready = if delay.is_zero() {
+                                            saw_update || waited > Duration::from_secs(5)
+                                        } else {
+                                            waited >= delay
+                                        };
+                                        if ready {
                                             conn.send_notification(CancelNotification::new(
                                                 session_id.clone(),
                                             ))?;

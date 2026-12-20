@@ -67,6 +67,7 @@ pub trait ServerHost: Send + Sync {
         &self,
         session_id: &str,
         prompt: &str,
+        context: &str,
         cancel: &AtomicBool,
         emit: &mut dyn FnMut(ServerUpdate) -> bool,
     ) -> Result<TurnStop>;
@@ -256,24 +257,43 @@ async fn run_prompt(
     }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let worker_cancel = cancel.clone();
+    let context = recalled.text;
     let worker = tokio::task::spawn_blocking(move || {
-        host.prompt(&session_id, &prompt, &worker_cancel, &mut |update| {
-            tx.send(update).is_ok()
-        })
+        host.prompt(
+            &session_id,
+            &prompt,
+            &context,
+            &worker_cancel,
+            &mut |update| tx.send(update).is_ok(),
+        )
     });
-    while let Some(update) = rx.recv().await {
-        if cancel.load(Ordering::Relaxed) {
-            break;
+    loop {
+        tokio::select! {
+            update = rx.recv() => {
+                let Some(update) = update else { break };
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let chunk = match update {
+                    ServerUpdate::Thought(text) => SessionUpdate::AgentThoughtChunk(ContentChunk::new(
+                        ContentBlock::Text(TextContent::new(text)),
+                    )),
+                    ServerUpdate::Message(text) => SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                        ContentBlock::Text(TextContent::new(text)),
+                    )),
+                };
+                conn.send_notification(SessionNotification::new(acp_session.clone(), chunk))?;
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
         }
-        let chunk = match update {
-            ServerUpdate::Thought(text) => SessionUpdate::AgentThoughtChunk(ContentChunk::new(
-                ContentBlock::Text(TextContent::new(text)),
-            )),
-            ServerUpdate::Message(text) => SessionUpdate::AgentMessageChunk(ContentChunk::new(
-                ContentBlock::Text(TextContent::new(text)),
-            )),
-        };
-        conn.send_notification(SessionNotification::new(acp_session.clone(), chunk))?;
+    }
+    if cancel.load(Ordering::Relaxed) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), worker).await;
+        return Ok(TurnStop::Cancelled);
     }
     let stop = worker
         .await
@@ -363,6 +383,7 @@ impl ServerHost for StubHost {
         &self,
         session_id: &str,
         prompt: &str,
+        context: &str,
         cancel: &AtomicBool,
         emit: &mut dyn FnMut(ServerUpdate) -> bool,
     ) -> Result<TurnStop> {
@@ -370,7 +391,8 @@ impl ServerHost for StubHost {
             self.sessions.lock().unwrap().contains_key(session_id),
             "unknown session"
         );
-        if prompt == "hold" {
+        let _ = context;
+        if prompt == "hold" || prompt == "stall" {
             while !cancel.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -458,7 +480,7 @@ mod tests {
         let session = host.new_session(Path::new(".")).unwrap();
         let cancel = AtomicBool::new(true);
         let stop = host
-            .prompt(&session, "hold", &cancel, &mut |_| true)
+            .prompt(&session, "hold", "", &cancel, &mut |_| true)
             .unwrap();
         assert_eq!(stop, TurnStop::Cancelled);
     }

@@ -41,5 +41,20 @@ fn stdio_server_initialize_prompt_cancel_and_shutdown() {
         .prompt_and_cancel(&session, "hold")
         .expect("session/cancel");
     assert_eq!(cancelled.stop_reason.as_deref(), Some("cancelled"));
+
+    let started = std::time::Instant::now();
+    let stalled = client
+        .prompt_and_cancel_after(&session, "stall", std::time::Duration::from_millis(80))
+        .expect("cancel a stalled turn");
+    assert_eq!(stalled.stop_reason.as_deref(), Some("cancelled"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "stalled cancel took {:?}",
+        started.elapsed()
+    );
+    let follow = client
+        .prompt(&session, "after-cancel")
+        .expect("session usable after cancel");
+    assert_eq!(follow.stop_reason.as_deref(), Some("end_turn"));
     client.shutdown().expect("clean EOF shutdown");
 }
