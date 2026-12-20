@@ -184,7 +184,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
          FROM code_rel r
          JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
-         WHERE f.project=? AND r.kind!='ASYNC_CALLS'",
+         WHERE f.project=? AND r.kind NOT IN ('ASYNC_CALLS','DATA_FLOWS')",
     )?;
     let mut updates = Vec::new();
     let mut rows = edges.query([project])?;

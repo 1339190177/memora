@@ -632,9 +632,7 @@ impl CodeIndex<'_> {
                 "confidence": confidence,
                 "provenance": provenance::from_resolution(resolution.as_deref(), confidence),
             });
-            if let Some(path) = to_path.as_deref() {
-                attach_return_flow_evidence(&mut record, path);
-            }
+            attach_flow_evidence(&mut record, Some(&from_path), to_path.as_deref());
             lines.push(record);
             let next = counts.get(&kind).and_then(|v| v.as_u64()).unwrap_or(0) + 1;
             counts.insert(kind, serde_json::json!(next));
@@ -1248,6 +1246,7 @@ impl CodeIndex<'_> {
                 "direct_return_value_flow".into(),
                 "local_return_value_flow".into(),
                 "awaited_return_value_flow".into(),
+                "parameter_argument_flow".into(),
                 "health".into(),
                 "iac_resources".into(),
                 "resource_dependencies".into(),
@@ -1747,20 +1746,28 @@ fn append_graph_records(
             "confidence": relation.confidence,
             "provenance": relation.provenance,
         });
-        if relation.resolution == "return_flow"
-            && let Some(path) = symbol_paths.get(relation.to_id.as_str())
-        {
-            attach_return_flow_evidence(&mut record, path);
-        }
+        attach_flow_evidence(
+            &mut record,
+            symbol_paths.get(relation.from_id.as_str()).copied(),
+            symbol_paths.get(relation.to_id.as_str()).copied(),
+        );
         lines.push(record);
     }
 }
 
-fn attach_return_flow_evidence(record: &mut serde_json::Value, path: &str) {
-    if record["type"] == "DATA_FLOWS" && record["resolution"] == "return_flow" {
+fn attach_flow_evidence(record: &mut serde_json::Value, from: Option<&str>, to: Option<&str>) {
+    if record["type"] != "DATA_FLOWS" {
+        return;
+    }
+    let (kind, path) = match record["resolution"].as_str() {
+        Some("return_flow") => ("return_flow", to),
+        Some("argument_flow") => ("argument_flow", from),
+        _ => return,
+    };
+    if let Some(path) = path {
         let line = record["line"].as_u64();
         record["evidence"] = serde_json::json!([{
-            "kind": "return_flow",
+            "kind": kind,
             "file_path": path,
             "start_line": line,
             "end_line": line,

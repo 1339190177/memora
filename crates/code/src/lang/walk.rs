@@ -4,7 +4,7 @@ use super::semantic;
 use super::{Family, docs_before, fingerprint, ident_ok, line, site, text};
 use crate::graph::Site;
 use crate::imports::Import;
-use crate::parse::{ExtractMode, ReturnFlow, Symbol, shadow};
+use crate::parse::{ExtractMode, Symbol, ValueFlow, shadow};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
@@ -31,7 +31,7 @@ pub fn extract(
 ) -> (Vec<Symbol>, Vec<Import>) {
     let with_chunks = mode.chunks();
     let mut symbols: Vec<Symbol> = Vec::new();
-    let mut returns = mode.deep().then(Vec::<ReturnFlow>::new);
+    let mut returns = mode.deep().then(Vec::<ValueFlow>::new);
     let mut bindings = (mode == ExtractMode::Fast).then(shadow::Bindings::default);
     let mut stack = vec![(root, String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
@@ -50,11 +50,11 @@ pub fn extract(
         {
             let relation = mode.call_kind(node);
             call.returned = matches!(relation, "CALLS" | "ASYNC_CALLS")
+                && returns.as_ref().is_some_and(|flows| flows[i].returns(node));
+            if matches!(relation, "CALLS" | "ASYNC_CALLS")
                 && returns
                     .as_ref()
-                    .is_some_and(|flows| flows[i].contains(node));
-            if mode.deep()
-                && crate::parse::forwards_parameter(node, src)
+                    .is_some_and(|flows| flows[i].forwards_parameter(spec.family, node, src))
                 && symbols[i].data_flows.len() < 1024
             {
                 symbols[i].data_flows.insert(call.clone());
@@ -92,7 +92,7 @@ pub fn extract(
                     }
                     parent = Some(symbols.len());
                     if let Some(returns) = &mut returns {
-                        returns.push(ReturnFlow::collect(spec.family, node, src));
+                        returns.push(ValueFlow::collect(spec.family, node, src));
                     }
                     let (signature, body_hash) = fingerprint(node, def.name_node, src, &def.name);
                     symbols.push(Symbol {
