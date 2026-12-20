@@ -132,6 +132,9 @@ def run(binary, root, server=None):
     def hybrid(catalog, call, find):
         assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
         assert not find("code.") and not find("delete all memory") and not requests
+        # Even a high cosine must not promote a mutation over a read.
+        assert find("Fix a typo in the text of an existing memory.")[0] == "memory.list"
+        assert not requests
         assert find("find")[0] == "checkpoint.for_pr"
         assert find("show memory")[0] == "memory.explain"
         assert len(requests) == 3 and len(requests[0]) == 43

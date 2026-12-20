@@ -25,28 +25,10 @@ impl Feedback {
         // Keep multi-page results, exact lookups, and writes in their original order.
         if matches.page_size != SHORTLIST
             || !(2..=SHORTLIST).contains(&matches.names.len())
-            || !matches.names.iter().all(|n| {
-                matches!(
-                    n.split_once('.').map(|p| p.1),
-                    Some(
-                        "list"
-                            | "search"
-                            | "recall"
-                            | "query"
-                            | "get"
-                            | "show"
-                            | "explain"
-                            | "inspect"
-                            | "expand"
-                            | "def"
-                            | "neighbors"
-                            | "impact"
-                            | "history"
-                            | "for_commit"
-                            | "for_pr"
-                    )
-                )
-            })
+            || !matches
+                .names
+                .iter()
+                .all(|n| super::search::rankable_read(n))
         {
             return;
         }

@@ -24,6 +24,38 @@ pub(super) struct Matches<'a> {
     pub page_size: usize,
 }
 
+// Adaptive signals may reorder lookups, never promote a write or transfer.
+// This is a ranking constraint only. Delegation uses the separate grant list.
+pub(super) fn rankable_read(name: &str) -> bool {
+    matches!(
+        name.split_once('.').map(|p| p.1),
+        Some(
+            "list"
+                | "search"
+                | "recall"
+                | "query"
+                | "get"
+                | "show"
+                | "explain"
+                | "inspect"
+                | "expand"
+                | "def"
+                | "neighbors"
+                | "impact"
+                | "history"
+                | "for_commit"
+                | "for_pr"
+                | "verify"
+                | "read"
+                | "context"
+                | "health"
+                | "capabilities"
+                | "diff"
+                | "commit"
+        )
+    )
+}
+
 fn words(text: &str) -> impl Iterator<Item = &str> {
     const STOP: &[&str] = &[
         "is", "it", "in", "of", "by", "to", "and", "or", "with", "from", "an", "on", "at", "for",
@@ -487,6 +519,7 @@ impl Index {
         // For paginated results only reorder the first page. A timeout on a
         // later page must never change membership across an offset.
         if !browse
+            && ranked.iter().take(SHORTLIST).all(|(n, _)| rankable_read(n))
             && !matches!(ranked.as_slice(), [(_, (1.., _))])
             && (!ranked.is_empty()
                 || scope.is_some_and(|s| self.names.iter().any(|n| n.starts_with(s))))
@@ -503,6 +536,7 @@ impl Index {
             {
                 for name in &self.names {
                     if name.starts_with(scope)
+                        && rankable_read(name)
                         && dense[name.as_str()] >= 0.65
                         && !ranked.iter().any(|(n, _)| *n == name)
                     {
