@@ -9,7 +9,7 @@ use crate::{
     relations,
     resolve::PathDeps,
     revcache::{self, CachedParse},
-    revision_paths::RevisionPaths,
+    revision_paths::{PathSelectionSummary, RevisionPaths},
 };
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -158,6 +158,7 @@ pub struct RevRelation {
 pub struct RevisionGraph {
     pub rev: String,
     pub(crate) tree: String,
+    pub(crate) path_selection: PathSelectionSummary,
     pub files: BTreeMap<String, String>,
     pub symbols: Vec<RevSymbol>,
     pub relations: Vec<RevRelation>,
@@ -176,6 +177,7 @@ impl RevisionGraph {
         let manifests = repo.tree_blobs(rev, &selected.manifests)?;
         let mut graph = Self {
             rev: rev.to_owned(),
+            path_selection: selected.summary,
             manifests: manifests
                 .into_iter()
                 .map(|(path, text)| (PathBuf::from(path), text))

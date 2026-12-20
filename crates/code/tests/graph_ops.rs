@@ -386,6 +386,8 @@ fn committed_path_rules_select_the_same_files_for_navigation_and_exports() -> Re
     };
     let explicit = explicit_index()?;
     let snapshot = snapshot_records(&explicit.snapshot_revision_ndjson("HEAD")?)?;
+    assert_eq!(snapshot[0]["path_selection"]["selected_source_files"], 2);
+    assert_eq!(snapshot[0]["path_selection"]["excluded_source_files"], 4);
     let paths: Vec<_> = snapshot
         .iter()
         .filter(|item| item["record_type"] == "file")

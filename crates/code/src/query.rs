@@ -650,9 +650,11 @@ impl CodeIndex<'_> {
             "view": "committed_tree",
             "revision": graph.rev,
             "tree": graph.tree,
+            "path_selection": graph.path_selection,
             "schema_features": [
                 "relation_provenance",
                 "relation_resolution",
+                "committed_path_selection",
                 "summary"
             ],
             "relation_counts": counts.clone(),

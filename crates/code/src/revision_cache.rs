@@ -3,6 +3,7 @@
 use crate::{
     RevRelation, RevSymbol, RevisionGraph, RevisionPathRules, STABLE_ID_VERSION, blob,
     git::{GitRepo, repository_key},
+    revision_paths::PathSelectionSummary,
 };
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -22,6 +23,7 @@ struct TreeFacts {
     symbols: Vec<RevSymbol>,
     relations: Vec<RevRelation>,
     externals: BTreeSet<String>,
+    path_selection: PathSelectionSummary,
 }
 
 impl TreeFacts {
@@ -33,6 +35,7 @@ impl TreeFacts {
             symbols: self.symbols,
             relations: self.relations,
             externals: self.externals,
+            path_selection: self.path_selection,
             ..RevisionGraph::default()
         }
     }
@@ -63,6 +66,7 @@ pub(crate) fn load(
         symbols: graph.symbols,
         relations: graph.relations,
         externals: graph.externals,
+        path_selection: graph.path_selection,
     };
     if let Some(key) = key {
         let _ = store(db, &key, &facts);

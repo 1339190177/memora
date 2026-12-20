@@ -2,6 +2,7 @@
 use crate::{git, parse};
 use anyhow::{Context, Result, ensure};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::OpenOptions,
@@ -122,17 +123,23 @@ impl RevisionPathRules {
 
         let mut selected = RevisionPaths::default();
         for rel in listed {
-            if policy_file(&rel) || !self.visible(Path::new(&rel), &graph, &git_rules) {
+            if policy_file(&rel) {
                 continue;
             }
             let path = Path::new(&rel);
+            let is_source = parse::supports(path);
+            if !self.visible(path, &graph, &git_rules) {
+                selected.summary.excluded_source_files += usize::from(is_source);
+                continue;
+            }
             if git::is_resolution_manifest(path) {
                 selected.manifests.push(rel.clone());
             }
-            if parse::supports(path) {
+            if is_source {
                 selected.source.push(rel);
             }
         }
+        selected.summary.selected_source_files = selected.source.len();
         Ok(selected)
     }
 
@@ -163,10 +170,17 @@ impl RevisionPathRules {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub(crate) struct PathSelectionSummary {
+    pub(crate) selected_source_files: usize,
+    pub(crate) excluded_source_files: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct RevisionPaths {
     pub(crate) source: Vec<String>,
     pub(crate) manifests: Vec<String>,
+    pub(crate) summary: PathSelectionSummary,
 }
 
 fn policy_file(path: &str) -> bool {
