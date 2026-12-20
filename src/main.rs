@@ -514,6 +514,11 @@ enum Command {
         #[command(subcommand)]
         action: GraphCmd,
     },
+    /// Distill recurring session and checkpoint patterns into pending review items.
+    Patterns {
+        #[command(subcommand)]
+        action: PatternsCmd,
+    },
     /// List memories and decisions anchored to a file path or symbol.
     Anchored {
         #[arg(long)]
@@ -597,6 +602,17 @@ enum KnowledgeCmd {
     },
     /// Review a node or relation. Local only.
     Review { id: String, action: String },
+}
+
+#[derive(Subcommand)]
+enum PatternsCmd {
+    /// Detect recurring patterns and store pending candidates with evidence.
+    Run,
+    /// List distilled candidates and the sessions, checkpoints, and symbols that support them.
+    List {
+        /// Show one candidate by memory id.
+        id: Option<i64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1990,6 +2006,10 @@ fn main() -> Result<()> {
             HandoffCmd::P2p { action } => p2p_cli::run(&service, action, t),
         },
         Command::Verify => output(service.verify("local", t)?),
+        Command::Patterns { action } => match action {
+            PatternsCmd::Run => output(service.distill_patterns(t)?),
+            PatternsCmd::List { id } => output(service.distill_candidates(id, t)?),
+        },
         Command::Graph { action } => match action {
             GraphCmd::Backfill => output(service.graph_sync(t)?),
             GraphCmd::Traverse {

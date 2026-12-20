@@ -213,6 +213,8 @@ fn aliases(name: &str) -> &'static str {
         "graph.backfill" => "rebuild project sync refill 重建 投影 回填",
         "graph.traverse" => "walk hop neighbors 遍历 多跳 邻居",
         "graph.anchored" => "locus reverse lookup 位点 锚定 反向",
+        "patterns.distill" => "pattern recurring checkpoint 提炼 模式 重复 检查点",
+        "patterns.list" => "candidate pending distilled 候选 待审 模式",
         "checkpoint.record" => "create log 记录 新建",
         "checkpoint.correlate" => "correlation 匹配 关联",
         "checkpoint.export" => "packet 导出 证据包",

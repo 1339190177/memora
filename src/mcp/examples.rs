@@ -15,6 +15,12 @@ pub(super) fn task(name: &str) -> &'static str {
         "graph.anchored" => {
             "Trace a symbol to decisions through the cross-domain graph. 沿跨域图谱反查符号关联的决策。"
         }
+        "patterns.distill" => {
+            "Distill recurring checkpoint patterns into pending review items. 从重复检查点模式提炼待审候选。"
+        }
+        "patterns.list" => {
+            "List distilled candidates with their evidence chain. 列出提炼候选及其证据链。"
+        }
         "memory.search" => {
             "Find memories containing a specific phrase. 按关键词查找包含某段文字的记忆。"
         }

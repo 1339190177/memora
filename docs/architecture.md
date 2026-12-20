@@ -86,7 +86,7 @@ flowchart TD
 | L2 | [memora-harness](../crates/harness/src/lib.rs) | ACP 进程传输、外部 Agent 发现与启动配置、对话会话编排、ChatDock 形态转换。不依赖 `memora-runtime` 或 `memora-code` | `discover`、`Chat`、`ChatDock` |
 | L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；跨域图投影与有界遍历；`workbench` 特性下的 sync、indexing、模型进程、connect 与命令分发。ACP 会话经 `memora-harness` | `MemoraService`、`Workbench` |
 | L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
-| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、`session.convert` / `session.continue`、`checkpoint.list` / `checkpoint.show` / `checkpoint.correlate` / `checkpoint.for_commit` / `checkpoint.for_pr` / `checkpoint.for_symbol` / `checkpoint.record` / `checkpoint.export`、`graph.backfill` / `graph.traverse` / `graph.anchored`、`memory.anchored`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
+| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、`session.convert` / `session.continue`、`checkpoint.list` / `checkpoint.show` / `checkpoint.correlate` / `checkpoint.for_commit` / `checkpoint.for_pr` / `checkpoint.for_symbol` / `checkpoint.record` / `checkpoint.export`、`graph.backfill` / `graph.traverse` / `graph.anchored`、`patterns.distill` / `patterns.list`、`memory.anchored`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
 | L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
 | L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，进程内调用 `MemoraService` 与 `WorkbenchHandle` | `desktop/src/studio/client.rs` |
 
@@ -102,6 +102,10 @@ flowchart TD
 ### 跨域图与精确链接
 
 `memora-runtime` 在 SQLite 中维护 `graph_node` / `graph_edge`。节点种类包括 `code_symbol`、`file`、`doc`、`knowledge_node`、`memory`、`decision`、`session`、`checkpoint`、`commit` 和 `pr`。边携带 `exact` / `extracted` / `inferred` 来源。打开项目时应用幂等 schema。`memory_locus`、`work_checkpoint*`、`knowledge_node` / `knowledge_relation` 与 `FILE_CHANGES_WITH` 共变文件会投影为跨域边；多数领域写入后同步，也可通过 `memora graph backfill` 或 MCP `graph.backfill` 重建。分阶段的 `knowledge discover` 会直接构建知识图，不会自动调用 `graph_sync`；若跨域图已经存在，需要再执行 graph backfill 才能看到新知识节点。遍历默认 2 跳、最多 3 跳，按节点种类和边种类过滤，并返回显式路径。`code history` 优先使用 `stable_id`、检查点、位点和跨域边；只有没有精确链接时才回退到关键词与 ±1 天时间窗，并用 `exact` / `heuristic` 标记。召回在请求给出文件或符号时提升位点命中的记忆。
+
+### 模式提炼与证据链
+
+`memora patterns run` 与 MCP `patterns.distill` 只读取当前项目已保存的会话切片、原生检查点、校验结果和带位点的决策 / 约束，用确定性规则找出重复模式：同一符号或文件多次变更、同一位点反复校验失败或会话被拒绝、同一位点反复出现决策或约束。每个候选写成 `pending` 记忆，主题为 `distill:{pattern}:{locus}`，并绑定 `memory_locus`。证据行记录支持它的 session、checkpoint 和 symbol（有 `stable_id` 时优先使用）。跨域图把这些链接投影为 `ANCHORED_TO`、`SUPPORTED_BY`、`DISTILLED_FROM`；若候选与同一位点上已确认的记忆冲突，则写入 `replaces` 以及 `SUPERSEDES` / `CONFLICTS_WITH`，双方都保留，等待现有审核路径处理。提炼不会自动确认，也不会删除旧记录。同一数据重复运行按主题复用候选。待审候选在图谱中只显示固定标签，不把正文泄漏到 MCP 图标签或 anchored 结果；拒绝、撤回或证据失效后节点不可见。`memora patterns list` 与 MCP `patterns.list` 返回候选及其证据。
 
 ### 原生 Checkpoint 与 Episode 关联
 
