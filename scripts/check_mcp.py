@@ -62,6 +62,9 @@ def run(binary, root, server=None):
         initial = catalog()
         assert len(initial) == 5 and "memory.list" in initial
         assert "call" in initial["tool.search"]["properties"]
+        compact = json.loads(call("tool.search", query="memory.explain")["content"][0]["text"])
+        assert "参与" not in compact["tools"][0]["description"]
+        initial = catalog()
         assert not any("$schema" in schema for schema in initial.values())
         denied = call("tool.search", call="memory.list", arguments={})
         assert denied["isError"] and "discover" in denied["content"][0]["text"]
@@ -129,16 +132,27 @@ def run(binary, root, server=None):
             self.end_headers()
             self.wfile.write(response)
 
+    lexical = {}
+    def reference(catalog, call, find):
+        lexical["show memory"] = find("show memory")
+        definition = json.loads(call("tool.search", query="memory.explain")["content"][0]["text"])
+        assert "参与" in definition["tools"][0]["description"]
+    configured([], reference)
+
     def hybrid(catalog, call, find):
         assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
         assert not find("code.") and not find("delete all memory") and not requests
-        # Even a high cosine must not promote a mutation over a read.
-        assert find("Fix a typo in the text of an existing memory.")[0] == "memory.list"
+        # Clear or mutating requests should not even encode the catalog.
+        assert find("Fix a typo in the text of an existing memory.")[0] == "memory.update"
+        assert find("Which agents contributed to memory 31?")[0] == "memory.explain"
+        assert find("记忆证据有没有被篡改？")[0] == "memory.verify"
+        assert "checkpoint.show" in find("checkpoint.")
         assert not requests
         assert find("find")[0] == "checkpoint.for_pr"
-        assert find("show memory")[0] == "memory.explain"
-        assert len(requests) == 3 and len(requests[0]) == 43
-        assert all(not t.startswith("code.") for t in requests[0])
+        assert find("show memory") == lexical["show memory"]
+        assert len(requests) == 3 and 0 < len(requests[0]) < 43
+        assert all(not t.startswith(("code.", "memory.store ", "memory.update ")) for t in requests[0])
+        assert any(t.startswith("memory.explain ") and "参与" in t for t in requests[0])
 
     with HTTPServer(("127.0.0.1", 0), Embeddings) as api:
         worker = Thread(target=api.serve_forever, daemon=True)

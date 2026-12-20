@@ -45,7 +45,7 @@ def main():
     if not 1 <= args.port <= 65535:
         parser.error("port must be in 1..65535")
     rows = []
-    for suite in ("cases", "holdout", "challenge", "paraphrase"):
+    for suite in ("cases", "holdout", "challenge", "paraphrase", "unseen", "transfer"):
         with Path(__file__).with_name(suite + ".tsv").open() as f:
             rows.extend(dict(r, suite=suite) for r in csv.DictReader(f, delimiter="\t"))
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")

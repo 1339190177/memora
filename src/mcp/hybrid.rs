@@ -15,12 +15,13 @@ impl Hybrid {
     pub fn new(port: u16, tools: &[Tool]) -> Self {
         let documents = tools
             .iter()
-            .filter(|t| t.name != "tool.search")
+            .filter(|t| super::search::rankable_read(&t.name))
             .map(|tool| {
                 let text = format!(
-                    "{} {}",
+                    "{} {} {}",
                     tool.name,
-                    tool.description.as_deref().unwrap_or_default()
+                    tool.description.as_deref().unwrap_or_default(),
+                    super::examples::task(&tool.name)
                 );
                 (tool.name.to_string(), text)
             })

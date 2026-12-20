@@ -14,6 +14,7 @@ pub(super) struct Index {
     postings: HashMap<String, Vec<Posting>>,
     phrases: Vec<String>,
     hybrid: Option<super::hybrid::Hybrid>,
+    example_terms: HashMap<String, Vec<usize>>,
 }
 
 pub(super) const SHORTLIST: usize = 3;
@@ -81,9 +82,48 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             "methods" => "method",
             "branches" => "branch",
             "evolved" | "evolution" => "evolve",
+            "declared" | "declare" | "declarations" => "declaration",
+            "invoke" | "invokes" | "invoked" => "callers",
+            "revisions" => "revision",
+            "contains" | "containing" => "contain",
             "definitions" | "defined" => "definition",
             _ => w,
         })
+}
+
+// Match English words and overlapping Han pairs without a segmenter.
+fn example_terms_for(text: &str) -> BTreeSet<String> {
+    let mut result = BTreeSet::new();
+    for word in text
+        .split_whitespace()
+        .filter(|s| !s.contains('_'))
+        .flat_map(words)
+    {
+        if word.is_ascii() {
+            result.insert(word.to_owned());
+        } else {
+            for (x, y) in word.chars().zip(word.chars().skip(1)) {
+                if !x.is_ascii() && !y.is_ascii() {
+                    result.insert(format!("{x}{y}"));
+                }
+            }
+        }
+    }
+    result
+}
+
+type Score = (u32, f64);
+
+// A unique operation match or a clear BM25 lead is sufficient. Two
+// near-tied actions and scoped requests with no lexical match need help.
+fn confident(ranked: &[(&String, Score)]) -> bool {
+    match ranked {
+        [] => false,
+        [(_, (hits, _))] => *hits > 0,
+        [(_, (hits, best)), (_, (next_hits, second)), ..] => {
+            hits > next_hits || (*hits > 0 && *best >= *second * 1.35)
+        }
+    }
 }
 
 // Aliases stay off the wire. Shared object names distinguish overlapping actions.
@@ -107,11 +147,11 @@ fn aliases(name: &str) -> &'static str {
         "code.context" => "navigation locate 导航 定位 文件 签名 句柄",
         "code.read" => "handle offset 读取 句柄 分页",
         "code.def" => "definition symbol declaration 定义 声明",
-        "code.explain" => "callers callees 解释 调用方 被调用方 调用链",
+        "code.explain" => "callers callees 解释 调用了 谁调用 调用方 被调用方 调用链",
         "code.neighbors" => {
-            "incoming outgoing dependencies imports 入向 出向 入边 出边 邻居 依赖 关系"
+            "incoming outgoing dependencies imports adjacent hop 一跳 相邻 入向 出向 入边 出边 邻居 依赖 关系"
         }
-        "code.impact" => "blast radius affected 影响 波及 范围",
+        "code.impact" => "blast radius affected downstream break 牵连 受影响 影响 波及 范围",
         "code.commit" => "parent 单次提交 父提交",
         "code.diff" => "compare branches refs tags 比较 分支 差异 对比",
         "code.snapshot" => "complete 导出 全图 快照",
@@ -119,24 +159,28 @@ fn aliases(name: &str) -> &'static str {
         "code.edges" => "导出 关系 边",
         "code.health" => "coverage index unresolved 健康 覆盖率 未解析 索引",
         "code.capabilities" => "支持 语言 能力",
-        "code.history" => "timeline evolve 历史 演变 变迁",
-        "memory.search" => "keyword 搜索 关键词 关键字",
+        "code.history" => "timeline evolve earlier previous previously 以前 历史 演变 变迁",
+        "memory.search" => "keyword phrase contain 包含 搜索 关键词 关键字",
         "memory.list" => "列出 列表",
-        "memory.recall" => "constraints decision rule 召回 决策 约束 规矩 约定 修改前",
-        "memory.verify" => "integrity 校验 验证 完整性 哈希",
-        "memory.explain" => "provenance agent contribute author 解释 来源 来自 助手 贡献",
+        "memory.recall" => {
+            "constraints decision rule conventions guidelines 遵循 规约 规范 召回 决策 约束 规矩 约定 修改前"
+        }
+        "memory.verify" => "integrity tampered tampering 篡改 校验 验证 完整性 哈希",
+        "memory.explain" => {
+            "provenance agent contribute author participants 参与 解释 来源 来自 助手 贡献"
+        }
         "memory.store" => "create save 新增 保存 提议 记住",
-        "memory.update" => "edit revise 修改 更新 正文 保留",
+        "memory.update" => "edit revise typo correct 错字 纠正 修改 更新 正文 保留",
         "memory.supersede" => "replace 替换 取代 替代 作废",
         "memory.anchored" => "locus reverse lookup 位点 锚定 反向",
         "knowledge.build" => "构建 提取 建图",
-        "knowledge.query" => "search pending candidate concept 查询 节点 候选 待审",
-        "knowledge.inspect" => "provenance 来源 审核 溯源 详情",
-        "knowledge.expand" => "展开 扩展 关系",
+        "knowledge.query" => "search pending candidate concept awaiting 术语 查询 节点 候选 待审",
+        "knowledge.inspect" => "provenance distilled derived 提炼 出处 来源 审核 溯源 详情",
+        "knowledge.expand" => "adjacent surrounding 周围 相邻 展开 扩展 关系",
         "knowledge.recall" => "grounding 召回 上下文 路径 缺口",
         "checkpoint.list" => "列出 列表",
         "checkpoint.show" => "查看 详情",
-        "checkpoint.for_commit" => "sha hash 提交 哈希 关联",
+        "checkpoint.for_commit" => "sha hash revision 提交 哈希 关联",
         "checkpoint.for_pr" => "pull request 拉取请求 合并请求 关联",
         "checkpoint.for_symbol" => "symbol stable_id 符号 关联",
         "graph.backfill" => "rebuild project sync 重建 投影 回填",
@@ -146,7 +190,7 @@ fn aliases(name: &str) -> &'static str {
         "checkpoint.correlate" => "correlation 匹配 关联",
         "checkpoint.export" => "packet 导出 证据包",
         "handoff.prepare" => "create 准备 冻结",
-        "handoff.get" => "status version 状态 版本 详情 查询",
+        "handoff.get" => "status version stage progress 进展 哪一步 状态 版本 详情 查询",
         "handoff.list" => "列出 列表",
         "handoff.context" => "cursor 上下文 章节 分页 游标 读取",
         "handoff.accept" => "claim 接受 接手 领取 租约",
@@ -154,7 +198,7 @@ fn aliases(name: &str) -> &'static str {
         "handoff.reject" => "decline 拒绝",
         "handoff.refresh" => "刷新 重建",
         "handoff.complete" => "finish 完成 结果 关闭",
-        "handoff.renew" => "extend 续期 续租 延长 租约",
+        "handoff.renew" => "extend alive prolong 续期 租期 续租 延长 租约",
         "handoff.recover" => "expired 过期 失效 恢复 回收 租约",
         "session_handoff.create" => "创建 生成 摘要 待办",
         "session_handoff.list" => "列出 列表",
@@ -165,9 +209,11 @@ fn aliases(name: &str) -> &'static str {
         "session_handoff.export" => "导出 信封",
         "session_handoff.import" => "导入 信封",
         "session_handoff.pull" => "拉取 远端 信封",
-        "session_handoff.resume" => "drift 恢复 继续 接续 工作区 工作目录 漂移",
+        "session_handoff.resume" => {
+            "drift resume 接着做 本地变化 恢复 继续 接续 工作区 工作目录 漂移"
+        }
         "session.convert" => "转换 格式",
-        "session.continue" => "继续 工作树",
+        "session.continue" => "checkout worktree 继续 工作树",
         _ => "",
     }
 }
@@ -177,7 +223,11 @@ fn aliases(name: &str) -> &'static str {
 fn terminal_step(query: &str) -> &str {
     [" then ", " now ", "然后", "接着", "之后再", "后再"]
         .iter()
-        .filter_map(|sep| query.rsplit_once(sep).map(|(_, tail)| tail.trim()))
+        .filter_map(|sep| {
+            let (head, tail) = query.rsplit_once(sep)?;
+            // 接着做 describes resuming the same task, not a new action.
+            (*sep != "接着" || (!head.is_empty() && !tail.starts_with('做'))).then(|| tail.trim())
+        })
         .filter(|tail| !tail.is_empty())
         .min_by_key(|tail| tail.len())
         .unwrap_or(query)
@@ -204,6 +254,13 @@ impl<'a> Intent<'a> {
                     .map(String::as_str),
             );
         }
+        if terms.contains("session") && (query.contains("pick up") || query.contains("left for")) {
+            terms.insert("resume");
+            terms.insert("handoff");
+        }
+        if terms.contains("会话") && query.contains("留给") {
+            terms.insert("交接");
+        }
         if terms.contains("work") && terms.contains("item") {
             terms.insert("workitem");
         }
@@ -229,7 +286,7 @@ impl<'a> Intent<'a> {
         } else if self.any(&["knowledge", "domain", "领域", "知识"]) {
             Some("knowledge.")
         } else if self.any(&[
-            "memory", "记忆", "决策", "规则", "规矩", "约定", "decision", "rule",
+            "memory", "记忆", "规约", "决策", "规则", "规矩", "约定", "decision", "rule",
         ]) {
             Some("memory.")
         } else if self.any(&[
@@ -274,8 +331,10 @@ impl<'a> Intent<'a> {
         }
         self.any(&[
             "approve", "revoke", "delete", "erase", "remove", "scan", "push", "deploy", "rename",
-            "send",
-        ]) || (!action.contains("已批准") && action.contains("批准"))
+            "send", "upload",
+        ]) || (self.any(&["sync", "synchronize"]) && self.any(&["remote", "cloud", "drive"]))
+            || (action.contains("邮件") && action.contains('发'))
+            || (!action.contains("已批准") && action.contains("批准"))
             || [
                 "删除",
                 "清空",
@@ -285,6 +344,9 @@ impl<'a> Intent<'a> {
                 "部署",
                 "重命名",
                 "发送",
+                "上传",
+                "同步到",
+                "改名",
             ]
             .iter()
             .any(|s| action.contains(s))
@@ -294,6 +356,7 @@ impl<'a> Intent<'a> {
 impl Index {
     pub fn new(tools: Vec<Tool>) -> Self {
         let mut names = Vec::new();
+        let mut example_terms = HashMap::<String, Vec<usize>>::new();
         let mut docs = Vec::new();
         let mut frequency = HashMap::new();
         for tool in tools.into_iter().filter(|t| t.name != "tool.search") {
@@ -322,6 +385,12 @@ impl Index {
             }
             for word in counts.keys() {
                 *frequency.entry(word.clone()).or_insert(0) += 1;
+            }
+            // Examples provide weak evidence within a known scope. Keeping
+            // them out of postings prevents generic prose from creating intent.
+            let task = super::examples::task(&name).to_ascii_lowercase();
+            for term in example_terms_for(&task) {
+                example_terms.entry(term).or_default().push(names.len());
             }
             names.push(name);
             docs.push(counts);
@@ -357,6 +426,7 @@ impl Index {
             postings,
             phrases,
             hybrid: None,
+            example_terms,
         }
     }
 
@@ -506,6 +576,17 @@ impl Index {
                 }
             }
         }
+        if !browse && let Some(scope) = scope {
+            for term in example_terms_for(step) {
+                if let Some(ids) = self.example_terms.get(&term) {
+                    for &id in ids {
+                        if self.names[id].starts_with(scope) {
+                            scores[id].1 += 1.5 / ids.len() as f64;
+                        }
+                    }
+                }
+            }
+        }
         let mut ranked: Vec<_> = self
             .names
             .iter()
@@ -525,11 +606,11 @@ impl Index {
         // For paginated results only reorder the first page. A timeout on a
         // later page must never change membership across an offset.
         if !browse
+            && let Some(hybrid) = &self.hybrid
             && ranked.iter().take(SHORTLIST).all(|(n, _)| rankable_read(n))
-            && !matches!(ranked.as_slice(), [(_, (1.., _))])
+            && !confident(&ranked)
             && (!ranked.is_empty()
                 || scope.is_some_and(|s| self.names.iter().any(|n| n.starts_with(s))))
-            && let Some(hybrid) = &self.hybrid
             && let Some(dense) = tokio::task::block_in_place(|| hybrid.scores(step))
         {
             let (hits, best) = ranked.first().map(|r| r.1).unwrap_or_default();
@@ -543,7 +624,7 @@ impl Index {
                 for name in &self.names {
                     if name.starts_with(scope)
                         && rankable_read(name)
-                        && dense[name.as_str()] >= 0.65
+                        && dense[name.as_str()] >= 0.55
                         && !ranked.iter().any(|(n, _)| *n == name)
                     {
                         ranked.push((name, (0, 0.)));
@@ -590,6 +671,11 @@ mod tests {
     fn enabled_router_is_the_catalog() {
         let all = index(true);
         for name in &all.names {
+            let example = super::super::examples::task(name);
+            assert!(
+                example.contains(|c: char| c.is_ascii_alphabetic()) && !example.is_ascii(),
+                "missing bilingual task for {name}"
+            );
             assert!(!aliases(name).is_empty(), "missing aliases for {name}");
             assert_eq!(all.search(name).names, [name], "{name}");
         }
@@ -675,12 +761,29 @@ mod tests {
     }
 
     #[test]
+    fn clear_operations_skip_vectors_even_with_multiple_matches() {
+        let a = "memory.list".to_owned();
+        let b = "memory.search".to_owned();
+        let pair = |first, second| [(&a, first), (&b, second)];
+        assert!(!confident(&[]));
+        assert!(!confident(&pair((0, 6.), (0, 2.))));
+        assert!(!confident(&pair((1, 4.), (1, 3.))));
+        assert!(confident(&pair((1, 5.), (1, 3.))));
+        assert!(confident(&pair((2, 4.), (1, 4.))));
+    }
+
+    #[test]
     fn previous_holdout_is_a_regression_suite() {
         let default = index(false);
         let code = index(true);
-        for line in include_str!("../../eval/toolsearch/holdout.tsv")
-            .lines()
-            .skip(1)
+        for line in [
+            include_str!("../../eval/toolsearch/cases.tsv"),
+            include_str!("../../eval/toolsearch/holdout.tsv"),
+            include_str!("../../eval/toolsearch/challenge.tsv"),
+            include_str!("../../eval/toolsearch/paraphrase.tsv"),
+        ]
+        .into_iter()
+        .flat_map(|suite| suite.lines().skip(1))
         {
             let mut fields = line.splitn(3, '\t');
             let index = match fields.next().unwrap() {

@@ -17,6 +17,7 @@ use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
+mod examples;
 mod feedback;
 mod guidance;
 mod hybrid;
@@ -815,6 +816,7 @@ struct Server {
     grants: std::collections::HashMap<String, ReadHandler>,
     search_index: OnceLock<search::Index>,
     feedback: Option<Mutex<feedback::Feedback>>,
+    compact_tools: bool,
     // Direct calls use the filtered router. Delegated reads also require visibility.
     listed: Mutex<ListedTools>,
 }
@@ -926,6 +928,16 @@ impl Server {
         let tools: Vec<_> = names[offset..end]
             .iter()
             .filter_map(|name| self.tool_router.get(name))
+            .cloned()
+            .map(|mut tool| {
+                if !self.compact_tools
+                    && let Some(description) = &mut tool.description
+                {
+                    description.to_mut().push(' ');
+                    description.to_mut().push_str(examples::task(&tool.name));
+                }
+                tool
+            })
             .collect();
         let changed = {
             let mut listed = self.listed.lock().map_err(|_| "tool list unavailable")?;
@@ -2370,6 +2382,7 @@ async fn serve_async(
         tool_router,
         search_index,
         feedback: tool_feedback.then(Mutex::default),
+        compact_tools,
     };
     server
         .serve(rmcp::transport::stdio())
