@@ -248,7 +248,7 @@ impl CodeIndex<'_> {
 
     pub(crate) fn load_revision(&self, revision: &str) -> Result<RevisionGraph> {
         let repo = GitRepo::open(self.project)?;
-        revision_cache::load(self.db, &repo, revision)
+        revision_cache::load(self.db, &repo, revision, &self.revision_paths)
     }
 
     pub fn snapshot_ndjson(&self) -> Result<String> {
@@ -1160,6 +1160,7 @@ impl CodeIndex<'_> {
                 "edges".into(),
                 "committed_tree_queries".into(),
                 "committed_tree_graph_cache".into(),
+                "committed_tree_path_rules".into(),
                 "health".into(),
                 "iac_resources".into(),
                 "resource_dependencies".into(),

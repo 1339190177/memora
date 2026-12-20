@@ -1,5 +1,5 @@
 use anyhow::Result;
-use memora_code::{CodeIndex, GitRepo};
+use memora_code::{CodeIndex, GitRepo, RevisionPathRules};
 use rusqlite::Connection;
 use std::{fs, path::Path, process::Command, time::Instant};
 
@@ -327,6 +327,113 @@ fn committed_graph_retries_when_a_tree_blob_becomes_available() -> Result<()> {
             .len(),
         1
     );
+    Ok(())
+}
+
+#[test]
+fn committed_path_rules_select_the_same_files_for_navigation_and_exports() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("main.rs", "fn run() { hidden(); generated(); visible(); }"),
+        ("hidden.rs", "fn hidden() {}"),
+        ("out/generated.rs", "fn generated() {}"),
+        ("out/retained.rs", "fn retained() {}"),
+        ("nested/local.rs", "fn local() {}"),
+        ("visible.rs", "fn visible() {}"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join(".gitignore"), "out/*\n!out/retained.rs\n")?;
+    fs::write(root.join("nested/.gitignore"), "/local.rs\n")?;
+    fs::write(root.join(".graphignore"), "/hidden.rs\n")?;
+    git(
+        &root,
+        &["add", ".gitignore", ".graphignore", "nested/.gitignore"],
+    );
+    git(&root, &["commit", "-qm", "Commit graph path rules"]);
+    fs::write(root.join(".graphignore"), "/visible.rs\n")?;
+
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    assert_eq!(
+        index
+            .def_revision("HEAD~", "hidden", None)?
+            .definitions
+            .len(),
+        1
+    );
+    for name in ["hidden", "generated", "local"] {
+        assert!(
+            index
+                .def_revision("HEAD", name, None)?
+                .definitions
+                .is_empty(),
+            "{name}"
+        );
+    }
+    for name in ["visible", "retained"] {
+        assert_eq!(
+            index.def_revision("HEAD", name, None)?.definitions.len(),
+            1,
+            "{name}"
+        );
+    }
+
+    let ignores = ["exclude.txt".into()];
+    let includes = ["allow.txt".into()];
+    fs::write(root.join("exclude.txt"), "/visible.rs\n")?;
+    fs::write(root.join("allow.txt"), "/out/\n!/out/retained.rs\n")?;
+    let explicit_index = || -> Result<_> {
+        Ok(CodeIndex::new(&db, root.to_str().unwrap())
+            .with_revision_path_rules(RevisionPathRules::from_files(&root, &ignores, &includes)?))
+    };
+    let explicit = explicit_index()?;
+    let snapshot = snapshot_records(&explicit.snapshot_revision_ndjson("HEAD")?)?;
+    let paths: Vec<_> = snapshot
+        .iter()
+        .filter(|item| item["record_type"] == "file")
+        .map(|item| item["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["main.rs", "out/generated.rs"]);
+    let impact = explicit.impact_revision("HEAD", "run", None, 1)?;
+    assert_eq!(impact.callees.len(), 1);
+    assert_eq!(impact.callees[0].symbol.name, "generated");
+    assert_eq!(impact.cochange.len(), 1);
+    assert_eq!(impact.cochange[0].path, "out/generated.rs");
+
+    // Change a caller's rules in place without changing the commit or tree.
+    fs::write(root.join("allow.txt"), "/hidden.rs\n")?;
+    let updated = explicit_index()?;
+    assert_eq!(
+        updated
+            .def_revision("HEAD", "hidden", None)?
+            .definitions
+            .len(),
+        1
+    );
+    assert!(
+        updated
+            .def_revision("HEAD", "generated", None)?
+            .definitions
+            .is_empty()
+    );
+    assert_eq!(
+        explicit
+            .def_revision("HEAD", "generated", None)?
+            .definitions
+            .len(),
+        1
+    );
+    fs::remove_file(root.join("allow.txt"))?;
+    assert!(explicit_index().is_err());
+    Ok(())
+}
+
+#[test]
+fn invalid_committed_path_rules_cannot_be_silently_skipped() -> Result<()> {
+    let (tmp, db) = project(&[("main.rs", "fn keep() {}"), (".graphignore", "main.rs\0")])?;
+    let root = tmp.path().canonicalize()?;
+    let error = CodeIndex::new(&db, root.to_str().unwrap())
+        .snapshot_revision_ndjson("HEAD")
+        .unwrap_err();
+    assert!(error.to_string().contains(".graphignore"), "{error:#}");
     Ok(())
 }
 

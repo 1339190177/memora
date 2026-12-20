@@ -5074,6 +5074,8 @@ dependencies = [
  "anyhow",
  "arborium-cobol",
  "blake3",
+ "ignore",
+ "libc",
  "memora-model",
  "memora-storage",
  "rusqlite",

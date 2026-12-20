@@ -62,6 +62,7 @@ struct SymbolQuery {
     symbol: String,
     file: Option<String>,
     revision: Option<String>,
+    path_rules: Option<RevisionRuleQuery>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +73,7 @@ struct NeighborQuery {
     direction: Option<String>,
     depth: Option<usize>,
     revision: Option<String>,
+    path_rules: Option<RevisionRuleQuery>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -80,6 +82,7 @@ struct ImpactQuery {
     file: Option<String>,
     depth: Option<usize>,
     revision: Option<String>,
+    path_rules: Option<RevisionRuleQuery>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -130,6 +133,7 @@ struct DiffQuery {
 #[serde(deny_unknown_fields)]
 struct SnapshotQuery {
     revision: Option<String>,
+    path_rules: Option<RevisionRuleQuery>,
     profile: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -137,6 +141,7 @@ struct SnapshotQuery {
 struct SymbolsQuery {
     file: Option<String>,
     revision: Option<String>,
+    path_rules: Option<RevisionRuleQuery>,
     profile: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -146,7 +151,33 @@ struct EdgesQuery {
     to: Option<String>,
     relation: Option<String>,
     revision: Option<String>,
+    path_rules: Option<RevisionRuleQuery>,
     profile: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RevisionRuleQuery {
+    /// Gitignore-style exclusion patterns, in order.
+    #[serde(default)]
+    exclude: Vec<String>,
+    /// Gitignore-style re-inclusion patterns, applied after exclusions.
+    #[serde(default)]
+    include: Vec<String>,
+}
+
+fn revision_rules(
+    revision: Option<&str>,
+    rules: Option<&RevisionRuleQuery>,
+) -> Result<memora_context::code::RevisionPathRules> {
+    let Some(rules) = rules else {
+        return Ok(memora_context::code::RevisionPathRules::default());
+    };
+    ensure!(
+        revision.is_some(),
+        "path_rules requires a committed revision"
+    );
+    memora_context::code::RevisionPathRules::from_patterns(&rules.exclude, &rules.include)
 }
 
 fn parse_profile(
@@ -785,8 +816,14 @@ impl Server {
     )]
     fn code_def(&self, Parameters(p): Parameters<SymbolQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
+        let rules = revision_rules(p.revision.as_deref(), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
         self.call(|db| match p.revision.as_deref() {
-            Some(revision) => db.code_def_head(revision, &p.symbol, p.file.as_deref()),
+            Some(revision) => db
+                .engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .def_revision(revision, &p.symbol, p.file.as_deref()),
             None => db.code_def(&p.symbol, p.file.as_deref()),
         })
     }
@@ -797,8 +834,14 @@ impl Server {
     )]
     fn code_explain(&self, Parameters(p): Parameters<SymbolQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
+        let rules = revision_rules(p.revision.as_deref(), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
         self.call(|db| match p.revision.as_deref() {
-            Some(revision) => db.code_explain_head(revision, &p.symbol, p.file.as_deref()),
+            Some(revision) => db
+                .engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .explain_revision(revision, &p.symbol, p.file.as_deref()),
             None => db.code_explain(&p.symbol, p.file.as_deref()),
         })
     }
@@ -809,15 +852,21 @@ impl Server {
     )]
     fn code_neighbors(&self, Parameters(p): Parameters<NeighborQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
+        let rules = revision_rules(p.revision.as_deref(), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
         self.call(|db| match p.revision.as_deref() {
-            Some(revision) => db.code_neighbors_head(
-                revision,
-                &p.symbol,
-                p.file.as_deref(),
-                p.relation.as_deref().unwrap_or("CALLS"),
-                p.direction.as_deref().unwrap_or("both"),
-                p.depth.unwrap_or(1),
-            ),
+            Some(revision) => db
+                .engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .graph_neighbors_revision(
+                    revision,
+                    &p.symbol,
+                    p.file.as_deref(),
+                    p.relation.as_deref().unwrap_or("CALLS"),
+                    p.direction.as_deref().unwrap_or("both"),
+                    p.depth.unwrap_or(1),
+                ),
             None => db.code_neighbors(
                 &p.symbol,
                 p.file.as_deref(),
@@ -834,10 +883,14 @@ impl Server {
     )]
     fn code_impact(&self, Parameters(p): Parameters<ImpactQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
+        let rules = revision_rules(p.revision.as_deref(), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
         self.call(|db| match p.revision.as_deref() {
-            Some(revision) => {
-                db.code_impact_head(revision, &p.symbol, p.file.as_deref(), p.depth.unwrap_or(2))
-            }
+            Some(revision) => db
+                .engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .impact_revision(revision, &p.symbol, p.file.as_deref(), p.depth.unwrap_or(2)),
             None => db.code_impact(&p.symbol, p.file.as_deref(), p.depth.unwrap_or(2)),
         })
     }
@@ -867,8 +920,14 @@ impl Server {
     fn code_snapshot(&self, Parameters(p): Parameters<SnapshotQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
         let profile = parse_profile(p.profile.as_deref())?;
+        let rules = revision_rules(p.revision.as_deref(), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
         self.call(|db| match p.revision.as_deref() {
-            Some(revision) => db.code_snapshot_head_profile(revision, profile),
+            Some(revision) => db
+                .engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .snapshot_revision_ndjson_profile(revision, profile),
             None => db.code_snapshot_profile(profile),
         })
     }
@@ -880,8 +939,14 @@ impl Server {
     fn code_symbols(&self, Parameters(p): Parameters<SymbolsQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
         let profile = parse_profile(p.profile.as_deref())?;
+        let rules = revision_rules(p.revision.as_deref(), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
         self.call(|db| match p.revision.as_deref() {
-            Some(revision) => db.code_symbols_head_profile(revision, p.file.as_deref(), profile),
+            Some(revision) => db
+                .engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .symbols_revision_ndjson_profile(revision, p.file.as_deref(), profile),
             None => db.code_symbols_profile(p.file.as_deref(), profile),
         })
     }
@@ -893,14 +958,20 @@ impl Server {
     fn code_edges(&self, Parameters(p): Parameters<EdgesQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
         let profile = parse_profile(p.profile.as_deref())?;
+        let rules = revision_rules(p.revision.as_deref(), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
         self.call(|db| match p.revision.as_deref() {
-            Some(revision) => db.code_edges_head_profile(
-                revision,
-                p.from.as_deref(),
-                p.to.as_deref(),
-                p.relation.as_deref(),
-                profile,
-            ),
+            Some(revision) => db
+                .engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .edges_revision_ndjson_profile(
+                    revision,
+                    p.from.as_deref(),
+                    p.to.as_deref(),
+                    p.relation.as_deref(),
+                    profile,
+                ),
             None => db.code_edges_profile(
                 p.from.as_deref(),
                 p.to.as_deref(),

@@ -320,7 +320,9 @@ impl CodeIndex<'_> {
             }
         }
         if let Ok(repo) = GitRepo::open(self.project)
-            && let Ok(pairs) = repo.cochange(&graph.rev, &symbol.path, 128)
+            && let Ok(pairs) = repo.cochange_selected(&graph.rev, &symbol.path, 128, |path| {
+                graph.files.contains_key(path)
+            })
         {
             report.cochange = pairs
                 .into_iter()

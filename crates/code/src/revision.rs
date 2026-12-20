@@ -9,6 +9,7 @@ use crate::{
     relations,
     resolve::PathDeps,
     revcache::{self, CachedParse},
+    revision_paths::RevisionPaths,
 };
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -166,6 +167,26 @@ pub struct RevisionGraph {
 }
 
 impl RevisionGraph {
+    pub(crate) fn load_selected(
+        repo: &GitRepo,
+        rev: &str,
+        db: Option<&Connection>,
+        selected: &RevisionPaths,
+    ) -> Result<Self> {
+        let manifests = repo.tree_blobs(rev, &selected.manifests)?;
+        let mut graph = Self {
+            rev: rev.to_owned(),
+            manifests: manifests
+                .into_iter()
+                .map(|(path, text)| (PathBuf::from(path), text))
+                .collect(),
+            ..Self::default()
+        };
+        graph.add_blobs(repo.tree_blobs(rev, &selected.source)?, db)?;
+        graph.resolve_links()?;
+        Ok(graph)
+    }
+
     pub fn load(repo: &GitRepo, rev: &str) -> Result<Self> {
         Self::load_cached(repo, rev, None)
     }
@@ -207,12 +228,7 @@ impl RevisionGraph {
         } else {
             repo.blobs(&rev, &paths)?
         };
-        let parsed = parse_many(&blobs, db)?;
-        for (path, src) in blobs {
-            if let Some(unit) = parsed.get(&path) {
-                graph.add_parsed(&path, &src, unit)?;
-            }
-        }
+        graph.add_blobs(blobs, db)?;
         Ok(graph)
     }
 
@@ -251,13 +267,7 @@ impl RevisionGraph {
             }
         }
         if !reload.is_empty() {
-            let blobs = repo.tree_blobs(&rev, &reload)?;
-            let parsed = parse_many(&blobs, db)?;
-            for (path, src) in blobs {
-                if let Some(unit) = parsed.get(&path) {
-                    graph.add_parsed(&path, &src, unit)?;
-                }
-            }
+            graph.add_blobs(repo.tree_blobs(&rev, &reload)?, db)?;
         }
         Ok(graph)
     }
@@ -283,6 +293,20 @@ impl RevisionGraph {
 
     fn add_parsed(&mut self, path: &str, src: &str, unit: &Arc<ParsedUnit>) -> Result<()> {
         self.add_parsed_digest(path, &revcache::digest(src), unit)
+    }
+
+    fn add_blobs(
+        &mut self,
+        blobs: BTreeMap<String, String>,
+        db: Option<&Connection>,
+    ) -> Result<()> {
+        let parsed = parse_many(&blobs, db)?;
+        for (path, src) in blobs {
+            if let Some(unit) = parsed.get(&path) {
+                self.add_parsed(&path, &src, unit)?;
+            }
+        }
+        Ok(())
     }
 
     fn add_parsed_digest(
