@@ -509,6 +509,7 @@ mod tests {
         for base in [root.clone(), root.join("nested")] {
             let expected = visible(&base, true)?.unwrap().0;
             let mut lazy = Visibility::start(&base, false)?;
+            lazy.prime(names.iter().copied().chain(["untracked.rs", "kept.rs"]))?;
             let mut actual = lazy.matching(|_| true, usize::MAX)?;
             actual.sort();
             assert_eq!(actual, expected);
@@ -520,6 +521,33 @@ mod tests {
         let mut next = Visibility::search(&root, false)?;
         assert!(!next.contains("kept.rs")? && !next.contains("gone.rs")?);
         assert!(next.contains("hidden/a.rs")?);
+        Ok(())
+    }
+
+    #[test]
+    fn pipelined_ignore_reads_drain_multiple_batches() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        run(&root, &["init", "-q"])?;
+        fs::write(root.join(".gitignore"), "*private.rs\n")?;
+        let paths = (0..80)
+            .map(|n| {
+                format!(
+                    "some-long-source-file-{n}-{}.rs",
+                    if n % 2 == 0 { "private" } else { "public" }
+                )
+            })
+            .collect::<Vec<_>>();
+        for path in &paths {
+            fs::write(root.join(path), "")?;
+        }
+        run(&root, &["add", "-f", "--", "."])?;
+        let mut lazy = Visibility::search(&root, false)?;
+        lazy.prime(paths.iter().map(String::as_str))?;
+        assert!(lazy.checker.is_some());
+        for (i, p) in paths.iter().enumerate() {
+            assert_eq!(lazy.paths.get(p), Some(&(i % 2 == 1)));
+        }
         Ok(())
     }
 
@@ -536,6 +564,7 @@ mod tests {
         let child = &mut lazy.checker.as_mut().unwrap().0.child;
         child.kill()?;
         child.wait()?;
+        lazy.prime(["private.rs", "public.rs"].into_iter())?;
         assert!(!lazy.contains("private.rs")?);
         assert!(lazy.checker.is_none() && lazy.contains("public.rs")?);
         run(&root, &["update-index", "--skip-worktree", ".gitignore"])?;

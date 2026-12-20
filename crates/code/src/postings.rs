@@ -313,6 +313,19 @@ impl CodeIndex<'_> {
         })
     }
 
+    // Older accelerated snapshots and the standalone harness can lack
+    // covering indexes until the next opt-in refresh.
+    #[cfg(any(feature = "maxscore", feature = "lexical-bench"))]
+    fn covered(&self) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT count(*)=2 FROM sqlite_schema WHERE type='index'
+            AND name IN ('code_max_owners','code_max_chunks')",
+            )?
+            .query_row([], |r| r.get(0))?)
+    }
+
     #[cfg(any(feature = "maxscore", feature = "lexical-bench"))]
     fn ranked_ids(
         &self,
@@ -359,12 +372,14 @@ impl CodeIndex<'_> {
         #[cfg(any(feature = "lexical-bench", feature = "maxscore"))]
         if let Some(ids) = self.ranked_ids(lookup, false, query, DEFINITION_LIMIT)? {
             let mut timer = crate::IndexTimer::start();
-            let mut stmt = self.db.prepare_cached(
+            let sql = if self.covered()? {
+                "SELECT s.id FROM json_each(?1) j CROSS JOIN code_symbol s INDEXED BY code_max_owners ON s.id=j.value
+                 CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2 ORDER BY j.key"
+            } else {
                 "SELECT s.id FROM json_each(?1) j CROSS JOIN code_symbol s ON s.id=j.value
-                 CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2",
-            )?;
-            // The JSON array is the outer cursor. Validate its order after
-            // hydration instead of sorting payloads in a SQLite temp tree.
+                 CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2 ORDER BY j.key"
+            };
+            let mut stmt = self.db.prepare_cached(sql)?;
             let checked = stmt
                 .query_map(params![serde_json::to_string(&ids)?, self.project], |r| {
                     r.get(0)
@@ -395,12 +410,21 @@ impl CodeIndex<'_> {
         #[cfg(any(feature = "lexical-bench", feature = "maxscore"))]
         if let Some(ids) = self.ranked_ids(lookup, true, query, PASSAGE_LIMIT)? {
             let mut timer = crate::IndexTimer::start();
-            let mut stmt = self.db.prepare_cached(
-                "SELECT c.symbol,c.id,CASE WHEN ?3 THEN c.body END
+            let sql = match (self.covered()?, with_body) {
+                (true, false) => "SELECT c.symbol,c.id,NULL
+                 FROM json_each(?1) j CROSS JOIN code_chunk c INDEXED BY code_max_chunks ON c.id=j.value
+                 CROSS JOIN code_symbol s INDEXED BY code_max_owners ON s.id=c.symbol
+                 CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2 AND NOT ?3 ORDER BY j.key",
+                (true, true) => "SELECT c.symbol,c.id,c.body
+                 FROM json_each(?1) j CROSS JOIN code_chunk c ON c.id=j.value
+                 CROSS JOIN code_symbol s INDEXED BY code_max_owners ON s.id=c.symbol
+                 CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2 AND ?3 ORDER BY j.key",
+                (false, _) => "SELECT c.symbol,c.id,CASE WHEN ?3 THEN c.body END
                  FROM json_each(?1) j CROSS JOIN code_chunk c ON c.id=j.value
                  CROSS JOIN code_symbol s ON s.id=c.symbol CROSS JOIN code_file f ON f.id=s.file
-                 WHERE f.project=?2",
-            )?;
+                 WHERE f.project=?2 ORDER BY j.key",
+            };
+            let mut stmt = self.db.prepare_cached(sql)?;
             let rows = stmt
                 .query_map(
                     params![serde_json::to_string(&ids)?, self.project, with_body],

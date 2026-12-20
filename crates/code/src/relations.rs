@@ -216,10 +216,15 @@ pub fn link(
 ) -> Result<()> {
     let go = resolver.go_packages();
     let mut clock = crate::IndexTimer::start();
-    db.execute(
-        "DELETE FROM code_rel WHERE kind='DATA_FLOWS' AND resolution='return_flow'
-         AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
-        [project],
+    // Stage derived rows in their original insertion order. A blanket
+    // delete/reinsert rewrites indexes and WAL pages even for one local edit.
+    db.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS code_next_rel(
+        src INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+        receiver TEXT NOT NULL, line INTEGER NOT NULL, target INTEGER,
+        resolution TEXT, confidence REAL, PRIMARY KEY(src,kind,name,receiver,line)
+    ) WITHOUT ROWID;
+    DELETE FROM temp.code_next_rel;",
     )?;
     let mut definitions: HashMap<(u8, String), Vec<Def>> = HashMap::new();
     let mut go_methods: HashMap<(String, String), HashSet<String>> = HashMap::new();
@@ -521,13 +526,9 @@ pub fn link(
         write.execute(params![target, resolution, confidence, id])?;
     }
     clock.lap("relations.write", 0);
+
     db.execute(
-        "DELETE FROM code_rel WHERE kind='TESTS' AND receiver='call'
-         AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
-        [project],
-    )?;
-    db.execute(
-        "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
+        "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
          SELECT c.caller,'TESTS',t.name,'call',c.line,c.target,'call',COALESCE(c.confidence,0.8)
          FROM code_call c
          JOIN code_symbol s ON s.id=c.caller
@@ -584,7 +585,7 @@ pub fn link(
     // The call linker has already applied receiver, scope and import evidence.
     // A return flows from the resolved callee into the caller's return value.
     db.execute(
-        "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
+        "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
          SELECT c.target,'DATA_FLOWS',s.name,'return:' || c.caller || ':' || c.col,
                 c.line,c.caller,'return_flow',c.confidence
          FROM code_call c JOIN code_symbol s ON s.id=c.caller
@@ -598,6 +599,24 @@ pub fn link(
          WHERE f.project=?1 AND r.kind='ASYNC_CALLS' AND r.returned=1 AND r.target IS NOT NULL",
         [project],
     )?;
+    // Only replace generated edges owned by this project. Keep the original
+    // conflict policy when a parser site already owns the same primary key.
+    let removed = db.execute(
+        "DELETE FROM code_rel AS r
+         WHERE (r.kind='SIMILAR_TO' OR (r.kind='TESTS' AND r.receiver='call')
+                 OR (r.kind='DATA_FLOWS' AND r.resolution='return_flow'))
+         AND r.src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)
+         AND NOT EXISTS(SELECT 1 FROM temp.code_next_rel n
+             WHERE (n.src,n.kind,n.name,n.receiver,n.line)=(r.src,r.kind,r.name,r.receiver,r.line)
+             AND n.target IS r.target AND n.resolution IS r.resolution AND n.confidence IS r.confidence)",
+        [project])?;
+    let added = db.execute(
+        "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
+         SELECT src,kind,name,receiver,line,target,resolution,confidence FROM temp.code_next_rel",
+        [],
+    )?;
+    db.execute_batch("DELETE FROM temp.code_next_rel;")?;
+    clock.lap("relations.reconcile", added + removed);
     Ok(())
 }
 
@@ -637,11 +656,6 @@ fn resource_target(
 }
 
 fn derive_similar(db: &Connection, project: &str) -> Result<()> {
-    db.execute(
-        "DELETE FROM code_rel WHERE kind='SIMILAR_TO'
-         AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
-        [project],
-    )?;
     derive_exact_clones(db, project)?;
     derive_near_clones(db, project)
 }
@@ -665,7 +679,7 @@ fn derive_exact_clones(db: &Connection, project: &str) -> Result<()> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut insert = db.prepare(
-        "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
+        "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
          VALUES(?,'SIMILAR_TO',?,'body_hash',0,?,'body_hash',0.95)",
     )?;
     let mut start = 0;
@@ -721,7 +735,7 @@ fn derive_near_clones(db: &Connection, project: &str) -> Result<()> {
         sketches.push(sketch);
     }
     let mut insert = db.prepare(
-        "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
+        "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
          VALUES(?,'SIMILAR_TO',?,?,0,?,'body_similarity',?)",
     )?;
     for (left, right, score) in crate::similarity::pairs(&sketches) {

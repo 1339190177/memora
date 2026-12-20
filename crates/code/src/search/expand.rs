@@ -275,6 +275,7 @@ impl CodeIndex<'_> {
         scores: &mut Scores,
         verified: &mut Verified,
         intent: Intent,
+        previews: &mut HashMap<i64, Vec<Neighbor>>,
     ) -> Result<()> {
         let mut seeds = scores
             .iter()
@@ -336,6 +337,9 @@ impl CodeIndex<'_> {
                 for link in &links {
                     degree[link.incoming as usize] += 1;
                 }
+                // The result loop needs these same first eight verified sites
+                // per direction. The ordering uses only frozen seed scores.
+                let mut preview = Vec::new();
                 let mut used = [0; 2];
                 for link in links {
                     let side = link.incoming as usize;
@@ -364,11 +368,13 @@ impl CodeIndex<'_> {
                             name: name.clone(),
                             call_line: link.loc.call_line.unwrap(),
                             direction: if link.incoming { "caller" } else { "callee" },
-                            resolution: link.loc.resolution.unwrap(),
+                            resolution: link.loc.resolution.clone().unwrap(),
                             confidence: link.loc.confidence.unwrap(),
                         });
                     }
+                    preview.push(link);
                 }
+                previews.insert(id, preview);
                 count += 1;
                 if count == SEEDS {
                     return Ok(());
