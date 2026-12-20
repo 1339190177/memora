@@ -22,8 +22,7 @@ fn rust_named_field_edges_resolve_exact_receivers_in_both_graphs() -> Result<()>
     let root = checkout.path().canonicalize()?;
     git(&root, &["init", "-q"])?;
     fs::create_dir(root.join("src"))?;
-    fs::write(
-        root.join("src/lib.rs"),
+    let mut source = String::from(
         r#"
 pub mod foreign;
 use crate::foreign::Ledger as Imported;
@@ -76,7 +75,15 @@ pub fn local_type_shadow() -> i32 {
 }
 pub fn method_is_not_a_field(ledger: &Ledger) -> i32 { ledger.add(1) }
 "#,
-    )?;
+    );
+    let many_statements = "    let _ = 0;\n".repeat(256);
+    source.push_str(&format!(
+        "pub fn oversized_scope(ledger: &Ledger) -> i32 {{\n{many_statements}    ledger.total\n}}\n"
+    ));
+    source.push_str(&format!(
+        "impl Ledger {{\n    pub fn large_method(&self) -> i32 {{\n{many_statements}    self.total\n    }}\n}}\n"
+    ));
+    fs::write(root.join("src/lib.rs"), source)?;
     fs::write(
         root.join("src/foreign.rs"),
         "pub struct Ledger { pub total: i32 }\n",
@@ -134,6 +141,7 @@ pub fn method_is_not_a_field(ledger: &Ledger) -> i32 { ledger.add(1) }
                     local,
                     add,
                     "compound-v1:src/lib.rs:function:Ledger::increment",
+                    "compound-v1:src/lib.rs:function:Ledger::large_method",
                     "compound-v1:src/lib.rs:function:Ledger::replace",
                 ]),
                 "{profile:?} Ledger members"
@@ -153,6 +161,8 @@ pub fn method_is_not_a_field(ledger: &Ledger) -> i32 { ledger.add(1) }
                 ("read_remote_then_shadow", vec![remote], vec![]),
                 ("local_type_shadow", vec![], vec![]),
                 ("method_is_not_a_field", vec![], vec![]),
+                ("oversized_scope", vec![], vec![]),
+                ("Ledger::large_method", vec![local], vec![]),
             ] {
                 let source = format!("compound-v1:src/lib.rs:function:{function}");
                 let accesses: BTreeSet<_> = reads.iter().chain(&writes).copied().collect();

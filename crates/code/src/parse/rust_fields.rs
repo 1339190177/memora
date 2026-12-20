@@ -3,6 +3,9 @@ use super::{Symbol, text};
 use crate::lang::{col, ident_ok, line, semantic::push_field_site, site};
 use tree_sitter::Node;
 
+const SCOPE_LIMIT: usize = 256;
+const BINDING_LIMIT: usize = 4096;
+
 pub(super) fn definition(node: Node<'_>) -> Option<&'static str> {
     match node.kind() {
         "field_declaration"
@@ -58,7 +61,10 @@ fn method_callee(mut node: Node<'_>) -> bool {
 }
 
 fn access_mode(mut node: Node<'_>) -> (bool, bool) {
-    while let Some(parent) = node.parent() {
+    for _ in 0..SCOPE_LIMIT {
+        let Some(parent) = node.parent() else {
+            break;
+        };
         match parent.kind() {
             "assignment_expression" if parent.child_by_field_name("left") == Some(node) => {
                 return (false, true);
@@ -100,9 +106,11 @@ fn nominal_type(mut node: Node<'_>, src: &str) -> Option<String> {
 }
 
 fn mentions_binding(node: Node<'_>, name: &str, src: &str) -> bool {
-    text(node, src)
-        .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '#'))
-        .any(|part| part == name)
+    let binding = text(node, src);
+    binding.len() > BINDING_LIMIT
+        || binding
+            .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '#'))
+            .any(|part| part == name)
 }
 
 fn simple_binding<'src>(pattern: Node<'_>, src: &'src str) -> Option<&'src str> {
@@ -129,7 +137,8 @@ fn struct_literal(mut value: Node<'_>, src: &str) -> Option<String> {
 
 fn enclosing_impl(value: Node<'_>) -> Option<Node<'_>> {
     let mut node = value;
-    while let Some(parent) = node.parent() {
+    for _ in 0..SCOPE_LIMIT {
+        let parent = node.parent()?;
         if parent.kind() == "impl_item" {
             return Some(parent);
         }
@@ -154,23 +163,35 @@ fn receiver_type(value: Node<'_>, src: &str) -> Option<String> {
         "identifier" => lexical_type(receiver, src),
         _ => struct_literal(receiver, src),
     }?;
-    let ty = if ty == "Self" {
-        nominal_type(enclosing_impl(value)?.child_by_field_name("type")?, src)?
+    let (type_site, ty) = if ty == "Self" {
+        let impl_type = enclosing_impl(value)?.child_by_field_name("type")?;
+        (impl_type, nominal_type(impl_type, src)?)
     } else {
-        ty
+        (value, ty)
     };
     // File imports index only the file-level namespace. Preserve the access
     // without a target when inline modules or locally declared types own it.
-    module_type(value, &ty, src).then_some(ty)
+    module_type(type_site, &ty, src).then_some(ty)
 }
 
 fn module_type(value: Node<'_>, ty: &str, src: &str) -> bool {
     let first = ty.split("::").next().unwrap_or("");
     let mut node = value;
+    let mut remaining = SCOPE_LIMIT;
     while let Some(parent) = node.parent() {
+        let Some(budget) = remaining.checked_sub(1) else {
+            return false;
+        };
+        remaining = budget;
         match parent.kind() {
             "mod_item" => return false,
             "block" => {
+                // Bound the sibling scan so an access in a generated block
+                // cannot make us revisit every sibling for every field site.
+                let Some(budget) = remaining.checked_sub(parent.named_child_count()) else {
+                    return false;
+                };
+                remaining = budget;
                 let mut cursor = parent.walk();
                 if parent.named_children(&mut cursor).any(|item| {
                     let named = matches!(
@@ -211,8 +232,9 @@ fn module_type(value: Node<'_>, ty: &str, src: &str) -> bool {
 fn lexical_type(value: Node<'_>, src: &str) -> Option<String> {
     let name = text(value, src);
     let mut node = value;
-    let mut budget = 256usize;
+    let mut budget = SCOPE_LIMIT;
     while let Some(parent) = node.parent() {
+        budget = budget.checked_sub(1)?;
         match parent.kind() {
             "block" => {
                 let mut previous = node.prev_named_sibling();
