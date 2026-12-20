@@ -41,27 +41,26 @@ fn memora_acp_initialize_prompt_cancel_and_shutdown() {
         .unwrap();
     assert!(inbox.status.success());
     let items: serde_json::Value = serde_json::from_slice(&inbox.stdout).unwrap();
-    if let Some(id) = items
+    let id = items
         .get(0)
         .and_then(|item| item.get("id"))
         .and_then(|id| id.as_i64())
-    {
-        let review = Command::new(bin)
-            .args([
-                "--db",
-                db.to_str().unwrap(),
-                "--home",
-                dir.path().to_str().unwrap(),
-                "--project",
-                project.to_str().unwrap(),
-                "review",
-                &id.to_string(),
-                "approve",
-            ])
-            .status()
-            .unwrap();
-        assert!(review.success());
-    }
+        .expect("scan should import the project policy");
+    let review = Command::new(bin)
+        .args([
+            "--db",
+            db.to_str().unwrap(),
+            "--home",
+            dir.path().to_str().unwrap(),
+            "--project",
+            project.to_str().unwrap(),
+            "review",
+            &id.to_string(),
+            "approve",
+        ])
+        .status()
+        .unwrap();
+    assert!(review.success());
 
     let client = StdioClient::spawn_program(
         PathBuf::from(bin),
@@ -95,7 +94,9 @@ fn memora_acp_initialize_prompt_cancel_and_shutdown() {
         reply
     );
     assert!(
-        reply.answer.contains("Memora") || reply.answer.contains("ACP"),
+        reply
+            .answer
+            .contains("Keep ACP sessions bound to one project"),
         "{}",
         reply.answer
     );

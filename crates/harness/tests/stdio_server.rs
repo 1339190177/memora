@@ -2,14 +2,15 @@
 use memora_harness::StdioClient;
 use std::path::PathBuf;
 
-fn stub_command() -> String {
+fn stub_client() -> StdioClient {
     let bin = env!("CARGO_BIN_EXE_memora-harness-acp-stub");
-    StdioClient::command_line(PathBuf::from(bin), &[] as &[&str])
+    StdioClient::spawn_program(PathBuf::from(bin), &[] as &[&str], &[])
+        .expect("spawn stub ACP server")
 }
 
 #[test]
 fn stdio_server_initialize_prompt_cancel_and_shutdown() {
-    let client = StdioClient::spawn(stub_command()).expect("spawn stub ACP server");
+    let client = stub_client();
     assert!(
         client
             .agent_name()

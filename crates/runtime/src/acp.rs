@@ -630,8 +630,10 @@ impl ServerHost for AcpHost {
             return Ok(TurnStop::Cancelled);
         }
         let mut answer = String::new();
+        let mut streamed = false;
         let stop = match self.local_answer(session_id, prompt, context, cancel, &mut |update| {
             if let ServerUpdate::Message(text) = &update {
+                streamed = true;
                 answer.push_str(text);
             }
             emit(update)
@@ -644,6 +646,9 @@ impl ServerHost for AcpHost {
                 }
             }
             Ok(LocalOutcome::Cancelled) => TurnStop::Cancelled,
+            Err(_) if streamed => {
+                return Err(anyhow::anyhow!("local chat stream failed"));
+            }
             Ok(LocalOutcome::Unavailable) | Err(_) => {
                 let body = if context.trim().is_empty() {
                     format!(

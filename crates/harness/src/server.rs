@@ -83,7 +83,6 @@ struct LiveSession {
 struct ServerState {
     host: Arc<dyn ServerHost>,
     sessions: Mutex<HashMap<String, LiveSession>>,
-    next_id: AtomicU64,
 }
 
 impl ServerState {
@@ -91,18 +90,26 @@ impl ServerState {
         Self {
             host,
             sessions: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
         }
     }
 
-    fn fallback_session_id(&self) -> String {
-        format!("memora-{}", self.next_id.fetch_add(1, Ordering::Relaxed))
+    fn cancel_all(&self) {
+        let sessions = self.sessions.lock().unwrap();
+        for (session_id, session) in sessions.iter() {
+            session.cancel.store(true, Ordering::Relaxed);
+            self.host.cancel(session_id);
+        }
     }
 }
 
 /// Serve ACP on the current process stdin/stdout until the client closes the pipe.
 pub async fn serve_stdio(host: Arc<dyn ServerHost>) -> acp::Result<()> {
-    agent(host).connect_to(Stdio::new()).await
+    let state = Arc::new(ServerState::new(host));
+    let result = agent_from_state(state.clone())
+        .connect_to(Stdio::new())
+        .await;
+    state.cancel_all();
+    result
 }
 
 /// Block the current thread on [`serve_stdio`].
@@ -110,13 +117,18 @@ pub fn serve_stdio_blocking(host: Arc<dyn ServerHost>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve_stdio(host))?;
+    let result = runtime.block_on(serve_stdio(host));
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    result?;
     Ok(())
 }
 
 /// Build an in-process ACP agent that routes requests through `host`.
 pub fn agent(host: Arc<dyn ServerHost>) -> impl acp::ConnectTo<agent_client_protocol::Client> {
-    let state = Arc::new(ServerState::new(host));
+    agent_from_state(Arc::new(ServerState::new(host)))
+}
+
+fn agent_from_state(state: Arc<ServerState>) -> impl acp::ConnectTo<agent_client_protocol::Client> {
     let initialize = state.clone();
     let new_session = state.clone();
     let prompt = state.clone();
@@ -149,7 +161,7 @@ pub fn agent(host: Arc<dyn ServerHost>) -> impl acp::ConnectTo<agent_client_prot
                 let session_id = new_session
                     .host
                     .new_session(&req.cwd)
-                    .unwrap_or_else(|_| new_session.fallback_session_id());
+                    .map_err(|_| acp::Error::internal_error())?;
                 new_session.sessions.lock().unwrap().insert(
                     session_id.clone(),
                     LiveSession {

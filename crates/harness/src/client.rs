@@ -3,7 +3,7 @@ use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, ConnectionTo,
     schema::{ProtocolVersion, v1::*},
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -47,10 +47,10 @@ pub struct StdioClient {
 impl StdioClient {
     /// Build a shell-style command line for [`Self::spawn`].
     pub fn command_line(program: impl AsRef<Path>, args: &[impl AsRef<str>]) -> String {
-        let mut command = program.as_ref().display().to_string();
+        let mut command = shell_quote(&program.as_ref().display().to_string());
         for arg in args {
             command.push(' ');
-            command.push_str(arg.as_ref());
+            command.push_str(&shell_quote(arg.as_ref()));
         }
         command
     }
@@ -94,15 +94,24 @@ impl StdioClient {
                 .build()
                 .expect("tokio runtime");
             runtime.block_on(run_client(agent, rx, ready_tx));
+            runtime.shutdown_timeout(Duration::from_secs(2));
         });
-        let agent_name = ready_rx
-            .recv_timeout(Duration::from_secs(15))
-            .context("ACP initialize timed out")??;
-        Ok(Self {
-            tx,
-            worker: Some(worker),
-            agent_name,
-        })
+        match ready_rx.recv_timeout(Duration::from_secs(16)) {
+            Ok(Ok(agent_name)) => Ok(Self {
+                tx,
+                worker: Some(worker),
+                agent_name,
+            }),
+            Ok(Err(err)) => {
+                let _ = worker.join();
+                Err(err)
+            }
+            Err(_) => {
+                drop(tx);
+                let _ = worker.join();
+                anyhow::bail!("ACP initialize timed out")
+            }
+        }
     }
 
     pub fn agent_name(&self) -> Option<&str> {
@@ -212,10 +221,13 @@ async fn run_client(
             agent_client_protocol::on_receive_notification!(),
         )
         .connect_with(agent, async move |conn: ConnectionTo<Agent>| {
-            let initialized = conn
-                .send_request(InitializeRequest::new(ProtocolVersion::V1))
-                .block_task()
-                .await?;
+            let initialized = tokio::time::timeout(
+                Duration::from_secs(15),
+                conn.send_request(InitializeRequest::new(ProtocolVersion::V1))
+                    .block_task(),
+            )
+            .await
+            .map_err(|_| agent_client_protocol::Error::internal_error())??;
             let agent_name = initialized
                 .agent_info
                 .map(|info| format!("{} {}", info.name, info.version));
@@ -310,6 +322,19 @@ async fn run_client(
     if let Err(err) = result {
         let _ = ready.send(Err(anyhow!(err)));
     }
+}
+
+fn shell_quote(value: &str) -> String {
+    if value.is_empty() {
+        return "''".into();
+    }
+    if value
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || "/._-+:".contains(ch))
+    {
+        return value.to_string();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn stop_reason_name(reason: StopReason) -> String {
