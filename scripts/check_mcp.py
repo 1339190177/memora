@@ -152,8 +152,12 @@ def run(binary, root, server=None):
         assert not requests
         assert find("find")[0] == lexical["find"][1]
         assert find("show memory") == lexical["show memory"]
-        assert len(requests) == 3 and 0 < len(requests[0]) < 43
-        assert all(not t.startswith(("tool.search ", "code.", "memory.store ", "memory.update ")) for t in requests[0])
+        assert len(requests) == 3
+        embedded = [text.split(" ", 1)[0] for text in requests[0]]
+        assert len(embedded) == len(set(embedded))
+        assert {"checkpoint.for_symbol", "graph.traverse", "memory.anchored"} <= set(embedded)
+        assert not {"tool.search", "memory.store", "memory.update", "graph.backfill"} & set(embedded)
+        assert all(not name.startswith("code.") for name in embedded)
         assert any(t.startswith("memory.explain ") and "参与" in t for t in requests[0])
 
     with HTTPServer(("127.0.0.1", 0), Embeddings) as api:
