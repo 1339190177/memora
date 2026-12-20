@@ -1227,6 +1227,7 @@ impl CodeIndex<'_> {
                 "impact".into(),
                 "snapshot".into(),
                 "compact_snapshot_ndjson_v1".into(),
+                "compact_snapshot_query".into(),
                 "scip_snapshot_experimental".into(),
                 "symbols".into(),
                 "edges".into(),

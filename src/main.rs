@@ -96,6 +96,25 @@ enum SnapshotFormat {
     Scip,
 }
 
+#[derive(clap::Args)]
+struct SnapshotQueryArgs {
+    /// Compact NDJSON snapshot to read.
+    #[arg(long)]
+    input: PathBuf,
+    /// Exact stable ID, unqualified name, or qualified name.
+    #[arg(long, required_unless_present = "from", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    symbol: Option<String>,
+    /// Stable ID whose outgoing relations should be returned.
+    #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    from: Option<String>,
+    /// Restrict outgoing relations to this type.
+    #[arg(long, requires = "from", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    relation: Option<String>,
+    /// Output format.
+    #[arg(long = "format", value_parser = ["ndjson"], default_value = "ndjson")]
+    _format: String,
+}
+
 #[derive(Parser)]
 #[command(
     version,
@@ -205,6 +224,8 @@ enum CodeGraph {
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
     },
+    /// Query a saved compact snapshot.
+    SnapshotQuery(SnapshotQueryArgs),
     /// Export symbol records as NDJSON.
     Symbols {
         #[arg(long)]
@@ -908,6 +929,7 @@ fn write_export(
     }
     Ok(())
 }
+
 fn write_graph_artifact<T>(
     destination: Option<&Path>,
     write: impl FnOnce(&mut dyn Write) -> Result<T>,
@@ -947,8 +969,39 @@ fn write_graph_artifact<T>(
     save().with_context(|| format!("write --output {}", path.display()))
 }
 
+fn snapshot_query(args: &SnapshotQueryArgs) -> Result<()> {
+    let file = std::fs::File::open(&args.input)
+        .with_context(|| format!("open compact snapshot {}", args.input.display()))?;
+    let query = memora::code::CompactSnapshotQuery {
+        symbol: args.symbol.as_deref(),
+        from: args.from.as_deref(),
+        relation: args.relation.as_deref(),
+    };
+    let result = memora::code::query_compact_snapshot(file, query)?;
+    if let Some(version) = result.newer_schema {
+        writeln!(
+            std::io::stderr().lock(),
+            "graph warning code=W_NEWER_SCHEMA_MINOR detail=artifact declares schema {version}; additive records and fields may be omitted"
+        )?;
+    }
+    let mut output = std::io::BufWriter::new(std::io::stdout().lock());
+    for record in result.records {
+        serde_json::to_writer(&mut output, &record)?;
+        output.write_all(b"\n")?;
+    }
+    output.flush()?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Command::Code {
+        graph: Some(CodeGraph::SnapshotQuery(query)),
+        ..
+    } = &args.command
+    {
+        return snapshot_query(query);
+    }
     let home = args.home.or_else(std::env::home_dir).context("no home")?;
     let db = if let Some(path) = args.db {
         path
@@ -1178,6 +1231,9 @@ fn main() -> Result<()> {
                     }
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
+                    CodeGraph::SnapshotQuery(_) => {
+                        unreachable!("snapshot queries run before opening the workspace")
+                    }
                     CodeGraph::Snapshot {
                         revision,
                         profile,
