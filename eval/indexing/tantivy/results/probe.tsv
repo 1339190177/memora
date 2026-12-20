@@ -1,0 +1,10 @@
+engine	stage	queries	entered	calls	multi_calls	low_bound_advances	scored_pivots
+exhaustive	code_passages	48	0	0	0	0	0
+exhaustive	code_terms	48	0	0	0	0	0
+exhaustive	pipeline	48	0	0	0	0	0
+fts	code_passages	48	0	0	0	0	0
+fts	code_terms	48	0	0	0	0	0
+fts	pipeline	48	0	0	0	0	0
+wand	code_passages	48	48	48	48	61749	181907
+wand	code_terms	48	48	48	48	43199	68818
+wand	pipeline	48	48	96	96	104948	250725

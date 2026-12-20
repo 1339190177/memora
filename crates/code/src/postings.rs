@@ -276,6 +276,21 @@ impl CodeIndex<'_> {
     // Let FTS5 score all matches with one cursor. Reopening MATCH per
     // candidate repeats phrase statistics for every row, even with LIMIT.
     pub(super) fn definition_ids(&self, lookup: Lookup, query: &str) -> Result<Vec<i64>> {
+        #[cfg(feature = "lexical-bench")]
+        if let Some(engine) = self.lexical_bench {
+            let ids = engine.rank(false, query, 150)?;
+            let mut stmt = self.db.prepare_cached(
+                "SELECT s.id FROM json_each(?1) j CROSS JOIN code_symbol s ON s.id=j.value
+                 CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2 ORDER BY j.key",
+            )?;
+            let checked = stmt
+                .query_map(params![serde_json::to_string(&ids)?, self.project], |r| {
+                    r.get(0)
+                })?
+                .collect::<rusqlite::Result<Vec<i64>>>()?;
+            ensure!(checked == ids, "definition snapshot mismatch");
+            return Ok(checked);
+        }
         let mut stmt = self.db.prepare_cached(self.definition_sql(lookup))?;
         Ok(stmt
             .query_map(params![self.project, query], |r| r.get(0))?
@@ -288,6 +303,33 @@ impl CodeIndex<'_> {
         query: &str,
         with_body: bool,
     ) -> Result<Vec<PassageRow>> {
+        #[cfg(feature = "lexical-bench")]
+        if let Some(engine) = self.lexical_bench {
+            let ids = engine.rank(true, query, 600)?;
+            let mut stmt = self.db.prepare_cached(
+                "SELECT c.symbol,c.id,CASE WHEN ?3 THEN c.body END
+                 FROM json_each(?1) j CROSS JOIN code_chunk c ON c.id=j.value
+                 CROSS JOIN code_symbol s ON s.id=c.symbol CROSS JOIN code_file f ON f.id=s.file
+                 WHERE f.project=?2 ORDER BY j.key",
+            )?;
+            let rows = stmt
+                .query_map(
+                    params![serde_json::to_string(&ids)?, self.project, with_body],
+                    |r| {
+                        Ok(PassageRow {
+                            symbol: r.get(0)?,
+                            chunk: r.get(1)?,
+                            body: r.get(2)?,
+                        })
+                    },
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            ensure!(
+                rows.iter().map(|r| r.chunk).eq(ids),
+                "passage snapshot mismatch"
+            );
+            return Ok(rows);
+        }
         let sql = self.passage_sql(lookup);
         let light;
         let sql = if with_body {

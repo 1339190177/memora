@@ -258,7 +258,7 @@ pub(crate) fn terms(s: &str) -> String {
     }
     out
 }
-fn query(task: &str) -> String {
+pub(super) fn query(task: &str) -> String {
     terms(task)
         .split_whitespace()
         .filter(|t| {

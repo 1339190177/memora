@@ -1,0 +1,17 @@
+[package]
+name = "memora-wand-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+memora-code = { path = "../../../crates/code", features = ["local-model", "lexical-bench"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde_json = "1"
+tantivy = { version = "=0.27.0", default-features = false, features = ["mmap", "lz4-compression", "stemmer"] }
+
+[dev-dependencies]
+tempfile = "3"
