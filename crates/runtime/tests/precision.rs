@@ -386,6 +386,44 @@ fn same_name_symbols_do_not_cross_match_exact_history() -> Result<()> {
 }
 
 #[test]
+fn historical_stable_id_still_matches_after_index_refresh() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    service.engine().code_index().refresh()?;
+    let now = now_secs();
+    let retry_id = stable_id_for(&service, "retry.rs", "retry")?;
+    let decision = approve(
+        &mut service,
+        Kind::Decision,
+        "Keep the historical retry helper bounded",
+        now,
+    )?;
+    service.bind_locus(
+        decision,
+        &CodeLocus {
+            path: "retry.rs".into(),
+            symbol_name: "retry".into(),
+            stable_id: retry_id.clone(),
+            ..Default::default()
+        },
+    )?;
+    service
+        .connection()
+        .execute("DELETE FROM code_symbol WHERE stable_id=?1", [&retry_id])?;
+    let history = service.code_history(&retry_id, now + 1)?;
+    assert!(
+        history
+            .decisions
+            .iter()
+            .any(|item| item.memory_id == decision && item.match_kind == "exact"),
+        "{:?}",
+        history.decisions
+    );
+    Ok(())
+}
+
+#[test]
 fn same_file_checkpoint_for_another_symbol_is_not_exact() -> Result<()> {
     let dir = tempfile::tempdir()?;
     git(dir.path(), &["init", "-q", "-b", "main"]);

@@ -144,7 +144,9 @@ fn resolve_symbol_ids(service: &MemoraService, symbol: &str) -> Result<SymbolMat
                     row.get::<_, String>(2)?,
                 ))
             })?;
+            let mut found_name = false;
             for row in rows {
+                found_name = true;
                 let (stable_id, name, qualified) = row?;
                 if !stable_id.is_empty() {
                     matched.stable_ids.insert(stable_id);
@@ -152,8 +154,11 @@ fn resolve_symbol_ids(service: &MemoraService, symbol: &str) -> Result<SymbolMat
                 matched.names.insert(name);
                 matched.names.insert(qualified);
             }
+            if !found_name {
+                matched.stable_ids.insert(symbol.to_string());
+            }
         }
-    } else if symbol.contains(':') {
+    } else {
         matched.stable_ids.insert(symbol.to_string());
     }
     Ok(matched)
