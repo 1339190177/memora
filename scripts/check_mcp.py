@@ -344,6 +344,13 @@ def run(binary, root, server=None):
             assert len(changes) == 1
             assert "code.def" in {t["name"] for t in send("tools/list", {}, 201)["tools"]}
             assert len(discover("code.")) >= 15
+            for item in send("tools/list", {}, 214)["tools"]:
+                if item["name"] in {"code.def", "code.explain", "code.neighbors", "code.impact"}:
+                    props = item["inputSchema"]["properties"]
+                    assert "committed revision" in props["path_rules"]["description"]
+            props = schemas["code.context"]["properties"]
+            assert "8192" in props["budget_bytes"]["description"]
+            assert "budget_bytes" in props["excerpt_bytes"]["description"]
         else:
             assert not discover("code.") and not changes
             send("tools/call", {"name": "code.search", "arguments": {"query": "project_marker"}},
@@ -391,6 +398,9 @@ def run(binary, root, server=None):
             cli("code-index")
             result = send("tools/call", {"name": "code.search", "arguments": {"query": "project_marker"}}, 3)
             hits = json.loads(result["content"][0]["text"])
+            over = send("tools/call", {"name": "code.context", "arguments": {
+                "query": "project_marker", "excerpt_bytes": 12000}}, 215)
+            assert over["isError"] and "exceeds budget_bytes (8192)" in over["content"][0]["text"]
             assert hits["hits"][0]["path"] == "lib.rs" and "history" not in hits
             defined = json.loads(send("tools/call", {"name": "code.def", "arguments": {"symbol": "project_marker"}}, 4)["content"][0]["text"])
             assert defined["definitions"][0]["name"] == "project_marker"

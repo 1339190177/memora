@@ -51,9 +51,9 @@ struct Navigate {
     query: String,
     /// Number of distinct files, 1..24.
     limit: Option<usize>,
-    /// JSON bytes for navigation, excluding optional diagnostics. 512..65536.
+    /// Navigation JSON bytes excluding diagnostics, 512..65536 (default 8192).
     budget_bytes: Option<usize>,
-    /// Optional source bytes shared among files. Defaults to navigation only.
+    /// Source bytes shared across files, at most budget_bytes. Default 0.
     excerpt_bytes: Option<usize>,
     /// Include one round of related graph and tracked text evidence.
     supplement: Option<bool>,
@@ -76,6 +76,7 @@ struct SymbolQuery {
     symbol: String,
     file: Option<String>,
     revision: Option<String>,
+    /// Requires a committed revision. Omit for the working tree and filter returned paths instead.
     path_rules: Option<RevisionRuleQuery>,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -87,6 +88,7 @@ struct NeighborQuery {
     direction: Option<String>,
     depth: Option<usize>,
     revision: Option<String>,
+    /// Requires a committed revision. Omit for the working tree and filter returned paths instead.
     path_rules: Option<RevisionRuleQuery>,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -96,6 +98,7 @@ struct ImpactQuery {
     file: Option<String>,
     depth: Option<usize>,
     revision: Option<String>,
+    /// Requires a committed revision. Omit for the working tree and filter returned paths instead.
     path_rules: Option<RevisionRuleQuery>,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -186,7 +189,7 @@ fn revision_rules(
 ) -> Result<memora_context::code::RevisionPathRules> {
     ensure!(
         revision.is_some() || rules.is_none(),
-        "path_rules requires a committed revision for graph navigation"
+        "path_rules requires a committed revision for graph navigation. For the working tree, omit path_rules and filter returned paths."
     );
     export_rules(rules)
 }

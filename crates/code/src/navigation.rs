@@ -208,10 +208,14 @@ impl NavigationSession {
         o: NavigationOptions,
     ) -> Result<Navigation> {
         ensure!(
-            (1..=24).contains(&o.limit)
-                && (512..=65536).contains(&o.budget_bytes)
-                && o.excerpt_bytes <= o.budget_bytes,
-            "invalid navigation limit or byte budget"
+            (1..=24).contains(&o.limit) && (512..=65536).contains(&o.budget_bytes),
+            "expected limit 1..24 and budget_bytes 512..65536"
+        );
+        ensure!(
+            o.excerpt_bytes <= o.budget_bytes,
+            "excerpt_bytes ({}) exceeds budget_bytes ({}). Reduce excerpt_bytes or raise budget_bytes up to 65536.",
+            o.excerpt_bytes,
+            o.budget_bytes
         );
         ensure!(
             o.inspect.len() <= 32 && o.inspect.iter().all(|p| p.len() <= 512),

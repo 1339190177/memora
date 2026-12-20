@@ -115,6 +115,7 @@ impl CodeIndex<'_> {
                     None
                 },
                 snippet: row.get(5)?,
+                opening_lines: vec![],
                 snippet_start: row.get::<_, i64>(3)? as usize,
                 snippet_end: row.get::<_, i64>(4)? as usize,
                 calls: serde_json::from_str(&row.get::<_, String>(2)?)?,
