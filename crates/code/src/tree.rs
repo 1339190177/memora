@@ -55,12 +55,22 @@ fn list_visible_with_rules(
             // Provider exports with caller rules use repository ignore policy.
             command.args(["-c", "core.excludesFile="]);
         }
-        command
+        let mut timer = crate::IndexTimer::start();
+        let result = command
             .args(["ls-files", "--cached", "-z", "--deduplicate"])
             .args(extra)
             .args(["--", "."])
             .output()
-            .context("git ls-files")
+            .context("git ls-files");
+        timer.lap(
+            if extra.is_empty() {
+                "git.tracked"
+            } else {
+                "git.ignored"
+            },
+            1,
+        );
+        result
     };
     // Recheck both lists on each query. Overlap the two independent Git
     // walks instead of caching visibility across .gitignore changes.
@@ -78,6 +88,7 @@ fn list_visible_with_rules(
         ignored.status.success(),
         "could not check ignored Git files"
     );
+    let mut timer = crate::IndexTimer::start();
     let ignored = ignored.stdout.split(|&b| b == 0).collect::<HashSet<_>>();
     let mut paths = Vec::new();
     let mut skipped = 0;
@@ -102,6 +113,7 @@ fn list_visible_with_rules(
         }
         paths.push(path.to_owned());
     }
+    timer.lap("git.filter", paths.len());
     Ok(Some((paths, skipped)))
 }
 

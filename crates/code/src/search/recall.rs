@@ -293,7 +293,9 @@ impl CodeIndex<'_> {
         precise: bool,
         confidence: f32,
     ) -> Result<()> {
+        let mut timer = crate::IndexTimer::start();
         self.named_files(task, scores)?;
+        timer.lap("fusion.names", scores.len());
         // Re-rank the phrase shortlist by semantic relevance within that set.
         // In particular a numeric constant may be common across unrelated APIs.
         // Reserve more weight for selective byte limits and identifier
@@ -341,6 +343,7 @@ impl CodeIndex<'_> {
         }
         // Visit the unique shortlist first. A project-first plan can probe
         // every (file, candidate) pair even for a tiny list of identifiers.
+        timer.lap("fusion.evidence", shortlist.len());
         let ids = serde_json::to_string(&shortlist.keys().collect::<Vec<_>>())?;
         let mut stmt = self.db.prepare(
             "SELECT s.id,f.id,f.path,s.name,s.is_test FROM json_each(?1) a
@@ -380,6 +383,7 @@ impl CodeIndex<'_> {
                 source.matching_hook(path),
             ));
         }
+        timer.lap("fusion.members", members.len());
         let mut leader = None;
         let mut max_bonus = 0.0_f32;
         for (id, file, source_weight, evidence, hook) in members {

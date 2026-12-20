@@ -358,3 +358,82 @@ mod tests {
         Ok(())
     }
 }
+
+pub fn pipeline(
+    db: &Connection,
+    project: &str,
+    cases: &[Case<'_>],
+    root: &Path,
+    docs: [Vec<Document>; 2],
+    rounds: usize,
+) -> Result<()> {
+    if !root.exists() {
+        std::fs::create_dir(root)?;
+        for (name, rows) in TABLES.iter().zip(&docs) {
+            wand::build(&root.join(name), rows, Layout::Porter)?;
+        }
+    }
+    drop(docs);
+    let indexes = [
+        Index::open(&root.join(TABLES[0]))?,
+        Index::open(&root.join(TABLES[1]))?,
+    ];
+    let reader = Reader {
+        indexes: &indexes,
+        mode: Some(Method::MaxScore),
+        audit: None,
+    };
+    let profile = std::env::var_os("MEMORA_INDEX_PROFILE").is_some();
+    for round in 0..=rounds {
+        for (i, c) in cases.iter().enumerate() {
+            let mut order = ["fts", "maxscore"];
+            order.rotate_left((round + i) % 2);
+            let mut previous = None;
+            for name in order {
+                if profile {
+                    eprintln!("PIPE\t{round}\t{}\t{name}", c.id);
+                }
+                let mut index = CodeIndex::new(db, project).with_benchmark_ranks();
+                if name == "maxscore" {
+                    index = index.with_lexical_bench(&reader);
+                }
+                let start = Instant::now();
+                let result = index.search(c.query, 12, false, &[])?;
+                let ms = start.elapsed().as_secs_f64() * 1000.;
+                ensure!(
+                    !result.literal_only && !result.semantic && result.stale.is_empty(),
+                    "stale or nonlexical result"
+                );
+                let digest = result.benchmark_digest()?;
+                if let Some(ref first) = previous {
+                    ensure!(first == &digest, "rank or result differs {} {name}", c.id);
+                } else {
+                    previous = Some(digest.clone());
+                }
+                if round > 0 {
+                    let rank = file_rank(
+                        result.hits.iter().map(|h| h.location.path.as_str()),
+                        c.target,
+                    );
+                    let symbol = result
+                        .hits
+                        .iter()
+                        .position(|h| {
+                            let loc = &h.location;
+                            loc.path == c.target
+                                && loc.name == c.symbol
+                                && loc.start <= c.end
+                                && loc.end >= c.start
+                        })
+                        .map(|i| i + 1);
+                    println!(
+                        "{}",
+                        json!({"id":c.id,"lang":c.lang,"round":round,"engine":name,
+                        "ms":ms,"rank":rank,"symbol_rank":symbol,"digest":digest})
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

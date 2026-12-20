@@ -278,7 +278,9 @@ impl CodeIndex<'_> {
     pub(super) fn definition_ids(&self, lookup: Lookup, query: &str) -> Result<Vec<i64>> {
         #[cfg(feature = "lexical-bench")]
         if let Some(engine) = self.lexical_bench {
+            let mut timer = crate::IndexTimer::start();
             let ids = engine.rank(false, query, 150)?;
+            timer.lap("lexical.definition", ids.len());
             let mut stmt = self.db.prepare_cached(
                 "SELECT s.id FROM json_each(?1) j CROSS JOIN code_symbol s ON s.id=j.value
                  CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2 ORDER BY j.key",
@@ -289,6 +291,7 @@ impl CodeIndex<'_> {
                 })?
                 .collect::<rusqlite::Result<Vec<i64>>>()?;
             ensure!(checked == ids, "definition snapshot mismatch");
+            timer.lap("sqlite.definitions", checked.len());
             return Ok(checked);
         }
         let mut stmt = self.db.prepare_cached(self.definition_sql(lookup))?;
@@ -305,7 +308,9 @@ impl CodeIndex<'_> {
     ) -> Result<Vec<PassageRow>> {
         #[cfg(feature = "lexical-bench")]
         if let Some(engine) = self.lexical_bench {
+            let mut timer = crate::IndexTimer::start();
             let ids = engine.rank(true, query, 600)?;
+            timer.lap("lexical.passage", ids.len());
             let mut stmt = self.db.prepare_cached(
                 "SELECT c.symbol,c.id,CASE WHEN ?3 THEN c.body END
                  FROM json_each(?1) j CROSS JOIN code_chunk c ON c.id=j.value
@@ -328,6 +333,7 @@ impl CodeIndex<'_> {
                 rows.iter().map(|r| r.chunk).eq(ids),
                 "passage snapshot mismatch"
             );
+            timer.lap("sqlite.passages", rows.len());
             return Ok(rows);
         }
         let sql = self.passage_sql(lookup);

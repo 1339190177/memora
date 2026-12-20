@@ -109,6 +109,22 @@ pub struct Results {
     pub(super) ranked_symbols: Vec<i64>,
 }
 
+#[cfg(feature = "lexical-bench")]
+impl Results {
+    /// Include both internal rank sequences, which are skipped by JSON output.
+    pub fn benchmark_digest(&self) -> Result<String> {
+        let data = serde_json::to_vec(&(self, &self.scored_symbols, &self.ranked_symbols))?;
+        Ok(blake3::hash(&data).to_hex().to_string())
+    }
+}
+#[cfg(feature = "lexical-bench")]
+impl CodeIndex<'_> {
+    pub fn with_benchmark_ranks(mut self) -> Self {
+        self.trace_ranks = true;
+        self
+    }
+}
+
 // Normalize only conventional type-qualified names. A path, extension or
 // arbitrary receiver expression should still go through ordinary retrieval.
 fn qualified_method(token: &str) -> Option<String> {
@@ -842,6 +858,7 @@ impl CodeIndex<'_> {
             Ok((paths, q, precise))
         })?;
         let mut verified = Verified::new(paths);
+        timer.lap("search.allowlist", verified.allowed.len());
         if let Some(first) = original {
             // A ticket crosses HTTP requests. Re-read the original evidence
             // against this request's fresh Git allowlist, including neighbors.
@@ -954,6 +971,7 @@ impl CodeIndex<'_> {
         }
         timer.lap("search.routing", ranks.len());
         self.fuse(task, &mut scores, &ranks, precise, confidence)?;
+        timer.lap("search.merge", scores.len());
         let prose = (!literal::identifier(task) || task.chars().any(han))
             && hints.is_empty()
             && !scores.values().any(|c| c.exact);
@@ -970,6 +988,7 @@ impl CodeIndex<'_> {
         } else {
             vec![]
         };
+        timer.lap("search.dispatch", scores.len());
         let mut ranked = scores
             .iter()
             .map(|(&id, c)| (c.score + c.link_score.max(c.route_score), id))
@@ -980,6 +999,7 @@ impl CodeIndex<'_> {
         } else {
             Vec::new()
         };
+        timer.lap("search.sort", ranked.len());
         let mut preferred = None;
         let mut behavior = None;
         if self.expand {
@@ -1061,6 +1081,7 @@ impl CodeIndex<'_> {
                 recall::reserve_files(&mut ranked, &scores, limit);
             }
         }
+        timer.lap("search.shortlist", ranked.len());
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
             FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=? AND s.id=?",
@@ -1256,6 +1277,7 @@ impl CodeIndex<'_> {
             hits.insert(0, hit);
             hits.truncate(limit);
         }
+        timer.lap("search.documents", hits.len());
         let mut stale = verified
             .checked
             .iter()
@@ -1349,7 +1371,9 @@ fn verified_source(
     if !cache.allowed.contains(path) {
         return Ok(None);
     }
+    let mut timer = crate::IndexTimer::start();
     let src = read(root, path)?.filter(|s| digest(s) == hash);
+    timer.lap("verify.read", 1);
     cache
         .checked
         .insert(path.into(), src.as_ref().map(|_| hash));
