@@ -1825,6 +1825,12 @@ object Ledger {
   def add(amount: Int): Int = amount * 100
 }
 
+object Outer {
+  object Inner {
+    def run(): Int = 1
+  }
+}
+
 trait LedgerService {
   def get(): Ledger
 }
@@ -1840,6 +1846,7 @@ object LedgerApp {
     ledger.add(amount) * 2
   }
   def singleton(amount: Int): Int = Ledger.add(amount)
+  def nestedSingleton(): Int = Outer.Inner.run()
   def delegate(ledger: Ledger): Int = ledger.add(2)
   def passthrough(ledger: Ledger): Ledger = ledger
   def shadowed(Ledger: Int => Int): Int = Ledger(3)
@@ -1851,11 +1858,18 @@ object LedgerApp {
             outside_path,
             r#"package example.client {
   import example.accounting.{Ledger => Book}
+  import example.accounting.Outer.Inner.run
 
   object Client {
     def fromImport(book: Book): Int = book.add(5)
     def fromConstructor(): Int = (new Book()).add(6)
     def fromSingleton(amount: Int): Int = _root_.example.accounting.Ledger.add(amount)
+    def fromNestedSingleton(): Int = _root_.example.accounting.Outer.Inner.run()
+    def fromImportedFunction(): Int = run()
+    def shadowedImport(): Int = {
+      def run(): Int = 7
+      run()
+    }
   }
 }
 "#,
@@ -1894,6 +1908,7 @@ class Ledger {
     let field = model("field", "Ledger::total");
     let add = model("function", "Ledger::add");
     let singleton_add = model("function", "Ledger$::add");
+    let nested_run = model("function", "Outer$::Inner$::run");
     let report_add = id(
         "src/reports/Ledger.scala",
         "function",
@@ -1958,10 +1973,18 @@ class Ledger {
                     add.clone(),
                 ),
                 ("CALLS", app("singleton"), singleton_add.clone()),
+                ("CALLS", app("nestedSingleton"), nested_run.clone()),
                 ("CALLS", client("fromImport"), add.clone()),
                 ("CONSTRUCTS", client("fromConstructor"), ledger.clone()),
                 ("CALLS", client("fromConstructor"), add.clone()),
                 ("CALLS", client("fromSingleton"), singleton_add.clone()),
+                ("CALLS", client("fromNestedSingleton"), nested_run.clone()),
+                ("CALLS", client("fromImportedFunction"), nested_run.clone()),
+                (
+                    "CALLS",
+                    client("shadowedImport"),
+                    client("shadowedImport::run"),
+                ),
             ] {
                 assert_eq!(
                     edge(kind, &from, &to),
@@ -1980,6 +2003,7 @@ class Ledger {
             assert!(!edge("CALLS", &app("ledgerDouble"), &report_add));
             assert!(!edge("CALLS", &app("delegate"), &singleton_add));
             assert!(!edge("CALLS", &app("unknown"), &add));
+            assert!(!edge("CALLS", &client("shadowedImport"), &nested_run));
             assert!(!edge("CONSTRUCTS", &app("shadowed"), &ledger));
         }
     }

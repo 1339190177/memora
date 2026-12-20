@@ -7,6 +7,9 @@ use crate::imports::Import;
 use crate::parse::{ExtractMode, Symbol};
 use tree_sitter::Node;
 
+const SINGLETON_RECEIVER: &str = "@object:";
+const IMPORTED_MEMBER: &str = "@member:";
+
 pub(super) fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
     walk::extract(
         &Spec {
@@ -130,10 +133,37 @@ fn path(node: Node, src: &str, depth: usize) -> Option<String> {
 
 fn type_path(node: Node, src: &str) -> Option<String> {
     let name = path(node, src, 0)?;
-    imported_name(node, name, src)
+    imported_name(node, name, src, Namespace::Type)
 }
 
-fn imported_name(at: Node, name: String, src: &str) -> Option<String> {
+#[derive(Clone, Copy)]
+enum Namespace {
+    Type,
+    Term,
+}
+
+fn declares_name(node: Node, name: &str, src: &str, namespace: Namespace) -> bool {
+    let declares = match namespace {
+        Namespace::Type => matches!(
+            node.kind(),
+            "class_definition" | "trait_definition" | "enum_definition" | "type_definition"
+        ),
+        Namespace::Term => matches!(
+            node.kind(),
+            "object_definition"
+                | "enum_definition"
+                | "function_definition"
+                | "function_declaration"
+        ),
+    };
+    declares
+        && node
+            .child_by_field_name("name")
+            .and_then(|node| identifier(node, src))
+            == Some(name)
+}
+
+fn imported_name(at: Node, name: String, src: &str, namespace: Namespace) -> Option<String> {
     if let Some(absolute) = name.strip_prefix("_root_::") {
         return Some(format!("::{absolute}"));
     }
@@ -145,22 +175,28 @@ fn imported_name(at: Node, name: String, src: &str) -> Option<String> {
             parent.kind(),
             "compilation_unit" | "template_body" | "block" | "indented_block"
         ) {
-            let mut previous = child.prev_named_sibling();
-            while let Some(sibling) = previous {
+            let mut imported = None;
+            for sibling in parent.named_children(&mut parent.walk()) {
                 budget = budget.checked_sub(1)?;
-                if sibling.kind() == "import_declaration"
+                if declares_name(sibling, head, src, namespace) {
+                    return Some(name);
+                }
+                if sibling.end_byte() <= child.start_byte()
+                    && sibling.kind() == "import_declaration"
                     && let Some(binding) = import_items(sibling, src)
                         .into_iter()
                         .find(|item| item.local == head)
                 {
                     let target = in_scope(&binding.module.replace('.', "::"), &binding.original);
-                    return if tail.is_empty() {
-                        Some(target)
+                    imported = Some(if tail.is_empty() {
+                        target
                     } else {
-                        Some(in_scope(&target, tail))
-                    };
+                        in_scope(&target, tail)
+                    });
                 }
-                previous = sibling.prev_named_sibling();
+            }
+            if imported.is_some() {
+                return imported;
             }
         }
         child = parent;
@@ -211,7 +247,7 @@ fn call(node: Node, src: &str) -> Option<Site> {
     if binding(node, name, src).is_some() {
         return None;
     }
-    let target = imported_name(node, name.to_owned(), src)?;
+    let target = imported_name(node, name.to_owned(), src, Namespace::Term)?;
     let (owner, name) = target
         .rsplit_once("::")
         .map_or(("", target.as_str()), |(owner, name)| {
@@ -221,7 +257,12 @@ fn call(node: Node, src: &str) -> Option<Site> {
         site(name, owner, line(function), col(function))
     } else {
         // The selector can refer to a package member or a singleton member.
-        site(name, &format!("@{owner}"), line(function), col(function))
+        site(
+            name,
+            &format!("{IMPORTED_MEMBER}{owner}"),
+            line(function),
+            col(function),
+        )
     }
 }
 
@@ -249,8 +290,8 @@ fn receiver_type(at: Node, receiver: Node, src: &str) -> Option<String> {
     if binding(at, head, src).is_some() {
         return None;
     }
-    let path = imported_name(at, receiver_path, src)?;
-    Some(format!("{path}$"))
+    let path = imported_name(at, receiver_path, src, Namespace::Term)?;
+    Some(format!("{SINGLETON_RECEIVER}{path}"))
 }
 
 // A known value with an unsupported type still shadows an outer function or object.
@@ -453,10 +494,16 @@ pub(super) fn resolve_target<T>(
         };
         return lexical(&path, &|qualified| lookup(qualified, is_type)).flatten();
     }
-    if let Some(scope) = receiver.strip_prefix('@') {
+    if let Some(scope) = receiver.strip_prefix(SINGLETON_RECEIVER) {
+        return lexical(scope, &|qualified| {
+            singleton_member(qualified, scope, name, &lookup)
+        })
+        .flatten();
+    }
+    if let Some(scope) = receiver.strip_prefix(IMPORTED_MEMBER) {
         return lexical(scope, &|qualified| {
             let package_member = lookup(&in_scope(qualified, name), false);
-            let singleton_member = lookup(&format!("{qualified}$::{name}"), false);
+            let singleton_member = singleton_member(qualified, scope, name, &lookup);
             match (package_member, singleton_member) {
                 (Some(_), Some(_)) => Some(None),
                 (found, None) | (None, found) => found,
@@ -469,4 +516,42 @@ pub(super) fn resolve_target<T>(
             .map(|owner| owner.and_then(|_| lookup(&in_scope(qualified, name), false).flatten()))
     })
     .flatten()
+}
+
+fn singleton_member<T>(
+    qualified: &str,
+    source_path: &str,
+    name: &str,
+    lookup: impl Fn(&str, bool) -> Option<Option<T>>,
+) -> Option<Option<T>> {
+    let source_path = source_path
+        .strip_prefix("::")
+        .or_else(|| source_path.strip_prefix("_root_::"))
+        .unwrap_or(source_path);
+    let mut prefix = qualified.strip_suffix(source_path)?.to_owned();
+    let mut components = source_path.split("::");
+    while let Some(component) = components.next() {
+        prefix.push_str(component);
+        prefix.push('$');
+        match lookup(&prefix, true) {
+            Some(Some(_)) => {
+                // After a singleton, selections are terms in that object.
+                for nested in components {
+                    prefix.push_str("::");
+                    prefix.push_str(nested);
+                    prefix.push('$');
+                    if !matches!(lookup(&prefix, true), Some(Some(_))) {
+                        return Some(None);
+                    }
+                }
+                return Some(lookup(&in_scope(&prefix, name), false).flatten());
+            }
+            Some(None) => return Some(None),
+            None => {
+                prefix.pop();
+                prefix.push_str("::");
+            }
+        }
+    }
+    None
 }
