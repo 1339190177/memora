@@ -422,6 +422,32 @@ fn sql_indexes_symbols_references_and_diff() -> Result<()> {
 }
 
 #[test]
+fn sql_migrations_keep_quoted_index_definitions_in_both_graph_views() -> Result<()> {
+    let path = "migration.sql";
+    let (tmp, db) = project(&[(
+        path,
+        r#"CREATE TYPE "public"."Status" AS ENUM ('A');
+ALTER TYPE "public"."Status" ADD VALUE 'B';
+CREATE TABLE "public"."Item" ("id" TEXT, "email" TEXT);
+CREATE UNIQUE INDEX "Item_email_key" ON "public"."Item"("email");
+DROP INDEX IF EXISTS public.old_email_idx;
+CREATE INDEX "Item_id_idx" ON "public"."Item"("id");
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    for name in ["Item_email_key", "Item_id_idx"] {
+        let current = index.def(name, Some(path))?;
+        let committed = index.def_revision("HEAD", name, Some(path))?;
+        assert_eq!(current.definitions.len(), 1, "{name}");
+        assert_eq!(committed.definitions.len(), 1, "{name}");
+        assert_eq!(current.definitions[0].id, committed.definitions[0].id);
+    }
+    Ok(())
+}
+
+#[test]
 fn cobol_indexes_symbols_copy_call_perform_and_diff() -> Result<()> {
     let (tmp, db) = project(&[
         (
