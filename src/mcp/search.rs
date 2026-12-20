@@ -46,6 +46,9 @@ pub(super) fn rankable_read(name: &str) -> bool {
                 | "history"
                 | "for_commit"
                 | "for_pr"
+                | "for_symbol"
+                | "anchored"
+                | "traverse"
                 | "verify"
                 | "read"
                 | "context"
@@ -84,6 +87,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             "evolved" | "evolution" => "evolve",
             "declared" | "declare" | "declarations" => "declaration",
             "invoke" | "invokes" | "invoked" => "callers",
+            "removing" | "removed" => "remove",
             "revisions" => "revision",
             "contains" | "containing" => "contain",
             "definitions" | "defined" => "definition",
@@ -147,7 +151,7 @@ fn aliases(name: &str) -> &'static str {
         "code.context" => "navigation locate 导航 定位 文件 签名 句柄",
         "code.read" => "handle offset 读取 句柄 分页",
         "code.def" => "definition symbol declaration 定义 声明",
-        "code.explain" => "callers callees 解释 调用了 谁调用 调用方 被调用方 调用链",
+        "code.explain" => "callers callees 解释 干嘛 谁在调 调用了 谁调用 调用方 被调用方 调用链",
         "code.neighbors" => {
             "incoming outgoing dependencies imports adjacent hop 一跳 相邻 入向 出向 入边 出边 邻居 依赖 关系"
         }
@@ -170,12 +174,14 @@ fn aliases(name: &str) -> &'static str {
             "provenance agent contribute author participants 参与 解释 来源 来自 助手 贡献"
         }
         "memory.store" => "create save 新增 保存 提议 记住",
-        "memory.update" => "edit revise typo correct 错字 纠正 修改 更新 正文 保留",
+        "memory.update" => "edit revise typo correct 错别字 错字 纠正 修改 更新 正文 保留",
         "memory.supersede" => "replace 替换 取代 替代 作废",
         "memory.anchored" => "locus reverse lookup 位点 锚定 反向",
         "knowledge.build" => "构建 提取 建图",
         "knowledge.query" => "search pending candidate concept awaiting 术语 查询 节点 候选 待审",
-        "knowledge.inspect" => "provenance distilled derived 提炼 出处 来源 审核 溯源 详情",
+        "knowledge.inspect" => {
+            "provenance distilled derived extracted 提炼 出处 来源 审核 溯源 详情"
+        }
         "knowledge.expand" => "adjacent surrounding 周围 相邻 展开 扩展 关系",
         "knowledge.recall" => "grounding 召回 上下文 路径 缺口",
         "checkpoint.list" => "列出 列表",
@@ -198,7 +204,7 @@ fn aliases(name: &str) -> &'static str {
         "handoff.reject" => "decline 拒绝",
         "handoff.refresh" => "刷新 重建",
         "handoff.complete" => "finish 完成 结果 关闭",
-        "handoff.renew" => "extend alive prolong 续期 租期 续租 延长 租约",
+        "handoff.renew" => "extend alive prolong 续一下 续期 租期 续租 延长 租约",
         "handoff.recover" => "expired 过期 失效 恢复 回收 租约",
         "session_handoff.create" => "创建 生成 摘要 待办",
         "session_handoff.list" => "列出 列表",
@@ -254,7 +260,10 @@ impl<'a> Intent<'a> {
                     .map(String::as_str),
             );
         }
-        if terms.contains("session") && (query.contains("pick up") || query.contains("left for")) {
+        if (terms.contains("session") && (query.contains("pick up") || query.contains("left for")))
+            || (query.contains("pick up") && query.contains("left off"))
+        {
+            terms.insert("session");
             terms.insert("resume");
             terms.insert("handoff");
         }
@@ -263,6 +272,9 @@ impl<'a> Intent<'a> {
         }
         if terms.contains("work") && terms.contains("item") {
             terms.insert("workitem");
+        }
+        if terms.contains("before") && terms.contains("look") && terms.contains("like") {
+            terms.insert("history");
         }
         if (terms.contains("when") && terms.contains("change")) || query.contains("over time") {
             terms.insert("history");
@@ -275,7 +287,9 @@ impl<'a> Intent<'a> {
     }
 
     fn scope(&self) -> Option<&'static str> {
-        if self.any(&["checkpoint", "检查点"]) {
+        if self.any(&["跨域"]) || self.any(&["cross"]) && self.any(&["domain"]) {
+            Some("graph.")
+        } else if self.any(&["checkpoint", "检查点"]) {
             Some("checkpoint.")
         } else if self.any(&["workitem", "工作项", "工单"]) {
             Some("handoff.")
@@ -321,8 +335,9 @@ impl<'a> Intent<'a> {
             // "Create a checkpoint for PR 7" is a local operation. "Open PR"
             // can also be an adjective in "find checkpoints for open PRs".
             let local = self.any(&["checkpoint", "检查点"]);
-            let mutation =
-                self.any(&["merge", "close"]) || action.replace("合并请求", "").contains("合并");
+            let mutation = self.any(&["merge", "close"])
+                || action.contains("合一下")
+                || action.replace("合并请求", "").contains("合并");
             let create = self.any(&["open", "create"])
                 || ["创建", "新建", "发起"].iter().any(|w| action.contains(w));
             if mutation || (create && !local) {
@@ -332,7 +347,9 @@ impl<'a> Intent<'a> {
         self.any(&[
             "approve", "revoke", "delete", "erase", "remove", "scan", "push", "deploy", "rename",
             "send", "upload",
-        ]) || (self.any(&["sync", "synchronize"]) && self.any(&["remote", "cloud", "drive"]))
+        ]) || (self.any(&["email"]) && self.any(&["remind", "shoot", "compose"]))
+            || (self.any(&["ftp"]) && (action.contains("丢") || action.contains("传到")))
+            || (self.any(&["sync", "synchronize"]) && self.any(&["remote", "cloud", "drive"]))
             || (action.contains("邮件") && action.contains('发'))
             || (!action.contains("已批准") && action.contains("批准"))
             || [
@@ -773,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn previous_holdout_is_a_regression_suite() {
+    fn frozen_discovery_regressions() {
         let default = index(false);
         let code = index(true);
         for line in [
@@ -822,6 +839,15 @@ mod tests {
                 Some(&expected),
                 "{query}"
             );
+        }
+        for (query, target) in [
+            ("跨域图谱遍历", "graph.traverse"),
+            ("重建跨域图谱", "graph.backfill"),
+            ("跨域图谱反向锚定", "graph.anchored"),
+            ("记忆反向锚定", "memory.anchored"),
+            ("checkpoint for symbol", "checkpoint.for_symbol"),
+        ] {
+            assert_eq!(index.search(query).names.first(), Some(&target), "{query}");
         }
         for query in ["handoff", "交接"] {
             let names = index.search(query).names;

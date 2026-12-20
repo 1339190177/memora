@@ -20,7 +20,7 @@ def measure(binary, mode, rows, port=None, log=None):
 
         # Warm the catalog on a known ambiguous query, outside the scored set.
         offset = log.stat().st_size if log else 0
-        _, cold = run("find")
+        _, cold = run("list")
         print(mode, "hybrid" if port else "bm25", "first lookup us", cold, file=sys.stderr)
         if log and log.stat().st_size == offset:
             raise RuntimeError("No embedding server activity during catalog warmup")

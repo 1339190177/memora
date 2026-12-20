@@ -2,6 +2,19 @@
 //! used to register tools or grant permission to call them.
 pub(super) fn task(name: &str) -> &'static str {
     match name {
+        "memory.anchored" => {
+            "Which approved decisions refer to this file? 反查锚定到文件的生效决策。"
+        }
+        "checkpoint.for_symbol" => {
+            "Which checkpoints changed this symbol? 哪些检查点修改过这个符号？"
+        }
+        "graph.backfill" => {
+            "Rebuild the cross-domain graph from stored evidence. 从已有证据重建跨域图谱。"
+        }
+        "graph.traverse" => "Follow two hops from a typed graph node. 从指定节点遍历两跳跨域关系。",
+        "graph.anchored" => {
+            "Trace a symbol to decisions through the cross-domain graph. 沿跨域图谱反查符号关联的决策。"
+        }
         "memory.search" => {
             "Find memories containing a specific phrase. 按关键词查找包含某段文字的记忆。"
         }
