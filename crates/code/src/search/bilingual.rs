@@ -49,8 +49,7 @@ impl CodeIndex<'_> {
 
     /// Expand only the lexical branch. Both branches share a single current
     /// file verification pass, never the allowlist from the previous request.
-    /// The English query reuses the same selective BM25 ranking as the first
-    /// pass, so a high-frequency second query does not rescore every match.
+    /// Use the same single-pass BM25 ranking as the original query.
     pub fn expand_bilingual(&self, first: Results, text: &str, limit: usize) -> Result<Results> {
         let text = text.trim();
         ensure!(
