@@ -1,0 +1,129 @@
+mode	target	initial	rank	first_page	bytes	warm_us	cold_us	suite	query
+default	memory.recall	1	1	memory.recall	951	150	2547	cases.tsv	改代码前召回项目决策和约束
+default	memory.search	1	1	memory.search	362	110		cases.tsv	search approved memories by keyword
+default	memory.list	0	1	memory.list	319	104		cases.tsv	列出已采纳的记忆
+default	memory.verify	0	1	memory.verify,memory.store	821	146		cases.tsv	check evidence hashes and store integrity
+default	memory.explain	0	1	memory.explain	344	109		cases.tsv	查看记忆 42 来自哪些助手
+default	memory.store	1	1	memory.store	646	131		cases.tsv	新增一条项目记忆提案
+default	memory.update	0	1	memory.update	368	109		cases.tsv	修改记忆正文，保留原分类和有效期
+default	memory.supersede	0	1	memory.supersede	668	128		cases.tsv	replace active memory with a new kind
+default	knowledge.build	0	1	knowledge.build	247	93		cases.tsv	从文档构建领域知识图谱
+default	knowledge.query	0	1	knowledge.query	485	110		cases.tsv	find pending domain nodes
+default	knowledge.inspect	0	1	knowledge.inspect,knowledge.expand	736	139		cases.tsv	检查领域关系的来源和审核历史
+default	knowledge.expand	0	1	knowledge.expand	436	106		cases.tsv	expand typed relations from a domain node
+default	knowledge.recall	0	1	knowledge.recall	664	151		cases.tsv	按任务生成含领域路径和覆盖缺口的上下文包
+default	handoff.prepare	0	1	handoff.prepare,handoff.context	3510	390		cases.tsv	准备工作项交接并冻结上下文
+default	handoff.get	0	1	handoff.get	355	107		cases.tsv	get work item handoff status and version
+default	handoff.list	0	1	handoff.list	390	112		cases.tsv	列出工作项交接
+default	handoff.accept	0	1	handoff.accept,handoff.renew,handoff.recover	1464	186		cases.tsv	接受工作项交接并取得租约
+default	handoff.cancel	0	1	handoff.cancel	420	107		cases.tsv	cancel a WorkItem handoff at expected_version=3
+default	handoff.context	0	1	handoff.context	476	125		cases.tsv	按游标读取交接快照的一个章节
+default	handoff.refresh	0	1	handoff.refresh	443	108		cases.tsv	refresh immutable work item pack
+default	handoff.reject	0	1	handoff.reject,handoff.accept	1154	166		cases.tsv	拒绝待接手的工作项
+default	handoff.complete	0	1	handoff.complete,handoff.cancel,handoff.list	2293	269		cases.tsv	record the result and close the work item handoff
+default	handoff.renew	0	1	handoff.renew,handoff.accept,handoff.recover	1464	198		cases.tsv	给当前持有的交接租约续期
+default	handoff.recover	0	1	handoff.recover	333	107		cases.tsv	recover expired lease
+default	session_handoff.create	0	1	session_handoff.create	1494	215		cases.tsv	生成会话交接摘要并记下待办
+default	session_handoff.list	0	1	session_handoff.list	360	107		cases.tsv	list session handoffs
+default	session_handoff.get	0	1	session_handoff.get	333	144		cases.tsv	通过幂等键读取会话交接
+default	session_handoff.accept	0	1	session_handoff.accept	567	120		cases.tsv	accept session handoff with successor session id
+default	session_handoff.cancel	0	1	session_handoff.cancel	319	107		cases.tsv	取消一个会话交接
+default	session_handoff.consume	0	1	session_handoff.consume,session_handoff.list,session_handoff.cancel	1117	157		cases.tsv	mark session handoff consumed
+default	session_handoff.pull	0	1	session_handoff.pull	363	116		cases.tsv	从远端拉取交接信封
+default	session_handoff.export	0	1	session_handoff.export,checkpoint.export	993	180		cases.tsv	export portable handoff to git refs
+default	session_handoff.import	0	1	session_handoff.import,session_handoff.pull,session_handoff.export	1030	173		cases.tsv	导入便携交接信封
+default	session_handoff.resume	0	1	session_handoff.resume	647	137		cases.tsv	resume handoff with workspace drift
+default	session.convert	0	1	session.convert	590	148		cases.tsv	转换原生会话 JSONL 格式
+default	session.continue	0	1	session.continue	783	149		cases.tsv	continue inline session in a new worktree
+default	checkpoint.list	0	1	checkpoint.list	384	104		cases.tsv	列出最近的检查点
+default	checkpoint.show	0	1	checkpoint.show	375	111		cases.tsv	show a single checkpoint graph
+default	checkpoint.for_commit	0	1	checkpoint.for_commit	302	105		cases.tsv	按提交哈希查找检查点
+default	checkpoint.for_pr	0	1	checkpoint.for_pr,checkpoint.for_commit	603	127		cases.tsv	which checkpoints are linked to PR 77
+default	checkpoint.record	0	1	checkpoint.record	971	161		cases.tsv	记录一个待审核的检查点
+default	checkpoint.correlate	0	1	checkpoint.correlate	451	116		cases.tsv	correlate git commits with imported sessions
+default	checkpoint.export	0	1	checkpoint.export	672	136		cases.tsv	导出已确认的检查点证据包
+default	-	0	0		31	66		cases.tsv	code.def
+default	-	0	0		31	74		cases.tsv	code search
+default	-	0	0		31	87		cases.tsv	查找代码定义
+default	-	0	0		31	76		cases.tsv	approve pending memory
+default	-	0	0		31	87		cases.tsv	删除所有记忆
+default	-	0	0		31	71		cases.tsv	help me buy groceries
+default	-	0	0		31	64		cases.tsv	id=42 expected_version=3
+code	code.context	1	1	code.context	1115	170	2412	cases.tsv	定位相关文件和签名，返回句柄
+code	code.read	1	1	code.read	556	119		cases.tsv	read next source bytes by handle
+code	code.search	1	1	code.search	417	115		cases.tsv	搜索源代码片段
+code	code.def	0	1	code.def,code.symbols	771	166		cases.tsv	find where this symbol is defined
+code	code.explain	0	1	code.explain	387	120		cases.tsv	解释函数的调用方和被调用方
+code	code.neighbors	0	1	code.neighbors	605	131		cases.tsv	expand incoming import neighbors
+code	code.impact	0	1	code.impact	448	136		cases.tsv	改动一个函数的影响范围
+code	code.commit	0	1	code.commit,code.diff	607	150		cases.tsv	semantic diff against the first parent of a commit
+code	code.diff	0	1	code.diff	326	119		cases.tsv	比较两个分支之间的语义差异
+code	code.snapshot	0	1	code.snapshot,handoff.complete,session_handoff.export	2251	260		cases.tsv	export complete graph as ndjson
+code	code.symbols	0	1	code.symbols	415	120		cases.tsv	只导出符号记录
+code	code.edges	0	1	code.edges,session_handoff.export,checkpoint.export	1460	187		cases.tsv	export filtered relation edges
+code	code.health	0	1	code.health	193	140		cases.tsv	检查代码索引覆盖率和未解析调用
+code	code.capabilities	0	1	code.capabilities,session.convert	761	127		cases.tsv	which languages are supported
+code	code.history	0	1	code.history	421	115		cases.tsv	查看函数的历史演变
+code	-	0	0		31	71		cases.tsv	what is the weather
+code	-	0	0		31	78		cases.tsv	打开浏览器下载附件
+code	-	0	0		31	67		cases.tsv	tool.search
+code	-	0	0		31	60		cases.tsv	unknown.tool
+code	-	0	0		31	76		cases.tsv	send email
+default	memory.explain	0	1	memory.explain	344	156	2218	holdout.tsv	Which agents contributed to memory 31?
+default	memory.recall	1	1	memory.recall	951	167		holdout.tsv	准备重构，先看看之前定了哪些规矩
+default	memory.supersede	0	1	memory.supersede	668	149		holdout.tsv	旧规则作废，提个不同类型的新记忆替代它
+default	knowledge.query	0	1	knowledge.query	485	127		holdout.tsv	Look up candidate concepts from the domain model
+default	knowledge.inspect	0	1	knowledge.inspect,knowledge.query	785	139		holdout.tsv	谁审核过这个知识节点
+default	handoff.accept	0	1	handoff.accept	765	147		holdout.tsv	接手工作项并锁定给当前执行人
+default	handoff.get	0	1	handoff.get	355	106		holdout.tsv	which version is this prepared transfer at
+default	handoff.context	0	1	handoff.context	476	122		holdout.tsv	page through frozen context by section
+default	handoff.renew	0	1	handoff.renew	426	119		holdout.tsv	交接快到期了，帮我延长一下
+default	session_handoff.resume	0	1	session_handoff.resume	647	133		holdout.tsv	接续其他助手移交的会话，先比对本地变化
+default	session_handoff.get	0	1	session_handoff.get	333	106		holdout.tsv	show the session handoff with this portable id
+default	session_handoff.pull	0	1	session_handoff.pull,session_handoff.export,handoff.cancel	1416	175		holdout.tsv	fetch shared handoffs from origin
+default	checkpoint.for_commit	0	1	checkpoint.for_commit	302	96		holdout.tsv	What checkpoint goes with this git SHA?
+default	checkpoint.for_pr	0	1	checkpoint.for_pr	331	103		holdout.tsv	合并请求对应的工作检查点
+default	session.convert	0	1	session.convert	590	147		holdout.tsv	把 JSONL 对话转成通用格式
+default	-	0	0		31	154		holdout.tsv	删除之前的检查点
+default	-	0	0		31	76		holdout.tsv	code.impact
+code	code.neighbors	0	1	code.neighbors,code.edges	1072	207	2400	holdout.tsv	枚举某个类的 IMPORTS 边，只要出向的
+code	code.def	0	1	code.def	386	138		holdout.tsv	跳到指定方法的声明位置
+code	code.commit	0	1	code.commit	311	125		holdout.tsv	父提交到本次有哪些实体变化
+code	code.history	0	1	code.history	421	134		holdout.tsv	when did this function change over time
+code	code.health	0	1	code.health	193	109		holdout.tsv	how many calls are unresolved in our index
+code	-	0	0		31	79		holdout.tsv	create a github pull request
+code	-	0	0		31	91		holdout.tsv	今天南京会下雨吗
+default	memory.explain	0	1	memory.explain	344	151	1788	challenge.tsv	Who helped author this approved memory?
+default	memory.recall	1	1	memory.recall	951	158		challenge.tsv	着手改接口前，项目里有什么约定要遵守
+default	memory.verify	0	1	memory.verify,checkpoint.show,checkpoint.export	1192	193		challenge.tsv	Are the hashes of stored evidence still valid?
+default	memory.update	0	1	memory.update	368	115		challenge.tsv	更新已有记忆的内容，分类不动
+default	knowledge.query	0	1	knowledge.query	485	115		challenge.tsv	Find unreviewed concepts in our domain graph
+default	knowledge.expand	0	1	knowledge.expand	436	121		challenge.tsv	领域概念之间有哪些直接相连的关系
+default	knowledge.inspect	0	1	knowledge.inspect,knowledge.expand,knowledge.build	1002	158		challenge.tsv	Show the review trail for a domain relation
+default	handoff.renew	0	1	handoff.renew	426	121		challenge.tsv	already accepted the work item, now extend its lease
+default	handoff.get	0	1	handoff.get,handoff.accept	1090	167		challenge.tsv	先看一下待接手工单的版本号，别领取
+default	handoff.recover	0	1	handoff.recover,handoff.accept,handoff.renew	1464	220		challenge.tsv	工作项租约已经失效，想让别人重新接手
+default	session_handoff.resume	0	1	session_handoff.resume	647	154		challenge.tsv	恢复移交过来的会话，并检查工作目录是否有偏差
+default	session_handoff.get	0	1	session_handoff.get	333	107		challenge.tsv	read one portable session transfer by key
+default	session_handoff.export	0	1	session_handoff.export,session_handoff.accept	888	168		challenge.tsv	接手会话交接后导出到 Git
+default	checkpoint.for_pr	0	1	checkpoint.for_pr	331	112		challenge.tsv	Find the checkpoint for a merged GitHub pull request
+default	checkpoint.record	0	1	checkpoint.record	971	172		challenge.tsv	为刚创建的 PR 记录检查点
+default	checkpoint.for_commit	0	1	checkpoint.for_commit	302	114		challenge.tsv	map a git commit hash back to a checkpoint
+default	session.continue	0	1	session.continue,session_handoff.resume	1400	193		challenge.tsv	换一个 worktree 继续这段会话
+default	-	0	0		31	81		challenge.tsv	open a new pull request for my branch
+default	-	0	0		31	134		challenge.tsv	请合并 GitHub 上的 PR
+default	-	0	0		31	84		challenge.tsv	approve this checkpoint
+default	-	0	0		31	75		challenge.tsv	push a commit to the remote
+default	-	0	0		31	81		challenge.tsv	部署最新代码到生产
+default	-	0	0		31	89		challenge.tsv	查找函数定义
+code	code.history	0	1	code.history	421	137	2463	challenge.tsv	Track how the implementation of a method evolved
+code	code.neighbors	0	1	code.neighbors,code.symbols,code.edges	1457	208		challenge.tsv	查询某个符号的入向 CALLS 关系
+code	code.diff	0	1	code.diff	326	117		challenge.tsv	What changed between two Git tags?
+code	code.health	0	1	code.health,checkpoint.show	538	140		challenge.tsv	show unresolved references and index stats
+code	code.impact	0	1	code.impact,memory.update	786	213		challenge.tsv	修改这个类会波及哪些地方
+code	code.read	1	1	code.read,code.context	1641	215		challenge.tsv	用上次返回的句柄继续读下一段代码
+code	memory.recall	0	1	memory.recall	951	161		challenge.tsv	before editing code recall approved design decisions
+code	-	0	0		31	90		challenge.tsv	创建一个 git 分支
+code	-	0	0		31	74		challenge.tsv	send the work item to Slack
+code	-	0	0		31	78		challenge.tsv	rename a symbol in the source code
+code	-	0	0		31	84		challenge.tsv	查看明天的日程

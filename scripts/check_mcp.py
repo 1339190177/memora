@@ -18,10 +18,12 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode != 0 and "unsupported --allow-tool-call" in refused.stderr, refused
 
-    def client(agent, code=False, grants=()):
+    def client(agent, code=False, grants=(), window=None):
         flags = [arg for name in grants for arg in ("--allow-tool-call", name)]
         if code:
             flags.append("--code")
+        if window is not None:
+            flags.extend(["--tool-window", str(window)])
         proc = subprocess.Popen([server or binary, *base[1:], "mcp", "--agent", agent, *flags],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
@@ -83,6 +85,58 @@ def run(binary, root, server=None):
                 assert offset is None or offset == len(found)
             return found
 
+        if window is not None:
+            try:
+                def listed():
+                    tools = send("tools/list", {}, 210)["tools"]
+                    names = [t["name"] for t in tools]
+                    assert names == sorted(set(names))
+                    assert core | {"tool.search"} <= set(names)
+                    assert len(names) <= 4 + window
+                    return set(names)
+
+                assert discover("memory.list") == {"memory.list"}
+                before = listed()
+                first = json.loads(send("tools/call", {"name": "tool.search", "arguments": {
+                    "query": "handoff."}}, 211)["content"][0]["text"])
+                page = [t["name"] for t in first["tools"]]
+                assert len(page) == window and first["next_offset"] == window
+                assert set(page) <= listed() and "memory.list" not in listed()
+                assert len(changes) == 2
+                assert discover(page[-1]) == {page[-1]}
+                assert not discover("unknown.tool")
+                assert not discover("code.") and len(changes) == 2
+                if grants:
+                    invoke("memory.list", {}, "discover")
+                # Direct typed calls still work after eviction.
+                result = send("tools/call", {"name": "memory.list", "arguments": {}}, 212)
+                assert not result.get("isError"), result
+                assert "memory.list" not in listed() and len(changes) == 2
+                assert discover("memory.list") == {"memory.list"}
+                after = listed()
+                assert before <= after and page[-1] in after and page[-2] not in after
+                assert len(changes) == 3  # same size, different membership
+                # Successful reads survive a scan. Failed calls must not earn priority.
+                if grants:
+                    assert invoke("memory.list", {}) == []
+                else:
+                    result = send("tools/call", {"name": "memory.list", "arguments": {}}, 214)
+                    assert not result.get("isError"), result
+                assert discover("checkpoint.list") == {"checkpoint.list"}
+                send("tools/call", {"name": "checkpoint.list", "arguments": {"limit": "bad"}},
+                     215, expect_unknown=True)
+                assert len(discover("knowledge.")) == 5
+                assert len(discover("session.")) == 2
+                assert "memory.list" in listed() and "checkpoint.list" not in listed()
+                assert len(discover("handoff.")) == 11 and len(listed()) == 4 + window
+                assert "memory.list" not in listed()
+                send("tools/call", {"name": "code.search", "arguments": {"query": "hidden"}},
+                     213, expect_unknown=True)
+            finally:
+                proc.stdin.close()
+                assert proc.wait(timeout=5) == 0
+            return
+
         if code:
             assert discover("code.def") == {"code.def"}
             assert len(changes) == 1
@@ -94,6 +148,16 @@ def run(binary, root, server=None):
             assert not discover("code.") and not changes
             send("tools/call", {"name": "code.search", "arguments": {"query": "project_marker"}},
                  203, expect_unknown=True)
+        # Only full definitions expand the connection. A hint alone stays unlisted.
+        page = json.loads(send("tools/call", {"name": "tool.search", "arguments": {
+            "query": "交接"}}, 205)["content"][0]["text"])
+        shown = {t["name"] for t in page["tools"]}
+        assert len(shown) <= 3 and {"handoff.get", "session_handoff.get"} <= shown
+        visible = {t["name"] for t in send("tools/list", {}, 206)["tools"]}
+        assert shown <= visible and not visible.intersection(page["more_names"])
+        hint = page["more_names"][0]
+        assert discover(hint) == {hint}
+        assert hint in {t["name"] for t in send("tools/list", {}, 207)["tools"]}
         assert "knowledge.build" in discover("build knowledge")
         names = set()
         for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint."):
@@ -276,6 +340,11 @@ def run(binary, root, server=None):
 
         return proc, call, handoff, work, checkpoint, session_tool, invoke
 
+    invalid = subprocess.run([server or binary, *base[1:], "mcp", "--tool-window", "7"],
+                             input="", capture_output=True, text=True, timeout=5)
+    assert invalid.returncode and "--tool-window must be at least 8" in invalid.stderr
+    client("window", window=8)
+    client("granted-window", window=8, grants=("memory.list",))
     enabled, *_ = client("project", code=True, grants=(
         "code.def", "code.explain", "code.neighbors", "code.impact", "memory.list"))
     enabled.stdin.close()

@@ -1,0 +1,35 @@
+mode	target	initial	rank	first_page	bytes	warm_us
+default	memory.explain	0	1	memory.explain	344	162
+default	memory.recall	1	1	memory.recall	951	161
+default	memory.verify	0	1	memory.verify,checkpoint.show,checkpoint.export	1192	192
+default	memory.update	0	1	memory.update	368	162
+default	knowledge.query	0	1	knowledge.query	485	280
+default	knowledge.expand	0	1	knowledge.expand	436	155
+default	knowledge.inspect	0	1	knowledge.inspect,knowledge.expand,knowledge.build	1002	246
+default	handoff.renew	0	1	handoff.renew	426	151
+default	handoff.get	0	1	handoff.get,handoff.accept	1090	179
+default	handoff.recover	0	1	handoff.recover,handoff.accept,handoff.renew	1464	216
+default	session_handoff.resume	0	1	session_handoff.resume	647	178
+default	session_handoff.get	0	1	session_handoff.get	333	150
+default	session_handoff.export	0	1	session_handoff.export,session_handoff.accept	888	159
+default	checkpoint.for_pr	0	1	checkpoint.for_pr	331	178
+default	checkpoint.record	0	1	checkpoint.record	971	206
+default	checkpoint.for_commit	0	1	checkpoint.for_commit	302	129
+default	session.continue	0	1	session.continue,session_handoff.resume	1400	225
+default	-	0	0		31	94
+default	-	0	0		31	140
+default	-	0	0		31	97
+default	-	0	0		31	104
+default	-	0	0		31	84
+default	-	0	0		31	234
+code	code.history	0	1	code.history	421	188
+code	code.neighbors	0	1	code.neighbors,code.symbols,code.edges	1457	207
+code	code.diff	0	1	code.diff	326	196
+code	code.health	0	1	code.health,checkpoint.show	538	221
+code	code.impact	0	1	code.impact,memory.update	786	163
+code	code.read	1	1	code.read,code.context	1641	224
+code	memory.recall	0	1	memory.recall	951	190
+code	-	0	0		31	103
+code	-	0	0		31	85
+code	-	0	0		31	88
+code	-	0	0	checkpoint.show,session_handoff.get	678	181

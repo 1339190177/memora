@@ -1,0 +1,13 @@
+policy	mode	window	sweep	reads	read_lookups	peak	bytes
+discovery	default	8	43	22	10	12	736360
+discovery	default	12	43	22	7	16	888405
+discovery	default	16	43	22	6	20	1059946
+discovery	code	8	58	30	16	12	1061107
+discovery	code	12	58	30	11	16	1319892
+discovery	code	16	58	30	7	20	1527373
+usage	default	8	43	22	3	12	659386
+usage	default	12	43	22	3	16	835391
+usage	default	16	43	22	3	20	1010098
+usage	code	8	58	30	4	12	955439
+usage	code	12	58	30	3	16	1207846
+usage	code	16	58	30	3	20	1452348

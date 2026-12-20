@@ -391,6 +391,10 @@ enum Command {
     Mcp {
         #[arg(long, default_value = "mcp")]
         agent: String,
+        /// Limit recently discovered tools in tools/list beyond the four core tools
+        /// (minimum 8, default unlimited). Does not change call permissions.
+        #[arg(long)]
+        tool_window: Option<usize>,
         /// Allow tool.search to invoke one read without a separate client approval.
         /// Repeat for memory.list or, with --code, code.def, code.explain, code.neighbors, code.impact.
         #[arg(long, value_name = "NAME")]
@@ -1345,8 +1349,9 @@ fn main() -> Result<()> {
             agent,
             session,
             code,
+            tool_window,
             allow_tool_call,
-        } => mcp::serve_with_tool_grants(service, agent, code, session, allow_tool_call),
+        } => mcp::serve_with_options(service, agent, code, session, tool_window, allow_tool_call),
         Command::Knowledge { command } => match command {
             KnowledgeCmd::Discover {
                 scope,

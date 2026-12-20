@@ -154,12 +154,14 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 每次连接首轮列出三个常用工具和 `tool.search`。默认是 `memory.search`、`memory.recall`、`memory.store`，启用 `--code` 后换成 `code.search`、`code.context`、`code.read`。
 
-向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或英文关键词，每页最多返回八份工具定义。用 `next_offset` 作为下次的 `offset` 翻页。新发现的工具在当前连接内保持可见，服务端会发送 `notifications/tools/list_changed`。已知名称的客户端仍能直接调用已启用的工具。搜索不会开启代码访问。
+向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或中英文关键词。命名空间前缀每页最多返回八份定义。自然语言每页最多返回三份定义，例如“给工作项交接续租”。可按 `more_names` 提示的全名再次检索，加载对应定义。用 `next_offset` 作为下次的 `offset` 翻页。默认情况下，发现过的工具在当前连接内保持可见。可见工具集合变化时，服务端发送 `notifications/tools/list_changed`。
+
+长会话可用 `memora mcp --tool-window 8`，让 `tools/list` 只展示 4 个常驻工具和最多 8 个额外工具。成功调用过的可见工具会优先保留，随着新工具加入，这种优先级逐渐降低。窗口最小为 8，确保能容纳一整页。移出窗口的工具可以通过精确名称重新发现，已启用的工具仍可直接按名调用。搜索不会开启代码访问。建议在收到通知后能刷新工具列表的客户端使用此选项。
 
 如果客户端缓存了首轮工具列表，可以启动时逐项授权，例如 `memora --project /path/to/project mcp --code --allow-tool-call code.def`。在同一连接上两次调用 `tool.search`。
 
 1. 传入 `{"query":"code.def"}`，确认返回的 `callable` 包含 `code.def`。
-2. 传入 `{"call":"code.def","arguments":{"symbol":"OrderFactory"}}`，获取原工具的结果。当前连接内再次调用无需重新搜索。
+2. 传入 `{"call":"code.def","arguments":{"symbol":"OrderFactory"}}`，获取原工具的结果。只要该工具仍在当前连接的列表中，就可以重复调用。工具移出窗口后，需先重新搜索才能使用 `call`。
 
 **只授权可以共用 `tool.search` 审批的读取操作。** 客户端看到的是外层调用，可能不会再单独审批目标工具。默认只允许发现。每次指定一个 `--allow-tool-call`，可重复指定。支持 `memory.list`，启用 `--code` 后还支持 `code.def`、`code.explain`、`code.neighbors` 和 `code.impact`。授权涵盖目标工具的完整参数范围，包括它支持的历史版本。未启用或不支持的名称会导致启动失败。授权仅影响通过 `tool.search` 的调用，直接调用仍遵循客户端策略。
 

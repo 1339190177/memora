@@ -1,0 +1,25 @@
+mode	target	initial	rank	first_page	bytes	warm_us
+default	memory.explain	0	0	memory.list,memory.search,memory.supersede	1381	250
+default	memory.recall	1	0	handoff.prepare	3064	372
+default	memory.supersede	0	3	memory.list,memory.search,memory.supersede	1381	204
+default	knowledge.query	0	0	knowledge.inspect,knowledge.expand,knowledge.build	1002	160
+default	knowledge.inspect	0	1	knowledge.inspect,knowledge.query	785	134
+default	handoff.accept	0	1	handoff.accept	765	142
+default	handoff.get	0	1	handoff.get	355	117
+default	handoff.context	0	1	handoff.context	476	168
+default	handoff.renew	0	1	handoff.renew	426	240
+default	session_handoff.resume	0	0	memory.explain,session.convert,session.continue	1657	485
+default	session_handoff.get	0	2	session_handoff.list,session_handoff.get,session_handoff.cancel	1138	405
+default	session_handoff.pull	0	1	session_handoff.pull,session_handoff.export,handoff.cancel	1391	385
+default	checkpoint.for_commit	0	1	checkpoint.for_commit,checkpoint.correlate,checkpoint.export	1365	457
+default	checkpoint.for_pr	0	1	checkpoint.for_pr	331	267
+default	session.convert	0	1	session.convert	590	216
+default	-	0	0		31	140
+default	-	0	0		31	122
+code	code.neighbors	0	0	code.edges	497	163
+code	code.def	0	1	code.def	386	240
+code	code.commit	0	2	checkpoint.for_commit,code.commit	583	210
+code	code.history	0	0	code.capabilities,memory.verify	376	126
+code	code.health	0	1	code.health	193	138
+code	-	0	0	checkpoint.for_pr	331	165
+code	-	0	0		31	108

@@ -40,6 +40,9 @@ enum Mode {
         /// Provider-native session ID for implicit handoff references.
         #[arg(long)]
         session: Option<String>,
+        /// Limit non-core tools in tools/list (minimum 8, default unlimited).
+        #[arg(long)]
+        tool_window: Option<usize>,
         /// Allow tool.search to invoke one supported read. Repeat for additional grants.
         #[arg(long, value_name = "NAME")]
         allow_tool_call: Vec<String>,
@@ -314,17 +317,19 @@ fn main() -> Result<()> {
         agent,
         code,
         session,
+        tool_window,
         allow_tool_call,
     }) = args.command
     {
         let project = args
             .project
             .ok_or_else(|| anyhow::anyhow!("MCP requires --project"))?;
-        return memora::mcp::serve_with_tool_grants(
+        return memora::mcp::serve_with_options(
             MemoraService::open(db, project)?,
             agent,
             code,
             session,
+            tool_window,
             allow_tool_call,
         );
     }
