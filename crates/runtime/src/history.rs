@@ -3,10 +3,12 @@ use crate::MemoraService;
 use crate::graph;
 use anyhow::Result;
 use memora_context::session::SessionQuery;
+use memora_memory::store::SCOPED;
 use memora_memory::{Kind, State};
 use rusqlite::params;
 use serde::Serialize;
 use std::collections::BTreeSet;
+use std::path::Path;
 
 const WINDOW_SECS: i64 = 86_400;
 
@@ -62,9 +64,9 @@ pub fn symbol_history(service: &MemoraService, symbol: &str, now: i64) -> Result
     );
 
     let ids = resolve_symbol_ids(service, symbol)?;
-    let mut sessions = exact_sessions(service, symbol, &ids, now)?;
+    let mut sessions = exact_sessions(service, &ids, now)?;
     let mut decisions = exact_decisions(service, &ids, now)?;
-    let mut checkpoints = exact_checkpoints(service, symbol, &ids)?;
+    let mut checkpoints = exact_checkpoints(service, &ids)?;
 
     if sessions.is_empty() {
         sessions = heuristic_sessions(service, symbol, &stamps, now)?;
@@ -89,40 +91,77 @@ pub fn symbol_history(service: &MemoraService, symbol: &str, now: i64) -> Result
     })
 }
 
-fn resolve_symbol_ids(service: &MemoraService, symbol: &str) -> Result<BTreeSet<String>> {
-    let mut ids = BTreeSet::new();
-    ids.insert(symbol.to_string());
+#[derive(Clone, Debug, Default)]
+struct SymbolMatch {
+    stable_ids: BTreeSet<String>,
+    names: BTreeSet<String>,
+}
+
+impl SymbolMatch {
+    fn matches(&self, stable_id: &str, name: &str) -> bool {
+        if !stable_id.is_empty() {
+            return self.stable_ids.contains(stable_id);
+        }
+        !name.is_empty() && self.names.contains(name)
+    }
+}
+
+fn resolve_symbol_ids(service: &MemoraService, symbol: &str) -> Result<SymbolMatch> {
+    let mut matched = SymbolMatch::default();
+    matched.names.insert(symbol.to_string());
     if graph::table_exists(service.connection(), "code_symbol")?
         && graph::table_exists(service.connection(), "code_file")?
     {
-        let mut stmt = service.connection().prepare(
+        let by_id = service.connection().prepare(
             "SELECT s.stable_id, s.name, s.qualified FROM code_symbol s
              JOIN code_file f ON f.id=s.file
-             WHERE f.project=?1 AND (s.stable_id=?2 OR s.name=?2 OR s.qualified=?2)",
+             WHERE f.project=?1 AND s.stable_id=?2",
         )?;
-        let rows = stmt.query_map(params![service.project(), symbol], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (stable_id, name, qualified) = row?;
+        let mut stmt = by_id;
+        let mut rows = stmt.query(params![service.project(), symbol])?;
+        let mut found_stable = false;
+        while let Some(row) = rows.next()? {
+            found_stable = true;
+            let stable_id: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let qualified: String = row.get(2)?;
             if !stable_id.is_empty() {
-                ids.insert(stable_id);
+                matched.stable_ids.insert(stable_id);
             }
-            ids.insert(name);
-            ids.insert(qualified);
+            matched.names.insert(name);
+            matched.names.insert(qualified);
         }
+        if !found_stable {
+            let mut stmt = service.connection().prepare(
+                "SELECT s.stable_id, s.name, s.qualified FROM code_symbol s
+                 JOIN code_file f ON f.id=s.file
+                 WHERE f.project=?1 AND (s.name=?2 OR s.qualified=?2)",
+            )?;
+            let rows = stmt.query_map(params![service.project(), symbol], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (stable_id, name, qualified) = row?;
+                if !stable_id.is_empty() {
+                    matched.stable_ids.insert(stable_id);
+                }
+                matched.names.insert(name);
+                matched.names.insert(qualified);
+            }
+        }
+    } else if symbol.contains(':') {
+        matched.stable_ids.insert(symbol.to_string());
     }
-    Ok(ids)
+    Ok(matched)
 }
 
 fn exact_sessions(
     service: &MemoraService,
-    symbol: &str,
-    ids: &BTreeSet<String>,
+    ids: &SymbolMatch,
     now: i64,
 ) -> Result<Vec<LinkedSession>> {
     let mut out = Vec::new();
@@ -131,51 +170,101 @@ fn exact_sessions(
         && graph::table_exists(service.connection(), "work_checkpoint_slice")?
     {
         let mut stmt = service.connection().prepare(
-            "SELECT DISTINCT s.session_id
+            "SELECT DISTINCT s.session_id, ifnull(c.stable_id,''), ifnull(c.symbol_name,'')
              FROM work_checkpoint_change c
              JOIN work_checkpoint_slice s ON s.checkpoint_id=c.checkpoint_id
-             WHERE c.project=?1 AND (
-               c.stable_id=?2 OR c.symbol_name=?2
-               OR c.stable_id IN (SELECT value FROM json_each(?3))
-               OR c.symbol_name IN (SELECT value FROM json_each(?3))
-             )
+             WHERE c.project=?1
              ORDER BY s.session_id",
         )?;
-        let id_json = serde_json::to_string(&ids.iter().cloned().collect::<Vec<_>>())?;
-        let sessions = stmt
-            .query_map(params![service.project(), symbol, id_json], |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = stmt.query_map([service.project()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut sessions = BTreeSet::new();
+        for row in rows {
+            let (session_id, stable_id, symbol_name) = row?;
+            if ids.matches(&stable_id, &symbol_name) {
+                sessions.insert(session_id);
+            }
+        }
         for session_id in sessions {
-            let mut query = SessionQuery::new(&session_id);
-            query.limit = 20;
-            if let Ok(page) = service.engine().search_sessions(&query, now) {
-                for hit in page.items {
-                    if hit.state != State::Active || !seen.insert(hit.id) {
-                        continue;
-                    }
-                    out.push(LinkedSession {
-                        memory_id: hit.id,
-                        excerpt: hit.content.chars().take(160).collect(),
-                        observed_at: session_observed_at(
-                            service,
-                            hit.id,
-                            hit.event_time.as_deref(),
-                            now,
-                        ),
-                        match_kind: "exact".into(),
-                    });
+            for hit in session_messages(service, &session_id, now)? {
+                if !seen.insert(hit.0) {
+                    continue;
                 }
+                out.push(LinkedSession {
+                    memory_id: hit.0,
+                    excerpt: hit.1.chars().take(160).collect(),
+                    observed_at: session_observed_at(service, hit.0, hit.2.as_deref(), now),
+                    match_kind: "exact".into(),
+                });
             }
         }
     }
     Ok(out)
 }
 
+fn session_messages(
+    service: &MemoraService,
+    session_id: &str,
+    now: i64,
+) -> Result<Vec<(i64, String, Option<String>)>> {
+    if session_id.is_empty() || !graph::table_exists(service.connection(), "evidence")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = service.connection().prepare(&format!(
+        "{SCOPED}
+         SELECT m.id, m.content, e.event_time, e.agent, e.path, e.position
+         FROM evidence e
+         JOIN scoped m ON m.id=e.memory_id
+         WHERE m.project=?1 AND e.live=1 AND e.role IN ('user','assistant')
+           AND m.status='active'
+         ORDER BY m.id, e.rowid"
+    ))?;
+    let rows = stmt.query_map(params![service.project(), now], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, content, event_time, agent, path, position) = row?;
+        if session_identity(&agent, &path, &position) == session_id {
+            out.push((id, content, event_time));
+            if out.len() >= 20 {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn session_identity(agent: &str, path: &str, position: &str) -> String {
+    if agent == "opencode" {
+        position
+            .split_once(':')
+            .map_or(position, |p| p.0)
+            .to_string()
+    } else {
+        Path::new(path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
 fn exact_decisions(
     service: &MemoraService,
-    ids: &BTreeSet<String>,
+    ids: &SymbolMatch,
     now: i64,
 ) -> Result<Vec<LinkedDecision>> {
     let mut out = Vec::new();
@@ -183,26 +272,28 @@ fn exact_decisions(
     if !graph::table_exists(service.connection(), "memory_locus")? {
         return Ok(out);
     }
-    let id_json = serde_json::to_string(&ids.iter().cloned().collect::<Vec<_>>())?;
-    let mut stmt = service.connection().prepare(
-        "SELECT m.id, m.content, m.kind
-         FROM memory_locus l JOIN memory m ON m.id=l.memory_id
-         WHERE m.project=?1 AND m.state='active'
-           AND (m.valid_until IS NULL OR m.valid_until>?2)
-           AND (l.stable_id IN (SELECT value FROM json_each(?3))
-                OR l.symbol_name IN (SELECT value FROM json_each(?3)))
-         ORDER BY m.id",
-    )?;
-    let rows = stmt.query_map(params![service.project(), now, id_json], |row| {
+    let mut stmt = service.connection().prepare(&format!(
+        "{SCOPED}
+         SELECT m.id, m.content, m.kind, l.stable_id, l.symbol_name
+         FROM memory_locus l JOIN scoped m ON m.id=l.memory_id
+         WHERE m.project=?1 AND m.status='active'
+         ORDER BY m.id"
+    ))?;
+    let rows = stmt.query_map(params![service.project(), now], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
         ))
     })?;
     for row in rows {
-        let (id, content, kind) = row?;
-        if kind.trim_matches('"') != "decision" || !seen.insert(id) {
+        let (id, content, kind, stable_id, symbol_name) = row?;
+        if kind.trim_matches('"') != "decision"
+            || !ids.matches(&stable_id, &symbol_name)
+            || !seen.insert(id)
+        {
             continue;
         }
         out.push(LinkedDecision {
@@ -214,55 +305,32 @@ fn exact_decisions(
     Ok(out)
 }
 
-fn exact_checkpoints(
-    service: &MemoraService,
-    symbol: &str,
-    ids: &BTreeSet<String>,
-) -> Result<Vec<LinkedCheckpoint>> {
+fn exact_checkpoints(service: &MemoraService, ids: &SymbolMatch) -> Result<Vec<LinkedCheckpoint>> {
     let mut out = Vec::new();
     if !graph::table_exists(service.connection(), "work_checkpoint_change")? {
         return Ok(out);
     }
-    let id_json = serde_json::to_string(&ids.iter().cloned().collect::<Vec<_>>())?;
-    let mut path_clause = String::new();
-    if graph::table_exists(service.connection(), "memory_locus")? {
-        path_clause.push_str(
-            "OR c.path IN (
-               SELECT l.path FROM memory_locus l
-               WHERE l.symbol_name=?2 OR l.stable_id=?2
-                  OR l.symbol_name IN (SELECT value FROM json_each(?3))
-                  OR l.stable_id IN (SELECT value FROM json_each(?3))
-             )",
-        );
-    }
-    if graph::table_exists(service.connection(), "code_symbol")?
-        && graph::table_exists(service.connection(), "code_file")?
-    {
-        path_clause.push_str(
-            " OR c.path IN (
-               SELECT f.path FROM code_symbol s JOIN code_file f ON f.id=s.file
-               WHERE f.project=?1 AND (s.stable_id=?2 OR s.name=?2 OR s.qualified=?2
-                 OR s.stable_id IN (SELECT value FROM json_each(?3)))
-             )",
-        );
-    }
-    let mut stmt = service.connection().prepare(&format!(
-        "SELECT DISTINCT w.id, w.intent
+    let mut stmt = service.connection().prepare(
+        "SELECT DISTINCT w.id, w.intent, ifnull(c.stable_id,''), ifnull(c.symbol_name,'')
          FROM work_checkpoint_change c
          JOIN work_checkpoint w ON w.id=c.checkpoint_id
-         WHERE c.project=?1 AND (
-           c.stable_id=?2 OR c.symbol_name=?2
-           OR c.stable_id IN (SELECT value FROM json_each(?3))
-           OR c.symbol_name IN (SELECT value FROM json_each(?3))
-           {path_clause}
-         )
-         ORDER BY w.id"
-    ))?;
-    let rows = stmt.query_map(params![service.project(), symbol, id_json], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+         WHERE c.project=?1
+         ORDER BY w.id",
+    )?;
+    let rows = stmt.query_map([service.project()], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
     })?;
+    let mut seen = BTreeSet::new();
     for row in rows {
-        let (id, intent) = row?;
+        let (id, intent, stable_id, symbol_name) = row?;
+        if !ids.matches(&stable_id, &symbol_name) || !seen.insert(id.clone()) {
+            continue;
+        }
         out.push(LinkedCheckpoint {
             id,
             intent,

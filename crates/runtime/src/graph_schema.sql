@@ -31,5 +31,6 @@ CREATE TABLE IF NOT EXISTS graph_meta(
   project TEXT PRIMARY KEY,
   synced_at INTEGER NOT NULL,
   nodes INTEGER NOT NULL,
-  edges INTEGER NOT NULL
+  edges INTEGER NOT NULL,
+  source_digest TEXT NOT NULL DEFAULT ''
 );

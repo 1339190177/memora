@@ -101,7 +101,7 @@ flowchart TD
 
 ### 跨域图与精确链接
 
-`memora-runtime` 在 SQLite 中维护 `graph_node` / `graph_edge`。节点种类包括 `code_symbol`、`file`、`doc`、`knowledge_node`、`memory`、`decision`、`session`、`checkpoint`、`commit` 和 `pr`。边携带 `exact` / `extracted` / `inferred` 来源。打开项目时应用幂等 schema。`memory_locus`、`work_checkpoint*`、`knowledge_node` / `knowledge_relation` 与 `FILE_CHANGES_WITH` 共变文件会投影为跨域边；领域写入后同步，也可通过 `memora graph backfill` 或 MCP `graph.backfill` 重建。遍历默认 2 跳、最多 3 跳，按节点种类和边种类过滤，并返回显式路径。`code history` 优先使用 `stable_id`、检查点、位点和跨域边；只有没有精确链接时才回退到关键词与 ±1 天时间窗，并用 `exact` / `heuristic` 标记。召回在请求给出文件或符号时提升位点命中的记忆。
+`memora-runtime` 在 SQLite 中维护 `graph_node` / `graph_edge`。节点种类包括 `code_symbol`、`file`、`doc`、`knowledge_node`、`memory`、`decision`、`session`、`checkpoint`、`commit` 和 `pr`。边携带 `exact` / `extracted` / `inferred` 来源。打开项目时应用幂等 schema。`memory_locus`、`work_checkpoint*`、`knowledge_node` / `knowledge_relation` 与 `FILE_CHANGES_WITH` 共变文件会投影为跨域边；多数领域写入后同步，也可通过 `memora graph backfill` 或 MCP `graph.backfill` 重建。分阶段的 `knowledge discover` 会直接构建知识图，不会自动调用 `graph_sync`；若跨域图已经存在，需要再执行 graph backfill 才能看到新知识节点。遍历默认 2 跳、最多 3 跳，按节点种类和边种类过滤，并返回显式路径。`code history` 优先使用 `stable_id`、检查点、位点和跨域边；只有没有精确链接时才回退到关键词与 ±1 天时间窗，并用 `exact` / `heuristic` 标记。召回在请求给出文件或符号时提升位点命中的记忆。
 
 ### 原生 Checkpoint 与 Episode 关联
 
