@@ -211,6 +211,50 @@ def run(binary, root, server=None):
             def navigate(tool, args, seq):
                 return send("tools/call", {"name": "code." + tool, "arguments": args}, seq)
 
+            revision = {"revision": "HEAD", "path_rules": {"exclude": ["/lib.rs"]}}
+            excluded = navigate("def", {**revision, "symbol": "project_marker"}, 206)
+            assert not json.loads(excluded["content"][0]["text"])["definitions"]
+            excluded = navigate("snapshot", revision, 207)
+            assert not any(json.loads(line)["record_type"] == "file"
+                           for line in json.loads(excluded["content"][0]["text"]).splitlines())
+            revision["path_rules"]["include"] = ["/lib.rs"]
+            included = navigate("def", {**revision, "symbol": "project_marker"}, 208)
+            assert json.loads(included["content"][0]["text"])["definitions"][0]["path"] == "lib.rs"
+            invalid = navigate("def", {"symbol": "project_marker", "path_rules": {"exclude": ["/lib.rs"]}}, 209)
+            assert invalid["isError"] and "requires a committed revision" in invalid["content"][0]["text"]
+
+            syntax_args = {"profile": "syntax-only", "revision": "HEAD"}
+            syntax = json.loads(navigate("snapshot", syntax_args, 210)["content"][0]["text"])
+            syntax_records = [json.loads(line) for line in syntax.splitlines()]
+            assert syntax_records[0]["relation_set"] == ["DEFINES", "CONTAINS"]
+            assert {record["type"] for record in syntax_records if record["record_type"] == "relation"} == {"DEFINES"}
+            edges = json.loads(navigate("edges", {**syntax_args, "relation": "DEFINES"}, 211)["content"][0]["text"])
+            cli_edges = subprocess.check_output(
+                [*base, "code", "edges", "--head", "HEAD", "--profile", "syntax-only", "--relation", "DEFINES"],
+                text=True,
+            )
+            assert edges == cli_edges
+
+            (root / "exclude.txt").write_text("/lib.rs\n")
+            (root / "include.txt").write_text("/lib.rs\n")
+            worktree_rules = {"exclude": ["/lib.rs"]}
+            worktree = navigate("snapshot", {"path_rules": worktree_rules}, 212)
+            worktree_ndjson = json.loads(worktree["content"][0]["text"])
+            assert not any(json.loads(line)["record_type"] == "file" for line in worktree_ndjson.splitlines())
+            cli_worktree = subprocess.check_output(
+                [*base, "code", "snapshot", "--ignore-file", "exclude.txt"],
+                text=True,
+            )
+            assert worktree_ndjson == cli_worktree
+            enabled = navigate("symbols", {"path_rules": {**worktree_rules, "include": ["/lib.rs"]}}, 213)
+            assert "project_marker" in json.loads(enabled["content"][0]["text"])
+            omitted = cli("code", "def", "project_marker", "--head", "HEAD",
+                          "--ignore-file", "exclude.txt")
+            assert not omitted["definitions"]
+            restored = cli("code", "def", "project_marker", "--head", "HEAD",
+                           "--ignore-file", "exclude.txt", "--include-file", "include.txt")
+            assert restored["definitions"][0]["path"] == "lib.rs"
+
             plan = json.loads(navigate("context", {"query": "project_marker", "lexical": True,
                                                    "inspect": ["lib.rs"]}, 101)["content"][0]["text"])
             trace = plan["diagnostics"][0]

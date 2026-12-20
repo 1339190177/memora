@@ -3,10 +3,10 @@ use super::walk::{self, Def, Spec};
 use super::{Family, ident_ok, line, site, text};
 use crate::graph::Site;
 use crate::imports::Import;
-use crate::parse::Symbol;
+use crate::parse::{ExtractMode, Symbol};
 use tree_sitter::Node;
 
-pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Import>) {
+pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
     let (mut symbols, imports) = walk::extract(
         &Spec {
             family: Family::Sql,
@@ -17,9 +17,11 @@ pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Im
         },
         root,
         src,
-        with_chunks,
+        mode,
     );
-    attach(root, src, &mut symbols);
+    if mode.deep() {
+        attach(root, src, &mut symbols);
+    }
     (symbols, imports)
 }
 
@@ -203,6 +205,13 @@ fn sql_name<'a>(node: Node<'a>, src: &'a str) -> Option<(Node<'a>, String)> {
     }
     if node.kind() == "create_index" {
         if let Some(name) = node.child_by_field_name("column") {
+            // This grammar represents double-quoted index names as literals.
+            if name.kind() == "literal"
+                && text(name, src).starts_with('"')
+                && text(name, src).ends_with('"')
+            {
+                return clean_ident(name, src);
+            }
             return object_name(name, src);
         }
         return first_ident(node, src);

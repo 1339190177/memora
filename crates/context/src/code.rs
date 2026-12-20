@@ -10,7 +10,7 @@ pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, Vecto
 pub use memora_code::{
     Capabilities, ChangeSet, CommitInfo, DefResult, ExplainResult, FileChecks, HealthReport, Hit,
     ImpactReport, IndexProfile, Location, NavigationOptions, NavigationSession, NeighborResult,
-    Report, Results as CodeResults, SymbolCard, TrackedTree,
+    Report, Results as CodeResults, RevisionPathRules, SymbolCard, TrackedTree,
 };
 use memora_code::{CodeIndex, Hint, Results};
 use serde::Serialize;

@@ -4,11 +4,13 @@ use crate::{
     git::{self, GitRepo},
     graph,
     identity::{self, assign_ids},
-    parse,
+    parse::{self, ExtractMode},
+    profile::IndexProfile,
     provenance::{self, Provenance},
     relations,
     resolve::PathDeps,
     revcache::{self, CachedParse},
+    revision_paths::{PathSelectionSummary, RevisionPaths},
 };
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -21,12 +23,7 @@ use std::{
 
 const PARSE_CACHE_LIMIT: usize = 2048;
 
-#[derive(Clone, Debug)]
-pub(crate) struct ParsedUnit {
-    symbols: Vec<parse::Symbol>,
-    imports: Vec<crate::imports::Import>,
-    impls: Vec<parse::TraitImpl>,
-}
+pub(crate) type ParsedUnit = parse::Extracted;
 
 struct ParseCache {
     entries: HashMap<(String, String), Arc<ParsedUnit>>,
@@ -39,6 +36,7 @@ impl From<CachedParse> for ParsedUnit {
             symbols: value.symbols,
             imports: value.imports,
             impls: value.impls,
+            package: value.package,
         }
     }
 }
@@ -49,6 +47,7 @@ impl From<&ParsedUnit> for CachedParse {
             symbols: value.symbols.clone(),
             imports: value.imports.clone(),
             impls: value.impls.clone(),
+            package: value.package.clone(),
         }
     }
 }
@@ -96,31 +95,58 @@ fn remember(cache: &mut ParseCache, key: (String, String), unit: Arc<ParsedUnit>
     }
 }
 
-fn parse_one(path: &str, src: &str) -> Result<ParsedUnit> {
-    if parse::grammar(Path::new(path)).is_none() {
-        let (symbols, imports, impls) = parse::extract_path(Path::new(path), src)?;
-        return Ok(ParsedUnit {
-            symbols,
-            imports,
-            impls,
-        });
-    }
-    let Some(language) = parse::grammar(Path::new(path)) else {
-        anyhow::bail!("unsupported grammar");
-    };
-    let Some(family) = crate::lang::Family::of(Path::new(path)) else {
-        anyhow::bail!("unsupported grammar");
-    };
-    let (symbols, imports, impls) = parse::extract_graph(language, family, src)?;
-    Ok(ParsedUnit {
-        symbols,
-        imports,
-        impls,
-    })
+fn parse_one(path: &str, src: &str, mode: ExtractMode) -> Result<ParsedUnit> {
+    parse::extract_path_with(Path::new(path), src, mode)
 }
 
-fn cache_key(path: &str, src: &str) -> (String, String) {
-    (cache_grammar(path), revcache::digest(src))
+fn cache_key(path: &str, src: &str, mode: ExtractMode) -> (String, String) {
+    let grammar = cache_grammar(path);
+    // Some resource names incorporate their repository-relative path.
+    let grammar = if crate::resources::supports(Path::new(path)) {
+        format!("{grammar}:{path}")
+    } else {
+        grammar
+    };
+    let grammar = match mode {
+        ExtractMode::Syntax => format!("syntax:{grammar}"),
+        ExtractMode::Fast => format!("fast:{grammar}"),
+        _ => grammar,
+    };
+    (grammar, revcache::digest(src))
+}
+
+/// Controls which facts are built and reused in a committed export.
+#[derive(Clone, Copy)]
+pub(crate) enum RevisionDepth {
+    Syntax,
+    Fast,
+    Resolved,
+}
+
+impl RevisionDepth {
+    pub(crate) fn for_profile(profile: IndexProfile) -> Self {
+        match profile {
+            IndexProfile::SyntaxOnly => Self::Syntax,
+            IndexProfile::Fast => Self::Fast,
+            IndexProfile::Full => Self::Resolved,
+        }
+    }
+
+    pub(crate) fn cache_tag(self) -> &'static [u8] {
+        match self {
+            Self::Syntax => b"syntax",
+            Self::Fast => b"fast",
+            Self::Resolved => b"resolved",
+        }
+    }
+
+    pub(crate) fn extract_mode(self) -> ExtractMode {
+        match self {
+            Self::Syntax => ExtractMode::Syntax,
+            Self::Fast => ExtractMode::Fast,
+            Self::Resolved => ExtractMode::Graph,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -157,6 +183,8 @@ pub struct RevRelation {
 pub struct RevisionGraph {
     pub rev: String,
     pub(crate) tree: String,
+    pub(crate) path_selection: PathSelectionSummary,
+    pub(crate) unreadable_sources: Vec<String>,
     pub files: BTreeMap<String, String>,
     pub symbols: Vec<RevSymbol>,
     pub relations: Vec<RevRelation>,
@@ -166,6 +194,75 @@ pub struct RevisionGraph {
 }
 
 impl RevisionGraph {
+    pub(crate) fn load_selected(
+        repo: &GitRepo,
+        rev: &str,
+        db: Option<&Connection>,
+        selected: &RevisionPaths,
+        depth: RevisionDepth,
+    ) -> Result<Self> {
+        let mut graph = Self {
+            rev: rev.to_owned(),
+            path_selection: selected.summary,
+            ..Self::default()
+        };
+        let blobs = repo.tree_blobs(rev, &selected.source)?;
+        graph.unreadable_sources = selected
+            .source
+            .iter()
+            .filter(|path| !blobs.contains_key(*path))
+            .cloned()
+            .collect();
+        graph.add_blobs(blobs, db, depth.extract_mode())?;
+        if !matches!(depth, RevisionDepth::Syntax) {
+            graph.manifests = repo
+                .tree_blobs(rev, &selected.manifests)?
+                .into_iter()
+                .map(|(path, text)| (PathBuf::from(path), text))
+                .collect();
+        }
+        match depth {
+            RevisionDepth::Resolved => graph.resolve_links()?,
+            RevisionDepth::Fast => crate::fast::link(&mut graph),
+            RevisionDepth::Syntax => {}
+        }
+        Ok(graph)
+    }
+
+    pub(crate) fn working_light(
+        tree: &crate::tree::TrackedTree,
+        mode: ExtractMode,
+    ) -> Result<Self> {
+        let mut graph = Self::default();
+        let mut blobs = BTreeMap::new();
+        for path in tree.snapshot_paths() {
+            let source = parse::supports(Path::new(path));
+            match crate::read(&tree.root, path) {
+                Ok(Some(src)) if source => {
+                    blobs.insert(path.to_owned(), src);
+                }
+                Ok(Some(src)) => {
+                    graph.files.insert(path.into(), crate::digest(&src));
+                    if mode == ExtractMode::Fast && git::is_resolution_manifest(Path::new(path)) {
+                        graph.manifests.push((path.into(), src));
+                    }
+                }
+                Ok(None) | Err(_) if source => graph.unreadable_sources.push(path.to_owned()),
+                Ok(None) | Err(_) => {}
+            }
+        }
+        let units = parse_many(&blobs, None, mode)?;
+        for (path, src) in blobs {
+            if let Some(unit) = units.get(&path) {
+                graph.add_parsed_digest(&path, &crate::digest(&src), unit)?;
+            }
+        }
+        if mode == ExtractMode::Fast {
+            crate::fast::link(&mut graph);
+        }
+        Ok(graph)
+    }
+
     pub fn load(repo: &GitRepo, rev: &str) -> Result<Self> {
         Self::load_cached(repo, rev, None)
     }
@@ -207,12 +304,7 @@ impl RevisionGraph {
         } else {
             repo.blobs(&rev, &paths)?
         };
-        let parsed = parse_many(&blobs, db)?;
-        for (path, src) in blobs {
-            if let Some(unit) = parsed.get(&path) {
-                graph.add_parsed(&path, &src, unit)?;
-            }
-        }
+        graph.add_blobs(blobs, db, ExtractMode::Graph)?;
         Ok(graph)
     }
 
@@ -251,13 +343,7 @@ impl RevisionGraph {
             }
         }
         if !reload.is_empty() {
-            let blobs = repo.tree_blobs(&rev, &reload)?;
-            let parsed = parse_many(&blobs, db)?;
-            for (path, src) in blobs {
-                if let Some(unit) = parsed.get(&path) {
-                    graph.add_parsed(&path, &src, unit)?;
-                }
-            }
+            graph.add_blobs(repo.tree_blobs(&rev, &reload)?, db, ExtractMode::Graph)?;
         }
         Ok(graph)
     }
@@ -271,7 +357,7 @@ impl RevisionGraph {
         for (path, src) in files {
             blobs.insert((*path).to_owned(), (*src).to_owned());
         }
-        let parsed = parse_many(&blobs, None)?;
+        let parsed = parse_many(&blobs, None, ExtractMode::Graph)?;
         for (path, src) in blobs {
             if let Some(unit) = parsed.get(&path) {
                 graph.add_parsed(&path, &src, unit)?;
@@ -283,6 +369,21 @@ impl RevisionGraph {
 
     fn add_parsed(&mut self, path: &str, src: &str, unit: &Arc<ParsedUnit>) -> Result<()> {
         self.add_parsed_digest(path, &revcache::digest(src), unit)
+    }
+
+    fn add_blobs(
+        &mut self,
+        blobs: BTreeMap<String, String>,
+        db: Option<&Connection>,
+        mode: ExtractMode,
+    ) -> Result<()> {
+        let parsed = parse_many(&blobs, db, mode)?;
+        for (path, src) in blobs {
+            if let Some(unit) = parsed.get(&path) {
+                self.add_parsed(&path, &src, unit)?;
+            }
+        }
+        Ok(())
     }
 
     fn add_parsed_digest(
@@ -712,6 +813,7 @@ impl RevisionGraph {
 fn parse_many(
     blobs: &BTreeMap<String, String>,
     db: Option<&Connection>,
+    mode: ExtractMode,
 ) -> Result<BTreeMap<String, Arc<ParsedUnit>>> {
     if let Some(db) = db {
         revcache::ensure(db)?;
@@ -722,7 +824,7 @@ fn parse_many(
         if !parse::supports(Path::new(path)) {
             continue;
         }
-        let key = cache_key(path, src);
+        let key = cache_key(path, src, mode);
         if let Some(hit) = parse_cache().lock().unwrap().entries.get(&key).cloned() {
             parsed.insert(path.clone(), hit);
             continue;
@@ -735,7 +837,7 @@ fn parse_many(
             parsed.insert(path.clone(), unit);
             continue;
         }
-        misses.push((path.clone(), src.clone(), key));
+        misses.push((path, src, key));
     }
     if !misses.is_empty() {
         let workers = std::thread::available_parallelism()
@@ -750,7 +852,7 @@ fn parse_many(
                 joins.push(scope.spawn(move || {
                     let mut local = Vec::new();
                     for (path, src, key) in group {
-                        local.push((path.clone(), key.clone(), parse_one(path, src)?));
+                        local.push(((*path).clone(), key.clone(), parse_one(path, src, mode)?));
                     }
                     Ok::<_, anyhow::Error>(local)
                 }));

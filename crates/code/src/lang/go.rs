@@ -3,10 +3,10 @@ use super::walk::{self, Def, Spec};
 use super::{Family, field, ident_ok, text, type_name};
 use crate::graph::Site;
 use crate::imports::Import;
-use crate::parse::Symbol;
+use crate::parse::{ExtractMode, Symbol};
 use tree_sitter::Node;
 
-pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Import>) {
+pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
     walk::extract(
         &Spec {
             family: Family::Go,
@@ -17,8 +17,17 @@ pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Im
         },
         root,
         src,
-        with_chunks,
+        mode,
     )
+}
+
+pub(crate) fn package_name(root: Node, src: &str) -> Option<String> {
+    let mut children = root.walk();
+    let clause = root
+        .named_children(&mut children)
+        .find(|node| node.kind() == "package_clause")?;
+    let name = text(clause.named_child(0)?, src);
+    ident_ok(name).then(|| name.to_owned())
 }
 
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {

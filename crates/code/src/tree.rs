@@ -1,6 +1,6 @@
 //! A cheap change detector for an open Git project. Metadata only wakes the
 //! indexer. Reuse only previously checked digests during a continuous watch.
-use crate::parse;
+use crate::{RevisionPathRules, parse};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{HashMap, HashSet},
@@ -29,18 +29,33 @@ fn git(root: &Path) -> Command {
 /// hits. Git normally keeps tracked files even if an ignore rule now matches.
 /// Explicitly subtract those, including force-added files. No untracked reads.
 pub(super) fn visible(root: &Path, manifests: bool) -> Result<Option<(Vec<String>, usize)>> {
-    list_visible(root, |path| {
-        TrackedTree::supports(path)
-            || manifests && (path.ends_with("Cargo.toml") || path.ends_with("go.mod"))
-    })
+    list_visible(root, |path| working_graph_file(path, manifests))
+}
+
+fn working_graph_file(path: &Path, manifests: bool) -> bool {
+    TrackedTree::supports(path)
+        || manifests && (path.ends_with("Cargo.toml") || path.ends_with("go.mod"))
 }
 
 pub(super) fn list_visible(
     root: &Path,
     accept: impl Fn(&Path) -> bool,
 ) -> Result<Option<(Vec<String>, usize)>> {
+    list_visible_with_rules(root, accept, None)
+}
+
+fn list_visible_with_rules(
+    root: &Path,
+    accept: impl Fn(&Path) -> bool,
+    rules: Option<&RevisionPathRules>,
+) -> Result<Option<(Vec<String>, usize)>> {
     let list = |extra: &[&str]| {
-        git(root)
+        let mut command = git(root);
+        if rules.is_some() {
+            // Provider exports with caller rules use repository ignore policy.
+            command.args(["-c", "core.excludesFile="]);
+        }
+        command
             .args(["ls-files", "--cached", "-z", "--deduplicate"])
             .args(extra)
             .args(["--", "."])
@@ -78,7 +93,10 @@ pub(super) fn list_visible(
         if !accept(Path::new(path)) {
             continue;
         }
-        if ignored.contains(bytes) {
+        let visible = rules
+            .and_then(|rules| rules.explicit_verdict(Path::new(path)))
+            .unwrap_or_else(|| !ignored.contains(bytes));
+        if !visible {
             skipped += 1;
             continue;
         }
@@ -157,15 +175,29 @@ impl TrackedTree {
         Self::discover(project)?.context("code-index requires a Git working tree")
     }
 
+    pub(super) fn read_for_graph(project: &str, rules: &RevisionPathRules) -> Result<Self> {
+        Self::discover_with_rules(project, Some(rules))?
+            .context("graph export requires a Git working tree")
+    }
+
     /// A folder may be opened for memory only, outside any Git project.
     pub fn discover(project: &str) -> Result<Option<Self>> {
+        Self::discover_with_rules(project, None)
+    }
+
+    fn discover_with_rules(
+        project: &str,
+        rules: Option<&RevisionPathRules>,
+    ) -> Result<Option<Self>> {
         let mut timer = crate::IndexTimer::start();
         let root = Path::new(project);
         ensure!(
             root.is_absolute() && root.canonicalize()? == root,
             "expected canonical project"
         );
-        let Some((paths, skipped)) = visible(root, true)? else {
+        let Some((paths, skipped)) =
+            list_visible_with_rules(root, |path| working_graph_file(path, true), rules)?
+        else {
             return Ok(None);
         };
         let repository = crate::git::repository_key(root)?;
@@ -212,6 +244,13 @@ impl TrackedTree {
             }
         }
         Ok(found)
+    }
+
+    pub(super) fn snapshot_paths(&self) -> impl Iterator<Item = &str> {
+        self.files
+            .iter()
+            .chain(&self.manifests)
+            .map(|(path, _)| path.as_str())
     }
 
     pub fn file_count(&self) -> usize {

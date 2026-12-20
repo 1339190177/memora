@@ -5,7 +5,7 @@ use crate::{
     identity::{self, STABLE_ID_VERSION},
     profile::IndexProfile,
     provenance::{self, Provenance},
-    revision::{RevSymbol, RevisionGraph},
+    revision::{RevSymbol, RevisionDepth, RevisionGraph},
     revision_cache,
 };
 use anyhow::{Result, ensure};
@@ -247,8 +247,16 @@ impl CodeIndex<'_> {
     }
 
     pub(crate) fn load_revision(&self, revision: &str) -> Result<RevisionGraph> {
+        self.load_revision_at_depth(revision, RevisionDepth::Resolved)
+    }
+
+    fn load_revision_at_depth(
+        &self,
+        revision: &str,
+        depth: RevisionDepth,
+    ) -> Result<RevisionGraph> {
         let repo = GitRepo::open(self.project)?;
-        revision_cache::load(self.db, &repo, revision)
+        revision_cache::load(self.db, &repo, revision, &self.revision_paths, depth)
     }
 
     pub fn snapshot_ndjson(&self) -> Result<String> {
@@ -256,12 +264,130 @@ impl CodeIndex<'_> {
     }
 
     pub fn snapshot_ndjson_profile(&self, profile: IndexProfile) -> Result<String> {
-        let snapshot = self.snapshot_ndjson_full()?;
-        apply_profile(&snapshot, profile)
+        Ok(snapshot_ndjson(self.worktree_snapshot_records(profile)?))
     }
 
-    fn snapshot_ndjson_full(&self) -> Result<String> {
-        self.refresh()?;
+    /// Write an Entire Graph compact v1 projection of the selected snapshot.
+    pub fn write_compact_snapshot(
+        &self,
+        revision: Option<&str>,
+        profile: IndexProfile,
+        output: impl std::io::Write,
+    ) -> Result<()> {
+        crate::compact::write(&self.snapshot_records(revision, profile)?, output)
+    }
+
+    /// Write a SCIP index and return the machine-readable omission report.
+    pub fn write_scip_snapshot(
+        &self,
+        revision: Option<&str>,
+        profile: IndexProfile,
+        output: impl std::io::Write,
+    ) -> Result<serde_json::Value> {
+        let records = self.snapshot_records(revision, profile)?;
+        crate::scip::write(&records, output)
+    }
+
+    fn snapshot_records(
+        &self,
+        revision: Option<&str>,
+        profile: IndexProfile,
+    ) -> Result<Vec<serde_json::Value>> {
+        match revision {
+            Some(revision) => Ok(apply_profile(
+                self.revision_snapshot_records(revision, profile)?,
+                profile,
+            )),
+            None => self.worktree_snapshot_records(profile),
+        }
+    }
+
+    fn worktree_snapshot_records(&self, profile: IndexProfile) -> Result<Vec<serde_json::Value>> {
+        let scoped = self.revision_paths.has_explicit_rules();
+        let tree = if scoped {
+            crate::tree::TrackedTree::read_for_graph(self.project, &self.revision_paths)?
+        } else {
+            crate::tree::TrackedTree::read(self.project)?
+        };
+        let records = if profile != IndexProfile::Full {
+            self.working_light_records(&tree, profile)?
+        } else if scoped {
+            // A caller's rules apply to this export only. Build with the normal
+            // working-tree linker in a separate index so searches keep their
+            // own file visibility and resolution state.
+            let db = rusqlite::Connection::open_in_memory()?;
+            CodeIndex::new(&db, self.project).working_snapshot_records(profile, &tree)?
+        } else {
+            self.working_snapshot_records(profile, &tree)?
+        };
+        Ok(apply_profile(records, profile))
+    }
+
+    fn working_light_records(
+        &self,
+        tree: &crate::tree::TrackedTree,
+        profile: IndexProfile,
+    ) -> Result<Vec<serde_json::Value>> {
+        let depth = RevisionDepth::for_profile(profile);
+        let graph = RevisionGraph::working_light(tree, depth.extract_mode())?;
+        let warnings: Vec<_> = graph
+            .unreadable_sources
+            .iter()
+            .map(|path| {
+                source_warning(path, "W_SOURCE_UNREADABLE", "source file could not be read")
+            })
+            .collect();
+        let indexed_files = graph.parsed.len();
+        let source_files = indexed_files + warnings.len();
+        let partial_failures = warnings.len();
+        let flagged_percentage = failure_percentage(partial_failures, source_files);
+        let mut records = vec![serde_json::json!({
+            "record_type": "header",
+            "schema_version": "1.2",
+            "stable_id_version": STABLE_ID_VERSION,
+            "project": self.project,
+            "view": "working_tree",
+            "schema_features": ["partial_failures", "summary"],
+            "warnings": warnings,
+            "partial_failures": partial_failures,
+        })];
+        let summary = serde_json::json!({
+            "record_type": "summary",
+            "schema_version": "1.2",
+            "files": graph.files.len(),
+            "symbols": graph.symbols.len(),
+            "warnings": warnings,
+            "partial_failures": partial_failures,
+            "completeness": {
+                "status": if (source_files > 0 && graph.symbols.is_empty()) || flagged_percentage >= 5.0 {
+                    "degraded"
+                } else {
+                    "ok"
+                },
+                "source_files": source_files,
+                "indexed_files": indexed_files,
+                "flagged_files": partial_failures,
+                "flagged_percentage": flagged_percentage,
+                "threshold_percentage": 5.0,
+            }
+        });
+        records.extend(
+            graph
+                .files
+                .iter()
+                .map(|(path, digest)| snapshot_file(path, digest)),
+        );
+        append_graph_records(&graph, &mut records, false);
+        records.push(summary);
+        Ok(records)
+    }
+
+    fn working_snapshot_records(
+        &self,
+        profile: IndexProfile,
+        tree: &crate::tree::TrackedTree,
+    ) -> Result<Vec<serde_json::Value>> {
+        self.refresh_tree(tree, |_, _| Ok(()))?;
         let mut lines = Vec::new();
         let mut counts = serde_json::Map::<String, serde_json::Value>::new();
         for kind in crate::relations::RELATION_TYPES {
@@ -312,13 +438,7 @@ impl CodeIndex<'_> {
         let mut rows = files.query([self.project])?;
         while let Some(row) = rows.next()? {
             let path: String = row.get(0)?;
-            lines.push(serde_json::json!({
-                "record_type": "file",
-                "id": format!("file:{path}"),
-                "path": path,
-                "digest": row.get::<_, String>(1)?,
-                "language": identity::language(&path),
-            }));
+            lines.push(snapshot_file(&path, &row.get::<_, String>(1)?));
         }
         let mut imports = self.db.prepare(
             "SELECT f.path,i.module,i.target FROM code_import i
@@ -557,11 +677,13 @@ impl CodeIndex<'_> {
                 "value": route,
             }));
         }
-        self.append_cochange_edges(&mut lines, &mut counts, "HEAD", self.project)?;
+        if profile == IndexProfile::Full {
+            self.append_cochange_edges(&mut lines, &mut counts, "HEAD", self.project)?;
+        }
         if let Some(header) = lines.first_mut() {
             header["relation_counts"] = serde_json::Value::Object(counts.clone());
         }
-        let health = self.health()?;
+        let health = self.health_for_tree(tree)?;
         let warning_values = health
             .diagnostics
             .iter()
@@ -606,12 +728,7 @@ impl CodeIndex<'_> {
                 "threshold_percentage": health.threshold_percentage,
             },
         }));
-        Ok(lines
-            .into_iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n")
+        Ok(lines)
     }
 
     pub fn snapshot_revision_ndjson(&self, revision: &str) -> Result<String> {
@@ -623,16 +740,31 @@ impl CodeIndex<'_> {
         revision: &str,
         profile: IndexProfile,
     ) -> Result<String> {
-        let snapshot = self.snapshot_revision_ndjson_full(revision, profile)?;
-        apply_profile(&snapshot, profile)
+        let records = self.revision_snapshot_records(revision, profile)?;
+        Ok(snapshot_ndjson(apply_profile(records, profile)))
     }
 
-    fn snapshot_revision_ndjson_full(
+    fn revision_snapshot_records(
         &self,
         revision: &str,
         profile: IndexProfile,
-    ) -> Result<String> {
-        let graph = self.load_revision(revision)?;
+    ) -> Result<Vec<serde_json::Value>> {
+        let depth = RevisionDepth::for_profile(profile);
+        let graph = self.load_revision_at_depth(revision, depth)?;
+        let warnings = graph
+            .unreadable_sources
+            .iter()
+            .map(|path| {
+                source_warning(
+                    path,
+                    "W_SOURCE_UNREADABLE",
+                    "committed source blob was skipped",
+                )
+            })
+            .collect::<Vec<_>>();
+        let partial_failures = warnings.len();
+        let source_files = graph.files.len() + partial_failures;
+        let flagged_percentage = failure_percentage(partial_failures, source_files);
         let mut counts = serde_json::Map::<String, serde_json::Value>::new();
         for relation in &graph.relations {
             let next = counts
@@ -650,106 +782,43 @@ impl CodeIndex<'_> {
             "view": "committed_tree",
             "revision": graph.rev,
             "tree": graph.tree,
+            "path_selection": graph.path_selection,
             "schema_features": [
                 "relation_provenance",
                 "relation_resolution",
+                "committed_path_selection",
                 "summary"
             ],
             "relation_counts": counts.clone(),
-            "warnings": [],
-            "partial_failures": 0,
+            "warnings": warnings,
+            "partial_failures": partial_failures,
         })];
         for (path, digest) in &graph.files {
-            lines.push(serde_json::json!({
-                "record_type": "file",
-                "id": format!("file:{path}"),
-                "path": path,
-                "digest": digest,
-                "language": identity::language(path),
-            }));
+            lines.push(snapshot_file(path, digest));
         }
         if profile == IndexProfile::Full {
             let paths = graph.files.keys().cloned().collect::<BTreeSet<_>>();
             self.append_cochange_edges_with_paths(&mut lines, &mut counts, &graph.rev, &paths)?;
         }
-        for external in &graph.externals {
-            let (kind, value) = if let Some(value) = external.strip_prefix("route:") {
-                ("route", value)
-            } else if let Some((kind, value)) = external.split_once(':')
-                && matches!(
-                    kind,
-                    "http"
-                        | "channel"
-                        | "tool"
-                        | "grpc"
-                        | "graphql"
-                        | "trpc"
-                        | "config"
-                        | "resource"
-                )
-            {
-                (kind, value)
-            } else {
-                ("import", external.as_str())
-            };
-            lines.push(serde_json::json!({
-                "record_type": "external",
-                "id": format!("external:{kind}:{value}"),
-                "kind": kind,
-                "value": value,
-            }));
-        }
-        for symbol in &graph.symbols {
-            lines.push(serde_json::json!({
-                "record_type": "symbol",
-                "id": symbol.id,
-                "kind": symbol.kind,
-                "name": symbol.name,
-                "qualified": symbol.qualified,
-                "path": symbol.path,
-                "start": symbol.start,
-                "end": symbol.end,
-                "signature": symbol.signature,
-                "body_hash": symbol.body_hash,
-                "is_test": symbol.is_test,
-                "language": symbol.language,
-            }));
-        }
-        for relation in &graph.relations {
-            lines.push(serde_json::json!({
-                "record_type": "relation",
-                "from_id": relation.from_id,
-                "to_id": relation.to_id,
-                "type": relation.kind,
-                "line": relation.line,
-                "resolution": relation.resolution,
-                "confidence": relation.confidence,
-                "provenance": relation.provenance,
-            }));
-        }
+        append_graph_records(&graph, &mut lines, true);
         lines.push(serde_json::json!({
             "record_type": "summary",
             "schema_version": "1.2",
             "files": graph.files.len(),
             "symbols": graph.symbols.len(),
             "relations": counts,
-            "warnings": [],
-            "partial_failures": 0,
+            "warnings": warnings,
+            "partial_failures": partial_failures,
             "completeness": {
-                "status": "ok",
-                "source_files": graph.files.len(),
+                "status": if flagged_percentage >= 5.0 { "degraded" } else { "ok" },
+                "source_files": source_files,
                 "indexed_files": graph.files.len(),
-                "flagged_files": 0,
-                "flagged_percentage": 0.0,
+                "flagged_files": partial_failures,
+                "flagged_percentage": flagged_percentage,
                 "threshold_percentage": 5.0,
             },
         }));
-        Ok(lines
-            .into_iter()
-            .map(|value| value.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n")
+        Ok(lines)
     }
 
     pub fn symbols_ndjson(&self, file: Option<&str>) -> Result<String> {
@@ -761,7 +830,7 @@ impl CodeIndex<'_> {
         file: Option<&str>,
         profile: IndexProfile,
     ) -> Result<String> {
-        if profile != IndexProfile::Full {
+        if profile != IndexProfile::Full || self.revision_paths.has_explicit_rules() {
             return filter_snapshot_records(&self.snapshot_ndjson_profile(profile)?, |record| {
                 record.get("record_type").and_then(|value| value.as_str()) == Some("symbol")
                     && file.is_none_or(|path| {
@@ -918,8 +987,12 @@ impl CodeIndex<'_> {
     }
 
     pub fn health(&self) -> Result<HealthReport> {
-        crate::revcache::ensure(self.db)?;
         let tree = crate::tree::TrackedTree::read(self.project)?;
+        self.health_for_tree(&tree)
+    }
+
+    fn health_for_tree(&self, tree: &crate::tree::TrackedTree) -> Result<HealthReport> {
+        crate::revcache::ensure(self.db)?;
         let mut indexed = BTreeMap::new();
         let mut files = self
             .db
@@ -1017,11 +1090,7 @@ impl CodeIndex<'_> {
             .filter(|path| crate::parse::supports(Path::new(path)))
             .count();
         let flagged_files = unindexed_files + parse_failed_files + stale_files;
-        let flagged_percentage = if source_files == 0 {
-            0.0
-        } else {
-            100.0 * flagged_files as f64 / source_files as f64
-        };
+        let flagged_percentage = failure_percentage(flagged_files, source_files);
         let status = if (source_files > 0 && symbols == 0) || flagged_percentage >= 5.0 {
             "degraded"
         } else {
@@ -1138,9 +1207,10 @@ impl CodeIndex<'_> {
                 "kustomize".into(),
                 "helm".into(),
             ],
-            relation_types: crate::relations::RELATION_TYPES
-                .iter()
-                .map(|kind| (*kind).into())
+            relation_types: IndexProfile::Full
+                .relation_set()
+                .into_iter()
+                .map(String::from)
                 .collect(),
             relation_support_by_profile,
             change_types: vec![
@@ -1156,10 +1226,18 @@ impl CodeIndex<'_> {
                 "revision_parse_cache".into(),
                 "impact".into(),
                 "snapshot".into(),
+                "compact_snapshot_ndjson_v1".into(),
+                "scip_snapshot_experimental".into(),
                 "symbols".into(),
                 "edges".into(),
                 "committed_tree_queries".into(),
                 "committed_tree_graph_cache".into(),
+                "committed_tree_path_rules".into(),
+                "committed_tree_syntax_only".into(),
+                "working_tree_syntax_only".into(),
+                "shallow_graph_exports".into(),
+                "working_tree_export_path_rules".into(),
+                "snapshot_structural_relations".into(),
                 "health".into(),
                 "iac_resources".into(),
                 "resource_dependencies".into(),
@@ -1591,22 +1669,174 @@ pub(crate) fn revision_neighbors(
     output
 }
 
-fn apply_profile(snapshot: &str, profile: IndexProfile) -> Result<String> {
+fn failure_percentage(failed: usize, total: usize) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        100.0 * failed as f64 / total as f64
+    }
+}
+
+fn append_graph_records(
+    graph: &RevisionGraph,
+    lines: &mut Vec<serde_json::Value>,
+    body_hash: bool,
+) {
+    for external in &graph.externals {
+        let (kind, value) = if let Some(value) = external.strip_prefix("route:") {
+            ("route", value)
+        } else if let Some((kind, value)) = external.split_once(':')
+            && matches!(
+                kind,
+                "http" | "channel" | "tool" | "grpc" | "graphql" | "trpc" | "config" | "resource"
+            )
+        {
+            (kind, value)
+        } else {
+            ("import", external.as_str())
+        };
+        lines.push(serde_json::json!({
+            "record_type": "external",
+            "id": format!("external:{kind}:{value}"),
+            "kind": kind,
+            "value": value,
+        }));
+    }
+    for symbol in &graph.symbols {
+        let mut record = serde_json::json!({
+            "record_type": "symbol",
+            "id": symbol.id,
+            "kind": symbol.kind,
+            "name": symbol.name,
+            "qualified": symbol.qualified,
+            "path": symbol.path,
+            "start": symbol.start,
+            "end": symbol.end,
+            "signature": symbol.signature,
+            "is_test": symbol.is_test,
+            "language": symbol.language,
+        });
+        if body_hash {
+            record["body_hash"] = serde_json::json!(symbol.body_hash);
+        }
+        lines.push(record);
+    }
+    for relation in &graph.relations {
+        lines.push(serde_json::json!({
+            "record_type": "relation",
+            "from_id": relation.from_id,
+            "to_id": relation.to_id,
+            "type": relation.kind,
+            "line": relation.line,
+            "resolution": relation.resolution,
+            "confidence": relation.confidence,
+            "provenance": relation.provenance,
+        }));
+    }
+}
+
+fn snapshot_file(path: &str, digest: &str) -> serde_json::Value {
+    serde_json::json!({
+        "record_type": "file",
+        "id": format!("file:{path}"),
+        "path": path,
+        "digest": digest,
+        "language": identity::language(path),
+    })
+}
+
+fn source_warning(path: &str, code: &str, message: &str) -> HealthDiagnostic {
+    HealthDiagnostic {
+        code: code.into(),
+        path: path.into(),
+        message: message.into(),
+        effect_scope: "file".into(),
+    }
+}
+
+/// Both snapshot views use the same file and qualified-name ownership rules.
+fn structural_relations(records: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    type Owners<'a> = BTreeMap<(&'a str, &'a str), Vec<&'a serde_json::Value>>;
+    let symbols = records
+        .iter()
+        .filter(|record| record["record_type"] == "symbol");
+    let mut owners = Owners::new();
+    for symbol in symbols.clone() {
+        let path = symbol["path"].as_str().expect("symbol path");
+        let qualified = symbol["qualified"].as_str().expect("symbol qualified name");
+        owners.entry((path, qualified)).or_default().push(symbol);
+    }
+    let mut relations = Vec::new();
+    for symbol in symbols {
+        let path = symbol["path"].as_str().expect("symbol path");
+        let qualified = symbol["qualified"].as_str().expect("symbol qualified name");
+        let start = symbol["start"].as_u64().expect("symbol start line");
+        let end = symbol["end"].as_u64().expect("symbol end line");
+        let mut emit = |kind, from_id: &str| {
+            relations.push(serde_json::json!({
+                "record_type": "relation",
+                "type": kind,
+                "from_id": from_id,
+                "to_id": symbol["id"],
+                "line": start,
+                "resolution": "exact",
+                "confidence": 1.0,
+                "provenance": Provenance::Extracted,
+            }));
+        };
+        emit("DEFINES", &format!("file:{path}"));
+        // Strip the actual symbol name. Quoted names and some qualified names
+        // can themselves include a namespace separator.
+        let name = symbol["name"].as_str().expect("symbol name");
+        let Some(owner) = qualified
+            .strip_suffix(name)
+            .and_then(|prefix| prefix.strip_suffix("::"))
+        else {
+            continue;
+        };
+        let Some(candidates) = owners.get(&(path, owner)) else {
+            continue;
+        };
+        // Repeated declarations can share a qualified name. Attach only to a
+        // unique enclosing declaration or a unique detached owner.
+        let mut enclosing = candidates.iter().filter(|candidate| {
+            candidate["start"]
+                .as_u64()
+                .is_some_and(|line| line <= start)
+                && candidate["end"].as_u64().is_some_and(|line| line >= end)
+        });
+        let parent = match (enclosing.next(), enclosing.next(), candidates.as_slice()) {
+            (Some(parent), None, _) => Some(*parent),
+            (None, None, [parent]) => Some(*parent),
+            _ => None,
+        };
+        if let Some(parent) = parent {
+            emit("CONTAINS", parent["id"].as_str().expect("owner id"));
+        }
+    }
+    relations
+}
+
+fn apply_profile(
+    mut records: Vec<serde_json::Value>,
+    profile: IndexProfile,
+) -> Vec<serde_json::Value> {
+    let structural = structural_relations(&records);
+    // Keep the summary as the last record.
+    let summary = records.pop();
+    records.extend(structural);
+    records.extend(summary);
     let allowed = profile.relation_set();
     let mut values = Vec::new();
     let mut relation_counts = serde_json::Map::new();
     let mut referenced_external = BTreeSet::new();
-    for line in snapshot.lines() {
-        let mut record: serde_json::Value = serde_json::from_str(line)?;
+    for mut record in records {
         match record.get("record_type").and_then(|value| value.as_str()) {
             Some("relation") => {
                 let Some(kind) = record.get("type").and_then(|value| value.as_str()) else {
                     continue;
                 };
                 if !allowed.contains(&kind) {
-                    continue;
-                }
-                if profile == IndexProfile::Fast && kind == "CALLS" && !fast_call_allowed(&record) {
                     continue;
                 }
                 if let Some(target) = record.get("to_id").and_then(|value| value.as_str())
@@ -1623,13 +1853,11 @@ fn apply_profile(snapshot: &str, profile: IndexProfile) -> Result<String> {
                 if profile == IndexProfile::Fast
                     && let Some(object) = record.as_object_mut()
                 {
-                    object.remove("resolution");
-                    object.remove("confidence");
                     object.remove("provenance");
                 }
                 values.push(record);
             }
-            Some("unresolved_call") if profile == IndexProfile::SyntaxOnly => {}
+            Some("unresolved_call") if profile != IndexProfile::Full => {}
             Some("header") | Some("summary") => values.push(record),
             Some("external") => {
                 values.push(record);
@@ -1672,16 +1900,7 @@ fn apply_profile(snapshot: &str, profile: IndexProfile) -> Result<String> {
             }
             if record_type == "header" {
                 value["relation_counts"] = serde_json::Value::Object(relation_counts.clone());
-                if profile == IndexProfile::Fast {
-                    let calls = relation_counts
-                        .get("CALLS")
-                        .cloned()
-                        .unwrap_or_else(|| serde_json::json!(0));
-                    value["calls_total"] = calls.clone();
-                    value["calls_resolved"] = calls;
-                    value["calls_unresolved"] = serde_json::json!(0);
-                    value["resolution_rate"] = serde_json::json!(1.0);
-                } else if profile == IndexProfile::SyntaxOnly {
+                if profile == IndexProfile::SyntaxOnly {
                     for key in [
                         "calls_total",
                         "calls_resolved",
@@ -1702,33 +1921,17 @@ fn apply_profile(snapshot: &str, profile: IndexProfile) -> Result<String> {
             }
         }
     }
-    Ok(values
-        .into_iter()
-        .map(|value| value.to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n")
+    values
 }
 
-fn fast_call_allowed(record: &serde_json::Value) -> bool {
-    let resolution = record
-        .get("resolution")
-        .and_then(|value| value.as_str())
-        .unwrap_or_default();
-    let confidence = record
-        .get("confidence")
-        .and_then(|value| value.as_f64())
-        .unwrap_or_default();
-    matches!(
-        resolution,
-        "path_dependency"
-            | "explicit_import"
-            | "qualified_name"
-            | "local_scope"
-            | "imported_impl"
-            | "resolved"
-            | "call"
-    ) && confidence >= 0.85
+fn snapshot_ndjson(values: Vec<serde_json::Value>) -> String {
+    values
+        .into_iter()
+        .fold(String::new(), |mut snapshot, record| {
+            use std::fmt::Write;
+            writeln!(&mut snapshot, "{record}").expect("writing to a String");
+            snapshot
+        })
 }
 
 fn profile_limits(profile: IndexProfile) -> serde_json::Value {
@@ -1740,6 +1943,7 @@ fn profile_limits(profile: IndexProfile) -> serde_json::Value {
         IndexProfile::Fast => serde_json::json!({
             "evidence": "omitted",
             "call_resolution": "shallow",
+            "call_coverage": "unmeasured",
         }),
         IndexProfile::SyntaxOnly => serde_json::json!({
             "evidence": "none",

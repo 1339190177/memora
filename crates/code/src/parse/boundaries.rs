@@ -5,32 +5,41 @@
 //! the graph instead of pretending that a channel or service operation is a
 //! local code symbol.
 
-use super::Symbol;
+use super::{ExtractMode, Symbol};
 use crate::graph::Site;
 use std::collections::BTreeSet;
 
 const MAX_SITES: usize = 256;
 
-pub(super) fn attach(src: &str, symbols: &mut [Symbol]) {
+pub(super) fn attach(src: &str, symbols: &mut [Symbol], mode: ExtractMode) {
+    let lines = src.lines().collect::<Vec<_>>();
+    let slice = |start: usize, end: usize| {
+        let start = start.min(lines.len());
+        lines[start..end.clamp(start, lines.len())].join("\n")
+    };
     for symbol in symbols {
-        let text = symbol_text(src, symbol.start, symbol.end);
-        let context = symbol_context(src, symbol.start, symbol.end);
-        scan_calls(
-            &text,
-            symbol.start,
-            &["emit", "publish", "dispatch", "broadcast"],
-            "channel",
-            &mut symbol.emits,
-            |name| format!("channel:{name}"),
-        );
-        scan_calls(
-            &text,
-            symbol.start,
-            &["on", "once", "subscribe", "addEventListener", "addListener"],
-            "channel",
-            &mut symbol.listens_on,
-            |name| format!("channel:{name}"),
-        );
+        let text = slice(symbol.start.saturating_sub(1), symbol.end);
+        let context_start = symbol.start.saturating_sub(4);
+        let context_end = context_start + symbol.end.saturating_sub(symbol.start).saturating_add(5);
+        let context = slice(context_start, context_end);
+        if mode.deep() {
+            scan_calls(
+                &text,
+                symbol.start,
+                &["emit", "publish", "dispatch", "broadcast"],
+                "channel",
+                &mut symbol.emits,
+                |name| format!("channel:{name}"),
+            );
+            scan_calls(
+                &text,
+                symbol.start,
+                &["on", "once", "subscribe", "addEventListener", "addListener"],
+                "channel",
+                &mut symbol.listens_on,
+                |name| format!("channel:{name}"),
+            );
+        }
         let symbol_name = symbol.name.clone();
         scan_tool_boundaries(
             &context,
@@ -38,38 +47,24 @@ pub(super) fn attach(src: &str, symbols: &mut [Symbol]) {
             &symbol_name,
             &mut symbol.handles_tool,
         );
-        scan_grpc_boundaries(
-            &context,
-            symbol.start.saturating_sub(4),
-            &symbol_name,
-            &mut symbol.handles_grpc,
-        );
-        scan_graphql_boundaries(
-            &context,
-            symbol.start.saturating_sub(4),
-            &symbol_name,
-            &mut symbol.handles_graphql,
-        );
-        scan_trpc_boundaries(&text, symbol.start, &mut symbol.handles_trpc);
+        if mode.deep() {
+            scan_grpc_boundaries(
+                &context,
+                symbol.start.saturating_sub(4),
+                &symbol_name,
+                &mut symbol.handles_grpc,
+            );
+            scan_graphql_boundaries(
+                &context,
+                symbol.start.saturating_sub(4),
+                &symbol_name,
+                &mut symbol.handles_graphql,
+            );
+            scan_trpc_boundaries(&text, symbol.start, &mut symbol.handles_trpc);
+        }
         scan_configurations(&text, symbol.start, &mut symbol.configures);
         scan_dependencies(&text, symbol.start, &mut symbol.resource_depends_on);
     }
-}
-
-fn symbol_text(src: &str, start: usize, end: usize) -> String {
-    src.lines()
-        .skip(start.saturating_sub(1))
-        .take(end.saturating_sub(start).saturating_add(1))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn symbol_context(src: &str, start: usize, end: usize) -> String {
-    src.lines()
-        .skip(start.saturating_sub(4))
-        .take(end.saturating_sub(start).saturating_add(5))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn insert(set: &mut BTreeSet<Site>, name: String, receiver: &str, line: usize, col: usize) {

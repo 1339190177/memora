@@ -3,10 +3,10 @@ use super::walk::{self, Def, Spec};
 use super::{Family, ident_ok, line, primitive, site, text};
 use crate::graph::Site;
 use crate::imports::Import;
-use crate::parse::Symbol;
+use crate::parse::{ExtractMode, Symbol};
 use tree_sitter::Node;
 
-pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Import>) {
+pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
     let (mut symbols, imports) = walk::extract(
         &Spec {
             family: Family::Proto,
@@ -17,9 +17,11 @@ pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Im
         },
         root,
         src,
-        with_chunks,
+        mode,
     );
-    attach(root, src, &mut symbols);
+    if mode.deep() {
+        attach(root, src, &mut symbols);
+    }
     (symbols, imports)
 }
 

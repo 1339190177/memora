@@ -1,5 +1,5 @@
 use anyhow::Result;
-use memora_code::{CodeIndex, GitRepo};
+use memora_code::{CodeIndex, GitRepo, RevisionPathRules};
 use rusqlite::Connection;
 use std::{fs, path::Path, process::Command, time::Instant};
 
@@ -331,6 +331,115 @@ fn committed_graph_retries_when_a_tree_blob_becomes_available() -> Result<()> {
 }
 
 #[test]
+fn committed_path_rules_select_the_same_files_for_navigation_and_exports() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("main.rs", "fn run() { hidden(); generated(); visible(); }"),
+        ("hidden.rs", "fn hidden() {}"),
+        ("out/generated.rs", "fn generated() {}"),
+        ("out/retained.rs", "fn retained() {}"),
+        ("nested/local.rs", "fn local() {}"),
+        ("visible.rs", "fn visible() {}"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join(".gitignore"), "out/*\n!out/retained.rs\n")?;
+    fs::write(root.join("nested/.gitignore"), "/local.rs\n")?;
+    fs::write(root.join(".graphignore"), "/hidden.rs\n")?;
+    git(
+        &root,
+        &["add", ".gitignore", ".graphignore", "nested/.gitignore"],
+    );
+    git(&root, &["commit", "-qm", "Commit graph path rules"]);
+    fs::write(root.join(".graphignore"), "/visible.rs\n")?;
+
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    assert_eq!(
+        index
+            .def_revision("HEAD~", "hidden", None)?
+            .definitions
+            .len(),
+        1
+    );
+    for name in ["hidden", "generated", "local"] {
+        assert!(
+            index
+                .def_revision("HEAD", name, None)?
+                .definitions
+                .is_empty(),
+            "{name}"
+        );
+    }
+    for name in ["visible", "retained"] {
+        assert_eq!(
+            index.def_revision("HEAD", name, None)?.definitions.len(),
+            1,
+            "{name}"
+        );
+    }
+
+    let ignores = ["exclude.txt".into()];
+    let includes = ["allow.txt".into()];
+    fs::write(root.join("exclude.txt"), "/visible.rs\n")?;
+    fs::write(root.join("allow.txt"), "/out/\n!/out/retained.rs\n")?;
+    let explicit_index = || -> Result<_> {
+        Ok(CodeIndex::new(&db, root.to_str().unwrap())
+            .with_revision_path_rules(RevisionPathRules::from_files(&root, &ignores, &includes)?))
+    };
+    let explicit = explicit_index()?;
+    let snapshot = snapshot_records(&explicit.snapshot_revision_ndjson("HEAD")?)?;
+    assert_eq!(snapshot[0]["path_selection"]["selected_source_files"], 2);
+    assert_eq!(snapshot[0]["path_selection"]["excluded_source_files"], 4);
+    let paths: Vec<_> = snapshot
+        .iter()
+        .filter(|item| item["record_type"] == "file")
+        .map(|item| item["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["main.rs", "out/generated.rs"]);
+    let impact = explicit.impact_revision("HEAD", "run", None, 1)?;
+    assert_eq!(impact.callees.len(), 1);
+    assert_eq!(impact.callees[0].symbol.name, "generated");
+    assert_eq!(impact.cochange.len(), 1);
+    assert_eq!(impact.cochange[0].path, "out/generated.rs");
+
+    // Change a caller's rules in place without changing the commit or tree.
+    fs::write(root.join("allow.txt"), "/hidden.rs\n")?;
+    let updated = explicit_index()?;
+    assert_eq!(
+        updated
+            .def_revision("HEAD", "hidden", None)?
+            .definitions
+            .len(),
+        1
+    );
+    assert!(
+        updated
+            .def_revision("HEAD", "generated", None)?
+            .definitions
+            .is_empty()
+    );
+    assert_eq!(
+        explicit
+            .def_revision("HEAD", "generated", None)?
+            .definitions
+            .len(),
+        1
+    );
+    fs::remove_file(root.join("allow.txt"))?;
+    assert!(explicit_index().is_err());
+    Ok(())
+}
+
+#[test]
+fn invalid_committed_path_rules_cannot_be_silently_skipped() -> Result<()> {
+    let (tmp, db) = project(&[("main.rs", "fn keep() {}"), (".graphignore", "main.rs\0")])?;
+    let root = tmp.path().canonicalize()?;
+    let error = CodeIndex::new(&db, root.to_str().unwrap())
+        .snapshot_revision_ndjson("HEAD")
+        .unwrap_err();
+    assert!(error.to_string().contains(".graphignore"), "{error:#}");
+    Ok(())
+}
+
+#[test]
 fn committed_interactive_queries_use_the_revision_graph() -> Result<()> {
     let (tmp, db) = project(&[("lib.rs", "fn callee() {}\nfn caller() { callee(); }\n")])?;
     let root = tmp.path().canonicalize()?;
@@ -369,38 +478,522 @@ fn committed_interactive_queries_use_the_revision_graph() -> Result<()> {
     Ok(())
 }
 
+fn records_of(snapshot: &str, kind: &str) -> Vec<serde_json::Value> {
+    snapshot
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|record| record["record_type"] == kind)
+        .collect()
+}
+
 #[test]
-fn snapshot_profiles_declare_and_filter_relation_families() -> Result<()> {
-    let (tmp, db) = project(&[(
-        "lib.rs",
-        "struct Item { value: i32 }\nfn callee() {}\nfn caller() { callee(); }\n",
-    )])?;
+fn compact_snapshot_projects_symbol_locations_and_call_evidence() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full};
+    let (tmp, db) = project(&[
+        ("a.rs", "fn target() {}\n\nfn caller() { target(); }\n"),
+        ("unreadable.rs", "\0"),
+    ])?;
     let root = tmp.path().canonicalize()?;
     let index = CodeIndex::new(&db, root.to_str().unwrap());
 
-    let full = index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::Full)?;
-    let fast = index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::Fast)?;
-    let syntax =
-        index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::SyntaxOnly)?;
+    for profile in [Full, Fast] {
+        let mut data = Vec::new();
+        index.write_compact_snapshot(Some("HEAD"), profile, &mut data)?;
+        let rows: Vec<serde_json::Value> = std::str::from_utf8(&data)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<serde_json::Result<_>>()?;
+        assert_eq!(rows[0][0], "h");
+        assert_eq!(rows[0][1], 1);
+        assert_eq!(rows[0][2]["profile"], profile.as_str());
+        let summary = rows.last().unwrap();
+        assert_eq!(summary[0], "m");
+        assert_eq!(summary[1]["stats"]["symbols"], 2);
+        assert_eq!(
+            summary[1]["partial_failures"][0]["file_path"],
+            "unreadable.rs"
+        );
 
-    let full_header: serde_json::Value = serde_json::from_str(full.lines().next().unwrap())?;
-    let fast_header: serde_json::Value = serde_json::from_str(fast.lines().next().unwrap())?;
-    let syntax_header: serde_json::Value = serde_json::from_str(syntax.lines().next().unwrap())?;
-    assert_eq!(full_header["profile"], "full");
-    assert_eq!(fast_header["profile"], "fast");
-    assert_eq!(syntax_header["profile"], "syntax-only");
-    assert!(fast.contains("\"type\":\"CALLS\"") || fast.contains("\"type\": \"CALLS\""));
-    assert!(
-        !fast.contains("\"type\":\"READS_FIELD\"") && !fast.contains("\"type\": \"READS_FIELD\"")
+        let mut dictionary = vec![""];
+        let mut caller = None;
+        let mut call_count = 0;
+        for row in &rows[1..rows.len() - 1] {
+            let lookup = |i: &serde_json::Value| dictionary[i.as_u64().unwrap() as usize];
+            match row[0].as_str() {
+                Some("d") => {
+                    assert_eq!(row[1], dictionary.len());
+                    dictionary.extend(
+                        row[2]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|v| v.as_str().unwrap()),
+                    );
+                }
+                Some("s") if lookup(&row[4]) == "caller" => {
+                    assert_eq!(lookup(&row[6]), "a.rs");
+                    assert_eq!(row[7], 3);
+                    assert_eq!(row[8], 3);
+                    caller = Some(row[1].clone());
+                }
+                Some("r") if lookup(&row[3]) == "CALLS" => {
+                    call_count += 1;
+                    assert_eq!(Some(&row[1]), caller.as_ref());
+                    if profile == Full {
+                        assert_eq!(lookup(&row[9][0][1]), "a.rs");
+                        assert_eq!(row[9][0][2], 3);
+                    } else {
+                        assert_eq!(row[9], serde_json::json!([]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(call_count, 1);
+        let mut warm = Vec::new();
+        index.write_compact_snapshot(Some("HEAD"), profile, &mut warm)?;
+        assert_eq!(data, warm);
+    }
+    Ok(())
+}
+
+#[test]
+fn scip_snapshot_exports_navigation_with_the_committed_package_version() -> Result<()> {
+    use memora_code::IndexProfile::Full;
+    use protobuf::Message;
+    use scip::{
+        symbol::parse_symbol,
+        types::{Index, SymbolRole},
+    };
+    let (tmp, db) = project(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"fixture\"\nversion = \"1.2.3\"\n",
+        ),
+        ("lib.rs", "fn target() {}\nfn caller() { target(); }\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"2.0.0\"\n",
+    )?;
+    let graph = CodeIndex::new(&db, root.to_str().unwrap());
+    for (revision, version) in [(Some("HEAD"), "1.2.3"), (None, "2.0.0")] {
+        let mut bytes = Vec::new();
+        let report = graph.write_scip_snapshot(revision, Full, &mut bytes)?;
+        let index = Index::parse_from_bytes(&bytes)?;
+        let document = index
+            .documents
+            .iter()
+            .find(|doc| doc.relative_path == "lib.rs")
+            .unwrap();
+        let target = document
+            .symbols
+            .iter()
+            .find(|symbol| symbol.display_name == "target")
+            .unwrap();
+        let parsed = parse_symbol(&target.symbol).expect("valid SCIP symbol identifier");
+        assert_eq!(parsed.package.version, version);
+        assert!(document.occurrences.iter().any(|occurrence| {
+            occurrence.symbol == target.symbol
+                && occurrence.symbol_roles == SymbolRole::Definition as i32
+                && occurrence.range == [0, 0, 1, 0]
+        }));
+        assert!(document.occurrences.iter().any(|occurrence| {
+            occurrence.symbol == target.symbol
+                && occurrence.symbol_roles == 0
+                && occurrence.range == [1, 0, 2, 0]
+        }));
+        assert_eq!(report["worktree_snapshot"], revision.is_none());
+        assert_eq!(report["emitted_definitions"], 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn snapshot_profiles_share_inventory_and_isolate_committed_caches() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    let (tmp, db) = project(&[
+        ("lib.rs", "fn callee() {}\nfn caller() { callee(); }\n"),
+        ("Model.java", "class Model { int value() { return 1; } }\n"),
+        (
+            "storage.sql",
+            "CREATE TABLE customer (id INTEGER PRIMARY KEY);\n",
+        ),
+        (
+            "api.proto",
+            "syntax = \"proto3\"; message Request {} service Api { rpc Get(Request) returns (Request); }\n",
+        ),
+        (
+            "api.graphql",
+            "type Query { item: Item }\ntype Item { id: ID }\n",
+        ),
+        ("app/Dockerfile", "FROM scratch\n"),
+        ("build/Dockerfile", "FROM scratch\n"),
+        ("oversized-or-binary.rs", "\0"),
+        (".graphignore", "excluded.rs\n"),
+        ("excluded.rs", "fn excluded() {}\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let syntax = index.snapshot_revision_ndjson_profile("HEAD", SyntaxOnly)?;
+    assert_eq!(
+        syntax,
+        index.snapshot_revision_ndjson_profile("HEAD", SyntaxOnly)?
     );
-    assert!(
-        !syntax.contains("\"record_type\":\"relation\"")
-            && !syntax.contains("\"record_type\": \"relation\"")
+    let cached: i64 = db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| {
+        row.get(0)
+    })?;
+    assert_eq!(cached, 1);
+    let compiled: i64 = db.query_row(
+        "SELECT count(*) FROM code_rev_parse WHERE lang NOT LIKE 'syntax:%'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        compiled, 0,
+        "syntax exports populate only the syntax parse cache"
     );
+
+    let fast = index.snapshot_revision_ndjson_profile("HEAD", Fast)?;
+    let full_parses: i64 = db.query_row(
+        "SELECT count(*) FROM code_rev_parse WHERE lang NOT LIKE 'syntax:%' AND lang NOT LIKE 'fast:%'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(full_parses, 0);
+    let full = index.snapshot_revision_ndjson_profile("HEAD", Full)?;
+    for (snapshot, profile) in [(&full, Full), (&fast, Fast), (&syntax, SyntaxOnly)] {
+        let header = &records_of(snapshot, "header")[0];
+        assert_eq!(header["profile"], profile.as_str());
+        assert_eq!(
+            header["relation_set"],
+            serde_json::json!(profile.relation_set())
+        );
+        for record_type in ["file", "symbol"] {
+            assert_eq!(
+                records_of(snapshot, record_type),
+                records_of(&full, record_type)
+            );
+        }
+    }
+    let header = &records_of(&syntax, "header")[0];
+    assert_eq!(header["warnings"][0]["path"], "oversized-or-binary.rs");
+    assert_eq!(header["partial_failures"], 1);
+    assert!(!syntax.contains("file:excluded.rs"));
+    let symbols = records_of(&syntax, "symbol");
+    for path in [
+        "lib.rs",
+        "Model.java",
+        "storage.sql",
+        "api.proto",
+        "api.graphql",
+        "app/Dockerfile",
+        "build/Dockerfile",
+    ] {
+        assert!(
+            symbols.iter().any(|symbol| symbol["path"] == path),
+            "{path}"
+        );
+    }
+    for path in ["app", "build"] {
+        assert!(
+            symbols
+                .iter()
+                .any(|symbol| symbol["qualified"] == format!("dockerfile:{path}/Dockerfile"))
+        );
+    }
+    let edges = records_of(&syntax, "relation");
     assert!(
-        syntax.contains("\"record_type\":\"symbol\"")
-            || syntax.contains("\"record_type\": \"symbol\"")
+        edges
+            .iter()
+            .all(|edge| edge["type"] == "DEFINES" || edge["type"] == "CONTAINS")
     );
+    assert!(records_of(&syntax, "external").is_empty());
+    for symbol in &symbols {
+        assert!(edges.iter().any(|edge| edge["type"] == "DEFINES"
+            && edge["from_id"] == format!("file:{}", symbol["path"].as_str().unwrap())
+            && edge["to_id"] == symbol["id"]));
+    }
+    let model = symbols
+        .iter()
+        .find(|symbol| symbol["qualified"] == "Model")
+        .unwrap();
+    let value = symbols
+        .iter()
+        .find(|symbol| symbol["qualified"] == "Model::value")
+        .unwrap();
+    let containment = index.edges_revision_ndjson_profile(
+        "HEAD",
+        model["id"].as_str(),
+        value["id"].as_str(),
+        Some("CONTAINS"),
+        SyntaxOnly,
+    )?;
+    assert_eq!(records_of(&containment, "relation").len(), 1);
+    assert!(
+        !index
+            .symbols_revision_ndjson_profile("HEAD", Some("lib.rs"), SyntaxOnly)?
+            .is_empty()
+    );
+    assert!(fast.contains("\"type\":\"CALLS\""));
+    assert!(
+        index
+            .explain_revision("HEAD", "caller", Some("lib.rs"))?
+            .callees
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "callee")
+    );
+    let cached: i64 = db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| {
+        row.get(0)
+    })?;
+    assert_eq!(cached, 3);
+    assert_eq!(fast, index.snapshot_revision_ndjson_profile("HEAD", Fast)?);
+    assert_eq!(
+        syntax,
+        index.snapshot_revision_ndjson_profile("HEAD", SyntaxOnly)?
+    );
+    Ok(())
+}
+
+#[test]
+fn fast_snapshot_links_only_supported_unambiguous_targets() -> Result<()> {
+    use memora_code::IndexProfile::Fast;
+    let (tmp, db) = project(&[
+        (".graphignore", "hidden.ts\n"),
+        ("go.mod", "module example.com/fixture\n"),
+        (
+            "pkg/helpers.go",
+            "package pkg\nfunc Public() {}\nfunc local() {}\n",
+        ),
+        (
+            "pkg/runner.go",
+            "package pkg\nfunc Run() { local(); TestOnly() }\n",
+        ),
+        (
+            "pkg/helpers_test.go",
+            "package pkg\nfunc TestOnly() {}\nfunc TestCaller() { local(); TestOnly() }\n",
+        ),
+        (
+            "pkg/external_test.go",
+            "package pkg_test\nfunc External() {}\n",
+        ),
+        ("mixed/a.go", "package first\nfunc Public() {}\n"),
+        ("mixed/b.go", "package second\n"),
+        (
+            "main.go",
+            concat!(
+                "package main\nimport (p \"example.com/fixture/pkg\"; m \"example.com/fixture/mixed\"; e \"external.com/pkg\")\n",
+                "func Main() { p.Public(); p.local(); p.TestOnly(); p.External(); m.Public(); e.Public() }\n",
+                "func Shadow(p Caller) { p.Public() }\n",
+            ),
+        ),
+        ("api.ts", "export function run() {}\n"),
+        ("hidden.ts", "export function removed() {}\n"),
+        (
+            "runner.ts",
+            concat!(
+                "import { run as invoke } from './api';\nimport { removed } from './hidden';\n",
+                "function local() {}\nfunction duplicate() {}\nfunction duplicate() {}\n",
+                "function caller() { local(); invoke(); duplicate(); removed(); }\n",
+                "function shadowed(invoke: () => void) { invoke(); }\n",
+                "function rebind() { const local = factory(); local(); }\n",
+            ),
+        ),
+        (
+            "Model.java",
+            "class Model { void build() { new Model(); } }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let worktree_index = CodeIndex::new(&db, root.to_str().unwrap()).with_revision_path_rules(
+        RevisionPathRules::from_files(&root, &[".graphignore".into()], &[])?,
+    );
+    for snapshot in [
+        worktree_index.snapshot_ndjson_profile(Fast)?,
+        index.snapshot_revision_ndjson_profile("HEAD", Fast)?,
+    ] {
+        let symbols = records_of(&snapshot, "symbol");
+        let id = |path: &str, name: &str| {
+            symbols
+                .iter()
+                .find(|s| s["path"] == path && s["name"] == name)
+                .unwrap_or_else(|| panic!("missing symbol {path} {name}"))["id"]
+                .as_str()
+                .unwrap()
+        };
+        let calls: Vec<_> = records_of(&snapshot, "relation")
+            .into_iter()
+            .filter(|edge| matches!(edge["type"].as_str(), Some("CALLS" | "CONSTRUCTS")))
+            .collect();
+        for (src, dst, kind, resolution) in [
+            (
+                id("runner.ts", "caller"),
+                id("runner.ts", "local"),
+                "CALLS",
+                "exact",
+            ),
+            (
+                id("runner.ts", "caller"),
+                id("api.ts", "run"),
+                "CALLS",
+                "import_resolved",
+            ),
+            (
+                id("main.go", "Main"),
+                id("pkg/helpers.go", "Public"),
+                "CALLS",
+                "import_resolved",
+            ),
+            (
+                id("pkg/runner.go", "Run"),
+                id("pkg/helpers.go", "local"),
+                "CALLS",
+                "package",
+            ),
+            (
+                id("pkg/helpers_test.go", "TestCaller"),
+                id("pkg/helpers.go", "local"),
+                "CALLS",
+                "package",
+            ),
+            (
+                id("pkg/helpers_test.go", "TestCaller"),
+                id("pkg/helpers_test.go", "TestOnly"),
+                "CALLS",
+                "exact",
+            ),
+            (
+                id("Model.java", "build"),
+                id("Model.java", "Model"),
+                "CONSTRUCTS",
+                "exact",
+            ),
+        ] {
+            assert!(
+                calls.iter().any(|edge| edge["from_id"] == src
+                    && edge["to_id"] == dst
+                    && edge["type"] == kind
+                    && edge["resolution"] == resolution
+                    && edge.get("provenance").is_none()),
+                "missing {src} {kind} {dst}\n{calls:#?}"
+            );
+        }
+        assert_eq!(calls.len(), 7, "unexpected call targets {calls:#?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn working_syntax_snapshot_reports_fresh_structure_without_refreshing_index() -> Result<()> {
+    use memora_code::IndexProfile::SyntaxOnly;
+    let (tmp, db) = project(&[
+        ("lib.rs", "struct Api;\nimpl Api { fn previous() {} }\n"),
+        ("unreadable.rs", "fn missing() {}\n"),
+        ("Cargo.toml", "[package]\nname = \"fixture\"\n"),
+        ("README.md", "README\n"),
+        (".gitignore", "hidden.rs\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    fs::write(
+        root.join("lib.rs"),
+        "struct Api;\nimpl Api { fn current() {} }\n",
+    )?;
+    fs::remove_file(root.join("unreadable.rs"))?;
+    fs::write(root.join("hidden.rs"), "fn hidden() {}\n")?;
+    let snapshot = index.snapshot_ndjson_profile(SyntaxOnly)?;
+    let sqlite_tables: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE type = 'table'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        sqlite_tables, 0,
+        "syntax export does not refresh the working-tree index"
+    );
+    let header = &records_of(&snapshot, "header")[0];
+    assert_eq!(header["warnings"][0]["path"], "unreadable.rs");
+    assert_eq!(header["partial_failures"], 1);
+    assert_eq!(
+        records_of(&snapshot, "summary")[0]["completeness"]["indexed_files"],
+        1
+    );
+    let syntax_files = records_of(&snapshot, "file");
+    assert_eq!(syntax_files.len(), 3);
+    let mut syntax_symbols = records_of(&snapshot, "symbol");
+    assert!(
+        syntax_symbols
+            .iter()
+            .any(|symbol| symbol["qualified"] == "Api::current")
+    );
+    assert!(!snapshot.contains("Api::previous"));
+    let full = index.snapshot_ndjson()?;
+    let mut full_symbols = records_of(&full, "symbol");
+    syntax_symbols.sort_by_key(|symbol| symbol["id"].to_string());
+    full_symbols.sort_by_key(|symbol| symbol["id"].to_string());
+    assert_eq!(syntax_symbols, full_symbols);
+    assert_eq!(syntax_files, records_of(&full, "file"));
+    Ok(())
+}
+
+#[test]
+fn working_graph_rules_select_before_linking_and_keep_the_regular_index() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    let (tmp, db) = project(&[
+        (
+            "entry.py",
+            "from backend import target\n\ndef caller():\n    target()\n",
+        ),
+        ("backend.py", "def target():\n    pass\n"),
+        (".gitignore", "generated.py\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("generated.py"), "def generated(): pass\n")?;
+    git(&root, &["add", "-f", "generated.py"]);
+    fs::write(root.join("untracked.py"), "def untracked(): pass\n")?;
+    let project = root.to_str().unwrap();
+    let regular = CodeIndex::new(&db, project);
+    let before = regular.snapshot_ndjson()?;
+    assert!(!before.contains("generated.py"));
+    assert!(
+        records_of(&before, "relation")
+            .iter()
+            .any(|edge| edge["type"] == "CALLS")
+    );
+
+    let scoped =
+        CodeIndex::new(&db, project).with_revision_path_rules(RevisionPathRules::from_patterns(
+            &["/backend.py".into(), "/generated.py".into()],
+            &["/generated.py".into(), "/untracked.py".into()],
+        )?);
+    for profile in [Full, Fast, SyntaxOnly] {
+        let output = scoped.snapshot_ndjson_profile(profile)?;
+        let paths: Vec<_> = records_of(&output, "file")
+            .into_iter()
+            .map(|record| record["path"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(paths, ["entry.py", "generated.py"]);
+        assert!(
+            !records_of(&output, "relation")
+                .iter()
+                .any(|edge| edge["type"] == "CALLS")
+        );
+        assert!(
+            records_of(&output, "header")[0]["warnings"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(scoped.symbols_ndjson(Some("backend.py"))?.is_empty());
+    assert!(
+        !scoped
+            .edges_ndjson(Some("file:generated.py"), None, Some("DEFINES"))?
+            .is_empty()
+    );
+    assert_eq!(before, regular.snapshot_ndjson()?);
     Ok(())
 }
 

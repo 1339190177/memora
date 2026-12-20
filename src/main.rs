@@ -87,6 +87,14 @@ impl From<ProfileArg> for memora::code::IndexProfile {
     }
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SnapshotFormat {
+    Ndjson,
+    #[value(name = "compact-ndjson")]
+    CompactNdjson,
+    Scip,
+}
+
 #[derive(Parser)]
 #[command(
     version,
@@ -102,6 +110,37 @@ struct Args {
     #[command(subcommand)]
     command: Command,
 }
+#[derive(clap::Args)]
+struct GraphSourceArgs {
+    /// Read a committed Git revision instead of the working tree.
+    #[arg(long)]
+    head: Option<String>,
+    /// Exclude paths using a rule file. Relative paths resolve from the project.
+    #[arg(long = "ignore-file")]
+    ignore_files: Vec<PathBuf>,
+    /// Re-include paths using a rule file. Relative paths resolve from the project.
+    #[arg(long = "include-file")]
+    include_files: Vec<PathBuf>,
+}
+
+impl GraphSourceArgs {
+    fn navigation_rules(&self, project: &str) -> Result<memora::code::RevisionPathRules> {
+        anyhow::ensure!(
+            self.head.is_some() || (self.ignore_files.is_empty() && self.include_files.is_empty()),
+            "--ignore-file and --include-file require --head for graph navigation"
+        );
+        self.rules(project)
+    }
+
+    fn rules(&self, project: &str) -> Result<memora::code::RevisionPathRules> {
+        memora::code::RevisionPathRules::from_files(
+            std::path::Path::new(project),
+            &self.ignore_files,
+            &self.include_files,
+        )
+    }
+}
+
 #[derive(Subcommand)]
 enum CodeGraph {
     /// Look up a definition by name.
@@ -109,18 +148,16 @@ enum CodeGraph {
         symbol: String,
         #[arg(long)]
         file: Option<String>,
-        /// Read a committed Git revision instead of the working tree.
-        #[arg(long)]
-        head: Option<String>,
+        #[command(flatten)]
+        revision: GraphSourceArgs,
     },
     /// Explain a symbol with its callers and callees.
     Explain {
         symbol: String,
         #[arg(long)]
         file: Option<String>,
-        /// Read a committed Git revision instead of the working tree.
-        #[arg(long)]
-        head: Option<String>,
+        #[command(flatten)]
+        revision: GraphSourceArgs,
     },
     /// List callers or callees of one symbol.
     Neighbors {
@@ -133,9 +170,8 @@ enum CodeGraph {
         direction: String,
         #[arg(long, default_value_t = 1)]
         depth: usize,
-        /// Read a committed Git revision instead of the working tree.
-        #[arg(long)]
-        head: Option<String>,
+        #[command(flatten)]
+        revision: GraphSourceArgs,
     },
     /// Blast radius for changing one symbol.
     Impact {
@@ -144,9 +180,8 @@ enum CodeGraph {
         file: Option<String>,
         #[arg(long, default_value_t = 2)]
         depth: usize,
-        /// Read a committed Git revision instead of the working tree.
-        #[arg(long)]
-        head: Option<String>,
+        #[command(flatten)]
+        revision: GraphSourceArgs,
     },
     /// Entity-level semantic diff for a commit against its first parent.
     Commit { rev: String },
@@ -157,21 +192,21 @@ enum CodeGraph {
         #[arg(long)]
         head: String,
     },
-    /// Export the working-tree graph as NDJSON.
+    /// Export a working-tree or committed graph snapshot.
     Snapshot {
-        /// Read a committed Git revision instead of the working tree.
-        #[arg(long)]
-        head: Option<String>,
+        #[command(flatten)]
+        revision: GraphSourceArgs,
         #[arg(long, value_enum, default_value = "full")]
         profile: ProfileArg,
+        #[arg(long, value_enum, default_value = "ndjson")]
+        format: SnapshotFormat,
     },
     /// Export symbol records as NDJSON.
     Symbols {
         #[arg(long)]
         file: Option<String>,
-        /// Read a committed Git revision instead of the working tree.
-        #[arg(long)]
-        head: Option<String>,
+        #[command(flatten)]
+        revision: GraphSourceArgs,
         #[arg(long, value_enum, default_value = "full")]
         profile: ProfileArg,
     },
@@ -183,9 +218,8 @@ enum CodeGraph {
         to: Option<String>,
         #[arg(long)]
         relation: Option<String>,
-        /// Read a committed Git revision instead of the working tree.
-        #[arg(long)]
-        head: Option<String>,
+        #[command(flatten)]
+        revision: GraphSourceArgs,
         #[arg(long, value_enum, default_value = "full")]
         profile: ProfileArg,
     },
@@ -1017,23 +1051,38 @@ fn main() -> Result<()> {
             graph,
         } => {
             if let Some(graph) = graph {
+                let engine = service.engine();
+                let index = engine.code_index();
                 return match graph {
-                    CodeGraph::Def { symbol, file, head } => {
-                        let result = match head {
-                            Some(revision) => {
-                                service.code_def_head(&revision, &symbol, file.as_deref())?
-                            }
+                    CodeGraph::Def {
+                        symbol,
+                        file,
+                        revision,
+                    } => {
+                        let rules = revision.navigation_rules(service.project())?;
+                        let result = match revision.head.as_deref() {
+                            Some(head) => index.with_revision_path_rules(rules).def_revision(
+                                head,
+                                &symbol,
+                                file.as_deref(),
+                            )?,
                             None => service.code_def(&symbol, file.as_deref())?,
                         };
                         output(result)
                     }
-                    CodeGraph::Explain { symbol, file, head } => {
-                        let result = match head {
-                            Some(revision) => {
-                                service.code_explain_head(&revision, &symbol, file.as_deref())?
-                            }
-                            None => service.code_explain(&symbol, file.as_deref())?,
-                        };
+                    CodeGraph::Explain {
+                        symbol,
+                        file,
+                        revision,
+                    } => {
+                        let rules = revision.navigation_rules(service.project())?;
+                        let result =
+                            match revision.head.as_deref() {
+                                Some(head) => index
+                                    .with_revision_path_rules(rules)
+                                    .explain_revision(head, &symbol, file.as_deref())?,
+                                None => service.code_explain(&symbol, file.as_deref())?,
+                            };
                         output(result)
                     }
                     CodeGraph::Neighbors {
@@ -1042,17 +1091,20 @@ fn main() -> Result<()> {
                         relation,
                         direction,
                         depth,
-                        head,
+                        revision,
                     } => {
-                        let result = match head {
-                            Some(revision) => service.code_neighbors_head(
-                                &revision,
-                                &symbol,
-                                file.as_deref(),
-                                &relation,
-                                &direction,
-                                depth,
-                            )?,
+                        let rules = revision.navigation_rules(service.project())?;
+                        let result = match revision.head.as_deref() {
+                            Some(head) => index
+                                .with_revision_path_rules(rules)
+                                .graph_neighbors_revision(
+                                    head,
+                                    &symbol,
+                                    file.as_deref(),
+                                    &relation,
+                                    &direction,
+                                    depth,
+                                )?,
                             None => service.code_neighbors(
                                 &symbol,
                                 file.as_deref(),
@@ -1067,45 +1119,70 @@ fn main() -> Result<()> {
                         symbol,
                         file,
                         depth,
-                        head,
+                        revision,
                     } => {
-                        let result = match head {
-                            Some(revision) => service.code_impact_head(
-                                &revision,
-                                &symbol,
-                                file.as_deref(),
-                                depth,
-                            )?,
-                            None => service.code_impact(&symbol, file.as_deref(), depth)?,
-                        };
+                        let rules = revision.navigation_rules(service.project())?;
+                        let result =
+                            match revision.head.as_deref() {
+                                Some(head) => index
+                                    .with_revision_path_rules(rules)
+                                    .impact_revision(head, &symbol, file.as_deref(), depth)?,
+                                None => service.code_impact(&symbol, file.as_deref(), depth)?,
+                            };
                         output(result)
                     }
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
-                    CodeGraph::Snapshot { head, profile } => {
+                    CodeGraph::Snapshot {
+                        revision,
+                        profile,
+                        format,
+                    } => {
                         let profile = profile.into();
-                        let snapshot = match head {
-                            Some(revision) => {
-                                service.code_snapshot_head_profile(&revision, profile)?
+                        let index =
+                            index.with_revision_path_rules(revision.rules(service.project())?);
+                        let head = revision.head.as_deref();
+                        match format {
+                            SnapshotFormat::Ndjson => {
+                                let snapshot = match head {
+                                    Some(head) => {
+                                        index.snapshot_revision_ndjson_profile(head, profile)?
+                                    }
+                                    None => index.snapshot_ndjson_profile(profile)?,
+                                };
+                                print!("{snapshot}");
                             }
-                            None => service.code_snapshot_profile(profile)?,
-                        };
-                        print!("{snapshot}");
+                            SnapshotFormat::CompactNdjson | SnapshotFormat::Scip => {
+                                use std::io::Write;
+                                let mut output = std::io::BufWriter::new(std::io::stdout().lock());
+                                if matches!(format, SnapshotFormat::Scip) {
+                                    let report =
+                                        index.write_scip_snapshot(head, profile, &mut output)?;
+                                    output.flush()?;
+                                    eprintln!("{report}");
+                                } else {
+                                    index.write_compact_snapshot(head, profile, &mut output)?;
+                                    output.flush()?;
+                                }
+                            }
+                        }
                         Ok(())
                     }
                     CodeGraph::Symbols {
                         file,
-                        head,
+                        revision,
                         profile,
                     } => {
                         let profile = profile.into();
-                        let symbols = match head {
-                            Some(revision) => service.code_symbols_head_profile(
-                                &revision,
+                        let index =
+                            index.with_revision_path_rules(revision.rules(service.project())?);
+                        let symbols = match revision.head.as_deref() {
+                            Some(head) => index.symbols_revision_ndjson_profile(
+                                head,
                                 file.as_deref(),
                                 profile,
                             )?,
-                            None => service.code_symbols_profile(file.as_deref(), profile)?,
+                            None => index.symbols_ndjson_profile(file.as_deref(), profile)?,
                         };
                         print!("{symbols}");
                         Ok(())
@@ -1114,19 +1191,21 @@ fn main() -> Result<()> {
                         from,
                         to,
                         relation,
-                        head,
+                        revision,
                         profile,
                     } => {
                         let profile = profile.into();
-                        let edges = match head {
-                            Some(revision) => service.code_edges_head_profile(
-                                &revision,
+                        let index =
+                            index.with_revision_path_rules(revision.rules(service.project())?);
+                        let edges = match revision.head.as_deref() {
+                            Some(head) => index.edges_revision_ndjson_profile(
+                                head,
                                 from.as_deref(),
                                 to.as_deref(),
                                 relation.as_deref(),
                                 profile,
                             )?,
-                            None => service.code_edges_profile(
+                            None => index.edges_ndjson_profile(
                                 from.as_deref(),
                                 to.as_deref(),
                                 relation.as_deref(),

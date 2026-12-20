@@ -122,6 +122,21 @@ fn bridge() -> Result<(tempfile::TempDir, Connection)> {
 fn route_requires_matching_transport_tag_operation_and_branch() -> Result<()> {
     let (tmp, db) = bridge()?;
     let root = tmp.path().canonicalize()?;
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-qm",
+                "bridge"
+            ])
+            .status()?
+            .success()
+    );
     let index = CodeIndex::new(&db, root.to_str().unwrap());
     index.refresh()?;
     let lookup = |q| index.search(q, 8, false, &[]);
@@ -131,6 +146,16 @@ fn route_requires_matching_transport_tag_operation_and_branch() -> Result<()> {
     let snapshot = index.snapshot_ndjson()?;
     assert!(snapshot.contains("HANDLES_ROUTE"), "{snapshot}");
     assert!(snapshot.contains("external:route:/rpc"), "{snapshot}");
+    for snapshot in [
+        index.snapshot_ndjson_profile(memora_code::IndexProfile::Fast)?,
+        index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::Fast)?,
+    ] {
+        assert!(
+            snapshot.contains("\"type\":\"HANDLES_ROUTE\""),
+            "{snapshot}"
+        );
+        assert!(snapshot.contains("external:route:/rpc"), "{snapshot}");
+    }
     let target = lookup("Which backend implements preview?")?;
     assert_eq!(target.hits[0].location.name, "read");
     assert_eq!(target.hits[0].implementation_basis, Some("dispatch"));

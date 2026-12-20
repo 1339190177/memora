@@ -3,8 +3,10 @@
 mod automatic;
 mod blob;
 mod chunk;
+mod compact;
 mod diff;
 mod drift;
+mod fast;
 mod git;
 mod go;
 mod graph;
@@ -15,6 +17,7 @@ mod imports;
 mod lang;
 mod modules;
 mod navigation;
+mod scip;
 pub use navigation::{Navigation, NavigationOptions, NavigationSession, SourceSlice};
 mod parse;
 mod postings;
@@ -27,6 +30,7 @@ mod resources;
 mod revcache;
 mod revision;
 mod revision_cache;
+mod revision_paths;
 mod search;
 mod tree;
 mod trigram;
@@ -45,6 +49,7 @@ pub use query::{
     NeighborResult, SymbolCard,
 };
 pub use revision::{RevRelation, RevSymbol, RevisionGraph};
+pub use revision_paths::RevisionPathRules;
 pub use tree::{FileChecks, TrackedTree};
 #[cfg(feature = "local-model")]
 mod vectors;
@@ -98,6 +103,7 @@ pub struct CodeIndex<'a> {
     expand: bool,
     trace_ranks: bool,
     modules: bool,
+    revision_paths: RevisionPathRules,
     #[cfg(feature = "local-model")]
     cache: Option<&'a VectorCache>,
     #[cfg(feature = "local-model")]
@@ -214,6 +220,7 @@ impl<'a> CodeIndex<'a> {
             expand: true,
             trace_ranks: false,
             modules: false,
+            revision_paths: RevisionPathRules::default(),
             #[cfg(feature = "local-model")]
             cache: None,
             #[cfg(feature = "local-model")]
@@ -221,6 +228,10 @@ impl<'a> CodeIndex<'a> {
             #[cfg(feature = "local-model")]
             encoder: None,
         }
+    }
+    pub fn with_revision_path_rules(mut self, rules: RevisionPathRules) -> Self {
+        self.revision_paths = rules;
+        self
     }
     /// A workbench or a persistent code-search server can amortize loading
     /// the matrix. A one-shot CLI keeps the bounded streaming path.
