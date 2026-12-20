@@ -263,6 +263,8 @@ Web 工作台可从「项目记忆」点击「查找代码」。检索时按已�
 
 单独使用 CLI 时，在 Git 项目根目录运行 `memora code-index`，改动后再次运行。只有使用 `--history` 联查会话时才需要先运行 `memora scan`。
 
+`code-index` 默认开启 [SQLite WAL](https://www.sqlite.org/wal.html)，让本机 MCP 在索引刷新期间继续读取已提交的数据。该模式保存在数据库中。如果数据库放在网络文件系统上，从首次建库起就应使用 `code-index --keep-journal-mode` 保留原日志模式。
+
 ```sh
 memora code-index
 memora code-deps crates/code/src/lib.rs

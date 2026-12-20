@@ -251,6 +251,8 @@ Code search indexes tracked Rust, Go, JavaScript, TypeScript, Python, Java, Kotl
 
 The workbench watches for file changes and also polls every two seconds. An unambiguous identifier can return a verified definition without running the embedding model. During the initial scan, the first matching declaration may include a bounded preview even while the response is marked `literal_only`.
 
+The CLI enables [SQLite WAL](https://www.sqlite.org/wal.html) during `code-index` so local MCP readers can keep searching during refresh. WAL persists in the database. For a database on a network filesystem, use `code-index --keep-journal-mode` from the first run to retain its original journal mode.
+
 ```sh
 memora code-index
 memora code "ContextEngine::simulate"

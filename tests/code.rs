@@ -874,3 +874,54 @@ function local(){}",
     );
     Ok(())
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn cli_index_uses_wal_for_local_readers_and_respects_journal_opt_out() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("logic.rs"), "fn search_target() {}")?;
+    git(&root, &["add", "logic.rs"]);
+    let db = root.join("test.db");
+    let index = |keep: bool| -> Result<()> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_memora"));
+        cmd.arg("--db")
+            .arg(&db)
+            .arg("--project")
+            .arg(&root)
+            .arg("code-index");
+        if keep {
+            cmd.arg("--keep-journal-mode");
+        }
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    };
+    index(true)?;
+    let mode = || -> Result<String> {
+        Ok(rusqlite::Connection::open(&db)?.query_row("PRAGMA journal_mode", [], |r| r.get(0))?)
+    };
+    assert_eq!(mode()?, "delete");
+    index(false)?;
+    assert_eq!(mode()?, "wal");
+    // Hold a real snapshot across a second process committing an edit.
+    let reader = rusqlite::Connection::open(&db)?;
+    reader.execute_batch("BEGIN")?;
+    let current = || {
+        reader.query_row("SELECT name FROM code_symbol", [], |r| {
+            r.get::<_, String>(0)
+        })
+    };
+    assert_eq!(current()?, "search_target");
+    fs::write(root.join("logic.rs"), "fn updated_target() {}")?;
+    index(false)?;
+    assert_eq!(current()?, "search_target");
+    reader.execute_batch("COMMIT")?;
+    assert_eq!(current()?, "updated_target");
+    Ok(())
+}
