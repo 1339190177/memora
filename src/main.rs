@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use memora::mcp;
 use memora::{Kind, MemoraService, Proposal, Review, State};
+mod graph_agent;
 #[cfg(feature = "p2p")]
 mod p2p_cli;
 
@@ -163,6 +164,10 @@ impl GraphSourceArgs {
 
 #[derive(Subcommand)]
 enum CodeGraph {
+    /// Install project instructions for agents using Memora Graph.
+    Setup(graph_agent::GuideArgs),
+    /// Preview the Memora Graph agent instructions.
+    AgentGuide(graph_agent::GuideArgs),
     /// Look up a definition by name.
     Def {
         symbol: String,
@@ -1003,11 +1008,19 @@ fn snapshot_query(args: &SnapshotQueryArgs) -> Result<()> {
 fn main() -> Result<()> {
     let args = Args::parse();
     if let Command::Code {
-        graph: Some(CodeGraph::SnapshotQuery(query)),
-        ..
+        graph: Some(graph), ..
     } = &args.command
     {
-        return snapshot_query(query);
+        match graph {
+            CodeGraph::SnapshotQuery(query) => return snapshot_query(query),
+            CodeGraph::Setup(options) => {
+                return graph_agent::run(args.project.as_deref(), options, true);
+            }
+            CodeGraph::AgentGuide(options) => {
+                return graph_agent::run(args.project.as_deref(), options, false);
+            }
+            _ => {}
+        }
     }
     let home = args.home.or_else(std::env::home_dir).context("no home")?;
     let db = if let Some(path) = args.db {
@@ -1238,8 +1251,10 @@ fn main() -> Result<()> {
                     }
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
-                    CodeGraph::SnapshotQuery(_) => {
-                        unreachable!("snapshot queries run before opening the workspace")
+                    CodeGraph::SnapshotQuery(_)
+                    | CodeGraph::Setup(_)
+                    | CodeGraph::AgentGuide(_) => {
+                        unreachable!("standalone graph commands run before opening the workspace")
                     }
                     CodeGraph::Snapshot {
                         revision,
