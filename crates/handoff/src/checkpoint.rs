@@ -916,19 +916,39 @@ pub fn import_entire(
     actor: &str,
     now: i64,
 ) -> Result<EntireImportReport> {
-    let mut report = EntireImportReport::default();
     if !git::is_work_tree(repo) {
-        return Ok(report);
+        return Ok(EntireImportReport::default());
     }
+    import_entire_from(store, repo, repo, actor, now)
+}
+
+pub fn import_entire_remote(
+    store: &CheckpointStore<'_>,
+    repo: &Path,
+    remote: &str,
+    actor: &str,
+    now: i64,
+) -> Result<EntireImportReport> {
+    let fetched = git::fetch_entire_checkpoint_refs(repo, remote)?;
+    import_entire_from(store, fetched.path(), repo, actor, now)
+}
+
+fn import_entire_from(
+    store: &CheckpointStore<'_>,
+    checkpoint_repo: &Path,
+    project_repo: &Path,
+    actor: &str,
+    now: i64,
+) -> Result<EntireImportReport> {
     let mut refs = Vec::new();
-    if rev_exists(repo, "entire/checkpoints/v1") {
+    if rev_exists(checkpoint_repo, "entire/checkpoints/v1") {
         refs.push("entire/checkpoints/v1".to_string());
     }
-    if rev_exists(repo, "refs/heads/entire/checkpoints/v1") {
+    if rev_exists(checkpoint_repo, "refs/heads/entire/checkpoints/v1") {
         refs.push("refs/heads/entire/checkpoints/v1".to_string());
     }
     let listed = git_stdout(
-        repo,
+        checkpoint_repo,
         &[
             "for-each-ref",
             "--format=%(refname)",
@@ -944,11 +964,14 @@ pub fn import_entire(
     }
     refs.sort();
     refs.dedup();
-    report.refs = refs.clone();
+    let mut report = EntireImportReport {
+        refs: refs.clone(),
+        ..EntireImportReport::default()
+    };
     for reference in refs {
-        import_entire_ref(store, repo, &reference, actor, now, &mut report)?;
+        import_entire_ref(store, checkpoint_repo, &reference, actor, now, &mut report)?;
     }
-    link_entire_trailers(store, repo, now)?;
+    link_entire_trailers(store, project_repo, now)?;
     Ok(report)
 }
 
