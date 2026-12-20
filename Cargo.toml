@@ -27,7 +27,7 @@ publish = false
 [features]
 maxscore = ["code", "memora-context/maxscore"]
 jev = ["cli", "web", "dep:ureq", "dep:memora-decision", "memora-runtime/cli-translation"]
-default = ["cli", "web"]
+default = ["cli", "web", "acp"]
 # Loopback HTTP adapter. Pulls workbench orchestration from memora-runtime.
 web = ["code", "dep:tiny_http", "dep:getrandom", "local-model", "memora-runtime/workbench"]
 # Optional local llama-server clients for embeddings, rerank, and consolidation.
@@ -39,6 +39,8 @@ mcp = ["code", "local-model", "dep:rmcp", "dep:tokio", "dep:schemars"]
 # CLI binary, including the MCP subcommand.
 mcp-cli = ["mcp", "dep:clap"]
 cli = ["mcp-cli", "dep:tempfile"]
+# ACP stdio server for IDEs and coding agents. Pulls harness without requiring the web UI.
+acp = ["cli", "code", "local-model", "memora-runtime/acp"]
 # Optional iroh P2P handoff and collaborative session transport.
 p2p = ["memora-handoff/p2p"]
 
@@ -49,6 +51,10 @@ required-features = ["cli"]
 [[test]]
 name = "p2p_cli"
 required-features = ["p2p"]
+
+[[test]]
+name = "acp_cli"
+required-features = ["acp"]
 
 [dependencies]
 ureq = { version="3.5", default-features=false, features=["json","rustls"], optional=true }

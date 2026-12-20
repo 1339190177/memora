@@ -30,6 +30,7 @@ flowchart TD
     subgraph L3[L3 宿主适配]
         CLI[CLI]
         MCP[MCP Server]
+        ACP[ACP Server]
         WEB[Web HTTP]
         DESK[Desktop GPUI]
     end
@@ -51,6 +52,7 @@ flowchart TD
     end
     CLI --> APP
     MCP --> APP
+    ACP --> APP
     WEB --> APP
     DESK --> APP
     APP --> CTX
@@ -83,9 +85,10 @@ flowchart TD
 | L1 | [memora-context](../crates/context/src/lib.rs) | 跨 memory / code / knowledge / decision 的只读检索融合、排序、[字节预算](../crates/context/src/context.rs)、命中解释、试算、[历史会话](../crates/context/src/session.rs) 和任务驱动 Context Pack | `ContextEngine::for_store(&store)` |
 | L1 | [memora-handoff](../crates/handoff/src/lib.rs) | Handoff 领域与持久化：WorkItem、SessionRef、ContextPack、审计事件、原生 work checkpoint 图，以及 session handoff 传输、envelope、工作区新鲜度与 Continue On 落地 | `HandoffStore`、`WorkStore`、`CheckpointStore`、`land_workspace` |
 | L1 | [memora-session](../crates/session/src/lib.rs) | 通用 `memora.session/v1` JSONL，以及 Claude Code、Codex、Cursor、Pi、Omnigent、Orca 的导入导出与脱敏 | `convert_path`、`export_session` |
-| L2 | [memora-harness](../crates/harness/src/lib.rs) | ACP 进程传输、外部 Agent 发现与启动配置、对话会话编排、ChatDock 形态转换。不依赖 `memora-runtime` 或 `memora-code` | `discover`、`Chat`、`ChatDock` |
-| L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；跨域图投影与有界遍历；`workbench` 特性下的 sync、indexing、模型进程、connect 与命令分发。ACP 会话经 `memora-harness` | `MemoraService`、`Workbench` |
+| L2 | [memora-harness](../crates/harness/src/lib.rs) | ACP Client/Server 进程传输、外部 Agent 发现与启动配置、对话会话编排、ChatDock 形态转换。不依赖 `memora-runtime` 或 `memora-code` | `discover`、`Chat`、`ChatDock`、`ServerHost` |
+| L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；跨域图投影与有界遍历；`workbench` 特性下的 sync、indexing、模型进程、connect 与命令分发。`acp` 特性下经 `ServerHost` 提供 ACP Server | `MemoraService`、`Workbench`、`serve_acp` |
 | L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
+| L3 | ACP Server | `memora acp` 在 stdio 上提供 Agent Client Protocol，会话绑定 `--project` | `initialize`、`session/new`、`session/prompt`、`session/update`、`session/cancel` |
 | L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、`session.convert` / `session.continue`、`checkpoint.list` / `checkpoint.show` / `checkpoint.correlate` / `checkpoint.for_commit` / `checkpoint.for_pr` / `checkpoint.for_symbol` / `checkpoint.record` / `checkpoint.export`、`graph.backfill` / `graph.traverse` / `graph.anchored`、`patterns.distill` / `patterns.list`、`memory.anchored`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
 | L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
 | L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，进程内调用 `MemoraService` 与 `WorkbenchHandle` | `desktop/src/studio/client.rs` |
@@ -94,9 +97,9 @@ flowchart TD
 
 - L0 不依赖 L1–L3。`memora-storage` 只管连接与共享原语；`memora-model` 收口本机 HTTP 模型协议。
 - L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-code` 不得依赖 `memora-memory`。`memora-handoff` 与 `memora-session` 只依赖 `memora-storage`。`memora-knowledge` 读取 memory 与已建立的代码索引表，不反向写入审核记忆。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索并装配 Context Pack，不写审核状态。
-- L2 `memora-harness` 收口 ACP Client 传输、Agent 发现、对话状态和 ChatDock。它不依赖 `memora-runtime`、`memora-code` 或 L3 宿主。本机推理与模型目录通过 `LocalHost` 由 runtime 注入。
-- L2 `memora-runtime` 依赖 L1、L0，并在 `workbench` 特性下可选依赖 `memora-harness`。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP、`memora-harness` 与模型进程泄漏进 `--no-default-features`、`mcp` 或 `cli` 构建。L1 crate 不得依赖 `memora-harness`。
-- L3 只做协议适配。CLI / MCP / Desktop 打开 `MemoraService`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
+- L2 `memora-harness` 收口 ACP Client/Server 传输、Agent 发现、对话状态和 ChatDock。它不依赖 `memora-runtime`、`memora-code` 或 L3 宿主。本机推理与模型目录通过 `LocalHost` 由 runtime 注入。ACP Server 请求通过 `ServerHost` 由 runtime 注入，harness 不打开 SQLite，也不检索代码图。
+- L2 `memora-runtime` 依赖 L1、L0，并在 `workbench` 或 `acp` 特性下可选依赖 `memora-harness`。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP、`memora-harness` 与模型进程泄漏进 `--no-default-features`、`mcp` 或 `cli` 构建。L1 crate 不得依赖 `memora-harness`。
+- L3 只做协议适配。CLI / MCP / Desktop 打开 `MemoraService`。`memora acp` 把 ACP stdio 会话交给 runtime `serve_acp`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
 - `desktop/` 与 `experiment/liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
 
 ### 跨域图与精确链接
@@ -119,12 +122,13 @@ Memora 把一次工作记成 SQLite 证据图：intent / prompt → session → 
 
 | 特性 | 启用内容 | 说明 |
 |---|---|---|
-| 默认 | `cli`、`web` | `cargo build` 得到带工作台的 CLI |
+| 默认 | `cli`、`web`、`acp` | `cargo build` 得到带工作台和 ACP Server 的 CLI |
 | `code` | `memora-context/code` | 代码索引与检索 |
 | `local-model` | `memora-context/local-model`、`memora-model` | 本机向量、重排与整理 |
 | `mcp` | `code`、`local-model`、`rmcp`、`tokio`、`schemars` | stdio MCP，不依赖 clap |
 | `cli` | `mcp`、`clap` | `memora` 二进制 |
 | `web` | `code`、`local-model`、`tiny_http`、`getrandom`、`memora-runtime/workbench` | 回环工作台 |
+| `acp` | `cli`、`code`、`local-model`、`memora-runtime/acp` | stdio ACP Server，默认开启 |
 | `p2p` | `memora-handoff/p2p`（`iroh`、`tokio`） | 可选的 iroh 点对点交接与协同 session；默认关闭 |
 
 `cargo tree --no-default-features -e features` 不得启用 `local-model` 或 `code`。`cargo tree -p memora-code` 不得出现 `memora-memory`。
@@ -363,4 +367,6 @@ Context Lab 先单独计算可注入记忆，再针对人工试算的候选重�
 
 [`crates/harness/src/agents.rs`](../crates/harness/src/agents.rs) 只发现已安装的候选命令，首次提问时按所选模式启动进程。[`crates/harness/src/chat.rs`](../crates/harness/src/chat.rs) 与 [`acp.rs`](../crates/harness/src/acp.rs) 使用 agent-client-protocol SDK 建立会话、接收增量消息和取消生成。工作台按项目和 Agent 隔离对话。[context.rs](../crates/runtime/src/context.rs) 在宿主侧按用户选择组装资料，ACP 进程只收到选定文本。仅本机模式允许自动召回和显式引用。saved_chat 按项目与 Agent 保存用户手动选择的会话快照。恢复对话时新建 ACP 会话，不依赖供应商会话恢复。外部命令的文件及网络访问由命令本身控制。
 
-执行 `cargo build && python3 scripts/check_acp.py` 可在临时数据库上用测试进程检查 stdio 多轮对话、增量消息、拒绝授权与附件隔离。真实推理另需启动本地模型并选择「OpenCode · 本机」。
+`memora acp` 在 stdio 上作为 ACP Server 运行。外部 IDE 或编码 Agent 发送 `initialize`、`session/new`、`session/prompt`，接收流式 `session/update`，并用 `session/cancel` 停止当前回合。会话绑定启动时的 `--project`。runtime 宿主召回已批准记忆、Context Pack、代码检索和跨域图；本机聊天模型可用时流式生成，否则返回确定性的结构化上下文。`--no-default-features`、`mcp` 与 `cli` 构建不包含该命令。
+
+执行 `cargo build && python3 scripts/check_acp.py` 可在临时数据库上用测试进程检查 stdio 多轮对话、增量消息、拒绝授权与附件隔离，并用 JSON-RPC 走通 `memora acp` 的 initialize、session、prompt、cancel 与退出。真实推理另需启动本地模型并选择「OpenCode · 本机」。

@@ -9,7 +9,15 @@ publish = false
 default = ["workbench"]
 cli-translation = ["workbench"]
 code = ["memora-context/code", "dep:memora-code"]
+# ACP stdio server host. Independent of the workbench UI stack.
+acp = [
+    "dep:memora-harness",
+    "code",
+    "memora-context/local-model",
+    "memora-memory/local-model",
+]
 workbench = [
+    "acp",
     "dep:memora-harness",
     "dep:tempfile",
     "dep:walkdir",
