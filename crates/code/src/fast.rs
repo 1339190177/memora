@@ -70,6 +70,7 @@ struct Index<'a> {
     deps: PathDeps,
     callers: HashMap<&'a str, &'a RevSymbol>,
     resources: Candidates<'a>,
+    hcl_targets: crate::resources::hcl::Targets<&'a RevSymbol>,
     local_resources: HashMap<(FileId, &'a str), Option<&'a RevSymbol>>,
 }
 
@@ -178,6 +179,7 @@ impl<'a> Index<'a> {
             shell_functions: shell::Functions::default(),
             callers: HashMap::new(),
             resources: HashMap::new(),
+            hcl_targets: crate::resources::hcl::Targets::default(),
             local_resources: HashMap::new(),
         };
         for symbol in &graph.symbols {
@@ -206,6 +208,9 @@ impl<'a> Index<'a> {
                 };
                 definitions.entry(package).or_default().add(symbol);
             }
+            index
+                .hcl_targets
+                .add(Path::new(&symbol.path), &symbol.qualified, symbol);
             if matches!(symbol.kind.as_str(), "resource" | "config") {
                 let mut names = vec![symbol.name.as_str(), symbol.qualified.as_str()];
                 for (at, ch) in symbol.qualified.char_indices() {
@@ -385,17 +390,20 @@ pub(crate) fn link(graph: &mut RevisionGraph) {
             }
             "RESOURCE_DEPENDS_ON" => {
                 let source = index.callers[edge.from_id.as_str()];
-                let key = (
-                    index.file_ids[Path::new(&source.path)],
-                    edge.call_name.as_str(),
-                );
-                if let Some(target) = index
-                    .local_resources
-                    .get(&key)
-                    .or_else(|| index.resources.get(key.1))
-                    .copied()
-                    .flatten()
-                {
+                let path = Path::new(&source.path);
+                let name = edge.call_name.as_str();
+                let target = if edge.call_receiver == crate::resources::hcl::RECEIVER {
+                    index.hcl_targets.resolve(path, name)
+                } else {
+                    let file = index.file_ids[path];
+                    index
+                        .local_resources
+                        .get(&(file, name))
+                        .or_else(|| index.resources.get(name))
+                        .copied()
+                        .flatten()
+                };
+                if let Some(target) = target {
                     edge.to_id.clone_from(&target.id);
                     edge.resolution = "resource".into();
                     edge.confidence = 0.9;

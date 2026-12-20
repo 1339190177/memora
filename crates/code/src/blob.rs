@@ -44,6 +44,8 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("relations.rs"),
             include_str!("similarity.rs"),
             include_str!("resources.rs"),
+            include_str!("resources/hcl.rs"),
+            include_str!("resources/yaml_sections.rs"),
             include_str!("../../memory/src/domain.rs"),
         ] {
             h.update(src.as_bytes());
