@@ -327,6 +327,8 @@ python3 scripts/check_mcp.py
 
 安装 Playwright 1.57.0 和对应的 Chromium 后，可运行 `node scripts/check_workbench.cjs` 验证浏览器流程。CI 会将依赖安装在临时目录。
 
+Windows CI 会编译整个 workspace，并冒烟测试 release CLI。
+
 测试仅使用临时合成数据。最后一个脚本启动两个本地 MCP 进程，在它们保持连接时执行审核、替代与撤销。
 
 ## 许可证
