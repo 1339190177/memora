@@ -115,7 +115,7 @@ pub(super) struct Detail {
 pub(super) fn detail(name: &str) -> Option<Detail> {
     Some(match name {
         "checkpoint.show" => Detail {
-            fields: "file path change changes changed modified touch validation slice session 文件 改动 变更 变动 验证 会话",
+            fields: "file path change changes changed modified touch validation slice session 文件 路径 改动 变更 变动 验证 会话",
             excluded: &[
                 "commit",
                 "pr",

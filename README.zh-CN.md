@@ -163,6 +163,8 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 - 可多次传入 `--tool-group` 固定工具组。支持 `code`（需要 `--code`）、`memory`、`session`（可移交会话）、`graph`（领域知识图谱）。同名单项和组内工具自动去重。
 - `--compact-tools` 去掉重复的 Schema 版本声明，缩短发现说明。没有授权时，两种模式都要求提供 `query`，并隐藏委托参数 `call` 和 `arguments`。服务端仍会校验输入和授权。
 - 调用出错时提示可查询的相关工具。部分成功结果通过 `_meta["memora.dev/nextTools"]` 提供后续只读工具名，宿主决定是否展示。推荐不会加载或调用工具。
+- 任务缺少 ID 或句柄时，工具发现可以补入前置读取工具。`--tool-task-tokens N` 配合 `--tool-task` 限制额外预载量，按每份定义的 JSON 字节数除以四向上取整。预算过低可能漏掉前置工具。
+- 配置 `--tool-embedding-port` 后可加 `--tool-rrf` 对比倒数排名融合与默认加权评分。见[完整性与开销实测](eval/toolsearch/completeness.md)。
 - `--tool-feedback` 根据近期调用成败和连续重复搜索调整单页内有歧义的只读候选。计数和最近一次查询摘要只保留在当前连接。
 - `tool.search` 返回的完整定义附带中英文任务示例。普通和紧凑模式都会用示例在识别出的领域内排序。首轮列表保持不变。
 - 可选的 `--tool-embedding-port PORT` 将已启用的只读工具说明、示例和低置信度查询（含任务提示）发给可信的本机 Memora 嵌入服务（Qwen3-Embedding-0.6B-Q8_0，1024 维）。精确查询、目录浏览、动作明确或首屏包含写操作时跳过向量检索。服务出错时保留词项排序。需自行启动嵌入服务。

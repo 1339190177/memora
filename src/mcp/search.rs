@@ -578,6 +578,7 @@ impl<'a> Intent<'a> {
                     | "search"
             )
         ) || self.any(&["lookup", "列出"])
+            || (first == Some("fetch") && !self.any(&["shared", "remote", "origin", "handoff"]))
             || [
                 "查看", "查询", "读取", "列出", "查找", "搜索", "展示", "获取", "取出",
             ]
@@ -945,6 +946,7 @@ impl Index {
         if read_only
             && let Some(scope) = scope
             && (!intent.any(&["list", "列出", "列表"])
+                || intent.any(&["file", "path"])
                 || self
                     .paths
                     .iter()
@@ -1170,6 +1172,7 @@ mod tests {
             for row in [
                 include_str!("../../eval/toolsearch/completeness.tsv"),
                 include_str!("../../eval/toolsearch/completeness-blind.tsv"),
+                include_str!("../../eval/toolsearch/completeness-mixed.tsv"),
             ]
             .into_iter()
             .flat_map(|suite| suite.lines().skip(1))
