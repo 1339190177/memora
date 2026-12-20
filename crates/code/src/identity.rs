@@ -76,6 +76,7 @@ pub fn language(path: &str) -> &'static str {
         Some("clj" | "cljc") => "clojure",
         Some("cljs") => "clojurescript",
         Some("r") => "r",
+        Some("m") => "objc",
         Some("kt" | "kts") => "kotlin",
         Some("c" | "h") => "c",
         Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp") => "cpp",
