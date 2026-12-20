@@ -105,11 +105,16 @@ struct GoInterface {
 /// Persist relation sites from either graph builder. Awaited calls retain the
 /// same type evidence as ordinary calls for the shared call resolver.
 pub(crate) fn insert_sites(db: &Connection, id: i64, symbol: &crate::parse::Symbol) -> Result<()> {
+    // Relations currently share one row for identical names and receivers on
+    // a line. Discard conflicting type evidence from different lexical scopes.
     let mut insert = db.prepare_cached(
         "INSERT INTO code_rel(src,kind,name,receiver,line,inference,inferred_type,returned)
          VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(src,kind,name,receiver,line) DO UPDATE SET
-             returned=1,inference=excluded.inference,inferred_type=excluded.inferred_type
-         WHERE excluded.returned AND NOT code_rel.returned",
+             returned=excluded.returned,inference=excluded.inference,
+             inferred_type=CASE WHEN excluded.returned THEN excluded.inferred_type END
+         WHERE (excluded.returned AND NOT code_rel.returned)
+            OR (excluded.kind IN ('READS_FIELD','WRITES_FIELD','ACCESSES')
+                AND code_rel.inferred_type IS NOT excluded.inferred_type)",
     )?;
     for (kind, sites) in crate::parse::relation_sites(symbol) {
         for site in sites {
@@ -128,7 +133,41 @@ pub(crate) fn insert_sites(db: &Connection, id: i64, symbol: &crate::parse::Symb
     Ok(())
 }
 
-pub fn link(db: &Connection, project: &str) -> Result<()> {
+fn go_field_target(
+    go: &crate::go::Packages,
+    definitions: &HashMap<(u8, String), Vec<Def>>,
+    file: i64,
+    path: &Path,
+    owner: &str,
+    name: &str,
+) -> Option<i64> {
+    let (owner, in_scope) = go.field_scope(file, path, owner, name)?;
+    let family = Family::Go.id();
+    let mut owners = definitions
+        .get(&(family, owner.to_owned()))?
+        .iter()
+        .filter(|def| {
+            def.qualified == owner
+                && in_scope(def.file)
+                && matches!(def.kind.as_str(), "type" | "alias" | "interface")
+        });
+    let declaration = owners.next()?;
+    if owners.next().is_some() {
+        return None;
+    }
+    let mut members = definitions
+        .get(&(family, name.to_owned()))?
+        .iter()
+        .filter(|def| {
+            def.file == declaration.file
+                && def.kind == "field"
+                && def.qualified.rsplit_once("::") == Some((owner, name))
+        });
+    let member = members.next()?;
+    members.next().is_none().then_some(member.id)
+}
+
+pub fn link(db: &Connection, project: &str, go: &crate::go::Packages) -> Result<()> {
     db.execute(
         "DELETE FROM code_rel WHERE kind='DATA_FLOWS' AND resolution='return_flow'
          AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
@@ -200,7 +239,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
     drop(rows);
 
     let mut edges = db.prepare(
-        "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver
+        "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver,r.inferred_type
          FROM code_rel r
          JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
@@ -239,6 +278,20 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         }
         let parsed_family = Family::of(Path::new(&path));
         let family = parsed_family.map(Family::id).unwrap_or(0);
+        if parsed_family == Some(Family::Go)
+            && matches!(kind.as_str(), "READS_FIELD" | "WRITES_FIELD" | "ACCESSES")
+        {
+            let target = row.get_ref(7)?.as_str_or_null()?.and_then(|owner| {
+                go_field_target(go, &definitions, file, Path::new(&path), owner, &name)
+            });
+            let (resolution, confidence) = if target.is_some() {
+                ("go_field", 0.95)
+            } else {
+                ("unresolved", 0.0)
+            };
+            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            continue;
+        }
         if let Some(family) =
             parsed_family.filter(|family| crate::lang::qualified::supports(*family))
             && matches!(

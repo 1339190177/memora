@@ -386,7 +386,7 @@ fn extract_with(
         if mode.relations() {
             boundaries::attach(src, &mut symbols, mode);
         }
-        let package = (mode == ExtractMode::Fast && family == Family::Go)
+        let package = (family == Family::Go)
             .then(|| lang::go::package_name(tree.root_node(), src))
             .flatten();
         return Ok(Extracted {

@@ -153,10 +153,19 @@ impl<'a> Index<'a> {
                     if *slot != target {
                         *slot = None;
                     }
-                    if item.local != "*" {
+                    let local = if item.original == crate::lang::go::IMPLICIT_IMPORT
+                        && path.ends_with(".go")
+                    {
+                        target
+                            .and_then(|target| packages[target as usize])
+                            .map_or(item.local.as_str(), |(_, name)| name)
+                    } else {
+                        &item.local
+                    };
+                    if local != "*" {
                         let slot = imports
                             .bindings
-                            .entry(&item.local)
+                            .entry(local)
                             .or_insert_with(|| bound.clone());
                         if *slot != bound {
                             *slot = None;

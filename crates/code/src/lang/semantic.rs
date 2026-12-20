@@ -476,7 +476,6 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
             Some(("property", "object"))
         }
         (Family::Python, "attribute") => Some(("attribute", "object")),
-        (Family::Go, "selector_expression") => Some(("field", "operand")),
         (Family::Java, "field_access") => Some(("field", "object")),
         (Family::Kotlin, "navigation_expression") => None,
         (Family::C | Family::Cpp, "field_expression") => Some(("field", "argument")),
@@ -517,16 +516,19 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
         return;
     };
     if let Some(site) = site(name, recv, at, 0) {
-        if symbols[index].accesses.len() < 256 {
-            symbols[index].accesses.insert(site.clone());
-        }
-        if write {
-            if symbols[index].writes.len() < 256 {
-                symbols[index].writes.insert(site);
-            }
-        } else if symbols[index].fields.len() < 256 {
-            symbols[index].fields.insert(site);
-        }
+        push_field_site(&mut symbols[index], site, !write, write);
+    }
+}
+
+pub(super) fn push_field_site(symbol: &mut Symbol, site: Site, read: bool, write: bool) {
+    if symbol.accesses.len() < 256 {
+        symbol.accesses.insert(site.clone());
+    }
+    if read && symbol.fields.len() < 256 {
+        symbol.fields.insert(site.clone());
+    }
+    if write && symbol.writes.len() < 256 {
+        symbol.writes.insert(site);
     }
 }
 
@@ -571,7 +573,7 @@ fn contains_node(root: Node, target: Node) -> bool {
         .any(|child| contains_node(child, target))
 }
 
-fn is_call_target(node: Node) -> bool {
+pub(super) fn is_call_target(node: Node) -> bool {
     let Some(parent) = node.parent() else {
         return false;
     };

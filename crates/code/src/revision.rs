@@ -534,6 +534,7 @@ impl RevisionGraph {
                 continue;
             };
             let file = file_ids[path];
+            crate::go::record_package(db, file, unit.package.as_deref())?;
             db.execute_batch(
                 "CREATE TABLE IF NOT EXISTS code_impl(
                     file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
@@ -611,7 +612,6 @@ impl RevisionGraph {
             paths.collect(manifest, src);
         }
         graph::link(db, project, &paths)?;
-        crate::relations::link(db, project)?;
         let mut derived = db.prepare(
             "SELECT s.stable_id,s.name,t.stable_id,c.receiver,c.resolution,c.confidence,c.kind,c.line
              FROM code_rel c

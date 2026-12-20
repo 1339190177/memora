@@ -282,6 +282,8 @@ pub(super) struct ParsedFile {
     pub imports: Vec<crate::imports::Import>,
     #[serde(default)]
     pub impls: Vec<parse::TraitImpl>,
+    #[serde(default)]
+    pub package: Option<String>,
 }
 
 pub(super) fn text_file(path: &Path) -> bool {
@@ -327,15 +329,17 @@ impl TrackedTree {
                 timer.lap("file.blob_hit", 1);
                 return Ok(Change::Cached(id));
             }
-            let (symbols, imports, impls) = parse::extract_path(Path::new(path), &src)?;
+            let parsed =
+                parse::extract_path_with(Path::new(path), &src, parse::ExtractMode::Index)?;
             timer.lap("file.parse", 1);
             Ok(Change::Updated(
                 key,
                 ParsedFile {
                     digest,
-                    symbols,
-                    imports,
-                    impls,
+                    symbols: parsed.symbols,
+                    imports: parsed.imports,
+                    impls: parsed.impls,
+                    package: parsed.package,
                 },
             ))
         };
