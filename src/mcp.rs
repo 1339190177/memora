@@ -2201,7 +2201,7 @@ pub struct ToolOptions {
     /// Preload up to three tools using a short non-sensitive task hint (1..256 bytes).
     #[cfg_attr(feature = "mcp-cli", arg(long = "tool-task", value_name = "HINT"))]
     pub task: Option<String>,
-    /// Reduce schema overhead and omit delegated inputs when no reads are granted.
+    /// Reduce schema overhead and shorten discovery help.
     #[cfg_attr(feature = "mcp-cli", arg(long))]
     pub compact_tools: bool,
     /// Use call outcomes and repeated searches to rank ambiguous reads in this connection.
@@ -2309,10 +2309,8 @@ async fn serve_async(
             })?;
         grants.insert(name, handler);
     }
-    if compact_tools {
-        for route in tool_router.map.values_mut() {
-            guidance::compact(&mut route.attr, !grants.is_empty());
-        }
+    for route in tool_router.map.values_mut() {
+        guidance::configure(&mut route.attr, compact_tools, !grants.is_empty());
     }
     let initial = if enable_code {
         ["code.search", "code.context", "code.read", "tool.search"]

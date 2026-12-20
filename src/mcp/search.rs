@@ -87,6 +87,14 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             "caller" => "callers",
             "callee" => "callees",
             "methods" => "method",
+            "inbound" => "incoming",
+            "outbound" => "outgoing",
+            "files" => "file",
+            "signatures" => "signature",
+            "cancelling" | "canceling" | "cancelled" | "canceled" | "abort" => "cancel",
+            "preparing" | "prep" => "prepare",
+            "generating" | "generated" => "generate",
+            "summarize" | "summarise" | "summaries" => "summary",
             "branches" => "branch",
             "evolved" | "evolution" => "evolve",
             "declared" | "declare" | "declarations" => "declaration",
@@ -97,6 +105,8 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             "relationships" | "relations" => "relationship",
             "logging" | "logged" => "log",
             "drifted" => "drift",
+            "consumed" | "consuming" => "consume",
+            "enumerate" => "list",
             "contains" | "containing" => "contain",
             "definitions" | "defined" => "definition",
             _ => w,
@@ -156,7 +166,7 @@ fn family(namespace: &str) -> &'static str {
 fn aliases(name: &str) -> &'static str {
     match name {
         "code.search" => "搜索 查找 片段 实现",
-        "code.context" => "navigation locate 导航 定位 文件 签名 句柄",
+        "code.context" => "navigation locate signature 导航 定位 文件 签名 句柄",
         "code.read" => "handle offset 读取 句柄 分页",
         "code.def" => "definition symbol declaration 定义 声明",
         "code.explain" => "callers callees 解释 干嘛 谁在调 调用了 谁调用 调用方 被调用方 调用链",
@@ -164,9 +174,9 @@ fn aliases(name: &str) -> &'static str {
             "incoming outgoing dependencies imports adjacent hop 一跳 相邻 入向 出向 入边 出边 邻居 依赖 关系"
         }
         "code.impact" => "blast radius affected downstream break 牵连 受影响 影响 波及 范围",
-        "code.commit" => "parent 单次提交 父提交",
+        "code.commit" => "parent 单次提交 父提交 父级",
         "code.diff" => "compare branches refs tags 比较 分支 差异 对比",
-        "code.snapshot" => "complete 导出 全图 快照",
+        "code.snapshot" => "complete whole 完整图 导出 全图 快照",
         "code.symbols" => "导出 符号",
         "code.edges" => "导出 关系 边",
         "code.health" => "coverage index unresolved 健康 覆盖率 未解析 索引",
@@ -179,18 +189,18 @@ fn aliases(name: &str) -> &'static str {
         }
         "memory.verify" => "integrity tampered tampering 篡改 校验 验证 完整性 哈希 证据",
         "memory.explain" => {
-            "provenance agent contribute author participants 谁写 作者 参与 解释 来源 来自 助手 贡献"
+            "provenance agent contribute author participants 谁写 编写者 作者 参与 解释 来源 来自 助手 贡献"
         }
         "memory.store" => "create save 新增 保存 提议 记住",
         "memory.update" => "edit revise typo correct 错别字 错字 纠正 修改 更新 正文 保留",
-        "memory.supersede" => "replace 替换 取代 替代 作废",
+        "memory.supersede" => "replace 换成 替换 取代 替代 作废",
         "memory.anchored" => "locus reverse lookup 位点 锚定 反向",
         "knowledge.build" => "构建 提取 建图",
         "knowledge.query" => {
             "search pending candidate concept awaiting 概念 未审 没审 术语 查询 节点 候选 待审"
         }
         "knowledge.inspect" => {
-            "provenance audit origin originated distilled derived extracted 提炼 出处 来源 审核 溯源 详情"
+            "provenance audit origin originated distilled derived extracted 提炼 出处 来源 审核 审核记录 溯源 详情"
         }
         "knowledge.expand" => "adjacent surrounding direct 周围 相邻 展开 扩展 关系",
         "knowledge.recall" => "grounding 召回 上下文 路径 缺口",
@@ -199,13 +209,13 @@ fn aliases(name: &str) -> &'static str {
         "checkpoint.for_commit" => "sha hash revision 提交 版本号 哈希 关联",
         "checkpoint.for_pr" => "pull request 拉取请求 合并请求 关联",
         "checkpoint.for_symbol" => "symbol stable_id 符号 关联",
-        "graph.backfill" => "rebuild project sync 重建 投影 回填",
+        "graph.backfill" => "rebuild project sync refill 重建 投影 回填",
         "graph.traverse" => "walk hop neighbors 遍历 多跳 邻居",
         "graph.anchored" => "locus reverse lookup 位点 锚定 反向",
         "checkpoint.record" => "create log 记录 新建",
         "checkpoint.correlate" => "correlation 匹配 关联",
         "checkpoint.export" => "packet 导出 证据包",
-        "handoff.prepare" => "create 准备 冻结",
+        "handoff.prepare" => "create freeze 准备 冻结",
         "handoff.get" => "status version stage progress 进展 哪一步 状态 版本 详情 查询",
         "handoff.list" => "列出 列表",
         "handoff.context" => "cursor 上下文 章节 分页 翻页 游标 读取",
@@ -213,10 +223,10 @@ fn aliases(name: &str) -> &'static str {
         "handoff.cancel" => "取消 撤销",
         "handoff.reject" => "decline 拒绝",
         "handoff.refresh" => "刷新 重建",
-        "handoff.complete" => "finish 完成 结果 关闭",
+        "handoff.complete" => "finish close 完成 结果 关闭 关掉",
         "handoff.renew" => "extend alive prolong 续一下 续期 租期 续租 延长 租约",
         "handoff.recover" => "expired 过期 失效 恢复 回收 租约",
-        "session_handoff.create" => "创建 生成 摘要 待办",
+        "session_handoff.create" => "generate summary todo todos 创建 生成 摘要 待办",
         "session_handoff.list" => "列出 列表",
         "session_handoff.get" => "idempotency key show read lookup 读取 查看 幂等键 详情 调出",
         "session_handoff.accept" => "successor 接受 接手",
@@ -247,6 +257,38 @@ fn terminal_step(query: &str) -> &str {
         .filter(|tail| !tail.is_empty())
         .min_by_key(|tail| tail.len())
         .unwrap_or(query)
+}
+
+// Numeric MCP arguments often touch Chinese prose with no whitespace.
+// Keep the surrounding text only at a known argument boundary. For opaque
+// values keep the old whitespace boundary, even if they start with digits.
+fn without_assignments(query: &str) -> String {
+    let mut parts = Vec::new();
+    for token in query.split_whitespace() {
+        let Some((left, right)) = token.split_once('=') else {
+            parts.push(token);
+            continue;
+        };
+        let prefix = left.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if prefix.len() == left.len() {
+            continue;
+        }
+        if !prefix.is_empty() && !prefix.is_ascii() {
+            parts.push(prefix);
+        }
+        let key = &left[prefix.len()..];
+        if !matches!(key, "expected_version" | "limit" | "offset" | "number") {
+            continue;
+        }
+        let suffix = right.trim_start_matches(|c: char| c.is_ascii_digit());
+        if suffix.len() < right.len()
+            && suffix.starts_with(|c: char| !c.is_ascii())
+            && !suffix.contains('=')
+        {
+            parts.push(suffix);
+        }
+    }
+    parts.join(" ")
 }
 
 struct Intent<'a> {
@@ -290,6 +332,30 @@ impl<'a> Intent<'a> {
         }
         if terms.contains("会话") && query.contains("留给") {
             terms.insert("交接");
+        }
+        // Some clients ask for the artifact without naming its namespace.
+        // Require paired cues so a bare "graph" or "import" stays ambiguous.
+        if terms.contains("signature") && (terms.contains("file") || terms.contains("handle")) {
+            terms.insert("code");
+            terms.insert("locate");
+        }
+        if terms.contains("邻居") && terms.contains("导入") {
+            terms.insert("imports");
+        }
+        if terms.contains("ndjson") && (terms.contains("graph") || query.contains('图')) {
+            terms.insert("code");
+        }
+        if terms.contains("calls") && (terms.contains("who") || terms.contains("what")) {
+            terms.insert("callers");
+        }
+        if terms.contains("checkpoint") && terms.contains("recent") {
+            terms.insert("list");
+        }
+        if terms.contains("commit") && terms.contains("parent")
+            || query.contains("父级") && query.contains("提交")
+        {
+            terms.insert("code");
+            terms.insert("parent");
         }
         if terms.contains("work") && terms.contains("item") {
             terms.insert("workitem");
@@ -371,7 +437,10 @@ impl<'a> Intent<'a> {
             let local = self.any(&["checkpoint", "检查点"]);
             let mutation = self.any(&["merge", "close"])
                 || action.contains("合一下")
-                || action.replace("合并请求", "").contains("合并");
+                || action
+                    .replace("合并请求", "")
+                    .replace("已合并", "")
+                    .contains("合并");
             let create = self.any(&["open", "create"])
                 || (self.any(&["new"]) && action.contains("spin up"))
                 || (self.any(&["pr"]) && ["提个", "提一个"].iter().any(|w| action.contains(w)))
@@ -384,8 +453,9 @@ impl<'a> Intent<'a> {
         }
         self.any(&[
             "approve", "revoke", "delete", "erase", "remove", "scan", "push", "deploy", "rename",
-            "send", "upload",
-        ]) || (self.any(&["email"]) && self.any(&["remind", "shoot", "compose"]))
+            "send", "upload", "wipe", "purge",
+        ]) || (self.any(&["browser"]) && self.any(&["open", "download"]))
+            || (self.any(&["email"]) && self.any(&["remind", "shoot", "compose"]))
             || (self.any(&["ftp"]) && (action.contains("丢") || action.contains("传到")))
             || (self.any(&["sync", "synchronize"]) && self.any(&["remote", "cloud", "drive"]))
             || (self.any(&["slack", "teams"]) && action.contains("转到"))
@@ -533,17 +603,23 @@ impl Index {
             };
         }
         // Omit argument values and trailing exclusions before interpreting intent.
-        let clean = query
-            .split_whitespace()
-            .filter(|s| !s.contains('='))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let clean = without_assignments(query);
         let query = [" do not ", " don't ", "，不要", "，别", "，无需"]
             .iter()
             .filter_map(|sep| clean.split_once(sep).map(|(head, _)| head))
             .min_by_key(|head| head.len())
             .unwrap_or(&clean);
         let step = terminal_step(query);
+        // Returning a handle describes the output of navigation. Reading
+        // from an existing handle remains a separate operation.
+        let step = if step != query
+            && (step.starts_with("return ") || step.starts_with("返回"))
+            && (step.contains("handle") || step.contains("句柄"))
+        {
+            query
+        } else {
+            step
+        };
         for part in step.split_whitespace() {
             let name = part.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
             if let Some((ns, _)) = name.split_once('.')
@@ -628,6 +704,8 @@ impl Index {
                 "检查点",
             ];
             OBJECTS.contains(w)
+                || (matches!(scope, Some("handoff." | "session_handoff."))
+                    && matches!(*w, "record" | "records" | "记录"))
         });
         // As in Worker ToolSearch, prefer operation matches over incidental
         // mentions in prose. A preceding step still provides object context.
@@ -769,6 +847,51 @@ mod tests {
     }
 
     #[test]
+    fn inline_arguments_preserve_adjacent_intent() {
+        let index = index(true);
+        for (query, target) in [
+            ("按expected_version=12取消工作项交接", "handoff.cancel"),
+            ("用limit=10列出记忆", "memory.list"),
+            ("查看工作项状态handoff_id=delete", "handoff.get"),
+            ("read source by handle offset=32", "code.read"),
+        ] {
+            assert_eq!(index.search(query).names.first(), Some(&target), "{query}");
+        }
+        assert!(index.search("id=42 expected_version=3").names.is_empty());
+        assert_eq!(
+            without_assignments("list memories topic=42删除"),
+            "list memories"
+        );
+        assert_eq!(
+            without_assignments("按limit=8查找 topic=memory.store"),
+            "按 查找"
+        );
+    }
+
+    #[test]
+    fn inspect_ambiguous_handoffs_and_keep_explicit_actions() {
+        let idx = index(true);
+        for (query, target) in [
+            ("会话交接记录", "session_handoff.get"),
+            ("session handoff records", "session_handoff.get"),
+            ("工作项交接记录", "handoff.get"),
+            ("查看会话交接记录", "session_handoff.get"),
+            ("生成会话交接摘要", "session_handoff.create"),
+            ("cancel a session handover", "session_handoff.cancel"),
+            (
+                "locate files and signatures then return the handle",
+                "code.context",
+            ),
+            (
+                "locate relevant files then read source by handle",
+                "code.read",
+            ),
+        ] {
+            assert_eq!(idx.search(query).names.first(), Some(&target), "{query}");
+        }
+    }
+
+    #[test]
     fn symbol_names_do_not_override_the_requested_operation() {
         let enabled = index(true);
         for (query, expected) in [
@@ -803,6 +926,8 @@ mod tests {
         for (query, expected) in [
             ("create a checkpoint for PR 4", "checkpoint.record"),
             ("查找合并请求关联的检查点", "checkpoint.for_pr"),
+            ("查找已合并 PR 的检查点", "checkpoint.for_pr"),
+            ("inbound CALLS for a symbol", "code.neighbors"),
             ("list memories topic=delete", "memory.list"),
             ("accept work item then renew the lease", "handoff.renew"),
             (
@@ -869,6 +994,37 @@ mod tests {
                 assert!(names.is_empty(), "{line}: {names:?}");
             } else {
                 assert_eq!(names.first(), Some(&target), "{line}: {names:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn paraphrased_actions_stay_on_the_first_page() {
+        let default = index(false);
+        let code = index(true);
+        for suite in [
+            include_str!("../../eval/toolsearch/transfer.tsv"),
+            include_str!("../../eval/toolsearch/fresh.tsv"),
+            include_str!("../../eval/toolsearch/conversation.tsv"),
+            include_str!("../../eval/toolsearch/generalization.tsv"),
+            include_str!("../../eval/toolsearch/reworded.tsv"),
+            include_str!("../../eval/toolsearch/unfamiliar.tsv"),
+        ] {
+            for row in suite.lines().skip(1) {
+                let mut fields = row.splitn(3, '\t');
+                let index = if fields.next() == Some("code") {
+                    &code
+                } else {
+                    &default
+                };
+                let target = fields.next().unwrap();
+                if target != "-" {
+                    let names = index.search(fields.next().unwrap()).names;
+                    assert!(
+                        names.iter().take(SHORTLIST).any(|&n| n == target),
+                        "{row}: {names:?}"
+                    );
+                }
             }
         }
     }

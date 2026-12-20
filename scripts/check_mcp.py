@@ -149,9 +149,12 @@ def run(binary, root, server=None):
         assert find("Which agents contributed to memory 31?")[0] == "memory.explain"
         assert find("记忆证据有没有被篡改？")[0] == "memory.verify"
         assert "checkpoint.show" in find("checkpoint.")
+        assert find("按expected_version=12取消工作项交接")[0] == "handoff.cancel"
+        assert find("会话交接记录")[0] == "session_handoff.get"
         assert not requests
         assert find("find")[0] == lexical["find"][1]
-        assert find("show memory") == lexical["show memory"]
+        assert find("show memory topic=42删除") == lexical["show memory"]
+        assert requests[-1] == ["show memory"]
         assert len(requests) == 3
         embedded = [text.split(" ", 1)[0] for text in requests[0]]
         assert len(embedded) == len(set(embedded))
@@ -208,13 +211,20 @@ def run(binary, root, server=None):
         expected = core | {"tool.search"} | set(pins)
         assert [t["name"] for t in initial] == sorted(expected)
 
+        schemas = {t["name"]: t["inputSchema"] for t in initial}
+        discovery = schemas["tool.search"]
+        if grants:
+            assert discovery["properties"]["arguments"]["type"] == "object"
+            assert discovery["properties"]["call"]["type"] == "string"
+            assert not discovery.get("required")
+        else:
+            assert discovery["required"] == ["query"]
+            assert set(discovery["properties"]) == {"query", "offset"}
         if code:
-            schemas = {t["name"]: t["inputSchema"] for t in initial}
             for name, field, kind in (("code.search", "limit", "integer"),
                                       ("code.context", "supplement", "boolean"),
                                       ("code.context", "inspect", "array"),
-                                      ("code.read", "offset", "integer"),
-                                      ("tool.search", "arguments", "object")):
+                                      ("code.read", "offset", "integer")):
                 assert schemas[name]["properties"][field]["type"] == kind
                 assert field not in schemas[name].get("required", [])
 
