@@ -23,7 +23,7 @@ mod related;
 mod routing;
 mod source;
 mod substring;
-use super::{CodeIndex, digest, read};
+use super::{CodeIndex, digest, read, tree::visibility::Visibility};
 use anyhow::{Result, ensure};
 pub use dispatch::Dispatch;
 use expand::Intent;
@@ -790,9 +790,12 @@ impl CodeIndex<'_> {
                 .db
                 .query_row("PRAGMA main.mmap_size=536870912", [], |_| Ok(()));
         }
+        // MCP requests semantic search even on lexical-only indexes. Only
+        // automatic vector routing may visit modules across the whole tree.
+        let automatic = semantic && self.automatic()?;
         // Git visibility and lexical scoring are independent. The database
         // stays on this thread. Do not open a source file or follow an alias
-        // until Git has supplied a fresh allowlist for this request.
+        // until the current tracked set and Git ignore rules allow its path.
         let mut scores = Scores::new();
         let project = self.project;
         let (paths, q, precise) = std::thread::scope(|scope| -> Result<_> {
@@ -800,7 +803,7 @@ impl CodeIndex<'_> {
                 .name("memora-code-visibility".into())
                 .spawn_scoped(scope, move || {
                     let mut timer = crate::IndexTimer::start();
-                    let paths = visible(project)?;
+                    let paths = Visibility::search(Path::new(project), automatic)?;
                     timer.lap("search.visible", paths.len());
                     Ok::<_, anyhow::Error>(paths)
                 });
@@ -852,12 +855,12 @@ impl CodeIndex<'_> {
                 Ok(worker) => worker
                     .join()
                     .map_err(|_| anyhow::anyhow!("Git visibility check stopped"))??,
-                Err(_) => visible(project)?,
+                Err(_) => Visibility::search(Path::new(project), automatic)?,
             };
             timer.lap("search.visibility_wait", paths.len());
             Ok((paths, q, precise))
         })?;
-        let mut verified = Verified::new(paths);
+        let mut verified = Verified::from_visibility(paths);
         timer.lap("search.allowlist", verified.allowed.len());
         if let Some(first) = original {
             // A ticket crosses HTTP requests. Re-read the original evidence
@@ -917,7 +920,6 @@ impl CodeIndex<'_> {
         } else {
             Goal::default()
         };
-        let automatic = semantic && self.automatic()?;
         #[cfg(feature = "local-model")]
         let (vector, confidence, offline) = if semantic {
             match self.semantic(task, &goal, &mut scores, automatic, pending) {
@@ -951,7 +953,7 @@ impl CodeIndex<'_> {
             && !self.modules
             && let Some(q) = vector.as_ref()
         {
-            self.diversify_by_module(q, &mut dense, &verified)?;
+            self.diversify_by_module(q, &mut dense, &mut verified)?;
         }
         let ranks = dense
             .into_iter()
@@ -1337,14 +1339,17 @@ fn visible_sources(project: &str, manifests: bool) -> Result<Vec<String>> {
 }
 
 struct Verified {
-    allowed: std::collections::HashSet<String>,
+    allowed: Visibility,
     checked: HashMap<String, Option<String>>,
 }
 
 impl Verified {
     fn new(paths: Vec<String>) -> Self {
+        Self::from_visibility(Visibility::checked(paths))
+    }
+    fn from_visibility(allowed: Visibility) -> Self {
         Self {
-            allowed: paths.into_iter().collect(),
+            allowed,
             checked: HashMap::new(),
         }
     }
@@ -1353,7 +1358,7 @@ impl Verified {
 // Check the working tree once per file. Stale rows must not supply coordinates,
 // previews or incoming calls. The index itself is refreshed explicitly.
 fn verify(cache: &mut Verified, root: &Path, path: &str, hash: String) -> Result<bool> {
-    if !cache.allowed.contains(path) {
+    if !cache.allowed.contains(path)? {
         return Ok(false);
     }
     if let Some(src) = cache.checked.get(path) {
@@ -1368,7 +1373,7 @@ fn verified_source(
     path: &str,
     hash: String,
 ) -> Result<Option<String>> {
-    if !cache.allowed.contains(path) {
+    if !cache.allowed.contains(path)? {
         return Ok(None);
     }
     let mut timer = crate::IndexTimer::start();

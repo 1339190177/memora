@@ -1,5 +1,6 @@
 //! A cheap change detector for an open Git project. Metadata only wakes the
 //! indexer. Reuse only previously checked digests during a continuous watch.
+pub(super) mod visibility;
 use crate::{RevisionPathRules, parse};
 use anyhow::{Context, Result, ensure};
 use std::{

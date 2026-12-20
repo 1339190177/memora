@@ -70,20 +70,25 @@ impl CodeIndex<'_> {
         };
         // Accept exactly one implementation and one declaration. In particular,
         // a .js plus a .tsx without a declaration is not a pair.
-        if !verified.allowed.contains(&paths[0])
-            || paths[1..]
-                .iter()
-                .filter(|p| verified.allowed.contains(*p))
-                .count()
-                != 1
-        {
+        if !verified.allowed.contains(&paths[0])? {
             return Ok(());
         }
-        let Some(other) = paths
-            .iter()
-            .find(|p| **p != path && verified.allowed.contains(*p))
-        else {
+        let mut implementation = None;
+        for candidate in &paths[1..] {
+            if verified.allowed.contains(candidate)? {
+                if implementation.is_some() {
+                    return Ok(());
+                }
+                implementation = Some(candidate);
+            }
+        }
+        let Some(implementation) = implementation else {
             return Ok(());
+        };
+        let other = if paths[0] == path {
+            implementation
+        } else {
+            &paths[0]
         };
         let mut stmt = self.db.prepare_cached(
             "SELECT f.id,f.digest,s.id FROM code_file f JOIN code_symbol s ON s.file=f.id

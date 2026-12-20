@@ -74,8 +74,13 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+const DEFINITION_LIMIT: usize = 150;
+const PASSAGE_LIMIT: usize = 600;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Lookup {
+    /// A single project with direct rowids. Verify every slot after LIMIT.
+    Single,
     /// Current project owns every definition and passage document.
     Local,
     /// Shared documents, filtered by the denormalized project column.
@@ -87,6 +92,7 @@ pub(super) enum Lookup {
 impl Lookup {
     pub(super) fn label(self) -> &'static str {
         match self {
+            Self::Single => "single",
             Self::Local => "local",
             Self::Scoped => "scoped",
             Self::Mapped => "mapped",
@@ -151,7 +157,20 @@ impl CodeIndex<'_> {
     // on the mapped or scoped path.
     pub(super) fn document_lookup(&self) -> Result<Lookup> {
         if self.owns_documents()? {
-            Ok(Lookup::Local)
+            // Two endpoint seeks on UNIQUE(project,path). Do not push LIMIT
+            // through a project filter in a shared database.
+            let single = self
+                .db
+                .prepare_cached(
+                    "SELECT (SELECT min(project) FROM code_file) IS ?1
+                    AND (SELECT max(project) FROM code_file) IS ?1",
+                )?
+                .query_row([self.project], |r| r.get::<_, bool>(0))?;
+            Ok(if single {
+                Lookup::Single
+            } else {
+                Lookup::Local
+            })
         } else if self.has_column("code_symbol", "project")?
             && self.has_column("code_chunk", "project")?
         {
@@ -161,54 +180,75 @@ impl CodeIndex<'_> {
         }
     }
 
+    // Score in the FTS cursor before fetching business rows. LEFT JOIN
+    // preserves holes (orphans or a changed project set) so the caller can
+    // retry with filtering before LIMIT. Break ties by direct document id.
     pub(super) fn definition_sql(&self, lookup: Lookup) -> &'static str {
         match lookup {
+            Lookup::Single => {
+                "WITH top AS MATERIALIZED (
+                    SELECT rowid AS id,bm25(code_terms,8,3,1) AS score
+                    FROM code_terms WHERE code_terms MATCH ?2 ORDER BY score,id LIMIT ?3
+                 )
+                 SELECT CASE WHEN f.id IS NOT NULL THEN s.id END FROM top t
+                 LEFT JOIN code_symbol s ON s.id=t.id
+                 LEFT JOIN code_file f ON f.id=s.file AND f.project=?1 ORDER BY t.score,t.id"
+            }
             Lookup::Local => {
                 "SELECT s.id FROM code_terms CROSS JOIN code_symbol s ON s.id=+code_terms.rowid
                  CROSS JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
-                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150"
+                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT ?3"
             }
             Lookup::Scoped => {
                 "SELECT s.id FROM code_terms CROSS JOIN code_symbol s
                  ON s.project=? AND coalesce(s.fts,s.id)=+code_terms.rowid
                  WHERE code_terms MATCH ?
-                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150"
+                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT ?3"
             }
             Lookup::Mapped => {
                 "SELECT s.id FROM code_terms CROSS JOIN code_symbol s ON coalesce(s.fts,s.id)=+code_terms.rowid
                  CROSS JOIN code_file f ON f.id=s.file WHERE f.project=? AND code_terms MATCH ?
-                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT 150"
+                 ORDER BY bm25(code_terms,8,3,1),s.id LIMIT ?3"
             }
         }
     }
 
     pub(super) fn passage_sql(&self, lookup: Lookup) -> &'static str {
         match lookup {
+            Lookup::Single => {
+                "WITH top AS MATERIALIZED (
+                    SELECT rowid AS id,bm25(code_passages,8,3,1) AS score
+                    FROM code_passages WHERE code_passages MATCH ?2 ORDER BY score,id LIMIT ?3
+                 )
+                 SELECT CASE WHEN f.id IS NOT NULL THEN s.id END,c.id,CASE WHEN ?4 THEN c.body END FROM top t
+                 LEFT JOIN code_chunk c ON c.id=t.id LEFT JOIN code_symbol s ON s.id=c.symbol
+                 LEFT JOIN code_file f ON f.id=s.file AND f.project=?1 ORDER BY t.score,t.id"
+            }
             Lookup::Local => {
-                "SELECT s.id,c.id,c.body FROM code_passages CROSS JOIN code_chunk c ON c.id=+code_passages.rowid
+                "SELECT s.id,c.id,CASE WHEN ?4 THEN c.body END FROM code_passages CROSS JOIN code_chunk c ON c.id=+code_passages.rowid
                  CROSS JOIN code_symbol s ON s.id=c.symbol CROSS JOIN code_file f ON f.id=s.file
-                 WHERE f.project=? AND code_passages MATCH ?
-                 ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600"
+                 WHERE f.project=?1 AND code_passages MATCH ?2
+                 ORDER BY bm25(code_passages,8,3,1),c.id LIMIT ?3"
             }
             Lookup::Scoped => {
-                "SELECT s.id,c.id,c.body FROM code_passages CROSS JOIN code_chunk c
-                 ON c.project=? AND coalesce(c.fts,c.id)=+code_passages.rowid
+                "SELECT s.id,c.id,CASE WHEN ?4 THEN c.body END FROM code_passages CROSS JOIN code_chunk c
+                 ON c.project=?1 AND coalesce(c.fts,c.id)=+code_passages.rowid
                  CROSS JOIN code_symbol s ON s.id=c.symbol
-                 WHERE code_passages MATCH ?
-                 ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600"
+                 WHERE code_passages MATCH ?2
+                 ORDER BY bm25(code_passages,8,3,1),c.id LIMIT ?3"
             }
             Lookup::Mapped => {
-                "SELECT s.id,c.id,c.body FROM code_passages CROSS JOIN code_chunk c ON coalesce(c.fts,c.id)=+code_passages.rowid
+                "SELECT s.id,c.id,CASE WHEN ?4 THEN c.body END FROM code_passages CROSS JOIN code_chunk c ON coalesce(c.fts,c.id)=+code_passages.rowid
                  CROSS JOIN code_symbol s ON s.id=c.symbol CROSS JOIN code_file f ON f.id=s.file
-                 WHERE f.project=? AND code_passages MATCH ?
-                 ORDER BY bm25(code_passages,8,3,1),c.id LIMIT 600"
+                 WHERE f.project=?1 AND code_passages MATCH ?2
+                 ORDER BY bm25(code_passages,8,3,1),c.id LIMIT ?3"
             }
         }
     }
 
     pub(super) fn name_sql(&self, lookup: Lookup) -> &'static str {
         match lookup {
-            Lookup::Local => {
+            Lookup::Single | Lookup::Local => {
                 "SELECT s.id,s.name FROM code_names3 g CROSS JOIN code_symbol s ON s.id=+g.rowid
                  CROSS JOIN code_file f ON f.id=s.file
                  WHERE code_names3 MATCH ?1 AND instr(lower(s.qualified),lower(?2))>0
@@ -279,7 +319,7 @@ impl CodeIndex<'_> {
         #[cfg(feature = "lexical-bench")]
         if let Some(engine) = self.lexical_bench {
             let mut timer = crate::IndexTimer::start();
-            let ids = engine.rank(false, query, 150)?;
+            let ids = engine.rank(false, query, DEFINITION_LIMIT)?;
             timer.lap("lexical.definition", ids.len());
             let mut stmt = self.db.prepare_cached(
                 "SELECT s.id FROM json_each(?1) j CROSS JOIN code_symbol s ON s.id=j.value
@@ -295,9 +335,15 @@ impl CodeIndex<'_> {
             return Ok(checked);
         }
         let mut stmt = self.db.prepare_cached(self.definition_sql(lookup))?;
-        Ok(stmt
-            .query_map(params![self.project, query], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+        let mut rows = stmt.query(params![self.project, query, DEFINITION_LIMIT as i64])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            if lookup == Lookup::Single && row.get_ref(0)? == rusqlite::types::ValueRef::Null {
+                return self.definition_ids(Lookup::Local, query);
+            }
+            out.push(row.get(0)?);
+        }
+        Ok(out)
     }
 
     pub(super) fn passage_rows(
@@ -309,7 +355,7 @@ impl CodeIndex<'_> {
         #[cfg(feature = "lexical-bench")]
         if let Some(engine) = self.lexical_bench {
             let mut timer = crate::IndexTimer::start();
-            let ids = engine.rank(true, query, 600)?;
+            let ids = engine.rank(true, query, PASSAGE_LIMIT)?;
             timer.lap("lexical.passage", ids.len());
             let mut stmt = self.db.prepare_cached(
                 "SELECT c.symbol,c.id,CASE WHEN ?3 THEN c.body END
@@ -336,18 +382,18 @@ impl CodeIndex<'_> {
             timer.lap("sqlite.passages", rows.len());
             return Ok(rows);
         }
-        let sql = self.passage_sql(lookup);
-        let light;
-        let sql = if with_body {
-            sql
-        } else {
-            light = sql.replacen("c.id,c.body FROM", "c.id,NULL FROM", 1);
-            light.as_str()
-        };
-        let mut stmt = self.db.prepare_cached(sql)?;
-        let mut rows = stmt.query(params![self.project, query])?;
+        let mut stmt = self.db.prepare_cached(self.passage_sql(lookup))?;
+        let mut rows = stmt.query(params![
+            self.project,
+            query,
+            PASSAGE_LIMIT as i64,
+            with_body
+        ])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
+            if lookup == Lookup::Single && row.get_ref(0)? == rusqlite::types::ValueRef::Null {
+                return self.passage_rows(Lookup::Local, query, with_body);
+            }
             out.push(PassageRow {
                 symbol: row.get(0)?,
                 chunk: row.get(1)?,
@@ -404,7 +450,15 @@ mod tests {
             .filter(|id| (2..10).contains(&(id % 20)))
             .take(600)
             .collect::<Vec<i64>>();
-        for lookup in [Lookup::Local, Lookup::Scoped, Lookup::Mapped] {
+        assert_eq!(index.document_lookup()?, Lookup::Local);
+        // Forcing Single simulates a project being added between lookup and
+        // MATCH. Its top hit must not consume one of the caller's slots.
+        for lookup in [
+            Lookup::Local,
+            Lookup::Scoped,
+            Lookup::Mapped,
+            Lookup::Single,
+        ] {
             assert_eq!(index.definition_ids(lookup, &query)?, expected[..150]);
             for with_body in [false, true] {
                 let rows = index.passage_rows(lookup, &query, with_body)?;
@@ -414,6 +468,45 @@ mod tests {
                     assert_eq!(
                         row.body,
                         with_body.then(|| format!("common bucket{}", id % 20))
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn single_project_limit_preserves_ties_and_refills_orphan_slots() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        migrate(&db)?;
+        db.execute_batch(
+            "INSERT INTO code_file VALUES(1,'main','src.rs','a');
+             WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<610)
+             INSERT INTO code_symbol(id,file,project,name,qualified,kind,first_line,last_line,snippet,calls)
+             SELECT i,1,'main','item','item','function',i,i,'common','[]' FROM ids;
+             INSERT INTO code_chunk(id,project,symbol,first_line,last_line,body,prefix)
+             SELECT id,'main',id,first_line,last_line,snippet,'' FROM code_symbol;
+             INSERT INTO code_terms(rowid,symbol,path,body) SELECT id,name,'src',snippet FROM code_symbol;
+             INSERT INTO code_passages(rowid,symbol,path,body) SELECT id,name,'src',snippet FROM code_symbol;"
+        )?;
+        let index = CodeIndex::new(&db, "main");
+        assert_eq!(index.document_lookup()?, Lookup::Single);
+        for start in [1, 2] {
+            if start == 2 {
+                db.execute("DELETE FROM code_symbol WHERE id=1", [])?;
+            }
+            assert_eq!(
+                index.definition_ids(Lookup::Single, "common")?,
+                (start..start + 150).collect::<Vec<_>>()
+            );
+            for body in [false, true] {
+                let hits = index.passage_rows(Lookup::Single, "common", body)?;
+                assert_eq!(hits.len(), 600);
+                for (hit, id) in hits.iter().zip(start..) {
+                    assert_eq!(
+                        (hit.symbol, hit.chunk, hit.body.as_deref()),
+                        (id, id, body.then_some("common"))
                     );
                 }
             }
