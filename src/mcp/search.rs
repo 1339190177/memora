@@ -15,6 +15,7 @@ pub(super) struct Index {
     phrases: Vec<String>,
     hybrid: Option<super::hybrid::Hybrid>,
     example_terms: HashMap<String, Vec<usize>>,
+    parameters: HashMap<String, Vec<usize>>,
 }
 
 pub(super) const SHORTLIST: usize = 3;
@@ -167,7 +168,7 @@ fn aliases(name: &str) -> &'static str {
     match name {
         "code.search" => "搜索 查找 片段 实现",
         "code.context" => "navigation locate signature 导航 定位 文件 签名 句柄",
-        "code.read" => "handle offset 读取 句柄 分页",
+        "code.read" => "handle offset bytes 读取 句柄 分页 字节",
         "code.def" => "definition symbol declaration 定义 声明",
         "code.explain" => "callers callees 解释 干嘛 谁在调 调用了 谁调用 调用方 被调用方 调用链",
         "code.neighbors" => {
@@ -175,7 +176,7 @@ fn aliases(name: &str) -> &'static str {
         }
         "code.impact" => "blast radius affected downstream break 牵连 受影响 影响 波及 范围",
         "code.commit" => "parent 单次提交 父提交 父级",
-        "code.diff" => "compare branches refs tags 比较 分支 差异 对比",
+        "code.diff" => "compare branches refs tags 比较 分支 差异 对比 比对 标签",
         "code.snapshot" => "complete whole 完整图 导出 全图 快照",
         "code.symbols" => "导出 符号",
         "code.edges" => "导出 关系 边",
@@ -200,7 +201,7 @@ fn aliases(name: &str) -> &'static str {
             "search pending candidate concept awaiting 概念 未审 没审 术语 查询 节点 候选 待审"
         }
         "knowledge.inspect" => {
-            "provenance audit origin originated distilled derived extracted 提炼 出处 来源 审核 审核记录 溯源 详情"
+            "provenance audit origin originated distilled derived extracted 提炼 出处 来源 审核 审核记录 溯源 详情 审核轨迹"
         }
         "knowledge.expand" => "adjacent surrounding direct 周围 相邻 展开 扩展 关系",
         "knowledge.recall" => "grounding 召回 上下文 路径 缺口",
@@ -224,7 +225,7 @@ fn aliases(name: &str) -> &'static str {
         "handoff.reject" => "decline 拒绝",
         "handoff.refresh" => "刷新 重建",
         "handoff.complete" => "finish close 完成 结果 关闭 关掉",
-        "handoff.renew" => "extend alive prolong 续一下 续期 租期 续租 延长 租约",
+        "handoff.renew" => "extend alive prolong 续一下 续期 租期 续租 延长 租约 续延",
         "handoff.recover" => "expired 过期 失效 恢复 回收 租约",
         "session_handoff.create" => "generate summary todo todos 创建 生成 摘要 待办",
         "session_handoff.list" => "列出 列表",
@@ -246,6 +247,14 @@ fn aliases(name: &str) -> &'static str {
 
 // Only explicit sequencing separates steps. Conjunctions like "callers and
 // callees" describe a single operation. Retain earlier objects as a fallback.
+fn before_exclusions(clean: &str) -> &str {
+    [" do not ", " don't ", "，不要", "，别", "，无需"]
+        .iter()
+        .filter_map(|sep| clean.split_once(sep).map(|(head, _)| head))
+        .min_by_key(|head| head.len())
+        .unwrap_or(clean)
+}
+
 fn terminal_step(query: &str) -> &str {
     [" then ", " now ", "然后", "接着", "之后再", "后再"]
         .iter()
@@ -355,6 +364,22 @@ impl<'a> Intent<'a> {
         }
         if terms.contains("checkpoint") && terms.contains("recent") {
             terms.insert("list");
+            // "Show recent checkpoints" asks for a collection, not a single ID.
+            if query.contains("checkpoints") {
+                terms.remove("show");
+            }
+        }
+        if (terms.contains("domain") || terms.contains("knowledge")) && terms.contains("contain") {
+            terms.insert("search");
+        }
+        if query.contains("未经审核") || query.contains("未审核") {
+            terms.insert("pending");
+        }
+        if query.contains("可移植") && query.contains("会话") && query.contains("传输") {
+            terms.extend(["session", "handoff"]);
+        }
+        if query.contains("关联") && query.contains("会话") && query.contains("提交") {
+            terms.extend(["checkpoint", "correlation"]);
         }
         if terms.contains("commit") && terms.contains("parent")
             || query.contains("父级") && query.contains("提交")
@@ -490,6 +515,7 @@ impl Index {
     pub fn new(tools: Vec<Tool>) -> Self {
         let mut names = Vec::new();
         let mut example_terms = HashMap::<String, Vec<usize>>::new();
+        let mut parameters = HashMap::<String, Vec<usize>>::new();
         let mut docs = Vec::new();
         let mut frequency = HashMap::new();
         for tool in tools.into_iter().filter(|t| t.name != "tool.search") {
@@ -500,6 +526,21 @@ impl Index {
                 .as_deref()
                 .unwrap_or_default()
                 .to_ascii_lowercase();
+            // Argument names are weak signals for reads within a known scope.
+            // Never index client values or let a parameter introduce a write.
+            if rankable_read(&name)
+                && let Some(props) = tool
+                    .input_schema
+                    .get("properties")
+                    .and_then(serde_json::Value::as_object)
+            {
+                for key in props
+                    .keys()
+                    .filter(|k| !matches!(k.as_str(), "limit" | "offset" | "id" | "query" | "task"))
+                {
+                    parameters.entry(key.clone()).or_default().push(names.len());
+                }
+            }
             let mut counts = HashMap::new();
             // for_commit and for_pr name lookup objects, not commands.
             for (field, weight, operation) in [
@@ -569,6 +610,7 @@ impl Index {
             phrases,
             hybrid: None,
             example_terms,
+            parameters,
         }
     }
 
@@ -578,6 +620,69 @@ impl Index {
             hybrid: Some(hybrid),
             ..Self::new(tools)
         }
+    }
+
+    // Preload the first and final read for a compound task. The discovery
+    // endpoint keeps the final operation first, with normal pagination.
+    pub fn preload(&self, query: &str) -> Vec<&str> {
+        let mut names = self.search(query).names;
+        let clean = without_assignments(&query.to_ascii_lowercase());
+        let task = before_exclusions(&clean);
+        let step = terminal_step(task);
+        if step != task
+            && let Some((first, _)) = [" then ", "然后", "接着", "之后再", "后再"]
+                .iter()
+                .filter_map(|sep| task.split_once(sep))
+                .min_by_key(|(head, _)| head.len())
+            && let Some(&prior) = self.search(first.trim()).names.first()
+            && rankable_read(prior)
+        {
+            // Infer "then inspect it" only after resolving an enabled collection
+            // read. A different object or explicit tool keeps its own ranking.
+            let detail = match prior {
+                "knowledge.query" => Some("knowledge.inspect"),
+                "checkpoint.list" => Some("checkpoint.show"),
+                "session_handoff.list" => Some("session_handoff.get"),
+                "handoff.list" => Some("handoff.get"),
+                _ => None,
+            };
+            let action = step
+                .split(['.', '?', '。', '？', '，'])
+                .next()
+                .unwrap_or(step);
+            let intent = Intent::parse(action, &self.phrases);
+            let implicit = intent.scope().is_none()
+                || (action.contains("source session") && !intent.any(&["code", "function"]))
+                || (prior == "knowledge.query"
+                    && action.contains("节点")
+                    && !action.contains("记忆"));
+            let lookup = step
+                .split_whitespace()
+                .next()
+                .is_some_and(|v| matches!(v, "inspect" | "show" | "view" | "get"))
+                || ["查看", "检查", "查询"]
+                    .iter()
+                    .any(|verb| step.starts_with(verb));
+            if lookup
+                && let Some(get) = detail
+                && (implicit || intent.scope().is_some_and(|scope| get.starts_with(scope)))
+                && !Intent::parse(step, &self.phrases).unsupported(step)
+                && !step
+                    .split_whitespace()
+                    .any(|word| word.trim_end_matches('.').contains('.'))
+                && let Some(enabled) = self.names.iter().find(|n| *n == get)
+            {
+                names = vec![enabled.as_str(), prior];
+            } else if names
+                .first()
+                .is_some_and(|name| rankable_read(name) && *name != prior)
+            {
+                names.retain(|n| *n != prior);
+                names.insert(1, prior);
+            }
+        }
+        names.truncate(SHORTLIST);
+        names
     }
 
     pub fn search(&self, query: &str) -> Matches<'_> {
@@ -609,11 +714,7 @@ impl Index {
         }
         // Omit argument values and trailing exclusions before interpreting intent.
         let clean = without_assignments(query);
-        let query = [" do not ", " don't ", "，不要", "，别", "，无需"]
-            .iter()
-            .filter_map(|sep| clean.split_once(sep).map(|(head, _)| head))
-            .min_by_key(|head| head.len())
-            .unwrap_or(&clean);
+        let query = before_exclusions(&clean);
         let step = terminal_step(query);
         // Returning a handle describes the output of navigation. Reading
         // from an existing handle remains a separate operation.
@@ -727,6 +828,19 @@ impl Index {
             }
         }
         if !browse && let Some(scope) = scope {
+            for key in step
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .filter(|k| !k.is_empty())
+                .collect::<BTreeSet<_>>()
+            {
+                if let Some(ids) = self.parameters.get(key) {
+                    for &id in ids {
+                        if self.names[id].starts_with(scope) && scores[id].1 > 0. {
+                            scores[id].1 += 2.0 / ids.len() as f64;
+                        }
+                    }
+                }
+            }
             for term in example_terms_for(step) {
                 if let Some(ids) = self.example_terms.get(&term) {
                     for &id in ids {
@@ -815,6 +929,58 @@ mod tests {
         let mut tools = Server::tool_router().list_all();
         tools.retain(|t| code || !t.name.starts_with("code."));
         Index::new(tools)
+    }
+
+    #[test]
+    fn preload_includes_both_read_steps_without_promoting_writes() {
+        let index = index(true);
+        for task in [
+            "checkpoint.list then checkpoint.show",
+            "checkpoint.list 然后 checkpoint.show",
+        ] {
+            assert_eq!(index.preload(task), ["checkpoint.show", "checkpoint.list"]);
+            assert_eq!(index.search(task).names, ["checkpoint.show"]);
+        }
+        assert_eq!(
+            index.preload("find the recent checkpoint then show its changed file"),
+            ["checkpoint.show", "checkpoint.list"]
+        );
+        assert_eq!(
+            index.preload("先查询领域知识然后查看来源"),
+            ["knowledge.inspect", "knowledge.query"]
+        );
+        assert_eq!(
+            index.preload("memory.store then memory.list"),
+            ["memory.list"]
+        );
+        assert_eq!(
+            index.preload("memory.list then memory.store"),
+            ["memory.store"]
+        );
+    }
+
+    #[test]
+    fn preload_respects_exclusions_and_explicit_destinations() {
+        let index = index(true);
+        for task in [
+            "checkpoint.list then show code.def",
+            "list checkpoints then show the function definition",
+            "list checkpoints then show approved domain knowledge",
+            "list checkpoints then delete the latest one",
+            "checkpoint.record then show its changed file",
+        ] {
+            let preload = index.preload(task);
+            assert_eq!(preload.first(), index.search(task).names.first(), "{task}");
+        }
+        assert_eq!(
+            index.preload("checkpoint.list do not save then show it"),
+            ["checkpoint.list"]
+        );
+        assert!(
+            index
+                .preload("list checkpoints then delete the latest one")
+                .is_empty()
+        );
     }
 
     #[test]

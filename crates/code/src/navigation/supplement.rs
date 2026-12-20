@@ -216,6 +216,23 @@ fn graph(
     Ok(())
 }
 
+// Anonymous test callbacks can have no indexed symbol. Only scan test
+// files on explicit requests, under the same bounds as text supplements.
+fn test_file(path: &str) -> bool {
+    path.split('/')
+        .any(|s| matches!(s, "test" | "tests" | "spec" | "specs" | "__tests__"))
+        || path.contains(".test.")
+        || path.contains(".spec.")
+        || path.ends_with("_test.go")
+}
+
+fn assertion(line: &str) -> bool {
+    let line = line.trim_start();
+    ["expect(", "assert", "require.", "t.expect(", "should("]
+        .iter()
+        .any(|s| line.starts_with(s))
+}
+
 pub(super) fn extend(
     index: &CodeIndex<'_>,
     q: &str,
@@ -230,6 +247,13 @@ pub(super) fn extend(
         graph(index, r, &terms, &mut extra)?;
     }
     let lower = q.to_ascii_lowercase();
+    let tests = lower.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        matches!(
+            w,
+            "test" | "tests" | "spec" | "specs" | "assertion" | "expect"
+        )
+    }) || q.contains("测试")
+        || q.contains("断言");
     let stems = pool
         .iter()
         .take(3)
@@ -238,7 +262,9 @@ pub(super) fn extend(
         .collect::<HashSet<_>>();
     let mut paths = allowed
         .iter()
-        .filter(|p| text_path(Path::new(p)) || tree::text_file(Path::new(p)))
+        .filter(|p| {
+            text_path(Path::new(p)) || tree::text_file(Path::new(p)) || (tests && test_file(p))
+        })
         .map(|p| {
             let file = p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase();
             let direct = lower.contains(&file);
@@ -249,7 +275,13 @@ pub(super) fn extend(
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let paired = stem.len() >= 5 && stems.contains(&stem) && terms.contains(&stem);
-            let score = if paired {
+            let score = if tests
+                && test_file(p)
+                && file.split('.').next().is_some_and(|name| {
+                    !matches!(name, "test" | "tests" | "spec" | "index") && terms.contains(name)
+                }) {
+                110
+            } else if paired {
                 100
             } else {
                 words(p).intersection(&terms).count()
@@ -286,12 +318,20 @@ pub(super) fn extend(
         if !admissible(path, &src) {
             continue;
         }
+        let test = tests && test_file(path);
         let mut best = (0, 1);
+        let mut previous = 0;
         for (n, line) in src.lines().enumerate() {
             if line.len() > 2048 {
                 continue;
             }
-            let line_score = words(line).intersection(&terms).count();
+            let matched = words(line).intersection(&terms).count();
+            let line_score = if test && assertion(line) && (matched > 0 || previous > 0) {
+                matched + previous + 2
+            } else {
+                matched
+            };
+            previous = if assertion(line) { 0 } else { matched };
             if line_score > best.0 {
                 best = (line_score, n + 1)
             }
@@ -299,7 +339,9 @@ pub(super) fn extend(
         if !named && (best.0 == 0 || (path_score == 0 && terms.len() > 1)) {
             continue;
         }
-        let score = if explicit {
+        let score = if test && (named || path_score == 110) && best.0 > 0 {
+            if explicit { 15 } else { 14 }
+        } else if explicit {
             13
         } else if named {
             12
@@ -316,7 +358,7 @@ pub(super) fn extend(
                 start: line.saturating_sub(2).max(1),
                 end: (line + 2).min(src.lines().count()),
                 hash: Some(digest(&src)),
-                via: "tracked_text".into(),
+                via: if test { "test_source" } else { "tracked_text" }.into(),
             },
         ));
     }
@@ -328,14 +370,14 @@ pub(super) fn extend(
     let mut reserved = false;
     for (score, c) in extra {
         let pos = pool.iter().position(|item| item.path == c.path);
-        let pin = if score >= 12 && (q == c.path || pool.is_empty()) {
+        let pin = if score >= 14 || (score >= 12 && (q == c.path || pool.is_empty())) {
             0
         } else if score >= 12 {
             1.min(pool.len())
         } else {
             4.min(pool.len())
         };
-        if !reserved && score >= 10 && pos.is_none_or(|n| n > pin) {
+        if !reserved && score >= 10 && (score >= 14 || pos.is_none_or(|n| n > pin)) {
             if let Some(n) = pos {
                 pool.remove(n);
             }

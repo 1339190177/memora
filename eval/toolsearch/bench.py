@@ -4,16 +4,19 @@ import json
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
 
 @contextmanager
-def client(binary, mode, window=None, *, grants=(), pins=(), flags=()):
-    with tempfile.TemporaryDirectory() as root:
-        cmd = [binary, "--project", root, "--db", str(Path(root) / "db"), "mcp"]
+def client(binary, mode, window=None, *, grants=(), pins=(), flags=(), fixture=None):
+    with (tempfile.TemporaryDirectory() if fixture is None else nullcontext(fixture)) as root:
+        cmd = [binary, "--project", root, "--db", str(Path(root) / "db")]
+        if fixture is not None:
+            cmd.extend(["--home", str(Path(root) / "home")])
+        cmd.append("mcp")
         cmd.extend(flags)
         if mode == "code":
             cmd.append("--code")

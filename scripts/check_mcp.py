@@ -85,6 +85,17 @@ def run(binary, root, server=None):
             assert not result.get("isError"), result
             return json.loads(result["content"][0]["text"])
 
+        java = search("ParcelBuilder disableRetry")
+        method = next(h for h in java["hits"] if h["name"] == "ParcelBuilder::disableRetry")
+        assert method["start"] == 2 and method["declaration_line"] == 3
+        whole = search("splitResponse")["hits"][0]
+        assert whole["snippet_start"] == whole["start"] and whole["snippet_end"] == whole["end"]
+        assert "return false" in whole["snippet"] and "return true" in whole["snippet"]
+        for query in ("normalizeHeaders test unicode", "normalizeHeaders 测试 unicode"):
+            context = call("code.context", query=query, limit=1, excerpt_bytes=1024)
+            entry = json.loads(context["content"][0]["text"])["entries"][0]
+            assert entry["path"] == "src/normalizeHeaders.spec.js"
+            assert "toBe('ok')" in entry["excerpt"]
         first = search("normalizeHeaders")
         assert first["hits"][0]["path"] == "src/header.js"
         assert first["generated_matches"][0]["path"] == "dist/header.js"
@@ -105,6 +116,13 @@ def run(binary, root, server=None):
         only = search("unpackBundleOnly")
         assert any(h["path"] == "dist/header.js" and h["name"] == "unpackBundleOnly"
                    and h["snippet"] for h in only["hits"])
+        for read in (False, True):
+            context = call("code.context", query="normalizeHeaders", limit=1, excerpt_bytes=0 if read else 4096)
+            entry = json.loads(context["content"][0]["text"])["entries"][0]
+            if read:
+                assert not call("code.read", handle=entry["handle"]).get("isError")
+            after = search("normalizeHeaders whitespace")
+            assert after["hits"][0]["snippet"] and any(h.get("snippet_repeated") for h in after["hits"])
         search("normalizeHeaders")
 
     def independent(catalog, call, find):
@@ -119,8 +137,15 @@ def run(binary, root, server=None):
         for directory in ("src", "dist"):
             (fixture / directory).mkdir()
             (fixture / directory / "header.js").write_text("".join(
-                f"export function {name}(value) {{\n" + "  value = value.trim(); // whitespace\n" * 6 + "  return value;\n}\n"
+                f"function {name}(value) {{\n" + "  value = value.trim(); // whitespace\n" * 6 + "  return value;\n}\n"
                 for name in ("normalizeHeaders", "normalizeHeadersExtra", "normalizeHeadersAgain")))
+        (fixture / "src/ParcelBuilder.java").write_text(
+            "class ParcelBuilder {\n  @Deprecated\n  public ParcelBuilder disableRetry() { return this; }\n}\n")
+        (fixture / "src/normalizeHeaders.spec.js").write_text(
+            "it('unicode', () => {\n  expect(normalizeHeaders('ok')).toBe('ok');\n});\n")
+        (fixture / "src/split.js").write_text(
+            "function splitResponse(v) {\n  if (!v) return false;\n"
+            + "  v = v.trim(); // " + "padding " * 150 + "\n  return true;\n}\n")
         with (fixture / "dist/header.js").open("a") as bundle:
             bundle.write("export function unpackBundleOnly() { return true; }\n")
         subprocess.run(["git", "add", "src", "dist"], cwd=fixture, check=True)
@@ -470,6 +495,16 @@ def run(binary, root, server=None):
                     assert (first["depth"], first["line"]) == (1, 4)
                     assert (second["depth"], second["line"]) == (2, 5)
                     assert second["via_id"] == first["symbol"]["id"]
+            for rev in ({}, {"revision": "HEAD"}):
+                for direction, expected, canonical in [
+                    ("outgoing", "project_marker", "out"), ("outbound", "project_marker", "out"),
+                    ("incoming", "entry", "in"), ("inbound", "entry", "in"),
+                ]:
+                    report = invoke("code.neighbors", dict(symbol="middle", direction=direction, **rev))
+                    edge, = report["neighbors"]
+                    assert (edge["symbol"]["name"], edge["direction"]) == (expected, canonical)
+                invoke("code.neighbors", dict(symbol="middle", direction="sideways", **rev),
+                       "expected direction")
             invoke("code.def", {}, "invalid tool arguments")
             invoke("code.def", {"symbol": "project_marker", "db": "other"}, "invalid tool arguments")
             symbols = send("tools/call", {"name": "code.symbols", "arguments": {}}, 5)["content"][0]["text"]

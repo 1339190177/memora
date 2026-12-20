@@ -19,6 +19,15 @@ pub(super) fn optional_inputs(schema: &mut schemars::Schema) {
     }
 }
 
+pub(super) fn direction(schema: &mut schemars::Schema) {
+    schema.insert(
+        "enum".into(),
+        json!([
+            "in", "out", "both", "incoming", "outgoing", "inbound", "outbound", null
+        ]),
+    );
+}
+
 // Advertise the operations available on this connection. Runtime checks
 // still apply if a client sends a cached or hand-written delegated call.
 pub(super) fn configure(tool: &mut Tool, compact: bool, delegated: bool) {
@@ -53,7 +62,7 @@ pub(super) fn configure(tool: &mut Tool, compact: bool, delegated: bool) {
 pub(super) fn code_usage(tool: &mut Tool) {
     let hint = match tool.name.as_ref() {
         "code.search" => {
-            "For exact lines count from snippet_start (annotations may precede declarations). Cite individual statements. Stop when requested facts are covered. For call graphs use tool.search."
+            "Cite declaration_line and count statements from snippet_start. Stop once requested facts are covered. For call graphs use tool.search. For test assertions use code.context with excerpt_bytes."
         }
         "code.context" => "Use for missing source. Skip code.read when excerpts suffice.",
         "tool.search" => {

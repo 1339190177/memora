@@ -1,4 +1,4 @@
-//! One connection, one previous search. Keep only fingerprints and always
+//! One connection, one previous source response. Keep only fingerprints and always
 //! perform the live search before deciding whether a snippet was repeated.
 use crate::code::CodeResults;
 use anyhow::Result;
@@ -11,7 +11,31 @@ pub(super) struct PreviousSearch {
     shown: HashSet<blake3::Hash>,
 }
 
+// Hash individual source lines so a context excerpt or a read page can
+// cover an entire later search hit even with different interval boundaries.
+fn lines<'a>(path: &str, start: usize, text: &'a str) -> impl Iterator<Item = blake3::Hash> + 'a {
+    let path = blake3::hash(path.as_bytes());
+    text.lines().enumerate().map(move |(offset, line)| {
+        let mut h = blake3::Hasher::new();
+        h.update(path.as_bytes());
+        h.update(&(start + offset).to_le_bytes());
+        h.update(line.as_bytes());
+        h.finalize()
+    })
+}
+
 impl PreviousSearch {
+    pub(super) fn remember<'a>(&mut self, parts: impl Iterator<Item = (&'a str, usize, &'a str)>) {
+        let shown = parts
+            .flat_map(|(path, start, text)| lines(path, start, text))
+            .take(2048)
+            .collect::<HashSet<_>>();
+        if !shown.is_empty() {
+            self.shown = shown;
+            self.query = None;
+        }
+    }
+
     pub(super) fn project(
         &mut self,
         mut results: CodeResults,
@@ -24,28 +48,55 @@ impl PreviousSearch {
             results.prefer_source(query)
         };
         let generated = results.hits.split_off(results.hits.len() - omitted);
+        results.complete_functions()?;
         let mut page = serde_json::to_value(&results)?;
         let current = blake3::hash(query.trim().as_bytes());
         let mut shown = HashSet::new();
         for (i, hit) in results.hits.iter().enumerate() {
+            // Java method ranges can begin on an annotation. Only claim a
+            // declaration line when its name is visible at the method entry.
+            if hit.location.kind == "function" && hit.location.path.ends_with(".java") {
+                let name = hit.location.name.rsplit("::").next().unwrap_or_default();
+                let entry =
+                    hit.opening_lines
+                        .iter()
+                        .map(String::as_str)
+                        .chain(hit.snippet.lines().take(
+                            if hit.snippet_start == hit.location.start {
+                                12
+                            } else {
+                                0
+                            },
+                        ));
+                for (offset, line) in entry.enumerate() {
+                    let line = line.trim_start();
+                    if line.starts_with('@') || line.is_empty() {
+                        continue;
+                    }
+                    if line
+                        .split_once('(')
+                        .is_some_and(|(prefix, _)| prefix.split_whitespace().last() == Some(name))
+                    {
+                        page["hits"][i]["declaration_line"] = json!(hit.location.start + offset);
+                    }
+                    break;
+                }
+            }
             if hit.snippet.len() < 128 {
                 continue;
             }
-            let key = blake3::hash(&serde_json::to_vec(&(
-                &hit.location.path,
-                &hit.location.name,
-                hit.snippet_start,
-                hit.snippet_end,
-                &hit.snippet,
-                &hit.opening_lines,
-            ))?);
+            let keys = || lines(&hit.location.path, hit.snippet_start, &hit.snippet);
             // Always include the top hit. A retry or full=true restores source.
-            if !full && i > 0 && self.query != Some(current) && self.shown.contains(&key) {
+            if !full
+                && i > 0
+                && self.query != Some(current)
+                && keys().all(|k| self.shown.contains(&k))
+            {
                 let item = &mut page["hits"][i];
                 item["snippet"] = json!("");
                 item["snippet_repeated"] = json!(true);
             } else {
-                shown.insert(key);
+                shown.extend(keys().take(2048usize.saturating_sub(shown.len())));
             }
         }
         if omitted > 0 {

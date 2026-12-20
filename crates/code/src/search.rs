@@ -106,6 +106,47 @@ pub struct Results {
 }
 
 impl Results {
+    /// Complete short leading functions from verified source when chunking
+    /// split a guard or return from the matching passage. Keep long bodies bounded.
+    pub fn complete_functions(&mut self) -> Result<()> {
+        for hit in self.hits.iter_mut().take(3) {
+            let loc = &hit.location;
+            if loc.kind != "function"
+                || loc.start == 0
+                || loc.end < loc.start
+                || loc.end - loc.start >= 48
+                || (hit.snippet_start == loc.start && hit.snippet_end == loc.end)
+            {
+                continue;
+            }
+            let Some(Some(hash)) = self.checked.get(&loc.path) else {
+                continue;
+            };
+            let Some(src) = read(Path::new(&self.project), &loc.path)? else {
+                continue;
+            };
+            if digest(&src) != *hash {
+                continue;
+            }
+            let body = src
+                .lines()
+                .skip(loc.start - 1)
+                .take(loc.end - loc.start + 1)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if body.len() <= 2048
+                && !body.lines().any(memora_storage::sensitive)
+                && !memora_storage::sensitive(&body)
+            {
+                hit.snippet = body;
+                hit.snippet_start = loc.start;
+                hit.snippet_end = loc.end;
+                hit.opening_lines.clear();
+            }
+        }
+        Ok(())
+    }
+
     /// Prefer source over generated copies in interactive code retrieval.
     /// Preserve a generated-only match, explicit paths and requests for bundles.
     pub fn prefer_source(&mut self, query: &str) -> usize {

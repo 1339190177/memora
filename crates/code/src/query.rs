@@ -16,6 +16,15 @@ use std::{
     path::Path,
 };
 
+fn graph_direction(input: &str) -> Result<&'static str> {
+    match input {
+        "in" | "incoming" | "inbound" => Ok("in"),
+        "out" | "outgoing" | "outbound" => Ok("out"),
+        "both" => Ok("both"),
+        _ => anyhow::bail!("expected direction in, out or both"),
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct HealthReport {
     pub status: String,
@@ -160,6 +169,7 @@ impl CodeIndex<'_> {
         direction: &str,
         depth: usize,
     ) -> Result<NeighborResult> {
+        let direction = graph_direction(direction)?;
         self.refresh()?;
         let definitions = self.lookup(name, file)?;
         let mut neighbors = Vec::new();
@@ -229,6 +239,7 @@ impl CodeIndex<'_> {
         direction: &str,
         depth: usize,
     ) -> Result<NeighborResult> {
+        let direction = graph_direction(direction)?;
         let graph = self.load_revision(revision)?;
         let definitions = revision_lookup(&graph, name, file)?;
         let neighbors = if definitions.len() == 1 {

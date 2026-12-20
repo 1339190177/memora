@@ -95,6 +95,8 @@ struct NeighborQuery {
     symbol: String,
     file: Option<String>,
     relation: Option<String>,
+    /// in for callers, out for callees, both by default.
+    #[schemars(transform = guidance::direction)]
     direction: Option<String>,
     /// Hops from the root (max 4). Edge depth=1 is direct. For deeper edges via_id identifies the preceding symbol. Incoming edges point from symbol to via_id.
     depth: Option<usize>,
@@ -996,10 +998,20 @@ impl Server {
                 supplement: p.supplement.unwrap_or(true),
                 inspect: p.inspect.unwrap_or_default(),
             };
-            self.navigation
+            let result = self
+                .navigation
                 .lock()
                 .map_err(|_| anyhow::anyhow!("navigation unavailable"))?
-                .navigate(index, &p.query, options)
+                .navigate(index, &p.query, options)?;
+            if let Ok(mut evidence) = self.evidence.lock() {
+                evidence.remember(
+                    result
+                        .entries
+                        .iter()
+                        .map(|e| (e.path.as_str(), e.start, e.excerpt.as_str())),
+                );
+            }
+            Ok(result)
         })
     }
 
@@ -1010,7 +1022,8 @@ impl Server {
     fn code_read(&self, Parameters(p): Parameters<ReadSource>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
         self.call(|db| {
-            self.navigation
+            let result = self
+                .navigation
                 .lock()
                 .map_err(|_| anyhow::anyhow!("navigation unavailable"))?
                 .read(
@@ -1018,7 +1031,15 @@ impl Server {
                     &p.handle,
                     p.offset.unwrap_or(0),
                     p.max_bytes.unwrap_or(8192),
-                )
+                )?;
+            if let Ok(mut evidence) = self.evidence.lock() {
+                evidence.remember(std::iter::once((
+                    result.path.as_str(),
+                    result.page_start,
+                    result.text.as_str(),
+                )));
+            }
+            Ok(result)
         })
     }
 
@@ -2379,13 +2400,7 @@ async fn serve_async(
             "--tool-task requires 1..256 query bytes"
         );
         let index = search_index.get_or_init(|| search::Index::new(tool_router.list_all()));
-        for name in index
-            .search(query)
-            .names
-            .into_iter()
-            .take(search::SHORTLIST)
-            .rev()
-        {
+        for name in index.preload(query).into_iter().rev() {
             if !permanent.contains_key(name) {
                 recent.push(ListedTool {
                     name: name.to_owned(),
