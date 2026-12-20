@@ -204,7 +204,7 @@ pub(crate) fn link_scope(
     let mut methods: HashMap<(u8, String, String), Vec<usize>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
     let mut stmt=db.prepare("SELECT s.id,s.file,s.name,s.qualified,f.path,s.kind FROM code_symbol s JOIN code_file f ON s.file=f.id
-        WHERE f.project=? AND (s.kind IN ('function','macro','type','interface','enum','alias')
+        WHERE f.project=? AND (s.kind IN ('function','macro','type','interface','enum','alias','object')
            OR (s.kind='field' AND f.path LIKE '%.swift'))")?;
     let mut rows = stmt.query([project])?;
     while let Some(r) = rows.next()? {

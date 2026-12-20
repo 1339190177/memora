@@ -102,18 +102,26 @@ fn walk_type_names(node: Node, src: &str, out: &mut Vec<(String, usize)>) {
 }
 
 fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) {
-    if family == Family::CSharp {
-        let (key, relation) = match node.kind() {
-            "method_declaration" => ("returns", TypeRelation::Return),
-            "local_function_statement" => ("type", TypeRelation::Return),
-            "parameter" => ("type", TypeRelation::Parameter),
-            "property_declaration" | "variable_declaration" => ("type", TypeRelation::Uses),
+    if matches!(family, Family::CSharp | Family::Scala) {
+        let (key, relation) = match (family, node.kind()) {
+            (Family::CSharp, "method_declaration") => ("returns", TypeRelation::Return),
+            (Family::CSharp, "local_function_statement") => ("type", TypeRelation::Return),
+            (Family::CSharp | Family::Scala, "parameter") | (Family::Scala, "class_parameter") => {
+                ("type", TypeRelation::Parameter)
+            }
+            (Family::CSharp, "property_declaration" | "variable_declaration")
+            | (Family::Scala, "val_definition" | "var_definition" | "type_definition") => {
+                ("type", TypeRelation::Uses)
+            }
+            (Family::Scala, "function_definition" | "function_declaration") => {
+                ("return_type", TypeRelation::Return)
+            }
             _ => return,
         };
-        if let Some(site) = node
-            .child_by_field_name(key)
-            .and_then(|ty| super::csharp::type_site(ty, src))
-            && let Some(index) = owner_at(symbols, line(node))
+        if let Some(site) = node.child_by_field_name(key).and_then(|ty| match family {
+            Family::Scala => super::scala::type_site(ty, src),
+            _ => super::csharp::type_site(ty, src),
+        }) && let Some(index) = owner_at(symbols, line(node))
         {
             push_type_site(&mut symbols[index], site, relation);
         }
@@ -185,7 +193,8 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Zsh
         | Family::Ruby
         | Family::Lua
-        | Family::Swift => false,
+        | Family::Swift
+        | Family::Scala => false,
     };
     if !interesting {
         return;
