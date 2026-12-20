@@ -1247,6 +1247,8 @@ impl CodeIndex<'_> {
                 "cue".into(),
                 "elixir".into(),
                 "erlang".into(),
+                "haskell".into(),
+                "ocaml".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

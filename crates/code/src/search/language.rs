@@ -28,6 +28,8 @@ impl Language {
                 "cue" if token == "CUE" => Self::Cue,
                 "elixir" => Self::Elixir,
                 "erlang" => Self::Erlang,
+                "haskell" => Self::Haskell,
+                "ocaml" => Self::Ocaml,
                 "kotlin" => Self::Kotlin,
                 "cpp" => Self::Cpp,
                 "rust" => Self::Rust,
