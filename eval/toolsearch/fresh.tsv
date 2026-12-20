@@ -1,0 +1,35 @@
+mode	target	query
+default	memory.recall	Hey, are there any conventions I should follow before I start modifying the API?
+default	memory.update	Can I update the content of an existing memory entry without changing its category?
+default	knowledge.expand	What direct relationships exist between the domain concepts?
+default	handoff.get	Could you check the version number on the pending ticket for me? Don't claim it yet.
+default	handoff.recover	The work item lease has expired — can someone else pick it up?
+default	session_handoff.resume	Can you restore the handed-over session and verify the working directory hasn't drifted?
+default	session_handoff.export	Can you export the session handoff to Git once you've picked it up?
+default	checkpoint.record	Mind logging a checkpoint for the PR you just opened?
+default	session.continue	Could you switch to a different worktree and continue from there?
+code	code.neighbors	How do I look up the incoming CALLS references for a given symbol?
+code	code.impact	If I change this class, what else is going to be affected?
+code	code.read	Can I reuse the handle from the last response to read the next chunk of code?
+default	-	Hey, can you take a look at the open PR on GitHub and merge it?
+default	-	Can we push the latest code to production?
+default	-	Do you know where the definition of this function is?
+code	-	Could you spin up a new git branch for me?
+code	-	What's on the calendar for tomorrow?
+default	memory.explain	这个已批准的memory是谁写的？
+default	memory.verify	存的那些证据hash还能验过吗？
+default	knowledge.query	领域图谱里有没有还没审的概念？
+default	knowledge.inspect	某个领域关系的审核记录能拉一下吗？
+default	handoff.renew	工作项已经接了，能续一下租约不？
+default	session_handoff.get	帮我按key读一条可移植的session transfer
+default	checkpoint.for_pr	GitHub上合过的PR对应的checkpoint在哪找？
+default	checkpoint.for_commit	有没有办法通过commit hash定位到对应的checkpoint？
+code	code.history	想看某个方法的实现是怎么一步步改过来的，能追踪吗？
+code	code.diff	两个Git tag之间具体改了哪些东西，怎么查？
+code	code.health	能看一下还有哪些未解决的引用以及索引的统计信息吗？
+code	memory.recall	改代码之前，能不能先把之前确认过的设计决策调出来回顾一下？
+default	-	能帮我把我的分支提个PR吗？
+default	-	这个检查点你能过一下吗？
+default	-	我能不能直接往远端推一个commit？
+code	-	这个工作项能转到Slack上吗？
+code	-	源码里这个符号能帮我改个名吗？

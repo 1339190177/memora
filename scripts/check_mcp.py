@@ -97,10 +97,11 @@ def run(binary, root, server=None):
     def adaptive(catalog, call, find):
         assert len(catalog()) == 4
         assert "code.search" not in str(call("code.def", symbol="abc"))
-        assert find("find")[0] == "checkpoint.for_commit"
-        assert find("find")[0] == "checkpoint.for_pr"
-        assert call("checkpoint.for_commit", commit=42)["isError"]
-        assert find("find")[0] == "checkpoint.for_pr"
+        first = find("find")
+        assert set(first) == {"checkpoint.for_pr", "checkpoint.for_commit", "checkpoint.for_symbol"}
+        assert find("find")[0] == first[1]
+        assert call(first[0], invalid=True)["isError"]
+        assert find("find")[0] == first[1]
         assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
         page = find("handoff.")
         assert len(page) == 8 and page == find("handoff.")
@@ -123,7 +124,7 @@ def run(binary, root, server=None):
             def vector(text):
                 if text == "show memory":
                     return [0]  # Invalid dimension must preserve BM25 ordering.
-                match = text == "find" or text.startswith("checkpoint.for_pr ")
+                match = text == "find" or text.startswith(lexical["find"][1] + " ")
                 return [int(match), int(not match)] + [0] * 1022
             rows = [dict(index=i, embedding=vector(t)) for i, t in enumerate(texts)]
             response = json.dumps(dict(model=body["model"], data=rows)).encode()
@@ -134,6 +135,7 @@ def run(binary, root, server=None):
 
     lexical = {}
     def reference(catalog, call, find):
+        lexical["find"] = find("find")
         lexical["show memory"] = find("show memory")
         definition = json.loads(call("tool.search", query="memory.explain")["content"][0]["text"])
         assert "参与" in definition["tools"][0]["description"]
@@ -148,10 +150,10 @@ def run(binary, root, server=None):
         assert find("记忆证据有没有被篡改？")[0] == "memory.verify"
         assert "checkpoint.show" in find("checkpoint.")
         assert not requests
-        assert find("find")[0] == "checkpoint.for_pr"
+        assert find("find")[0] == lexical["find"][1]
         assert find("show memory") == lexical["show memory"]
         assert len(requests) == 3 and 0 < len(requests[0]) < 43
-        assert all(not t.startswith(("code.", "memory.store ", "memory.update ")) for t in requests[0])
+        assert all(not t.startswith(("tool.search ", "code.", "memory.store ", "memory.update ")) for t in requests[0])
         assert any(t.startswith("memory.explain ") and "参与" in t for t in requests[0])
 
     with HTTPServer(("127.0.0.1", 0), Embeddings) as api:

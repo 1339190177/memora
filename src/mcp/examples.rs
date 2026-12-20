@@ -37,7 +37,7 @@ pub(super) fn task(name: &str) -> &'static str {
         }
         "knowledge.inspect" => "Which document supplied this concept? 这个概念是从哪里提炼的？",
         "knowledge.expand" => {
-            "Explore adjacent nodes around a domain concept. 查看领域概念周围相连的节点。"
+            "Explore adjacent nodes and relationships around a domain concept. 查看领域概念周围相连的节点。"
         }
         "knowledge.recall" => {
             "Gather approved domain context for a task. 为任务整理已审核的领域上下文。"
@@ -108,7 +108,7 @@ pub(super) fn task(name: &str) -> &'static str {
         "code.context" => {
             "Locate relevant files and obtain read handles. 定位相关文件并获取读取句柄。"
         }
-        "code.read" => "Continue reading a source slice by handle. 使用句柄接着看源码。",
+        "code.read" => "Continue reading source found earlier by handle. 使用句柄接着看源码。",
         "code.def" => "Where is this method declared? 跳到方法的定义位置。",
         "code.explain" => {
             "Which functions invoke this method and what does it call? 解释方法的上下游调用链。"

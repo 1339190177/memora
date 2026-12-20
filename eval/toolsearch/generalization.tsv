@@ -1,0 +1,71 @@
+mode	target	query
+default	memory.recall	Hey, before we start editing code, can you pull up the key project decisions and constraints we've locked in?
+default	memory.list	Can you show me a list of all the memories we've already adopted?
+default	memory.explain	Which assistants contributed to memory #42? I'd like to trace its sources.
+default	memory.store	I've got a new project memory I'd like to propose — can you help me add it?
+default	memory.update	I need to update the body of a memory entry but keep its original category and expiration date intact. How do I do that?
+default	knowledge.build	Is there a way to build a domain knowledge graph from our existing docs?
+default	knowledge.inspect	Can you check where the domain relationships originated from and pull up the audit history?
+default	knowledge.recall	Could you generate a context package for each task that includes the domain path and any coverage gaps?
+default	handoff.prepare	Can you prep the work item handoff and freeze the context before we move on?
+default	handoff.list	Can you list out all the work items that need to be handed off?
+default	handoff.accept	Can I accept the work item handoff and grab the lease on my end?
+default	handoff.context	Can you read one section of the handoff snapshot using the cursor?
+default	handoff.reject	Hey, is there a way to decline a work item that's been assigned to me?
+default	handoff.renew	Can I renew the handover lease on something I'm currently holding?
+default	session_handoff.create	Is there a command to generate a session handover summary and log any pending TODOs?
+default	session_handoff.get	How do I fetch a session handover using an idempotency key?
+default	session_handoff.cancel	What's the process for cancelling a session handover?
+default	session_handoff.pull	Is there a way to pull a handover envelope from the remote?
+default	session_handoff.import	Hey, can you import the portable handoff envelope?
+default	session.convert	Do you know how to convert the native session into JSONL format?
+default	checkpoint.list	Can you pull up a list of the recent checkpoints?
+default	checkpoint.for_commit	How do I look up a checkpoint by its commit hash?
+default	checkpoint.record	Mind logging a checkpoint that's pending review?
+default	checkpoint.export	Could you export the evidence bundle for the confirmed checkpoints?
+code	code.context	Can you pull up the relevant files and signatures and hand me the handle?
+code	code.search	Mind searching the source for that code snippet?
+code	code.explain	Could you walk me through who calls this function and what it calls?
+code	code.impact	What's the blast radius if we change this function?
+code	code.diff	How do we compare the semantic differences between these two branches?
+code	code.symbols	Can you export just the symbol records?
+code	code.health	Hey, can you check the code index coverage and any unresolved calls?
+code	code.history	Could you look into how this function has evolved over time?
+default	-	Do you know where I can find the definition for this piece of code?
+default	-	Is there a way to wipe all the stored memories?
+code	-	Can you open a browser and download the attachment for me?
+default	memory.search	有没有办法按关键词搜一下已审批的记忆？
+default	memory.verify	帮我看看证据哈希和存储完整性有没有问题？
+default	memory.supersede	能把当前活跃记忆换成新类型吗？
+default	knowledge.query	哪些领域节点还在待处理状态？
+default	knowledge.expand	能不能从某个领域节点展开它的类型化关系？
+default	handoff.get	工作项交接的状态和版本号能查一下吗？
+default	handoff.cancel	怎么用expected_version=3把那个工作项交接取消掉？
+default	handoff.refresh	怎么刷新一下不可变的工作项包？
+default	handoff.complete	交接结果怎么记录，然后怎么把工作项交接关掉？
+default	handoff.recover	租约过期了怎么恢复？
+default	session_handoff.list	怎么查看当前所有的会话交接列表？
+default	session_handoff.accept	拿到继任会话id之后，怎么接受这个会话交接？
+default	session_handoff.consume	session handoff标记成已消费了没？
+default	session_handoff.export	能把portable handoff导出到git refs吗？
+default	session_handoff.resume	workspace有漂移的情况下还能恢复handoff吗？
+default	session.continue	新worktree里能接着跑inline session吗？
+default	checkpoint.show	能单独展示一个checkpoint graph吗？
+default	checkpoint.for_pr	PR 77关联了哪些checkpoint？
+default	checkpoint.correlate	能不能把git提交和导入的会话关联起来？
+code	code.read	用handle读下一段源文件字节，怎么搞？
+code	code.def	这个符号到底定义在哪啊？
+code	code.neighbors	进来的导入邻居能展开看看吗？
+code	code.commit	能不能跟commit的第一个parent做个语义diff？
+code	code.snapshot	把完整图导出成ndjson格式，可以吗？
+code	code.edges	能把筛选后的关系边导出来吗？
+code	code.capabilities	目前支持哪些语言啊？
+default	-	code.def这个文件在哪？
+default	-	代码搜索怎么用？
+default	-	待审批的memory能帮我过一下吗？
+default	-	能帮我买点菜吗？
+default	-	42号那个版本号是3对吧？
+code	-	今天天气怎么样啊？
+code	-	帮我搜一下工具里有没有search相关的
+code	-	unknown.tool这个工具是啥意思？
+code	-	能帮我发封邮件吗？

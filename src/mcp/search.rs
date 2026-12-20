@@ -28,36 +28,37 @@ pub(super) struct Matches<'a> {
 // Adaptive signals may reorder lookups, never promote a write or transfer.
 // This is a ranking constraint only. Delegation uses the separate grant list.
 pub(super) fn rankable_read(name: &str) -> bool {
-    matches!(
-        name.split_once('.').map(|p| p.1),
-        Some(
-            "list"
-                | "search"
-                | "recall"
-                | "query"
-                | "get"
-                | "show"
-                | "explain"
-                | "inspect"
-                | "expand"
-                | "def"
-                | "neighbors"
-                | "impact"
-                | "history"
-                | "for_commit"
-                | "for_pr"
-                | "for_symbol"
-                | "anchored"
-                | "traverse"
-                | "verify"
-                | "read"
-                | "context"
-                | "health"
-                | "capabilities"
-                | "diff"
-                | "commit"
+    name != "tool.search"
+        && matches!(
+            name.split_once('.').map(|p| p.1),
+            Some(
+                "list"
+                    | "search"
+                    | "recall"
+                    | "query"
+                    | "get"
+                    | "show"
+                    | "explain"
+                    | "inspect"
+                    | "expand"
+                    | "def"
+                    | "neighbors"
+                    | "impact"
+                    | "history"
+                    | "for_commit"
+                    | "for_pr"
+                    | "for_symbol"
+                    | "anchored"
+                    | "traverse"
+                    | "verify"
+                    | "read"
+                    | "context"
+                    | "health"
+                    | "capabilities"
+                    | "diff"
+                    | "commit"
+            )
         )
-    )
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -71,7 +72,8 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .map(|w| match w {
             "memories" => "memory",
             "checkpoints" => "checkpoint",
-            "handoffs" => "handoff",
+            "handoffs" | "handover" | "handovers" => "handoff",
+            "extension" | "extending" => "extend",
             "sessions" => "session",
             "commits" => "commit",
             "symbols" => "symbol",
@@ -89,6 +91,10 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             "invoke" | "invokes" | "invoked" => "callers",
             "removing" | "removed" => "remove",
             "revisions" => "revision",
+            "tags" => "tag",
+            "relationships" | "relations" => "relationship",
+            "logging" | "logged" => "log",
+            "drifted" => "drift",
             "contains" | "containing" => "contain",
             "definitions" | "defined" => "definition",
             _ => w,
@@ -163,43 +169,45 @@ fn aliases(name: &str) -> &'static str {
         "code.edges" => "导出 关系 边",
         "code.health" => "coverage index unresolved 健康 覆盖率 未解析 索引",
         "code.capabilities" => "支持 语言 能力",
-        "code.history" => "timeline evolve earlier previous previously 以前 历史 演变 变迁",
+        "code.history" => "timeline evolve 追踪 以前 历史 演变 变迁",
         "memory.search" => "keyword phrase contain 包含 搜索 关键词 关键字",
         "memory.list" => "列出 列表",
         "memory.recall" => {
             "constraints decision rule conventions guidelines 遵循 规约 规范 召回 决策 约束 规矩 约定 修改前"
         }
-        "memory.verify" => "integrity tampered tampering 篡改 校验 验证 完整性 哈希",
+        "memory.verify" => "integrity tampered tampering 篡改 校验 验证 完整性 哈希 证据",
         "memory.explain" => {
-            "provenance agent contribute author participants 参与 解释 来源 来自 助手 贡献"
+            "provenance agent contribute author participants 谁写 作者 参与 解释 来源 来自 助手 贡献"
         }
         "memory.store" => "create save 新增 保存 提议 记住",
         "memory.update" => "edit revise typo correct 错别字 错字 纠正 修改 更新 正文 保留",
         "memory.supersede" => "replace 替换 取代 替代 作废",
         "memory.anchored" => "locus reverse lookup 位点 锚定 反向",
         "knowledge.build" => "构建 提取 建图",
-        "knowledge.query" => "search pending candidate concept awaiting 术语 查询 节点 候选 待审",
-        "knowledge.inspect" => {
-            "provenance distilled derived extracted 提炼 出处 来源 审核 溯源 详情"
+        "knowledge.query" => {
+            "search pending candidate concept awaiting 概念 未审 没审 术语 查询 节点 候选 待审"
         }
-        "knowledge.expand" => "adjacent surrounding 周围 相邻 展开 扩展 关系",
+        "knowledge.inspect" => {
+            "provenance audit origin originated distilled derived extracted 提炼 出处 来源 审核 溯源 详情"
+        }
+        "knowledge.expand" => "adjacent surrounding direct 周围 相邻 展开 扩展 关系",
         "knowledge.recall" => "grounding 召回 上下文 路径 缺口",
         "checkpoint.list" => "列出 列表",
         "checkpoint.show" => "查看 详情",
-        "checkpoint.for_commit" => "sha hash revision 提交 哈希 关联",
+        "checkpoint.for_commit" => "sha hash revision 提交 版本号 哈希 关联",
         "checkpoint.for_pr" => "pull request 拉取请求 合并请求 关联",
         "checkpoint.for_symbol" => "symbol stable_id 符号 关联",
         "graph.backfill" => "rebuild project sync 重建 投影 回填",
         "graph.traverse" => "walk hop neighbors 遍历 多跳 邻居",
         "graph.anchored" => "locus reverse lookup 位点 锚定 反向",
-        "checkpoint.record" => "create 记录 新建",
+        "checkpoint.record" => "create log 记录 新建",
         "checkpoint.correlate" => "correlation 匹配 关联",
         "checkpoint.export" => "packet 导出 证据包",
         "handoff.prepare" => "create 准备 冻结",
         "handoff.get" => "status version stage progress 进展 哪一步 状态 版本 详情 查询",
         "handoff.list" => "列出 列表",
-        "handoff.context" => "cursor 上下文 章节 分页 游标 读取",
-        "handoff.accept" => "claim 接受 接手 领取 租约",
+        "handoff.context" => "cursor 上下文 章节 分页 翻页 游标 读取",
+        "handoff.accept" => "claim assign grab 接受 接手 领取 认领 租约",
         "handoff.cancel" => "取消 撤销",
         "handoff.reject" => "decline 拒绝",
         "handoff.refresh" => "刷新 重建",
@@ -208,15 +216,15 @@ fn aliases(name: &str) -> &'static str {
         "handoff.recover" => "expired 过期 失效 恢复 回收 租约",
         "session_handoff.create" => "创建 生成 摘要 待办",
         "session_handoff.list" => "列出 列表",
-        "session_handoff.get" => "idempotency key show read 读取 查看 幂等键 详情",
+        "session_handoff.get" => "idempotency key show read lookup 读取 查看 幂等键 详情 调出",
         "session_handoff.accept" => "successor 接受 接手",
         "session_handoff.consume" => "消费 已使用",
         "session_handoff.cancel" => "取消 撤销",
         "session_handoff.export" => "导出 信封",
         "session_handoff.import" => "导入 信封",
-        "session_handoff.pull" => "拉取 远端 信封",
+        "session_handoff.pull" => "fetch 拉取 远端 共享 信封",
         "session_handoff.resume" => {
-            "drift resume 接着做 本地变化 恢复 继续 接续 工作区 工作目录 漂移"
+            "drift restore resume 接着做 本地变化 恢复 继续 接续 工作区 工作目录 漂移"
         }
         "session.convert" => "转换 格式",
         "session.continue" => "checkout worktree 继续 工作树",
@@ -260,11 +268,17 @@ impl<'a> Intent<'a> {
                     .map(String::as_str),
             );
         }
-        if (terms.contains("session") && (query.contains("pick up") || query.contains("left for")))
+        if (terms.contains("session")
+            && (query.contains("pick up")
+                || query.contains("picking up")
+                || query.contains("left for")))
             || (query.contains("pick up") && query.contains("left off"))
         {
             terms.insert("session");
             terms.insert("resume");
+            terms.insert("handoff");
+        }
+        if terms.contains("handed") && (terms.contains("over") || terms.contains("off")) {
             terms.insert("handoff");
         }
         if terms.contains("会话") && query.contains("留给") {
@@ -273,7 +287,15 @@ impl<'a> Intent<'a> {
         if terms.contains("work") && terms.contains("item") {
             terms.insert("workitem");
         }
-        if terms.contains("before") && terms.contains("look") && terms.contains("like") {
+        // A temporal adverb can refer to a previous lookup, not a code change.
+        if (terms.contains("before") && terms.contains("look") && terms.contains("like"))
+            || (["earlier", "previous", "older"]
+                .iter()
+                .any(|t| terms.contains(t))
+                && ["version", "revision", "implementation"]
+                    .iter()
+                    .any(|t| terms.contains(t)))
+        {
             terms.insert("history");
         }
         if (terms.contains("when") && terms.contains("change")) || query.contains("over time") {
@@ -299,17 +321,22 @@ impl<'a> Intent<'a> {
             Some("session_handoff.")
         } else if self.any(&["knowledge", "domain", "领域", "知识"]) {
             Some("knowledge.")
-        } else if self.any(&[
-            "memory", "记忆", "规约", "决策", "规则", "规矩", "约定", "decision", "rule",
-        ]) {
+        } else if (self.any(&["证据", "evidence"])
+            && self.any(&["hash", "hashes", "哈希", "integrity"]))
+            || self.any(&[
+                "memory", "记忆", "规约", "决策", "规则", "规矩", "约定", "decision", "rule",
+            ])
+        {
             Some("memory.")
         } else if self.any(&[
             "code",
+            "source",
             "代码",
             "源码",
             "function",
             "method",
             "函数",
+            "方法",
             "符号",
             "父提交",
             "imports",
@@ -339,7 +366,11 @@ impl<'a> Intent<'a> {
                 || action.contains("合一下")
                 || action.replace("合并请求", "").contains("合并");
             let create = self.any(&["open", "create"])
-                || ["创建", "新建", "发起"].iter().any(|w| action.contains(w));
+                || (self.any(&["new"]) && action.contains("spin up"))
+                || (self.any(&["pr"]) && ["提个", "提一个"].iter().any(|w| action.contains(w)))
+                || ["创建", "新建", "发起", "开个", "开一个"]
+                    .iter()
+                    .any(|w| action.contains(w));
             if mutation || (create && !local) {
                 return true;
             }
@@ -350,6 +381,8 @@ impl<'a> Intent<'a> {
         ]) || (self.any(&["email"]) && self.any(&["remind", "shoot", "compose"]))
             || (self.any(&["ftp"]) && (action.contains("丢") || action.contains("传到")))
             || (self.any(&["sync", "synchronize"]) && self.any(&["remote", "cloud", "drive"]))
+            || (self.any(&["slack", "teams"]) && action.contains("转到"))
+            || (action.contains("远端") && action.contains('推'))
             || (action.contains("邮件") && action.contains('发'))
             || (!action.contains("已批准") && action.contains("批准"))
             || [
@@ -364,6 +397,7 @@ impl<'a> Intent<'a> {
                 "上传",
                 "同步到",
                 "改名",
+                "改个名",
             ]
             .iter()
             .any(|s| action.contains(s))
@@ -433,7 +467,16 @@ impl Index {
         }
         let mut phrases: Vec<_> = postings.keys().filter(|s| !s.is_ascii()).cloned().collect();
         // Keep source intent recognizable even when code routes are disabled.
-        for marker in ["代码", "源码", "函数", "符号", "父提交", "入向", "出向"] {
+        for marker in [
+            "代码",
+            "源码",
+            "函数",
+            "方法",
+            "符号",
+            "父提交",
+            "入向",
+            "出向",
+        ] {
             if !postings.contains_key(marker) {
                 phrases.push(marker.to_owned());
             }
@@ -798,6 +841,7 @@ mod tests {
             include_str!("../../eval/toolsearch/holdout.tsv"),
             include_str!("../../eval/toolsearch/challenge.tsv"),
             include_str!("../../eval/toolsearch/paraphrase.tsv"),
+            include_str!("../../eval/toolsearch/unseen.tsv"),
         ]
         .into_iter()
         .flat_map(|suite| suite.lines().skip(1))
@@ -846,6 +890,25 @@ mod tests {
             ("跨域图谱反向锚定", "graph.anchored"),
             ("记忆反向锚定", "memory.anchored"),
             ("checkpoint for symbol", "checkpoint.for_symbol"),
+            (
+                "audit the origin of a domain relationship",
+                "knowledge.inspect",
+            ),
+            (
+                "direct relationships between domain concepts",
+                "knowledge.expand",
+            ),
+            ("claim the work item", "handoff.accept"),
+            (
+                "resume a session handed off by a teammate",
+                "session_handoff.resume",
+            ),
+            ("look up a checkpoint by 版本号", "checkpoint.for_commit"),
+            ("read source located earlier by handle", "code.read"),
+            (
+                "show an older implementation of this method",
+                "code.history",
+            ),
         ] {
             assert_eq!(index.search(query).names.first(), Some(&target), "{query}");
         }

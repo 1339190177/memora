@@ -154,7 +154,8 @@ When the host starts a connection for a specific task, try `memora mcp --code --
 - `--compact-tools` drops the repeated schema dialect declaration and shortens discovery help. With no grants it also hides the delegated inputs. Server validation stays in place.
 - Errors suggest enabled schemas to look up. Selected successful calls include read suggestions in `_meta["memora.dev/nextTools"]`. Clients decide whether to show them. Suggestions never run or load a tool.
 - `--tool-feedback` reorders ambiguous single-page reads using recent call outcomes and consecutive repeated searches. Counters and the last query digest expire with the connection.
-- Experimental `--tool-embedding-port PORT` sends enabled tool metadata and eligible search text, including task hints, to a trusted loopback Memora embedding server (Qwen3-Embedding-0.6B-Q8_0, 1024 dimensions). It blends cosine similarity with BM25, falling back to BM25 on errors. No server is started automatically.
+- Full `tool.search` results include English and Chinese task examples. Both full and compact modes use the examples to rank tools within the detected domain. The initial list stays the same.
+- Optional `--tool-embedding-port PORT` sends enabled read-only tool descriptions, examples and ambiguous search text (including task hints) to a trusted loopback Memora embedding server (Qwen3-Embedding-0.6B-Q8_0, 1024 dimensions). Exact lookups, browsing, clear action matches and first pages containing writes skip embeddings. Errors preserve lexical ranking. The server must already be running.
 
 If the host knows the task before the first model request, it can call `tool.search` with a short task query and then fetch `tools/list` on the same connection. This lets the model start with relevant tools without permanently pinning a whole group.
 
