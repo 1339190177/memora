@@ -1,18 +1,35 @@
 //! Qualified symbol lookup shared by the working and revision graphs.
-use super::{Family, csharp};
-use std::collections::HashMap;
+use super::{Family, csharp, swift};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 pub(crate) fn supports(family: Family) -> bool {
     matches!(
         family,
-        Family::CSharp | Family::Php | Family::Ruby | Family::Lua
+        Family::CSharp | Family::Php | Family::Ruby | Family::Lua | Family::Swift
     )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Scope<'a> {
+    pub(crate) family: Family,
+    pub(crate) file: i64,
+    pub(crate) path: &'a Path,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum Visibility {
+    Project,
+    File(i64),
+    SwiftTarget(PathBuf),
 }
 
 #[derive(Eq, Hash, PartialEq)]
 struct Key {
     family: Family,
-    file: Option<i64>,
+    visibility: Visibility,
     is_type: bool,
     name: String,
 }
@@ -26,37 +43,31 @@ impl<T> Default for Index<T> {
 }
 
 impl<T: Copy> Index<T> {
-    pub(crate) fn add(
-        &mut self,
-        family: Family,
-        file: i64,
-        kind: &str,
-        qualified: &str,
-        target: T,
-    ) {
-        let is_type = match kind {
-            "function" | "macro" => false,
-            "type" | "interface" | "enum" | "alias" => true,
+    pub(crate) fn add(&mut self, scope: Scope<'_>, kind: &str, qualified: &str, target: T) {
+        let (is_type, target) = match kind {
+            "function" | "macro" => (false, Some(target)),
+            "type" | "interface" | "enum" | "alias" => (true, Some(target)),
+            // A property can shadow a function, even from an extension in another file.
+            "field" if scope.family == Family::Swift => (false, None),
             _ => return,
         };
         self.0
-            .entry(key(family, file, is_type, qualified))
+            .entry(key(scope, is_type, qualified))
             .and_modify(|slot| *slot = None)
-            .or_insert(Some(target));
+            .or_insert(target);
     }
 
     pub(crate) fn resolve(
         &self,
-        family: Family,
-        file: i64,
+        scope: Scope<'_>,
         caller: &str,
         receiver: &str,
         name: &str,
         is_type: bool,
     ) -> Option<T> {
         let lookup =
-            |qualified: &str, is_type| self.0.get(&key(family, file, is_type, qualified)).copied();
-        match family {
+            |qualified: &str, is_type| self.0.get(&key(scope, is_type, qualified)).copied();
+        match scope.family {
             Family::CSharp => csharp::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Php => {
                 if receiver == "*" {
@@ -80,16 +91,23 @@ impl<T: Copy> Index<T> {
                 }
             }
             Family::Ruby | Family::Lua => lookup(&in_scope(receiver, name), is_type).flatten(),
+            Family::Swift => swift::resolve_target(caller, receiver, name, is_type, lookup),
             _ => None,
         }
     }
 }
 
-fn key(family: Family, file: i64, is_type: bool, qualified: &str) -> Key {
+fn key(scope: Scope<'_>, is_type: bool, qualified: &str) -> Key {
+    let family = scope.family;
     Key {
         family,
-        // A separate file can define the same table or class independently.
-        file: matches!(family, Family::Lua | Family::Ruby).then_some(file),
+        visibility: match family {
+            Family::Lua | Family::Ruby => Visibility::File(scope.file),
+            Family::Swift => {
+                Visibility::SwiftTarget(swift::target_directory(scope.path).to_owned())
+            }
+            _ => Visibility::Project,
+        },
         is_type,
         name: if family == Family::Php {
             qualified.to_ascii_lowercase()

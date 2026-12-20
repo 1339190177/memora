@@ -194,9 +194,16 @@ impl<'a> Index<'a> {
             if let Some(family) =
                 Family::of(Path::new(&symbol.path)).filter(|family| qualified::supports(*family))
             {
-                index
-                    .lexical
-                    .add(family, file, &symbol.kind, &symbol.qualified, symbol);
+                index.lexical.add(
+                    qualified::Scope {
+                        family,
+                        file,
+                        path: Path::new(&symbol.path),
+                    },
+                    &symbol.kind,
+                    &symbol.qualified,
+                    symbol,
+                );
             }
             if let Some(package) = index.packages[file as usize]
                 && symbol.qualified == symbol.name
@@ -246,8 +253,11 @@ impl<'a> Index<'a> {
         }
         if let Some(family) = Family::of(path).filter(|family| qualified::supports(*family)) {
             let target = self.lexical.resolve(
-                family,
-                file as i64,
+                qualified::Scope {
+                    family,
+                    file: file as i64,
+                    path,
+                },
                 &from.qualified,
                 receiver,
                 name,

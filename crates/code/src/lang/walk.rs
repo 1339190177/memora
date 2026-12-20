@@ -49,12 +49,13 @@ pub fn extract(
             && let Some(i) = parent
             && let Some(mut call) = (spec.call)(node, src)
         {
-            let relation =
-                if spec.family == Family::Ruby && super::ruby::constructor(node, src).is_some() {
+            let relation = match spec.family {
+                Family::Ruby if super::ruby::constructor(node, src).is_some() => "CONSTRUCTS",
+                Family::Swift if call.inference.as_deref() == Some(super::swift::CONSTRUCTOR) => {
                     "CONSTRUCTS"
-                } else {
-                    mode.call_kind(node)
-                };
+                }
+                _ => mode.call_kind(node),
+            };
             call.returned = matches!(relation, "CALLS" | "ASYNC_CALLS")
                 && returns.as_ref().is_some_and(|flows| flows[i].returns(node));
             if matches!(relation, "CALLS" | "ASYNC_CALLS")

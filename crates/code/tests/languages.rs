@@ -1535,3 +1535,270 @@ return ledger_double
     }
     Ok(())
 }
+
+#[test]
+fn swift_resolves_extension_calls_and_constructors_within_the_target() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    use serde_json::Value;
+
+    let (tmp, db) = project(&[
+        (
+            "Sources/Accounting/Model/Ledger.swift",
+            r#"import Foundation
+struct Ledger {
+    var total: Int = 0
+    var first: Int = 0, callback: () -> Void = {}
+
+    func add(_ amount: Int) -> Int {
+        return total + amount
+    }
+
+    struct Entry {
+        func amount() -> Int { return 1 }
+    }
+}
+struct Entry {
+    func amount() -> Int { return -1 }
+}
+struct Alternate {
+    func add(_ amount: Int) -> Int { return amount }
+}
+func callback() {}
+protocol LedgerDelegate {
+    func didAdd(_ value: Int)
+}
+class Report {
+    weak var delegate: (any LedgerDelegate)?
+    func publish() {
+        delegate?.didAdd(1)
+    }
+    func publishThroughSelf() {
+        self.delegate?.didAdd(2)
+    }
+}
+"#,
+        ),
+        (
+            "Sources/Accounting/Features/Totals.swift",
+            r#"extension Ledger {
+    func twice(_ amount: Int) -> Int {
+        return add(amount) * 2
+    }
+    func addThroughSelf(_ amount: Int) -> Int { return self.add(amount) }
+
+    func shadowed(add: (Int) -> Int) -> Int {
+        return add(1)
+    }
+
+    func invokeCallback() { callback() }
+    func nestedReceiver(_ entry: Entry) -> Int { return entry.amount() }
+    func nestedConstructor() -> Int { return Entry().amount() }
+
+    func ambiguous(_ n: Int) -> Int { return n }
+    func ambiguous(value: Int) -> Int { return value }
+    func choose() -> Int { return ambiguous(1) }
+}
+
+extension Ledger.Entry {
+    func measure() -> Int { return amount() }
+}
+
+func ledgerDouble(_ amount: Int) -> Int {
+    let ledger = Ledger()
+    return ledger.twice(amount)
+}
+
+func delegated(_ receiver: Ledger) -> Int {
+    return receiver.add(3)
+}
+
+func nested() -> Int {
+    return Ledger.Entry().measure()
+}
+
+func capture(_ callback: () -> Void) {
+    func nested() { callback() }
+    nested()
+}
+
+func conditionalShadow(_ closure: (() -> Void)?) {
+    if let callback = closure { callback() }
+}
+
+func conditionalElse(_ closure: (() -> Void)?) {
+    if let callback = closure { _ = callback } else { callback() }
+}
+
+func guardShadow(_ closure: (() -> Void)?) {
+    guard let callback = closure else { return }
+    callback()
+}
+
+func conditionalTyped(_ ledger: Ledger, _ flag: Bool) -> Int {
+    if flag { print(ledger) }
+    return ledger.add(2)
+}
+
+func factoryShadow(_ Ledger: () -> Alternate) -> Int {
+    let value = Ledger()
+    return value.add(3)
+}
+
+func inOtherTarget() -> Int {
+    return ReportsOnly().number()
+}
+"#,
+        ),
+        (
+            "Sources/Reports/Ledger.swift",
+            r#"struct Ledger {
+    func add(_ amount: Int) -> Int { return -1 }
+}
+struct ReportsOnly {
+    func number() -> Int { return 0 }
+}
+"#,
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert!(
+        CodeIndex::capabilities()
+            .semantic_languages
+            .iter()
+            .any(|name| name == "swift")
+    );
+    let model =
+        |kind, name| format!("compound-v1:Sources/Accounting/Model/Ledger.swift:{kind}:{name}");
+    let totals =
+        |name| format!("compound-v1:Sources/Accounting/Features/Totals.swift:function:{name}");
+    let ledger = model("type", "Ledger");
+    let entry = model("type", "Ledger::Entry");
+    let add = model("function", "Ledger::add");
+    let did_add = model("function", "LedgerDelegate::didAdd");
+    let total = model("field", "Ledger::total");
+    let other = "compound-v1:Sources/Reports/Ledger.swift:function:ReportsOnly::number";
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            let edge = |kind: &str, from: &str, to: &str| {
+                rows.iter()
+                    .any(|row| row["type"] == kind && row["from_id"] == from && row["to_id"] == to)
+            };
+            for id in [
+                &ledger,
+                &entry,
+                &add,
+                &total,
+                &did_add,
+                &model("field", "Ledger::first"),
+                &model("field", "Ledger::callback"),
+                &totals("Ledger::twice"),
+                &totals("Ledger::Entry::measure"),
+                &totals("capture::nested"),
+            ] {
+                assert!(
+                    rows.iter()
+                        .any(|row| row["id"] == id.as_str() && row["language"] == "swift"),
+                    "{profile:?} missing {id}"
+                );
+            }
+            assert!(edge("CONTAINS", &ledger, &total));
+            assert!(!rows.iter().any(|row| row["path"]
+                == "Sources/Accounting/Features/Totals.swift"
+                && row["kind"] == "type"));
+            let semantic = profile != SyntaxOnly;
+            for (kind, from, to) in [
+                (
+                    "IMPORTS",
+                    "file:Sources/Accounting/Model/Ledger.swift".into(),
+                    "external:import:Foundation".into(),
+                ),
+                ("CONSTRUCTS", totals("ledgerDouble"), ledger.clone()),
+                ("CALLS", totals("ledgerDouble"), totals("Ledger::twice")),
+                ("CALLS", totals("Ledger::twice"), add.clone()),
+                ("CALLS", totals("Ledger::addThroughSelf"), add.clone()),
+                ("CALLS", totals("delegated"), add.clone()),
+                ("CALLS", totals("conditionalTyped"), add.clone()),
+                (
+                    "CALLS",
+                    totals("conditionalElse"),
+                    model("function", "callback"),
+                ),
+                (
+                    "CALLS",
+                    totals("Ledger::nestedReceiver"),
+                    model("function", "Ledger::Entry::amount"),
+                ),
+                (
+                    "CALLS",
+                    totals("Ledger::nestedConstructor"),
+                    model("function", "Ledger::Entry::amount"),
+                ),
+                (
+                    "CONSTRUCTS",
+                    totals("Ledger::nestedConstructor"),
+                    entry.clone(),
+                ),
+                ("CALLS", totals("nested"), totals("Ledger::Entry::measure")),
+                ("CONSTRUCTS", totals("nested"), entry.clone()),
+                (
+                    "CALLS",
+                    totals("Ledger::Entry::measure"),
+                    model("function", "Ledger::Entry::amount"),
+                ),
+                (
+                    "CALLS",
+                    model("function", "Report::publish"),
+                    did_add.clone(),
+                ),
+                (
+                    "CALLS",
+                    model("function", "Report::publishThroughSelf"),
+                    did_add.clone(),
+                ),
+            ] {
+                assert_eq!(
+                    edge(kind, &from, &to),
+                    semantic,
+                    "{profile:?} {kind} {from} -> {to}"
+                );
+            }
+            assert!(!edge("CALLS", &totals("Ledger::shadowed"), &add));
+            for caller in [
+                "Ledger::invokeCallback",
+                "capture::nested",
+                "conditionalShadow",
+                "guardShadow",
+            ] {
+                assert!(
+                    !edge("CALLS", &totals(caller), &model("function", "callback")),
+                    "{profile:?} incorrectly linked {caller} to the global callback"
+                );
+            }
+            assert!(!edge("CALLS", &totals("factoryShadow"), &add));
+            assert!(!edge("CONSTRUCTS", &totals("factoryShadow"), &ledger));
+            assert!(!edge(
+                "CALLS",
+                &totals("Ledger::nestedReceiver"),
+                &model("function", "Entry::amount"),
+            ));
+            assert!(!edge("CALLS", &totals("inOtherTarget"), other));
+            assert!(!rows.iter().any(|row| {
+                row["type"] == "CALLS"
+                    && row["from_id"] == totals("Ledger::choose")
+                    && row["to_id"]
+                        .as_str()
+                        .is_some_and(|id| id.contains("compound-v1:"))
+            }));
+        }
+    }
+    Ok(())
+}
