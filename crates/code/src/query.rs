@@ -1197,6 +1197,8 @@ impl CodeIndex<'_> {
                 "php".into(),
                 "bash".into(),
                 "zsh".into(),
+                "ruby".into(),
+                "lua".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

@@ -182,7 +182,9 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::CSharp
         | Family::Php
         | Family::Bash
-        | Family::Zsh => false,
+        | Family::Zsh
+        | Family::Ruby
+        | Family::Lua => false,
     };
     if !interesting {
         return;

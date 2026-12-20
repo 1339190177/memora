@@ -155,7 +155,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         if let Some(family) =
             parsed_family.filter(|family| crate::lang::qualified::supports(*family))
         {
-            lexical.add(family, &kind, &qualified, id);
+            lexical.add(family, file, &kind, &qualified, id);
         }
         if family == Family::Go.id()
             && kind == "function"
@@ -226,7 +226,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
                 "CONSTRUCTS" | "USES_TYPE" | "PARAM_TYPE" | "RETURNS_TYPE"
             )
         {
-            let target = lexical.resolve(family, &caller, &receiver, &name, true);
+            let target = lexical.resolve(family, file, &caller, &receiver, &name, true);
             let (resolution, confidence) = if target.is_some() {
                 ("qualified_name", 0.95)
             } else {

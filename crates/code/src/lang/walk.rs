@@ -49,7 +49,12 @@ pub fn extract(
             && let Some(i) = parent
             && let Some(mut call) = (spec.call)(node, src)
         {
-            let relation = mode.call_kind(node);
+            let relation =
+                if spec.family == Family::Ruby && super::ruby::constructor(node, src).is_some() {
+                    "CONSTRUCTS"
+                } else {
+                    mode.call_kind(node)
+                };
             call.returned = matches!(relation, "CALLS" | "ASYNC_CALLS")
                 && returns.as_ref().is_some_and(|flows| flows[i].returns(node));
             if matches!(relation, "CALLS" | "ASYNC_CALLS")
@@ -74,10 +79,10 @@ pub fn extract(
             }
         }
         if let Some(def) = (spec.definition)(node, src) {
-            let valid = if matches!(spec.family, Family::Bash | Family::Zsh) {
-                super::shell::valid_name(&def.name)
-            } else {
-                ident_ok(&def.name)
+            let valid = match spec.family {
+                Family::Bash | Family::Zsh => super::shell::valid_name(&def.name),
+                Family::Ruby => super::ruby::valid_name(&def.name),
+                _ => ident_ok(&def.name),
             };
             if !valid {
                 // skip malformed names but keep walking children
