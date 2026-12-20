@@ -679,6 +679,65 @@ fn working_syntax_snapshot_reports_fresh_structure_without_refreshing_index() ->
 }
 
 #[test]
+fn working_graph_rules_select_before_linking_and_keep_the_regular_index() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    let (tmp, db) = project(&[
+        (
+            "entry.py",
+            "from backend import target\n\ndef caller():\n    target()\n",
+        ),
+        ("backend.py", "def target():\n    pass\n"),
+        (".gitignore", "generated.py\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("generated.py"), "def generated(): pass\n")?;
+    git(&root, &["add", "-f", "generated.py"]);
+    fs::write(root.join("untracked.py"), "def untracked(): pass\n")?;
+    let project = root.to_str().unwrap();
+    let regular = CodeIndex::new(&db, project);
+    let before = regular.snapshot_ndjson()?;
+    assert!(!before.contains("generated.py"));
+    assert!(
+        records_of(&before, "relation")
+            .iter()
+            .any(|edge| edge["type"] == "CALLS")
+    );
+
+    let scoped =
+        CodeIndex::new(&db, project).with_revision_path_rules(RevisionPathRules::from_patterns(
+            &["/backend.py".into(), "/generated.py".into()],
+            &["/generated.py".into(), "/untracked.py".into()],
+        )?);
+    for profile in [Full, Fast, SyntaxOnly] {
+        let output = scoped.snapshot_ndjson_profile(profile)?;
+        let paths: Vec<_> = records_of(&output, "file")
+            .into_iter()
+            .map(|record| record["path"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(paths, ["entry.py", "generated.py"]);
+        assert!(
+            !records_of(&output, "relation")
+                .iter()
+                .any(|edge| edge["type"] == "CALLS")
+        );
+        assert!(
+            records_of(&output, "header")[0]["warnings"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(scoped.symbols_ndjson(Some("backend.py"))?.is_empty());
+    assert!(
+        !scoped
+            .edges_ndjson(Some("file:generated.py"), None, Some("DEFINES"))?
+            .is_empty()
+    );
+    assert_eq!(before, regular.snapshot_ndjson()?);
+    Ok(())
+}
+
+#[test]
 fn snapshot_exports_historical_file_cochange_edges() -> Result<()> {
     let (tmp, db) = project(&[("a.rs", "fn a() {}\n"), ("b.rs", "fn b() {}\n")])?;
     let root = tmp.path().canonicalize()?;

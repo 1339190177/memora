@@ -92,6 +92,8 @@ flowchart TB
 
 `snapshot`、`symbols` 和 `edges` 支持 `--profile full|fast|syntax-only`。输出 header 和 summary 会声明 `profile`、`profile_limits`、`relation_set` 与 `skipped_relation_families`。`full` 保留全部已实现关系，`fast` 保留高精度调用和边界/资源关系，`syntax-only` 在工作树和提交视图中直接构建文件与符号清单，输出 `DEFINES` 和同文件的 `CONTAINS` 结构关系，跳过语义提取、链接和 Git 历史扫描。提交视图为语法清单和完整图使用独立缓存。
 
+三条导出命令都接受可重复的 `--ignore-file` 和 `--include-file`。规则文件的相对路径以项目根目录为基准。MCP 对应参数为 `path_rules.exclude` 和 `path_rules.include`。工作树导出按当前 Git 跟踪清单选文件，再应用规则。包含规则可以恢复被 Git 忽略或额外规则排除的跟踪文件。带路径规则的 `full` 和 `fast` 导出在独立索引中解析选中的文件。
+
 详见[宿主架构](../../docs/architecture.md)和[分阶段实测](../../eval/indexing/scheduling.md)。
 
 各方案的实测收益、退化与选择依据见 [Pero 索引与检索算法复盘](../../docs/pero-indexing-retrospective.md)。

@@ -265,16 +265,30 @@ impl CodeIndex<'_> {
     }
 
     pub fn snapshot_ndjson_profile(&self, profile: IndexProfile) -> Result<String> {
-        let records = if profile == IndexProfile::SyntaxOnly {
-            self.working_syntax_records()?
+        let scoped = self.revision_paths.has_explicit_rules();
+        let tree = if scoped {
+            crate::tree::TrackedTree::read_for_graph(self.project, &self.revision_paths)?
         } else {
-            self.working_snapshot_records(profile)?
+            crate::tree::TrackedTree::read(self.project)?
+        };
+        let records = if profile == IndexProfile::SyntaxOnly {
+            self.working_syntax_records(&tree)?
+        } else if scoped {
+            // A caller's rules apply to this export only. Build with the normal
+            // working-tree linker in a separate index so searches keep their
+            // own file visibility and resolution state.
+            let db = rusqlite::Connection::open_in_memory()?;
+            CodeIndex::new(&db, self.project).working_snapshot_records(profile, &tree)?
+        } else {
+            self.working_snapshot_records(profile, &tree)?
         };
         Ok(apply_profile(records, profile))
     }
 
-    fn working_syntax_records(&self) -> Result<Vec<serde_json::Value>> {
-        let tree = crate::tree::TrackedTree::read(self.project)?;
+    fn working_syntax_records(
+        &self,
+        tree: &crate::tree::TrackedTree,
+    ) -> Result<Vec<serde_json::Value>> {
         let mut files = Vec::new();
         let mut symbols = Vec::new();
         let mut warnings = Vec::new();
@@ -367,8 +381,12 @@ impl CodeIndex<'_> {
         Ok(records)
     }
 
-    fn working_snapshot_records(&self, profile: IndexProfile) -> Result<Vec<serde_json::Value>> {
-        self.refresh()?;
+    fn working_snapshot_records(
+        &self,
+        profile: IndexProfile,
+        tree: &crate::tree::TrackedTree,
+    ) -> Result<Vec<serde_json::Value>> {
+        self.refresh_tree(tree, |_, _| Ok(()))?;
         let mut lines = Vec::new();
         let mut counts = serde_json::Map::<String, serde_json::Value>::new();
         for kind in crate::relations::RELATION_TYPES {
@@ -664,7 +682,7 @@ impl CodeIndex<'_> {
         if let Some(header) = lines.first_mut() {
             header["relation_counts"] = serde_json::Value::Object(counts.clone());
         }
-        let health = self.health()?;
+        let health = self.health_for_tree(tree)?;
         let warning_values = health
             .diagnostics
             .iter()
@@ -868,7 +886,7 @@ impl CodeIndex<'_> {
         file: Option<&str>,
         profile: IndexProfile,
     ) -> Result<String> {
-        if profile != IndexProfile::Full {
+        if profile != IndexProfile::Full || self.revision_paths.has_explicit_rules() {
             return filter_snapshot_records(&self.snapshot_ndjson_profile(profile)?, |record| {
                 record.get("record_type").and_then(|value| value.as_str()) == Some("symbol")
                     && file.is_none_or(|path| {
@@ -1025,8 +1043,12 @@ impl CodeIndex<'_> {
     }
 
     pub fn health(&self) -> Result<HealthReport> {
-        crate::revcache::ensure(self.db)?;
         let tree = crate::tree::TrackedTree::read(self.project)?;
+        self.health_for_tree(&tree)
+    }
+
+    fn health_for_tree(&self, tree: &crate::tree::TrackedTree) -> Result<HealthReport> {
+        crate::revcache::ensure(self.db)?;
         let mut indexed = BTreeMap::new();
         let mut files = self
             .db
@@ -1267,6 +1289,7 @@ impl CodeIndex<'_> {
                 "committed_tree_path_rules".into(),
                 "committed_tree_syntax_only".into(),
                 "working_tree_syntax_only".into(),
+                "working_tree_export_path_rules".into(),
                 "snapshot_structural_relations".into(),
                 "health".into(),
                 "iac_resources".into(),
