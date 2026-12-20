@@ -479,18 +479,10 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
             Some(("property", "object"))
         }
         (Family::Python, "attribute") => Some(("attribute", "object")),
-        (Family::Java, "field_access") => Some(("field", "object")),
-        (Family::Kotlin, "navigation_expression") => None,
         (Family::C | Family::Cpp, "field_expression") => Some(("field", "argument")),
         _ => None,
     };
-    let (name, receiver) = if family == Family::Kotlin && node.kind() == "navigation_expression" {
-        let Some(last) = node.named_child(node.named_child_count().saturating_sub(1)) else {
-            return;
-        };
-        let recv = node.named_child(0).map(|n| text(n, src)).unwrap_or("");
-        (text(last, src), recv)
-    } else if let Some((field_key, object_key)) = access {
+    let (name, receiver) = if let Some((field_key, object_key)) = access {
         let Some(name_node) = node.child_by_field_name(field_key) else {
             return;
         };
@@ -535,7 +527,7 @@ pub(super) fn push_field_site(symbol: &mut Symbol, site: Site, read: bool, write
     }
 }
 
-fn is_assignment_lhs(node: Node) -> bool {
+pub(super) fn is_assignment_lhs(node: Node) -> bool {
     let mut current = node;
     for _ in 0..4 {
         let Some(parent) = current.parent() else {

@@ -1,4 +1,5 @@
 //! Java classes, interfaces, methods, imports and invocations.
+use super::jvm;
 use super::walk::{self, Def, Spec};
 use super::{Family, field, ident_ok, text};
 use crate::graph::Site;
@@ -7,17 +8,19 @@ use crate::parse::{ExtractMode, Symbol};
 use tree_sitter::Node;
 
 pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
-    walk::extract(
+    walk::extract_with_facts(
         &Spec {
             family: Family::Java,
             definition,
-            owner,
-            call,
+            owner: |_: Node, _: &str, _: &str| None,
+            call: |node: Node<'_>, src: &str| call(node, src, mode),
             imports,
         },
         root,
         src,
         mode,
+        jvm::java_declaration,
+        |node, src, symbol| jvm::observe_field(Family::Java, node, src, symbol),
     )
 }
 
@@ -27,7 +30,7 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
         "interface_declaration" | "annotation_type_declaration" => "interface",
         "enum_declaration" => "enum",
         "method_declaration" | "constructor_declaration" => "function",
-        _ => return None,
+        _ => return jvm::property_definition(Family::Java, node, src),
     };
     let (name_node, name) = walk::name_field(node, src)?;
     Some(Def {
@@ -38,22 +41,7 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
     })
 }
 
-fn owner(node: Node, src: &str, _current: &str) -> Option<String> {
-    if matches!(
-        node.kind(),
-        "class_declaration"
-            | "interface_declaration"
-            | "enum_declaration"
-            | "record_declaration"
-            | "annotation_type_declaration"
-    ) {
-        walk::name_field(node, src).map(|(_, name)| name)
-    } else {
-        None
-    }
-}
-
-fn call(node: Node, src: &str) -> Option<Site> {
+fn call(node: Node, src: &str, mode: ExtractMode) -> Option<Site> {
     match node.kind() {
         "method_invocation" => {
             let name = field(node, "name", src)?;
@@ -68,11 +56,18 @@ fn call(node: Node, src: &str) -> Option<Site> {
             } else {
                 "*"
             };
-            super::site(name, receiver, super::line(node), super::col(node))
+            let call = super::site(name, receiver, super::line(node), super::col(node))?;
+            Some(jvm::typed_call(
+                Family::Java,
+                node.child_by_field_name("object"),
+                src,
+                mode,
+                call,
+            ))
         }
         "object_creation_expression" => {
             let ty = node.child_by_field_name("type")?;
-            let name = super::type_name(ty, src)?;
+            let name = jvm::declared_type(ty, src)?;
             super::site(&name, "", super::line(node), super::col(node))
         }
         _ => None,

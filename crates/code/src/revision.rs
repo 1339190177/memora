@@ -534,7 +534,7 @@ impl RevisionGraph {
                 continue;
             };
             let file = file_ids[path];
-            crate::go::record_package(db, file, unit.package.as_deref())?;
+            crate::tree::record_package(db, file, unit.package.as_deref())?;
             db.execute_batch(
                 "CREATE TABLE IF NOT EXISTS code_impl(
                     file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,

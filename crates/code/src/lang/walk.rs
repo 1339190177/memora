@@ -81,10 +81,18 @@ pub fn extract_with_facts(
             && let Some(i) = parent
             && let Some(mut call) = (spec.call)(node, src)
         {
-            if spec.family == Family::Dart
-                && call.inference.as_deref() == Some(super::dart::IMPLICIT)
-                && symbols[i].constructs.len() < 1024
-            {
+            let implicit_constructor = match spec.family {
+                Family::Dart => call.inference.as_deref() == Some(super::dart::IMPLICIT),
+                Family::Kotlin => {
+                    call.receiver.is_empty()
+                        && node
+                            .named_child(0)
+                            .is_some_and(|callee| callee.kind() == "identifier")
+                        && super::jvm::kotlin_constructor(node, &call.name, src)
+                }
+                _ => false,
+            };
+            if implicit_constructor && symbols[i].constructs.len() < 1024 {
                 let mut candidate = call.clone();
                 candidate.inference = Some(crate::graph::CONSTRUCTOR_CANDIDATE.into());
                 symbols[i].constructs.insert(candidate);

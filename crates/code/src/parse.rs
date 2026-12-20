@@ -386,9 +386,11 @@ fn extract_with(
         if mode.relations() {
             boundaries::attach(src, &mut symbols, mode);
         }
-        let package = (family == Family::Go)
-            .then(|| lang::go::package_name(tree.root_node(), src))
-            .flatten();
+        let package = match family {
+            Family::Go => lang::go::package_name(tree.root_node(), src),
+            Family::Java | Family::Kotlin => lang::jvm::package_name(tree.root_node(), src),
+            _ => None,
+        };
         return Ok(Extracted {
             symbols,
             imports,

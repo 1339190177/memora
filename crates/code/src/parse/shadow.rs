@@ -107,7 +107,9 @@ impl<'src> Bindings<'src> {
                 }
             };
             let keep = |site: &crate::graph::Site| {
-                if site.receiver.is_empty() {
+                if crate::lang::jvm::index::typed(site.inference.as_deref()) {
+                    true
+                } else if site.receiver.is_empty() {
                     visible(&site.name)
                 } else if site.inference.as_deref() == Some("syntactic_scope") {
                     true // Rust's type/module namespace is separate from value bindings.

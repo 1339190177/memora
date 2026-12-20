@@ -193,7 +193,7 @@ CREATE INDEX IF NOT EXISTS code_arm_by_route ON code_arm(route,tag,op_hash);
 
 -- Non-code text is never scheduled for symbol or passage embedding.
 CREATE VIRTUAL TABLE IF NOT EXISTS code_text USING fts5(path,body);
-CREATE TABLE IF NOT EXISTS code_go_package(
+CREATE TABLE IF NOT EXISTS code_package(
  file INTEGER PRIMARY KEY REFERENCES code_file ON DELETE CASCADE, package TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS code_go_module(
  file INTEGER PRIMARY KEY REFERENCES code_file ON DELETE CASCADE, module TEXT NOT NULL);
