@@ -12,6 +12,7 @@ impl Language {
             let language = match token.to_ascii_lowercase().as_str() {
                 "java" => Self::Java,
                 "csharp" => Self::CSharp,
+                "php" => Self::Php,
                 "kotlin" => Self::Kotlin,
                 "cpp" => Self::Cpp,
                 "rust" => Self::Rust,

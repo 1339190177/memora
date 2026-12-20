@@ -61,6 +61,7 @@ pub fn language(path: &str) -> &'static str {
         Some("go") => "go",
         Some("java") => "java",
         Some("cs") => "csharp",
+        Some("php") => "php",
         Some("kt" | "kts") => "kotlin",
         Some("c" | "h") => "c",
         Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp") => "cpp",

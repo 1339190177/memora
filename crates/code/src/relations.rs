@@ -141,15 +141,22 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
         "SELECT s.id,s.file,s.name,s.qualified,s.kind,f.path FROM code_symbol s
          JOIN code_file f ON f.id=s.file WHERE f.project=?",
     )?;
+    let mut lexical = crate::lang::qualified::Index::default();
     let mut rows = stmt.query([project])?;
     while let Some(row) = rows.next()? {
         let path: String = row.get(5)?;
-        let family = Family::of(Path::new(&path)).map(Family::id).unwrap_or(0);
+        let parsed_family = Family::of(Path::new(&path));
+        let family = parsed_family.map(Family::id).unwrap_or(0);
         let name: String = row.get(2)?;
         let qualified: String = row.get(3)?;
         let kind: String = row.get(4)?;
         let file: i64 = row.get(1)?;
         let id: i64 = row.get(0)?;
+        if let Some(family) =
+            parsed_family.filter(|family| crate::lang::qualified::supports(*family))
+        {
+            lexical.add(family, &kind, &qualified, id);
+        }
         if family == Family::Go.id()
             && kind == "function"
             && let Some((owner, method)) = qualified.rsplit_once("::")
@@ -210,29 +217,16 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
             updates.push((row.get::<_, i64>(0)?, None, "pattern", 0.7));
             continue;
         }
-        let family = Family::of(Path::new(&path)).map(Family::id).unwrap_or(0);
-        if family == Family::CSharp.id()
+        let parsed_family = Family::of(Path::new(&path));
+        let family = parsed_family.map(Family::id).unwrap_or(0);
+        if let Some(family) =
+            parsed_family.filter(|family| crate::lang::qualified::supports(*family))
             && matches!(
                 kind.as_str(),
                 "CONSTRUCTS" | "USES_TYPE" | "PARAM_TYPE" | "RETURNS_TYPE"
             )
         {
-            use crate::lang::csharp::{resolve_target, unique};
-            let candidates = definitions.get(&(family, name.clone()));
-            let target = resolve_target(&caller, &receiver, &name, true, |qualified, _| {
-                unique(
-                    candidates
-                        .into_iter()
-                        .flatten()
-                        .filter(|def| {
-                            def.qualified == qualified
-                                && (def.kind == "type"
-                                    || kind != "CONSTRUCTS"
-                                        && matches!(def.kind.as_str(), "interface" | "enum"))
-                        })
-                        .map(|def| def.id),
-                )
-            });
+            let target = lexical.resolve(family, &caller, &receiver, &name, true);
             let (resolution, confidence) = if target.is_some() {
                 ("qualified_name", 0.95)
             } else {

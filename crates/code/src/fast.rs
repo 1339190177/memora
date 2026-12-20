@@ -1,6 +1,7 @@
 //! Resolve only explicit call targets for fast graph exports.
 use crate::{
     RevRelation, RevSymbol, RevisionGraph,
+    lang::{Family, qualified},
     provenance::Provenance,
     resolve::{Binding, Files, PathDeps, shallow_binding},
 };
@@ -63,7 +64,7 @@ struct Index<'a> {
     packages: Vec<Option<Package<'a>>>,
     package_defs: HashMap<Package<'a>, Definitions<'a>>,
     package_test_defs: HashMap<Package<'a>, Definitions<'a>>,
-    csharp_defs: Definitions<'a>,
+    lexical: qualified::Index<&'a RevSymbol>,
     deps: PathDeps,
     callers: HashMap<&'a str, &'a RevSymbol>,
     resources: Candidates<'a>,
@@ -165,7 +166,7 @@ impl<'a> Index<'a> {
             deps,
             package_defs: HashMap::new(),
             package_test_defs: HashMap::new(),
-            csharp_defs: Definitions::default(),
+            lexical: qualified::Index::default(),
             callers: HashMap::new(),
             resources: HashMap::new(),
             local_resources: HashMap::new(),
@@ -174,16 +175,12 @@ impl<'a> Index<'a> {
             let file = index.file_ids[Path::new(&symbol.path)];
             index.callers.insert(&symbol.id, symbol);
             index.defs[file as usize].add(symbol);
-            if symbol.language == "csharp" {
-                if symbol.kind == "interface" {
-                    insert(
-                        &mut index.csharp_defs.types,
-                        symbol.qualified.as_str(),
-                        symbol,
-                    );
-                } else {
-                    index.csharp_defs.add(symbol);
-                }
+            if let Some(family) =
+                Family::of(Path::new(&symbol.path)).filter(|family| qualified::supports(*family))
+            {
+                index
+                    .lexical
+                    .add(family, &symbol.kind, &symbol.qualified, symbol);
             }
             if let Some(package) = index.packages[file as usize]
                 && symbol.qualified == symbol.name
@@ -220,14 +217,10 @@ impl<'a> Index<'a> {
         let name = edge.call_name.as_str();
         let receiver = edge.call_receiver.as_str();
         let construct = edge.kind == "CONSTRUCTS";
-        if from.language == "csharp" {
-            let target = crate::lang::csharp::resolve_target(
-                &from.qualified,
-                receiver,
-                name,
-                construct,
-                |qualified, is_type| self.csharp_defs.lookup(qualified, is_type),
-            )?;
+        if let Some(family) = Family::of(path).filter(|family| qualified::supports(*family)) {
+            let target =
+                self.lexical
+                    .resolve(family, &from.qualified, receiver, name, construct)?;
             return Some((target, "exact"));
         }
         let owner = from.qualified.rsplit_once("::").map(|(owner, _)| owner);

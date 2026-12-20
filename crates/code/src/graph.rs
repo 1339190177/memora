@@ -1,5 +1,6 @@
 //! Resolve direct calls within one project. Preserve ambiguous sites without
 //! traversing them. Re-link unchanged callers when definitions change.
+use crate::lang::{Family, qualified};
 use crate::resolve::{Lookup, Resolver};
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -31,7 +32,6 @@ pub struct Site {
 struct Definition {
     id: i64,
     file: i64,
-    callable: bool,
     owner: String,
     module: String,
     qualified: String,
@@ -129,9 +129,7 @@ impl Changes {
         next: &crate::tree::ParsedFile,
     ) -> Result<bool> {
         // Receiver types can affect calls whose method names are in other files.
-        if self.paths.len() >= 32
-            || crate::lang::Family::of(Path::new(path)) == Some(crate::lang::Family::CSharp)
-        {
+        if self.paths.len() >= 32 || Family::of(Path::new(path)).is_some_and(qualified::supports) {
             return Ok(false);
         }
         let file: i64 = db.query_row(
@@ -200,12 +198,12 @@ pub(crate) fn link_scope(
     changes: Option<Changes>,
 ) -> Result<usize> {
     let resolver = Resolver::load(db, project, paths)?;
+    let mut lexical = qualified::Index::default();
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
     let mut methods: HashMap<(u8, String, String), Vec<usize>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
     let mut stmt=db.prepare("SELECT s.id,s.file,s.name,s.qualified,f.path,s.kind FROM code_symbol s JOIN code_file f ON s.file=f.id
-        WHERE f.project=? AND (s.kind IN ('function','macro','type')
-             OR (lower(f.path) LIKE '%.cs' AND s.kind IN ('interface','enum')))")?;
+        WHERE f.project=? AND s.kind IN ('function','macro','type','interface','enum','alias')")?;
     let mut rows = stmt.query([project])?;
     while let Some(r) = rows.next()? {
         let path: String = r.get(4)?;
@@ -213,14 +211,23 @@ pub(crate) fn link_scope(
         let file: i64 = r.get(1)?;
         let name: String = r.get(2)?;
         let kind = r.get_ref(5)?.as_str()?;
+        let id = r.get(0)?;
+        if let Some(family) =
+            Family::of(Path::new(&path)).filter(|family| qualified::supports(*family))
+        {
+            lexical.add(family, kind, &qualified, id);
+            continue;
+        }
+        if !matches!(kind, "function" | "macro" | "type") {
+            continue;
+        }
         if kind == "function" {
             functions.entry(file).or_default().insert(qualified.clone());
         }
         let lang = language(&path);
         let def = Definition {
-            id: r.get(0)?,
+            id,
             file,
-            callable: matches!(kind, "function" | "macro"),
             owner: owner(&qualified).to_string(),
             qualified: qualified.clone(),
             root: crate::resolve::rust_root(Path::new(&path)).to_owned(),
@@ -308,21 +315,10 @@ pub(crate) fn link_scope(
         let name = r.get_ref(4)?.as_str()?;
         let inference = r.get_ref(11)?.as_str_or_null()?;
         let inferred_type = r.get_ref(12)?.as_str_or_null()?;
-        if language(path) == crate::lang::Family::CSharp.id() {
-            use crate::lang::csharp::{resolve_target, unique};
-            let target = resolve_target(&caller, &receiver, name, false, |qualified, is_type| {
-                unique(
-                    definitions
-                        .get(&(
-                            crate::lang::Family::CSharp.id(),
-                            type_name(qualified).to_owned(),
-                        ))
-                        .into_iter()
-                        .flatten()
-                        .filter(|d| d.qualified == qualified && d.callable != is_type)
-                        .map(|d| d.id),
-                )
-            });
+        if let Some(family) =
+            Family::of(Path::new(path)).filter(|family| qualified::supports(*family))
+        {
+            let target = lexical.resolve(family, &caller, &receiver, name, false);
             let (basis, confidence) = match (target, relation_kind) {
                 (Some(_), Some("DATA_FLOWS")) => (Some("argument_flow"), Some(0.95)),
                 (Some(_), _) => (Some("qualified_name"), Some(0.95)),

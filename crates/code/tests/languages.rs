@@ -269,6 +269,133 @@ public static class LedgerHelper
 }
 
 #[test]
+fn php_links_namespace_imports_constructors_and_stable_receivers() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    use serde_json::Value;
+
+    let (tmp, db) = project(&[
+        (
+            "Ledger.php",
+            r#"<?php
+namespace Vendor\Books {
+    class Ledger {
+        private int $total = 0;
+        public function add(int $amount): int {
+            return $this->total + $amount;
+        }
+        public static function adjust(int $amount): int {
+            return $amount + 1;
+        }
+        public static function combine(int $amount): int {
+            return self::Adjust($amount);
+        }
+    }
+    function amount(int $value): int { return $value; }
+    function local(int $amount): int {
+        $ledger = new Ledger();
+        return $ledger->add($amount);
+    }
+}
+"#,
+        ),
+        (
+            "App.php",
+            r#"<?php
+namespace App\Billing;
+use Vendor\Books\Ledger as BooksLedger;
+use function Vendor\Books\amount as gross;
+
+function doubleAmount(int $amount): int {
+    $ledger = new BooksLedger();
+    return $ledger->ADD(gross($amount)) * 2;
+}
+function typed(BooksLedger $ledger, int $amount): int {
+    return $ledger->add($amount);
+}
+function direct(int $amount): int {
+    return (new \Vendor\Books\Ledger())->add($amount);
+}
+function reassigned(bool $flag, int $amount): int {
+    $ledger = new BooksLedger();
+    if ($flag) {
+        $ledger = new \Other\Ledger();
+    }
+    return $ledger->add($amount);
+}
+function unknown(int $amount): int {
+    return \Vendor\Books\Ledger\adjust($amount);
+}
+
+namespace Other;
+class Ledger {
+    public function add(int $amount): int { return $amount; }
+}
+"#,
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_symbol(&index, "total", "Ledger.php")?;
+
+    let ledger = r"compound-v1:Ledger.php:type:Vendor\Books\Ledger";
+    let field = r"compound-v1:Ledger.php:field:Vendor\Books\Ledger::total";
+    let add = r"compound-v1:Ledger.php:function:Vendor\Books\Ledger::add";
+    let adjust = r"compound-v1:Ledger.php:function:Vendor\Books\Ledger::adjust";
+    let combine = r"compound-v1:Ledger.php:function:Vendor\Books\Ledger::combine";
+    let gross = r"compound-v1:Ledger.php:function:Vendor\Books\amount";
+    let local = r"compound-v1:Ledger.php:function:Vendor\Books\local";
+    let caller = |name| format!(r"compound-v1:App.php:function:App\Billing\{name}");
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            let has_edge = |kind: &str, from: &str, to: &str| {
+                rows.iter()
+                    .any(|row| row["type"] == kind && row["from_id"] == from && row["to_id"] == to)
+            };
+            assert!(
+                rows.iter()
+                    .any(|row| row["id"] == ledger && row["language"] == "php")
+            );
+            assert!(has_edge("CONTAINS", ledger, field), "{snapshot}");
+            for (kind, from, to) in [
+                ("CONSTRUCTS", caller("doubleAmount"), ledger),
+                ("CONSTRUCTS", caller("direct"), ledger),
+                ("CONSTRUCTS", local.to_owned(), ledger),
+                ("CALLS", caller("doubleAmount"), add),
+                ("CALLS", caller("doubleAmount"), gross),
+                ("CALLS", caller("typed"), add),
+                ("CALLS", caller("direct"), add),
+                ("CALLS", local.to_owned(), add),
+                ("CALLS", combine.to_owned(), adjust),
+            ] {
+                assert_eq!(
+                    has_edge(kind, &from, to),
+                    profile != SyntaxOnly,
+                    "{kind} {from} {to}\n{snapshot}"
+                );
+            }
+            assert!(!has_edge("CALLS", &caller("unknown"), adjust), "{snapshot}");
+            assert!(
+                !rows.iter().any(|row| row["type"] == "CALLS"
+                    && row["from_id"] == caller("reassigned")
+                    && row["to_id"]
+                        .as_str()
+                        .is_some_and(|target| target.starts_with("compound-v1:"))),
+                "{snapshot}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn kotlin_indexes_symbols_imports_types_and_diff() -> Result<()> {
     let (tmp, db) = project(&[
         (
