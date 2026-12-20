@@ -6,12 +6,14 @@ license = "MIT"
 publish = false
 
 [features]
+maxscore = ["dep:memora-maxscore"]
 default = []
 # Opt-in hook for eval/indexing/tantivy only. No engine dependency in the host.
 lexical-bench = []
 local-model = ["dep:memora-model"]
 
 [dependencies]
+memora-maxscore = { path = "../maxscore", optional = true }
 memora-storage = { path = "../storage" }
 memora-model = { path = "../model", optional = true }
 anyhow = "1"

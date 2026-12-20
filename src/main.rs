@@ -122,6 +122,10 @@ struct SnapshotQueryArgs {
     about = "A local, project-bound memory center for coding agents"
 )]
 struct Args {
+    /// Build or use the experimental Tantivy MAXSCORE accelerator for code-index, code and mcp --code.
+    #[cfg(feature = "maxscore")]
+    #[arg(long, global = true)]
+    maxscore: bool,
     #[arg(long)]
     project: Option<PathBuf>,
     #[arg(long)]
@@ -1135,6 +1139,8 @@ fn checkpoint_publish_worker(
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    #[cfg(feature = "maxscore")]
+    let maxscore = args.maxscore.then(memora::code::MaxScoreCache::default);
     if let Command::Memory { action } = &args.command {
         let (options, install) = match action {
             MemoryGuideCmd::Setup(options) => (options, true),
@@ -1333,6 +1339,8 @@ fn main() -> Result<()> {
                     .pragma_update(None, "journal_mode", "WAL")?;
             }
             let engine = service.engine();
+            #[cfg(feature = "maxscore")]
+            let engine = engine.with_maxscore(maxscore.as_ref());
             let index = engine.code_index();
             let mut report = if optimize {
                 index.refresh_and_optimize()?
@@ -1538,6 +1546,8 @@ fn main() -> Result<()> {
             }
             let query = query.context("provide a search query or a graph subcommand")?;
             let engine = service.engine();
+            #[cfg(feature = "maxscore")]
+            let engine = engine.with_maxscore(maxscore.as_ref());
             let options = memora::code::CodeOptions {
                 limit,
                 semantic: !lexical,
@@ -1666,7 +1676,14 @@ fn main() -> Result<()> {
             session,
             code,
             tools,
-        } => mcp::serve_with_catalog(service, agent, code, session, tools),
+        } => {
+            #[cfg(feature = "maxscore")]
+            let tools = mcp::ToolOptions {
+                maxscore: args.maxscore,
+                ..tools
+            };
+            mcp::serve_with_catalog(service, agent, code, session, tools)
+        }
         Command::Knowledge { command } => match command {
             KnowledgeCmd::Discover {
                 scope,

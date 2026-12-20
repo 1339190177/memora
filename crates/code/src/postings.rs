@@ -313,14 +313,52 @@ impl CodeIndex<'_> {
         })
     }
 
+    #[cfg(any(feature = "maxscore", feature = "lexical-bench"))]
+    fn ranked_ids(
+        &self,
+        _lookup: Lookup,
+        passages: bool,
+        query: &str,
+        limit: usize,
+    ) -> Result<Option<Vec<i64>>> {
+        let mut timer = crate::IndexTimer::start();
+        let stage = if passages {
+            "lexical.passage"
+        } else {
+            "lexical.definition"
+        };
+        #[cfg(feature = "lexical-bench")]
+        if let Some(engine) = self.lexical_bench {
+            let ids = engine.rank(passages, query, limit)?;
+            timer.lap(stage, ids.len());
+            return Ok(Some(ids));
+        }
+        #[cfg(feature = "maxscore")]
+        if let Some(cache) = self.maxscore {
+            if _lookup == Lookup::Single && !self.db.is_autocommit() {
+                match cache.rank(self.db, passages, query, limit) {
+                    Ok(Some(ranked)) => {
+                        timer.record(stage, "maxscore", ranked.len(), 0);
+                        return Ok(Some(ranked.into_iter().map(|(id, _)| id).collect()));
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        timer.record(stage, "error", 0, 0);
+                        return Ok(None);
+                    }
+                }
+            }
+            timer.record(stage, "fallback", 0, 0);
+        }
+        Ok(None)
+    }
+
     // Let FTS5 score all matches with one cursor. Reopening MATCH per
     // candidate repeats phrase statistics for every row, even with LIMIT.
     pub(super) fn definition_ids(&self, lookup: Lookup, query: &str) -> Result<Vec<i64>> {
-        #[cfg(feature = "lexical-bench")]
-        if let Some(engine) = self.lexical_bench {
+        #[cfg(any(feature = "lexical-bench", feature = "maxscore"))]
+        if let Some(ids) = self.ranked_ids(lookup, false, query, DEFINITION_LIMIT)? {
             let mut timer = crate::IndexTimer::start();
-            let ids = engine.rank(false, query, DEFINITION_LIMIT)?;
-            timer.lap("lexical.definition", ids.len());
             let mut stmt = self.db.prepare_cached(
                 "SELECT s.id FROM json_each(?1) j CROSS JOIN code_symbol s ON s.id=j.value
                  CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2 ORDER BY j.key",
@@ -352,11 +390,9 @@ impl CodeIndex<'_> {
         query: &str,
         with_body: bool,
     ) -> Result<Vec<PassageRow>> {
-        #[cfg(feature = "lexical-bench")]
-        if let Some(engine) = self.lexical_bench {
+        #[cfg(any(feature = "lexical-bench", feature = "maxscore"))]
+        if let Some(ids) = self.ranked_ids(lookup, true, query, PASSAGE_LIMIT)? {
             let mut timer = crate::IndexTimer::start();
-            let ids = engine.rank(true, query, PASSAGE_LIMIT)?;
-            timer.lap("lexical.passage", ids.len());
             let mut stmt = self.db.prepare_cached(
                 "SELECT c.symbol,c.id,CASE WHEN ?3 THEN c.body END
                  FROM json_each(?1) j CROSS JOIN code_chunk c ON c.id=j.value

@@ -1,6 +1,9 @@
 //! Persist and resolve semantic relation edges.
 //! CALLS and IMPORTS stay on their existing tables and linker.
-use crate::lang::Family;
+use crate::{
+    lang::Family,
+    resolve::{Lookup, Resolver},
+};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
@@ -133,6 +136,25 @@ pub(crate) fn insert_sites(db: &Connection, id: i64, symbol: &crate::parse::Symb
     Ok(())
 }
 
+fn declared_field(
+    definitions: &HashMap<(u8, String), Vec<Def>>,
+    family: u8,
+    file: i64,
+    owner: &str,
+    name: &str,
+) -> Option<i64> {
+    let mut fields = definitions
+        .get(&(family, name.to_owned()))?
+        .iter()
+        .filter(|def| {
+            def.file == file
+                && def.kind == "field"
+                && def.qualified.rsplit_once("::") == Some((owner, name))
+        });
+    let field = fields.next()?;
+    fields.next().is_none().then_some(field.id)
+}
+
 fn go_field_target(
     go: &crate::go::Packages,
     definitions: &HashMap<(u8, String), Vec<Def>>,
@@ -155,24 +177,44 @@ fn go_field_target(
     if owners.next().is_some() {
         return None;
     }
-    let mut members = definitions
-        .get(&(family, name.to_owned()))?
+    declared_field(definitions, family, declaration.file, owner, name)
+}
+
+fn rust_field_target(
+    resolver: &Resolver,
+    definitions: &HashMap<(u8, String), Vec<Def>>,
+    file: i64,
+    path: &str,
+    ty: &str,
+    member: &str,
+) -> Option<i64> {
+    let (module, name) = ty.rsplit_once("::").unwrap_or(("", ty));
+    let (file, name) = match resolver.lookup(file, path, module, name) {
+        Lookup::Bound(target) if target.owner.is_empty() => (target.file, target.name),
+        Lookup::Unbound if module.is_empty() || module == "self" => (file, name.to_owned()),
+        _ => return None,
+    };
+    let rust = Family::Rust.id();
+    // The tracked module and the nominal type must identify a single
+    // declaration before the field name is considered.
+    let mut owners = definitions
+        .get(&(rust, name.clone()))?
         .iter()
-        .filter(|def| {
-            def.file == declaration.file
-                && def.kind == "field"
-                && def.qualified.rsplit_once("::") == Some((owner, name))
-        });
-    let member = members.next()?;
-    members.next().is_none().then_some(member.id)
+        .filter(|def| def.file == file && def.qualified == name && def.kind == "type");
+    let owner = owners.next()?;
+    if owners.next().is_some() {
+        return None;
+    }
+    declared_field(definitions, rust, owner.file, &owner.qualified, member)
 }
 
 pub fn link(
     db: &Connection,
     project: &str,
-    go: &crate::go::Packages,
+    resolver: &Resolver,
     jvm: &crate::lang::jvm::index::Index<i64>,
 ) -> Result<()> {
+    let go = resolver.go_packages();
     db.execute(
         "DELETE FROM code_rel WHERE kind='DATA_FLOWS' AND resolution='return_flow'
          AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
@@ -182,9 +224,10 @@ pub fn link(
     let mut go_methods: HashMap<(String, String), HashSet<String>> = HashMap::new();
     let mut go_interfaces: Vec<GoInterface> = Vec::new();
     let mut stmt = db.prepare(
-        "SELECT s.id,s.file,s.name,s.qualified,s.kind,f.path,s.signature FROM code_symbol s
+        "SELECT s.id,s.file,s.name,s.qualified,s.kind,f.path,s.signature,s.first_line FROM code_symbol s
          JOIN code_file f ON f.id=s.file WHERE f.project=?",
     )?;
+    let mut python = crate::lang::python::Classes::default();
     let mut lexical = crate::lang::qualified::Index::default();
     lexical.load_imports(db, project)?;
     let mut hcl_targets = crate::resources::hcl::Targets::default();
@@ -199,6 +242,9 @@ pub fn link(
         let file: i64 = row.get(1)?;
         let id: i64 = row.get(0)?;
         hcl_targets.add(Path::new(&path), &qualified, id);
+        if parsed_family == Some(Family::Python) {
+            python.add(file, &kind, &qualified, id, row.get::<_, i64>(7)? as usize);
+        }
         if let Some(family) =
             parsed_family.filter(|family| crate::lang::qualified::supports(*family))
         {
@@ -244,7 +290,7 @@ pub fn link(
     drop(rows);
 
     let mut edges = db.prepare(
-        "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver,r.inferred_type,r.inference
+        "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver,r.inferred_type,r.inference,r.line
          FROM code_rel r
          JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
@@ -308,6 +354,57 @@ pub fn link(
                 ("unresolved", 0.0)
             };
             updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            continue;
+        }
+        if parsed_family == Some(Family::Rust)
+            && matches!(kind.as_str(), "READS_FIELD" | "WRITES_FIELD" | "ACCESSES")
+        {
+            let target = row
+                .get_ref(7)?
+                .as_str_or_null()?
+                .and_then(|ty| rust_field_target(resolver, &definitions, file, &path, ty, &name));
+            let (resolution, confidence) = if target.is_some() {
+                ("receiver_type", 0.95)
+            } else {
+                ("unresolved", 0.0)
+            };
+            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            continue;
+        }
+        if parsed_family.is_some_and(crate::lang::script_fields::supports)
+            && matches!(kind.as_str(), "READS_FIELD" | "WRITES_FIELD" | "ACCESSES")
+        {
+            let target = if row.get_ref(8)?.as_str_or_null()?
+                == Some(crate::lang::script_fields::LOCAL_OWNER)
+            {
+                row.get_ref(7)?
+                    .as_str_or_null()?
+                    .and_then(|owner| declared_field(&definitions, family, file, owner, &name))
+            } else {
+                None
+            };
+            let (resolution, confidence) = if target.is_some() {
+                ("qualified_name", 0.95)
+            } else {
+                ("unresolved", 0.0)
+            };
+            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            continue;
+        }
+        if parsed_family == Some(Family::Python) && kind == "CONSTRUCTS" {
+            let scope = crate::lang::python::Scope {
+                file,
+                caller: &caller,
+                line: row.get::<_, i64>(9)? as usize,
+            };
+            let resolved = python.constructor(scope, &receiver, &name, |local| {
+                resolver.import_slot(file, local)
+            });
+            updates.push(match resolved {
+                Some((target, true)) => (row.get(0)?, Some(target), "explicit_import", 1.0),
+                Some((target, false)) => (row.get(0)?, Some(target), "local_scope", 0.95),
+                None => (row.get(0)?, None, "unresolved", 0.0),
+            });
             continue;
         }
         if parsed_family == Some(Family::Go)

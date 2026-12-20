@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [features]
+maxscore = ["code", "memora-code/maxscore"]
 default = []
 code = ["dep:memora-code"]
 local-model = ["memora-code?/local-model", "memora-memory/local-model", "dep:memora-model", "dep:memora-decision"]

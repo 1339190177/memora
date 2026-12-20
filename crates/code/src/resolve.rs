@@ -699,8 +699,12 @@ impl Resolver {
         self.shell_sources.get(&file).into_iter().flatten().copied()
     }
 
+    pub(crate) fn import_slot(&self, file: i64, name: &str) -> Option<Option<&Binding>> {
+        self.bindings.get(&file)?.get(name).map(Option::as_ref)
+    }
+
     fn imported(&self, file: i64, name: &str) -> Option<&Binding> {
-        self.bindings.get(&file)?.get(name)?.as_ref()
+        self.import_slot(file, name).flatten()
     }
 
     /// Rust permits an impl in a different module from the struct. Require

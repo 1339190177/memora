@@ -1320,3 +1320,52 @@ fn calls_in_overloads_stay_with_their_own_definition() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(feature = "maxscore", feature = "cli"))]
+#[test]
+fn cli_maxscore_uses_current_shards_or_falls_back_on_a_plain_refresh() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("src.rs"), "fn lighthouse() -> usize { 1 }")?;
+    git(&root, &["add", "src.rs"]);
+    let run = |args: &[&str]| -> Result<_> {
+        let out = Command::new(env!("CARGO_BIN_EXE_memora"))
+            .arg("--project")
+            .arg(&root)
+            .arg("--db")
+            .arg(tmp.path().join("index.db"))
+            .arg("--home")
+            .arg(tmp.path().join("home"))
+            .env("MEMORA_INDEX_PROFILE", "1")
+            .args(args)
+            .output()?;
+        let trace = String::from_utf8(out.stderr)?;
+        ensure!(out.status.success(), "{trace}");
+        Ok((out.stdout, trace))
+    };
+    let check = |route: &str| -> Result<_> {
+        let (fts, _) = run(&["code", "lighthouse"])?;
+        let (actual, trace) = run(&["--maxscore", "code", "lighthouse"])?;
+        for stage in ["definition", "passage"] {
+            ensure!(
+                trace.contains(&format!("\tlexical.{stage}\t{route}\t")),
+                "{trace}"
+            );
+        }
+        assert_eq!(fts, actual);
+        Ok(fts)
+    };
+    run(&["code-index"])?;
+    let before = check("fallback")?;
+    run(&["--maxscore", "code-index"])?;
+    assert_eq!(check("maxscore")?, before);
+    fs::write(root.join("src.rs"), "fn lighthouse() -> usize { 2 }")?;
+    run(&["code-index"])?;
+    let changed = check("fallback")?;
+    assert_ne!(before, changed);
+    run(&["--maxscore", "code-index"])?;
+    assert_eq!(check("maxscore")?, changed);
+    Ok(())
+}

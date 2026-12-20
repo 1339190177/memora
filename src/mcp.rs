@@ -836,6 +836,8 @@ impl ListedTools {
 }
 
 struct Server {
+    #[cfg(feature = "maxscore")]
+    maxscore: Option<crate::code::MaxScoreCache>,
     service: Mutex<MemoraService>,
     code: Option<crate::code::VectorCache>,
     navigation: Mutex<crate::code::NavigationSession>,
@@ -1064,12 +1066,11 @@ impl Server {
     fn code_search(&self, Parameters(p): Parameters<CodeSearch>) -> Reply {
         let cache = self.code.as_ref().ok_or("code search disabled")?;
         self.call(|db| {
-            let results = db.engine().code_index().with_cache(cache).search(
-                &p.query,
-                p.limit.unwrap_or(8),
-                true,
-                &[],
-            )?;
+            let engine = db.engine();
+            let index = engine.code_index().with_cache(cache);
+            #[cfg(feature = "maxscore")]
+            let index = index.with_maxscore(self.maxscore.as_ref());
+            let results = index.search(&p.query, p.limit.unwrap_or(8), true, &[])?;
             self.evidence
                 .lock()
                 .map_err(|_| anyhow::anyhow!("search evidence unavailable"))?
@@ -2282,6 +2283,9 @@ pub enum ToolProfile {
 #[derive(Default)]
 #[cfg_attr(feature = "mcp-cli", derive(clap::Args))]
 pub struct ToolOptions {
+    #[cfg(feature = "maxscore")]
+    #[cfg_attr(feature = "mcp-cli", arg(skip))]
+    pub maxscore: bool,
     /// Limit recent discoveries beyond core and pinned tools (minimum 8).
     #[cfg_attr(feature = "mcp-cli", arg(long))]
     pub tool_window: Option<usize>,
@@ -2390,6 +2394,8 @@ async fn serve_async(
     enable_code: bool,
     session_id: Option<String>,
     ToolOptions {
+        #[cfg(feature = "maxscore")]
+        maxscore,
         tool_window,
         grants: allowed,
         pins,
@@ -2516,6 +2522,8 @@ async fn serve_async(
         }),
         service: Mutex::new(service),
         code: enable_code.then(Default::default),
+        #[cfg(feature = "maxscore")]
+        maxscore: (enable_code && maxscore).then(Default::default),
         navigation: Mutex::default(),
         evidence: Mutex::default(),
         actor,

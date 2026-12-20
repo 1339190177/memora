@@ -793,6 +793,17 @@ impl CodeIndex<'_> {
         // MCP requests semantic search even on lexical-only indexes. Only
         // automatic vector routing may visit modules across the whole tree.
         let automatic = semantic && self.automatic()?;
+        // Pin the revision, both posting lookups and hydrated graph to one
+        // snapshot. Keep automatic embedding scheduling on its original path.
+        #[cfg(feature = "maxscore")]
+        let lexical_snapshot = if self.maxscore.is_some() && !automatic && self.db.is_autocommit() {
+            Some(rusqlite::Transaction::new_unchecked(
+                self.db,
+                rusqlite::TransactionBehavior::Deferred,
+            )?)
+        } else {
+            None
+        };
         // Git visibility and lexical scoring are independent. The database
         // stays on this thread. Do not open a source file or follow an alias
         // until the current tracked set and Git ignore rules allow its path.
@@ -1268,6 +1279,10 @@ impl CodeIndex<'_> {
             hits.truncate(limit);
         }
         timer.lap("search.documents", hits.len());
+        #[cfg(feature = "maxscore")]
+        if let Some(tx) = lexical_snapshot {
+            tx.commit()?;
+        }
         let mut stale = verified
             .checked
             .iter()

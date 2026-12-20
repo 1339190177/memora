@@ -5,6 +5,8 @@ use crate::{
     session::{SessionHit, SessionQuery},
 };
 use anyhow::{Result, ensure};
+#[cfg(feature = "maxscore")]
+pub use memora_code::MaxScoreCache;
 #[cfg(feature = "local-model")]
 pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
 pub use memora_code::{
@@ -42,7 +44,10 @@ pub struct CodeOptions {
 }
 impl ContextEngine<'_> {
     pub fn code_index(&self) -> CodeIndex<'_> {
-        CodeIndex::new(self.db, self.project)
+        let index = CodeIndex::new(self.db, self.project);
+        #[cfg(feature = "maxscore")]
+        let index = index.with_maxscore(self.maxscore);
+        index
     }
     pub fn code_def(&self, name: &str, file: Option<&str>) -> Result<DefResult> {
         self.code_index().def(name, file)

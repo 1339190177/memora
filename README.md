@@ -333,6 +333,8 @@ node desktop/cargo.mjs run --locked
 
 For browser regression tests, install Playwright 1.57.0 and Chromium, then run `node scripts/check_workbench.cjs`.
 
+Windows CI compiles the workspace and smoke-tests the release CLI.
+
 ## License
 
 Memora is distributed under the [MIT License](LICENSE).

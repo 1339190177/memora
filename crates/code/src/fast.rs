@@ -66,6 +66,7 @@ struct Index<'a> {
     package_defs: HashMap<Package<'a>, Definitions<'a>>,
     package_test_defs: HashMap<Package<'a>, Definitions<'a>>,
     jvm: crate::lang::jvm::index::Index<&'a RevSymbol>,
+    python: crate::lang::python::Classes<&'a RevSymbol>,
     lexical: qualified::Index<&'a RevSymbol>,
     shell_functions: shell::Functions<&'a RevSymbol>,
     deps: PathDeps,
@@ -189,6 +190,7 @@ impl<'a> Index<'a> {
             package_defs: HashMap::new(),
             package_test_defs: HashMap::new(),
             jvm: Default::default(),
+            python: Default::default(),
             lexical: qualified::Index::default(),
             shell_functions: shell::Functions::default(),
             callers: HashMap::new(),
@@ -215,6 +217,11 @@ impl<'a> Index<'a> {
             let file = index.file_ids[Path::new(&symbol.path)];
             index.callers.insert(&symbol.id, symbol);
             index.defs[file as usize].add(symbol);
+            if symbol.language == "python" {
+                index
+                    .python
+                    .add(file, &symbol.kind, &symbol.qualified, symbol, symbol.start);
+            }
             index.jvm.add(
                 file,
                 &symbol.kind,
@@ -280,6 +287,21 @@ impl<'a> Index<'a> {
         let name = edge.call_name.as_str();
         let receiver = edge.call_receiver.as_str();
         let construct = edge.kind == "CONSTRUCTS";
+        if construct && Family::of(path) == Some(Family::Python) {
+            let scope = crate::lang::python::Scope {
+                file: file as i64,
+                caller: &from.qualified,
+                line: edge.line,
+            };
+            return self
+                .python
+                .constructor(scope, receiver, name, |local| {
+                    self.imports[file].bindings.get(local).map(Option::as_ref)
+                })
+                .map(|(target, imported)| {
+                    (target, if imported { "import_resolved" } else { "exact" })
+                });
+        }
         let inference = Some(edge.resolution.as_str());
         let jvm_scope = crate::lang::jvm::index::Scope {
             file: file as i64,
