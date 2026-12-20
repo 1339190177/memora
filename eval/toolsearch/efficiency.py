@@ -161,14 +161,20 @@ def report(out):
         events = list(lines(folder / "events"))
         result = next((e for e in reversed(events) if e["type"] == "result"), {})
         selected = any(e.get("subtype") == "init" and e.get("model") == MODEL for e in events)
-        valid = selected and stats["rc"] == 0 and result.get("subtype") == "success"
+        failures = sum(bool(c.get("is_error")) for e in events if e["type"] == "user"
+                       for c in e["message"]["content"] if isinstance(c, dict))
+        outside = any(not c["name"].startswith("mcp__memora__") for e in events
+                      if e["type"] == "assistant" for c in e["message"]["content"]
+                      if c["type"] == "tool_use")
+        valid = (selected and stats["rc"] == 0 and result.get("subtype") == "success"
+                 and not outside and not result.get("permission_denials"))
         metrics = score(row, lines(folder / "trace"), result.get("result") or "")
         metrics["passed"] *= int(valid)
         wins += metrics["passed"]
         cost = result.get("total_credits")
         missing += cost is None
         total += cost or 0
-        entry = dict(row=i, valid=int(valid), **metrics, credits=cost, **stats)
+        entry = dict(row=i, valid=int(valid), **metrics, cli_errors=failures, credits=cost, **stats)
         if not writer:
             writer = csv.DictWriter(sys.stdout, fieldnames=entry, delimiter="\t", lineterminator="\n")
             writer.writeheader()
