@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 const MAX_DOC_BYTES: u64 = 4_194_304;
 const MAX_TEXT_CHARS: usize = 200_000;
 const MAX_STRUCTURED_BYTES: u64 = 262_144;
+pub(crate) const MAX_DECOMPRESSED_BYTES: u64 = 8_388_608;
 
 #[derive(Clone, Debug)]
 pub struct ExtractedDoc {
@@ -547,86 +548,124 @@ fn string_field(map: &serde_json::Map<String, serde_json::Value>, keys: &[&str])
 }
 
 fn yaml_to_json(text: &str) -> Option<serde_json::Value> {
-    let mut lines = text.lines().peekable();
-    parse_yaml_value(&mut lines, 0)
+    let lines: Vec<&str> = text.lines().collect();
+    let mut index = 0;
+    parse_yaml_block(&lines, &mut index, 0)
 }
 
-fn parse_yaml_value<'a, I>(
-    lines: &mut std::iter::Peekable<I>,
-    indent: usize,
-) -> Option<serde_json::Value>
-where
-    I: Iterator<Item = &'a str>,
-{
-    skip_yaml(lines);
-    let line = (*lines.peek()?).to_string();
-    let current = yaml_indent(&line);
-    if current < indent {
+fn parse_yaml_block(
+    lines: &[&str],
+    index: &mut usize,
+    min_indent: usize,
+) -> Option<serde_json::Value> {
+    skip_yaml_lines(lines, index);
+    let line = *lines.get(*index)?;
+    let indent = yaml_indent(line);
+    if indent < min_indent {
         return None;
     }
     let trimmed = line.trim();
     if trimmed.starts_with("- ") || trimmed == "-" {
-        let mut items = Vec::new();
-        while let Some(peek) = lines.peek() {
-            let peek = peek.to_string();
-            if yaml_indent(&peek) < current {
-                break;
-            }
-            let trimmed = peek.trim();
-            if !(trimmed.starts_with("- ") || trimmed == "-") {
-                break;
-            }
-            lines.next();
-            let rest = trimmed.trim_start_matches('-').trim();
-            if rest.is_empty() {
-                items.push(parse_yaml_value(lines, current + 1).unwrap_or(serde_json::Value::Null));
-            } else if let Some((key, value)) = rest.split_once(':') {
-                let mut map = serde_json::Map::new();
+        parse_yaml_seq(lines, index, indent)
+    } else {
+        parse_yaml_map(lines, index, indent)
+    }
+}
+
+fn parse_yaml_seq(
+    lines: &[&str],
+    index: &mut usize,
+    seq_indent: usize,
+) -> Option<serde_json::Value> {
+    let mut items = Vec::new();
+    while *index < lines.len() {
+        skip_yaml_lines(lines, index);
+        let Some(line) = lines.get(*index) else { break };
+        let indent = yaml_indent(line);
+        if indent < seq_indent {
+            break;
+        }
+        let trimmed = line.trim();
+        if !(trimmed.starts_with("- ") || trimmed == "-") {
+            break;
+        }
+        *index += 1;
+        let rest = trimmed.trim_start_matches('-').trim();
+        if rest.is_empty() {
+            items.push(
+                parse_yaml_block(lines, index, seq_indent + 1).unwrap_or(serde_json::Value::Null),
+            );
+        } else if let Some((key, value)) = rest.split_once(':') {
+            let mut map = serde_json::Map::new();
+            if value.trim().is_empty() {
+                map.insert(
+                    key.trim().to_string(),
+                    parse_yaml_block(lines, index, indent + 1).unwrap_or(serde_json::Value::Null),
+                );
+            } else {
                 map.insert(key.trim().to_string(), yaml_scalar(value.trim()));
-                while let Some(next) = lines.peek() {
-                    let next = next.to_string();
-                    if yaml_indent(&next) <= current {
-                        break;
-                    }
-                    lines.next();
-                    if let Some((k, v)) = next.trim().split_once(':') {
+            }
+            while *index < lines.len() {
+                skip_yaml_lines(lines, index);
+                let Some(next) = lines.get(*index) else { break };
+                let next_indent = yaml_indent(next);
+                if next_indent <= indent {
+                    break;
+                }
+                if next.trim().starts_with('-') {
+                    break;
+                }
+                if let Some((k, v)) = next.trim().split_once(':') {
+                    *index += 1;
+                    if v.trim().is_empty() {
+                        map.insert(
+                            k.trim().to_string(),
+                            parse_yaml_block(lines, index, next_indent + 1)
+                                .unwrap_or(serde_json::Value::Null),
+                        );
+                    } else {
                         map.insert(k.trim().to_string(), yaml_scalar(v.trim()));
                     }
+                } else {
+                    break;
                 }
-                items.push(serde_json::Value::Object(map));
-            } else {
-                items.push(yaml_scalar(rest));
             }
+            items.push(serde_json::Value::Object(map));
+        } else {
+            items.push(yaml_scalar(rest));
         }
-        return Some(serde_json::Value::Array(items));
     }
+    Some(serde_json::Value::Array(items))
+}
+
+fn parse_yaml_map(
+    lines: &[&str],
+    index: &mut usize,
+    map_indent: usize,
+) -> Option<serde_json::Value> {
     let mut map = serde_json::Map::new();
-    while let Some(peek) = lines.peek() {
-        let peek = peek.to_string();
-        let current_indent = yaml_indent(&peek);
-        if current_indent < indent {
+    while *index < lines.len() {
+        skip_yaml_lines(lines, index);
+        let Some(line) = lines.get(*index) else { break };
+        let indent = yaml_indent(line);
+        if indent < map_indent {
             break;
         }
-        if current_indent > indent && indent > 0 {
+        if indent > map_indent {
             break;
         }
-        let trimmed = peek.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            lines.next();
-            continue;
-        }
+        let trimmed = line.trim();
         let Some((key, value)) = trimmed.split_once(':') else {
             break;
         };
-        lines.next();
-        let value = value.trim();
-        if value.is_empty() {
+        *index += 1;
+        if value.trim().is_empty() {
             map.insert(
                 key.trim().to_string(),
-                parse_yaml_value(lines, current_indent + 1).unwrap_or(serde_json::Value::Null),
+                parse_yaml_block(lines, index, map_indent + 1).unwrap_or(serde_json::Value::Null),
             );
         } else {
-            map.insert(key.trim().to_string(), yaml_scalar(value));
+            map.insert(key.trim().to_string(), yaml_scalar(value.trim()));
         }
     }
     if map.is_empty() {
@@ -636,14 +675,11 @@ where
     }
 }
 
-fn skip_yaml<'a, I>(lines: &mut std::iter::Peekable<I>)
-where
-    I: Iterator<Item = &'a str>,
-{
-    while let Some(peek) = lines.peek() {
-        let trimmed = peek.trim();
+fn skip_yaml_lines(lines: &[&str], index: &mut usize) {
+    while let Some(line) = lines.get(*index) {
+        let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "---" {
-            lines.next();
+            *index += 1;
         } else {
             break;
         }
@@ -673,16 +709,19 @@ fn docx_blocks(bytes: &[u8]) -> ExtractOutcome {
         Ok(archive) => archive,
         Err(_) => return ExtractOutcome::Skip("malformed"),
     };
-    let mut xml = String::new();
-    {
-        let mut file = match archive.by_name("word/document.xml") {
+    let xml = {
+        let file = match archive.by_name("word/document.xml") {
             Ok(file) => file,
             Err(_) => return ExtractOutcome::Skip("malformed"),
         };
-        if file.read_to_string(&mut xml).is_err() {
-            return ExtractOutcome::Skip("malformed");
+        match read_bounded(file, MAX_DECOMPRESSED_BYTES) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(_) => return ExtractOutcome::Skip("malformed"),
+            },
+            Err(_) => return ExtractOutcome::Skip("too_large"),
         }
-    }
+    };
     let text = docx_text(&xml);
     if text.trim().is_empty() {
         return ExtractOutcome::Skip("empty");
@@ -769,46 +808,215 @@ fn pdf_encrypted(bytes: &[u8]) -> bool {
 }
 
 fn pdf_pages(bytes: &[u8]) -> Result<Vec<String>> {
+    let objects = parse_pdf_objects(bytes)?;
+    let page_ids = pdf_page_ids(bytes, &objects);
+    if page_ids.is_empty() {
+        anyhow::bail!("pdf has no page tree");
+    }
     let mut pages = Vec::new();
-    let mut offset = 0;
-    while let Some(rel) = find_bytes(&bytes[offset..], b"stream") {
-        let start = offset + rel + 6;
-        let mut data_start = start;
-        if bytes.get(data_start) == Some(&b'\r') {
-            data_start += 1;
-        }
-        if bytes.get(data_start) == Some(&b'\n') {
-            data_start += 1;
-        }
-        let Some(end_rel) = find_bytes(&bytes[data_start..], b"endstream") else {
-            break;
+    for page_id in page_ids.into_iter().take(64) {
+        let Some(page) = objects.get(&page_id) else {
+            pages.push(String::new());
+            continue;
         };
-        let data = &bytes[data_start..data_start + end_rel];
-        let header_from = offset + rel;
-        let header_start = header_from.saturating_sub(180);
-        let header = String::from_utf8_lossy(&bytes[header_start..header_from]);
-        let decoded = if header.contains("/FlateDecode") {
-            inflate(data).unwrap_or_default()
-        } else {
-            data.to_vec()
-        };
-        let text = pdf_text_from_stream(&decoded);
-        if !text.trim().is_empty() {
-            pages.push(text);
+        let mut text = String::new();
+        for content_id in pdf_refs(&page.dict, "/Contents") {
+            if let Some(content) = objects.get(&content_id)
+                && let Some(stream) = content.stream.as_deref()
+            {
+                let piece = pdf_text_from_stream(stream);
+                if !piece.is_empty() {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(&piece);
+                }
+            }
         }
-        offset = data_start + end_rel + 9;
-        if pages.len() >= 64 {
-            break;
-        }
+        pages.push(text);
     }
     Ok(pages)
 }
 
-fn inflate(data: &[u8]) -> Option<Vec<u8>> {
-    let mut decoder = flate2::read::ZlibDecoder::new(data);
+struct PdfObject {
+    dict: String,
+    stream: Option<Vec<u8>>,
+}
+
+fn parse_pdf_objects(bytes: &[u8]) -> Result<std::collections::BTreeMap<u32, PdfObject>> {
+    let mut objects = std::collections::BTreeMap::new();
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let Some(rel) = find_obj_header(&bytes[offset..]) else {
+            break;
+        };
+        let header_at = offset + rel;
+        let header = &bytes[header_at..];
+        let Some((id, body_rel)) = parse_obj_header(header) else {
+            offset = header_at + 3;
+            continue;
+        };
+        let body_at = header_at + body_rel;
+        let rest = &bytes[body_at..];
+        let end_rel = find_bytes(rest, b"endobj").unwrap_or(rest.len());
+        let body = &rest[..end_rel];
+        let (dict, stream) = split_pdf_body(body)?;
+        objects.insert(id, PdfObject { dict, stream });
+        offset = body_at + end_rel + 6;
+    }
+    if objects.is_empty() {
+        anyhow::bail!("pdf has no objects");
+    }
+    Ok(objects)
+}
+
+fn find_obj_header(bytes: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i + 6 < bytes.len() {
+        if bytes[i].is_ascii_digit() && parse_obj_header(&bytes[i..]).is_some() {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_obj_header(bytes: &[u8]) -> Option<(u32, usize)> {
+    let text = std::str::from_utf8(bytes.get(..bytes.len().min(48))?).ok()?;
+    let mut parts = text.split_whitespace();
+    let id = parts.next()?.parse().ok()?;
+    let _generation = parts.next()?.parse::<u32>().ok()?;
+    if parts.next()? != "obj" {
+        return None;
+    }
+    let obj_at = text.find("obj")?;
+    Some((id, obj_at + 3))
+}
+
+fn split_pdf_body(body: &[u8]) -> Result<(String, Option<Vec<u8>>)> {
+    if let Some(stream_at) = find_bytes(body, b"stream") {
+        let dict = String::from_utf8_lossy(&body[..stream_at]).into_owned();
+        let mut data_start = stream_at + 6;
+        if body.get(data_start) == Some(&b'\r') {
+            data_start += 1;
+        }
+        if body.get(data_start) == Some(&b'\n') {
+            data_start += 1;
+        }
+        let end_rel = find_bytes(&body[data_start..], b"endstream").unwrap_or(0);
+        let raw = body[data_start..data_start + end_rel]
+            .strip_suffix(b"\r\n")
+            .or_else(|| body[data_start..data_start + end_rel].strip_suffix(b"\n"))
+            .unwrap_or(&body[data_start..data_start + end_rel]);
+        let decoded = if dict.contains("/FlateDecode") {
+            inflate_bounded(raw, MAX_DECOMPRESSED_BYTES)?
+        } else if raw.len() as u64 > MAX_DECOMPRESSED_BYTES {
+            anyhow::bail!("pdf stream exceeds decompressed limit");
+        } else {
+            raw.to_vec()
+        };
+        Ok((dict, Some(decoded)))
+    } else {
+        Ok((String::from_utf8_lossy(body).into_owned(), None))
+    }
+}
+
+fn pdf_page_ids(bytes: &[u8], objects: &std::collections::BTreeMap<u32, PdfObject>) -> Vec<u32> {
+    let root = trailer_root(bytes).or_else(|| {
+        objects.iter().find_map(|(id, obj)| {
+            (obj.dict.contains("/Type /Catalog") || obj.dict.contains("/Type/Catalog"))
+                .then_some(*id)
+        })
+    });
+    let Some(root) = root else {
+        return Vec::new();
+    };
+    let Some(catalog) = objects.get(&root) else {
+        return Vec::new();
+    };
+    let pages_id = pdf_refs(&catalog.dict, "/Pages").into_iter().next();
+    let Some(pages_id) = pages_id else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    decoder.read_to_end(&mut out).ok()?;
-    Some(out)
+    collect_page_ids(objects, pages_id, &mut out, 0);
+    out
+}
+
+fn collect_page_ids(
+    objects: &std::collections::BTreeMap<u32, PdfObject>,
+    id: u32,
+    out: &mut Vec<u32>,
+    depth: usize,
+) {
+    if depth > 16 || out.len() >= 64 {
+        return;
+    }
+    let Some(obj) = objects.get(&id) else {
+        return;
+    };
+    let is_pages = obj.dict.contains("/Type /Pages") || obj.dict.contains("/Type/Pages");
+    if is_pages {
+        for kid in pdf_refs(&obj.dict, "/Kids") {
+            collect_page_ids(objects, kid, out, depth + 1);
+        }
+        return;
+    }
+    out.push(id);
+}
+
+fn trailer_root(bytes: &[u8]) -> Option<u32> {
+    let text = String::from_utf8_lossy(bytes);
+    let trailer = text.rfind("trailer")?;
+    let slice = &text[trailer..];
+    let root = slice.find("/Root")?;
+    let rest = slice[root + 5..].trim_start();
+    rest.split_whitespace().next()?.parse().ok()
+}
+
+fn pdf_refs(dict: &str, key: &str) -> Vec<u32> {
+    let Some(at) = dict.find(key) else {
+        return Vec::new();
+    };
+    let rest = dict[at + key.len()..].trim_start();
+    if let Some(stripped) = rest.strip_prefix('[') {
+        let end = stripped.find(']').unwrap_or(stripped.len());
+        parse_ref_list(&stripped[..end])
+    } else {
+        parse_ref_list(rest)
+    }
+}
+
+fn parse_ref_list(text: &str) -> Vec<u32> {
+    let mut refs = Vec::new();
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let mut i = 0;
+    while i + 2 < tokens.len() {
+        if tokens[i + 2] == "R"
+            && let Ok(id) = tokens[i].parse::<u32>()
+        {
+            refs.push(id);
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    refs
+}
+
+fn inflate_bounded(data: &[u8], max: u64) -> Result<Vec<u8>> {
+    let decoder = flate2::read::ZlibDecoder::new(data);
+    read_bounded(decoder, max)
+}
+
+fn read_bounded(reader: impl Read, max: u64) -> Result<Vec<u8>> {
+    let mut limited = reader.take(max + 1);
+    let mut out = Vec::new();
+    limited.read_to_end(&mut out)?;
+    if out.len() as u64 > max {
+        anyhow::bail!("decompressed content exceeds limit");
+    }
+    Ok(out)
 }
 
 fn pdf_text_from_stream(data: &[u8]) -> String {
@@ -897,5 +1105,136 @@ pub fn document_source(path: &str, format: &str, anchor: &str) -> String {
         format!("doc:{path}:{anchor}")
     } else {
         format!("doc:{path}:{format}:{anchor}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn yaml_two_space_openapi_keeps_nested_paths() {
+        let yaml = "\
+openapi: 3.0.0
+info:
+  title: Ledger payments
+paths:
+  /pay:
+    get:
+      summary: Capture payment
+";
+        let value = yaml_to_json(yaml).expect("yaml");
+        assert_eq!(value["info"]["title"].as_str(), Some("Ledger payments"));
+        assert!(value["paths"]["/pay"].is_object(), "{value}");
+        match structured_blocks("yaml", yaml.as_bytes(), false) {
+            ExtractOutcome::Text(doc) => {
+                assert!(
+                    doc.blocks.iter().any(|block| block.anchor.contains("/pay")),
+                    "{doc:?}"
+                );
+            }
+            other => panic!("expected yaml records, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pdf_page_anchors_follow_page_tree_with_blank_and_multistream_pages() {
+        let pdf = two_page_pdf_with_blank_first();
+        let pages = pdf_pages(&pdf).unwrap();
+        assert_eq!(pages.len(), 2, "{pages:?}");
+        assert!(pages[0].trim().is_empty(), "{pages:?}");
+        assert!(pages[1].contains("Second page policy"), "{pages:?}");
+        match pdf_blocks(&pdf) {
+            ExtractOutcome::Text(doc) => {
+                assert_eq!(doc.blocks.len(), 1);
+                assert_eq!(doc.blocks[0].anchor, "page:2");
+            }
+            other => panic!("expected pdf text, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn docx_and_pdf_reject_oversized_decompressed_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let docx = dir.path().join("bomb.docx");
+        write_bomb_docx(&docx);
+        assert!(matches!(
+            extract_document(dir.path(), &docx),
+            ExtractOutcome::Skip("too_large")
+        ));
+
+        let pdf = dir.path().join("bomb.pdf");
+        fs::write(&pdf, bomb_pdf()).unwrap();
+        assert!(matches!(
+            extract_document(dir.path(), &pdf),
+            ExtractOutcome::Skip("malformed")
+        ));
+    }
+
+    fn write_bomb_docx(path: &Path) {
+        let file = fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("word/document.xml", options).unwrap();
+        let payload = "A".repeat((MAX_DECOMPRESSED_BYTES as usize) + 64);
+        write!(
+            zip,
+            r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{payload}</w:t></w:r></w:p></w:body></w:document>"#
+        )
+        .unwrap();
+        zip.finish().unwrap();
+    }
+
+    fn bomb_pdf() -> Vec<u8> {
+        let raw = vec![b'A'; (MAX_DECOMPRESSED_BYTES as usize) + 64];
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(&raw).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut body = b"%PDF-1.1\n".to_vec();
+        body.extend_from_slice(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        body.extend_from_slice(b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+        body.extend_from_slice(
+            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >> endobj\n",
+        );
+        body.extend_from_slice(
+            format!(
+                "4 0 obj << /Length {} /Filter /FlateDecode >> stream\n",
+                compressed.len()
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&compressed);
+        body.extend_from_slice(b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
+        body
+    }
+
+    fn two_page_pdf_with_blank_first() -> Vec<u8> {
+        // Page objects are stored out of order, page 2 has two content streams,
+        // and page 1 is blank so a stream-order scan would mis-number anchors.
+        let stream_a = "BT /F1 12 Tf 10 100 Td (Second page) Tj ET";
+        let stream_b = "BT /F1 12 Tf 10 80 Td (policy) Tj ET";
+        let objects = [
+            "4 0 obj << /Length 0 >> stream\n\nendstream endobj\n".to_string(),
+            format!(
+                "6 0 obj << /Length {} >> stream\n{stream_b}\nendstream endobj\n",
+                stream_b.len()
+            ),
+            format!(
+                "5 0 obj << /Length {} >> stream\n{stream_a}\nendstream endobj\n",
+                stream_a.len()
+            ),
+            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [5 0 R 6 0 R] >> endobj\n".to_string(),
+            "7 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >> endobj\n".to_string(),
+            "2 0 obj << /Type /Pages /Kids [7 0 R 3 0 R] /Count 2 >> endobj\n".to_string(),
+            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n".to_string(),
+        ];
+        let mut body = String::from("%PDF-1.1\n");
+        for object in objects {
+            body.push_str(&object);
+        }
+        body.push_str("trailer << /Root 1 0 R >>\n%%EOF\n");
+        body.into_bytes()
     }
 }

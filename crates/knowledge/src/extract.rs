@@ -163,11 +163,16 @@ fn ingest_extracted(
         let source = crate::docs::document_source(&rel, doc.format, &block.anchor);
         if block.heading.len() >= 3 {
             let (kind, modality, review_state) = classify_heading(&block.heading, adr);
+            let evidence = if block.body.trim().is_empty() {
+                format!("{rel} {} {}", doc.format, block.anchor)
+            } else {
+                clip(&block.body, 400)
+            };
             extracted.add_node(doc_node_from(
                 project,
                 kind,
                 &block.heading,
-                &format!("{rel} {} {}", doc.format, block.anchor),
+                &evidence,
                 &rel,
                 &digest,
                 &source,

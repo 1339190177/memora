@@ -166,3 +166,87 @@ fn ingest_non_markdown_docs_with_provenance_and_skip_noise() {
         || node.kind == NodeKind::Decision
         || node.kind == NodeKind::Concept));
 }
+
+#[test]
+fn knowledge_search_finds_non_markdown_section_prose() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"ledger\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::create_dir_all(root.join("rfcs")).unwrap();
+    fs::write(
+        root.join("docs/design.rst"),
+        "Payment retry\n=============\n\nzircon ledger retries reuse the original key.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("docs/architecture.adoc"),
+        "= Ledger architecture\n\nobsidian architecture records settlement charges.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("rfcs/notes.txt"),
+        "RETRY POLICY\n\nquartz payment identity is preserved across retries.\n",
+    )
+    .unwrap();
+    write_docx(
+        &root.join("docs/handbook.docx"),
+        "amber handbook describes settlement",
+    );
+    write_pdf(
+        &root.join("docs/policy.pdf"),
+        "cobalt policy forbids double capture",
+    );
+
+    let memory = MemoryStore::open(":memory:", root).unwrap();
+    let store = KnowledgeStore::new(memory.connection(), memory.project()).unwrap();
+    build(&store, 1).unwrap();
+    for (query, path) in [
+        ("zircon ledger retries", "docs/design.rst"),
+        ("obsidian architecture", "docs/architecture.adoc"),
+        ("quartz payment identity", "rfcs/notes.txt"),
+        ("amber handbook", "docs/handbook.docx"),
+        ("cobalt policy", "docs/policy.pdf"),
+    ] {
+        let hits = store.search(query, true, 8, 1).unwrap();
+        assert!(
+            hits.iter().any(|node| {
+                node.path.as_deref() == Some(path)
+                    && (node.summary.to_lowercase().contains(&query.to_lowercase())
+                        || node
+                            .provenance
+                            .evidence
+                            .to_lowercase()
+                            .contains(&query.to_lowercase()))
+            }),
+            "missing prose {query} from {path} in {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn two_space_openapi_yaml_extracts_path_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("specs")).unwrap();
+    fs::write(
+        root.join("specs/openapi.yaml"),
+        "openapi: 3.0.0\ninfo:\n  title: Ledger payments\n  version: 1.0.0\npaths:\n  /pay:\n    get:\n      summary: Capture payment\n",
+    )
+    .unwrap();
+    let memory = MemoryStore::open(":memory:", root).unwrap();
+    let store = KnowledgeStore::new(memory.connection(), memory.project()).unwrap();
+    build(&store, 1).unwrap();
+    let nodes = store.nodes(true, 1).unwrap();
+    assert!(
+        nodes.iter().any(|node| {
+            node.path.as_deref() == Some("specs/openapi.yaml")
+                && (node.name.contains("/pay") || node.summary.contains("/pay"))
+        }),
+        "{nodes:?}"
+    );
+}

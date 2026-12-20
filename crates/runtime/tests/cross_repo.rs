@@ -229,3 +229,74 @@ fn cross_repo_links_are_opt_in_and_hide_ineligible_memories() -> Result<()> {
     let _ = alpha_memory;
     Ok(())
 }
+
+#[test]
+fn generic_openapi_and_graphql_filenames_do_not_create_api_links() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = tmp.path().join("shared.sqlite3");
+    let left = tmp.path().join("left-api");
+    let right = tmp.path().join("right-api");
+    fs::create_dir_all(&left)?;
+    fs::create_dir_all(&right)?;
+    fs::write(
+        left.join("Cargo.toml"),
+        "[package]\nname = \"leftapi\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    fs::write(
+        right.join("Cargo.toml"),
+        "[package]\nname = \"rightapi\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    fs::write(
+        left.join("openapi.yaml"),
+        "openapi: 3.0.0\ninfo:\n  title: Left billing API\npaths:\n  /bill:\n    get:\n      summary: Bill\n",
+    )?;
+    fs::write(
+        right.join("openapi.yaml"),
+        "openapi: 3.0.0\ninfo:\n  title: Right shipping API\npaths:\n  /ship:\n    get:\n      summary: Ship\n",
+    )?;
+    fs::write(left.join("schema.graphql"), "type LeftBill { id: ID }\n")?;
+    fs::write(right.join("schema.graphql"), "type RightShip { id: ID }\n")?;
+
+    let left_svc = MemoraService::open(&db, &left)?;
+    let right_svc = MemoraService::open(&db, &right)?;
+    left_svc.graph_sync(1)?;
+    right_svc.graph_sync(2)?;
+    let edges: i64 = left_svc.connection().query_row(
+        "SELECT count(*) FROM graph_cross_edge WHERE kind='REFERENCES_API'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(edges, 0);
+    Ok(())
+}
+
+#[test]
+fn path_dependency_requires_canonical_match_not_basename() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = tmp.path().join("shared.sqlite3");
+    let left = tmp.path().join("one").join("app");
+    let right = tmp.path().join("two").join("app");
+    fs::create_dir_all(&left)?;
+    fs::create_dir_all(&right)?;
+    fs::write(
+        left.join("Cargo.toml"),
+        "[package]\nname = \"leftapp\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nmissing = { path = \"../missing-app\" }\n",
+    )?;
+    fs::write(
+        right.join("Cargo.toml"),
+        "[package]\nname = \"rightapp\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+
+    let left_svc = MemoraService::open(&db, &left)?;
+    let right_svc = MemoraService::open(&db, &right)?;
+    left_svc.graph_sync(1)?;
+    right_svc.graph_sync(2)?;
+    let edges: i64 = left_svc.connection().query_row(
+        "SELECT count(*) FROM graph_cross_edge WHERE kind='DEPENDS_ON'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(edges, 0);
+    let _ = right_svc;
+    Ok(())
+}

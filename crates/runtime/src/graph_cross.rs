@@ -89,6 +89,7 @@ struct Manifest {
     deps: BTreeSet<String>,
     path_deps: BTreeSet<PathBuf>,
     api_ids: BTreeSet<String>,
+    api_refs: BTreeSet<String>,
     manifest_path: String,
 }
 
@@ -334,21 +335,92 @@ fn read_api_refs(root: &Path, manifest: &mut Manifest) {
         "openapi.yml",
         "swagger.json",
         "swagger.yaml",
+        "swagger.yml",
     ] {
         if let Some(text) = read_text(&root.join(name)) {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
-                && let Some(title) = value
-                    .get("info")
-                    .and_then(|i| i.get("title"))
-                    .and_then(|t| t.as_str())
-            {
-                manifest.api_ids.insert(title.to_string());
-            } else {
-                manifest.api_ids.insert(name.to_string());
+            if let Some(title) = openapi_title(&text) {
+                insert_api_id(manifest, &title);
             }
+            collect_api_refs_from_text(&text, manifest);
         }
     }
     collect_schema_ids(root, 0, manifest);
+}
+
+fn openapi_title(text: &str) -> Option<String> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
+        && let Some(title) = value
+            .get("info")
+            .and_then(|i| i.get("title"))
+            .and_then(|t| t.as_str())
+    {
+        return Some(title.to_string());
+    }
+    let mut in_info = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "info:" || trimmed.starts_with("info:") {
+            in_info = true;
+            continue;
+        }
+        if in_info {
+            if !line.starts_with(' ') && !line.starts_with('\t') && trimmed.ends_with(':') {
+                break;
+            }
+            if let Some(title) = trimmed.strip_prefix("title:") {
+                let title = title.trim().trim_matches('"').trim_matches('\'');
+                if !title.is_empty() {
+                    return Some(title.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn insert_api_id(manifest: &mut Manifest, value: &str) {
+    let trimmed = value.trim();
+    if trimmed.len() < 4 || generic_api_token(trimmed) {
+        return;
+    }
+    manifest.api_ids.insert(trimmed.to_string());
+}
+
+fn generic_api_token(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "openapi.yaml"
+            | "openapi.yml"
+            | "openapi.json"
+            | "swagger.yaml"
+            | "swagger.yml"
+            | "swagger.json"
+            | "schema.graphql"
+            | "schema.gql"
+            | "api"
+            | "openapi"
+            | "swagger"
+            | "schema"
+            | "graphql"
+    )
+}
+
+fn collect_api_refs_from_text(text: &str, manifest: &mut Manifest) {
+    for token in
+        text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '{' | '}'))
+    {
+        let token = token.trim_matches(|c| matches!(c, ':' | '[' | ']' | '(' | ')'));
+        if (token.contains("://")
+            || token.ends_with(".proto")
+            || token.ends_with(".graphql")
+            || token.ends_with(".gql")
+            || token.starts_with("$ref"))
+            && !generic_api_token(token)
+            && token.len() >= 4
+        {
+            manifest.api_refs.insert(token.to_string());
+        }
+    }
 }
 
 fn collect_schema_ids(dir: &Path, depth: usize, manifest: &mut Manifest) {
@@ -385,18 +457,18 @@ fn collect_schema_ids(dir: &Path, depth: usize, manifest: &mut Manifest) {
                     .strip_prefix("package ")
                     .map(|rest| rest.trim_end_matches(';').trim().to_string())
             }) {
-                manifest.api_ids.insert(pkg);
+                insert_api_id(manifest, &pkg);
             }
             for line in text.lines() {
                 if let Some(import) = line.trim().strip_prefix("import ") {
-                    manifest
-                        .api_ids
-                        .insert(import.trim_matches(['"', ';', ' ']).to_string());
+                    let import = import.trim_matches(['"', ';', ' ']);
+                    if !generic_api_token(import) && import.len() >= 4 {
+                        manifest.api_refs.insert(import.to_string());
+                    }
                 }
             }
-            if ext != "proto" {
-                manifest.api_ids.insert(name.to_string());
-            }
+            collect_api_refs_from_text(&text, manifest);
+            let _ = name;
         }
     }
 }
@@ -439,13 +511,7 @@ fn link_pair(
             now,
         )?;
     }
-    let shared_api: Vec<_> = left_manifest
-        .api_ids
-        .intersection(&right_manifest.api_ids)
-        .take(MAX_SHARED)
-        .cloned()
-        .collect();
-    if !shared_api.is_empty() {
+    if references_api(&left_manifest, &right_manifest, left, right) {
         written += write_cross(
             db,
             left,
@@ -465,15 +531,43 @@ fn link_pair(
     Ok(written)
 }
 
+fn references_api(
+    left: &Manifest,
+    right: &Manifest,
+    left_project: &str,
+    right_project: &str,
+) -> bool {
+    if left
+        .api_ids
+        .intersection(&right.api_ids)
+        .take(MAX_SHARED)
+        .next()
+        .is_some()
+    {
+        return true;
+    }
+    refs_mention(left, right, right_project) || refs_mention(right, left, left_project)
+}
+
+fn refs_mention(from: &Manifest, to: &Manifest, to_project: &str) -> bool {
+    from.api_refs.iter().any(|reference| {
+        to.names.iter().any(|name| reference.contains(name))
+            || to.api_ids.iter().any(|id| reference.contains(id))
+            || (!to_project.is_empty() && reference.contains(to_project))
+    })
+}
+
 fn depends_on(from: &Manifest, to: &Manifest, to_project: &str) -> bool {
     if from.deps.iter().any(|dep| to.names.contains(dep)) {
         return true;
     }
-    let target = Path::new(to_project);
+    let Ok(target) = Path::new(to_project).canonicalize() else {
+        return false;
+    };
     from.path_deps.iter().any(|path| {
-        path == target
-            || path.canonicalize().ok().as_deref() == target.canonicalize().ok().as_deref()
-            || path.ends_with(target.file_name().unwrap_or_default())
+        path.canonicalize()
+            .ok()
+            .is_some_and(|resolved| resolved == target)
     })
 }
 
@@ -695,7 +789,43 @@ impl Clone for Manifest {
             deps: self.deps.clone(),
             path_deps: self.path_deps.clone(),
             api_ids: self.api_ids.clone(),
+            api_refs: self.api_refs.clone(),
             manifest_path: self.manifest_path.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_canonicalize_does_not_create_path_dependency() {
+        let from = Manifest {
+            path_deps: [PathBuf::from("/definitely/missing/left-dep")]
+                .into_iter()
+                .collect(),
+            ..Manifest::default()
+        };
+        let to = Manifest::default();
+        assert!(!depends_on(&from, &to, "/definitely/missing/right-project"));
+    }
+
+    #[test]
+    fn shared_directory_basename_is_not_a_dependency() {
+        let tmp = tempfile::tempdir().unwrap();
+        let left = tmp.path().join("one").join("app");
+        let right = tmp.path().join("two").join("app");
+        fs::create_dir_all(&left).unwrap();
+        fs::create_dir_all(&right).unwrap();
+        let from = Manifest {
+            path_deps: [left.join("vendor").join("app")].into_iter().collect(),
+            ..Manifest::default()
+        };
+        assert!(!depends_on(
+            &from,
+            &Manifest::default(),
+            right.to_str().unwrap()
+        ));
     }
 }
