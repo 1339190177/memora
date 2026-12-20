@@ -203,10 +203,14 @@ pub(crate) fn link_scope(
     paths: &crate::resolve::PathDeps,
     changes: Option<Changes>,
 ) -> Result<usize> {
+    let mut clock = crate::IndexTimer::start();
     let resolver = Resolver::load(db, project, paths)?;
     let jvm = crate::lang::jvm::index::Index::load(db, project)?;
+    clock.lap("graph.resolve", 0);
     let rewritten = link_calls(db, project, &resolver, &jvm, changes)?;
+    clock.lap("graph.calls", rewritten);
     crate::relations::link(db, project, &resolver, &jvm)?;
+    clock.lap("graph.relations", 0);
     Ok(rewritten)
 }
 

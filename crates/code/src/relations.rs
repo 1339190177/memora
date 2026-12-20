@@ -215,6 +215,7 @@ pub fn link(
     jvm: &crate::lang::jvm::index::Index<i64>,
 ) -> Result<()> {
     let go = resolver.go_packages();
+    let mut clock = crate::IndexTimer::start();
     db.execute(
         "DELETE FROM code_rel WHERE kind='DATA_FLOWS' AND resolution='return_flow'
          AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
@@ -288,17 +289,33 @@ pub fn link(
         }
     }
     drop(rows);
+    clock.lap("relations.definitions", 0);
 
     let mut edges = db.prepare(
-        "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver,r.inferred_type,r.inference,r.line
+        "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver,r.inferred_type,r.inference,
+                r.target,r.resolution,r.confidence,r.line
          FROM code_rel r
          JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
-         WHERE f.project=? AND r.kind NOT IN ('ASYNC_CALLS','DATA_FLOWS')",
+         WHERE f.project=? AND r.kind NOT IN ('ASYNC_CALLS','DATA_FLOWS','OVERRIDES','SIMILAR_TO')
+           AND NOT (r.kind='TESTS' AND r.receiver='call')
+           AND NOT (r.kind='IMPLEMENTS' AND r.receiver='implicit')",
     )?;
     let mut updates = Vec::new();
     let mut rows = edges.query([project])?;
     while let Some(row) = rows.next()? {
+        // Preserve resolution semantics but avoid rewriting every secondary
+        // index and WAL page for edges that still have the same evidence.
+        let mut record =
+            |target: Option<i64>, resolution: &'static str, confidence: f64| -> Result<()> {
+                if row.get::<_, Option<i64>>(9)? != target
+                    || row.get_ref(10)?.as_str_or_null()? != Some(resolution)
+                    || row.get::<_, Option<f64>>(11)? != Some(confidence)
+                {
+                    updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+                }
+                Ok(())
+            };
         let file: i64 = row.get(1)?;
         let caller: String = row.get(2)?;
         let path: String = row.get(3)?;
@@ -314,17 +331,12 @@ pub fn link(
                 resource_target(&definitions, file, &name)
             };
             if let Some((target, confidence)) = target {
-                updates.push((
-                    row.get::<_, i64>(0)?,
-                    Some(target),
-                    "resource_resolved",
-                    confidence,
-                ));
+                record(Some(target), "resource_resolved", confidence)?;
                 continue;
             }
         }
         if is_external(&kind) {
-            updates.push((row.get::<_, i64>(0)?, None, "pattern", 0.7));
+            record(None, "pattern", 0.7)?;
             continue;
         }
         let parsed_family = Family::of(Path::new(&path));
@@ -353,7 +365,7 @@ pub fn link(
             } else {
                 ("unresolved", 0.0)
             };
-            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            record(target, resolution, confidence)?;
             continue;
         }
         if parsed_family == Some(Family::Rust)
@@ -368,7 +380,7 @@ pub fn link(
             } else {
                 ("unresolved", 0.0)
             };
-            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            record(target, resolution, confidence)?;
             continue;
         }
         if parsed_family.is_some_and(crate::lang::script_fields::supports)
@@ -388,23 +400,23 @@ pub fn link(
             } else {
                 ("unresolved", 0.0)
             };
-            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            record(target, resolution, confidence)?;
             continue;
         }
         if parsed_family == Some(Family::Python) && kind == "CONSTRUCTS" {
             let scope = crate::lang::python::Scope {
                 file,
                 caller: &caller,
-                line: row.get::<_, i64>(9)? as usize,
+                line: row.get::<_, i64>(12)? as usize,
             };
             let resolved = python.constructor(scope, &receiver, &name, |local| {
                 resolver.import_slot(file, local)
             });
-            updates.push(match resolved {
-                Some((target, true)) => (row.get(0)?, Some(target), "explicit_import", 1.0),
-                Some((target, false)) => (row.get(0)?, Some(target), "local_scope", 0.95),
-                None => (row.get(0)?, None, "unresolved", 0.0),
-            });
+            match resolved {
+                Some((target, true)) => record(Some(target), "explicit_import", 1.0)?,
+                Some((target, false)) => record(Some(target), "local_scope", 0.95)?,
+                None => record(None, "unresolved", 0.0)?,
+            }
             continue;
         }
         if parsed_family == Some(Family::Go)
@@ -418,7 +430,7 @@ pub fn link(
             } else {
                 ("unresolved", 0.0)
             };
-            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            record(target, resolution, confidence)?;
             continue;
         }
         if let Some(family) =
@@ -444,7 +456,7 @@ pub fn link(
             } else {
                 ("unresolved", 0.0)
             };
-            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            record(target, resolution, confidence)?;
             continue;
         }
         let target_name = if matches!(kind.as_str(), "READS_FIELD" | "WRITES_FIELD" | "ACCESSES")
@@ -499,21 +511,16 @@ pub fn link(
         } else {
             ("unresolved", 0.0)
         };
-        updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+        record(target, resolution, confidence)?;
     }
     drop(rows);
+    clock.lap("relations.scan", updates.len());
     let mut write =
         db.prepare("UPDATE code_rel SET target=?,resolution=?,confidence=? WHERE rowid=?")?;
     for (id, target, resolution, confidence) in updates {
         write.execute(params![target, resolution, confidence, id])?;
     }
-    db.execute(
-        "UPDATE code_rel SET resolution='pattern',confidence=0.7
-         WHERE kind='HTTP_CALLS' AND src IN
-         (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
-        [project],
-    )?;
-
+    clock.lap("relations.write", 0);
     db.execute(
         "DELETE FROM code_rel WHERE kind='TESTS' AND receiver='call'
          AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
@@ -535,31 +542,32 @@ pub fn link(
          AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
         [project],
     )?;
+    // Only nonempty method sets can implement a nonempty interface.
+    // Read candidate types once and borrow their method sets across interfaces.
+    let mut types = db.prepare(
+        "SELECT s.id,f.path,s.name FROM code_symbol s
+            JOIN code_file f ON f.id=s.file
+            WHERE f.project=? AND s.kind='type' AND f.path LIKE '%.go'",
+    )?;
+    let mut candidates = Vec::new();
+    let mut rows = types.query([project])?;
+    while let Some(row) = rows.next()? {
+        let key = (go_dir(row.get_ref(1)?.as_str()?), row.get(2)?);
+        if let Some(owned) = go_methods.get(&key) {
+            candidates.push((row.get::<_, i64>(0)?, owned));
+        }
+    }
     for iface in &go_interfaces {
-        let iface_methods = go_methods
-            .get(&(iface.dir.clone(), iface.name.clone()))
-            .cloned()
-            .unwrap_or_default();
+        let Some(iface_methods) = go_methods.get(&(iface.dir.clone(), iface.name.clone())) else {
+            continue;
+        };
         if iface_methods.is_empty() {
             continue;
         }
-        let mut types = db.prepare(
-            "SELECT s.id,f.path,s.name FROM code_symbol s
-             JOIN code_file f ON f.id=s.file
-             WHERE f.project=? AND s.kind='type' AND f.path LIKE '%.go'",
-        )?;
-        let mut rows = types.query([project])?;
-        while let Some(row) = rows.next()? {
-            let type_id: i64 = row.get(0)?;
-            let type_path: String = row.get(1)?;
-            let type_name: String = row.get(2)?;
+        for &(type_id, owned) in &candidates {
             if type_id == iface.id {
                 continue;
             }
-            let owned = go_methods
-                .get(&(go_dir(&type_path), type_name))
-                .cloned()
-                .unwrap_or_default();
             if iface_methods.iter().all(|m| owned.contains(m)) {
                 db.execute(
                     "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
@@ -570,7 +578,9 @@ pub fn link(
         }
     }
     derive_overrides(db, project)?;
+    clock.lap("relations.derived", 0);
     derive_similar(db, project)?;
+    clock.lap("relations.similar", 0);
     // The call linker has already applied receiver, scope and import evidence.
     // A return flows from the resolved callee into the caller's return value.
     db.execute(
@@ -753,12 +763,17 @@ fn derive_overrides(db: &Connection, project: &str) -> Result<()> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // Preserve last-definition-wins for duplicate qualified names.
     let mut by_qualified = HashMap::new();
-    let mut methods = HashMap::new();
+    let mut owners = HashMap::new();
+    let mut methods = HashMap::<&str, HashMap<&str, i64>>::new();
     for (id, _name, qualified, kind) in &rows {
         by_qualified.insert(qualified.as_str(), *id);
-        if kind == "function" {
-            methods.insert(qualified.as_str(), *id);
+        owners.insert(*id, qualified.as_str());
+        if kind == "function"
+            && let Some((owner, name)) = qualified.rsplit_once("::")
+        {
+            methods.entry(owner).or_default().insert(name, *id);
         }
     }
     let mut inherited = db.prepare(
@@ -783,20 +798,10 @@ fn derive_overrides(db: &Connection, project: &str) -> Result<()> {
          VALUES(?,'OVERRIDES',?,'derived',1,?,'derived',0.85)",
     )?;
     for (owner_id, parent_qualified, _, _) in parents {
-        let Some(owner_qualified) = rows
-            .iter()
-            .find(|(id, _, _, _)| *id == owner_id)
-            .map(|(_, _, qualified, _)| qualified)
-        else {
+        let Some(group) = owners.get(&owner_id).and_then(|owner| methods.get(owner)) else {
             continue;
         };
-        for (method_qualified, method_id) in &methods {
-            let Some((method_owner, method_name)) = method_qualified.rsplit_once("::") else {
-                continue;
-            };
-            if method_owner != owner_qualified {
-                continue;
-            }
+        for (method_name, method_id) in group {
             let parent_method = format!("{parent_qualified}::{method_name}");
             let Some(target) = by_qualified.get(parent_method.as_str()) else {
                 continue;

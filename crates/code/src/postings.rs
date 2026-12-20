@@ -361,8 +361,10 @@ impl CodeIndex<'_> {
             let mut timer = crate::IndexTimer::start();
             let mut stmt = self.db.prepare_cached(
                 "SELECT s.id FROM json_each(?1) j CROSS JOIN code_symbol s ON s.id=j.value
-                 CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2 ORDER BY j.key",
+                 CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2",
             )?;
+            // The JSON array is the outer cursor. Validate its order after
+            // hydration instead of sorting payloads in a SQLite temp tree.
             let checked = stmt
                 .query_map(params![serde_json::to_string(&ids)?, self.project], |r| {
                     r.get(0)
@@ -397,7 +399,7 @@ impl CodeIndex<'_> {
                 "SELECT c.symbol,c.id,CASE WHEN ?3 THEN c.body END
                  FROM json_each(?1) j CROSS JOIN code_chunk c ON c.id=j.value
                  CROSS JOIN code_symbol s ON s.id=c.symbol CROSS JOIN code_file f ON f.id=s.file
-                 WHERE f.project=?2 ORDER BY j.key",
+                 WHERE f.project=?2",
             )?;
             let rows = stmt
                 .query_map(

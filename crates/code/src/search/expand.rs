@@ -281,73 +281,98 @@ impl CodeIndex<'_> {
             .map(|(&id, c)| (c.score, id))
             .collect::<Vec<_>>();
         seeds.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let mut stmt = self.db.prepare(
-            "SELECT f.path,s.qualified,f.digest,s.is_test FROM code_symbol s
-            JOIN code_file f ON f.id=s.file WHERE f.project=(SELECT ?1) AND s.id=(SELECT ?2)",
-        )?;
+        const SEEDS: usize = 24;
+        // Batched metadata and visibility checks only. Apply the original
+        // ordered expansion one seed at a time, refilling skipped slots.
+        let mut stmt = self.db.prepare_cached(
+            "SELECT f.path,s.qualified,f.digest,s.is_test,
+             EXISTS(SELECT 1 FROM code_import i WHERE i.target=s.file AND i.original IN (s.name,'*') AND i.local!='*')
+             FROM json_each(?1) j LEFT JOIN code_symbol s ON s.id=j.value
+             LEFT JOIN code_file f ON f.id=s.file AND f.project=?2 ORDER BY j.key")?;
         let mut count = 0;
-        for (score, id) in seeds {
-            let (path, name, hash, test): (String, String, String, bool) = stmt
-                .query_row(params![self.project, id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })?;
-            if !verify(verified, Path::new(self.project), &path, hash)? {
-                continue;
-            }
-            let mut timer = crate::IndexTimer::start();
-            self.expand_importers(id, &path, score, scores, verified)?;
-            timer.lap("expand.importers", 1);
-            if test && intent == Intent::Implementation {
-                continue;
-            }
-            let links = self.neighbors(id, verified, scores, intent)?;
-            timer.lap("expand.neighbors", links.len());
-            let seed = &scores[&id];
-            let strength = if seed.exact || seed.identifier.is_some() {
-                0.65
-            } else if seed.similarity.is_some() {
-                0.32
-            } else {
-                0.15
-            };
-            let mut degree = [0usize; 2];
-            for link in &links {
-                degree[link.incoming as usize] += 1;
-            }
-            let mut used = [0; 2];
-            for link in links {
-                let side = link.incoming as usize;
-                if used[side] >= 8 {
+        for group in seeds.chunks(SEEDS) {
+            let ids = group.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+            let metadata = stmt
+                .query_map(params![serde_json::to_string(&ids)?, self.project], |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<bool>>(3)?,
+                        r.get::<_, bool>(4)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            verified
+                .allowed
+                .prime(metadata.iter().filter_map(|m| m.0.as_deref()))?;
+            for (&(score, id), (path, name, hash, test, imports)) in group.iter().zip(metadata) {
+                let (Some(path), Some(name), Some(hash), Some(test)) = (path, name, hash, test)
+                else {
+                    return Err(rusqlite::Error::QueryReturnedNoRows.into());
+                };
+                if !verify(verified, Path::new(self.project), &path, hash)? {
                     continue;
                 }
-                used[side] += 1;
-                let mut bonus =
-                    strength * score.min(4.) * link.relevance / (degree[side] as f32).sqrt();
-                if link.loc.resolution.as_deref() == Some("constructor") && (link.incoming || test)
-                {
-                    // An instance created in this function is more specific
-                    // than arbitrary method calls. Keep the fan-out bounded.
-                    bonus = bonus
-                        .max(0.85 * score.min(2.) * link.relevance / (degree[side] as f32).sqrt());
+                let mut timer = crate::IndexTimer::start();
+                if imports {
+                    self.expand_importers(id, &path, score, scores, verified)?;
                 }
-                let c = scores.entry(link.id).or_default();
-                c.file = Some(link.file);
-                if !c.exact && c.link_score < bonus {
-                    c.link_score = bonus;
-                    c.imported_from = None;
-                    c.via = Some(Expansion {
-                        path: path.clone(),
-                        name: name.clone(),
-                        call_line: link.loc.call_line.unwrap(),
-                        direction: if link.incoming { "caller" } else { "callee" },
-                        resolution: link.loc.resolution.unwrap(),
-                        confidence: link.loc.confidence.unwrap(),
-                    });
+                timer.lap("expand.importers", 1);
+                if test && intent == Intent::Implementation {
+                    continue;
                 }
-            }
-            count += 1;
-            if count == 24 {
-                break;
+                let links = self.neighbors(id, verified, scores, intent)?;
+                timer.lap("expand.neighbors", links.len());
+                let seed = &scores[&id];
+                let strength = if seed.exact || seed.identifier.is_some() {
+                    0.65
+                } else if seed.similarity.is_some() {
+                    0.32
+                } else {
+                    0.15
+                };
+                let mut degree = [0usize; 2];
+                for link in &links {
+                    degree[link.incoming as usize] += 1;
+                }
+                let mut used = [0; 2];
+                for link in links {
+                    let side = link.incoming as usize;
+                    if used[side] >= 8 {
+                        continue;
+                    }
+                    used[side] += 1;
+                    let mut bonus =
+                        strength * score.min(4.) * link.relevance / (degree[side] as f32).sqrt();
+                    if link.loc.resolution.as_deref() == Some("constructor")
+                        && (link.incoming || test)
+                    {
+                        // An instance created in this function is more specific
+                        // than arbitrary method calls. Keep the fan-out bounded.
+                        bonus = bonus.max(
+                            0.85 * score.min(2.) * link.relevance / (degree[side] as f32).sqrt(),
+                        );
+                    }
+                    let c = scores.entry(link.id).or_default();
+                    c.file = Some(link.file);
+                    if !c.exact && c.link_score < bonus {
+                        c.link_score = bonus;
+                        c.imported_from = None;
+                        c.via = Some(Expansion {
+                            path: path.clone(),
+                            name: name.clone(),
+                            call_line: link.loc.call_line.unwrap(),
+                            direction: if link.incoming { "caller" } else { "callee" },
+                            resolution: link.loc.resolution.unwrap(),
+                            confidence: link.loc.confidence.unwrap(),
+                        });
+                    }
+                }
+                count += 1;
+                if count == SEEDS {
+                    return Ok(());
+                }
             }
         }
         Ok(())
