@@ -275,6 +275,18 @@ impl TrackedTree {
     }
 }
 
+pub(super) fn record_package(
+    db: &rusqlite::Connection,
+    file: i64,
+    package: Option<&str>,
+) -> Result<()> {
+    if let Some(package) = package.filter(|name| !memora_storage::sensitive(name)) {
+        db.prepare_cached("INSERT INTO code_package(file,package) VALUES(?,?)")?
+            .execute(rusqlite::params![file, package])?;
+    }
+    Ok(())
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct ParsedFile {
     pub digest: String,

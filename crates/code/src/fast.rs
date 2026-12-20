@@ -65,6 +65,7 @@ struct Index<'a> {
     packages: Vec<Option<Package<'a>>>,
     package_defs: HashMap<Package<'a>, Definitions<'a>>,
     package_test_defs: HashMap<Package<'a>, Definitions<'a>>,
+    jvm: crate::lang::jvm::index::Index<&'a RevSymbol>,
     lexical: qualified::Index<&'a RevSymbol>,
     shell_functions: shell::Functions<&'a RevSymbol>,
     deps: PathDeps,
@@ -89,6 +90,9 @@ impl<'a> Index<'a> {
         let packages: Vec<_> = paths
             .iter()
             .map(|&path| {
+                if Family::of(Path::new(path)) != Some(Family::Go) {
+                    return None;
+                }
                 let package = graph.parsed.get(path)?.package.as_deref()?;
                 Some((Path::new(path).parent()?, package))
             })
@@ -184,6 +188,7 @@ impl<'a> Index<'a> {
             deps,
             package_defs: HashMap::new(),
             package_test_defs: HashMap::new(),
+            jvm: Default::default(),
             lexical: qualified::Index::default(),
             shell_functions: shell::Functions::default(),
             callers: HashMap::new(),
@@ -192,6 +197,16 @@ impl<'a> Index<'a> {
             local_resources: HashMap::new(),
         };
         for (path, unit) in &graph.parsed {
+            let file = index.file_ids[Path::new(path)];
+            if let Some(family) =
+                Family::of(Path::new(path)).filter(|f| crate::lang::jvm::index::supports(*f))
+                && let Some(package) = &unit.package
+            {
+                index.jvm.add_file(file, package, family);
+                for item in &unit.imports {
+                    index.jvm.add_import(file, item);
+                }
+            }
             for item in &unit.imports {
                 index.lexical.add_import(Path::new(path), item);
             }
@@ -200,6 +215,13 @@ impl<'a> Index<'a> {
             let file = index.file_ids[Path::new(&symbol.path)];
             index.callers.insert(&symbol.id, symbol);
             index.defs[file as usize].add(symbol);
+            index.jvm.add(
+                file,
+                &symbol.kind,
+                &symbol.qualified,
+                &symbol.signature,
+                symbol,
+            );
             if symbol.kind == "function" && Family::shell(Path::new(&symbol.path)).is_some() {
                 index
                     .shell_functions
@@ -258,6 +280,25 @@ impl<'a> Index<'a> {
         let name = edge.call_name.as_str();
         let receiver = edge.call_receiver.as_str();
         let construct = edge.kind == "CONSTRUCTS";
+        let inference = Some(edge.resolution.as_str());
+        let jvm_scope = crate::lang::jvm::index::Scope {
+            file: file as i64,
+            caller: &from.qualified,
+        };
+        if crate::lang::jvm::index::typed(inference) {
+            return self
+                .jvm
+                .member(jvm_scope, receiver, name, false, inference)
+                .map(|target| (target, "exact"));
+        }
+        if construct
+            && let Some(family) = Family::of(path).filter(|f| crate::lang::jvm::index::supports(*f))
+        {
+            return self
+                .jvm
+                .constructor(jvm_scope, name, family == Family::Kotlin)
+                .map(|target| (target, "exact"));
+        }
         if Family::shell(path).is_some() {
             let (target, imported) = self.shell_functions.resolve(
                 file as i64,

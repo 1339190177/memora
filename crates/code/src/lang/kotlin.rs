@@ -1,4 +1,5 @@
 //! Kotlin classes, objects, functions, imports and calls.
+use super::jvm;
 use super::walk::{self, Def, Spec};
 use super::{Family, ident_ok, text};
 use crate::graph::Site;
@@ -7,26 +8,29 @@ use crate::parse::{ExtractMode, Symbol};
 use tree_sitter::Node;
 
 pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
-    walk::extract(
+    walk::extract_with_facts(
         &Spec {
             family: Family::Kotlin,
             definition,
-            owner,
-            call,
+            owner: |_: Node, _: &str, _: &str| None,
+            call: |node: Node<'_>, src: &str| call(node, src, mode),
             imports,
         },
         root,
         src,
         mode,
+        |node, _| node,
+        |node, src, symbol| jvm::observe_field(Family::Kotlin, node, src, symbol),
     )
 }
 
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
     let kind = match node.kind() {
-        "class_declaration" | "object_declaration" | "companion_object" => "type",
+        "class_declaration" => "type",
+        "object_declaration" | "companion_object" => "object",
         "function_declaration" | "secondary_constructor" => "function",
         "type_alias" => "alias",
-        _ => return None,
+        _ => return jvm::property_definition(Family::Kotlin, node, src),
     };
     if node.kind() == "companion_object" {
         let name_node = node.child_by_field_name("name").unwrap_or(node);
@@ -62,21 +66,7 @@ fn class_kind(node: Node, src: &str) -> &'static str {
     }
 }
 
-fn owner(node: Node, src: &str, _current: &str) -> Option<String> {
-    if matches!(
-        node.kind(),
-        "class_declaration" | "object_declaration" | "companion_object"
-    ) {
-        if node.kind() == "companion_object" {
-            return Some("Companion".into());
-        }
-        walk::name_field(node, src).map(|(_, name)| name)
-    } else {
-        None
-    }
-}
-
-fn call(node: Node, src: &str) -> Option<Site> {
+fn call(node: Node, src: &str, mode: ExtractMode) -> Option<Site> {
     if node.kind() != "call_expression" {
         return None;
     }
@@ -92,12 +82,19 @@ fn call(node: Node, src: &str) -> Option<Site> {
             let name_node = function.named_child(function.named_child_count().saturating_sub(1))?;
             let recv = function.named_child(0).map(|n| text(n, src)).unwrap_or("");
             let receiver = if ident_ok(recv) { recv } else { "*" };
-            super::site(
+            let call = super::site(
                 text(name_node, src),
                 receiver,
                 super::line(name_node),
                 super::col(name_node),
-            )
+            )?;
+            Some(jvm::typed_call(
+                Family::Kotlin,
+                function.named_child(0),
+                src,
+                mode,
+                call,
+            ))
         }
         _ => walk::call_named(node, src, "function"),
     }

@@ -333,6 +333,252 @@ func Invalid(l *store.Ledger) int { return l.private }
 }
 
 #[test]
+fn go_package_metadata_is_rebuilt_for_existing_indexes() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "ledger.go",
+            "package books\ntype Ledger struct { Total int }\n",
+        ),
+        (
+            "read.go",
+            "package books\nfunc Read(l Ledger) int { return l.Total }\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let read_target = || -> Result<String> {
+        Ok(db.query_row(
+            "SELECT s.stable_id FROM code_rel r JOIN code_symbol s ON s.id=r.target
+             WHERE r.kind='READS_FIELD' AND r.name='Total'",
+            [],
+            |row| row.get(0),
+        )?)
+    };
+    let original = read_target()?;
+    // Recreate the table and stale parser version written by the previous schema.
+    db.execute_batch(
+        "ALTER TABLE code_package RENAME TO code_go_package;
+         UPDATE code_blob SET version=zeroblob(32);",
+    )?;
+    assert_eq!(index.refresh()?.updated, 2);
+    assert_eq!(read_target()?, original);
+    Ok(())
+}
+
+#[test]
+fn jvm_members_resolve_by_package_import_and_lexical_type() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+
+    let java = "books/Ledger.java";
+    let kotlin = "local/Ledger.kt";
+    let java_client = "clients/JavaClient.java";
+    let kotlin_client = "clients/Client.kt";
+    let (tmp, db) = project(&[
+        (
+            java,
+            r#"
+package books;
+public class Ledger {
+    public int total, pending;
+    public Ledger() {}
+    public int add(int amount) { return total + amount; }
+    public void update(int amount) { this.total += amount; pending = amount; }
+    public int shadow(int total) { return total + 1; }
+    public int duplicate() { return 0; }
+    public int duplicate(int x) { return x; }
+    public static int ledgerDouble(int amount) {
+        Ledger ledger = new Ledger();
+        return ledger.add(amount) * 2;
+    }
+}
+"#,
+        ),
+        (
+            kotlin,
+            r#"
+package local
+class Ledger(var total: Int = 0) {
+    var pending: Int = 0
+    fun add(amount: Int): Int { return total + amount }
+    fun update(amount: Int) {
+        this.total += amount
+        pending = amount
+    }
+    fun shadow(total: Int): Int { return total + 1 }
+}
+fun ledgerDouble(amount: Int): Int {
+    val ledger = Ledger()
+    return ledger.add(amount) * 2
+}
+"#,
+        ),
+        (
+            java_client,
+            r#"
+package clients;
+import books.Ledger;
+class JavaClient {
+    int imported(Ledger receiver) { return receiver.add(receiver.total); }
+    int overloaded(Ledger receiver) { return receiver.duplicate(); }
+}
+"#,
+        ),
+        (
+            kotlin_client,
+            r#"
+package clients
+import books.Ledger as BooksLedger
+import local.Ledger as LocalLedger
+fun imported(receiver: BooksLedger): Int { return receiver.add(receiver.total) }
+fun inferred(): Int { return LocalLedger().add(1) }
+fun shadowed(LocalLedger: () -> Int): Int { return LocalLedger() }
+class MemberShadow(val LocalLedger: () -> Int) {
+    fun invoke(): Int { return LocalLedger() }
+}
+fun factoryShadow(): Int {
+    fun LocalLedger(): Int { return 0 }
+    val value = LocalLedger()
+    return value.add(1)
+}
+"#,
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let id = |path, kind, name| format!("compound-v1:{path}:{kind}:{name}");
+    let field = |path, name| id(path, "field", name);
+    let function = |path, name| id(path, "function", name);
+    let class = |path| id(path, "type", "Ledger");
+    let java_add = function(java, "Ledger::add");
+    let kotlin_add = function(kotlin, "Ledger::add");
+    let java_double = function(java, "Ledger::ledgerDouble");
+    let kotlin_double = function(kotlin, "ledgerDouble");
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            for path in [java, kotlin] {
+                for name in ["Ledger::total", "Ledger::pending"] {
+                    let id = field(path, name);
+                    assert!(rows.iter().any(|row| row["id"] == id), "{profile:?} {id}");
+                }
+            }
+            let targets = |kind: &str, source: &str| {
+                rows.iter()
+                    .filter(|row| row["type"] == kind && row["from_id"] == source)
+                    .filter_map(|row| row["to_id"].as_str())
+                    .filter(|to| !to.starts_with("unresolved:"))
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>()
+            };
+            let expect = |kind, source: &str, expected: Vec<String>| {
+                assert_eq!(
+                    targets(kind, source),
+                    expected.into_iter().collect(),
+                    "{profile:?} {kind} {source}"
+                );
+            };
+            for (caller, callee, path) in [
+                (&java_double, &java_add, java),
+                (&kotlin_double, &kotlin_add, kotlin),
+            ] {
+                let linked = profile != SyntaxOnly;
+                expect(
+                    "CALLS",
+                    caller,
+                    linked.then(|| callee.clone()).into_iter().collect(),
+                );
+                expect(
+                    "CONSTRUCTS",
+                    caller,
+                    linked.then(|| class(path)).into_iter().collect(),
+                );
+                let full = profile == Full;
+                let total = field(path, "Ledger::total");
+                expect(
+                    "READS_FIELD",
+                    callee,
+                    full.then(|| total.clone()).into_iter().collect(),
+                );
+                let updater = function(path, "Ledger::update");
+                expect(
+                    "READS_FIELD",
+                    &updater,
+                    full.then(|| total.clone()).into_iter().collect(),
+                );
+                expect(
+                    "WRITES_FIELD",
+                    &updater,
+                    if full {
+                        vec![total, field(path, "Ledger::pending")]
+                    } else {
+                        vec![]
+                    },
+                );
+                expect("READS_FIELD", &function(path, "Ledger::shadow"), vec![]);
+            }
+            for source in [
+                function(java_client, "JavaClient::imported"),
+                function(kotlin_client, "imported"),
+            ] {
+                expect(
+                    "CALLS",
+                    &source,
+                    (profile != SyntaxOnly)
+                        .then(|| java_add.clone())
+                        .into_iter()
+                        .collect(),
+                );
+                expect(
+                    "READS_FIELD",
+                    &source,
+                    (profile == Full)
+                        .then(|| field(java, "Ledger::total"))
+                        .into_iter()
+                        .collect(),
+                );
+            }
+            expect(
+                "CALLS",
+                &function(kotlin_client, "inferred"),
+                (profile != SyntaxOnly)
+                    .then(|| kotlin_add.clone())
+                    .into_iter()
+                    .collect(),
+            );
+            expect(
+                "CONSTRUCTS",
+                &function(kotlin_client, "inferred"),
+                (profile != SyntaxOnly)
+                    .then(|| class(kotlin))
+                    .into_iter()
+                    .collect(),
+            );
+            expect(
+                "CALLS",
+                &function(java_client, "JavaClient::overloaded"),
+                vec![],
+            );
+            for caller in ["shadowed", "factoryShadow", "MemberShadow::invoke"] {
+                let caller = function(kotlin_client, caller);
+                expect("CONSTRUCTS", &caller, vec![]);
+                assert!(!targets("CALLS", &caller).contains(&kotlin_add));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn java_indexes_symbols_imports_types_and_diff() -> Result<()> {
     let (tmp, db) = project(&[
         (

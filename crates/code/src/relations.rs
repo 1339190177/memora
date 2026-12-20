@@ -167,7 +167,12 @@ fn go_field_target(
     members.next().is_none().then_some(member.id)
 }
 
-pub fn link(db: &Connection, project: &str, go: &crate::go::Packages) -> Result<()> {
+pub fn link(
+    db: &Connection,
+    project: &str,
+    go: &crate::go::Packages,
+    jvm: &crate::lang::jvm::index::Index<i64>,
+) -> Result<()> {
     db.execute(
         "DELETE FROM code_rel WHERE kind='DATA_FLOWS' AND resolution='return_flow'
          AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
@@ -239,7 +244,7 @@ pub fn link(db: &Connection, project: &str, go: &crate::go::Packages) -> Result<
     drop(rows);
 
     let mut edges = db.prepare(
-        "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver,r.inferred_type
+        "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver,r.inferred_type,r.inference
          FROM code_rel r
          JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
@@ -278,6 +283,33 @@ pub fn link(db: &Connection, project: &str, go: &crate::go::Packages) -> Result<
         }
         let parsed_family = Family::of(Path::new(&path));
         let family = parsed_family.map(Family::id).unwrap_or(0);
+        if let Some(language) =
+            parsed_family.filter(|family| crate::lang::jvm::index::supports(*family))
+            && matches!(
+                kind.as_str(),
+                "CONSTRUCTS" | "READS_FIELD" | "WRITES_FIELD" | "ACCESSES"
+            )
+        {
+            let scope = crate::lang::jvm::index::Scope {
+                file,
+                caller: &caller,
+            };
+            let target = if kind == "CONSTRUCTS" {
+                jvm.constructor(scope, &name, language == Family::Kotlin)
+            } else {
+                let inferred_type = row.get_ref(7)?.as_str_or_null()?;
+                let inference = row.get_ref(8)?.as_str_or_null()?;
+                let receiver = inferred_type.or_else(|| (receiver == "this").then_some("this"));
+                receiver.and_then(|receiver| jvm.member(scope, receiver, &name, true, inference))
+            };
+            let (resolution, confidence) = if target.is_some() {
+                ("qualified_name", 0.95)
+            } else {
+                ("unresolved", 0.0)
+            };
+            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            continue;
+        }
         if parsed_family == Some(Family::Go)
             && matches!(kind.as_str(), "READS_FIELD" | "WRITES_FIELD" | "ACCESSES")
         {

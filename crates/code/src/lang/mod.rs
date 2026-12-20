@@ -14,6 +14,7 @@ mod dart;
 pub mod go;
 pub mod graphql;
 pub mod java;
+pub(crate) mod jvm;
 pub mod kotlin;
 mod lua;
 mod php;
