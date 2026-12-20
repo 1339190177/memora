@@ -143,17 +143,35 @@ impl RevisionPathRules {
         Ok(selected)
     }
 
+    pub(crate) fn has_explicit_rules(&self) -> bool {
+        self.exclude.is_some() || self.include.is_some()
+    }
+
+    pub(crate) fn explicit_verdict(&self, path: &Path) -> Option<bool> {
+        Self::verdict(path, [&self.include, &self.exclude])
+    }
+
+    fn verdict<'a>(
+        path: &Path,
+        rules: impl IntoIterator<Item = &'a Option<Gitignore>>,
+    ) -> Option<bool> {
+        rules.into_iter().flatten().find_map(|rules| {
+            let matched = rules.matched_path_or_any_parents(path, false);
+            (!matched.is_none()).then(|| matched.is_whitelist())
+        })
+    }
+
     fn visible(
         &self,
         path: &Path,
         graph: &Option<Gitignore>,
         git_rules: &BTreeMap<PathBuf, Gitignore>,
     ) -> bool {
-        for rules in [&self.include, &self.exclude, graph].into_iter().flatten() {
-            let verdict = rules.matched_path_or_any_parents(path, false);
-            if !verdict.is_none() {
-                return verdict.is_whitelist();
-            }
+        if let Some(visible) = self
+            .explicit_verdict(path)
+            .or_else(|| Self::verdict(path, [graph]))
+        {
+            return visible;
         }
         for dir in path.ancestors().skip(1) {
             if let Some(rules) = git_rules.get(dir) {

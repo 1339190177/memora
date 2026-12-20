@@ -112,7 +112,7 @@ def run(binary, root, server=None):
             revision["path_rules"]["include"] = ["/lib.rs"]
             included = navigate("def", {**revision, "symbol": "project_marker"}, 208)
             assert json.loads(included["content"][0]["text"])["definitions"][0]["path"] == "lib.rs"
-            invalid = navigate("snapshot", {"path_rules": {"exclude": ["/lib.rs"]}}, 209)
+            invalid = navigate("def", {"symbol": "project_marker", "path_rules": {"exclude": ["/lib.rs"]}}, 209)
             assert invalid["isError"] and "requires a committed revision" in invalid["content"][0]["text"]
 
             syntax_args = {"profile": "syntax-only", "revision": "HEAD"}
@@ -129,6 +129,17 @@ def run(binary, root, server=None):
 
             (root / "exclude.txt").write_text("/lib.rs\n")
             (root / "include.txt").write_text("/lib.rs\n")
+            worktree_rules = {"exclude": ["/lib.rs"]}
+            worktree = navigate("snapshot", {"path_rules": worktree_rules}, 212)
+            worktree_ndjson = json.loads(worktree["content"][0]["text"])
+            assert not any(json.loads(line)["record_type"] == "file" for line in worktree_ndjson.splitlines())
+            cli_worktree = subprocess.check_output(
+                [*base, "code", "snapshot", "--ignore-file", "exclude.txt"],
+                text=True,
+            )
+            assert worktree_ndjson == cli_worktree
+            enabled = navigate("symbols", {"path_rules": {**worktree_rules, "include": ["/lib.rs"]}}, 213)
+            assert "project_marker" in json.loads(enabled["content"][0]["text"])
             omitted = cli("code", "def", "project_marker", "--head", "HEAD",
                           "--ignore-file", "exclude.txt")
             assert not omitted["definitions"]
