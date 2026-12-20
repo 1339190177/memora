@@ -213,6 +213,8 @@ fn aliases(name: &str) -> &'static str {
         "graph.backfill" => "rebuild project sync refill 重建 投影 回填",
         "graph.traverse" => "walk hop neighbors 遍历 多跳 邻居",
         "graph.anchored" => "locus reverse lookup 位点 锚定 反向",
+        "patterns.distill" => "pattern recurring checkpoint 提炼 模式 重复 检查点",
+        "patterns.list" => "candidate pending distilled 候选 待审 模式",
         "checkpoint.record" => "create log 记录 新建",
         "checkpoint.correlate" => "correlation 匹配 关联",
         "checkpoint.export" => "packet 导出 证据包",
@@ -414,6 +416,18 @@ impl<'a> Intent<'a> {
     fn scope(&self) -> Option<&'static str> {
         if self.any(&["跨域"]) || self.any(&["cross"]) && self.any(&["domain"]) {
             Some("graph.")
+        } else if self.any(&["patterns"])
+            || (self.any(&["distill", "distillation"])
+                && self.any(&[
+                    "pattern",
+                    "patterns",
+                    "checkpoint",
+                    "candidate",
+                    "candidates",
+                ]))
+            || (self.any(&["提炼"]) && self.any(&["模式", "候选", "检查点"]))
+        {
+            Some("patterns.")
         } else if self.any(&["checkpoint", "检查点"]) {
             Some("checkpoint.")
         } else if self.any(&["workitem", "工作项", "工单"]) {

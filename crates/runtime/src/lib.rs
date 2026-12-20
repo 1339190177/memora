@@ -46,6 +46,7 @@ mod navigation_tests;
 mod checkpoint_ops;
 mod context_pack;
 mod continue_ops;
+mod distill;
 mod drift;
 mod graph;
 mod handoff_ops;
@@ -63,6 +64,9 @@ use std::path::Path;
 
 pub use checkpoint_ops::{CheckpointCreate, CheckpointExport, CheckpointExportOutput};
 pub use continue_ops::{ContinuePack, ContinueRequest, ContinueSource};
+pub use distill::{
+    DistillCandidate, DistillEvidence, DistillReport, redact_pending as redact_pending_candidates,
+};
 pub use drift::{DriftHintView, KnowledgeDrift, RecallDrift};
 pub use graph::{
     AnchoredMemory, GraphEdge, GraphNode, GraphPath, SyncReport, TraverseReport, TraverseRequest,
@@ -174,6 +178,15 @@ impl MemoraService {
         let report = memora_knowledge::build(&self.knowledge()?, now)?;
         self.graph_sync(now)?;
         Ok(report)
+    }
+
+    pub fn distill_patterns(&mut self, now: i64) -> Result<DistillReport> {
+        let root = Path::new(self.store.project()).to_path_buf();
+        distill::run(&mut self.store, &root, now)
+    }
+
+    pub fn distill_candidates(&self, id: Option<i64>, now: i64) -> Result<Vec<DistillCandidate>> {
+        distill::list(&self.store, id, now)
     }
 
     pub fn graph_sync(&self, now: i64) -> Result<SyncReport> {

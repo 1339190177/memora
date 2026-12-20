@@ -342,6 +342,13 @@ struct AnchoredQuery {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = guidance::optional_inputs)]
+struct DistillList {
+    /// Show one distilled candidate by memory id.
+    id: Option<i64>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CheckpointCorrelate {
     range: Option<String>,
     limit: Option<usize>,
@@ -1995,6 +2002,30 @@ impl Server {
                 true,
                 now(),
             )
+        })
+    }
+
+    #[tool(
+        name = "patterns.distill",
+        description = "Distill recurring session and checkpoint patterns into pending memories. Candidates keep evidence links and never become confirmed without review."
+    )]
+    fn patterns_distill(&self) -> Reply {
+        self.call(|db| {
+            let mut report = db.distill_patterns(now())?;
+            memora_runtime::redact_pending_candidates(&mut report.candidates);
+            Ok(report)
+        })
+    }
+
+    #[tool(
+        name = "patterns.list",
+        description = "List distilled pattern candidates with supporting sessions, checkpoints, and symbols. Pending content stays out of recall until review."
+    )]
+    fn patterns_list(&self, Parameters(p): Parameters<DistillList>) -> Reply {
+        self.call(|db| {
+            let mut candidates = db.distill_candidates(p.id, now())?;
+            memora_runtime::redact_pending_candidates(&mut candidates);
+            Ok(candidates)
         })
     }
 

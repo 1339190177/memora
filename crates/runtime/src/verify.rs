@@ -135,7 +135,12 @@ fn verify_memory(service: &MemoraService, id: i64, now: i64) -> Result<MemoryVer
             continue;
         }
         let owner_content = evidence_owner_content(service, id, evidence, now)?;
-        match check_evidence(evidence, &owner_content)? {
+        let checked = if evidence.agent == "distill" {
+            check_distill_evidence(service, evidence)?
+        } else {
+            check_evidence(evidence, &owner_content)?
+        };
+        match checked {
             EvidenceCheck::Verified => saw_verified = true,
             EvidenceCheck::Stale(reason) => {
                 stale = true;
@@ -237,6 +242,65 @@ enum EvidenceCheck {
     Stale(String),
     Orphaned(String),
     Unverifiable(String),
+}
+
+fn check_distill_evidence(service: &MemoraService, evidence: &Evidence) -> Result<EvidenceCheck> {
+    let digest = blake3::hash(evidence.path.as_bytes()).to_hex().to_string();
+    if digest != evidence.hash {
+        return Ok(EvidenceCheck::Stale(
+            "distill evidence hash does not match stored reference".into(),
+        ));
+    }
+    let project = service.project();
+    if let Some(checkpoint) = evidence.path.strip_prefix("checkpoint:") {
+        let exists = service.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_checkpoint WHERE project=? AND id=?)",
+            rusqlite::params![project, checkpoint],
+            |row| row.get::<_, bool>(0),
+        )?;
+        return Ok(if exists {
+            EvidenceCheck::Verified
+        } else {
+            EvidenceCheck::Orphaned("supporting checkpoint is missing".into())
+        });
+    }
+    if let Some(session) = evidence.path.strip_prefix("session:") {
+        return Ok(if session.is_empty() {
+            EvidenceCheck::Orphaned("supporting session is missing".into())
+        } else {
+            EvidenceCheck::Verified
+        });
+    }
+    if let Some(symbol) = evidence.path.strip_prefix("symbol:") {
+        return Ok(if symbol.is_empty() {
+            EvidenceCheck::Orphaned("supporting symbol is missing".into())
+        } else {
+            EvidenceCheck::Verified
+        });
+    }
+    if let Some(conflict) = evidence.path.strip_prefix("conflict:") {
+        let Ok(other) = conflict.parse::<i64>() else {
+            return Ok(EvidenceCheck::Orphaned(
+                "conflict target is not a memory id".into(),
+            ));
+        };
+        let exists = service.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM memory WHERE project=? AND id=?)",
+            rusqlite::params![project, other],
+            |row| row.get::<_, bool>(0),
+        )?;
+        return Ok(if exists {
+            EvidenceCheck::Verified
+        } else {
+            EvidenceCheck::Orphaned("conflict target is missing".into())
+        });
+    }
+    if evidence.path.starts_with("pattern:") {
+        return Ok(EvidenceCheck::Verified);
+    }
+    Ok(EvidenceCheck::Unverifiable(
+        "unrecognized distill evidence reference".into(),
+    ))
 }
 
 fn check_evidence(evidence: &Evidence, content: &str) -> Result<EvidenceCheck> {

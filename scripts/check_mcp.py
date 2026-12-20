@@ -457,7 +457,7 @@ def run(binary, root, server=None):
         assert hint in {t["name"] for t in send("tools/list", {}, 207)["tools"]}
         assert "knowledge.build" in discover("build knowledge")
         names = set()
-        for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint.", "graph."):
+        for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint.", "graph.", "patterns."):
             names.update(discover(prefix))
         for target in ("memory.store", "session.convert", "knowledge.build", "tool.search",
                        "code.history", "code.explain", "missing"):
@@ -620,7 +620,9 @@ def run(binary, root, server=None):
                              "record", "export")}
         session_tools = {"session.convert", "session.continue"}
         graph_tools = {"graph." + s for s in ("backfill", "traverse", "anchored")}
+        pattern_tools = {"patterns." + s for s in ("distill", "list")}
         names -= graph_tools
+        names -= pattern_tools
         assert names == memory_tools | handoff_tools | work_tools | checkpoint_tools | session_tools
         seq = 2
 
@@ -667,6 +669,15 @@ def run(binary, root, server=None):
                 return json.loads(result["content"][0]["text"])
             return result["content"][0]["text"]
 
+        def patterns_tool(name, expect_error=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "patterns." + name, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if not expect_error:
+                return json.loads(result["content"][0]["text"])
+            return result["content"][0]["text"]
+
         def session_tool(tool, expect_error=False, raw=False, **args):
             nonlocal seq
             seq += 1
@@ -677,7 +688,7 @@ def run(binary, root, server=None):
             text = result["content"][0]["text"]
             return text if raw else json.loads(text)
 
-        return proc, call, handoff, work, checkpoint, session_tool, invoke, graph_tool
+        return proc, call, handoff, work, checkpoint, session_tool, invoke, graph_tool, patterns_tool
 
     invalid = subprocess.run([server or binary, *base[1:], "mcp", "--tool-window", "7"],
                              input="", capture_output=True, text=True, timeout=5)
@@ -691,9 +702,9 @@ def run(binary, root, server=None):
         "code.def", "code.explain", "code.neighbors", "code.impact", "memory.list"))
     enabled.stdin.close()
     assert enabled.wait(timeout=5) == 0
-    writer, write, write_handoff, write_work, write_checkpoint, write_session, delegated, write_graph = client(
+    writer, write, write_handoff, write_work, write_checkpoint, write_session, delegated, write_graph, write_patterns = client(
         "writer", grants=("memory.list",))
-    reader, read, read_handoff, read_work, read_checkpoint, read_session, _, read_graph = client("reader")
+    reader, read, read_handoff, read_work, read_checkpoint, read_session, _, read_graph, read_patterns = client("reader")
     try:
         first = write("store", kind="decision", topic="cache", content="Cache uses oak")
         assert delegated("memory.list", {}) == read("list") == []
@@ -823,6 +834,23 @@ def run(binary, root, server=None):
         markdown = read_checkpoint("export", include_proposed=True, format="markdown")
         assert markdown["format"] == "markdown"
         assert "Keep checkpoint links proposed until review" in markdown["markdown"]
+        write_checkpoint(
+            "record",
+            intent="Touch the same file again for distillation",
+            sessions=["writer-session-2"],
+            files=["src/mcp.rs"],
+        )
+        distilled = write_patterns("distill")
+        assert distilled["created"] >= 1
+        listed = read_patterns("list")
+        pending = [item for item in listed if item["state"] == "pending"]
+        assert pending and pending[0]["evidence"]["checkpoints"]
+        assert pending[0]["content"] == ""
+        leaked = read_graph("traverse", kind="checkpoint", key=recorded["id"], depth=3)
+        assert all("Recurring change" not in node.get("label", "") for node in leaked["nodes"])
+        again = write_patterns("distill")
+        assert again["created"] == 0
+        assert {item["id"] for item in read_patterns("list")} == {item["id"] for item in listed}
         claude = (
             '{"type":"user","uuid":"u1","sessionId":"claude-1","cwd":"/repo",'
             '"message":{"role":"user","content":"inspect TODO.md"}}\n'

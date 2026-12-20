@@ -113,6 +113,7 @@ pub fn backfill(db: &Connection, project: &str, root: &Path, now: i64) -> Result
     tx.execute("DELETE FROM graph_node WHERE project=?", [project])?;
     project_code(&tx, project, now)?;
     project_loci(&tx, project, now)?;
+    crate::distill::project_graph(&tx, project, now)?;
     project_checkpoints(&tx, project, now)?;
     project_knowledge(&tx, project, now)?;
     project_cochange(&tx, project, root, now)?;
@@ -345,6 +346,13 @@ fn node_visible(db: &Connection, project: &str, node: &GraphNode, now: i64) -> R
     let Ok(id) = node.key.parse::<i64>() else {
         return Ok(false);
     };
+    if memory_active(db, project, id, now)? {
+        return Ok(true);
+    }
+    crate::distill::distilled_pending_visible(db, project, id, now)
+}
+
+pub(crate) fn memory_is_active(db: &Connection, project: &str, id: i64, now: i64) -> Result<bool> {
     memory_active(db, project, id, now)
 }
 
@@ -382,7 +390,8 @@ fn source_digest(db: &Connection, project: &str) -> Result<String> {
         db,
         &mut hasher,
         "memory",
-        "SELECT id, kind, state, content, ifnull(valid_until,0) FROM memory WHERE project=? ORDER BY id",
+        "SELECT id, kind, state, content, ifnull(valid_until,0), ifnull(topic,''), ifnull(replaces,0)
+         FROM memory WHERE project=? ORDER BY id",
         project,
     )?;
     hash_query(
@@ -879,6 +888,61 @@ fn project_loci(db: &Connection, project: &str, now: i64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn resolve_projected_symbol(
+    db: &Connection,
+    project: &str,
+    path: &str,
+    stable_id: &str,
+    name: &str,
+) -> Result<String> {
+    resolve_symbol_key(db, project, path, stable_id, name)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn upsert_projected_node(
+    db: &Connection,
+    project: &str,
+    kind: &str,
+    key: &str,
+    label: &str,
+    path: &str,
+    name: &str,
+    now: i64,
+) -> Result<()> {
+    upsert_node(db, project, kind, key, label, path, name, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ensure_projected_node(
+    db: &Connection,
+    project: &str,
+    kind: &str,
+    key: &str,
+    label: &str,
+    path: &str,
+    name: &str,
+    now: i64,
+) -> Result<()> {
+    ensure_node(db, project, kind, key, label, path, name, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn upsert_projected_edge(
+    db: &Connection,
+    project: &str,
+    src_kind: &str,
+    src_key: &str,
+    dst_kind: &str,
+    dst_key: &str,
+    kind: &str,
+    provenance: &str,
+    now: i64,
+) -> Result<()> {
+    upsert_edge(
+        db, project, src_kind, src_key, dst_kind, dst_key, kind, provenance, now,
+    )
 }
 
 fn resolve_symbol_key(
