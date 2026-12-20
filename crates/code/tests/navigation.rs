@@ -304,3 +304,27 @@ fn a_single_file_can_use_spare_outline_budget() -> Result<()> {
     assert!(serde_json::to_vec(&nav)?.len() <= 2048);
     Ok(())
 }
+
+#[test]
+fn late_match_preserves_function_entry_without_moving_the_snippet() -> Result<()> {
+    let src = format!(
+        "fn transform(n: usize) {{\n    assert!(n > 0);\n{}    emit_unique_receipt();\n}}",
+        "    consume(n);\n".repeat(150)
+    );
+    let tmp = repo(&[("lib.rs", &src)])?;
+    let db = Connection::open_in_memory()?;
+    let path = tmp.path().canonicalize()?;
+    let index = || CodeIndex::new(&db, path.to_str().unwrap());
+    index().refresh()?;
+    let result = index().search("emit_unique_receipt", 4, false, &[])?;
+    let hit = result
+        .hits
+        .iter()
+        .find(|h| h.location.name == "transform")
+        .unwrap();
+    assert!(hit.snippet_start > 4 && hit.snippet.contains("emit_unique_receipt"));
+    assert_eq!(hit.opening_lines, src.lines().take(4).collect::<Vec<_>>());
+    let direct = index().search("transform", 1, false, &[])?;
+    assert!(direct.hits[0].opening_lines.is_empty());
+    Ok(())
+}

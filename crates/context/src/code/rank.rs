@@ -288,6 +288,7 @@ mod tests {
                 },
                 purpose: None,
                 snippet: format!("  fn entry{id}() {{}}"),
+                opening_lines: vec![],
                 snippet_start: id,
                 snippet_end: id,
                 calls: vec![],

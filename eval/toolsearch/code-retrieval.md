@@ -18,3 +18,25 @@ Manual scoring requires all requested locations and behavior. Extra references c
 - Llama still mixed discovery with delegation, supplied unsupported fields and occasionally emitted text instead of a tool call. No permission or argument checks were relaxed.
 
 A separate paired file ranking replay on R061–R080 with supplementation off and on showed the same changes in each mode. Hit@1 rose from 5 to 6, Hit@5 from 13 to 14 and Hit@12 from 14 to 15 out of 20. R061 entered at rank 1 from outside the first 12. R067 slipped from 7 to 8 and R073 from 2 to 3.
+
+## Grok 4.7 High through Cursor Agent CLI
+
+[Per-task calls and discovery queries](grok-agent.tsv) cover the [same eight prompts](code-questions.tsv) and two Chinese paraphrases of the graph tasks. The baseline was 19c7615. The candidate includes main through 7a3c755 plus the schema, error and function opening changes here. Main advanced during the run. Each row represents one fresh model turn.
+
+| Build | Original tasks | Chinese variants | Successful MCP calls | Discoveries | Successful delegations |
+|---|---|---|---|---|---|
+| Baseline | 7/8 | 2/2 | 52/56 | 5 | 8 |
+| Candidate | 8/8 | 2/2 | 58/58 | 4 | 6 |
+
+Run Cursor Agent CLI 2026.12.04-3564be9 with `agent -p --model grok-4.7-high --output-format stream-json` in an empty workspace per task. Use a fresh copy of the indexed database, a separate Memora home and the grants above. Configure the workspace MCP server as `memora`, restrict the CLI to the four entry tools and four approved graph tools and check each stream for unrelated calls. A setup run discovered the server but the CLI rejected all eight attempts before they reached MCP. Explicit per-tool permissions in the temporary CLI config resolved this. Server approval alone was insufficient.
+
+Count stdio `tools/call` requests, including server errors marked with `!`. Exclude the client's own schema lookup. The sequence shows delegated target names in place of the wrapper. The initial server list contained four tools on every turn. No shell, file or web retrieval appeared in the scored streams. Grading checks the required source anchors and behavior as above, separately from verbosity. Task 6 included long code blocks. The eight-call cap was reached on candidate tasks 3, 4 and 6. Runs overlapped and include CLI startup. These same-task retests measure regression coverage only.
+
+- **Helix, task 5.** The baseline found both definitions and the selection rule. It cited the debug assertion at line 270 but never received the required input invariant at line 144. The candidate reported both. Replaying all 20 baseline code.search requests returned identical parsed results after removal of opening_lines. Two of the three task 5 searches gained the missing assertion. The first was “Helix core compose transactions change sets” with limit 10. Total UTF-8 search result text grew from 278,223 to 285,903 bytes (+2.8%).
+- **Arguments.** Tasks 4 and 6 exceeded the default 8192-byte navigation budget with 12000-byte excerpts. Tasks 7 and 9 supplied path_rules without a committed revision. All four recovered. Neither mistake recurred in the final run. An intermediate schema-only trial on tasks 4 and 6–10 also attempted a denied code.edges delegation on task 8, then recovered with code.neighbors. No grant changed.
+- **Graph.** Compare against file-qualified code impact and code explain. Both language variants recovered four explicit_import edges at lines 18, 222, 85 and 187, and two outgoing calls at lines 17 and 18 with confidence 1.0 each. Grok used English discovery queries in both languages. The Chinese variants test end-to-end behavior with Chinese prompts. They do not directly measure Chinese keyword matching or embedding fallback.
+
+### Chinese graph prompts
+
+9. 只用绑定仓库的 Memora MCP，禁止使用终端、文件系统、网页、其他服务或代理。最多调用 8 次。我要改 Axios 的 lib/helpers/combineURLs.js，怕漏改上游。按当前工作区索引往回追两层，排除打包产物。逐条列出谁调谁、相对路径、调用行号和图里记录的解析方式。
+10. 只用绑定仓库的 Memora MCP，禁止使用终端、文件系统、网页、其他服务或代理。最多调用 8 次。准备重构 Axios 的 lib/core/buildFullPath.js，想确认当前索引里 buildFullPath 直接依赖哪些函数。请给出每个调用的目标文件、调用行号、解析置信度，忽略 dist 下的副本。

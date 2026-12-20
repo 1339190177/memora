@@ -28,7 +28,7 @@ use anyhow::{Result, ensure};
 pub use dispatch::Dispatch;
 use expand::Intent;
 use first::Goal;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -66,6 +66,9 @@ pub struct Hit {
     pub location: Location,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    /// Lines from the definition at location.start when the match is deeper in the body.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opening_lines: Vec<String>,
     pub snippet: String,
     pub snippet_start: usize,
     pub snippet_end: usize,
@@ -1034,7 +1037,30 @@ impl CodeIndex<'_> {
             {
                 requests.push(id);
             }
+            // Keep entry guards separate from a later match, preserving snippet offsets.
+            let mut opening_lines = Vec::new();
+            if location.kind == "function" && location.start < start as usize {
+                let mut opening = self.db.prepare_cached(
+                    "SELECT body FROM code_chunk WHERE symbol=?1 AND first_line=?2 ORDER BY id LIMIT 1",
+                )?;
+                if let Some(body) = opening
+                    .query_row(params![id, location.start as i64], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()?
+                {
+                    let mut remaining = 320;
+                    for line in body.lines().take(4.min(start as usize - location.start)) {
+                        if line.len() > remaining {
+                            break;
+                        }
+                        remaining -= line.len();
+                        opening_lines.push(line.to_owned());
+                    }
+                }
+            }
             hits.push(Hit {
+                opening_lines,
                 location,
                 purpose: if summaries { self.synopsis(id)? } else { None },
                 snippet,

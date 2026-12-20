@@ -148,6 +148,7 @@ pub(super) fn line_hit(path: &str, task: &str, n: usize, snippet: String) -> Hit
             confidence: None,
         },
         snippet,
+        opening_lines: vec![],
         snippet_start: n,
         snippet_end: n,
         purpose: None,

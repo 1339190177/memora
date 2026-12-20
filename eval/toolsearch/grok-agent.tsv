@@ -1,0 +1,21 @@
+build	task	complete	seconds	sent	successful	discovery	delegated	sequence	discovery queries
+19c7615	1	1	26.94	1	1	0	0	code.search	-
+19c7615	2	1	38.15	7	7	0	0	code.search,code.search,code.context,code.read,code.read,code.read,code.search	-
+19c7615	3	1	39.38	4	4	0	0	code.search,code.context,code.search,code.read	-
+19c7615	4	1	46.95	8	7	0	0	code.search,code.context,code.search,code.context!,code.search,code.search,code.context,code.search	-
+19c7615	5	0	35.76	7	7	0	0	code.search,code.context,code.context,code.search,code.read,code.context,code.search	-
+19c7615	6	1	45.49	7	6	0	0	code.search,code.context,code.search,code.context!,code.context,code.search,code.context	-
+19c7615	7	1	50.77	7	6	2	4	tool.search,code.impact!,tool.search,code.impact,code.impact,code.explain,code.impact	indexed call graph upstream callers impact | code.impact
+19c7615	8	1	24.41	5	5	1	1	tool.search,code.search,code.context,code.neighbors,code.read	indexed graph outgoing calls edges
+19c7615	9	1	43.31	6	5	1	2	tool.search,code.search,code.context,code.explain!,code.explain,code.explain	callers callees graph upstream dependencies
+19c7615	10	1	32.55	4	4	1	1	code.context,code.search,tool.search,code.explain	call graph callees dependencies resolution confidence
+candidate	1	1	43.36	4	4	0	0	code.search,code.context,code.read,code.context	-
+candidate	2	1	51.32	6	6	0	0	code.search,code.search,code.context,code.search,code.search,code.read	-
+candidate	3	1	63.0	8	8	0	0	code.search,code.context,code.read,code.context,code.read,code.context,code.context,code.search	-
+candidate	4	1	52.65	8	8	0	0	code.search,code.search,code.context,code.search,code.context,code.read,code.search,code.read	-
+candidate	5	1	38.03	6	6	0	0	code.context,code.search,code.context,code.read,code.context,code.read	-
+candidate	6	1	48.87	8	8	0	0	code.search,code.context,code.context,code.search,code.context,code.context,code.read,code.read	-
+candidate	7	1	32.79	4	4	1	2	tool.search,code.search,code.impact,code.explain	call graph upstream callers impact
+candidate	8	1	28.64	5	5	1	1	tool.search,code.search,code.context,code.neighbors,code.read	outgoing calls graph edges confidence
+candidate	9	1	39.16	6	6	1	2	code.context,tool.search,code.explain,code.explain,code.search,code.context	call graph callers references
+candidate	10	1	28.33	3	3	1	1	code.search,tool.search,code.explain	call graph dependencies callers callees
