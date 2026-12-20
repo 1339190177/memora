@@ -32,12 +32,12 @@ pub fn extract(
     extract_with_types(spec, root, src, mode, |_, _| None)
 }
 
-pub fn extract_with_types(
+pub fn extract_with_types<Types: IntoIterator<Item = (Site, semantic::TypeRelation)>>(
     spec: &Spec<impl Fn(Node, &str, &str) -> Option<String>, impl Fn(Node, &str) -> Option<Site>>,
     root: Node,
     src: &str,
     mode: ExtractMode,
-    type_use: impl Fn(Node, &str) -> Option<(Site, semantic::TypeRelation)>,
+    type_uses: impl Fn(Node, &str) -> Types,
 ) -> (Vec<Symbol>, Vec<Import>) {
     let with_chunks = mode.chunks();
     let mut symbols: Vec<Symbol> = Vec::new();
@@ -190,9 +190,10 @@ pub fn extract_with_types(
         }
         if mode.deep()
             && let Some(index) = parent
-            && let Some((site, relation)) = type_use(node, src)
         {
-            semantic::push_type_site(&mut symbols[index], site, relation);
+            for (site, relation) in type_uses(node, src) {
+                semantic::push_type_site(&mut symbols[index], site, relation);
+            }
         }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {

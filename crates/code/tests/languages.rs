@@ -2378,3 +2378,47 @@ pub fn localModule(amount: i32) i32 {
     }
     Ok(())
 }
+
+#[test]
+fn c_and_cpp_type_edges_belong_to_the_enclosing_definition() -> Result<()> {
+    for path in ["ledger.c", "ledger.cpp"] {
+        let cpp = path.ends_with(".cpp");
+        let ty = if cpp { "Ledger" } else { "struct Ledger" };
+        let source = format!(
+            "struct Ledger {{ int total; }}; struct Other {{ int total; }};\n\
+             int add({ty} *value, int amount) {{ return value->total + amount; }} int plain(void) {{ return 0; }}\n\
+             int ledger_double(int amount) {{ {ty} value = {{0}}; int prototype(struct Other *); return add(&value, amount)*2; }}\n\
+             {ty} *identity({ty} *value) {{ return value; }}\n"
+        );
+        let (tmp, db) = project(&[(path, &source)])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let id = |kind, name| format!("compound-v1:{path}:{kind}:{name}");
+        let ledger = id("type", "Ledger");
+        let other = id("type", "Other");
+        let add = id("function", "add");
+        let plain = id("function", "plain");
+        let identity = id("function", "identity");
+        let double = id("function", "ledger_double");
+        for snapshot in [
+            index.snapshot_ndjson()?,
+            index.snapshot_revision_ndjson("HEAD")?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<serde_json::Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            let edge = |kind: &str, from: &str, to: &str| {
+                rows.iter()
+                    .any(|row| row["type"] == kind && row["from_id"] == from && row["to_id"] == to)
+            };
+            assert!(edge("PARAM_TYPE", &add, &ledger), "{path}");
+            assert!(edge("USES_TYPE", &add, &ledger), "{path}");
+            assert!(edge("USES_TYPE", &double, &ledger), "{path}");
+            assert!(edge("RETURNS_TYPE", &identity, &ledger), "{path}");
+            assert!(!edge("USES_TYPE", &plain, &ledger), "{path}");
+            assert!(!edge("PARAM_TYPE", &double, &other), "{path}");
+        }
+    }
+    Ok(())
+}

@@ -101,6 +101,47 @@ fn walk_type_names(node: Node, src: &str, out: &mut Vec<(String, usize)>) {
     }
 }
 
+pub(super) fn native_type_uses(node: Node, src: &str) -> Vec<(Site, TypeRelation)> {
+    let relation = match node.kind() {
+        "function_definition" => TypeRelation::Return,
+        "parameter_declaration" | "optional_parameter_declaration" => {
+            // An unindexed prototype or a function-pointer type does not
+            // define a parameter of the enclosing symbol.
+            let mut enclosing = node.parent();
+            loop {
+                let Some(parent) = enclosing else {
+                    return Vec::new();
+                };
+                match parent.kind() {
+                    "function_definition" => break,
+                    "declaration"
+                    | "field_declaration"
+                    | "type_definition"
+                    | "parameter_declaration"
+                    | "optional_parameter_declaration"
+                    | "alias_declaration" => return Vec::new(),
+                    _ => enclosing = parent.parent(),
+                }
+            }
+            TypeRelation::Parameter
+        }
+        "declaration" | "field_declaration" | "type_definition" | "alias_declaration" => {
+            TypeRelation::Uses
+        }
+        _ => return Vec::new(),
+    };
+    let Some(ty) = node.child_by_field_name("type") else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    walk_type_names(ty, src, &mut names);
+    names
+        .into_iter()
+        .filter(|(name, _)| ident_ok(name) && !primitive(name))
+        .filter_map(|(name, line)| site(&name, "", line, 0).map(|site| (site, relation)))
+        .collect()
+}
+
 fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) {
     if matches!(family, Family::CSharp | Family::Scala | Family::Dart) {
         let (key, relation) = match (family, node.kind()) {
@@ -189,14 +230,9 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
                 | "property_declaration"
                 | "type_alias"
         ),
-        Family::C | Family::Cpp => matches!(
-            node.kind(),
-            "parameter_declaration"
-                | "function_definition"
-                | "field_declaration"
-                | "type_definition"
-        ),
-        Family::Sql
+        Family::C
+        | Family::Cpp
+        | Family::Sql
         | Family::Cobol
         | Family::GraphQl
         | Family::Proto
