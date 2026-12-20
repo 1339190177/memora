@@ -72,10 +72,13 @@ class FocusedTurn(Turn):
         selected = source_matches(exact, self.path)
         if not selected:
             return []
-        if self.direct or self.path or len(exact) > 1:
+        if self.direct or self.path:
             return [self.render(selected[0])] if len(selected) == 1 else []
         if re.search(r"\b(trace|compare|methods|functions)\b", self.task, re.I):
+            # A comparison can intentionally ask for same-name siblings.
             return candidates(hits, self.key, self.render)
+        if len(exact) > 1:
+            return [self.render(selected[0])] if len(selected) == 1 else []
         hit = exact[0]
         if (hit.get("kind") == "function" and hit.get("snippet_start") == hit["start"]
                 and hit.get("snippet_end") == hit["end"]

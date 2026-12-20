@@ -199,6 +199,37 @@ class ReportEvidence(Evidence):
         if result not in self.indexed[ref]:
             self.indexed[ref].append(result)
 
+    def reference_rows(self, ref, limit):
+        symbol, definition = ref
+        signature = unique(self.bodies.get(definition, ())) if definition in self.rows[ref] else None
+        rows = [dict(symbol=symbol, site=definition, evidence=signature or "definition")]
+        if not limit:
+            return rows, 0
+        omitted = 0
+        for site in sorted(self.rows[ref] - {definition}, key=lambda s: int(s.rsplit(":", 1)[1])):
+            body = unique(self.bodies.get(site, ()))
+            if not body or not re.search(r"\w", body) or body.startswith(("//", "/*", "* ")):
+                continue
+            if len(rows) <= limit:
+                rows.append(dict(symbol=symbol, site=site, evidence=body))
+            else:
+                omitted += 1
+        return rows, omitted
+
+    def call_rows(self, refs, direction, in_scope, direct):
+        """Prefer typed graph results. Abstain on disagreeing traversals."""
+        edges = []
+        for ref in refs:
+            groups = self.indexed.get(ref, [])
+            if len(groups) > 1:
+                continue
+            for edge in groups[0] if groups else self.links[ref]:
+                if edge["direction"] != direction or (direct and edge["depth"] > 1):
+                    continue
+                if in_scope(edge["site"]) and in_scope(edge["destination"]) and edge not in edges:
+                    edges.append(edge)
+        return edges
+
     def render(self, task, answer, key=None):
         refs = wanted(task, self.definitions, key)
         production = re.search(r"\bproduction\b|exclud\w* (?:tests|generated|bundles)", task, re.I)
@@ -214,53 +245,35 @@ class ReportEvidence(Evidence):
             direction = "callers"
         graph_only = direction and not re.search(r"\b(what happens|condition|when|return|why)\b", task, re.I)
         behavior = "" if graph_only else explanation(answer)
-        citations, edges, omitted = [], [], 0
+        citations, omitted = [], 0
+        limit = 0 if graph_only else (8 if len(refs) == 1 else 4)
         for ref in refs:
-            symbol, definition = ref
-            signature = unique(self.bodies.get(definition, ())) if definition in self.rows[ref] else None
-            citations.append(dict(symbol=symbol, site=definition, evidence=signature or "definition"))
-            if not graph_only:
-                statements = []
-                for site in sorted(self.rows[ref] - {definition}, key=lambda s: int(s.rsplit(":", 1)[1])):
-                    body = unique(self.bodies.get(site, ()))
-                    if body and re.search(r"\w", body) and not body.startswith(("//", "/*", "* ")):
-                        statements.append(dict(symbol=symbol, site=site, evidence=body))
-                limit = 8 if len(refs) == 1 else 4
-                citations.extend(statements[:limit])
-                omitted += max(0, len(statements) - limit)
-            if direction:
-                groups = self.indexed.get(ref, [])
-                if groups:
-                    if len(groups) != 1:
-                        continue
-                    candidates = groups[0]
-                else:
-                    candidates = self.links[ref]
-                for edge in candidates:
-                    if not in_scope(edge["site"]) or not in_scope(edge["destination"]):
-                        continue
-                    if edge["direction"] != direction or edge in edges:
-                        continue
-                    if edge["depth"] > 1 and re.search(r"\bdirect(?:ly)?\b", task, re.I):
-                        continue
-                    edges.append(edge)
-        lines = []
-        if behavior:
-            lines.extend(["### Model explanation", cell(behavior), ""])
-        if citations:
-            lines.extend(["### Source references", *table(("symbol", "site", "evidence"), citations)])
-        if omitted:
-            lines.append(f"\n{omitted} additional source lines omitted.")
-        if edges:
-            columns = ("col",) if any(e.get("col") for e in edges) else ()
-            lines.extend(["", "### Indexed calls", *table(
-                ("depth", "chain", "caller", "site", *columns, "destination", "resolution", "confidence"),
-                [dict(e, col=e.get("col") or "", chain=" → ".join(e["chain"])) for e in edges])])
-        if not refs or (direction and not edges):
-            lines.append("Insufficient evidence for the requested references.")
-        elif direction and re.search(r"\b(?:two hops|depth (?:2|two))\b", task, re.I) and not any(
-                e["depth"] >= 2 for e in edges):
-            lines.append("\nNo second hop was verified.")
-        if not graph_only and not behavior:
-            lines.append("No behavior explanation available.")
-        return dict(behavior=behavior, citations=citations, calls=edges, omitted=omitted, markdown="\n".join(lines))
+            rows, skipped = self.reference_rows(ref, limit)
+            citations.extend(rows)
+            omitted += skipped
+        direct = re.search(r"\bdirect(?:ly)?\b", task, re.I)
+        edges = self.call_rows(refs, direction, in_scope, direct) if direction else []
+        return format_report(task, direction, graph_only, behavior, citations, edges, omitted)
+
+
+def format_report(task, direction, graph_only, behavior, citations, edges, omitted):
+    lines = []
+    if behavior:
+        lines.extend(["### Model explanation", cell(behavior), ""])
+    if citations:
+        lines.extend(["### Source references", *table(("symbol", "site", "evidence"), citations)])
+    if omitted:
+        lines.append(f"\n{omitted} additional source lines omitted.")
+    if edges:
+        columns = ("col",) if any(e.get("col") for e in edges) else ()
+        lines.extend(["", "### Indexed calls", *table(
+            ("depth", "chain", "caller", "site", *columns, "destination", "resolution", "confidence"),
+            [dict(e, col=e.get("col") or "", chain=" → ".join(e["chain"])) for e in edges])])
+    if not citations or (direction and not edges):
+        lines.append("Insufficient evidence for the requested references.")
+    elif direction and re.search(r"\b(?:two hops|depth (?:2|two))\b", task, re.I) and not any(
+            e["depth"] >= 2 for e in edges):
+        lines.append("\nNo second hop was verified.")
+    if not graph_only and not behavior:
+        lines.append("No behavior explanation available.")
+    return dict(behavior=behavior, citations=citations, calls=edges, omitted=omitted, markdown="\n".join(lines))
