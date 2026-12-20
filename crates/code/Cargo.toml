@@ -15,6 +15,7 @@ memora-model = { path = "../model", optional = true }
 anyhow = "1"
 sha1_smol = "1"
 blake3 = "1"
+ignore = "0.4.35"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -37,6 +38,9 @@ tree-sitter-proto = "0.6"
 # arborium-cobol packages the zharinov COBOL grammar at ABI 15, which loads
 # under tree-sitter 0.25.
 arborium-cobol = "2.18"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

@@ -92,6 +92,13 @@ pub(crate) fn skip_revision_path(path: &str) -> bool {
     crate::vendored(path)
 }
 
+pub(crate) fn is_resolution_manifest(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some("Cargo.toml" | "go.mod")
+    )
+}
+
 fn safe_path(path: &str) -> Result<&str> {
     ensure!(
         !path.is_empty()
@@ -125,6 +132,13 @@ pub struct ChangedFile {
 #[derive(Clone, Debug)]
 pub struct GitRepo {
     root: PathBuf,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BlobKind {
+    Requested,
+    Source,
+    Policy,
 }
 
 impl GitRepo {
@@ -235,7 +249,7 @@ impl GitRepo {
     }
 
     pub fn blobs(&self, rev: &str, paths: &[String]) -> Result<BTreeMap<String, String>> {
-        self.read_blobs(rev, paths, false)
+        self.read_blobs(rev, paths, BlobKind::Requested)
     }
 
     pub(crate) fn tree_blobs(
@@ -243,17 +257,29 @@ impl GitRepo {
         rev: &str,
         paths: &[String],
     ) -> Result<BTreeMap<String, String>> {
-        self.read_blobs(rev, paths, true)
+        self.read_blobs(rev, paths, BlobKind::Source)
+    }
+
+    pub(crate) fn policy_blobs(
+        &self,
+        rev: &str,
+        paths: &[String],
+    ) -> Result<BTreeMap<String, String>> {
+        self.read_blobs(rev, paths, BlobKind::Policy)
     }
 
     fn read_blobs(
         &self,
         rev: &str,
         paths: &[String],
-        require_objects: bool,
+        kind: BlobKind,
     ) -> Result<BTreeMap<String, String>> {
         use std::io::{BufRead, BufReader, Read, Write};
-        const MAX_BLOB: usize = 1_048_576;
+        let max_blob = if kind == BlobKind::Policy {
+            crate::revision_paths::MAX_RULE_BYTES
+        } else {
+            1_048_576
+        };
         let rev = self.resolve(rev)?;
         if paths.is_empty() {
             return Ok(BTreeMap::new());
@@ -285,17 +311,25 @@ impl GitRepo {
                 reader.read_line(&mut header)?;
                 let header = header.trim_end();
                 if header.ends_with(" missing") {
-                    ensure!(!require_objects, "missing Git tree blob for {path:?}");
+                    ensure!(
+                        kind == BlobKind::Requested,
+                        "missing Git tree blob for {path:?}"
+                    );
                     continue;
                 }
                 let (_, metadata) = header.split_once(' ').context("git cat-file header")?;
-                let (kind, size) = metadata.split_once(' ').context("git cat-file metadata")?;
+                let (object_type, size) =
+                    metadata.split_once(' ').context("git cat-file metadata")?;
                 let size = size.parse::<usize>().context("git cat-file size")?;
                 ensure!(
-                    !require_objects || kind == "blob",
+                    kind == BlobKind::Requested || object_type == "blob",
                     "expected Git blob for {path:?}"
                 );
-                if kind != "blob" || size > MAX_BLOB {
+                ensure!(
+                    kind != BlobKind::Policy || size <= max_blob,
+                    "committed path rule file {path:?} exceeds {max_blob} bytes"
+                );
+                if object_type != "blob" || size > max_blob {
                     drain(&mut reader, size)?;
                     let mut newline = [0; 1];
                     reader.read_exact(&mut newline)?;
@@ -305,11 +339,19 @@ impl GitRepo {
                 reader.read_exact(&mut buf)?;
                 let mut newline = [0; 1];
                 reader.read_exact(&mut newline)?;
-                if buf.contains(&0) {
-                    continue;
-                }
-                if let Ok(src) = String::from_utf8(buf) {
-                    found.insert(path.clone(), src);
+                let source = if buf.contains(&0) {
+                    None
+                } else {
+                    String::from_utf8(buf).ok()
+                };
+                match source {
+                    Some(src) => {
+                        found.insert(path.clone(), src);
+                    }
+                    None => ensure!(
+                        kind != BlobKind::Policy,
+                        "committed path rule file {path:?} is not UTF-8 text"
+                    ),
                 }
             }
             Ok(())
@@ -347,10 +389,7 @@ impl GitRepo {
     pub fn manifests(&self, rev: &str) -> Result<Vec<(std::path::PathBuf, String)>> {
         let rev = self.resolve(rev)?;
         let paths = self.regular_tree_paths(&rev, |path| {
-            matches!(
-                path.file_name().and_then(|s| s.to_str()),
-                Some("Cargo.toml" | "go.mod")
-            )
+            is_resolution_manifest(Path::new(path)) && !skip_revision_path(path)
         })?;
         Ok(self
             .tree_blobs(&rev, &paths)?
@@ -361,13 +400,15 @@ impl GitRepo {
 
     pub fn source_files(&self, rev: &str) -> Result<Vec<String>> {
         let rev = self.resolve(rev)?;
-        self.regular_tree_paths(&rev, crate::parse::supports)
+        self.regular_tree_paths(&rev, |path| {
+            crate::parse::supports(Path::new(path)) && !skip_revision_path(path)
+        })
     }
 
-    fn regular_tree_paths(
+    pub(crate) fn regular_tree_paths(
         &self,
         commit: &str,
-        include: impl Fn(&Path) -> bool,
+        include: impl Fn(&str) -> bool,
     ) -> Result<Vec<String>> {
         let listing = run(&self.root, &["ls-tree", "-rz", commit])?;
         Ok(listing
@@ -375,10 +416,8 @@ impl GitRepo {
             .filter_map(|record| {
                 let (metadata, path) = std::str::from_utf8(record).ok()?.split_once('\t')?;
                 let mode = metadata.split_once(' ')?.0;
-                (matches!(mode, "100644" | "100755")
-                    && !skip_revision_path(path)
-                    && include(Path::new(path)))
-                .then(|| path.to_owned())
+                (matches!(mode, "100644" | "100755") && safe_path(path).is_ok() && include(path))
+                    .then(|| path.to_owned())
             })
             .collect())
     }
@@ -423,6 +462,16 @@ impl GitRepo {
         path: &str,
         max_commits: usize,
     ) -> Result<Vec<(String, usize)>> {
+        self.cochange_selected(rev, path, max_commits, |_| true)
+    }
+
+    pub(crate) fn cochange_selected(
+        &self,
+        rev: &str,
+        path: &str,
+        max_commits: usize,
+        selected: impl Fn(&str) -> bool,
+    ) -> Result<Vec<(String, usize)>> {
         let rev = self.resolve(rev)?;
         let path = safe_path(path)?;
         let scope = self.scope()?;
@@ -451,6 +500,7 @@ impl GitRepo {
                 for other in current.iter() {
                     if let Some(other) = other.strip_prefix(&scope)
                         && other != path
+                        && selected(other)
                     {
                         *counts.entry(other.to_owned()).or_default() += 1;
                     }

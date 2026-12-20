@@ -1,8 +1,9 @@
 //! Resolved facts for a committed tree. Commit, checkout and history
 //! provenance are supplied by the current request.
 use crate::{
-    RevRelation, RevSymbol, RevisionGraph, STABLE_ID_VERSION, blob,
+    RevRelation, RevSymbol, RevisionGraph, RevisionPathRules, STABLE_ID_VERSION, blob,
     git::{GitRepo, repository_key},
+    revision_paths::PathSelectionSummary,
 };
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -22,6 +23,7 @@ struct TreeFacts {
     symbols: Vec<RevSymbol>,
     relations: Vec<RevRelation>,
     externals: BTreeSet<String>,
+    path_selection: PathSelectionSummary,
 }
 
 impl TreeFacts {
@@ -33,30 +35,38 @@ impl TreeFacts {
             symbols: self.symbols,
             relations: self.relations,
             externals: self.externals,
+            path_selection: self.path_selection,
             ..RevisionGraph::default()
         }
     }
 }
 
-pub(crate) fn load(db: &Connection, repo: &GitRepo, revision: &str) -> Result<RevisionGraph> {
+pub(crate) fn load(
+    db: &Connection,
+    repo: &GitRepo,
+    revision: &str,
+    rules: &RevisionPathRules,
+) -> Result<RevisionGraph> {
     let commit = repo.resolve(revision)?;
     let tree = repo.tree_id(&commit)?;
     // Treat the persistent graph cache as optional. A read-only or busy
     // database can still serve a committed graph directly from Git.
-    let key = cache_key(repo, &tree).ok();
+    let key = cache_key(repo, &tree, rules).ok();
     if let Some(key) = key
         && let Ok(Some(facts)) = read(db, &key)
     {
         return Ok(facts.graph(commit, tree));
     }
 
-    let graph = RevisionGraph::load_cached(repo, &commit, Some(db))
-        .or_else(|_| RevisionGraph::load(repo, &commit))?;
+    let selected = rules.select(repo, &commit)?;
+    let graph = RevisionGraph::load_selected(repo, &commit, Some(db), &selected)
+        .or_else(|_| RevisionGraph::load_selected(repo, &commit, None, &selected))?;
     let facts = TreeFacts {
         files: graph.files,
         symbols: graph.symbols,
         relations: graph.relations,
         externals: graph.externals,
+        path_selection: graph.path_selection,
     };
     if let Some(key) = key {
         let _ = store(db, &key, &facts);
@@ -64,15 +74,17 @@ pub(crate) fn load(db: &Connection, repo: &GitRepo, revision: &str) -> Result<Re
     Ok(facts.graph(commit, tree))
 }
 
-fn cache_key(repo: &GitRepo, tree: &str) -> Result<[u8; 32]> {
+fn cache_key(repo: &GitRepo, tree: &str, rules: &RevisionPathRules) -> Result<[u8; 32]> {
     static VERSION: OnceLock<[u8; 32]> = OnceLock::new();
     let version = VERSION.get_or_init(|| {
-        address(&[
+        let base = address(&[
             b"memora-committed-graph-zstd-v1",
             &blob::version(),
             STABLE_ID_VERSION.as_bytes(),
             include_bytes!("revision_cache.rs"),
             include_bytes!("revision.rs"),
+            include_bytes!("revision_paths.rs"),
+            include_bytes!("../Cargo.toml"),
             include_bytes!("git.rs"),
             include_bytes!("lib.rs"),
             include_bytes!("identity.rs"),
@@ -80,13 +92,24 @@ fn cache_key(repo: &GitRepo, tree: &str) -> Result<[u8; 32]> {
             include_bytes!("go.rs"),
             include_bytes!("provenance.rs"),
             include_bytes!("schema.sql"),
-        ])
+        ]);
+        let lockfile = include_str!("../../../Cargo.lock");
+        let mut inputs = vec![base.as_slice()];
+        inputs.extend(lockfile.split("[[package]]").filter_map(|package| {
+            let package = package.trim_start();
+            ["name = \"ignore\"\n", "name = \"globset\"\n"]
+                .iter()
+                .any(|name| package.starts_with(name))
+                .then_some(package.as_bytes())
+        }));
+        address(&inputs)
     });
     Ok(address(&[
         version,
         &repository_key(repo.root())?,
         repo.scope()?.as_bytes(),
         tree.as_bytes(),
+        rules.fingerprint(),
     ]))
 }
 

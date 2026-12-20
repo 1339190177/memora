@@ -147,6 +147,27 @@ def run(binary, root, server=None):
             def navigate(tool, args, seq):
                 return send("tools/call", {"name": "code." + tool, "arguments": args}, seq)
 
+            revision = {"revision": "HEAD", "path_rules": {"exclude": ["/lib.rs"]}}
+            excluded = navigate("def", {**revision, "symbol": "project_marker"}, 206)
+            assert not json.loads(excluded["content"][0]["text"])["definitions"]
+            excluded = navigate("snapshot", revision, 207)
+            assert not any(json.loads(line)["record_type"] == "file"
+                           for line in json.loads(excluded["content"][0]["text"]).splitlines())
+            revision["path_rules"]["include"] = ["/lib.rs"]
+            included = navigate("def", {**revision, "symbol": "project_marker"}, 208)
+            assert json.loads(included["content"][0]["text"])["definitions"][0]["path"] == "lib.rs"
+            invalid = navigate("snapshot", {"path_rules": {"exclude": ["/lib.rs"]}}, 209)
+            assert invalid["isError"] and "requires a committed revision" in invalid["content"][0]["text"]
+
+            (root / "exclude.txt").write_text("/lib.rs\n")
+            (root / "include.txt").write_text("/lib.rs\n")
+            omitted = cli("code", "def", "project_marker", "--head", "HEAD",
+                          "--ignore-file", "exclude.txt")
+            assert not omitted["definitions"]
+            restored = cli("code", "def", "project_marker", "--head", "HEAD",
+                           "--ignore-file", "exclude.txt", "--include-file", "include.txt")
+            assert restored["definitions"][0]["path"] == "lib.rs"
+
             plan = json.loads(navigate("context", {"query": "project_marker", "lexical": True,
                                                    "inspect": ["lib.rs"]}, 101)["content"][0]["text"])
             trace = plan["diagnostics"][0]
