@@ -102,3 +102,28 @@ fn compact_query_validates_the_artifact_before_emitting_matches() -> anyhow::Res
     }
     Ok(())
 }
+
+#[test]
+fn saved_memora_relations_keep_their_provenance() -> anyhow::Result<()> {
+    use memora::code::{CompactSnapshotQuery, query_compact_snapshot};
+    for (provider, reason, resolution, expected) in [
+        ("memora", "extracted", "local_scope", "EXTRACTED"),
+        ("memora", "inferred", "receiver_type", "INFERRED"),
+        ("memora", "ambiguous", "unique_name", "AMBIGUOUS"),
+        ("other", "inferred", "exact", "EXTRACTED"),
+    ] {
+        let data = format!(
+            r#"["h",1,{{"schema_version":"1.6","provider":"{provider}"}}]
+["d",1,["a","b","CALLS","{reason}","{resolution}"]]
+["r",1,2,3,0.95,4,0,5,0,[],[]]
+["m",{{}}]"#
+        );
+        let query = CompactSnapshotQuery {
+            from: Some("a"),
+            ..Default::default()
+        };
+        let matches = query_compact_snapshot(data.as_bytes(), query)?;
+        assert_eq!(matches.records[0]["provenance"], expected);
+    }
+    Ok(())
+}

@@ -26,6 +26,7 @@ pub struct CompactSnapshotMatches {
 #[derive(Deserialize)]
 struct Header {
     schema_version: String,
+    provider: Option<String>,
 }
 
 #[derive(Default)]
@@ -188,6 +189,7 @@ pub fn query_compact_snapshot(
     let mut matches = CompactSnapshotMatches::default();
     let mut line = 0;
     let mut summary = false;
+    let mut memora = false;
 
     while !summary && read_row(&mut reader, &mut bytes, line > 0)? {
         line += 1;
@@ -219,6 +221,7 @@ pub fn query_compact_snapshot(
                 "unsupported compact snapshot format version {version}"
             );
             let header: Header = row.field(2).with_context(context)?;
+            memora = header.provider.as_deref() == Some("memora");
             if newer_minor(&header.schema_version).with_context(context)? {
                 matches.newer_schema = Some(header.schema_version);
             }
@@ -239,7 +242,7 @@ pub fn query_compact_snapshot(
             }
             "f" | "x" => validate_node(&tag, row, &dictionary, newer).map(|()| None),
             "s" => decode_symbol(row, &dictionary, newer, symbol),
-            "r" => decode_relation(row, &dictionary, newer, from, relation.as_deref()),
+            "r" => decode_relation(row, &dictionary, newer, from, relation.as_deref(), memora),
             _ if newer && !tag.is_empty() => Ok(None),
             _ => bail!("unknown compact snapshot tag {tag:?} at line {line}"),
         };
@@ -354,6 +357,7 @@ fn decode_relation(
     newer: bool,
     from: Option<&str>,
     relation: Option<&str>,
+    memora: bool,
 ) -> Result<Option<Value>> {
     row.arity(11, 12, newer)?;
     let [from_id, to_id, kind, reason, scope, resolution, target_kind] =
@@ -392,7 +396,7 @@ fn decode_relation(
     let mut result = json!({
         "record_type": "relation", "from_id": from_id, "to_id": to_id, "type": kind,
         "confidence": confidence, "reason": reason, "warning_codes": warning_codes,
-        "provenance": wire_provenance(kind, resolution),
+        "provenance": wire_provenance(kind, resolution, reason, memora),
     });
     let record = result.as_object_mut().expect("relation object");
     for (field, value) in [
@@ -412,7 +416,16 @@ fn decode_relation(
 }
 
 // Compact v1 carries the inputs from which Entire Graph derives provenance.
-fn wire_provenance(kind: &str, resolution: &str) -> &'static str {
+fn wire_provenance(kind: &str, resolution: &str, reason: &str, memora: bool) -> &'static str {
+    // Memora stores the original classification in the compact reason field.
+    if memora {
+        match reason {
+            "extracted" => return "EXTRACTED",
+            "inferred" => return "INFERRED",
+            "ambiguous" => return "AMBIGUOUS",
+            _ => {}
+        }
+    }
     if matches!(
         kind,
         "HANDLES_ROUTE"
