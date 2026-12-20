@@ -1,4 +1,7 @@
+mod aligned;
+mod audit;
 mod corpus;
+mod tokenize;
 mod wand;
 use anyhow::{Context, Result, ensure};
 use corpus::{Document, TABLES};
@@ -11,6 +14,7 @@ use std::{
     path::Path,
     time::Instant,
 };
+use wand::{Layout, Mode};
 
 const LIMITS: [usize; 2] = [150, 600];
 
@@ -70,7 +74,7 @@ fn bytes(path: &Path) -> Result<u64> {
 }
 
 fn build(root: &Path, docs: &[Vec<Document>; 2], round: usize) -> Result<()> {
-    let mut order = ["fts", "wand", "fts_ids", "wand_stored"];
+    let mut order = ["fts", "wand", "length", "aligned"];
     order.rotate_left(round % 4);
     for name in order {
         let path = root.join(name);
@@ -80,7 +84,13 @@ fn build(root: &Path, docs: &[Vec<Document>; 2], round: usize) -> Result<()> {
         } else {
             fs::create_dir(&path)?;
             for (table, rows) in TABLES.iter().zip(docs) {
-                wand::build(&path.join(table), rows, name == "wand_stored")?;
+                let layout = match name {
+                    "wand" => Layout::Native,
+                    "length" => Layout::Length,
+                    "aligned" => Layout::Porter,
+                    _ => unreachable!(),
+                };
+                wand::build(&path.join(table), rows, layout)?;
             }
         }
         let ms = start.elapsed().as_secs_f64() * 1000.;
@@ -181,22 +191,37 @@ fn main() -> Result<()> {
     drop(docs);
     let last = root.join((builds - 1).to_string());
     let fts = open(&last.join("fts"))?;
-    let mut engine = wand::Engine {
-        defs: wand::Corpus::open(&last.join("wand/code_terms"))?,
-        passages: wand::Corpus::open(&last.join("wand/code_passages"))?,
-        prune: true,
+    let load = |name: &str, layout: Layout| -> Result<wand::Engine> {
+        let root = last.join(name);
+        Ok(wand::Engine {
+            defs: wand::Corpus::open(&root.join(TABLES[0]), layout)?,
+            passages: wand::Corpus::open(&root.join(TABLES[1]), layout)?,
+            mode: Mode::Wand,
+        })
     };
+    let mut native = load("wand", Layout::Native)?;
+    let mut length = load("length", Layout::Length)?;
+    let mut porter = load("aligned", Layout::Porter)?;
+    const NAMES: [&str; 6] = ["fts", "wand", "exhaustive", "porter", "score", "aligned"];
     let trace = env::var_os("MEMORA_WAND_PROBE").is_some();
     // Round zero is an unreported warm-up. Rotate engine order per question.
     for round in 0..=rounds {
         for (i, c) in questions.iter().enumerate() {
-            let mut order = [0, 1, 2];
-            order.rotate_left((i + round) % 3);
-            let mut rankings: [Option<[Vec<i64>; 2]>; 3] = Default::default();
-            let mut payloads: [serde_json::Value; 3] = Default::default();
+            let mut order = [0, 1, 2, 3, 4, 5];
+            order.rotate_left((i + round) % NAMES.len());
+            let mut rankings: [Option<[Vec<i64>; 2]>; 6] = Default::default();
+            let mut payloads: [serde_json::Value; 6] = Default::default();
             for which in order {
-                let name = ["fts", "wand", "exhaustive"][which];
-                engine.prune = which == 1;
+                let name = NAMES[which];
+                let (engine, mode) = match name {
+                    "fts" | "wand" => (&mut native, Mode::Wand),
+                    "exhaustive" => (&mut native, Mode::Exhaustive),
+                    "porter" => (&mut porter, Mode::Wand),
+                    "score" => (&mut length, Mode::Aligned),
+                    "aligned" => (&mut porter, Mode::Aligned),
+                    _ => unreachable!(),
+                };
+                engine.mode = mode;
                 let mut ids = [vec![], vec![]];
                 let mut raw_ms = [0.; 2];
                 let mut ranks = [None; 2];
@@ -213,7 +238,7 @@ fn main() -> Result<()> {
                         } else {
                             &engine.passages
                         };
-                        index.search(&c.expression, LIMITS[j], engine.prune)?
+                        index.search(&c.expression, LIMITS[j], mode)?
                     };
                     raw_ms[j] = start.elapsed().as_secs_f64() * 1000.;
                     ranks[j] = file_rank(ids[j].iter().map(|id| files[j][id].as_str()), c.target);
@@ -224,7 +249,7 @@ fn main() -> Result<()> {
                 }
                 let mut index = CodeIndex::new(&db, &project);
                 if which != 0 {
-                    index = index.with_lexical_bench(&engine);
+                    index = index.with_lexical_bench(engine);
                 }
                 let start = Instant::now();
                 let result = index.search(c.query, 12, false, &[])?;
@@ -270,6 +295,8 @@ fn main() -> Result<()> {
                 }
             }
             if round > 0 {
+                let baseline = rankings[0].as_ref().unwrap();
+                let aligned = rankings[5].as_ref().unwrap();
                 let fast = rankings[1].as_ref().unwrap();
                 let slow = rankings[2].as_ref().unwrap();
                 let same = |j: usize| {
@@ -286,10 +313,28 @@ fn main() -> Result<()> {
                         "def_set": same(0),
                         "passage_set": same(1),
                         "pipeline": payloads[1] == payloads[2],
+                        "aligned_defs": baseline[0] == aligned[0],
+                        "aligned_passages": baseline[1] == aligned[1],
+                        "aligned_pipeline": payloads[0] == payloads[5],
+                        "score_pipeline": payloads[0] == payloads[4],
+                        "porter_pipeline": payloads[0] == payloads[3],
                     })
                 );
             }
         }
+    }
+    for c in &questions {
+        let audit = audit::Audit {
+            id: c.id,
+            main: &c.expression,
+            engine: &porter,
+            db: &fts,
+            calls: Default::default(),
+        };
+        let _ = CodeIndex::new(&db, &project)
+            .with_lexical_bench(&audit)
+            .search(c.query, 12, false, &[])?;
+        ensure!(audit.calls.get() > 0, "empty lexical audit");
     }
     Ok(())
 }

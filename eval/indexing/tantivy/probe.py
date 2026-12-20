@@ -35,6 +35,7 @@ def instrument(root):
     file.write_text(text.replace(score, "counts.2 += 1; " + score))
     shutil.copytree(HERE / "src", root / "src")
     shutil.copy(HERE / "Cargo.lock", root)
+    shutil.copy(HERE / "build.rs", root)
     manifest = (HERE / "Cargo.toml").read_text()
     manifest = manifest.replace('"../../../crates/code"', json.dumps(str(HERE.parents[2] / "crates/code")))
     manifest = manifest.replace('tantivy = { version', 'tantivy = { path = "engine", version')
@@ -56,7 +57,7 @@ def count(log):
     print("engine\tstage\tqueries\tentered\tcalls\tmulti_calls\tlow_bound_advances\tscored_pivots")
     for (engine, stage), rows in sorted(stages.items()):
         calls = [c for group in rows.values() for c in group]
-        assert engine == "wand" or not calls
+        assert engine in ("wand", "porter") or not calls
         print(engine, stage, len(rows), sum(map(bool, rows.values())), len(calls),
               sum(n > 1 for n, _, _ in calls), sum(a for _, a, _ in calls),
               sum(s for _, _, s in calls), sep="\t")

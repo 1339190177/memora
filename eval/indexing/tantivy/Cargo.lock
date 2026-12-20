@@ -911,6 +911,7 @@ name = "memora-wand-bench"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cc",
  "memora-code",
  "rusqlite",
  "serde_json",

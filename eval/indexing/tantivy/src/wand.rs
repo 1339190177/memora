@@ -1,7 +1,8 @@
-use crate::Document;
+use crate::{Document, aligned::Stats, tokenize::Porter};
 use anyhow::{Context, Result, ensure};
 use memora_code::LexicalBench;
 use std::path::Path;
+use tantivy::tokenizer::{PreTokenizedString, Token};
 use tantivy::{
     Index, IndexWriter, Searcher, SegmentReader, TantivyDocument,
     collector::TopDocs,
@@ -21,23 +22,72 @@ fn analyzer() -> TextAnalyzer {
         .build()
 }
 
-pub fn build(dir: &Path, rows: &[Document], stored: bool) -> Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Layout {
+    Native,
+    Stored,
+    Length,
+    Porter,
+}
+
+fn tokens(
+    porter: Option<&Porter>,
+    text: &str,
+    query: bool,
+    analyzer: &TextAnalyzer,
+) -> Result<Vec<Token>> {
+    if let Some(p) = porter {
+        return p.tokens(text, query);
+    }
+    let mut out = Vec::new();
+    analyzer
+        .clone()
+        .token_stream(text)
+        .process(&mut |t| out.push(t.clone()));
+    Ok(out)
+}
+
+pub fn build(dir: &Path, rows: &[Document], layout: Layout) -> Result<()> {
     std::fs::create_dir(dir)?;
     let mut schema = Schema::builder();
     let id = schema.add_u64_field("rowid", FAST);
+    let length = matches!(layout, Layout::Length | Layout::Porter)
+        .then(|| schema.add_u64_field("length", FAST));
+    let porter = (layout == Layout::Porter).then(Porter::new).transpose()?;
+    let analyzer = analyzer();
     let indexing = TextFieldIndexing::default()
         .set_tokenizer("code")
         .set_index_option(IndexRecordOption::WithFreqsAndPositions);
     let opts = TextOptions::default().set_indexing_options(indexing);
-    let opts = if stored { opts.set_stored() } else { opts };
+    let opts = if layout == Layout::Stored {
+        opts.set_stored()
+    } else {
+        opts
+    };
     let fields = FIELDS.map(|name| schema.add_text_field(name, opts.clone()));
     let index = Index::create_in_dir(dir, schema.build())?;
-    index.tokenizers().register("code", analyzer());
+    index.tokenizers().register("code", analyzer.clone());
     let mut writer: IndexWriter<TantivyDocument> = index.writer_with_num_threads(1, 128 << 20)?;
     for row in rows {
         let mut doc = doc!(id => u64::try_from(row.id)?);
+        let mut size = 0;
         for (field, value) in fields.iter().zip(&row.text) {
-            doc.add_text(*field, value);
+            if length.is_some() {
+                let tokens = tokens(porter.as_ref(), value, false, &analyzer)?;
+                size += tokens.len() as u64;
+                doc.add_pre_tokenized_text(
+                    *field,
+                    PreTokenizedString {
+                        text: value.clone(),
+                        tokens,
+                    },
+                );
+            } else {
+                doc.add_text(*field, value);
+            }
+        }
+        if let Some(field) = length {
+            doc.add_u64(field, size);
         }
         writer.add_document(doc)?;
     }
@@ -55,10 +105,12 @@ pub struct Corpus {
     searcher: Searcher,
     fields: [Field; 3],
     analyzer: TextAnalyzer,
+    porter: Option<Porter>,
+    stats: Option<Stats>,
 }
 
 impl Corpus {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, layout: Layout) -> Result<Self> {
         let index = Index::open_in_dir(path)?;
         let schema = index.schema();
         let searcher = index.reader()?.searcher();
@@ -66,30 +118,38 @@ impl Corpus {
             searcher.segment_readers().len() == 1,
             "expected one frozen segment"
         );
+        let fields = [
+            schema.get_field("symbol")?,
+            schema.get_field("path")?,
+            schema.get_field("body")?,
+        ];
+        let stats = matches!(layout, Layout::Length | Layout::Porter)
+            .then(|| Stats::load(searcher.segment_reader(0), &fields))
+            .transpose()?;
         Ok(Self {
             searcher,
-            fields: [
-                schema.get_field("symbol")?,
-                schema.get_field("path")?,
-                schema.get_field("body")?,
-            ],
+            fields,
             analyzer: analyzer(),
+            stats,
+            porter: (layout == Layout::Porter).then(Porter::new).transpose()?,
         })
     }
 
-    fn clause(&self, field: Field, quoted: &str) -> Result<Box<dyn Query>> {
+    fn parse(&self, quoted: &str) -> Result<Vec<Token>> {
         let text = quoted
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
             .context("expected quoted tokens")?;
         ensure!(!text.contains('"'), "unexpected expression");
-        let mut tokens = vec![];
-        self.analyzer
-            .clone()
-            .token_stream(text)
-            .process(&mut |token| {
-                tokens.push(Term::from_field_text(field, &token.text));
-            });
+        tokens(self.porter.as_ref(), text, true, &self.analyzer)
+    }
+
+    fn clause(&self, field: Field, quoted: &str) -> Result<Box<dyn Query>> {
+        let mut tokens = self
+            .parse(quoted)?
+            .iter()
+            .map(|t| Term::from_field_text(field, &t.text))
+            .collect::<Vec<_>>();
         match tokens.len() {
             0 => Ok(Box::new(tantivy::query::EmptyQuery)),
             1 => Ok(Box::new(TermQuery::new(
@@ -129,10 +189,44 @@ impl Corpus {
         Ok(BooleanQuery::union(clauses))
     }
 
-    pub fn search(&self, expression: &str, k: usize, prune: bool) -> Result<Vec<i64>> {
+    pub fn scores(&self, expression: &str, k: usize) -> Result<Vec<(i64, f64)>> {
+        let body = expression
+            .strip_prefix("body : (")
+            .and_then(|q| q.strip_suffix(')'));
+        let groups = body
+            .unwrap_or(expression)
+            .split(" OR ")
+            .map(|part| {
+                if let Some(group) = part.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                    ensure!(body.is_some(), "unexpected AND outside body");
+                    group
+                        .split(" AND ")
+                        .map(|s| self.parse(s))
+                        .collect::<Result<Vec<_>>>()
+                } else {
+                    Ok(vec![self.parse(part)?])
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.stats.as_ref().context("requires exact lengths")?.rank(
+            &self.fields,
+            body.is_some(),
+            &groups,
+            k,
+        )
+    }
+
+    pub fn search(&self, expression: &str, k: usize, mode: Mode) -> Result<Vec<i64>> {
+        if mode == Mode::Aligned {
+            return Ok(self
+                .scores(expression, k)?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect());
+        }
         let q = self.query(expression)?;
         let top = TopDocs::with_limit(k);
-        let hits = if prune {
+        let hits = if mode == Mode::Wand {
             self.searcher.search(&q, &top.order_by_score())?
         } else {
             // Identity score collector visits all matches instead of forwarding
@@ -152,16 +246,23 @@ impl Corpus {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Wand,
+    Exhaustive,
+    Aligned,
+}
+
 pub struct Engine {
     pub defs: Corpus,
     pub passages: Corpus,
-    pub prune: bool,
+    pub mode: Mode,
 }
 
 impl LexicalBench for Engine {
     fn rank(&self, passages: bool, expression: &str, limit: usize) -> Result<Vec<i64>> {
         let index = if passages { &self.passages } else { &self.defs };
-        index.search(expression, limit, self.prune)
+        index.search(expression, limit, self.mode)
     }
 }
 
@@ -183,9 +284,9 @@ mod tests {
                 text: ["green".into(), "lib".into(), "red orange blue".into()],
             },
         ];
-        build(&dir, &rows, false)?;
-        let corpus = Corpus::open(&dir)?;
-        for prune in [true, false] {
+        build(&dir, &rows, Layout::Native)?;
+        let corpus = Corpus::open(&dir, Layout::Native)?;
+        for prune in [Mode::Wand, Mode::Exhaustive] {
             assert_eq!(corpus.search(r#""orange" OR "src""#, 2, prune)?, [13, 101]);
             assert_eq!(corpus.search(r#"body : ("red blue")"#, 2, prune)?, [13]);
             assert_eq!(

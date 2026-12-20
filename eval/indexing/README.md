@@ -1,5 +1,7 @@
 # Pero 项目自动索引与查询
 
+[Tantivy 与 SQLite FTS5 对齐实验](tantivy/ALIGNMENT.md)记录分词、整行 BM25、Block-Max WAND 和逐题消融结果。
+
 [函数行为摘要与检索评测](behavior/README.md)对照同一批 Pero、RepoQA 和 ContextBench 查询的文件排名、符号定位、延迟与索引体积。
 
 [新一轮 Pero 独立盲测](blind/README.md)对比 Memora 和 Auggie 的端到端延迟、文件首位命中率和前五召回，并逐题核查漏召回。
