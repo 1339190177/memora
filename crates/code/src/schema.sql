@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS code_symbol(
  first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, snippet TEXT NOT NULL,
  calls TEXT NOT NULL, facts TEXT NOT NULL DEFAULT '[]', flow TEXT NOT NULL DEFAULT '{}', is_test INTEGER NOT NULL DEFAULT 0,
  stable_id TEXT NOT NULL DEFAULT '', signature TEXT NOT NULL DEFAULT '',
- body_hash TEXT NOT NULL DEFAULT '');
+ body_hash TEXT NOT NULL DEFAULT '', similarity_sketch BLOB);
 -- Keep long behavior records out of the symbol rows scanned by ordinary queries.
 CREATE TABLE IF NOT EXISTS code_behavior(
  symbol INTEGER PRIMARY KEY REFERENCES code_symbol ON DELETE CASCADE,

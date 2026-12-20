@@ -34,6 +34,7 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/graphql.rs"),
             include_str!("lang/proto.rs"),
             include_str!("relations.rs"),
+            include_str!("similarity.rs"),
             include_str!("resources.rs"),
             include_str!("../../memory/src/domain.rs"),
         ] {

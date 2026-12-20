@@ -174,6 +174,7 @@ fn symbol(mode: ExtractMode, spec: SymbolSpec) -> Symbol {
         tests: BTreeSet::new(),
         signature,
         body_hash: hash_body(&body),
+        similarity_sketch: None,
     }
 }
 
