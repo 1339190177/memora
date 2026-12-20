@@ -12,6 +12,7 @@ from citations import cite, cited_hit
 from client_report import ReportEvidence
 from evidence import project
 from ground import Turn
+from focused import FocusedTurn
 from staged import CORE, GRANTS, Staged
 from verify_citations import Evidence
 
@@ -45,7 +46,9 @@ def run(proc, args, question):
     if getattr(args, "verify_citations", False):
         evidence = ReportEvidence() if render else Evidence()
     task = question.rsplit("Answer in at most 120 words. ", 1)[-1]
-    turn = Turn(task, cited_hit if args.citations else None) if args.grounded else None
+    focused = getattr(args, "focus_evidence", False)
+    turn_type = FocusedTurn if focused else Turn
+    turn = turn_type(task, cited_hit if args.citations else None) if args.grounded else None
     blocked = turn.blocked if turn else []
     start = time.monotonic()
     for _ in range(9):
@@ -113,7 +116,7 @@ def run(proc, args, question):
     if evidence and record["answer"]:
         record["review"] = evidence.review(record["answer"])
         if render:
-            record["report"] = evidence.render(task, record["answer"])
+            record["report"] = evidence.render(task, record["answer"], turn.key if focused else None)
     return record
 
 
@@ -133,8 +136,11 @@ def main():
                         help="Check the answer against successful tool results in this turn")
     parser.add_argument("--render-evidence", action="store_true",
                         help="Build references and indexed call tables locally after generation")
+    parser.add_argument("--focus-evidence", action="store_true",
+                        help="Focus host searches on named symbols and stop on complete short bodies")
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--report-tasks", action="store_true", help="Run the six additional report tasks")
+    suites.add_argument("--holdout", action="store_true", help="Use the independent evidence tasks")
     suites.add_argument("--audit", action="store_true", help="Use the six citation check tasks")
     suites.add_argument("--transfer", action="store_true", help="Use the six citation transfer tasks")
     suites.add_argument("--fresh", action="store_true", help="Use the separate six-question set")
@@ -147,8 +153,10 @@ def main():
         parser.error("--verify-citations requires --citations")
     if args.render_evidence and not args.verify_citations:
         parser.error("--render-evidence requires --verify-citations")
+    if args.focus_evidence and not args.render_evidence:
+        parser.error("--focus-evidence requires --render-evidence")
     suite = "render" if args.report_tasks else next(
-        (k for k in ("transfer", "fresh", "audit") if getattr(args, k)), "questions")
+        (k for k in ("transfer", "fresh", "audit", "holdout") if getattr(args, k)), "questions")
     cases = Path(__file__).with_name(f"code-{suite}.tsv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as home:
         indexed = set()

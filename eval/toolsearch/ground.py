@@ -74,6 +74,9 @@ class Turn:
         self.finish = True
         return json.dumps({"duplicate_of_request": previous})
 
+    def matches(self, result, graph_lookup):
+        return candidates(result["hits"], self.key, None if graph_lookup else self.render)
+
     def observe(self, rpc, calls, event, text):
         name, params = event["name"], event["arguments"]
         if event["error"]:
@@ -99,10 +102,10 @@ class Turn:
         if error:
             return text
         self.seen["code.search", json.dumps(request["arguments"], sort_keys=True)] = len(calls)
-        hits = json.loads(result["content"][0]["text"])["hits"]
+        data = json.loads(result["content"][0]["text"])
         # Keep graph discovery short. Definition lookups benefit from the source body.
         graph_lookup = name == "tool.search" and params["query"] != "code.def"
-        matches = candidates(hits, self.key, None if graph_lookup else self.render)
+        matches = self.matches(data, graph_lookup)
         if not matches:
             return text
         extra["symbols"] = [item["symbol"] for item in matches]
