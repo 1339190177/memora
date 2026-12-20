@@ -56,7 +56,7 @@ impl ToolProfile {
                     " For memory aliases or multilingual policy lookups, use query \"memory:*\" to list approved memory summaries with sources, or \"memory:<integer>\" for one. For keywords combine translations and base verbs."
                 }
                 "memory.search" => {
-                    " Try separate short terms for distinct topics. Stop once the evidence suffices."
+                    " For author or multilingual lookups prefer memory.list, then memory.explain on the matching integer id."
                 }
                 "tool.search" => " Discovery does not execute the tool.",
                 _ => return,
@@ -95,7 +95,7 @@ impl ToolProfile {
                 let hint = if name == "knowledge.query" {
                     "No matches. Try translations and synonyms together, separated by spaces. For approved memory sources try memory:* or a specific memory:<integer>."
                 } else {
-                    "No matches. Try a short keyword in the original language or browse memory.list."
+                    "No matches. Browse memory.list before guessing more keywords. For authors use memory.explain on the matching integer id."
                 };
                 result.content.push(rmcp::model::ContentBlock::text(hint));
             }
