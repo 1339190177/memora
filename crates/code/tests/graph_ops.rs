@@ -487,6 +487,77 @@ fn records_of(snapshot: &str, kind: &str) -> Vec<serde_json::Value> {
 }
 
 #[test]
+fn compact_snapshot_projects_symbol_locations_and_call_evidence() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full};
+    let (tmp, db) = project(&[
+        ("a.rs", "fn target() {}\n\nfn caller() { target(); }\n"),
+        ("unreadable.rs", "\0"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+
+    for profile in [Full, Fast] {
+        let mut data = Vec::new();
+        index.write_compact_snapshot(Some("HEAD"), profile, &mut data)?;
+        let rows: Vec<serde_json::Value> = std::str::from_utf8(&data)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<serde_json::Result<_>>()?;
+        assert_eq!(rows[0][0], "h");
+        assert_eq!(rows[0][1], 1);
+        assert_eq!(rows[0][2]["profile"], profile.as_str());
+        let summary = rows.last().unwrap();
+        assert_eq!(summary[0], "m");
+        assert_eq!(summary[1]["stats"]["symbols"], 2);
+        assert_eq!(
+            summary[1]["partial_failures"][0]["file_path"],
+            "unreadable.rs"
+        );
+
+        let mut dictionary = vec![""];
+        let mut caller = None;
+        let mut call_count = 0;
+        for row in &rows[1..rows.len() - 1] {
+            let lookup = |i: &serde_json::Value| dictionary[i.as_u64().unwrap() as usize];
+            match row[0].as_str() {
+                Some("d") => {
+                    assert_eq!(row[1], dictionary.len());
+                    dictionary.extend(
+                        row[2]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|v| v.as_str().unwrap()),
+                    );
+                }
+                Some("s") if lookup(&row[4]) == "caller" => {
+                    assert_eq!(lookup(&row[6]), "a.rs");
+                    assert_eq!(row[7], 3);
+                    assert_eq!(row[8], 3);
+                    caller = Some(row[1].clone());
+                }
+                Some("r") if lookup(&row[3]) == "CALLS" => {
+                    call_count += 1;
+                    assert_eq!(Some(&row[1]), caller.as_ref());
+                    if profile == Full {
+                        assert_eq!(lookup(&row[9][0][1]), "a.rs");
+                        assert_eq!(row[9][0][2], 3);
+                    } else {
+                        assert_eq!(row[9], serde_json::json!([]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(call_count, 1);
+        let mut warm = Vec::new();
+        index.write_compact_snapshot(Some("HEAD"), profile, &mut warm)?;
+        assert_eq!(data, warm);
+    }
+    Ok(())
+}
+
+#[test]
 fn snapshot_profiles_share_inventory_and_isolate_committed_caches() -> Result<()> {
     use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
     let (tmp, db) = project(&[

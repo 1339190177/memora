@@ -3,6 +3,7 @@
 mod automatic;
 mod blob;
 mod chunk;
+mod compact;
 mod diff;
 mod drift;
 mod fast;

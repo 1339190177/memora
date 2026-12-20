@@ -264,6 +264,26 @@ impl CodeIndex<'_> {
     }
 
     pub fn snapshot_ndjson_profile(&self, profile: IndexProfile) -> Result<String> {
+        Ok(snapshot_ndjson(self.worktree_snapshot_records(profile)?))
+    }
+
+    /// Write an Entire Graph compact v1 projection of the selected snapshot.
+    pub fn write_compact_snapshot(
+        &self,
+        revision: Option<&str>,
+        profile: IndexProfile,
+        output: impl std::io::Write,
+    ) -> Result<()> {
+        let records = match revision {
+            Some(revision) => {
+                apply_profile(self.revision_snapshot_records(revision, profile)?, profile)
+            }
+            None => self.worktree_snapshot_records(profile)?,
+        };
+        crate::compact::write(&records, output)
+    }
+
+    fn worktree_snapshot_records(&self, profile: IndexProfile) -> Result<Vec<serde_json::Value>> {
         let scoped = self.revision_paths.has_explicit_rules();
         let tree = if scoped {
             crate::tree::TrackedTree::read_for_graph(self.project, &self.revision_paths)?
@@ -702,7 +722,7 @@ impl CodeIndex<'_> {
         profile: IndexProfile,
     ) -> Result<String> {
         let records = self.revision_snapshot_records(revision, profile)?;
-        Ok(apply_profile(records, profile))
+        Ok(snapshot_ndjson(apply_profile(records, profile)))
     }
 
     fn revision_snapshot_records(
@@ -1776,7 +1796,10 @@ fn structural_relations(records: &[serde_json::Value]) -> Vec<serde_json::Value>
     relations
 }
 
-fn apply_profile(mut records: Vec<serde_json::Value>, profile: IndexProfile) -> String {
+fn apply_profile(
+    mut records: Vec<serde_json::Value>,
+    profile: IndexProfile,
+) -> Vec<serde_json::Value> {
     let structural = structural_relations(&records);
     // Keep the summary as the last record.
     let summary = records.pop();
@@ -1877,6 +1900,10 @@ fn apply_profile(mut records: Vec<serde_json::Value>, profile: IndexProfile) -> 
             }
         }
     }
+    values
+}
+
+fn snapshot_ndjson(values: Vec<serde_json::Value>) -> String {
     values
         .into_iter()
         .fold(String::new(), |mut snapshot, record| {
