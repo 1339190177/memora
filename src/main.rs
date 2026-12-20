@@ -87,6 +87,13 @@ impl From<ProfileArg> for memora::code::IndexProfile {
     }
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SnapshotFormat {
+    Ndjson,
+    #[value(name = "compact-ndjson")]
+    CompactNdjson,
+}
+
 #[derive(Parser)]
 #[command(
     version,
@@ -184,12 +191,14 @@ enum CodeGraph {
         #[arg(long)]
         head: String,
     },
-    /// Export the working-tree graph as NDJSON.
+    /// Export a working-tree or committed graph snapshot.
     Snapshot {
         #[command(flatten)]
         revision: GraphSourceArgs,
         #[arg(long, value_enum, default_value = "full")]
         profile: ProfileArg,
+        #[arg(long, value_enum, default_value = "ndjson")]
+        format: SnapshotFormat,
     },
     /// Export symbol records as NDJSON.
     Symbols {
@@ -1115,10 +1124,25 @@ fn main() -> Result<()> {
                     }
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
-                    CodeGraph::Snapshot { revision, profile } => {
+                    CodeGraph::Snapshot {
+                        revision,
+                        profile,
+                        format,
+                    } => {
                         let profile = profile.into();
                         let index =
                             index.with_revision_path_rules(revision.rules(service.project())?);
+                        if matches!(format, SnapshotFormat::CompactNdjson) {
+                            use std::io::Write;
+                            let mut output = std::io::BufWriter::new(std::io::stdout().lock());
+                            index.write_compact_snapshot(
+                                revision.head.as_deref(),
+                                profile,
+                                &mut output,
+                            )?;
+                            output.flush()?;
+                            return Ok(());
+                        }
                         let snapshot = match revision.head.as_deref() {
                             Some(head) => index.snapshot_revision_ndjson_profile(head, profile)?,
                             None => index.snapshot_ndjson_profile(profile)?,
