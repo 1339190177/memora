@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from workflows import seed
+from workflows import seed, seed_media
 
 MODEL = "DeepSeek-Flash"
 READS = set("""
@@ -59,8 +59,8 @@ def proxy(folder, cmd):
         p.stdin.close()
 
 
-def tasks():
-    with Path(__file__).with_suffix(".tsv").open() as f:
+def tasks(suite="efficiency"):
+    with Path(__file__).with_name(suite + ".tsv").open() as f:
         return list(csv.DictReader(f, delimiter="\t"))
 
 
@@ -151,11 +151,11 @@ def lines(path):
             yield json.loads(line)
 
 
-def report(out):
+def report(out, suite):
     writer = None
     total = wins = 0
     missing = 0
-    for i, row in enumerate(tasks(), 1):
+    for i, row in enumerate(tasks(suite), 1):
         folder = out / str(i)
         stats = json.loads((folder / "stats").read_text())
         events = list(lines(folder / "events"))
@@ -187,21 +187,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, help="Run paid evaluations. Omit to score existing traces.")
+    parser.add_argument("--suite", choices=("efficiency", "evidence"), default="efficiency")
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("flags", nargs="*")
     args = parser.parse_args()
     out = args.out.resolve()
     if not args.binary:
-        report(out)
+        report(out, args.suite)
         return
     binary = args.binary.resolve()
     out.mkdir(mode=0o700)
     project = out / "fixture"
     project.mkdir()
-    seed(binary, project)
+    setup = seed_media if args.suite == "evidence" else seed
+    setup(binary, project)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         jobs = [pool.submit(launch, binary, out, i, row, args.flags)
-                for i, row in enumerate(tasks(), 1)]
+                for i, row in enumerate(tasks(args.suite), 1)]
         for job in jobs:
             job.result()
 

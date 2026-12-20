@@ -1,0 +1,13 @@
+group	anchors	query
+alias	memory:4|memory:2	Show the memory source aliases for the deletion and resizing rules in project domain knowledge.
+alias	memory:3|memory:4	请查领域知识，视频编码和原件清理规则各自的记忆来源别名是什么？
+alias	memory:2|640 pixels	从领域知识查缩略图的宽度和对应的来源别名。
+alias	memory:1|memory:3	Look up the memory aliases behind the archive and encoding policies in the domain knowledge.
+alias	19 days|memory:1	What are the originals retention period in days and the archive source alias in domain knowledge?
+alias	memory:4|memory:2|AV1	核对领域知识里的原件保留与缩略图两项记忆来源别名，以及视频编码格式。
+cross	640 pixels|lumen	I need the preview width from domain knowledge and the author agent of the encoding rule from project memory.
+cross	AV1|iris	帮我核对领域知识里的视频编码格式，以及项目记忆中原件保留策略的作者代理。
+cross	19 days|nova	Show the original retention in days in domain knowledge and who wrote the resizing decision in project memory.
+cross	Cobalt|lumen	从领域知识查归档存储桶名称，并从项目记忆查视频编码策略的贡献者。
+cross	AV1|nova	Which codec is in the domain knowledge and which agent contributed the thumbnail decision in current project memory?
+cross	640 pixels|iris	请查领域知识中缩略图的宽度，以及项目记忆中哪位作者写了原件清理规则。

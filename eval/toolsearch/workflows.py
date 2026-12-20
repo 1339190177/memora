@@ -48,6 +48,26 @@ def seed(binary, root):
         setup("knowledge.build")
 
 
+def seed_media(binary, root):
+    """Separate authors, a different domain and an unapproved distractor."""
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    for index, (agent, topic, content) in enumerate([
+        ("atlas", "archive", "Archive finished assets in the Cobalt bucket."),
+        ("nova", "resize", "Resize thumbnail previews to 640 pixels wide."),
+        ("lumen", "encode", "Encode video using AV1."),
+        ("iris", "purge", "Delete originals after 19 days."),
+        ("temp", "draft", "Draft thumbnail width is 320 pixels."),
+    ], 1):
+        with client(binary, "default", fixture=root, flags=["--agent", agent],
+                    pins=["memory.store"]) as send:
+            key = call(send, "memory.store", kind="decision", topic=topic, content=content)
+            assert key == index
+        if agent != "temp":
+            subprocess.run([binary, "--project", root, "--db", root / "db", "--home", root / "home",
+                            "review", str(key), "approve"], check=True, stdout=subprocess.DEVNULL)
+    with client(binary, "default", fixture=root, pins=["knowledge.build"]) as send:
+        call(send, "knowledge.build")
+
 def replay(send, target, query, key):
     visible = {t["name"] for t in send("tools/list", {})["tools"]}
 
