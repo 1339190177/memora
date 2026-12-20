@@ -85,6 +85,8 @@ pub struct SourceSlice {
     pub start: usize,
     pub end: usize,
     pub offset: usize,
+    /// One-based source line containing the first byte of this page.
+    pub page_start: usize,
     pub next_offset: Option<usize>,
     pub text: String,
 }
@@ -196,6 +198,7 @@ impl NavigationSession {
             start: loc.start,
             end: loc.end,
             offset,
+            page_start: loc.start + body[..offset].matches('\n').count(),
             next_offset: (next < body.len()).then_some(next),
             text: body[offset..next].into(),
         })

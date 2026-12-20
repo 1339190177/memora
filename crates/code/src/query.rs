@@ -70,6 +70,11 @@ pub struct SymbolCard {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Neighbor {
+    /// One-based hop from the query root on the reported traversal.
+    pub depth: usize,
+    /// Previous symbol on an indirect path. For inbound calls this is the callee.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via_id: Option<String>,
     pub symbol: SymbolCard,
     pub direction: String,
     pub relation: String,
@@ -1430,12 +1435,16 @@ impl CodeIndex<'_> {
             return self.import_neighbors(symbol, direction);
         }
         let mut out = Vec::new();
-        let mut frontier = vec![(symbol.path.clone(), symbol.qualified.clone())];
+        let mut frontier = vec![(
+            symbol.path.clone(),
+            symbol.qualified.clone(),
+            symbol.id.clone(),
+        )];
         let mut seen = std::collections::BTreeSet::new();
         seen.insert((symbol.path.clone(), symbol.qualified.clone()));
-        for _ in 0..depth.min(4) {
+        for hop in 1..=depth.min(4) {
             let mut next = Vec::new();
-            for (current_path, current) in &frontier {
+            for (current_path, current, current_id) in &frontier {
                 let sql = neighbor_sql(relation, direction);
                 let mut stmt = self.db.prepare(sql)?;
                 let mut rows = if relation == "CALLS" {
@@ -1469,8 +1478,10 @@ impl CodeIndex<'_> {
                         is_test: row.get::<_, i64>(7)? != 0,
                         signature: row.get(8)?,
                     };
-                    next.push((path.clone(), qualified));
+                    next.push((path, qualified, card.id.clone()));
                     out.push(Neighbor {
+                        depth: hop,
+                        via_id: (hop > 1).then(|| current_id.clone()),
                         symbol: card,
                         direction: direction.into(),
                         relation: relation.into(),
@@ -1506,6 +1517,8 @@ impl CodeIndex<'_> {
         while let Some(row) = rows.next()? {
             let path: String = row.get(0)?;
             out.push(Neighbor {
+                depth: 1,
+                via_id: None,
                 symbol: SymbolCard {
                     id: format!("file:{path}"),
                     path: path.clone(),
@@ -1642,7 +1655,7 @@ pub(crate) fn revision_neighbors(
     let mut frontier = vec![initial.clone()];
     let mut seen = BTreeSet::from([(initial, String::new())]);
     let mut output = Vec::new();
-    for _ in 0..depth.min(4) {
+    for hop in 1..=depth.min(4) {
         let mut next = Vec::new();
         for current in &frontier {
             for edge in &graph.relations {
@@ -1668,6 +1681,8 @@ pub(crate) fn revision_neighbors(
                 };
                 next.push(target.clone());
                 output.push(Neighbor {
+                    depth: hop,
+                    via_id: (hop > 1).then(|| current.clone()),
                     symbol,
                     direction: direction.into(),
                     relation: edge.kind.clone(),
