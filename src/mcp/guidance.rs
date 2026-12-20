@@ -76,18 +76,30 @@ pub(super) fn code_usage(tool: &mut Tool) {
     }
 }
 
+// Ordered read paths shared by result hints, feedback and task discovery.
+// The first successor is the preferred next read, when enabled.
+pub(super) fn read_successors(name: &str) -> &'static [&'static str] {
+    match name {
+        "memory.search" | "memory.list" => &["memory.explain"],
+        "knowledge.query" => &["knowledge.inspect", "knowledge.expand"],
+        "knowledge.inspect" => &["knowledge.expand"],
+        "code.context" => &["code.read"],
+        "checkpoint.list" | "checkpoint.for_commit" | "checkpoint.for_pr" => &["checkpoint.show"],
+        "session_handoff.list" => &["session_handoff.get"],
+        "handoff.list" => &["handoff.get"],
+        _ => &[],
+    }
+}
+
 // Use only known result fields. Never copy text from the project into hints.
 fn next(name: &str, text: &str) -> &'static [&'static str] {
     match name {
         "memory.search" | "memory.list" if text == "[]" => &["memory.recall"],
-        "memory.search" | "memory.list" => &["memory.explain"],
-        "knowledge.query" => &["knowledge.inspect", "knowledge.expand"],
-        "knowledge.inspect" => &["knowledge.expand"],
         "code.context" => {
             if serde_json::from_str::<Value>(text)
                 .is_ok_and(|v| v["entries"].as_array().is_some_and(|a| !a.is_empty()))
             {
-                &["code.read"]
+                read_successors(name)
             } else {
                 &["code.search"]
             }
@@ -99,11 +111,8 @@ fn next(name: &str, text: &str) -> &'static [&'static str] {
         }
         "code.def" | "code.search" => &["code.explain", "code.impact"],
         "code.explain" => &["code.neighbors", "code.impact"],
-        "checkpoint.list" | "checkpoint.for_commit" | "checkpoint.for_pr" => &["checkpoint.show"],
-        "session_handoff.list" => &["session_handoff.get"],
-        "handoff.list" => &["handoff.get"],
         "handoff.accept" => &["handoff.context"],
-        _ => &[],
+        _ => read_successors(name),
     }
 }
 

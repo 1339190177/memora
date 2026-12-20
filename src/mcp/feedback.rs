@@ -41,16 +41,9 @@ impl Feedback {
             let (wins, total) = self.outcomes.get(name).copied().unwrap_or_default();
             let rate = (u16::from(wins) + 1) * 100 / (u16::from(total) + 2);
             // Only break ties inside the existing read shortlist.
-            let follows = matches!(
-                (self.previous_read.as_deref(), name),
-                (Some("checkpoint.list"), "checkpoint.show")
-                    | (Some("knowledge.query"), "knowledge.inspect")
-                    | (Some("knowledge.inspect"), "knowledge.expand")
-                    | (Some("session_handoff.list"), "session_handoff.get")
-                    | (Some("handoff.list"), "handoff.get")
-                    | (Some("memory.search" | "memory.list"), "memory.explain")
-                    | (Some("code.context"), "code.read")
-            );
+            let follows = self.previous_read.as_deref().is_some_and(|prior| {
+                super::guidance::read_successors(prior).first() == Some(&name)
+            });
             let penalty = if skipped.as_ref().is_some_and(|(_, n)| n == name) {
                 20
             } else {

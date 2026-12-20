@@ -1,0 +1,13 @@
+mode	target	query
+default	session_handoff.get	按密钥读取单条可移植会话传输记录
+default	session_handoff.get	按编号读取一条跨设备的会话移交记录
+default	session_handoff.get	用编号打开一个可迁移的会话传递记录
+default	checkpoint.show	Find the recent checkpoint then show its changed file and source session.
+default	checkpoint.show	Find the recent checkpoint then show its changed file and originating session.
+default	checkpoint.show	Find the recent checkpoint then show its changed file and session of origin.
+default	checkpoint.show	Find the recent checkpoint then show its changed file and source conversation.
+default	checkpoint.show	Find the recent checkpoint and then display its changed file and source session.
+default	checkpoint.show	列出项目检查点，随后查看最新一条的变更文件与来源会话
+default	knowledge.inspect	先查询 parcel 领域知识然后查看重试决策节点的来源。
+default	knowledge.inspect	先找出业务领域知识里关于 parcel 的记录，再看它从哪来。
+default	knowledge.inspect	查找领域知识，接着查看最近那项的来源
