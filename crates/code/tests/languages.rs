@@ -142,6 +142,133 @@ fn java_indexes_symbols_imports_types_and_diff() -> Result<()> {
 }
 
 #[test]
+fn csharp_links_qualified_symbols_in_working_and_committed_snapshots() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    use serde_json::Value;
+
+    let (tmp, db) = project(&[
+        (
+            "Ledger.cs",
+            r#"using System;
+namespace Accounting.Core
+{
+    public class Ledger
+    {
+        public int Total { get; set; }
+        private int balance, pending;
+        public Ledger() {}
+        public int Add(int amount) => this.Combine(amount);
+        private int Combine(int amount) => Total + amount;
+        public void Overloaded() {}
+        public void Overloaded(int amount) {}
+    }
+}
+"#,
+        ),
+        (
+            "App.cs",
+            r#"namespace Accounting.Core;
+public static class LedgerHelper
+{
+    public static int Double(int amount)
+    {
+        var ledger = new Ledger();
+        ledger.Overloaded();
+        return ledger.Add(amount) * 2;
+    }
+    public static int Typed(global::Accounting.Core.Ledger ledger, int amount)
+    {
+        return ledger.Add(amount);
+    }
+    public static void Dynamic(dynamic ledger) { ledger.Add(1); }
+}
+"#,
+        ),
+        (
+            "Other.cs",
+            "namespace Unrelated; class Ledger { public int Add(int amount) => 0; }",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    for name in ["Total", "balance", "pending"] {
+        assert_symbol(&index, name, "Ledger.cs")?;
+    }
+    assert!(
+        CodeIndex::capabilities()
+            .semantic_languages
+            .contains(&"csharp".into())
+    );
+
+    let ledger = "compound-v1:Ledger.cs:type:Accounting::Core::Ledger";
+    let add = "compound-v1:Ledger.cs:function:Accounting::Core::Ledger::Add";
+    let combine = "compound-v1:Ledger.cs:function:Accounting::Core::Ledger::Combine";
+    let double = "compound-v1:App.cs:function:Accounting::Core::LedgerHelper::Double";
+    let typed = "compound-v1:App.cs:function:Accounting::Core::LedgerHelper::Typed";
+    let dynamic = "compound-v1:App.cs:function:Accounting::Core::LedgerHelper::Dynamic";
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            let has_edge = |kind: &str, from: &str, to: &str| {
+                rows.iter()
+                    .any(|row| row["type"] == kind && row["from_id"] == from && row["to_id"] == to)
+            };
+            assert!(
+                rows.iter()
+                    .any(|row| row["id"] == ledger && row["language"] == "csharp")
+            );
+            assert!(
+                rows.iter().any(|row| row["id"]
+                    == "compound-v1:Ledger.cs:property:Accounting::Core::Ledger::Total")
+            );
+            assert!(rows.iter().any(|row| row["id"]
+                == "compound-v1:Ledger.cs:function:Accounting::Core::Ledger::Ledger"));
+            assert_eq!(
+                has_edge("CONSTRUCTS", double, ledger),
+                profile != SyntaxOnly,
+                "{snapshot}"
+            );
+            assert_eq!(
+                has_edge("CALLS", double, add),
+                profile != SyntaxOnly,
+                "{snapshot}"
+            );
+            assert_eq!(
+                has_edge("CALLS", typed, add),
+                profile != SyntaxOnly,
+                "{snapshot}"
+            );
+            assert_eq!(
+                has_edge("CALLS", add, combine),
+                profile != SyntaxOnly,
+                "{snapshot}"
+            );
+            assert_eq!(
+                has_edge("PARAM_TYPE", typed, ledger),
+                profile == Full,
+                "{snapshot}"
+            );
+            assert!(!has_edge("CALLS", dynamic, add), "{snapshot}");
+            assert!(!rows.iter().any(|row| {
+                row["type"] == "CALLS"
+                    && row["from_id"] == double
+                    && row["to_id"].as_str().is_some_and(|target| {
+                        target.starts_with("compound-v1:") && target.contains("Overloaded")
+                    })
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn kotlin_indexes_symbols_imports_types_and_diff() -> Result<()> {
     let (tmp, db) = project(&[
         (

@@ -11,6 +11,7 @@ impl Language {
         for token in task.split(|c: char| han(c) || !c.is_alphanumeric() && c != '_') {
             let language = match token.to_ascii_lowercase().as_str() {
                 "java" => Self::Java,
+                "csharp" => Self::CSharp,
                 "kotlin" => Self::Kotlin,
                 "cpp" => Self::Cpp,
                 "rust" => Self::Rust,

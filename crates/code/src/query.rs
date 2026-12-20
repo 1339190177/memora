@@ -1193,6 +1193,7 @@ impl CodeIndex<'_> {
                 "typescript".into(),
                 "go".into(),
                 "java".into(),
+                "csharp".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

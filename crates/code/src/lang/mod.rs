@@ -8,6 +8,7 @@ use tree_sitter::{Language, Node};
 pub mod c;
 pub mod cobol;
 pub mod cpp;
+pub(crate) mod csharp;
 pub mod go;
 pub mod graphql;
 pub mod java;
@@ -32,6 +33,7 @@ pub enum Family {
     Cobol,
     GraphQl,
     Proto,
+    CSharp,
 }
 
 impl Family {
@@ -51,6 +53,7 @@ impl Family {
             "cob" | "cbl" | "cpy" | "cobol" => Self::Cobol,
             "graphql" | "gql" => Self::GraphQl,
             "proto" => Self::Proto,
+            "cs" => Self::CSharp,
             _ => return None,
         })
     }
@@ -69,6 +72,7 @@ impl Family {
             Self::Cobol => 10,
             Self::GraphQl => 11,
             Self::Proto => 12,
+            Self::CSharp => 13,
         }
     }
 
@@ -103,6 +107,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Cobol => arborium_cobol::language().into(),
         Family::GraphQl => tree_sitter_graphql::LANGUAGE.into(),
         Family::Proto => tree_sitter_proto::LANGUAGE.into(),
+        Family::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
     })
 }
 
@@ -422,6 +427,7 @@ pub fn extract_new(
         Family::Cobol => cobol::extract(root, src, mode),
         Family::GraphQl => graphql::extract(root, src, mode),
         Family::Proto => proto::extract(root, src, mode),
+        Family::CSharp => csharp::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

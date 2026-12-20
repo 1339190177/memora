@@ -63,6 +63,7 @@ struct Index<'a> {
     packages: Vec<Option<Package<'a>>>,
     package_defs: HashMap<Package<'a>, Definitions<'a>>,
     package_test_defs: HashMap<Package<'a>, Definitions<'a>>,
+    csharp_defs: Definitions<'a>,
     deps: PathDeps,
     callers: HashMap<&'a str, &'a RevSymbol>,
     resources: Candidates<'a>,
@@ -164,6 +165,7 @@ impl<'a> Index<'a> {
             deps,
             package_defs: HashMap::new(),
             package_test_defs: HashMap::new(),
+            csharp_defs: Definitions::default(),
             callers: HashMap::new(),
             resources: HashMap::new(),
             local_resources: HashMap::new(),
@@ -172,6 +174,17 @@ impl<'a> Index<'a> {
             let file = index.file_ids[Path::new(&symbol.path)];
             index.callers.insert(&symbol.id, symbol);
             index.defs[file as usize].add(symbol);
+            if symbol.language == "csharp" {
+                if symbol.kind == "interface" {
+                    insert(
+                        &mut index.csharp_defs.types,
+                        symbol.qualified.as_str(),
+                        symbol,
+                    );
+                } else {
+                    index.csharp_defs.add(symbol);
+                }
+            }
             if let Some(package) = index.packages[file as usize]
                 && symbol.qualified == symbol.name
             {
@@ -207,6 +220,16 @@ impl<'a> Index<'a> {
         let name = edge.call_name.as_str();
         let receiver = edge.call_receiver.as_str();
         let construct = edge.kind == "CONSTRUCTS";
+        if from.language == "csharp" {
+            let target = crate::lang::csharp::resolve_target(
+                &from.qualified,
+                receiver,
+                name,
+                construct,
+                |qualified, is_type| self.csharp_defs.lookup(qualified, is_type),
+            )?;
+            return Some((target, "exact"));
+        }
         let owner = from.qualified.rsplit_once("::").map(|(owner, _)| owner);
         let explicit_scope = edge.resolution == "syntactic_scope";
         let local_defs = &self.defs[file];

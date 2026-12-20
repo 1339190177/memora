@@ -211,6 +211,36 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
             continue;
         }
         let family = Family::of(Path::new(&path)).map(Family::id).unwrap_or(0);
+        if family == Family::CSharp.id()
+            && matches!(
+                kind.as_str(),
+                "CONSTRUCTS" | "USES_TYPE" | "PARAM_TYPE" | "RETURNS_TYPE"
+            )
+        {
+            use crate::lang::csharp::{resolve_target, unique};
+            let candidates = definitions.get(&(family, name.clone()));
+            let target = resolve_target(&caller, &receiver, &name, true, |qualified, _| {
+                unique(
+                    candidates
+                        .into_iter()
+                        .flatten()
+                        .filter(|def| {
+                            def.qualified == qualified
+                                && (def.kind == "type"
+                                    || kind != "CONSTRUCTS"
+                                        && matches!(def.kind.as_str(), "interface" | "enum"))
+                        })
+                        .map(|def| def.id),
+                )
+            });
+            let (resolution, confidence) = if target.is_some() {
+                ("qualified_name", 0.95)
+            } else {
+                ("unresolved", 0.0)
+            };
+            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            continue;
+        }
         let target_name = if matches!(kind.as_str(), "READS_FIELD" | "WRITES_FIELD" | "ACCESSES")
             && !receiver.is_empty()
             && receiver != "*"

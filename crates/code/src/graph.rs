@@ -31,6 +31,7 @@ pub struct Site {
 struct Definition {
     id: i64,
     file: i64,
+    callable: bool,
     owner: String,
     module: String,
     qualified: String,
@@ -127,7 +128,10 @@ impl Changes {
         path: &str,
         next: &crate::tree::ParsedFile,
     ) -> Result<bool> {
-        if self.paths.len() >= 32 {
+        // Receiver types can affect calls whose method names are in other files.
+        if self.paths.len() >= 32
+            || crate::lang::Family::of(Path::new(path)) == Some(crate::lang::Family::CSharp)
+        {
             return Ok(false);
         }
         let file: i64 = db.query_row(
@@ -200,20 +204,23 @@ pub(crate) fn link_scope(
     let mut methods: HashMap<(u8, String, String), Vec<usize>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
     let mut stmt=db.prepare("SELECT s.id,s.file,s.name,s.qualified,f.path,s.kind FROM code_symbol s JOIN code_file f ON s.file=f.id
-        WHERE f.project=? AND s.kind IN ('function','macro','type')")?;
+        WHERE f.project=? AND (s.kind IN ('function','macro','type')
+             OR (lower(f.path) LIKE '%.cs' AND s.kind IN ('interface','enum')))")?;
     let mut rows = stmt.query([project])?;
     while let Some(r) = rows.next()? {
         let path: String = r.get(4)?;
         let qualified: String = r.get(3)?;
         let file: i64 = r.get(1)?;
         let name: String = r.get(2)?;
-        if r.get_ref(5)?.as_str()? == "function" {
+        let kind = r.get_ref(5)?.as_str()?;
+        if kind == "function" {
             functions.entry(file).or_default().insert(qualified.clone());
         }
         let lang = language(&path);
         let def = Definition {
             id: r.get(0)?,
             file,
+            callable: matches!(kind, "function" | "macro"),
             owner: owner(&qualified).to_string(),
             qualified: qualified.clone(),
             root: crate::resolve::rust_root(Path::new(&path)).to_owned(),
@@ -301,6 +308,43 @@ pub(crate) fn link_scope(
         let name = r.get_ref(4)?.as_str()?;
         let inference = r.get_ref(11)?.as_str_or_null()?;
         let inferred_type = r.get_ref(12)?.as_str_or_null()?;
+        if language(path) == crate::lang::Family::CSharp.id() {
+            use crate::lang::csharp::{resolve_target, unique};
+            let target = resolve_target(&caller, &receiver, name, false, |qualified, is_type| {
+                unique(
+                    definitions
+                        .get(&(
+                            crate::lang::Family::CSharp.id(),
+                            type_name(qualified).to_owned(),
+                        ))
+                        .into_iter()
+                        .flatten()
+                        .filter(|d| d.qualified == qualified && d.callable != is_type)
+                        .map(|d| d.id),
+                )
+            });
+            let (basis, confidence) = match (target, relation_kind) {
+                (Some(_), Some("DATA_FLOWS")) => (Some("argument_flow"), Some(0.95)),
+                (Some(_), _) => (Some("qualified_name"), Some(0.95)),
+                (None, Some(_)) => (Some("unresolved"), Some(0.0)),
+                (None, None) => (None, None),
+            };
+            if target != r.get(6)?
+                || basis != r.get_ref(7)?.as_str_or_null()?
+                || confidence != r.get(8)?
+            {
+                updates.push((
+                    relation,
+                    r.get::<_, i64>(0)?,
+                    target,
+                    basis.map(str::to_owned),
+                    confidence,
+                    None,
+                    None,
+                ));
+            }
+            continue;
+        }
         let receiver_for_lookup = inferred_type.unwrap_or(receiver.as_str());
         let lookup = resolver.lookup(file, path, receiver_for_lookup, name);
         let typed = typed_receiver(receiver_for_lookup, inference);
