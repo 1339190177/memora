@@ -632,11 +632,17 @@ fn context_input(request: ContextArg) -> ContextRequestInput {
     }
 }
 
-/// Per-connection discovery order. Core tools never consume window slots.
-/// Direct calls are routed independently and do not change the advertised list.
+struct ListedTool {
+    name: String,
+    // One successful call adds a window of new discoveries, capped at two.
+    // This bounds the influence of a previous task without recording arguments.
+    credit: usize,
+}
+
+/// Connection-local visibility only. Calls never add tools or change permissions.
 struct ListedTools {
     core: [&'static str; 4],
-    recent: std::collections::VecDeque<String>,
+    recent: Vec<ListedTool>,
     limit: usize,
 }
 
@@ -645,28 +651,68 @@ impl ListedTools {
         self.core
             .iter()
             .copied()
-            .chain(self.recent.iter().map(String::as_str))
+            .chain(self.recent.iter().map(|t| t.name.as_str()))
+    }
+
+    fn used(&mut self, name: &str) {
+        if self.limit == usize::MAX {
+            return;
+        }
+        if let Some(i) = self.recent.iter().position(|t| t.name == name) {
+            let mut tool = self.recent.remove(i);
+            tool.credit = tool
+                .credit
+                .saturating_add(self.limit)
+                .min(self.limit.saturating_mul(2));
+            self.recent.push(tool);
+        }
     }
 
     fn discover<'a>(&mut self, page: impl DoubleEndedIterator<Item = &'a str>) -> bool {
-        let mut changed = false;
-        // A whole page fits. Touch the best match last so it survives longest.
+        // Set aside the entire page before eviction, including previously listed
+        // matches. The highest-ranked result becomes the most recent entry.
+        let mut incoming = Vec::new();
+        let mut added = 0;
         for name in page.rev() {
             if self.core.contains(&name) {
                 continue;
             }
-            if let Some(pos) = self.recent.iter().position(|s| s == name) {
-                self.recent.remove(pos);
+            if let Some(i) = self.recent.iter().position(|t| t.name == name) {
+                incoming.push(self.recent.remove(i));
             } else {
-                changed = true;
-                if self.recent.len() == self.limit {
-                    self.recent.pop_front();
-                }
+                added += 1;
+                incoming.push(ListedTool {
+                    name: name.to_owned(),
+                    credit: 0,
+                });
             }
-            self.recent.push_back(name.to_owned());
         }
-        // Refreshing recency alone does not change tools/list.
-        changed
+        let scope = incoming
+            .last()
+            .and_then(|t| t.name.split_once('.'))
+            .map(|(ns, _)| ns);
+        while self.recent.len() + incoming.len() > self.limit {
+            // Prefer repeated successful use, then related used tools. With
+            // no usage evidence the oldest discovery still leaves first.
+            let (victim, _) = self
+                .recent
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, t)| {
+                    let related = t.credit > 0
+                        && t.name
+                            .split_once('.')
+                            .is_some_and(|(ns, _)| Some(ns) == scope);
+                    (t.credit.div_ceil(self.limit), related)
+                })
+                .expect("the discovery page fits in the window");
+            self.recent.remove(victim);
+        }
+        self.recent.extend(incoming);
+        for tool in &mut self.recent {
+            tool.credit = tool.credit.saturating_sub(added);
+        }
+        added > 0
     }
 }
 
@@ -1678,6 +1724,30 @@ impl Server {
 }
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        use rmcp::handler::server::tool::ToolCallContext;
+        use rmcp::model::CallToolResponse;
+        let name = request.name.clone();
+        let response = self
+            .tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await?;
+        // Track completed calls only. Visibility bookkeeping must never turn
+        // a successful business action into a retryable error.
+        if let CallToolResponse::Complete(result) = &response
+            && !result.is_error.unwrap_or(false)
+            && name != "tool.search"
+            && let Ok(mut listed) = self.listed.lock()
+        {
+            listed.used(&name);
+        }
+        Ok(response)
+    }
+
     async fn list_tools(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
@@ -1821,6 +1891,50 @@ mod tests {
         assert!(!listed.discover(["second", "new", "third"].into_iter()));
         assert_eq!(listed.names().count(), 7);
         assert!(!listed.names().any(|name| name == "first"));
+    }
+
+    #[test]
+    fn successful_use_expires_and_never_displaces_the_returned_page() {
+        let mut listed = ListedTools {
+            core: ["a", "b", "c", "tool.search"],
+            recent: Default::default(),
+            limit: 2,
+        };
+        listed.discover(["memory.list", "handoff.get"].into_iter());
+        listed.used("memory.list");
+        listed.used("memory.list");
+        listed.used("handoff.get");
+        listed.used("hidden");
+        // Repeated calls outweigh a single call in the current namespace.
+        listed.discover(["handoff.accept"].into_iter());
+        assert!(listed.names().any(|n| n == "memory.list"));
+        assert!(!listed.names().any(|n| n == "hidden"));
+        // After two windows of new tools even a repeated call is stale.
+        for name in ["one", "two", "three", "four"] {
+            listed.discover([name].into_iter());
+        }
+        assert!(!listed.names().any(|n| n == "memory.list"));
+        listed.used("four");
+        listed.discover(["memory.explain", "three"].into_iter());
+        assert_eq!(
+            listed.names().skip(4).collect::<Vec<_>>(),
+            ["three", "memory.explain"]
+        );
+    }
+
+    #[test]
+    fn related_use_breaks_a_tie_before_recency() {
+        let mut listed = ListedTools {
+            core: ["a", "b", "c", "tool.search"],
+            recent: Default::default(),
+            limit: 2,
+        };
+        listed.discover(["memory.list", "handoff.get"].into_iter());
+        listed.used("memory.list");
+        listed.used("handoff.get");
+        listed.discover(["memory.explain"].into_iter());
+        assert!(listed.names().any(|n| n == "memory.list"));
+        assert!(!listed.names().any(|n| n == "handoff.get"));
     }
 
     #[test]

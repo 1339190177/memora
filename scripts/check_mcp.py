@@ -92,7 +92,17 @@ def run(binary, root, server=None):
                 after = listed()
                 assert before <= after and page[-1] in after and page[-2] not in after
                 assert len(changes) == 3  # same size, different membership
+                # Successful reads survive a scan. Failed calls must not earn priority.
+                result = send("tools/call", {"name": "memory.list", "arguments": {}}, 214)
+                assert not result.get("isError"), result
+                assert discover("checkpoint.list") == {"checkpoint.list"}
+                send("tools/call", {"name": "checkpoint.list", "arguments": {"limit": "bad"}},
+                     215, expect_unknown=True)
+                assert len(discover("knowledge.")) == 5
+                assert len(discover("session.")) == 2
+                assert "memory.list" in listed() and "checkpoint.list" not in listed()
                 assert len(discover("handoff.")) == 11 and len(listed()) == 4 + window
+                assert "memory.list" not in listed()
                 send("tools/call", {"name": "code.search", "arguments": {"query": "hidden"}},
                      213, expect_unknown=True)
             finally:

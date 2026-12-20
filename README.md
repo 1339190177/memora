@@ -146,7 +146,7 @@ Each new session lists three core tools plus `tool.search`. The default set is `
 
 Call `tool.search` with `{"query":"handoff."}`, an exact name or English/Chinese keywords. A namespace prefix returns up to eight definitions per page. Natural-language queries return up to three, with optional `more_names` hints. Search a hint by exact name to load its schema. Pass `next_offset` as `offset` for more. By default, discovered tools stay listed for this connection. Changes to the visible set trigger `notifications/tools/list_changed`.
 
-For long sessions, `memora mcp --tool-window 8` keeps the four core tools and up to eight recently discovered tools in `tools/list`. The minimum window is eight so a full page fits. Search an older tool by exact name to list it again. Enabled tools remain directly callable by name. Discovery never enables code access. Use the window with clients that refresh their list on notifications.
+For long sessions, `memora mcp --tool-window 8` keeps the four core tools and up to eight additional tools in `tools/list`. A successful call helps a listed tool stay visible. This preference fades as new tools are discovered. The minimum window is eight so a full page fits. Search an older tool by exact name to list it again. Enabled tools remain directly callable by name. Discovery never enables code access. Use the window with clients that refresh their list on notifications.
 
 The server does not scan or approve records. The available operations include the following.
 
