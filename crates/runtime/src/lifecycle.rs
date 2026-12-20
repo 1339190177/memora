@@ -38,9 +38,14 @@ pub fn refresh(store: &MemoryStore, now: i64) -> Result<Vec<LifecycleSnapshot>> 
 }
 
 pub fn status(store: &MemoryStore, id: Option<i64>, now: i64) -> Result<LifecycleStatus> {
-    refresh(store, now)?;
+    let snapshots = refresh(store, now)?;
+    for snapshot in &snapshots {
+        if !lifecycle::needs_review(&snapshot.health) {
+            let _ = lifecycle::clear_resolved(store.connection(), snapshot, "lifecycle", now)?;
+        }
+    }
     let memories = if let Some(id) = id {
-        lifecycle::load_snapshot(store.connection(), id)?
+        lifecycle::load_snapshot_for(store.connection(), Some(store.project()), id)?
             .into_iter()
             .collect()
     } else {
@@ -48,7 +53,7 @@ pub fn status(store: &MemoryStore, id: Option<i64>, now: i64) -> Result<Lifecycl
     };
     Ok(LifecycleStatus {
         memories,
-        reviews: lifecycle::list_reviews(store.connection(), true)?,
+        reviews: lifecycle::list_reviews(store.connection(), store.project(), true)?,
     })
 }
 
@@ -85,7 +90,7 @@ pub fn sweep(store: &MemoryStore, actor: &str, now: i64) -> Result<LifecycleSwee
         queued,
         reused,
         cleared,
-        reviews: lifecycle::list_reviews(store.connection(), true)?,
+        reviews: lifecycle::list_reviews(store.connection(), store.project(), true)?,
         memories: snapshots,
     })
 }
@@ -189,19 +194,33 @@ fn conflict_ids(store: &MemoryStore, memory_id: i64, now: i64) -> Result<Vec<i64
                 |r| r.get(0),
             )
             .optional()?;
-        if let Some(peer) = peer {
+        if let Some(peer) = peer
+            && unresolved_conflict(store, peer, now)?
+        {
             ids.push(peer);
         }
         let mut peers = store
             .connection()
             .prepare("SELECT id FROM brief_item WHERE peer=? ORDER BY id")?;
         for id in peers.query_map([memory_id], |r| r.get(0))? {
-            ids.push(id?);
+            let id = id?;
+            if unresolved_conflict(store, id, now)? {
+                ids.push(id);
+            }
         }
     }
     ids.sort_unstable();
     ids.dedup();
     Ok(ids)
+}
+
+fn unresolved_conflict(store: &MemoryStore, id: i64, now: i64) -> Result<bool> {
+    Ok(store
+        .connection()
+        .prepare(&format!(
+            "{SCOPED} SELECT 1 FROM scoped WHERE id=?3 AND status IN ('pending','active')"
+        ))?
+        .exists(params![store.project(), now, id])?)
 }
 
 fn table_exists(store: &MemoryStore, name: &str) -> Result<bool> {

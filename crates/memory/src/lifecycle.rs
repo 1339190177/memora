@@ -194,8 +194,24 @@ pub fn store_snapshot(db: &Connection, snapshot: &LifecycleSnapshot) -> Result<(
 }
 
 pub fn load_snapshot(db: &Connection, memory_id: i64) -> Result<Option<LifecycleSnapshot>> {
+    load_snapshot_for(db, None, memory_id)
+}
+
+pub fn load_snapshot_for(
+    db: &Connection,
+    project: Option<&str>,
+    memory_id: i64,
+) -> Result<Option<LifecycleSnapshot>> {
     if !table_ready(db) {
         return Ok(None);
+    }
+    if let Some(project) = project {
+        let owned: bool = db
+            .prepare("SELECT 1 FROM memory WHERE id=? AND project=?")?
+            .exists(params![memory_id, project])?;
+        if !owned {
+            return Ok(None);
+        }
     }
     db.query_row(
         "SELECT memory_id,health,vitality,drift,conflict,serve_count,last_served_at,
@@ -289,6 +305,63 @@ pub fn queue_review(
         return Ok(false);
     }
     let fingerprint = fingerprint(snapshot);
+    let pending: Option<(i64, String, String, String)> = db
+        .query_row(
+            "SELECT id,fingerprint,reason,evidence FROM memory_lifecycle_review
+             WHERE memory_id=? AND state='pending' ORDER BY id LIMIT 1",
+            [snapshot.memory_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    if let Some((id, current_fingerprint, reason, evidence)) = pending {
+        let next_reason = snapshot.reasons.join("; ");
+        let next_evidence = snapshot.evidence.to_string();
+        if current_fingerprint == fingerprint && reason == next_reason && evidence == next_evidence
+        {
+            db.execute(
+                "UPDATE memory_lifecycle_review SET state='cleared', updated_at=?2
+                 WHERE memory_id=?1 AND state='pending' AND id!=?3",
+                params![snapshot.memory_id, now, id],
+            )?;
+            return Ok(false);
+        }
+        let fingerprint_taken: bool = db
+            .prepare(
+                "SELECT 1 FROM memory_lifecycle_review
+                 WHERE memory_id=? AND fingerprint=? AND id!=?",
+            )?
+            .exists(params![snapshot.memory_id, fingerprint, id])?;
+        if fingerprint_taken {
+            db.execute(
+                "UPDATE memory_lifecycle_review
+                 SET reason=?2, evidence=?3, updated_at=?4
+                 WHERE id=?1",
+                params![id, next_reason, next_evidence, now],
+            )?;
+        } else {
+            db.execute(
+                "UPDATE memory_lifecycle_review
+                 SET fingerprint=?2, reason=?3, evidence=?4, updated_at=?5
+                 WHERE id=?1",
+                params![id, fingerprint, next_reason, next_evidence, now],
+            )?;
+        }
+        db.execute(
+            "UPDATE memory_lifecycle_review SET state='cleared', updated_at=?2
+             WHERE memory_id=?1 AND state='pending' AND id!=?3",
+            params![snapshot.memory_id, now, id],
+        )?;
+        db.execute(
+            "INSERT INTO audit(memory_id,at,actor,action) VALUES(?1,?2,?3,?4)",
+            params![
+                snapshot.memory_id,
+                now,
+                actor,
+                format!("lifecycle:updated:{}", snapshot.health)
+            ],
+        )?;
+        return Ok(false);
+    }
     let existing: Option<String> = db
         .query_row(
             "SELECT state FROM memory_lifecycle_review
@@ -298,7 +371,6 @@ pub fn queue_review(
         )
         .optional()?;
     match existing.as_deref() {
-        Some("pending") => return Ok(false),
         Some(_) => {
             db.execute(
                 "UPDATE memory_lifecycle_review
@@ -376,19 +448,27 @@ pub fn clear_resolved(
     Ok(pending as usize)
 }
 
-pub fn list_reviews(db: &Connection, pending_only: bool) -> Result<Vec<LifecycleReview>> {
+pub fn list_reviews(
+    db: &Connection,
+    project: &str,
+    pending_only: bool,
+) -> Result<Vec<LifecycleReview>> {
     if !table_ready(db) {
         return Ok(Vec::new());
     }
     let sql = if pending_only {
-        "SELECT id,memory_id,fingerprint,reason,evidence,state,created_at,updated_at
-         FROM memory_lifecycle_review WHERE state='pending' ORDER BY id"
+        "SELECT r.id,r.memory_id,r.fingerprint,r.reason,r.evidence,r.state,r.created_at,r.updated_at
+         FROM memory_lifecycle_review r
+         JOIN memory m ON m.id=r.memory_id
+         WHERE m.project=? AND r.state='pending' ORDER BY r.id"
     } else {
-        "SELECT id,memory_id,fingerprint,reason,evidence,state,created_at,updated_at
-         FROM memory_lifecycle_review ORDER BY id"
+        "SELECT r.id,r.memory_id,r.fingerprint,r.reason,r.evidence,r.state,r.created_at,r.updated_at
+         FROM memory_lifecycle_review r
+         JOIN memory m ON m.id=r.memory_id
+         WHERE m.project=? ORDER BY r.id"
     };
     let mut stmt = db.prepare(sql)?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([project], |r| {
         Ok(LifecycleReview {
             id: r.get(0)?,
             memory_id: r.get(1)?,
@@ -437,25 +517,13 @@ pub fn clear_after_approval(db: &Connection, memory_id: i64, actor: &str, now: i
     if !table_ready(db) {
         return Ok(());
     }
-    let pending: i64 = db.query_row(
-        "SELECT count(*) FROM memory_lifecycle_review
-         WHERE memory_id=? AND state='pending'",
-        [memory_id],
-        |r| r.get(0),
-    )?;
-    if pending == 0 {
+    let Some(snapshot) = load_snapshot(db, memory_id)? else {
+        return Ok(());
+    };
+    if needs_review(&snapshot.health) {
         return Ok(());
     }
-    db.execute(
-        "UPDATE memory_lifecycle_review
-         SET state='cleared', updated_at=?2
-         WHERE memory_id=?1 AND state='pending'",
-        params![memory_id, now],
-    )?;
-    db.execute(
-        "INSERT INTO audit(memory_id,at,actor,action) VALUES(?1,?2,?3,'lifecycle:cleared:approved')",
-        params![memory_id, now, actor],
-    )?;
+    let _ = clear_resolved(db, &snapshot, actor, now)?;
     Ok(())
 }
 
@@ -544,7 +612,10 @@ mod tests {
         store_snapshot(store.connection(), &snapshot)?;
         assert!(queue_review(store.connection(), &snapshot, "local", 3)?);
         assert!(!queue_review(store.connection(), &snapshot, "local", 4)?);
-        assert_eq!(list_reviews(store.connection(), true)?.len(), 1);
+        assert_eq!(
+            list_reviews(store.connection(), store.project(), true)?.len(),
+            1
+        );
         let healthy = evaluate(
             store.connection(),
             &HealthInput {
@@ -559,7 +630,7 @@ mod tests {
         )?;
         store_snapshot(store.connection(), &healthy)?;
         assert_eq!(clear_resolved(store.connection(), &healthy, "local", 5)?, 1);
-        assert!(list_reviews(store.connection(), true)?.is_empty());
+        assert!(list_reviews(store.connection(), store.project(), true)?.is_empty());
         let state: String =
             store
                 .connection()

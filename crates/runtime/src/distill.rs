@@ -1057,6 +1057,9 @@ pub fn project_graph(db: &Connection, project: &str, now: i64) -> Result<()> {
         if !matches!(state.as_str(), "pending" | "active") {
             continue;
         }
+        if !pending_sources_live(db, id)? {
+            continue;
+        }
         if state == "pending" && !distilled_pending_visible(db, project, id, now)? {
             continue;
         }

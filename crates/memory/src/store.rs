@@ -199,6 +199,9 @@ impl MemoryStore {
         }
         Ok(next)
     }
+    pub fn lifecycle_snapshot(&self, memory_id: i64) -> Result<Option<crate::LifecycleSnapshot>> {
+        crate::lifecycle::load_snapshot_for(&self.db, Some(&self.project), memory_id)
+    }
     pub fn adopt(&mut self, ids: Vec<i64>, now: i64) -> Result<()> {
         ensure!(!ids.is_empty(), "empty selection");
         let tx = self.db.transaction()?;
@@ -428,14 +431,16 @@ impl MemoryStore {
         memory_id: Option<i64>,
     ) -> Result<Vec<crate::LifecycleSnapshot>> {
         if let Some(id) = memory_id {
-            return Ok(crate::lifecycle::load_snapshot(&self.db, id)?
-                .into_iter()
-                .collect());
+            return Ok(
+                crate::lifecycle::load_snapshot_for(&self.db, Some(&self.project), id)?
+                    .into_iter()
+                    .collect(),
+            );
         }
         crate::lifecycle::list_snapshots(&self.db, &self.project)
     }
     pub fn lifecycle_reviews(&self, pending_only: bool) -> Result<Vec<crate::LifecycleReview>> {
-        crate::lifecycle::list_reviews(&self.db, pending_only)
+        crate::lifecycle::list_reviews(&self.db, &self.project, pending_only)
     }
     pub fn record_audit(
         &self,

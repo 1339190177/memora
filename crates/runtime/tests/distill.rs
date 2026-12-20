@@ -784,6 +784,49 @@ fn compatible_confirmed_memories_on_the_same_locus_are_not_conflicts() -> Result
 }
 
 #[test]
+fn missing_symbol_ref_fails_verify_even_when_the_file_has_another_locus() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    let stable_id = seed_symbol(&service)?;
+    record_change(&service, "Touch retry once", "sess-a", &stable_id, 10)?;
+    record_change(&service, "Touch retry twice", "sess-b", &stable_id, 11)?;
+    let report = service.distill_patterns(12)?;
+    let candidate = report
+        .candidates
+        .iter()
+        .find(|item| item.pattern == "recurring_change")
+        .expect("candidate");
+    service.connection().execute(
+        "INSERT INTO evidence(memory_id,agent,path,position,role,event_time,hash,live)
+         VALUES(?1,'distill','symbol:missing-symbol','retry.rs','symbol',NULL,?2,1)",
+        rusqlite::params![
+            candidate.id,
+            blake3::hash(b"symbol:missing-symbol").to_hex().as_str()
+        ],
+    )?;
+    let verdict = service
+        .verify("local", 13)?
+        .memories
+        .into_iter()
+        .find(|item| item.id == candidate.id)
+        .expect("verdict");
+    assert_ne!(
+        verdict.state,
+        memora_runtime::VerifyState::Verified,
+        "{verdict:?}"
+    );
+    assert!(
+        verdict
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("symbol")),
+        "{verdict:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn missing_session_and_symbol_refs_fail_verify() -> Result<()> {
     let dir = tempfile::tempdir()?;
     init_repo(dir.path());
@@ -948,5 +991,79 @@ fn reopened_source_keeps_pending_candidate_stale_until_reconfirmed() -> Result<(
     service.review(sources[0], Review::Approve, "local", 17)?;
     let restored = service.distill_candidates(Some(candidate), 18)?;
     assert_eq!(restored[0].state, "pending");
+    Ok(())
+}
+
+#[test]
+fn reopened_source_hides_approved_distilled_memory_from_recall_and_graph() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    let stable_id = seed_symbol(&service)?;
+    let mut sources = Vec::new();
+    for (content, at) in [("Approved retry one", 4), ("Approved retry two", 6)] {
+        let id = service.propose(
+            "local",
+            Proposal {
+                kind: Kind::Decision,
+                content: content.into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            at,
+        )?;
+        service.review(id, Review::Approve, "local", at + 1)?;
+        service.bind_locus(
+            id,
+            &CodeLocus {
+                path: "retry.rs".into(),
+                symbol_name: "retry".into(),
+                stable_id: stable_id.clone(),
+                ..Default::default()
+            },
+        )?;
+        sources.push(id);
+    }
+    let report = service.distill_patterns(12)?;
+    let candidate = report
+        .candidates
+        .iter()
+        .find(|item| item.pattern == "repeated_decision")
+        .expect("candidate")
+        .id;
+    service.review(candidate, Review::Approve, "local", 13)?;
+    let recalled = service.recall(
+        &memora_context::ContextRequest::new("Repeated decisions or constraints", 4096),
+        14,
+    )?;
+    assert!(recalled.selected.contains(&candidate), "{recalled:?}");
+    service.review(sources[0], Review::Revoke, "local", 15)?;
+    service.review(sources[0], Review::Reopen, "local", 16)?;
+    let listed = service.distill_candidates(Some(candidate), 17)?;
+    assert_eq!(listed[0].state, "stale");
+    let hidden = service.recall(
+        &memora_context::ContextRequest::new("Repeated decisions or constraints", 4096),
+        18,
+    )?;
+    assert!(!hidden.selected.contains(&candidate), "{hidden:?}");
+    service.graph_sync(19)?;
+    let walked = service.graph_traverse(
+        &TraverseRequest {
+            path: Some("retry.rs".into()),
+            name: Some("retry".into()),
+            depth: Some(2),
+            ..Default::default()
+        },
+        20,
+    )?;
+    assert!(
+        walked
+            .nodes
+            .iter()
+            .all(|node| node.key != candidate.to_string()),
+        "{:?}",
+        walked.nodes
+    );
     Ok(())
 }

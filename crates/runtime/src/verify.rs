@@ -391,8 +391,9 @@ fn symbol_resolves(service: &MemoraService, symbol: &str, path: &str) -> Result<
             .prepare(
                 "SELECT 1 FROM memory_locus l JOIN memory m ON m.id=l.memory_id
                  WHERE m.project=? AND (
-                   l.stable_id=? OR l.symbol_name=? OR l.path=?
+                   l.stable_id=? OR l.symbol_name=?
                    OR (l.path || '#' || l.symbol_name)=?
+                   OR (l.stable_id='' AND l.symbol_name='' AND l.path=?)
                  )
                  LIMIT 1",
             )?
@@ -405,7 +406,8 @@ fn symbol_resolves(service: &MemoraService, symbol: &str, path: &str) -> Result<
             .prepare(
                 "SELECT 1 FROM work_checkpoint_change
                  WHERE project=? AND (
-                   ifnull(stable_id,'')=? OR ifnull(symbol_name,'')=? OR path=?
+                   ifnull(stable_id,'')=? OR ifnull(symbol_name,'')=?
+                   OR (ifnull(stable_id,'')='' AND ifnull(symbol_name,'')='' AND path=?)
                  )
                  LIMIT 1",
             )?
@@ -413,17 +415,7 @@ fn symbol_resolves(service: &MemoraService, symbol: &str, path: &str) -> Result<
     {
         return Ok(true);
     }
-    if !path.is_empty()
-        && table_has(db, "memory_locus")?
-        && db
-            .prepare(
-                "SELECT 1 FROM memory_locus l JOIN memory m ON m.id=l.memory_id
-                 WHERE m.project=? AND l.path=? LIMIT 1",
-            )?
-            .exists(rusqlite::params![project, path])?
-    {
-        return Ok(true);
-    }
+    let _ = path;
     Ok(false)
 }
 

@@ -150,6 +150,136 @@ fn sweep_queues_review_idempotently_and_refresh_clears_it() -> Result<()> {
 }
 
 #[test]
+fn lifecycle_status_and_reviews_stay_inside_the_bound_project() -> Result<()> {
+    let dir_a = tempfile::tempdir()?;
+    let dir_b = tempfile::tempdir()?;
+    let db = dir_a.path().join("shared.sqlite3");
+    let mut service_a = MemoraService::open(&db, dir_a.path())?;
+    let mut service_b = MemoraService::open(&db, dir_b.path())?;
+    let id_a = approve(&mut service_a, "Keep project A lifecycle isolated", 10)?;
+    let id_b = approve(&mut service_b, "Keep project B lifecycle isolated", 10)?;
+    let sweep_a = service_a.lifecycle_sweep("local", 12 + CRITICAL_AFTER)?;
+    let sweep_b = service_b.lifecycle_sweep("local", 12 + CRITICAL_AFTER)?;
+    assert_eq!(sweep_a.reviews.len(), 1, "{sweep_a:?}");
+    assert_eq!(sweep_a.reviews[0].memory_id, id_a);
+    assert_eq!(sweep_b.reviews.len(), 1, "{sweep_b:?}");
+    assert_eq!(sweep_b.reviews[0].memory_id, id_b);
+    let status_a = service_a.lifecycle_status(None, 12 + CRITICAL_AFTER)?;
+    assert!(status_a.memories.iter().all(|item| item.memory_id == id_a));
+    assert!(status_a.reviews.iter().all(|item| item.memory_id == id_a));
+    let foreign = service_a.lifecycle_status(Some(id_b), 12 + CRITICAL_AFTER)?;
+    assert!(foreign.memories.is_empty(), "{foreign:?}");
+    assert!(foreign.reviews.iter().all(|item| item.memory_id == id_a));
+    Ok(())
+}
+
+#[test]
+fn rejected_brief_alternatives_are_not_lifecycle_conflicts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let kept = approve(&mut service, "Keep the accepted brief decision", 10)?;
+    let rejected = service.propose("local", proposal("Reject the unused brief alternative"), 12)?;
+    service.connection().execute(
+        "INSERT INTO brief_item(id,title,rank,peer,reason) VALUES(?1,'kept',1,?2,'pick one')",
+        rusqlite::params![kept, rejected],
+    )?;
+    service.connection().execute(
+        "INSERT INTO brief_item(id,title,rank,peer,reason) VALUES(?1,'alt',2,?2,'pick one')",
+        rusqlite::params![rejected, kept],
+    )?;
+    service.review(rejected, Review::Reject, "local", 13)?;
+    let status = service.lifecycle_status(Some(kept), 14)?;
+    assert_eq!(status.memories[0].health, "fresh", "{status:?}");
+    assert!(!status.memories[0].conflict, "{status:?}");
+    let sweep = service.lifecycle_sweep("local", 14)?;
+    assert!(
+        sweep.reviews.iter().all(|item| item.memory_id != kept),
+        "{sweep:?}"
+    );
+
+    let replacement = service.propose(
+        "local",
+        Proposal {
+            kind: Kind::Decision,
+            content: "Replace the accepted brief decision".into(),
+            topic: None,
+            valid_until: None,
+            replaces: Some(kept),
+        },
+        15,
+    )?;
+    service.review(replacement, Review::Approve, "local", 16)?;
+    service.connection().execute(
+        "UPDATE brief_item SET peer=? WHERE id=?",
+        rusqlite::params![kept, replacement],
+    )?;
+    let after = service.lifecycle_status(Some(replacement), 17)?;
+    assert!(!after.memories[0].conflict, "{after:?}");
+    Ok(())
+}
+
+#[test]
+fn review_queue_keeps_one_pending_item_when_reason_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("retry.rs"), "fn retry() {}\n")?;
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(&mut service, "Keep one lifecycle review item", 10)?;
+    service.bind_locus(
+        id,
+        &CodeLocus {
+            path: "retry.rs".into(),
+            symbol_name: "retry".into(),
+            ..Default::default()
+        },
+    )?;
+    fs::remove_file(dir.path().join("retry.rs"))?;
+    let first = service.lifecycle_sweep("local", 20)?;
+    assert_eq!(first.reviews.len(), 1, "{first:?}");
+    service.connection().execute(
+        "INSERT INTO memory_lifecycle_review(
+            memory_id,fingerprint,reason,evidence,state,created_at,updated_at)
+         VALUES(?1,'lifecycle:dup','old reason','{}','pending',20,20)",
+        [id],
+    )?;
+    let later = 20 + STALE_AFTER;
+    let second = service.lifecycle_sweep("local", later)?;
+    assert_eq!(second.reviews.len(), 1, "{second:?}");
+    assert_eq!(second.reviews[0].memory_id, id);
+    Ok(())
+}
+
+#[test]
+fn reapproval_does_not_clear_unresolved_drift_review() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("retry.rs"), "fn retry() {}\n")?;
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(&mut service, "Keep drifted reviews after reapproval", 10)?;
+    service.bind_locus(
+        id,
+        &CodeLocus {
+            path: "retry.rs".into(),
+            symbol_name: "retry".into(),
+            ..Default::default()
+        },
+    )?;
+    fs::remove_file(dir.path().join("retry.rs"))?;
+    let queued = service.lifecycle_sweep("local", 20)?;
+    assert_eq!(queued.reviews.len(), 1, "{queued:?}");
+    service.review(id, Review::Revoke, "local", 21)?;
+    service.review(id, Review::Reopen, "local", 22)?;
+    service.review(id, Review::Approve, "local", 23)?;
+    let pending: i64 = service.connection().query_row(
+        "SELECT count(*) FROM memory_lifecycle_review WHERE memory_id=? AND state='pending'",
+        [id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(pending, 1);
+    let sweep = service.lifecycle_sweep("local", 24)?;
+    assert_eq!(sweep.reviews.len(), 1, "{sweep:?}");
+    Ok(())
+}
+
+#[test]
 fn unused_confirmed_memory_is_queued_when_critically_stale() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut service = MemoraService::open(":memory:", dir.path())?;
