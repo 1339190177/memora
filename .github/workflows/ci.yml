@@ -103,3 +103,21 @@ jobs:
           # The desktop workspace can restore a cached parent crate from a different commit.
           node desktop/cargo.mjs clean -p memora
           node desktop/cargo.mjs clippy -- -D warnings
+
+  windows:
+    name: Windows compile
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - name: Compile the workspace
+        run: cargo +stable build --locked --workspace --all-targets
+      - name: Build and smoke-test the release CLI
+        run: |
+          cargo +stable build --release --locked
+          .\target\release\memora.exe --version
+          .\target\release\memora.exe --help | Out-Null
