@@ -1384,7 +1384,7 @@ impl CodeIndex<'_> {
         Ok(found)
     }
 
-    fn neighbors_of(
+    pub(crate) fn neighbors_of(
         &self,
         symbol: &SymbolCard,
         direction: &str,

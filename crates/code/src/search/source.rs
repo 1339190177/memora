@@ -143,13 +143,18 @@ impl SourcePreference {
         0.
     }
 
-    pub(super) fn weight(&self, path: &str) -> f32 {
-        let directory = |choices: &[&str]| path.split('/').any(|p| choices.contains(&p));
-        if !self.artifacts
-            && (directory(&["dist", "bundles", "generated", "__generated__"])
+    pub(super) fn deprioritize(&self, path: &str) -> bool {
+        !self.artifacts
+            && (path
+                .split('/')
+                .any(|p| matches!(p, "dist" | "bundles" | "generated" | "__generated__"))
                 || path.ends_with(".min.js")
                 || path.ends_with(".bundle.js"))
-        {
+    }
+
+    pub(super) fn weight(&self, path: &str) -> f32 {
+        let directory = |choices: &[&str]| path.split('/').any(|p| choices.contains(&p));
+        if self.deprioritize(path) {
             return 0.22;
         }
         if !self.tests

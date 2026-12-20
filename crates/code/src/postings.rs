@@ -273,8 +273,25 @@ impl CodeIndex<'_> {
         })
     }
 
+    // On small local indexes, one ordered FTS scan is cheaper than reopening
+    // MATCH for each candidate row. Shared and legacy projections keep their
+    // existing plans. Both paths use the same project filter and BM25 order.
+    fn small_local_index(&self, lookup: Lookup, table: &str) -> Result<bool> {
+        if lookup != Lookup::Local {
+            return Ok(false);
+        }
+        // Indexes built without column sizes cannot use the selective plan.
+        if !self.has_column(&format!("{table}_docsize"), "id")? {
+            return Ok(true);
+        }
+        let sql = format!("SELECT 1 FROM {table}_docsize LIMIT 1 OFFSET 8191");
+        Ok(!self.db.prepare_cached(&sql)?.exists([])?)
+    }
+
     pub(super) fn definition_ids(&self, lookup: Lookup, query: &str) -> Result<Vec<i64>> {
-        if let Some(ids) = self.selective_definitions(lookup, query)? {
+        if !self.small_local_index(lookup, "code_terms")?
+            && let Some(ids) = self.selective_definitions(lookup, query)?
+        {
             return Ok(ids);
         }
         let mut stmt = self.db.prepare_cached(self.definition_sql(lookup))?;
@@ -289,7 +306,9 @@ impl CodeIndex<'_> {
         query: &str,
         with_body: bool,
     ) -> Result<Vec<PassageRow>> {
-        if let Some(rows) = self.selective_passages(lookup, query, with_body)? {
+        if !self.small_local_index(lookup, "code_passages")?
+            && let Some(rows) = self.selective_passages(lookup, query, with_body)?
+        {
             return Ok(rows);
         }
         let sql = self.passage_sql(lookup);
@@ -612,6 +631,24 @@ mod tests {
                 .unwrap()
                 .success()
         );
+    }
+
+    #[test]
+    fn small_index_shortcut_only_applies_to_local_documents() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, "test");
+        assert!(index.small_local_index(Lookup::Local, "code_terms")?);
+        db.execute_batch(
+            "CREATE TABLE code_terms_docsize(id INTEGER PRIMARY KEY);
+             WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<8191)
+             INSERT INTO code_terms_docsize SELECT i FROM ids;",
+        )?;
+        assert!(index.small_local_index(Lookup::Local, "code_terms")?);
+        assert!(!index.small_local_index(Lookup::Mapped, "code_terms")?);
+        assert!(!index.small_local_index(Lookup::Scoped, "code_terms")?);
+        db.execute_batch("INSERT INTO code_terms_docsize VALUES(8192)")?;
+        assert!(!index.small_local_index(Lookup::Local, "code_terms")?);
+        Ok(())
     }
 
     #[test]

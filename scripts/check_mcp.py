@@ -29,8 +29,8 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode and flags[0] in refused.stderr, refused
 
-    def configured(flags, check):
-        proc = subprocess.Popen([server or binary, *base[1:], "mcp", *flags],
+    def configured(flags, check, project_base=base):
+        proc = subprocess.Popen([server or binary, *project_base[1:], "mcp", *flags],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         def send(method, **params):
             msg = dict(jsonrpc="2.0", method=method, params=params)
@@ -77,6 +77,57 @@ def run(binary, root, server=None):
 
     configured(["--tool-task", "列出已采纳的记忆", "--compact-tools", "--tool-window", "8",
                 "--allow-tool-call", "memory.list"], preloaded)
+
+    def evidence(catalog, call, find):
+        assert catalog()["code.search"]["properties"]["full"]["type"] == "boolean"
+        def search(query, **opts):
+            result = call("code.search", query=query, **opts)
+            assert not result.get("isError"), result
+            return json.loads(result["content"][0]["text"])
+
+        first = search("normalizeHeaders")
+        assert first["hits"][0]["path"] == "src/header.js"
+        assert first["generated_matches"][0]["path"] == "dist/header.js"
+        second = search("normalizeHeaders whitespace")
+        assert second["hits"][0]["snippet"]
+        repeated = [h for h in second["hits"] if h.get("snippet_repeated")]
+        assert repeated and all(h["snippet"] == "" for h in repeated)
+        retry = search("normalizeHeaders whitespace")
+        assert all(h["snippet"] for h in retry["hits"])
+        full = search("normalizeHeaders", full=True)
+        assert "generated_matches" not in full
+        assert any(h["path"] == "dist/header.js" and h["snippet"] for h in full["hits"])
+        assert all(h["snippet"] for h in full["hits"])
+        explicit = search("normalizeHeaders dist/header.js")
+        assert explicit["hits"][0]["path"] == "dist/header.js"
+        assert "generated_matches" not in explicit
+        assert call("memory.search", query="test", full=True)["isError"]
+        only = search("unpackBundleOnly")
+        assert any(h["path"] == "dist/header.js" and h["name"] == "unpackBundleOnly"
+                   and h["snippet"] for h in only["hits"])
+        search("normalizeHeaders")
+
+    def independent(catalog, call, find):
+        result = call("code.search", query="normalizeHeaders whitespace")
+        hits = json.loads(result["content"][0]["text"])["hits"]
+        assert len(hits) > 1 and all(h["snippet"] for h in hits)
+        assert not any("snippet_repeated" in h for h in hits)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture = pathlib.Path(tmp)
+        subprocess.run(["git", "init", "-q"], cwd=fixture, check=True)
+        for directory in ("src", "dist"):
+            (fixture / directory).mkdir()
+            (fixture / directory / "header.js").write_text("".join(
+                f"export function {name}(value) {{\n" + "  value = value.trim(); // whitespace\n" * 6 + "  return value;\n}\n"
+                for name in ("normalizeHeaders", "normalizeHeadersExtra", "normalizeHeadersAgain")))
+        with (fixture / "dist/header.js").open("a") as bundle:
+            bundle.write("export function unpackBundleOnly() { return true; }\n")
+        subprocess.run(["git", "add", "src", "dist"], cwd=fixture, check=True)
+        args = [binary, "--db", str(fixture / "fixture.db"), "--project", tmp]
+        subprocess.run([*args, "code-index"], check=True, stdout=subprocess.DEVNULL)
+        configured(["--code"], evidence, args)
+        configured(["--code"], independent, args)
 
     def grouped(catalog, call, find):
         initial = catalog()

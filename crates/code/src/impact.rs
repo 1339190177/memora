@@ -84,40 +84,25 @@ impl CodeIndex<'_> {
         if definitions.len() != 1 {
             return Ok(report);
         }
+        // The index and root were resolved above. Reuse them for every
+        // relation so a single impact request only refreshes the tree once.
         let symbol = &definitions[0];
-        report.callers = self
-            .graph_neighbors(name, file, "CALLS", "in", depth)?
-            .neighbors;
-        report.callees = self
-            .graph_neighbors(name, file, "CALLS", "out", depth)?
-            .neighbors;
+        report.callers = self.neighbors_of(symbol, "in", "CALLS", depth)?;
+        report.callees = self.neighbors_of(symbol, "out", "CALLS", depth)?;
         report.importers = self.importers_of(symbol)?;
         report.routes = self.routes_of(symbol)?;
-        report.type_uses = self
-            .graph_neighbors(name, file, "USES_TYPE", "out", 1)?
-            .neighbors;
-        report.type_consumers = self
-            .graph_neighbors(name, file, "USES_TYPE", "in", depth)?
-            .neighbors;
-        report.implementors = self
-            .graph_neighbors(name, file, "IMPLEMENTS", "in", 1)?
-            .neighbors;
-        report.field_readers = self
-            .graph_neighbors(name, file, "READS_FIELD", "in", 1)?
-            .neighbors;
-        report.field_writers = self
-            .graph_neighbors(name, file, "WRITES_FIELD", "in", 1)?
-            .neighbors;
+        report.type_uses = self.neighbors_of(symbol, "out", "USES_TYPE", 1)?;
+        report.type_consumers = self.neighbors_of(symbol, "in", "USES_TYPE", depth)?;
+        report.implementors = self.neighbors_of(symbol, "in", "IMPLEMENTS", 1)?;
+        report.field_readers = self.neighbors_of(symbol, "in", "READS_FIELD", 1)?;
+        report.field_writers = self.neighbors_of(symbol, "in", "WRITES_FIELD", 1)?;
         let mut tests = report
             .callers
             .iter()
             .filter(|n| n.symbol.is_test)
             .map(|n| n.symbol.clone())
             .collect::<Vec<_>>();
-        for neighbor in self
-            .graph_neighbors(name, file, "TESTS", "in", 1)?
-            .neighbors
-        {
+        for neighbor in self.neighbors_of(symbol, "in", "TESTS", 1)? {
             if !tests.iter().any(|t| t.id == neighbor.symbol.id) {
                 tests.push(neighbor.symbol);
             }

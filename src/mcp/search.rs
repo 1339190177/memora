@@ -348,6 +348,11 @@ impl<'a> Intent<'a> {
         if terms.contains("calls") && (terms.contains("who") || terms.contains("what")) {
             terms.insert("callers");
         }
+        if (terms.contains("upstream") && (terms.contains("depth") || terms.contains("impact")))
+            || (query.contains("上游") && (query.contains("层") || query.contains("影响")))
+        {
+            terms.extend(["code", "impact", "blast"]);
+        }
         if terms.contains("checkpoint") && terms.contains("recent") {
             terms.insert("list");
         }
@@ -938,6 +943,8 @@ mod tests {
             ("list checkpoints then export", "checkpoint.export"),
             ("查看工作项版本，不要取消", "handoff.get"),
             ("blast radius symbol", "code.impact"),
+            ("call graph upstream callers impact", "code.impact"),
+            ("沿调用图往上游查两层", "code.impact"),
             ("call graph", "code.explain"),
             ("调用图", "code.explain"),
             ("callee", "code.explain"),

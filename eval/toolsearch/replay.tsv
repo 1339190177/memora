@@ -1,0 +1,45 @@
+turn	project	tool	arguments
+A1	R07	code.search	{"query":"strip URL fragment before appending serialized query parameters","limit":10}
+A1	R07	code.context	{"query":"buildURL strip hash fragment before appending serialized params","limit":4,"excerpt_bytes":2048,"inspect":["lib/helpers/buildURL.js"]}
+A1	R07	code.context	{"query":"buildURL definition export default function","limit":1,"inspect":["lib/helpers/buildURL.js"]}
+A2	R07	code.search	{"query":"buildFullPath","limit":24}
+A2	R07	code.search	{"query":"buildFullPath(config.baseURL","limit":24}
+A2	R07	code.context	{"query":"buildFullPath callers getUri dispatchXhrRequest dispatchHttpRequest fetch adapter","limit":12,"inspect":["lib/core/Axios.js","lib/adapters/xhr.js","lib/adapters/http.js","lib/core/buildFullPath.js","lib/adapters/fetch.js"],"excerpt_bytes":4096,"budget_bytes":16384}
+A2	R07	code.search	{"query":"import buildFullPath","limit":16}
+A2	R07	code.search	{"query":"fetch adapter buildFullPath lib/adapters","limit":12}
+A3	R05	code.search	{"query":"GsonBuilder date adapter factories","limit":10}
+A3	R05	code.context	{"query":"GsonBuilder addTypeAdaptersForDate blank pattern default styles","limit":4,"excerpt_bytes":4096,"inspect":["gson/src/main/java/com/google/gson/GsonBuilder.java"]}
+A3	R05	code.context	{"query":"addTypeAdaptersForDate datePattern trim isEmpty DateFormat.DEFAULT","limit":3,"excerpt_bytes":4096,"inspect":["gson/src/main/java/com/google/gson/GsonBuilder.java"]}
+A3	R05	code.context	{"query":"GsonBuilder create addTypeAdaptersForDate","limit":2,"excerpt_bytes":2048,"inspect":["gson/src/main/java/com/google/gson/GsonBuilder.java"]}
+A3	R05	code.context	{"query":"public Gson create addTypeAdaptersForDate datePattern dateStyle timeStyle factories","limit":1,"excerpt_bytes":3072,"inspect":["gson/src/main/java/com/google/gson/GsonBuilder.java"]}
+A3	R05	code.search	{"query":"addTypeAdaptersForDate(datePattern, dateStyle, timeStyle, factories)","limit":5}
+A4	R05	code.search	{"query":"GsonBuilder registerTypeAdapterFactory TypeAdapterFactory factories","limit":8}
+A4	R05	code.search	{"query":"GsonBuilder create factories reverse Collections.reverse hierarchyFactories","limit":8}
+A4	R05	code.context	{"query":"GsonBuilder factories field registerTypeAdapterFactory create reverse TypeAdapterFactory","limit":4,"inspect":["gson/src/main/java/com/google/gson/GsonBuilder.java"],"excerpt_bytes":4096,"budget_bytes":16384}
+A4	R05	code.search	{"query":"private final List<TypeAdapterFactory> factories hierarchyFactories","limit":4}
+A4	R05	code.context	{"query":"GsonBuilder create Collections.reverse factories addAll this.factories","limit":2,"inspect":["gson/src/main/java/com/google/gson/GsonBuilder.java"],"excerpt_bytes":2048,"budget_bytes":8192}
+A4	R05	code.search	{"query":"GsonBuilder factories new ArrayList TypeAdapterFactory field","limit":4}
+A5	R09	code.context	{"query":"Helix core compose transaction change set selection wins length invariant","limit":8,"excerpt_bytes":4096,"budget_bytes":16384}
+A5	R09	code.search	{"query":"Helix core compose transactions change sets","limit":10}
+A5	R09	code.context	{"query":"ChangeSet compose assert len_after other.len","limit":4,"excerpt_bytes":2048,"budget_bytes":8192,"inspect":["helix-core/src/transaction.rs"]}
+A5	R09	code.context	{"query":"starting len should still equal original starting len debug_assert changes.len","limit":2,"excerpt_bytes":1024,"budget_bytes":4096}
+A6	R09	code.search	{"query":"Transaction.apply Helix core","limit":10}
+A6	R09	code.context	{"query":"ChangeSet::apply Transaction::apply helix-core transaction.rs","limit":4,"excerpt_bytes":4000,"budget_bytes":16384,"lexical":true,"inspect":["helix-core/src/transaction.rs"]}
+A6	R09	code.context	{"query":"ChangeSet apply refuse document length mismatch","limit":3,"excerpt_bytes":6000,"budget_bytes":16384,"lexical":true}
+A6	R09	code.search	{"query":"ChangeSet apply len_chars refuse to apply","limit":5}
+A6	R09	code.context	{"query":"ChangeSet::apply","limit":2,"excerpt_bytes":8000,"budget_bytes":16384,"lexical":true,"supplement":true}
+A6	R09	code.context	{"query":"Transaction::apply","limit":1,"excerpt_bytes":2000,"budget_bytes":8192,"lexical":true}
+A7	R07	code.search	{"query":"combineURLs","limit":12}
+A8	R07	code.search	{"query":"buildFullPath","limit":8}
+A8	R07	code.context	{"query":"buildFullPath lib/core/buildFullPath.js outgoing calls","limit":8,"supplement":true,"inspect":["lib/core/buildFullPath.js"]}
+A9	R07	code.context	{"query":"lib/helpers/combineURLs.js callers references","inspect":["lib/helpers/combineURLs.js"],"supplement":true,"limit":24,"budget_bytes":65536,"excerpt_bytes":8192}
+A9	R07	code.search	{"query":"combineURLs","limit":24}
+A9	R07	code.context	{"query":"combineURLs(","lexical":true,"limit":24,"budget_bytes":32768,"excerpt_bytes":4096,"inspect":["lib/adapters/fetch.js","lib/adapters/http.js","lib/core/Axios.js","lib/adapters/xhr.js"]}
+A10	R07	code.search	{"query":"buildFullPath","limit":20}
+B7	R07	code.impact	{"symbol":"combineURLs","file":"lib/helpers/combineURLs.js","depth":2}
+B9	R07	code.impact	{"symbol":"combineURLs","file":"lib/helpers/combineURLs.js","depth":2}
+B9	R07	code.impact	{"symbol":"buildFullPath","file":"lib/core/buildFullPath.js","depth":1}
+B9	R07	code.impact	{"symbol":"dispatchHttpRequest","file":"lib/adapters/http.js","depth":1}
+B9	R07	code.impact	{"symbol":"dispatchXhrRequest","file":"lib/adapters/xhr.js","depth":1}
+B9	R07	code.impact	{"symbol":"getUri","file":"lib/core/Axios.js","depth":1}
+B9	R07	code.impact	{"symbol":"combineURLs","file":"lib/helpers/combineURLs.js","depth":1}

@@ -17,6 +17,7 @@ use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
+mod evidence;
 mod examples;
 mod feedback;
 mod guidance;
@@ -43,6 +44,15 @@ struct ToolSearch {
 struct Search {
     query: String,
     limit: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = guidance::optional_inputs)]
+struct CodeSearch {
+    query: String,
+    limit: Option<usize>,
+    /// Restore repeated snippets and generated matches.
+    full: Option<bool>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +96,7 @@ struct NeighborQuery {
     file: Option<String>,
     relation: Option<String>,
     direction: Option<String>,
+    /// Hops from the root (max 4). Edge depth=1 is direct. For deeper edges via_id identifies the preceding symbol. Incoming edges point from symbol to via_id.
     depth: Option<usize>,
     revision: Option<String>,
     /// Requires a committed revision. Omit for the working tree and filter returned paths instead.
@@ -96,6 +107,7 @@ struct NeighborQuery {
 struct ImpactQuery {
     symbol: String,
     file: Option<String>,
+    /// Hops from the root (max 4). Edge depth=1 is direct. For deeper edges via_id identifies the preceding symbol. Incoming edges point from symbol to via_id.
     depth: Option<usize>,
     revision: Option<String>,
     /// Requires a committed revision. Omit for the working tree and filter returned paths instead.
@@ -816,6 +828,7 @@ struct Server {
     service: Mutex<MemoraService>,
     code: Option<crate::code::VectorCache>,
     navigation: Mutex<crate::code::NavigationSession>,
+    evidence: Mutex<evidence::PreviousSearch>,
     actor: String,
     session_id: Option<String>,
     tool_router: ToolRouter<Self>,
@@ -1013,15 +1026,19 @@ impl Server {
         name = "code.search",
         description = "Find definitions and source excerpts in this Git project only. Does not search memory or conversations."
     )]
-    fn code_search(&self, Parameters(p): Parameters<Search>) -> Reply {
+    fn code_search(&self, Parameters(p): Parameters<CodeSearch>) -> Reply {
         let cache = self.code.as_ref().ok_or("code search disabled")?;
         self.call(|db| {
-            db.engine().code_index().with_cache(cache).search(
+            let results = db.engine().code_index().with_cache(cache).search(
                 &p.query,
                 p.limit.unwrap_or(8),
                 true,
                 &[],
-            )
+            )?;
+            self.evidence
+                .lock()
+                .map_err(|_| anyhow::anyhow!("search evidence unavailable"))?
+                .project(results, &p.query, p.full.unwrap_or(false))
         })
     }
 
@@ -2079,6 +2096,12 @@ impl ServerHandler for Server {
             .filter_map(|name| self.tool_router.get(name))
             .cloned()
             .collect();
+        // Client instructions must not become keyword matches in the retrieval index.
+        if self.code.is_some() {
+            for tool in &mut tools {
+                guidance::code_usage(tool);
+            }
+        }
         tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(rmcp::model::ListToolsResult::with_all_items(tools))
     }
@@ -2382,6 +2405,7 @@ async fn serve_async(
         service: Mutex::new(service),
         code: enable_code.then(Default::default),
         navigation: Mutex::default(),
+        evidence: Mutex::default(),
         actor,
         session_id,
         tool_router,
