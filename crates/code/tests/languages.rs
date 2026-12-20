@@ -2433,13 +2433,26 @@ fn clojure_dialects_and_r_resolve_only_unshadowed_local_calls() -> Result<()> {
 (defn shadow [available?] (available? 1))
 (defn local [] (let [available? identity] (available? 2)))
 (defn data [] '(available? 3) #_(available? 4) (comment (available? 5)) (other/available? 6))
+(defn recursive [] (fn available? [] (available?)))
+(defn local-fn [] (letfn [(helper [] (available? 1))] (helper)))
+(defn local-param [] (letfn [(helper [available?] (available? 1))] (helper identity)))
+(defmulti describe :kind)
+(defmethod describe :a [value] (available? value))
+(defmethod describe :b [value] value)
+(defn dispatch [value] (describe value))
 #_(defn ignored [] nil)
 "#;
     let r = r#"available.book <- function(book) book$title
 check = function(book) available.book(book)
 shadow <- function(available.book) available.book(1)
 local <- function() { available.book <- identity; available.book(2) }
-data <- function() { quote(available.book(3)); obj$available.book(4); pkg::available.book(5) }
+data <- function() {
+    quote(available.book(3))
+    obj$available.book(4)
+    pkg::available.book(5)
+    base::quote(available.book(6))
+    base :: expression(available.book(7))
+}
 (function(book) available.book(book)) -> from_right
 "#;
     let (tmp, db) = project(&[
@@ -2493,6 +2506,22 @@ data <- function() { quote(available.book(3)); obj$available.book(4); pkg::avail
                     })
                 };
                 assert_eq!(links("check"), profile != SyntaxOnly, "{profile:?} {path}");
+                if language != "r" {
+                    assert!(symbol(&id("describe::[:a]")));
+                    assert!(symbol(&id("describe::[:b]")));
+                    assert_eq!(links("describe::[:a]"), profile != SyntaxOnly);
+                    assert_eq!(links("local-fn"), profile != SyntaxOnly);
+                    assert!(!links("local-param"));
+                    assert!(!links("recursive"));
+                    assert_eq!(
+                        rows.iter().any(|row| {
+                            row["type"] == "CALLS"
+                                && row["from_id"] == id("dispatch")
+                                && row["to_id"] == id("describe")
+                        }),
+                        profile != SyntaxOnly
+                    );
+                }
                 if language == "r" {
                     assert!(symbol(&id("from_right")));
                     assert_eq!(links("from_right"), profile != SyntaxOnly);

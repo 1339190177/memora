@@ -84,6 +84,24 @@ fn bindings<'a>(root: Node, src: &'a str) -> HashSet<(usize, &'a str)> {
     hidden
 }
 
+fn quotes_arguments(function: Node, src: &str) -> bool {
+    let name = match function.kind() {
+        "identifier" => text(function, src),
+        "namespace_operator"
+            if function
+                .child_by_field_name("lhs")
+                .is_some_and(|pkg| text(pkg, src) == "base") =>
+        {
+            let Some(name) = function.child_by_field_name("rhs") else {
+                return false;
+            };
+            text(name, src)
+        }
+        _ => return false,
+    };
+    matches!(name, "quote" | "substitute" | "expression" | "alist")
+}
+
 fn call(node: Node, src: &str, hidden: &HashSet<(usize, &str)>) -> Option<Site> {
     if node.kind() != "call" {
         return None;
@@ -100,10 +118,7 @@ fn call(node: Node, src: &str, hidden: &HashSet<(usize, &str)>) -> Option<Site> 
         }
         if parent.kind() == "call"
             && let Some(func) = parent.child_by_field_name("function")
-            && matches!(
-                text(func, src),
-                "quote" | "substitute" | "expression" | "alist"
-            )
+            && quotes_arguments(func, src)
         {
             return None;
         }

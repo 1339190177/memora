@@ -50,7 +50,8 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
     {
         return None;
     }
-    let kind = match text(form.child_by_field_name("name")?, src) {
+    let form = text(form.child_by_field_name("name")?, src);
+    let kind = match form {
         "defn" | "defn-" | "defmulti" | "defmethod" => "function",
         "defmacro" => "macro",
         "def" | "defonce" => "variable",
@@ -63,11 +64,41 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
         return None;
     }
     let name_node = symbol.child_by_field_name("name")?;
+    let name = text(name_node, src);
+    let (name, owner) = if form == "defmethod" {
+        let dispatch = text(value(node, 2)?, src);
+        let label = if dispatch.len() <= 90
+            && !dispatch.chars().any(char::is_control)
+            && !memora_storage::sensitive(dispatch)
+        {
+            dispatch.to_owned()
+        } else {
+            blake3::hash(dispatch.as_bytes()).to_hex().to_string()
+        };
+        (format!("[{label}]"), Some(name.to_owned()))
+    } else {
+        (name.to_owned(), None)
+    };
     Some(Def {
         name_node,
-        name: text(name_node, src).to_owned(),
+        name,
         kind,
-        owner: None,
+        owner,
+    })
+}
+
+fn form_name<'a>(node: Node, src: &'a str) -> &'a str {
+    head(node)
+        .and_then(|symbol| symbol.child_by_field_name("name"))
+        .map_or("", |name| text(name, src))
+}
+
+fn letfn_declaration(node: Node, src: &str) -> bool {
+    node.parent().is_some_and(|vector| {
+        vector.kind() == "vec_lit"
+            && vector.parent().is_some_and(|list| {
+                form_name(list, src) == "letfn" && value(list, 1) == Some(vector)
+            })
     })
 }
 
@@ -82,10 +113,10 @@ fn bindings<'a>(root: Node, src: &'a str) -> HashSet<(usize, &'a str)> {
         if node.kind() != "list_lit" {
             continue;
         }
-        let form = head(node).map(|v| text(v, src)).unwrap_or_default();
-        let form = form.rsplit('/').next().unwrap_or_default();
+        let form = form_name(node, src);
         let multi = value(node, 0).is_some_and(|n| n.kind() == "vec_lit");
         let params = multi
+            || letfn_declaration(node, src)
             || matches!(
                 form,
                 "defn" | "defn-" | "defmacro" | "defmethod" | "fn" | "fn*"
@@ -108,6 +139,12 @@ fn bindings<'a>(root: Node, src: &'a str) -> HashSet<(usize, &'a str)> {
         if !params && !locals {
             continue;
         }
+        if matches!(form, "fn" | "fn*")
+            && let Some(name) = value(node, 1).filter(|name| name.kind() == "sym_lit")
+            && let Some(name) = name.child_by_field_name("name")
+        {
+            hidden.insert((node.id(), text(name, src)));
+        }
         let Some(vector) = node
             .children_by_field_name("value", &mut cursor)
             .find(|v| v.kind() == "vec_lit")
@@ -119,7 +156,14 @@ fn bindings<'a>(root: Node, src: &'a str) -> HashSet<(usize, &'a str)> {
             .children_by_field_name("value", &mut elements)
             .enumerate()
         {
-            if locals && form != "letfn" && index % 2 != 0 {
+            if form == "letfn" {
+                if let Some(name) = head(binding).and_then(|name| name.child_by_field_name("name"))
+                {
+                    hidden.insert((node.id(), text(name, src)));
+                }
+                continue;
+            }
+            if locals && index % 2 != 0 {
                 continue;
             }
             let mut pattern = vec![binding];
@@ -152,9 +196,7 @@ fn call(node: Node, src: &str, hidden: &HashSet<(usize, &str)>) -> Option<Site> 
             "list_lit" => {}
             _ => continue,
         }
-        let form = head(parent).map(|v| text(v, src)).unwrap_or_default();
-        let form = form.rsplit('/').next()?;
-        if matches!(form, "quote" | "comment" | "var") {
+        if matches!(form_name(parent, src), "quote" | "comment" | "var") {
             return None;
         }
         if hidden.contains(&(parent.id(), name)) {
