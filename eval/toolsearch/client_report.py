@@ -22,7 +22,7 @@ def table(columns, rows):
             *["|" + "|".join(cell(row[key]) for key in columns) + "|" for row in rows]]
 
 
-def explanation(answer):
+def explanation(answer, task=None):
     """Keep prose only. Never promote a model-supplied citation into evidence."""
     prose = FENCE.sub("\n", answer or "")
     sentences = []
@@ -31,6 +31,14 @@ def explanation(answer):
         text = re.sub(r" from (?:the )?[`\w./-]+ file,? (?:at )?line \d+\.$", ".", text)
         # Drop a leading location clause without losing the return behavior.
         text = re.sub(r"^It is defined in `?[\w./-]+:\d+`? and (?=returns?\b)", "It ", text)
+        if task:
+            # Remove a numeric attribution, keeping the original subject
+            # and predicate. Unrecognized paths and citations still fail below.
+            text = re.sub(r"\s+is defined (?:at|on) lines? \d+(?:[-–]\d+)? and "
+                          r"(?=(?:returns?|sets?|checks?|calls?|delegates?|stores?)\b)",
+                          " ", text, flags=re.I)
+            text = re.sub(r",? as (?:shown|specified|defined) (?:on|at) line \d+(?=\.)",
+                          "", text, flags=re.I)
         heading = bool(re.search(r"\binitializes? [^:]+ as follows:$", text))
         if not re.search(r"[a-zA-Z]", text) or (text.endswith(":") and not heading) or text.startswith(("{", "[", "|")):
             continue
@@ -48,7 +56,21 @@ def explanation(answer):
     selected = []
     remaining = 64
     priority = re.compile(r"\b(if|when|returns?|asserts?|unless|otherwise)\b", re.I)
-    for index, text in sorted(enumerate(sentences), key=lambda p: not priority.search(p[1])):
+    # Prefer clauses about requested outcomes over generic return types.
+    # Matching only affects order within the budget, never sentence content.
+    terms = set(re.findall(r"\b\w{4,}\b", (task or "").lower()))
+
+    def rank(item):
+        sentence = item[1]
+        if terms:
+            subjects = re.findall(r"\b(\w+)`?\s+(?:is|are|becomes?|returns?|sets?|stores?)\b",
+                                  sentence.lower())
+            if terms.intersection(subjects) or re.search(
+                    r"\b(if|when|unless|otherwise)\b", sentence, re.I):
+                return 0
+        return 1 if priority.search(sentence) else 2
+
+    for index, text in sorted(enumerate(sentences), key=rank):
         size = len(text.split())
         if size <= remaining:
             selected.append((index, text))
@@ -230,7 +252,7 @@ class ReportEvidence(Evidence):
                     edges.append(edge)
         return edges
 
-    def render(self, task, answer, key=None):
+    def render(self, task, answer, key=None, *, prioritize=False):
         refs = wanted(task, self.definitions, key)
         production = re.search(r"\bproduction\b|exclud\w* (?:tests|generated|bundles)", task, re.I)
 
@@ -244,7 +266,7 @@ class ReportEvidence(Evidence):
         elif re.search(r"\b(callers?|upstream|directly call|who calls|call sites?|where is it called)\b", task, re.I):
             direction = "callers"
         graph_only = direction and not re.search(r"\b(what happens|condition|when|return|why)\b", task, re.I)
-        behavior = "" if graph_only else explanation(answer)
+        behavior = "" if graph_only else explanation(answer, task if prioritize else None)
         citations, omitted = [], 0
         limit = 0 if graph_only else (8 if len(refs) == 1 else 4)
         for ref in refs:

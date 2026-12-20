@@ -70,3 +70,5 @@ The [eight prompts](code-batch.tsv) and source keys were drawn before implementa
 | 63–64 | fasterxml/jackson-databind 9684204 | Look up integer-to-float coercion and delegate failure, otherwise return the action. Advance the parent index and create an array child with index minus one. |
 
 The sampler selected a benchmark and a bundled helper. Both remain in the denominator. This is a small test of named, short functions with explicit paths.
+
+The [selective evidence experiment](select.md) retains direct call evidence while filtering later search hits.

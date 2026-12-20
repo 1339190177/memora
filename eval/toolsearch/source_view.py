@@ -18,6 +18,7 @@ class SourceTurn(FocusedTurn):
         super().__init__(task, render)
         self.pending = None
         self.projected = False
+        self.roots = {}
 
     def matches(self, result, graph_lookup):
         matches = super().matches(result, graph_lookup)
@@ -39,6 +40,7 @@ class SourceTurn(FocusedTurn):
         if not all(complete_function(h) and re.fullmatch(NAME, h["name"])
                    and re.fullmatch(PATH, h["path"]) for h in hits):
             return matches
+        self.roots = {(h["name"], h["path"]): (h["start"], h["end"]) for h in hits}
         self.pending = "\n\n".join(map(source_text, hits))
         self.finish = True
         # The citation ledger sees only the exact definitions and source shown.
