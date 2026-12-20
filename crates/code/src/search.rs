@@ -23,7 +23,7 @@ mod related;
 mod routing;
 mod source;
 mod substring;
-use super::{CodeIndex, digest, read};
+use super::{CodeIndex, digest, read, tree::visibility::Visibility};
 use anyhow::{Result, ensure};
 pub use dispatch::Dispatch;
 use expand::Intent;
@@ -107,6 +107,22 @@ pub struct Results {
     pub(super) scored_symbols: Vec<i64>,
     #[serde(skip)]
     pub(super) ranked_symbols: Vec<i64>,
+}
+
+#[cfg(feature = "lexical-bench")]
+impl Results {
+    /// Include both internal rank sequences, which are skipped by JSON output.
+    pub fn benchmark_digest(&self) -> Result<String> {
+        let data = serde_json::to_vec(&(self, &self.scored_symbols, &self.ranked_symbols))?;
+        Ok(blake3::hash(&data).to_hex().to_string())
+    }
+}
+#[cfg(feature = "lexical-bench")]
+impl CodeIndex<'_> {
+    pub fn with_benchmark_ranks(mut self) -> Self {
+        self.trace_ranks = true;
+        self
+    }
 }
 
 // Normalize only conventional type-qualified names. A path, extension or
@@ -774,9 +790,12 @@ impl CodeIndex<'_> {
                 .db
                 .query_row("PRAGMA main.mmap_size=536870912", [], |_| Ok(()));
         }
+        // MCP requests semantic search even on lexical-only indexes. Only
+        // automatic vector routing may visit modules across the whole tree.
+        let automatic = semantic && self.automatic()?;
         // Git visibility and lexical scoring are independent. The database
         // stays on this thread. Do not open a source file or follow an alias
-        // until Git has supplied a fresh allowlist for this request.
+        // until the current tracked set and Git ignore rules allow its path.
         let mut scores = Scores::new();
         let project = self.project;
         let (paths, q, precise) = std::thread::scope(|scope| -> Result<_> {
@@ -784,7 +803,7 @@ impl CodeIndex<'_> {
                 .name("memora-code-visibility".into())
                 .spawn_scoped(scope, move || {
                     let mut timer = crate::IndexTimer::start();
-                    let paths = visible(project)?;
+                    let paths = Visibility::search(Path::new(project), automatic)?;
                     timer.lap("search.visible", paths.len());
                     Ok::<_, anyhow::Error>(paths)
                 });
@@ -836,12 +855,13 @@ impl CodeIndex<'_> {
                 Ok(worker) => worker
                     .join()
                     .map_err(|_| anyhow::anyhow!("Git visibility check stopped"))??,
-                Err(_) => visible(project)?,
+                Err(_) => Visibility::search(Path::new(project), automatic)?,
             };
             timer.lap("search.visibility_wait", paths.len());
             Ok((paths, q, precise))
         })?;
-        let mut verified = Verified::new(paths);
+        let mut verified = Verified::from_visibility(paths);
+        timer.lap("search.allowlist", verified.allowed.len());
         if let Some(first) = original {
             // A ticket crosses HTTP requests. Re-read the original evidence
             // against this request's fresh Git allowlist, including neighbors.
@@ -900,7 +920,6 @@ impl CodeIndex<'_> {
         } else {
             Goal::default()
         };
-        let automatic = semantic && self.automatic()?;
         #[cfg(feature = "local-model")]
         let (vector, confidence, offline) = if semantic {
             match self.semantic(task, &goal, &mut scores, automatic, pending) {
@@ -934,7 +953,7 @@ impl CodeIndex<'_> {
             && !self.modules
             && let Some(q) = vector.as_ref()
         {
-            self.diversify_by_module(q, &mut dense, &verified)?;
+            self.diversify_by_module(q, &mut dense, &mut verified)?;
         }
         let ranks = dense
             .into_iter()
@@ -954,6 +973,7 @@ impl CodeIndex<'_> {
         }
         timer.lap("search.routing", ranks.len());
         self.fuse(task, &mut scores, &ranks, precise, confidence)?;
+        timer.lap("search.merge", scores.len());
         let prose = (!literal::identifier(task) || task.chars().any(han))
             && hints.is_empty()
             && !scores.values().any(|c| c.exact);
@@ -970,6 +990,7 @@ impl CodeIndex<'_> {
         } else {
             vec![]
         };
+        timer.lap("search.dispatch", scores.len());
         let mut ranked = scores
             .iter()
             .map(|(&id, c)| (c.score + c.link_score.max(c.route_score), id))
@@ -980,6 +1001,7 @@ impl CodeIndex<'_> {
         } else {
             Vec::new()
         };
+        timer.lap("search.sort", ranked.len());
         let mut preferred = None;
         let mut behavior = None;
         if self.expand {
@@ -1061,6 +1083,7 @@ impl CodeIndex<'_> {
                 recall::reserve_files(&mut ranked, &scores, limit);
             }
         }
+        timer.lap("search.shortlist", ranked.len());
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
             FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=? AND s.id=?",
@@ -1256,6 +1279,7 @@ impl CodeIndex<'_> {
             hits.insert(0, hit);
             hits.truncate(limit);
         }
+        timer.lap("search.documents", hits.len());
         let mut stale = verified
             .checked
             .iter()
@@ -1315,14 +1339,17 @@ fn visible_sources(project: &str, manifests: bool) -> Result<Vec<String>> {
 }
 
 struct Verified {
-    allowed: std::collections::HashSet<String>,
+    allowed: Visibility,
     checked: HashMap<String, Option<String>>,
 }
 
 impl Verified {
     fn new(paths: Vec<String>) -> Self {
+        Self::from_visibility(Visibility::checked(paths))
+    }
+    fn from_visibility(allowed: Visibility) -> Self {
         Self {
-            allowed: paths.into_iter().collect(),
+            allowed,
             checked: HashMap::new(),
         }
     }
@@ -1331,7 +1358,7 @@ impl Verified {
 // Check the working tree once per file. Stale rows must not supply coordinates,
 // previews or incoming calls. The index itself is refreshed explicitly.
 fn verify(cache: &mut Verified, root: &Path, path: &str, hash: String) -> Result<bool> {
-    if !cache.allowed.contains(path) {
+    if !cache.allowed.contains(path)? {
         return Ok(false);
     }
     if let Some(src) = cache.checked.get(path) {
@@ -1346,10 +1373,12 @@ fn verified_source(
     path: &str,
     hash: String,
 ) -> Result<Option<String>> {
-    if !cache.allowed.contains(path) {
+    if !cache.allowed.contains(path)? {
         return Ok(None);
     }
+    let mut timer = crate::IndexTimer::start();
     let src = read(root, path)?.filter(|s| digest(s) == hash);
+    timer.lap("verify.read", 1);
     cache
         .checked
         .insert(path.into(), src.as_ref().map(|_| hash));

@@ -290,11 +290,14 @@ impl CodeIndex<'_> {
             if !verify(verified, Path::new(self.project), &path, hash)? {
                 continue;
             }
+            let mut timer = crate::IndexTimer::start();
             self.expand_importers(id, &path, score, scores, verified)?;
+            timer.lap("expand.importers", 1);
             if test && intent == Intent::Implementation {
                 continue;
             }
             let links = self.neighbors(id, verified, scores, intent)?;
+            timer.lap("expand.neighbors", links.len());
             let seed = &scores[&id];
             let strength = if seed.exact || seed.identifier.is_some() {
                 0.65

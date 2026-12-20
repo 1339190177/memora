@@ -1,6 +1,8 @@
 # Pero 上的 Tantivy Block-Max WAND 与 SQLite FTS5
 
-[最新实验 · 精确 Block-Max WAND 与 Block-Max MAXSCORE](PRUNING.md)沿用整行 BM25，包含同布局全扫、不同 K、两套题的逐项核对和内存成本。
+[完整搜索耗时分解与优化](PIPELINE.md)记录 Git 可见性、SQLite 延迟回表、融合和图扩展的开销，并核对 112 题的完整返回内容与名次。
+
+[块剪枝实验 · 精确 Block-Max WAND 与 Block-Max MAXSCORE](PRUNING.md)沿用整行 BM25，包含同布局全扫、不同 K、两套题的逐项核对和内存成本。
 
 > 后续[分词与整行评分对齐实验](ALIGNMENT.md)已恢复前五命中。下文保留 b308141 原生 WAND 实验，包含当时的建议和存储对照。要复跑下文的三组检索和四组存储，请使用该提交。当前代码默认跑六组检索，旧数据仍可用当前 report.py 读取。
 

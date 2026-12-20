@@ -135,18 +135,15 @@ impl CodeIndex<'_> {
             return Ok(None);
         }
         let source = super::source::SourcePreference::new(task);
-        let paths = verified
-            .allowed
-            .iter()
-            .filter(|p| {
+        let paths = verified.allowed.matching(
+            |p| {
                 p.strip_suffix(".py")
                     .and_then(|s| s.rsplit(['/', '_']).next())
                     .is_some_and(|s| matches!(s, "config" | "settings" | "defaults"))
                     && source.weight(p) == 1.
-            })
-            .take(9)
-            .cloned()
-            .collect::<Vec<_>>();
+            },
+            9,
+        )?;
         if paths.len() > 8 {
             return Ok(None);
         }

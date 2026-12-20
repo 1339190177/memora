@@ -33,7 +33,7 @@ impl CodeIndex<'_> {
         &self,
         query: &memora_model::Unit,
         dense: &mut Vec<(i64, f32)>,
-        visible: &super::Verified,
+        visible: &mut super::Verified,
     ) -> Result<()> {
         if dense.len() < 2 {
             return Ok(());
@@ -63,7 +63,7 @@ impl CodeIndex<'_> {
         let mut rows = stmt.query(params![serde_json::to_string(&files)?, self.project])?;
         let mut prior = HashMap::<i64, f32>::new();
         while let Some(row) = rows.next()? {
-            if visible.allowed.contains(row.get_ref(2)?.as_str()?)
+            if visible.allowed.contains(row.get_ref(2)?.as_str()?)?
                 && let Some(sim) = query.similarity(row.get_ref(1)?.as_blob()?)
             {
                 prior.insert(row.get(0)?, sim);
