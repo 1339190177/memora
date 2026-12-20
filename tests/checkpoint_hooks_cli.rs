@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 fn memora_bin() -> Option<PathBuf> {
     option_env!("CARGO_BIN_EXE_memora").map(PathBuf::from)
@@ -58,11 +59,14 @@ fn run_memora_stdout(bin: &Path, dir: &Path, db: &Path, args: &[&str]) -> String
 }
 
 fn write_editor(path: &Path, body: &str) {
-    fs::write(
+    write_script(
         path,
-        format!("#!/bin/sh\ncat > \"$1\" <<'EOF'\n{body}\nEOF\n"),
-    )
-    .unwrap();
+        &format!("#!/bin/sh\ncat > \"$1\" <<'EOF'\n{body}\nEOF\n"),
+    );
+}
+
+fn write_script(path: &Path, script: &str) {
+    fs::write(path, script).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -70,6 +74,214 @@ fn write_editor(path: &Path, body: &str) {
         permissions.set_mode(0o755);
         fs::set_permissions(path, permissions).unwrap();
     }
+}
+
+fn add_bare_remote(repo: &Path, name: &str) -> tempfile::TempDir {
+    let remote = tempfile::tempdir().unwrap();
+    git_ok(remote.path(), &["init", "-q", "--bare"]);
+    git_ok(
+        repo,
+        &["remote", "add", name, remote.path().to_str().unwrap()],
+    );
+    remote
+}
+
+fn git_text(repo: &Path, args: &[&str]) -> String {
+    let output = git(repo, args);
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn linked_checkpoint(bin: &Path, repo: &Path, db: &Path, sha: &str, confirm: bool) -> String {
+    let created = run_memora_stdout(
+        bin,
+        repo,
+        db,
+        &[
+            "checkpoint",
+            "create",
+            "Review retry behavior",
+            "--commit",
+            sha,
+        ],
+    );
+    let created: serde_json::Value = serde_json::from_str(&created).unwrap();
+    let id = created["id"].as_str().unwrap();
+    if confirm {
+        run_memora(bin, repo, db, &["checkpoint", "review", id, "--approve"]);
+    }
+    format!("refs/memora/checkpoints/v1/{id}")
+}
+
+fn wait_for_checkpoint_ref(remote: &Path, repo: &Path, reference: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let output = git(remote, &["rev-parse", "--verify", reference]);
+        if output.status.success() {
+            return String::from_utf8(output.stdout).unwrap().trim().to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "checkpoint {reference} was not published: {}",
+            fs::read_to_string(repo.join(".git/hooks/memora-checkpoint-push.log"))
+                .unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn git_push_publishes_confirmed_ancestors_once_to_the_enabled_remote() {
+    let Some(bin) = memora_bin() else {
+        return;
+    };
+    let repo = tempfile::tempdir().unwrap();
+    let repo = repo.path();
+    init_repo(repo);
+    let remote = add_bare_remote(repo, "origin");
+    let other = add_bare_remote(repo, "other");
+    let db = repo.join("center.sqlite3");
+    let base = git_text(repo, &["rev-parse", "HEAD"]);
+    let confirmed = linked_checkpoint(&bin, repo, &db, &base, true);
+    let proposed = linked_checkpoint(&bin, repo, &db, &base, false);
+    git_ok(repo, &["switch", "-qc", "side"]);
+    git_ok(repo, &["commit", "-q", "--allow-empty", "-m", "side"]);
+    let side = git_text(repo, &["rev-parse", "HEAD"]);
+    let unrelated = linked_checkpoint(&bin, repo, &db, &side, true);
+    git_ok(repo, &["switch", "-q", "main"]);
+    git_ok(repo, &["commit", "-q", "--allow-empty", "-m", "main"]);
+    let tip = git_text(repo, &["rev-parse", "HEAD"]);
+    git_ok(repo, &["switch", "-qc", "next"]);
+    git_ok(repo, &["commit", "-q", "--allow-empty", "-m", "next"]);
+    git_ok(repo, &["switch", "-q", "main"]);
+
+    let hook = repo.join(".git/hooks/pre-push");
+    let original = "#!/bin/sh\ncat > .git/pre-push-refs\n";
+    write_script(&hook, original);
+    run_memora(
+        &bin,
+        repo,
+        &db,
+        &[
+            "checkpoint",
+            "hook",
+            "install",
+            "--publish-remote",
+            "origin",
+        ],
+    );
+    git_ok(repo, &["push", "-q", "other", "main"]);
+    git_ok(repo, &["push", "-q", "origin", "main", "main:topic"]);
+    let revision = wait_for_checkpoint_ref(remote.path(), repo, &confirmed);
+    let mut input = fs::read_to_string(repo.join(".git/pre-push-refs"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    input.sort();
+    let zero = "0".repeat(tip.len());
+    assert_eq!(
+        input,
+        [
+            format!("refs/heads/main {tip} refs/heads/main {zero}"),
+            format!("refs/heads/main {tip} refs/heads/topic {zero}"),
+        ]
+    );
+    assert_eq!(
+        git_text(
+            remote.path(),
+            &["for-each-ref", "--format=%(refname)", "refs/memora"]
+        ),
+        confirmed
+    );
+    for reference in [&proposed, &unrelated] {
+        assert!(
+            !git(remote.path(), &["rev-parse", "--verify", reference])
+                .status
+                .success()
+        );
+    }
+    assert!(
+        git_text(
+            other.path(),
+            &["for-each-ref", "--format=%(refname)", "refs/memora"]
+        )
+        .is_empty()
+    );
+    git_ok(repo, &["push", "-q", "origin", "next:main"]);
+    let id = confirmed.rsplit('/').next().unwrap();
+    let manual = run_memora_stdout(
+        &bin,
+        repo,
+        &db,
+        &["checkpoint", "push", id, "--remote", "origin"],
+    );
+    let manual: serde_json::Value = serde_json::from_str(&manual).unwrap();
+    assert_eq!(manual["revision"], revision);
+    assert_eq!(manual["published"], false);
+    run_memora(&bin, repo, &db, &["checkpoint", "hook", "uninstall"]);
+    assert_eq!(fs::read_to_string(hook).unwrap(), original);
+}
+
+#[test]
+fn git_dry_run_and_rejected_pushes_leave_checkpoints_local() {
+    let Some(bin) = memora_bin() else {
+        return;
+    };
+    let repo = tempfile::tempdir().unwrap();
+    let repo = repo.path();
+    init_repo(repo);
+    let remote = add_bare_remote(repo, "origin");
+    let db = repo.join("center.sqlite3");
+    let tip = git_text(repo, &["rev-parse", "HEAD"]);
+    linked_checkpoint(&bin, repo, &db, &tip, true);
+
+    let hook = repo.join(".git/hooks/pre-push");
+    write_script(
+        &hook,
+        "#!/bin/sh\ncat > .git/pre-push-refs\ntest ! -f .git/reject-push\n",
+    );
+    run_memora(
+        &bin,
+        repo,
+        &db,
+        &[
+            "checkpoint",
+            "hook",
+            "install",
+            "--publish-remote",
+            "origin",
+        ],
+    );
+    git_ok(repo, &["push", "--dry-run", "origin", "main:preview"]);
+    assert!(
+        fs::read_to_string(repo.join(".git/pre-push-refs"))
+            .unwrap()
+            .contains("refs/heads/preview")
+    );
+    let reject = repo.join(".git/reject-push");
+    fs::write(&reject, "").unwrap();
+    assert!(
+        !git(repo, &["push", "origin", "main:client-rejected"])
+            .status
+            .success()
+    );
+    fs::remove_file(reject).unwrap();
+
+    let update = remote.path().join("hooks/update");
+    write_script(
+        &update,
+        "#!/bin/sh\ntest \"$1\" != refs/heads/server-rejected\n",
+    );
+    assert!(
+        !git(repo, &["push", "origin", "main:server-rejected"])
+            .status
+            .success()
+    );
+
+    // Give the detached workers multiple opportunities to observe the rejected refs.
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert!(git_text(remote.path(), &["for-each-ref", "--format=%(refname)"]).is_empty());
 }
 
 #[test]

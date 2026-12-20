@@ -530,6 +530,109 @@ impl<'a> CheckpointStore<'a> {
             .optional()?)
     }
 
+    pub(crate) fn publishable_commit_links(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.checkpoint_id,c.commit_sha FROM work_checkpoint_commit c
+             JOIN work_checkpoint w ON w.id=c.checkpoint_id AND w.project=c.project
+             LEFT JOIN work_checkpoint_publication p ON p.checkpoint_id=w.id
+             WHERE c.project=? AND c.review_status='confirmed' AND w.review_status='confirmed'
+               AND w.source!='entire_import' AND p.checkpoint_id IS NULL
+             ORDER BY c.checkpoint_id,c.commit_sha",
+        )?;
+        let rows = stmt.query_map([self.project], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub(crate) fn published_checkpoint(&self, id: &str) -> Result<Option<(String, String)>> {
+        Ok(self.db.query_row(
+            "SELECT checkpoint_id, revision FROM work_checkpoint_publication WHERE project=? AND published_id=?",
+            params![self.project, id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?)
+    }
+
+    pub(crate) fn is_imported_checkpoint(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare(
+                "SELECT 1 FROM work_checkpoint_publication WHERE project=? AND checkpoint_id=?",
+            )?
+            .exists(params![self.project, id])?)
+    }
+
+    pub(crate) fn import_published(
+        &self,
+        publication: crate::checkpoint_sync::Publication<'_>,
+        mut draft: CheckpointDraft,
+        actor: &str,
+        now: i64,
+    ) -> Result<String> {
+        normalize_draft(&mut draft)?;
+        validate::text(actor, "actor", 256, true)?;
+        let current = rusqlite::Transaction::new_unchecked(
+            self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let previous = self.published_checkpoint(publication.id)?;
+        ensure!(
+            previous.as_ref().map(|(_, revision)| revision.as_str()) == publication.previous,
+            "checkpoint import changed concurrently; retry the pull"
+        );
+        let local_id = if let Some((id, _)) = previous {
+            let existing = self
+                .load_checkpoint(&id)?
+                .context("imported checkpoint is missing")?;
+            ensure!(
+                existing.review_status != "rejected",
+                "rejected checkpoints cannot be updated"
+            );
+            let changed = insert_children(&current, self.project, &id, &draft, now)?
+                || existing.intent != draft.intent
+                || existing.branch != draft.branch;
+            current.execute(
+                "UPDATE work_checkpoint SET intent=?,branch=?,review_status=?,updated_at=? WHERE project=? AND id=?",
+                params![draft.intent, draft.branch, if changed { "proposed" } else { &existing.review_status }, now, self.project, id],
+            )?;
+            id
+        } else {
+            ensure!(
+                self.load_checkpoint(publication.id)?.is_none(),
+                "a local checkpoint already uses this published identifier"
+            );
+            let taken = current
+                .prepare("SELECT 1 FROM work_checkpoint WHERE id=?")?
+                .exists([publication.id])?;
+            let id = if taken {
+                self.new_id("wc_")?
+            } else {
+                publication.id.to_owned()
+            };
+            current.execute(
+                "INSERT INTO work_checkpoint(id,project,intent,branch,created_at,updated_at,source,external_id)
+                 VALUES(?,?,?,?,?,?,'native',?)",
+                params![id, self.project, draft.intent, draft.branch, now, now, publication.id],
+            )?;
+            insert_children(&current, self.project, &id, &draft, now)?;
+            id
+        };
+        current.execute(
+            "INSERT INTO work_checkpoint_publication(project,published_id,checkpoint_id,revision) VALUES(?,?,?,?)
+             ON CONFLICT(project,published_id) DO UPDATE SET revision=excluded.revision",
+            params![self.project, publication.id, local_id, publication.revision],
+        )?;
+        append_audit(
+            &current,
+            self.project,
+            &local_id,
+            actor,
+            "pulled_checkpoint",
+            json!({"published_id":publication.id,"revision":publication.revision}),
+            now,
+        )?;
+        current.commit()?;
+        Ok(local_id)
+    }
+
     pub fn link_commit(
         &self,
         checkpoint_id: &str,
@@ -916,19 +1019,39 @@ pub fn import_entire(
     actor: &str,
     now: i64,
 ) -> Result<EntireImportReport> {
-    let mut report = EntireImportReport::default();
     if !git::is_work_tree(repo) {
-        return Ok(report);
+        return Ok(EntireImportReport::default());
     }
+    import_entire_from(store, repo, repo, actor, now)
+}
+
+pub fn import_entire_remote(
+    store: &CheckpointStore<'_>,
+    repo: &Path,
+    remote: &str,
+    actor: &str,
+    now: i64,
+) -> Result<EntireImportReport> {
+    let fetched = git::fetch_entire_checkpoint_refs(repo, remote)?;
+    import_entire_from(store, fetched.path(), repo, actor, now)
+}
+
+fn import_entire_from(
+    store: &CheckpointStore<'_>,
+    checkpoint_repo: &Path,
+    project_repo: &Path,
+    actor: &str,
+    now: i64,
+) -> Result<EntireImportReport> {
     let mut refs = Vec::new();
-    if rev_exists(repo, "entire/checkpoints/v1") {
+    if rev_exists(checkpoint_repo, "entire/checkpoints/v1") {
         refs.push("entire/checkpoints/v1".to_string());
     }
-    if rev_exists(repo, "refs/heads/entire/checkpoints/v1") {
+    if rev_exists(checkpoint_repo, "refs/heads/entire/checkpoints/v1") {
         refs.push("refs/heads/entire/checkpoints/v1".to_string());
     }
     let listed = git_stdout(
-        repo,
+        checkpoint_repo,
         &[
             "for-each-ref",
             "--format=%(refname)",
@@ -944,11 +1067,14 @@ pub fn import_entire(
     }
     refs.sort();
     refs.dedup();
-    report.refs = refs.clone();
+    let mut report = EntireImportReport {
+        refs: refs.clone(),
+        ..EntireImportReport::default()
+    };
     for reference in refs {
-        import_entire_ref(store, repo, &reference, actor, now, &mut report)?;
+        import_entire_ref(store, checkpoint_repo, &reference, actor, now, &mut report)?;
     }
-    link_entire_trailers(store, repo, now)?;
+    link_entire_trailers(store, project_repo, now)?;
     Ok(report)
 }
 

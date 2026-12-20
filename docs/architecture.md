@@ -84,9 +84,9 @@ flowchart TD
 | L1 | [memora-handoff](../crates/handoff/src/lib.rs) | Handoff 领域与持久化：WorkItem、SessionRef、ContextPack、审计事件、原生 work checkpoint 图，以及 session handoff 传输、envelope、工作区新鲜度与 Continue On 落地 | `HandoffStore`、`WorkStore`、`CheckpointStore`、`land_workspace` |
 | L1 | [memora-session](../crates/session/src/lib.rs) | 通用 `memora.session/v1` JSONL，以及 Claude Code、Codex、Cursor、Pi、Omnigent、Orca 的导入导出与脱敏 | `convert_path`、`export_session` |
 | L2 | [memora-harness](../crates/harness/src/lib.rs) | ACP 进程传输、外部 Agent 发现与启动配置、对话会话编排、ChatDock 形态转换。不依赖 `memora-runtime` 或 `memora-code` | `discover`、`Chat`、`ChatDock` |
-| L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；`workbench` 特性下的 sync、indexing、模型进程、connect 与命令分发。ACP 会话经 `memora-harness` | `MemoraService`、`Workbench` |
+| L2 | [memora-runtime](../crates/runtime/src/lib.rs) | 项目绑定的 `MemoraService`；跨域图投影与有界遍历；`workbench` 特性下的 sync、indexing、模型进程、connect 与命令分发。ACP 会话经 `memora-harness` | `MemoraService`、`Workbench` |
 | L3 | [CLI](../src/main.rs) | clap 命令行，打开 `MemoraService` | `memora` 可执行文件 |
-| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、`session.convert` / `session.continue`、`checkpoint.list` / `checkpoint.show` / `checkpoint.correlate` / `checkpoint.for_commit` / `checkpoint.for_pr` / `checkpoint.record` / `checkpoint.export`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
+| L3 | [MCP](../src/mcp.rs) | stdio 工具与 schema，内部持有 `MemoraService` | `memory.*`、`knowledge.build` / `knowledge.query` / `knowledge.inspect` / `knowledge.expand` / `knowledge.recall`、`session_handoff.*`、`handoff.*`、`session.convert` / `session.continue`、`checkpoint.list` / `checkpoint.show` / `checkpoint.correlate` / `checkpoint.for_commit` / `checkpoint.for_pr` / `checkpoint.for_symbol` / `checkpoint.record` / `checkpoint.export`、`graph.backfill` / `graph.traverse` / `graph.anchored`、`memory.anchored`、可选 `code.search` 与 `code.def` / `code.explain` / `code.neighbors` / `code.impact` / `code.commit` / `code.diff` / `code.snapshot` / `code.symbols` / `code.edges` / `code.health` / `code.capabilities` |
 | L3 | [Web](../src/web.rs) | 回环 HTTP、会话鉴权与静态资源，命令交给 runtime `Workbench` | `GET /`、`POST /api` |
 | L3 | [desktop](../desktop) | 独立 workspace 的 GPUI 宿主，进程内调用 `MemoraService` 与 `WorkbenchHandle` | `desktop/src/studio/client.rs` |
 
@@ -98,6 +98,10 @@ flowchart TD
 - L2 `memora-runtime` 依赖 L1、L0，并在 `workbench` 特性下可选依赖 `memora-harness`。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP、`memora-harness` 与模型进程泄漏进 `--no-default-features`、`mcp` 或 `cli` 构建。L1 crate 不得依赖 `memora-harness`。
 - L3 只做协议适配。CLI / MCP / Desktop 打开 `MemoraService`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
 - `desktop/` 与 `experiment/liquid-glass/` 留在根 workspace 的 `exclude` 列表中，单独构建。
+
+### 跨域图与精确链接
+
+`memora-runtime` 在 SQLite 中维护 `graph_node` / `graph_edge`。节点种类包括 `code_symbol`、`file`、`doc`、`knowledge_node`、`memory`、`decision`、`session`、`checkpoint`、`commit` 和 `pr`。边携带 `exact` / `extracted` / `inferred` 来源。打开项目时应用幂等 schema。`memory_locus`、`work_checkpoint*`、`knowledge_node` / `knowledge_relation` 与 `FILE_CHANGES_WITH` 共变文件会投影为跨域边；领域写入后同步，也可通过 `memora graph backfill` 或 MCP `graph.backfill` 重建。遍历默认 2 跳、最多 3 跳，按节点种类和边种类过滤，并返回显式路径。`code history` 优先使用 `stable_id`、检查点、位点和跨域边；只有没有精确链接时才回退到关键词与 ±1 天时间窗，并用 `exact` / `heuristic` 标记。召回在请求给出文件或符号时提升位点命中的记忆。
 
 ### 原生 Checkpoint 与 Episode 关联
 

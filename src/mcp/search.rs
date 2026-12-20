@@ -13,6 +13,7 @@ pub(super) struct Index {
     names: Vec<String>,
     postings: HashMap<String, Vec<Posting>>,
     phrases: Vec<String>,
+    hybrid: Option<super::hybrid::Hybrid>,
 }
 
 pub(super) const SHORTLIST: usize = 3;
@@ -21,6 +22,38 @@ pub(super) const PREFIX_PAGE: usize = 8;
 pub(super) struct Matches<'a> {
     pub names: Vec<&'a str>,
     pub page_size: usize,
+}
+
+// Adaptive signals may reorder lookups, never promote a write or transfer.
+// This is a ranking constraint only. Delegation uses the separate grant list.
+pub(super) fn rankable_read(name: &str) -> bool {
+    matches!(
+        name.split_once('.').map(|p| p.1),
+        Some(
+            "list"
+                | "search"
+                | "recall"
+                | "query"
+                | "get"
+                | "show"
+                | "explain"
+                | "inspect"
+                | "expand"
+                | "def"
+                | "neighbors"
+                | "impact"
+                | "history"
+                | "for_commit"
+                | "for_pr"
+                | "verify"
+                | "read"
+                | "context"
+                | "health"
+                | "capabilities"
+                | "diff"
+                | "commit"
+        )
+    )
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -58,6 +91,7 @@ fn family(namespace: &str) -> &'static str {
     match namespace {
         "memory" => "记忆 规则",
         "knowledge" => "domain 领域 知识 图谱",
+        "graph" => "cross-domain 跨域 图谱 遍历 回填",
         "checkpoint" => "检查点",
         "handoff" => "workitem 工作项 工单 交接",
         "session_handoff" => "portable transfer 会话交接 会话移交 移交 交接",
@@ -94,6 +128,7 @@ fn aliases(name: &str) -> &'static str {
         "memory.store" => "create save 新增 保存 提议 记住",
         "memory.update" => "edit revise 修改 更新 正文 保留",
         "memory.supersede" => "replace 替换 取代 替代 作废",
+        "memory.anchored" => "locus reverse lookup 位点 锚定 反向",
         "knowledge.build" => "构建 提取 建图",
         "knowledge.query" => "search pending candidate concept 查询 节点 候选 待审",
         "knowledge.inspect" => "provenance 来源 审核 溯源 详情",
@@ -103,6 +138,10 @@ fn aliases(name: &str) -> &'static str {
         "checkpoint.show" => "查看 详情",
         "checkpoint.for_commit" => "sha hash 提交 哈希 关联",
         "checkpoint.for_pr" => "pull request 拉取请求 合并请求 关联",
+        "checkpoint.for_symbol" => "symbol stable_id 符号 关联",
+        "graph.backfill" => "rebuild project sync 重建 投影 回填",
+        "graph.traverse" => "walk hop neighbors 遍历 多跳 邻居",
+        "graph.anchored" => "locus reverse lookup 位点 锚定 反向",
         "checkpoint.record" => "create 记录 新建",
         "checkpoint.correlate" => "correlation 匹配 关联",
         "checkpoint.export" => "packet 导出 证据包",
@@ -151,7 +190,10 @@ struct Intent<'a> {
 impl<'a> Intent<'a> {
     fn parse(query: &'a str, phrases: &'a [String]) -> Self {
         let mut terms: BTreeSet<_> = query
-            .split(|c: char| !c.is_ascii())
+            // Treat snake_case identifiers as arguments. Splitting parse_index
+            // into action words would boost code.health on symbol queries.
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|term| !term.contains('_') || *term == "session_handoff")
             .flat_map(words)
             .collect();
         if !query.is_ascii() {
@@ -222,29 +264,18 @@ impl<'a> Intent<'a> {
             // "Create a checkpoint for PR 7" is a local operation. "Open PR"
             // can also be an adjective in "find checkpoints for open PRs".
             let local = self.any(&["checkpoint", "检查点"]);
-            let mutation = words(action).any(|w| matches!(w, "merge" | "close"))
-                || action.replace("合并请求", "").contains("合并");
-            let create = words(action).any(|w| matches!(w, "open" | "create"))
+            let mutation =
+                self.any(&["merge", "close"]) || action.replace("合并请求", "").contains("合并");
+            let create = self.any(&["open", "create"])
                 || ["创建", "新建", "发起"].iter().any(|w| action.contains(w));
             if mutation || (create && !local) {
                 return true;
             }
         }
-        words(action).any(|w| {
-            matches!(
-                w,
-                "approve"
-                    | "revoke"
-                    | "delete"
-                    | "erase"
-                    | "remove"
-                    | "scan"
-                    | "push"
-                    | "deploy"
-                    | "rename"
-                    | "send"
-            )
-        }) || (!action.contains("已批准") && action.contains("批准"))
+        self.any(&[
+            "approve", "revoke", "delete", "erase", "remove", "scan", "push", "deploy", "rename",
+            "send",
+        ]) || (!action.contains("已批准") && action.contains("批准"))
             || [
                 "删除",
                 "清空",
@@ -325,6 +356,15 @@ impl Index {
             names,
             postings,
             phrases,
+            hybrid: None,
+        }
+    }
+
+    pub fn hybrid(tools: Vec<Tool>, port: u16) -> Self {
+        let hybrid = super::hybrid::Hybrid::new(port, &tools);
+        Self {
+            hybrid: Some(hybrid),
+            ..Self::new(tools)
         }
     }
 
@@ -482,6 +522,45 @@ impl Index {
         if let Some(&(_, (hits, best))) = ranked.first() {
             ranked.retain(|(_, (count, score))| (hits == 0 || *count > 0) && *score >= best * 0.4);
         }
+        // For paginated results only reorder the first page. A timeout on a
+        // later page must never change membership across an offset.
+        if !browse
+            && ranked.iter().take(SHORTLIST).all(|(n, _)| rankable_read(n))
+            && !matches!(ranked.as_slice(), [(_, (1.., _))])
+            && (!ranked.is_empty()
+                || scope.is_some_and(|s| self.names.iter().any(|n| n.starts_with(s))))
+            && let Some(hybrid) = &self.hybrid
+            && let Some(dense) = tokio::task::block_in_place(|| hybrid.scores(step))
+        {
+            let (hits, best) = ranked.first().map(|r| r.1).unwrap_or_default();
+            // Without an operation match a confident in-scope vector can recover
+            // a synonym missed by the sparse index. Never widen an unscoped query.
+            let paged = ranked.len() > SHORTLIST;
+            if !paged
+                && hits == 0
+                && let Some(scope) = scope
+            {
+                for name in &self.names {
+                    if name.starts_with(scope)
+                        && rankable_read(name)
+                        && dense[name.as_str()] >= 0.65
+                        && !ranked.iter().any(|(n, _)| *n == name)
+                    {
+                        ranked.push((name, (0, 0.)));
+                    }
+                }
+            }
+            let end = if paged { SHORTLIST } else { ranked.len() };
+            for (name, (_, score)) in &mut ranked[..end] {
+                let lexical = *score / best.max(f64::EPSILON);
+                let cosine = dense[name.as_str()].max(0.);
+                *score = 0.45 * lexical + 0.55 * cosine;
+            }
+            ranked[..end].sort_by(|(_, (ha, a)), (_, (hb, b))| hb.cmp(ha).then(b.total_cmp(a)));
+            if !paged {
+                ranked.truncate(SHORTLIST);
+            }
+        }
         if browse {
             ranked.sort_by_key(|(name, _)| match name.split_once('.').map(|p| p.1) {
                 Some("get" | "show" | "recall" | "search" | "query") => 0,
@@ -534,6 +613,24 @@ mod tests {
             restricted.search("列出已批准的记忆").names[0],
             "memory.list"
         );
+    }
+
+    #[test]
+    fn symbol_names_do_not_override_the_requested_operation() {
+        let enabled = index(true);
+        for (query, expected) in [
+            ("解释函数 parse_index。", "code.explain"),
+            ("查看函数 parse_index 的语义变更历史。", "code.history"),
+            ("Explain function `delete_memory`", "code.explain"),
+            ("code index coverage", "code.health"),
+            ("session_handoff.get", "session_handoff.get"),
+        ] {
+            assert_eq!(
+                enabled.search(query).names.first().copied(),
+                Some(expected),
+                "{query}"
+            );
+        }
     }
 
     #[test]

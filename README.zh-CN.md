@@ -152,13 +152,25 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 ## MCP 与库接入
 
-每次连接首轮列出三个常用工具和 `tool.search`。默认是 `memory.search`、`memory.recall`、`memory.store`，启用 `--code` 后换成 `code.search`、`code.context`、`code.read`。
+每次连接首轮默认列出三个常用工具和 `tool.search`。默认是 `memory.search`、`memory.recall`、`memory.store`，启用 `--code` 后换成 `code.search`、`code.context`、`code.read`。
 
 向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或中英文关键词。命名空间前缀每页最多返回八份定义。自然语言每页最多返回三份定义，例如“给工作项交接续租”。可按 `more_names` 提示的全名再次检索，加载对应定义。用 `next_offset` 作为下次的 `offset` 翻页。默认情况下，发现过的工具在当前连接内保持可见。可见工具集合变化时，服务端发送 `notifications/tools/list_changed`。
 
-长会话可用 `memora mcp --tool-window 8`，让 `tools/list` 只展示 4 个常驻工具和最多 8 个额外工具。成功调用过的可见工具会优先保留，随着新工具加入，这种优先级逐渐降低。窗口最小为 8，确保能容纳一整页。移出窗口的工具可以通过精确名称重新发现，已启用的工具仍可直接按名调用。搜索不会开启代码访问。建议在收到通知后能刷新工具列表的客户端使用此选项。
+客户端如果缓存首轮列表，可以用 `memora mcp --code --pin-tool code.def --pin-tool code.impact` 直接展示 6 个工具。固定工具不占发现窗口。重复名称只计一次，未知或未启用的工具会导致启动失败。固定展示只改变可见性。通过 `tool.search` 调用仍需显式授权并在当前连接搜索过该工具。
 
-如果客户端缓存了首轮工具列表，可以启动时逐项授权，例如 `memora --project /path/to/project mcp --code --allow-tool-call code.def`。在同一连接上两次调用 `tool.search`。
+按任务启动连接时，可以用 `memora mcp --code --tool-task "解释函数 parse_index" --compact-tools`。宿主提供 1–256 个 UTF-8 字节的简短提示，避免把敏感信息放进命令行。首轮最多预加载三项，占用发现窗口。委托读取仍需显式搜索。
+
+- 可多次传入 `--tool-group` 固定工具组。支持 `code`（需要 `--code`）、`memory`、`session`（可移交会话）、`graph`（领域知识图谱）。同名单项和组内工具自动去重。
+- `--compact-tools` 去掉重复的 Schema 版本声明，缩短发现说明。没有授权时还会省去委托参数。服务端仍会校验输入和授权。
+- 调用出错时提示可查询的相关工具。部分成功结果通过 `_meta["memora.dev/nextTools"]` 提供后续只读工具名，宿主决定是否展示。推荐不会加载或调用工具。
+- `--tool-feedback` 根据近期调用成败和连续重复搜索调整单页内有歧义的只读候选。计数和最近一次查询摘要只保留在当前连接。
+- 实验性选项 `--tool-embedding-port PORT` 将已启用工具的元数据和符合条件的检索文本（含任务提示）发送到可信的本机 Memora 嵌入服务（Qwen3-Embedding-0.6B-Q8_0，1024 维）。余弦相似度与 BM25 联合排序，出错时回退到 BM25。不会自动启动模型服务。
+
+宿主如果能在模型首轮请求前获取任务，可以在同一连接上先用简短任务描述调用 `tool.search`，再读取 `tools/list`。这样首轮就能看到相关工具，无需长期固定整个工具组。
+
+长会话可用 `memora mcp --tool-window 8`，让 `tools/list` 展示 4 个核心工具、固定工具和最多 8 个新发现的工具。成功调用过的可见工具会优先保留，随着新工具加入，这种优先级逐渐降低。窗口最小为 8，确保能容纳一整页。移出窗口的工具可以通过精确名称重新发现，已启用的工具仍可直接按名调用。搜索不会开启代码访问。建议在收到通知后能刷新工具列表的客户端使用此选项。
+
+如需通过 `tool.search` 代为读取，可以启动时逐项授权，例如 `memora --project /path/to/project mcp --code --allow-tool-call code.def`。在同一连接上两次调用 `tool.search`。
 
 1. 传入 `{"query":"code.def"}`，确认返回的 `callable` 包含 `code.def`。
 2. 传入 `{"call":"code.def","arguments":{"symbol":"OrderFactory"}}`，获取原工具的结果。只要该工具仍在当前连接的列表中，就可以重复调用。工具移出窗口后，需先重新搜索才能使用 `call`。

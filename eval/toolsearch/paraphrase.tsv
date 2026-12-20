@@ -1,0 +1,33 @@
+mode	target	query
+default	memory.explain	这条记忆背后有谁参与过？
+default	memory.verify	项目记忆的证据有没有被篡改？
+default	memory.recall	动手实现之前应该遵循项目里的哪些规约？
+default	memory.search	Which approved memories contain the phrase blue oak?
+default	memory.list	Give me the last five reviewed memories.
+default	memory.update	Fix a typo in the text of an existing memory.
+default	knowledge.inspect	这条领域知识是从哪里提炼出来的？
+default	knowledge.expand	领域知识节点的周围还有什么节点？
+default	knowledge.query	Which domain terms are still awaiting review?
+default	checkpoint.for_commit	Which checkpoint belongs to revision abc123?
+default	checkpoint.for_pr	找出跟 PR 52 挂钩的检查点。
+default	handoff.renew	Keep my current work item reservation alive.
+default	handoff.get	这个工单现在到哪一步了？
+default	session_handoff.resume	把上次别人留给我的会话接着做下去，看看本地改了什么。
+default	session_handoff.get	Look up the portable handoff with key abc.
+default	session.continue	Carry this conversation over to another checkout.
+code	code.explain	What does this function do and who invokes it?
+code	code.def	Where is the function parse_index declared?
+code	code.history	这个函数以前是什么样子的？
+code	code.impact	改动这个函数会牵连到谁？
+code	code.neighbors	Which symbols are one hop away from process_batch in the code graph?
+code	code.read	接着看刚才定位到的那段源码，已有 handle。
+code	code.diff	How do the code graphs at two revisions differ?
+code	code.health	代码索引里还有多少调用没能对上？
+default	-	给我发一封邮件提醒工单到期
+default	-	Archive my calendar appointments.
+default	-	Merge the work item pull request.
+default	-	在源码里把这个类改名。
+code	-	删除这段源码
+code	-	Upload the code to an FTP server.
+code	-	How rainy is it outside?
+code	-	把最新的记忆同步到远端网盘。

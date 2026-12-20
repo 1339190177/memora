@@ -142,13 +142,25 @@ Configure one stdio server per project. Use an absolute project path and give ea
 }
 ```
 
-Each new session lists three core tools plus `tool.search`. The default set is `memory.search`, `memory.recall` and `memory.store`. With `--code` the core set becomes `code.search`, `code.context` and `code.read`.
+By default each new session lists three core tools plus `tool.search`. The default set is `memory.search`, `memory.recall` and `memory.store`. With `--code` the core set becomes `code.search`, `code.context` and `code.read`.
 
 Call `tool.search` with `{"query":"handoff."}`, an exact name or English/Chinese keywords. A namespace prefix returns up to eight definitions per page. Natural-language queries return up to three, with optional `more_names` hints. Search a hint by exact name to load its schema. Pass `next_offset` as `offset` for more. By default, discovered tools stay listed for this connection. Changes to the visible set trigger `notifications/tools/list_changed`.
 
-For long sessions, `memora mcp --tool-window 8` keeps the four core tools and up to eight additional tools in `tools/list`. A successful call helps a listed tool stay visible. This preference fades as new tools are discovered. The minimum window is eight so a full page fits. Search an older tool by exact name to list it again. Enabled tools remain directly callable by name. Discovery never enables code access. Use the window with clients that refresh their list on notifications.
+If a client caches its initial list, pin frequently used tools by exact name. For example, `memora mcp --code --pin-tool code.def --pin-tool code.impact` starts with six tools. Pins stay visible outside the discovery window. Duplicate names count once. Unknown or disabled names fail at startup. Pinning only changes visibility. Calling a pinned tool through `tool.search` still requires both an explicit grant and a search on that connection.
 
-For clients that cache the initial list, grant individual reads at startup. For example, run `memora --project /path/to/project mcp --code --allow-tool-call code.def`. Send both requests to `tool.search` on the same connection.
+When the host starts a connection for a specific task, try `memora mcp --code --tool-task "explain function parse_index" --compact-tools`. The host supplies a short hint (1–256 UTF-8 bytes). Keep secrets out of command lines. Up to three results enter the discovery window before the first list. They still require an explicit search for delegated reads.
+
+- Repeat `--tool-group` to pin curated sets. Choose `code` (requires `--code`), `memory`, `session` (portable handoffs), or `graph` (domain knowledge). Groups and individual pins share one permanent list.
+- `--compact-tools` drops the repeated schema dialect declaration and shortens discovery help. With no grants it also hides the delegated inputs. Server validation stays in place.
+- Errors suggest enabled schemas to look up. Selected successful calls include read suggestions in `_meta["memora.dev/nextTools"]`. Clients decide whether to show them. Suggestions never run or load a tool.
+- `--tool-feedback` reorders ambiguous single-page reads using recent call outcomes and consecutive repeated searches. Counters and the last query digest expire with the connection.
+- Experimental `--tool-embedding-port PORT` sends enabled tool metadata and eligible search text, including task hints, to a trusted loopback Memora embedding server (Qwen3-Embedding-0.6B-Q8_0, 1024 dimensions). It blends cosine similarity with BM25, falling back to BM25 on errors. No server is started automatically.
+
+If the host knows the task before the first model request, it can call `tool.search` with a short task query and then fetch `tools/list` on the same connection. This lets the model start with relevant tools without permanently pinning a whole group.
+
+For long sessions, `memora mcp --tool-window 8` keeps the four core tools, any pins and up to eight discovered tools in `tools/list`. A successful call helps a listed tool stay visible. This preference fades as new tools are discovered. The minimum window is eight so a full page fits. Search an older tool by exact name to list it again. Enabled tools remain directly callable by name. Discovery never enables code access. Use the window with clients that refresh their list on notifications.
+
+To delegate a read through `tool.search`, grant it at startup. For example, run `memora --project /path/to/project mcp --code --allow-tool-call code.def`. Send both requests to `tool.search` on the same connection.
 
 1. Send `{"query":"code.def"}` and check that `callable` includes `code.def`.
 2. Send `{"call":"code.def","arguments":{"symbol":"OrderFactory"}}` to get the direct handler's result. Repeat reads while the tool remains listed on this connection. If the window evicts it, search again before using `call`.
@@ -161,6 +173,7 @@ The server does not scan or approve records. The available operations include th
 | --- | --- |
 | `memory.search`, `memory.list` | Read approved memories for the bound project |
 | `memory.recall` | Assemble approved context within a UTF-8 byte budget, with optional code-locus drift hints |
+| `memory.anchored`, `graph.anchored` | List approved memories and decisions anchored to a file path or symbol |
 | `memory.verify` | Check evidence hashes, code loci and store integrity without changing review state |
 | `memory.explain` | Show an approved memory and its contributing agent labels |
 | `memory.store`, `memory.update`, `memory.supersede` | Submit proposals that stay pending until review |
@@ -172,8 +185,9 @@ The server does not scan or approve records. The available operations include th
 | `handoff.*` | Prepare, accept, read and complete WorkItem handoffs with immutable Context Packs. `handoff.context` supports cursor-based UTF-8 paging |
 | `checkpoint.list`, `checkpoint.show` | Read native work checkpoints as an intent → session → change → validation → commit/PR graph |
 | `checkpoint.record`, `checkpoint.correlate` | Record a proposed checkpoint or correlate commits; heuristic links stay proposed until review |
-| `checkpoint.for_commit`, `checkpoint.for_pr` | Open the same graph from a commit SHA or pull request number |
+| `checkpoint.for_commit`, `checkpoint.for_pr`, `checkpoint.for_symbol` | Open the same graph from a commit SHA, pull request number, or symbol |
 | `checkpoint.export` | Export a redacted evidence packet of confirmed checkpoints |
+| `graph.backfill`, `graph.traverse` | Rebuild and walk persisted cross-domain edges from a symbol, file, checkpoint, or other typed node |
 
 ## CLI reference
 
@@ -200,6 +214,9 @@ memora web
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
 | Verify evidence hashes and store integrity | `memora verify` |
 | Show semantic history for a symbol | `memora code history retry_payment` |
+| Rebuild the cross-domain graph | `memora graph backfill` |
+| Walk two hops from a symbol | `memora graph traverse --stable-id <id> --depth 2` |
+| Find memories anchored to a file | `memora anchored --path src/retry.rs` |
 | Preview [domain candidates](crates/knowledge/README.md) from indexed Rust operations | `memora knowledge discover --scope crates/memory` |
 | Build Domain IR from project sources | `memora knowledge build` |
 | Assemble a task Context Pack | `memora context-pack "prepare release"` |
@@ -209,14 +226,23 @@ memora web
 | Record a native work checkpoint | `memora checkpoint create "Add retry helper" --session sess-1 --file src/retry.rs` |
 | Correlate commits with sessions | `memora checkpoint correlate --limit 32` |
 | Review a proposed checkpoint | `memora checkpoint review <id> --approve` |
-| Import local Entire checkpoints | `memora checkpoint import-entire` |
+| Import Entire checkpoints | `memora checkpoint import-entire` or `memora checkpoint import-entire --remote origin` |
+| Publish confirmed checkpoint evidence | `memora checkpoint push <id> --remote origin` |
+| Pull checkpoint evidence for local review | `memora checkpoint pull <id> --remote origin` |
 | Print a commit trailer | `memora checkpoint trailer <id>` |
 | Install optional capture hooks | `memora checkpoint hook install` |
+| Publish reviewed checkpoints after pushes to a chosen remote | `memora checkpoint hook install --publish-remote origin` |
 | Export confirmed checkpoint evidence | `memora checkpoint export --format markdown` |
 | Propose summaries with a local model | `memora consolidate` |
 | Build the vector index | `memora embed` |
 
+Checkpoint push and pull use a dedicated Git ref per checkpoint. Publishing requires a confirmed checkpoint and includes its confirmed commit and PR links. The evidence packet omits prompts, transcripts, and local paths. Pull preserves the remote revision and creates a proposed local checkpoint for review. Pulling the same revision again leaves the local review intact.
+
+Automatic publication is opt-in. The hook waits in the background for the configured push URL to advertise the expected branch tip, then publishes confirmed local checkpoints linked to commits reachable from that tip. A later branch update can retry publication. Use `memora checkpoint push <id> --remote origin` to publish after a push with no branch updates or to retry directly. Background failures are written to `memora-checkpoint-push.log` in the resolved Git hooks directory. `memora checkpoint hook uninstall` removes the managed hook blocks.
+
 ## Code search
+
+Run `memora code setup` to install project guidance for Graph. Run `memora memory setup` to add Context Pack and memory retrieval to the same guide. Either order produces one guide under `.memora/agent-guide.md` with pointers in `AGENTS.md` and `CLAUDE.md`. Both commands accept `--strict` and `--normal` for the shared repository mode. Use `memora code agent-guide` or `memora memory agent-guide` to preview without writing files.
 
 With `memora mcp --code`, use `code.context` to locate related files and signatures within a byte budget. Pass a returned handle to `code.read` in the same session to read verified source. See the [navigation guide](docs/code-navigation.md).
 

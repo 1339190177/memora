@@ -374,6 +374,122 @@ fn correlate_reads_squash_merged_entire_and_harness_trailers() -> Result<()> {
 }
 
 #[test]
+fn import_entire_remote_keeps_checkpoint_objects_outside_the_worktree() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let origin = sandbox.path().join("bare.git");
+    fs::create_dir(&origin)?;
+    git(&origin, &["init", "--bare", "-q", "--initial-branch=main"]);
+    let sender = sandbox.path().join("sender");
+    fs::create_dir(&sender)?;
+    init_repo(&sender);
+    git(
+        &sender,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    let checkpoint_id = "01REMOTEENTIRECHECKPOINT1";
+    let head = commit_file(
+        &sender,
+        "linked.rs",
+        "fn linked() {}\n",
+        &format!("Linked work\n\nEntire-Checkpoint: {checkpoint_id}\n"),
+        1_700_001_000,
+    );
+    git(&sender, &["push", "-q", "origin", "main"]);
+    git(
+        &sender,
+        &["checkout", "-q", "--orphan", "entire/checkpoints/v1"],
+    );
+    git(&sender, &["rm", "-rf", "-q", "."]);
+    fs::write(
+        sender.join("metadata.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "checkpoint_id": checkpoint_id,
+            "summary": {"intent": "Document remote checkpoint import"},
+            "files_touched": ["linked.rs"],
+        }))?,
+    )?;
+    fs::write(sender.join("full.jsonl"), "{\"synthetic\":true}\n")?;
+    git(&sender, &["add", "metadata.json", "full.jsonl"]);
+    git(&sender, &["commit", "-qm", "checkpoint"]);
+    let object = git_stdout(&sender, &["rev-parse", "HEAD"]);
+    git(
+        &sender,
+        &[
+            "push",
+            "-q",
+            "origin",
+            "HEAD:refs/heads/entire/checkpoints/v1",
+            "HEAD:refs/entire/checkpoints/01/modern",
+        ],
+    );
+
+    let receiver = sandbox.path().join("receiver");
+    git(
+        sandbox.path(),
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--single-branch",
+            "bare.git",
+            "receiver",
+        ],
+    );
+    git(&receiver, &["remote", "set-url", "origin", "../bare.git"]);
+    let has_checkpoint_object = || {
+        Command::new("git")
+            .current_dir(&receiver)
+            .args(["cat-file", "-e", &object])
+            .output()
+    };
+    assert!(!has_checkpoint_object()?.status.success());
+    let refs = git_stdout(&receiver, &["for-each-ref", "--format=%(refname)"]);
+    let service = MemoraService::open(receiver.join("receiver.sqlite"), &receiver)?;
+    assert!(
+        service
+            .checkpoint_import_entire("local", 1_700_001_010)?
+            .imported
+            .is_empty()
+    );
+    assert!(
+        service
+            .checkpoint_import_entire_remote("missing", "local", 1_700_001_010)
+            .is_err()
+    );
+    let report = service.checkpoint_import_entire_remote("origin", "local", 1_700_001_010)?;
+    assert_eq!(
+        report.refs,
+        [
+            "entire/checkpoints/v1",
+            "refs/entire/checkpoints/01/modern",
+            "refs/heads/entire/checkpoints/v1",
+        ]
+    );
+    assert_eq!(report.imported, [format!("entire_{checkpoint_id}")]);
+    assert!(report.skipped_transcripts >= 1);
+    let imported = service.checkpoint_show(&report.imported[0])?;
+    assert_eq!(imported.checkpoint.review_status, "proposed");
+    assert_eq!(
+        imported.checkpoint.intent,
+        "Document remote checkpoint import"
+    );
+    assert!(
+        imported
+            .commits
+            .iter()
+            .any(|commit| commit.commit_sha == head)
+    );
+    assert_eq!(
+        git_stdout(&receiver, &["for-each-ref", "--format=%(refname)"]),
+        refs
+    );
+    assert!(!has_checkpoint_object()?.status.success());
+    let repeated = service.checkpoint_import_entire_remote("origin", "local", 1_700_001_020)?;
+    assert!(repeated.imported.is_empty());
+    Ok(())
+}
+
+#[test]
 fn import_entire_is_read_only_and_links_trailers() -> Result<()> {
     let dir = tempfile::tempdir()?;
     init_repo(dir.path());

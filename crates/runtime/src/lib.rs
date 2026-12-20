@@ -47,6 +47,7 @@ mod checkpoint_ops;
 mod context_pack;
 mod continue_ops;
 mod drift;
+mod graph;
 mod handoff_ops;
 mod history;
 mod hook;
@@ -63,8 +64,11 @@ use std::path::Path;
 pub use checkpoint_ops::{CheckpointCreate, CheckpointExport, CheckpointExportOutput};
 pub use continue_ops::{ContinuePack, ContinueRequest, ContinueSource};
 pub use drift::{DriftHintView, KnowledgeDrift, RecallDrift};
+pub use graph::{
+    AnchoredMemory, GraphEdge, GraphNode, GraphPath, SyncReport, TraverseReport, TraverseRequest,
+};
 pub use handoff_ops::{ResumeContextPack, ResumePack, TransferReport};
-pub use history::EnrichedHistory;
+pub use history::{EnrichedHistory, LinkedCheckpoint, LinkedDecision, LinkedSession};
 pub use hook::{HookOutput, read_stdin as read_hook_stdin};
 pub use verify::{IntegrityReport, MemoryVerdict, VerifyReport, VerifyState};
 
@@ -94,12 +98,14 @@ impl MemoraService {
         let store = MemoryStore::open(path, project)?;
         memora_knowledge::ensure_schema(store.connection())?;
         memora_handoff::CheckpointStore::ensure_schema(store.connection())?;
+        graph::ensure_schema(store.connection())?;
         Ok(Self { store })
     }
 
     pub fn from_store(store: MemoryStore) -> Self {
         let _ = memora_knowledge::ensure_schema(store.connection());
         let _ = memora_handoff::CheckpointStore::ensure_schema(store.connection());
+        let _ = graph::ensure_schema(store.connection());
         Self { store }
     }
 
@@ -165,7 +171,53 @@ impl MemoraService {
     pub fn knowledge_build(&self, now: i64) -> Result<BuildReport> {
         #[cfg(feature = "code")]
         self.refresh_knowledge_index()?;
-        memora_knowledge::build(&self.knowledge()?, now)
+        let report = memora_knowledge::build(&self.knowledge()?, now)?;
+        self.graph_sync(now)?;
+        Ok(report)
+    }
+
+    pub fn graph_sync(&self, now: i64) -> Result<SyncReport> {
+        graph::backfill(
+            self.store.connection(),
+            self.store.project(),
+            Path::new(self.store.project()),
+            now,
+        )
+    }
+
+    pub fn graph_traverse(&self, request: &TraverseRequest, now: i64) -> Result<TraverseReport> {
+        graph::traverse(
+            self.store.connection(),
+            self.store.project(),
+            Path::new(self.store.project()),
+            request,
+            now,
+        )
+    }
+
+    pub fn anchored(
+        &self,
+        path: Option<&str>,
+        stable_id: Option<&str>,
+        symbol: Option<&str>,
+        active_only: bool,
+        now: i64,
+    ) -> Result<Vec<AnchoredMemory>> {
+        graph::ensure_synced(
+            self.store.connection(),
+            self.store.project(),
+            Path::new(self.store.project()),
+            now,
+        )?;
+        graph::anchored(
+            self.store.connection(),
+            self.store.project(),
+            path,
+            stable_id,
+            symbol,
+            active_only,
+            now,
+        )
     }
 
     pub fn knowledge_query(
@@ -251,7 +303,9 @@ impl MemoraService {
     pub fn bind_locus(&self, memory_id: i64, locus: &memora_memory::CodeLocus) -> Result<()> {
         let mut filled = locus.clone();
         drift::populate_locus(self, &mut filled)?;
-        self.store.bind_locus(memory_id, &filled)
+        self.store.bind_locus(memory_id, &filled)?;
+        let _ = self.graph_sync(memora_storage::unix_now());
+        Ok(())
     }
 
     pub fn verify(&self, actor: &str, now: i64) -> Result<VerifyReport> {

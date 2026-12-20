@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use memora::mcp;
 use memora::{Kind, MemoraService, Proposal, Review, State};
+mod agent_guide;
 #[cfg(feature = "p2p")]
 mod p2p_cli;
 
@@ -163,6 +164,10 @@ impl GraphSourceArgs {
 
 #[derive(Subcommand)]
 enum CodeGraph {
+    /// Install project instructions for agents using Memora Graph.
+    Setup(agent_guide::GuideArgs),
+    /// Preview the Memora Graph agent instructions.
+    AgentGuide(agent_guide::GuideArgs),
     /// Look up a definition by name.
     Def {
         symbol: String,
@@ -263,6 +268,14 @@ enum CodeGraph {
 }
 
 #[derive(Subcommand)]
+enum MemoryGuideCmd {
+    /// Install project instructions for agents using Memora Memory.
+    Setup(agent_guide::GuideArgs),
+    /// Preview the Memora Memory agent instructions.
+    AgentGuide(agent_guide::GuideArgs),
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// List source paths without persisting their contents.
     Discover {
@@ -283,6 +296,11 @@ enum Command {
     },
     /// Show live source and distinct memory counts by agent.
     Sources,
+    /// Configure project guidance for retrieving task context and prior decisions.
+    Memory {
+        #[command(subcommand)]
+        action: MemoryGuideCmd,
+    },
     /// Index tracked source files in the current Git working tree.
     CodeIndex {
         /// Merge definition and passage FTS segments across this database.
@@ -422,14 +440,8 @@ enum Command {
     Mcp {
         #[arg(long, default_value = "mcp")]
         agent: String,
-        /// Limit recently discovered tools in tools/list beyond the four core tools
-        /// (minimum 8, default unlimited). Does not change call permissions.
-        #[arg(long)]
-        tool_window: Option<usize>,
-        /// Allow tool.search to invoke one read without a separate client approval.
-        /// Repeat for memory.list or, with --code, code.def, code.explain, code.neighbors, code.impact.
-        #[arg(long, value_name = "NAME")]
-        allow_tool_call: Vec<String>,
+        #[command(flatten)]
+        tools: memora::mcp::ToolOptions,
         /// Provider-native session ID used to bind implicit handoff SessionRefs.
         #[arg(long)]
         session: Option<String>,
@@ -497,6 +509,23 @@ enum Command {
     },
     /// Verify evidence hashes, code loci, and store integrity.
     Verify,
+    /// Project domain tables into the cross-domain graph and walk it.
+    Graph {
+        #[command(subcommand)]
+        action: GraphCmd,
+    },
+    /// List memories and decisions anchored to a file path or symbol.
+    Anchored {
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        stable_id: Option<String>,
+        #[arg(long)]
+        symbol: Option<String>,
+        /// Include pending and inactive records. MCP returns approved records only.
+        #[arg(long)]
+        all: bool,
+    },
     /// Bind an optional code locus to a memory record.
     Locus {
         id: i64,
@@ -571,6 +600,33 @@ enum KnowledgeCmd {
 }
 
 #[derive(Subcommand)]
+enum GraphCmd {
+    /// Rebuild cross-domain nodes and edges from current domain tables.
+    Backfill,
+    /// Walk the cross-domain graph from a typed node.
+    Traverse {
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        stable_id: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value_t = 2)]
+        depth: usize,
+        #[arg(long = "node-kind")]
+        node_kinds: Vec<String>,
+        #[arg(long = "edge-kind")]
+        edge_kinds: Vec<String>,
+        #[arg(long, default_value_t = 64)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
 enum CheckpointCmd {
     /// Create a native checkpoint from intent, sessions, files, commits and PRs.
     Create {
@@ -622,8 +678,24 @@ enum CheckpointCmd {
         #[arg(long, conflicts_with = "approve")]
         reject: bool,
     },
-    /// Import Entire checkpoints from local Git refs without writing Git objects.
-    ImportEntire,
+    /// Import Entire checkpoints from local refs or a configured Git remote.
+    ImportEntire {
+        /// Fetch checkpoints from this configured Git remote before importing.
+        #[arg(long, value_name = "NAME")]
+        remote: Option<String>,
+    },
+    /// Publish the reviewed evidence for a checkpoint to a configured Git remote.
+    Push {
+        id: String,
+        #[arg(long, value_name = "NAME")]
+        remote: String,
+    },
+    /// Pull a published checkpoint for local review.
+    Pull {
+        id: String,
+        #[arg(long, value_name = "NAME")]
+        remote: String,
+    },
     /// Print a Memora-Checkpoint trailer for opt-in commit hooks.
     Trailer { id: String },
     /// Install, inspect or run optional Git capture hooks.
@@ -654,8 +726,12 @@ enum CheckpointCmd {
 
 #[derive(Subcommand)]
 enum CheckpointHookCmd {
-    /// Install managed prepare-commit-msg, commit-msg and post-commit hooks.
-    Install,
+    /// Install checkpoint capture hooks and optionally publish after Git pushes.
+    Install {
+        /// Enable checkpoint publication for pushes to this configured remote.
+        #[arg(long, value_name = "NAME")]
+        publish_remote: Option<String>,
+    },
     /// Remove only the Memora-managed hook block.
     Uninstall,
     /// Show the resolved hooks path and installation state.
@@ -670,6 +746,10 @@ enum CheckpointHookCmd {
     CommitMsg { message_file: PathBuf },
     /// Correlate only the newly created HEAD commit. Never fails a commit.
     PostCommit,
+    #[command(hide = true)]
+    PrePush { remote: String, destination: String },
+    #[command(hide = true)]
+    PublishAfterPush { remote: String },
 }
 
 #[derive(Subcommand)]
@@ -997,14 +1077,81 @@ fn snapshot_query(args: &SnapshotQueryArgs) -> Result<()> {
     Ok(())
 }
 
+fn checkpoint_publish_worker(
+    project: &Path,
+    db: &Path,
+    remote: &str,
+    destination: &str,
+) -> Result<()> {
+    use std::io::{Read, Seek};
+    use std::process::Stdio;
+
+    let mut input = tempfile::tempfile()?;
+    let bytes = io::copy(&mut io::stdin().lock().take(1024 * 1024 + 1), &mut input)?;
+    if bytes == 0 {
+        return Ok(());
+    }
+    ensure!(bytes <= 1024 * 1024, "Git pre-push input exceeds 1 MiB");
+    input.rewind()?;
+
+    // Detached from Git's pipes so an upload can never delay the code push.
+    let hooks = memora::handoff::resolve_hooks_dir(project)?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(hooks.join("memora-checkpoint-push.log"))?;
+    std::process::Command::new(std::env::current_exe()?)
+        .arg("--project")
+        .arg(project)
+        .arg("--db")
+        .arg(db)
+        .args(["checkpoint", "hook", "publish-after-push", "--", remote])
+        .env("MEMORA_CHECKPOINT_PUSH_LOCATION", destination)
+        .stdin(input)
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Command::Memory { action } = &args.command {
+        let (options, install) = match action {
+            MemoryGuideCmd::Setup(options) => (options, true),
+            MemoryGuideCmd::AgentGuide(options) => (options, false),
+        };
+        return agent_guide::run(
+            args.project.as_deref(),
+            agent_guide::Product::Memory,
+            options,
+            install,
+        );
+    }
     if let Command::Code {
-        graph: Some(CodeGraph::SnapshotQuery(query)),
-        ..
+        graph: Some(graph), ..
     } = &args.command
     {
-        return snapshot_query(query);
+        match graph {
+            CodeGraph::SnapshotQuery(query) => return snapshot_query(query),
+            CodeGraph::Setup(options) => {
+                return agent_guide::run(
+                    args.project.as_deref(),
+                    agent_guide::Product::Graph,
+                    options,
+                    true,
+                );
+            }
+            CodeGraph::AgentGuide(options) => {
+                return agent_guide::run(
+                    args.project.as_deref(),
+                    agent_guide::Product::Graph,
+                    options,
+                    false,
+                );
+            }
+            _ => {}
+        }
     }
     let home = args.home.or_else(std::env::home_dir).context("no home")?;
     let db = if let Some(path) = args.db {
@@ -1109,9 +1256,36 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    if let Command::Checkpoint {
+        action: CheckpointCmd::Hook { action },
+    } = &args.command
+    {
+        let project = args.project.as_deref().unwrap_or_else(|| Path::new("."));
+        match action {
+            CheckpointHookCmd::PrePush {
+                remote,
+                destination,
+            } => {
+                if db.is_file() {
+                    checkpoint_publish_worker(project, &db, remote, destination)?;
+                }
+                return Ok(());
+            }
+            CheckpointHookCmd::PublishAfterPush { remote } => {
+                use std::io::Read;
+                let destination = std::env::var("MEMORA_CHECKPOINT_PUSH_LOCATION")?;
+                let mut input = String::new();
+                io::stdin().read_to_string(&mut input)?;
+                let service = MemoraService::open(&db, project)?;
+                return service.checkpoint_publish_after_push(remote, &destination, &input);
+            }
+            _ => {}
+        }
+    }
     let mut service = MemoraService::open(&db, args.project.unwrap_or_else(|| PathBuf::from(".")))?;
     let t = now();
     match args.command {
+        Command::Memory { .. } => unreachable!("agent guidance runs before opening the workspace"),
         Command::Discover { archives } => output(service.discover(&home, archives)),
         Command::Scan { archives } => {
             let report = service.scan(&home, archives, t)?;
@@ -1138,6 +1312,7 @@ fn main() -> Result<()> {
             if embed {
                 report.embedded = index.embed()?;
             }
+            service.graph_sync(t)?;
             output(report)
         }
         Command::Code {
@@ -1235,8 +1410,10 @@ fn main() -> Result<()> {
                     }
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
-                    CodeGraph::SnapshotQuery(_) => {
-                        unreachable!("snapshot queries run before opening the workspace")
+                    CodeGraph::SnapshotQuery(_)
+                    | CodeGraph::Setup(_)
+                    | CodeGraph::AgentGuide(_) => {
+                        unreachable!("standalone graph commands run before opening the workspace")
                     }
                     CodeGraph::Snapshot {
                         revision,
@@ -1458,9 +1635,8 @@ fn main() -> Result<()> {
             agent,
             session,
             code,
-            tool_window,
-            allow_tool_call,
-        } => mcp::serve_with_options(service, agent, code, session, tool_window, allow_tool_call),
+            tools,
+        } => mcp::serve_with_catalog(service, agent, code, session, tools),
         Command::Knowledge { command } => match command {
             KnowledgeCmd::Discover {
                 scope,
@@ -1550,22 +1726,35 @@ fn main() -> Result<()> {
                 ensure!(approve || reject, "pass --approve or --reject");
                 output(service.checkpoint_review(&id, approve, "local", t)?)
             }
-            CheckpointCmd::ImportEntire => output(service.checkpoint_import_entire("local", t)?),
+            CheckpointCmd::ImportEntire { remote } => output(match remote {
+                Some(remote) => service.checkpoint_import_entire_remote(&remote, "local", t)?,
+                None => service.checkpoint_import_entire("local", t)?,
+            }),
+            CheckpointCmd::Push { id, remote } => output(service.checkpoint_push(&remote, &id)?),
+            CheckpointCmd::Pull { id, remote } => {
+                output(service.checkpoint_pull(&remote, &id, "local", t)?)
+            }
             CheckpointCmd::Trailer { id } => {
                 println!("{}", service.checkpoint_trailer(&id)?);
                 Ok(())
             }
             CheckpointCmd::Hook { action } => match action {
-                CheckpointHookCmd::Install => {
+                CheckpointHookCmd::Install { publish_remote } => {
                     let executable =
                         std::env::current_exe().unwrap_or_else(|_| PathBuf::from("memora"));
-                    output(service.checkpoint_hook_install(&executable, &db)?)
+                    output(service.checkpoint_hook_install_with_publication(
+                        &executable,
+                        &db,
+                        publish_remote.as_deref(),
+                    )?)
                 }
                 CheckpointHookCmd::Uninstall => output(service.checkpoint_hook_uninstall()?),
                 CheckpointHookCmd::Status => output(service.checkpoint_hook_status()?),
                 CheckpointHookCmd::PrepareCommitMsg { .. }
                 | CheckpointHookCmd::CommitMsg { .. }
-                | CheckpointHookCmd::PostCommit => Ok(()),
+                | CheckpointHookCmd::PostCommit
+                | CheckpointHookCmd::PrePush { .. }
+                | CheckpointHookCmd::PublishAfterPush { .. } => Ok(()),
             },
             CheckpointCmd::Export {
                 id,
@@ -1801,6 +1990,45 @@ fn main() -> Result<()> {
             HandoffCmd::P2p { action } => p2p_cli::run(&service, action, t),
         },
         Command::Verify => output(service.verify("local", t)?),
+        Command::Graph { action } => match action {
+            GraphCmd::Backfill => output(service.graph_sync(t)?),
+            GraphCmd::Traverse {
+                kind,
+                key,
+                stable_id,
+                path,
+                name,
+                depth,
+                node_kinds,
+                edge_kinds,
+                limit,
+            } => output(service.graph_traverse(
+                &memora::runtime::TraverseRequest {
+                    kind,
+                    key,
+                    stable_id,
+                    path,
+                    name,
+                    depth: Some(depth),
+                    node_kinds,
+                    edge_kinds,
+                    limit: Some(limit),
+                },
+                t,
+            )?),
+        },
+        Command::Anchored {
+            path,
+            stable_id,
+            symbol,
+            all,
+        } => output(service.anchored(
+            path.as_deref(),
+            stable_id.as_deref(),
+            symbol.as_deref(),
+            !all,
+            t,
+        )?),
         Command::Locus {
             id,
             path,
