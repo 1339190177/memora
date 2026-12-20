@@ -39,6 +39,32 @@ The scorer checks all required strings in both the final answer and successful n
 - Output key contracts are curated because the handlers return JSON text. The router matches eligible single required inputs by scope, field and primitive type. The planner uses explicit scope and action vocabulary, supports three named reads and a knowledge-to-memory authorship path, and never invokes a tool. A budget can omit a later step.
 - Optional tool history stores counts of consecutive successful suggested reads in a separate SQLite file, capped at 255 per pair. The caller chooses the isolation boundary with the file path. The signal only breaks ties among already suggested reads. History was disabled for the paired runs. Real stdio tests cover reuse across connections, invalid-ID recovery and the three-read path. No task text or arguments are stored in the history table.
 
+## Source and contributor follow-up
+
+The [per-task results](evidence-runs.tsv) cover all 336 Qoder CLI 1.1.81 DeepSeek-Flash turns across three guided builds. Each used fresh synthetic databases, with five workers for the original delivery tasks and three for the new [media tasks](evidence.tsv). Some runs overlapped. Timings and credits vary with concurrency and service state.
+
+| Suite | Build | Passed | Calls | Text bytes | CLI tool errors | Median seconds | Credits | Credits per success |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Delivery | 7c77816 main | 98/100 | 243 | 137,775 | 3 | 7.74 | 3.8999 | 0.0398 |
+| Delivery | 90cdf7b sources | 98/100 | 247 | 134,789 | 2 | 7.85 | 3.9099 | 0.0399 |
+| Delivery | f8ecbb9 guidance | 100/100 | 242 | 141,936 | 2 | 8.26 | 4.0226 | 0.0402 |
+| Media | 7c77816 main | 4/12 | 48 | 23,513 | 2 | 8.135 | 0.8217 | 0.2054 |
+| Media | 90cdf7b sources | 10/12 | 44 | 20,911 | 0 | 9.75 | 0.6674 | 0.0667 |
+| Media | f8ecbb9 guidance | 11/12 | 54 | 23,410 | 0 | 11.695 | 0.8097 | 0.0736 |
+
+- Delivery uses the original scoring rule. Main missed rows 31 and 85 in this run. The first change fixed those but missed rows 21 and 22. The final run recovered all four. Row 85 used knowledge.query, memory.list and memory.explain. Row 40 passed on all three builds. Two final turns recovered from tool errors, including a request for several memory aliases in a single selector.
+- Media uses four different contributors and a pending distractor. Prompts and values were committed in 913fe7c before the runtime changes. The added field checks were applied retrospectively to all three runs. They require the expected memory ID and an exact alias or agent in the corresponding list, or a value in the knowledge summary. Only knowledge.query and knowledge.inspect supply node fields and only memory.explain supplies authors. Main row 7 had the correct width in memory.list but lacked a knowledge hit. The stricter rule reduced its suite score from five to four.
+- The first change missed media rows 8 and 12 after repeated keyword searches. The final version recovered both, but regressed on row 9. It found the resizing decision and ran out of calls before reading its author. All final turns stayed within five calls. The middle build was cheaper and faster on media. These small suites informed the changes and a single run per build cannot establish reliability on independent projects. Answer checks still rely on string presence and cannot detect every negation or swapped label.
+
+In guided mode, knowledge.query reserves the `memory:` prefix. Use `memory:*` or one positive memory ID such as `memory:42`. Results contain node id, memory_id, summary, source and aliases. They are ordered by descending memory_id, limited to 12 by default and capped at 50. Each node must be present, approved, bound to the project and still eligible at read time. Selectors reject include_candidates=true. Ordinary keyword queries and the standard and lean query formats are unchanged.
+
+To reproduce the media run, use the current runner for each binary. Each launch consumes credits. Omit `--suite evidence` and use five jobs for the original suite.
+
+```sh
+python3 -B eval/toolsearch/efficiency.py --suite evidence --binary "$BIN" --jobs 3 "$OUT/media" -- --tool-profile guided
+python3 -B eval/toolsearch/efficiency.py --suite evidence "$OUT/media" > "$OUT/media.tsv"
+```
+
 ## Reproduction
 
 The first block runs offline with no model charges. CI exercises the profile checks and scorer tests.
