@@ -588,6 +588,118 @@ func initial() int {
 }
 
 #[test]
+fn while_loop_return_flow_keeps_zero_and_multiple_iteration_paths() -> Result<()> {
+    let (repo, db) = project(&[
+        (
+            "flow.ts",
+            r#"function initial() { return 1; }
+function load() { return 2; }
+function shadowed() { return 3; }
+function transfer(remaining: number) {
+    let output = initial();
+    let carried = output;
+    while (remaining > 0) {
+        output = carried;
+        carried = load();
+        { let output = shadowed(); }
+        remaining--;
+    }
+    return output;
+}
+function fallback(flag: boolean, stop: boolean) {
+    let output = initial();
+    while (flag) {
+        output = shadowed();
+        if (stop) break;
+        return load();
+    }
+    return output;
+}
+function skipped() {
+    let output = initial();
+    while (false) { output = shadowed(); }
+    return output;
+}
+function neverExits() {
+    while (true) { load(); }
+    return shadowed();
+}
+"#,
+        ),
+        (
+            "flow.py",
+            "def initial(): return 1\ndef load(): return 2\ndef transfer(flag):\n    value = initial()\n    while flag:\n        value = load()\n        flag = False\n    return value\n",
+        ),
+        (
+            "lib.rs",
+            "fn initial() -> i32 { 1 }\nfn load() -> i32 { 2 }\nfn transfer(mut flag: bool) -> i32 {\n    let mut value = initial();\n    while flag { value = load(); flag = false; }\n    value\n}\n",
+        ),
+    ])?;
+    let root = repo.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for snapshot in [
+        index.snapshot_ndjson()?,
+        index.snapshot_revision_ndjson("HEAD")?,
+    ] {
+        let records = snapshot
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        let mut flows: Vec<_> = records
+            .iter()
+            .filter(|edge| edge["resolution"] == "return_flow")
+            .map(|edge| {
+                (
+                    edge["from_id"].as_str().unwrap(),
+                    edge["to_id"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        flows.sort_unstable();
+        assert_eq!(
+            flows,
+            [
+                (
+                    "compound-v1:flow.py:function:initial",
+                    "compound-v1:flow.py:function:transfer"
+                ),
+                (
+                    "compound-v1:flow.py:function:load",
+                    "compound-v1:flow.py:function:transfer"
+                ),
+                (
+                    "compound-v1:flow.ts:function:initial",
+                    "compound-v1:flow.ts:function:skipped"
+                ),
+                (
+                    "compound-v1:flow.ts:function:initial",
+                    "compound-v1:flow.ts:function:transfer"
+                ),
+                (
+                    "compound-v1:flow.ts:function:load",
+                    "compound-v1:flow.ts:function:fallback"
+                ),
+                (
+                    "compound-v1:flow.ts:function:load",
+                    "compound-v1:flow.ts:function:transfer"
+                ),
+                (
+                    "compound-v1:lib.rs:function:initial",
+                    "compound-v1:lib.rs:function:transfer"
+                ),
+                (
+                    "compound-v1:lib.rs:function:load",
+                    "compound-v1:lib.rs:function:transfer"
+                ),
+            ]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn awaited_return_flow_resolves_imports_in_both_graphs() -> Result<()> {
     let (repo, db) = project(&[
         (
