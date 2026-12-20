@@ -274,13 +274,32 @@ impl CodeIndex<'_> {
         profile: IndexProfile,
         output: impl std::io::Write,
     ) -> Result<()> {
-        let records = match revision {
-            Some(revision) => {
-                apply_profile(self.revision_snapshot_records(revision, profile)?, profile)
-            }
-            None => self.worktree_snapshot_records(profile)?,
-        };
-        crate::compact::write(&records, output)
+        crate::compact::write(&self.snapshot_records(revision, profile)?, output)
+    }
+
+    /// Write a SCIP index and return the machine-readable omission report.
+    pub fn write_scip_snapshot(
+        &self,
+        revision: Option<&str>,
+        profile: IndexProfile,
+        output: impl std::io::Write,
+    ) -> Result<serde_json::Value> {
+        let records = self.snapshot_records(revision, profile)?;
+        crate::scip::write(&records, output)
+    }
+
+    fn snapshot_records(
+        &self,
+        revision: Option<&str>,
+        profile: IndexProfile,
+    ) -> Result<Vec<serde_json::Value>> {
+        match revision {
+            Some(revision) => Ok(apply_profile(
+                self.revision_snapshot_records(revision, profile)?,
+                profile,
+            )),
+            None => self.worktree_snapshot_records(profile),
+        }
     }
 
     fn worktree_snapshot_records(&self, profile: IndexProfile) -> Result<Vec<serde_json::Value>> {
@@ -1207,6 +1226,8 @@ impl CodeIndex<'_> {
                 "revision_parse_cache".into(),
                 "impact".into(),
                 "snapshot".into(),
+                "compact_snapshot_ndjson_v1".into(),
+                "scip_snapshot_experimental".into(),
                 "symbols".into(),
                 "edges".into(),
                 "committed_tree_queries".into(),

@@ -558,6 +558,59 @@ fn compact_snapshot_projects_symbol_locations_and_call_evidence() -> Result<()> 
 }
 
 #[test]
+fn scip_snapshot_exports_navigation_with_the_committed_package_version() -> Result<()> {
+    use memora_code::IndexProfile::Full;
+    use protobuf::Message;
+    use scip::{
+        symbol::parse_symbol,
+        types::{Index, SymbolRole},
+    };
+    let (tmp, db) = project(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"fixture\"\nversion = \"1.2.3\"\n",
+        ),
+        ("lib.rs", "fn target() {}\nfn caller() { target(); }\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"2.0.0\"\n",
+    )?;
+    let graph = CodeIndex::new(&db, root.to_str().unwrap());
+    for (revision, version) in [(Some("HEAD"), "1.2.3"), (None, "2.0.0")] {
+        let mut bytes = Vec::new();
+        let report = graph.write_scip_snapshot(revision, Full, &mut bytes)?;
+        let index = Index::parse_from_bytes(&bytes)?;
+        let document = index
+            .documents
+            .iter()
+            .find(|doc| doc.relative_path == "lib.rs")
+            .unwrap();
+        let target = document
+            .symbols
+            .iter()
+            .find(|symbol| symbol.display_name == "target")
+            .unwrap();
+        let parsed = parse_symbol(&target.symbol).expect("valid SCIP symbol identifier");
+        assert_eq!(parsed.package.version, version);
+        assert!(document.occurrences.iter().any(|occurrence| {
+            occurrence.symbol == target.symbol
+                && occurrence.symbol_roles == SymbolRole::Definition as i32
+                && occurrence.range == [0, 0, 1, 0]
+        }));
+        assert!(document.occurrences.iter().any(|occurrence| {
+            occurrence.symbol == target.symbol
+                && occurrence.symbol_roles == 0
+                && occurrence.range == [1, 0, 2, 0]
+        }));
+        assert_eq!(report["worktree_snapshot"], revision.is_none());
+        assert_eq!(report["emitted_definitions"], 2);
+    }
+    Ok(())
+}
+
+#[test]
 fn snapshot_profiles_share_inventory_and_isolate_committed_caches() -> Result<()> {
     use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
     let (tmp, db) = project(&[
