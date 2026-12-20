@@ -144,7 +144,9 @@ Configure one stdio server per project. Use an absolute project path and give ea
 
 Each new session lists three core tools plus `tool.search`. The default set is `memory.search`, `memory.recall` and `memory.store`. With `--code` the core set becomes `code.search`, `code.context` and `code.read`.
 
-Call `tool.search` with `{"query":"handoff."}`, an exact name or English/Chinese keywords. A namespace prefix returns up to eight definitions per page. Natural-language queries return up to three, with optional `more_names` hints. Search a hint by exact name to load its schema. Pass `next_offset` as `offset` for more. Newly discovered tools stay listed for this connection and trigger `notifications/tools/list_changed`. Clients can also call enabled tools by name directly. Discovery never enables code access.
+Call `tool.search` with `{"query":"handoff."}`, an exact name or English/Chinese keywords. A namespace prefix returns up to eight definitions per page. Natural-language queries return up to three, with optional `more_names` hints. Search a hint by exact name to load its schema. Pass `next_offset` as `offset` for more. By default, discovered tools stay listed for this connection. Changes to the visible set trigger `notifications/tools/list_changed`.
+
+For long sessions, `memora mcp --tool-window 8` keeps the four core tools and up to eight recently discovered tools in `tools/list`. The minimum window is eight so a full page fits. Search an older tool by exact name to list it again. Enabled tools remain directly callable by name. Discovery never enables code access. Use the window with clients that refresh their list on notifications.
 
 The server does not scan or approve records. The available operations include the following.
 

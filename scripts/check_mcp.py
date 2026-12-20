@@ -11,8 +11,13 @@ def run(binary, root, server=None):
     def cli(*args):
         return json.loads(subprocess.check_output([*base, *map(str, args)]))
 
-    def client(agent, code=False):
-        proc = subprocess.Popen([server or binary, *base[1:], "mcp", "--agent", agent, *(["--code"] if code else [])], stdin=subprocess.PIPE,
+    def client(agent, code=False, window=None):
+        command = [server or binary, *base[1:], "mcp", "--agent", agent]
+        if code:
+            command.append("--code")
+        if window is not None:
+            command.extend(["--tool-window", str(window)])
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, text=True)
 
         changes = []
@@ -57,6 +62,43 @@ def run(binary, root, server=None):
                 offset = page["next_offset"]
                 assert offset is None or offset == len(found)
             return found
+
+        if window is not None:
+            try:
+                def listed():
+                    tools = send("tools/list", {}, 210)["tools"]
+                    names = [t["name"] for t in tools]
+                    assert names == sorted(set(names))
+                    assert core | {"tool.search"} <= set(names)
+                    assert len(names) <= 4 + window
+                    return set(names)
+
+                assert discover("memory.list") == {"memory.list"}
+                before = listed()
+                first = json.loads(send("tools/call", {"name": "tool.search", "arguments": {
+                    "query": "handoff."}}, 211)["content"][0]["text"])
+                page = [t["name"] for t in first["tools"]]
+                assert len(page) == window and first["next_offset"] == window
+                assert set(page) <= listed() and "memory.list" not in listed()
+                assert len(changes) == 2
+                assert discover(page[-1]) == {page[-1]}
+                assert not discover("unknown.tool")
+                assert not discover("code.") and len(changes) == 2
+                # Eviction affects advertising only, not direct typed calls.
+                result = send("tools/call", {"name": "memory.list", "arguments": {}}, 212)
+                assert not result.get("isError"), result
+                assert "memory.list" not in listed() and len(changes) == 2
+                assert discover("memory.list") == {"memory.list"}
+                after = listed()
+                assert before <= after and page[-1] in after and page[-2] not in after
+                assert len(changes) == 3  # same size, different membership
+                assert len(discover("handoff.")) == 11 and len(listed()) == 4 + window
+                send("tools/call", {"name": "code.search", "arguments": {"query": "hidden"}},
+                     213, expect_unknown=True)
+            finally:
+                proc.stdin.close()
+                assert proc.wait(timeout=5) == 0
+            return
 
         if code:
             assert discover("code.def") == {"code.def"}
@@ -198,6 +240,10 @@ def run(binary, root, server=None):
 
         return proc, call, handoff, work, checkpoint, session_tool
 
+    invalid = subprocess.run([server or binary, *base[1:], "mcp", "--tool-window", "7"],
+                             input="", capture_output=True, text=True, timeout=5)
+    assert invalid.returncode and "--tool-window must be at least 8" in invalid.stderr
+    client("window", window=8)
     enabled, _, _, _, _, _ = client("project", code=True)
     enabled.stdin.close()
     assert enabled.wait(timeout=5) == 0

@@ -632,6 +632,44 @@ fn context_input(request: ContextArg) -> ContextRequestInput {
     }
 }
 
+/// Per-connection discovery order. Core tools never consume window slots.
+/// Direct calls are routed independently and do not change the advertised list.
+struct ListedTools {
+    core: [&'static str; 4],
+    recent: std::collections::VecDeque<String>,
+    limit: usize,
+}
+
+impl ListedTools {
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.core
+            .iter()
+            .copied()
+            .chain(self.recent.iter().map(String::as_str))
+    }
+
+    fn discover<'a>(&mut self, page: impl DoubleEndedIterator<Item = &'a str>) -> bool {
+        let mut changed = false;
+        // A whole page fits. Touch the best match last so it survives longest.
+        for name in page.rev() {
+            if self.core.contains(&name) {
+                continue;
+            }
+            if let Some(pos) = self.recent.iter().position(|s| s == name) {
+                self.recent.remove(pos);
+            } else {
+                changed = true;
+                if self.recent.len() == self.limit {
+                    self.recent.pop_front();
+                }
+            }
+            self.recent.push_back(name.to_owned());
+        }
+        // Refreshing recency alone does not change tools/list.
+        changed
+    }
+}
+
 struct Server {
     service: Mutex<MemoraService>,
     code: Option<crate::code::VectorCache>,
@@ -641,7 +679,7 @@ struct Server {
     tool_router: ToolRouter<Self>,
     search_index: OnceLock<search::Index>,
     // Discovery changes visibility only. The filtered router owns authorization.
-    listed: Mutex<std::collections::HashSet<String>>,
+    listed: Mutex<ListedTools>,
 }
 type Reply = Result<String, String>;
 impl Server {
@@ -691,9 +729,7 @@ impl Server {
             .collect();
         let changed = {
             let mut listed = self.listed.lock().map_err(|_| "tool list unavailable")?;
-            let before = listed.len();
-            listed.extend(tools.iter().map(|t| t.name.to_string()));
-            listed.len() != before
+            listed.discover(tools.iter().map(|t| t.name.as_ref()))
         };
         if changed {
             let _ = peer.notify_tool_list_changed().await;
@@ -1651,8 +1687,13 @@ impl ServerHandler for Server {
             .listed
             .lock()
             .map_err(|_| rmcp::ErrorData::internal_error("tool list unavailable", None))?;
-        let mut tools = self.tool_router.list_all();
-        tools.retain(|t| listed.contains(t.name.as_ref()));
+        // Clone only visible schemas and preserve the router's stable name order.
+        let mut tools: Vec<_> = listed
+            .names()
+            .filter_map(|name| self.tool_router.get(name))
+            .cloned()
+            .collect();
+        tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(rmcp::model::ListToolsResult::with_all_items(tools))
     }
 
@@ -1675,7 +1716,7 @@ pub fn serve(center: Center, actor: String) -> Result<()> {
 /// Compatibility entry used by the CLI. Internally serves [`MemoraService`].
 #[tokio::main]
 pub async fn serve_with_code(center: Center, actor: String, enable_code: bool) -> Result<()> {
-    serve_async(center.into_service(), actor, enable_code, None).await
+    serve_async(center.into_service(), actor, enable_code, None, None).await
 }
 
 /// Serve MCP over stdio with a provider-native session identity.
@@ -1686,13 +1727,25 @@ pub async fn serve_with_code_and_session(
     enable_code: bool,
     session_id: Option<String>,
 ) -> Result<()> {
-    serve_async(center.into_service(), actor, enable_code, session_id).await
+    serve_async(center.into_service(), actor, enable_code, session_id, None).await
+}
+
+/// Serve a CLI session with an optional bound on non-core tools in tools/list.
+#[tokio::main]
+pub async fn serve_with_options(
+    service: MemoraService,
+    actor: String,
+    enable_code: bool,
+    session_id: Option<String>,
+    tool_window: Option<usize>,
+) -> Result<()> {
+    serve_async(service, actor, enable_code, session_id, tool_window).await
 }
 
 /// Serve MCP over stdio from a runtime [`MemoraService`].
 #[tokio::main]
 pub async fn serve_service(service: MemoraService, actor: String, enable_code: bool) -> Result<()> {
-    serve_async(service, actor, enable_code, None).await
+    serve_async(service, actor, enable_code, None, None).await
 }
 
 async fn serve_async(
@@ -1700,7 +1753,14 @@ async fn serve_async(
     actor: String,
     enable_code: bool,
     session_id: Option<String>,
+    tool_window: Option<usize>,
 ) -> Result<()> {
+    let limit = tool_window.unwrap_or(usize::MAX);
+    ensure!(
+        limit >= search::PREFIX_PAGE,
+        "--tool-window must be at least {}",
+        search::PREFIX_PAGE
+    );
     let session_id = normalize_bound_session(session_id)?;
     let mut tool_router = Server::tool_router();
     if !enable_code {
@@ -1717,7 +1777,11 @@ async fn serve_async(
         ]
     };
     let server = Server {
-        listed: Mutex::new(initial.into_iter().map(String::from).collect()),
+        listed: Mutex::new(ListedTools {
+            core: initial,
+            recent: Default::default(),
+            limit,
+        }),
         service: Mutex::new(service),
         code: enable_code.then(Default::default),
         navigation: Mutex::default(),
@@ -1737,6 +1801,27 @@ async fn serve_async(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_refreshes_recency_without_changing_the_list() {
+        let mut listed = ListedTools {
+            core: ["a", "b", "c", "tool.search"],
+            recent: Default::default(),
+            limit: 3,
+        };
+        assert!(listed.discover(["first", "second", "third"].into_iter()));
+        assert!(!listed.discover(["a", "third"].into_iter()));
+        assert!(!listed.discover(std::iter::empty()));
+        assert!(listed.discover(["new"].into_iter()));
+        assert_eq!(
+            listed.names().collect::<Vec<_>>(),
+            ["a", "b", "c", "tool.search", "first", "third", "new"]
+        );
+        assert!(listed.discover(["second", "new", "third"].into_iter()));
+        assert!(!listed.discover(["second", "new", "third"].into_iter()));
+        assert_eq!(listed.names().count(), 7);
+        assert!(!listed.names().any(|name| name == "first"));
+    }
 
     #[test]
     fn blank_session_is_treated_as_unset() {

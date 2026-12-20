@@ -16,6 +16,7 @@ pub(super) struct Index {
 }
 
 pub(super) const SHORTLIST: usize = 3;
+pub(super) const PREFIX_PAGE: usize = 8;
 
 pub(super) struct Matches<'a> {
     pub names: Vec<&'a str>,
@@ -351,7 +352,7 @@ impl Index {
                 .collect();
             return Matches {
                 names,
-                page_size: 8,
+                page_size: PREFIX_PAGE,
             };
         }
         // Omit argument values and trailing exclusions before interpreting intent.

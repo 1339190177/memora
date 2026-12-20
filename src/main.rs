@@ -357,6 +357,10 @@ enum Command {
     Mcp {
         #[arg(long, default_value = "mcp")]
         agent: String,
+        /// Limit recently discovered tools in tools/list beyond the four core tools
+        /// (minimum 8, default unlimited). Does not change call permissions.
+        #[arg(long)]
+        tool_window: Option<usize>,
         /// Provider-native session ID used to bind implicit handoff SessionRefs.
         #[arg(long)]
         session: Option<String>,
@@ -1262,7 +1266,8 @@ fn main() -> Result<()> {
             agent,
             session,
             code,
-        } => mcp::serve_with_code_and_session(service.into(), agent, code, session),
+            tool_window,
+        } => mcp::serve_with_options(service, agent, code, session, tool_window),
         Command::Knowledge { command } => match command {
             KnowledgeCmd::Discover {
                 scope,
