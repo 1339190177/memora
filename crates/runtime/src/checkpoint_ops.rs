@@ -75,12 +75,14 @@ impl MemoraService {
     ) -> Result<CheckpointView> {
         let mut draft = self.draft_from_request(request, now)?;
         self.enrich_changes(&mut draft)?;
-        match draft.id.clone() {
+        let view = match draft.id.clone() {
             Some(id) if self.checkpoint_store()?.show(&id).is_ok() => {
-                self.checkpoint_store()?.record(&id, draft, actor, now)
+                self.checkpoint_store()?.record(&id, draft, actor, now)?
             }
-            _ => self.checkpoint_store()?.create(draft, actor, now),
-        }
+            _ => self.checkpoint_store()?.create(draft, actor, now)?,
+        };
+        let _ = self.graph_sync(now);
+        Ok(view)
     }
 
     pub fn checkpoint_record(
@@ -93,7 +95,9 @@ impl MemoraService {
         request.id = Some(id.to_string());
         let mut draft = self.draft_from_request(request, now)?;
         self.enrich_changes(&mut draft)?;
-        self.checkpoint_store()?.record(id, draft, actor, now)
+        let view = self.checkpoint_store()?.record(id, draft, actor, now)?;
+        let _ = self.graph_sync(now);
+        Ok(view)
     }
 
     pub fn checkpoint_list(&self, limit: usize) -> Result<Vec<WorkCheckpoint>> {
@@ -131,7 +135,9 @@ impl MemoraService {
         actor: &str,
         now: i64,
     ) -> Result<CheckpointView> {
-        self.checkpoint_store()?.review(id, approve, actor, now)
+        let view = self.checkpoint_store()?.review(id, approve, actor, now)?;
+        let _ = self.graph_sync(now);
+        Ok(view)
     }
 
     pub fn checkpoint_correlate(
@@ -142,7 +148,7 @@ impl MemoraService {
         now: i64,
     ) -> Result<CorrelateReport> {
         let sessions = self.imported_session_candidates()?;
-        correlate_commits(
+        let report = correlate_commits(
             &self.checkpoint_store()?,
             &self.project_path(),
             &sessions,
@@ -150,11 +156,15 @@ impl MemoraService {
             limit,
             actor,
             now,
-        )
+        )?;
+        let _ = self.graph_sync(now);
+        Ok(report)
     }
 
     pub fn checkpoint_import_entire(&self, actor: &str, now: i64) -> Result<EntireImportReport> {
-        import_entire(&self.checkpoint_store()?, &self.project_path(), actor, now)
+        let report = import_entire(&self.checkpoint_store()?, &self.project_path(), actor, now)?;
+        let _ = self.graph_sync(now);
+        Ok(report)
     }
 
     pub fn checkpoint_import_entire_remote(
@@ -163,13 +173,15 @@ impl MemoraService {
         actor: &str,
         now: i64,
     ) -> Result<EntireImportReport> {
-        import_entire_remote(
+        let report = import_entire_remote(
             &self.checkpoint_store()?,
             &self.project_path(),
             remote,
             actor,
             now,
-        )
+        )?;
+        let _ = self.graph_sync(now);
+        Ok(report)
     }
 
     pub fn checkpoint_push(
@@ -187,14 +199,16 @@ impl MemoraService {
         actor: &str,
         now: i64,
     ) -> Result<memora_handoff::CheckpointPull> {
-        memora_handoff::pull_checkpoint(
+        let report = memora_handoff::pull_checkpoint(
             &self.checkpoint_store()?,
             &self.project_path(),
             remote,
             id,
             actor,
             now,
-        )
+        )?;
+        let _ = self.graph_sync(now);
+        Ok(report)
     }
 
     pub fn checkpoint_trailer(&self, id: &str) -> Result<String> {
@@ -253,7 +267,7 @@ impl MemoraService {
 
     pub fn checkpoint_post_commit(&self, actor: &str, now: i64) -> Result<CorrelateReport> {
         let sessions = self.imported_session_candidates()?;
-        correlate_commits(
+        let report = correlate_commits(
             &self.checkpoint_store()?,
             &self.project_path(),
             &sessions,
@@ -261,7 +275,9 @@ impl MemoraService {
             1,
             actor,
             now,
-        )
+        )?;
+        let _ = self.graph_sync(now);
+        Ok(report)
     }
 
     pub fn checkpoint_export(

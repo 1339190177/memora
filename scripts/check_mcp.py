@@ -194,7 +194,7 @@ def run(binary, root, server=None):
         assert hint in {t["name"] for t in send("tools/list", {}, 207)["tools"]}
         assert "knowledge.build" in discover("build knowledge")
         names = set()
-        for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint."):
+        for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint.", "graph."):
             names.update(discover(prefix))
         for target in ("memory.store", "session.convert", "knowledge.build", "tool.search",
                        "code.history", "code.explain", "missing"):
@@ -321,10 +321,14 @@ def run(binary, root, server=None):
                       ("prepare", "get", "accept", "context", "complete", "list",
                        "reject", "cancel", "refresh", "renew", "recover")}
         memory_tools = {"memory." + s for s in
-                        ("list", "search", "recall", "explain", "store", "update", "supersede", "verify")}
+                        ("list", "search", "recall", "explain", "store", "update", "supersede", "verify",
+                         "anchored")}
         checkpoint_tools = {"checkpoint." + s for s in
-                            ("list", "show", "correlate", "for_commit", "for_pr", "record", "export")}
+                            ("list", "show", "correlate", "for_commit", "for_pr", "for_symbol",
+                             "record", "export")}
         session_tools = {"session.convert", "session.continue"}
+        graph_tools = {"graph." + s for s in ("backfill", "traverse", "anchored")}
+        names -= graph_tools
         assert names == memory_tools | handoff_tools | work_tools | checkpoint_tools | session_tools
         seq = 2
 
@@ -362,6 +366,15 @@ def run(binary, root, server=None):
                 return json.loads(result["content"][0]["text"])
             return result["content"][0]["text"]
 
+        def graph_tool(name, expect_error=False, **args):
+            nonlocal seq
+            seq += 1
+            result = send("tools/call", {"name": "graph." + name, "arguments": args}, seq)
+            assert bool(result.get("isError")) == expect_error, result
+            if not expect_error:
+                return json.loads(result["content"][0]["text"])
+            return result["content"][0]["text"]
+
         def session_tool(tool, expect_error=False, raw=False, **args):
             nonlocal seq
             seq += 1
@@ -372,7 +385,7 @@ def run(binary, root, server=None):
             text = result["content"][0]["text"]
             return text if raw else json.loads(text)
 
-        return proc, call, handoff, work, checkpoint, session_tool, invoke
+        return proc, call, handoff, work, checkpoint, session_tool, invoke, graph_tool
 
     invalid = subprocess.run([server or binary, *base[1:], "mcp", "--tool-window", "7"],
                              input="", capture_output=True, text=True, timeout=5)
@@ -386,9 +399,9 @@ def run(binary, root, server=None):
         "code.def", "code.explain", "code.neighbors", "code.impact", "memory.list"))
     enabled.stdin.close()
     assert enabled.wait(timeout=5) == 0
-    writer, write, write_handoff, write_work, write_checkpoint, write_session, delegated = client(
+    writer, write, write_handoff, write_work, write_checkpoint, write_session, delegated, write_graph = client(
         "writer", grants=("memory.list",))
-    reader, read, read_handoff, read_work, read_checkpoint, read_session, _ = client("reader")
+    reader, read, read_handoff, read_work, read_checkpoint, read_session, _, read_graph = client("reader")
     try:
         first = write("store", kind="decision", topic="cache", content="Cache uses oak")
         assert delegated("memory.list", {}) == read("list") == []
@@ -411,8 +424,12 @@ def run(binary, root, server=None):
         hints = dict(task="lookup", files=["src/store.rs"])
         assert read("recall", **hints)["selected"] == []
         cli("review", rule, "approve")
+        cli("locus", rule, "--path", "src/store.rs", "--symbol", "MemoryStore")
+        anchored = read("anchored", path="src/store.rs", symbol="MemoryStore")
+        assert anchored[0]["memory_id"] == rule
         result = read("recall", **hints)
-        assert set(result) == {"text", "selected", "over_budget", "bytes"}
+        assert {"text", "selected", "over_budget", "bytes"} <= set(result)
+        assert set(result) <= {"text", "selected", "over_budget", "bytes", "drift"}
         assert result["selected"] == [rule]
         assert read("recall", task="lookup", symbols=["MemoryStore"])["selected"] == [rule]
         assert read("recall", task="lookup", files=["src/other.rs"], symbols=["Store"])["selected"] == []
@@ -498,6 +515,13 @@ def run(binary, root, server=None):
         assert shown["intent"] == "Keep checkpoint links proposed until review"
         assert str(root) not in json.dumps(shown)
         write_checkpoint("record", True, intent="Authorization: Bearer abc")
+        found = read_checkpoint("for_symbol", symbol="mcp")
+        assert isinstance(found, list)
+        synced = write_graph("backfill")
+        assert synced["nodes"] >= 0 and synced["edges"] >= 0
+        walked = read_graph("traverse", kind="checkpoint", key=recorded["id"], depth=2)
+        assert walked["start"]["key"] == recorded["id"]
+        assert "nodes" in walked and "edges" in walked and "paths" in walked
         exported = read_checkpoint("export")
         assert exported["schema_version"] == "memora.checkpoint.packet.v1"
         assert exported["checkpoints"] == []

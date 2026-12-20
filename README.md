@@ -165,6 +165,7 @@ The server does not scan or approve records. The available operations include th
 | --- | --- |
 | `memory.search`, `memory.list` | Read approved memories for the bound project |
 | `memory.recall` | Assemble approved context within a UTF-8 byte budget, with optional code-locus drift hints |
+| `memory.anchored`, `graph.anchored` | List approved memories and decisions anchored to a file path or symbol |
 | `memory.verify` | Check evidence hashes, code loci and store integrity without changing review state |
 | `memory.explain` | Show an approved memory and its contributing agent labels |
 | `memory.store`, `memory.update`, `memory.supersede` | Submit proposals that stay pending until review |
@@ -176,8 +177,9 @@ The server does not scan or approve records. The available operations include th
 | `handoff.*` | Prepare, accept, read and complete WorkItem handoffs with immutable Context Packs. `handoff.context` supports cursor-based UTF-8 paging |
 | `checkpoint.list`, `checkpoint.show` | Read native work checkpoints as an intent → session → change → validation → commit/PR graph |
 | `checkpoint.record`, `checkpoint.correlate` | Record a proposed checkpoint or correlate commits; heuristic links stay proposed until review |
-| `checkpoint.for_commit`, `checkpoint.for_pr` | Open the same graph from a commit SHA or pull request number |
+| `checkpoint.for_commit`, `checkpoint.for_pr`, `checkpoint.for_symbol` | Open the same graph from a commit SHA, pull request number, or symbol |
 | `checkpoint.export` | Export a redacted evidence packet of confirmed checkpoints |
+| `graph.backfill`, `graph.traverse` | Rebuild and walk persisted cross-domain edges from a symbol, file, checkpoint, or other typed node |
 
 ## CLI reference
 
@@ -204,6 +206,9 @@ memora web
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
 | Verify evidence hashes and store integrity | `memora verify` |
 | Show semantic history for a symbol | `memora code history retry_payment` |
+| Rebuild the cross-domain graph | `memora graph backfill` |
+| Walk two hops from a symbol | `memora graph traverse --stable-id <id> --depth 2` |
+| Find memories anchored to a file | `memora anchored --path src/retry.rs` |
 | Preview [domain candidates](crates/knowledge/README.md) from indexed Rust operations | `memora knowledge discover --scope crates/memory` |
 | Build Domain IR from project sources | `memora knowledge build` |
 | Assemble a task Context Pack | `memora context-pack "prepare release"` |

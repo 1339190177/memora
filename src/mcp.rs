@@ -290,6 +290,33 @@ struct CheckpointPrQuery {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct CheckpointSymbolQuery {
+    symbol: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GraphTraverse {
+    kind: Option<String>,
+    key: Option<String>,
+    stable_id: Option<String>,
+    path: Option<String>,
+    name: Option<String>,
+    depth: Option<usize>,
+    #[serde(default)]
+    node_kinds: Vec<String>,
+    #[serde(default)]
+    edge_kinds: Vec<String>,
+    limit: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AnchoredQuery {
+    path: Option<String>,
+    stable_id: Option<String>,
+    symbol: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CheckpointCorrelate {
     range: Option<String>,
     limit: Option<usize>,
@@ -1158,11 +1185,14 @@ impl Server {
     )]
     fn knowledge_build(&self) -> Reply {
         self.call(|db| {
-            if self.code.is_some() {
-                db.knowledge_build(now())
+            let report = if self.code.is_some() {
+                db.knowledge_build(now())?
             } else {
-                crate::knowledge::build(&db.knowledge()?, now())
-            }
+                let report = crate::knowledge::build(&db.knowledge()?, now())?;
+                db.graph_sync(now())?;
+                report
+            };
+            Ok(report)
         })
     }
 
@@ -1260,6 +1290,22 @@ impl Server {
         request.files = p.files;
         request.symbols = p.symbols;
         self.call(|db| db.context(&request, now()))
+    }
+
+    #[tool(
+        name = "memory.anchored",
+        description = "List approved memories and decisions anchored to a file path, stable_id, or symbol name."
+    )]
+    fn anchored(&self, Parameters(p): Parameters<AnchoredQuery>) -> Reply {
+        self.call(|db| {
+            db.anchored(
+                p.path.as_deref(),
+                p.stable_id.as_deref(),
+                p.symbol.as_deref(),
+                true,
+                now(),
+            )
+        })
     }
 
     #[tool(
@@ -1807,6 +1853,67 @@ impl Server {
                 .into_iter()
                 .map(crate::handoff::redact_mcp)
                 .collect::<Vec<_>>())
+        })
+    }
+
+    #[tool(
+        name = "checkpoint.for_symbol",
+        description = "Find checkpoint graphs that changed a symbol name or stable_id."
+    )]
+    fn checkpoint_for_symbol(&self, Parameters(p): Parameters<CheckpointSymbolQuery>) -> Reply {
+        self.call(|db| {
+            Ok(db
+                .checkpoint_for_symbol(&p.symbol)?
+                .into_iter()
+                .map(crate::handoff::redact_mcp)
+                .collect::<Vec<_>>())
+        })
+    }
+
+    #[tool(
+        name = "graph.backfill",
+        description = "Rebuild persisted cross-domain nodes and edges from memory loci, checkpoints, knowledge, and code co-change."
+    )]
+    fn graph_backfill(&self) -> Reply {
+        self.call(|db| db.graph_sync(now()))
+    }
+
+    #[tool(
+        name = "graph.traverse",
+        description = "Walk the cross-domain graph from a typed node, stable_id, or path+name. Default depth 2, maximum 3."
+    )]
+    fn graph_traverse(&self, Parameters(p): Parameters<GraphTraverse>) -> Reply {
+        self.call(|db| {
+            db.graph_traverse(
+                &crate::runtime::TraverseRequest {
+                    kind: p.kind,
+                    key: p.key,
+                    stable_id: p.stable_id,
+                    path: p.path,
+                    name: p.name,
+                    depth: p.depth,
+                    node_kinds: p.node_kinds,
+                    edge_kinds: p.edge_kinds,
+                    limit: p.limit,
+                },
+                now(),
+            )
+        })
+    }
+
+    #[tool(
+        name = "graph.anchored",
+        description = "Reverse-lookup approved memories and decisions anchored to a symbol or file through memory_locus and the cross-domain graph."
+    )]
+    fn graph_anchored(&self, Parameters(p): Parameters<AnchoredQuery>) -> Reply {
+        self.call(|db| {
+            db.anchored(
+                p.path.as_deref(),
+                p.stable_id.as_deref(),
+                p.symbol.as_deref(),
+                true,
+                now(),
+            )
         })
     }
 
