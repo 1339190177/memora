@@ -509,6 +509,23 @@ enum Command {
     },
     /// Verify evidence hashes, code loci, and store integrity.
     Verify,
+    /// Project domain tables into the cross-domain graph and walk it.
+    Graph {
+        #[command(subcommand)]
+        action: GraphCmd,
+    },
+    /// List memories and decisions anchored to a file path or symbol.
+    Anchored {
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        stable_id: Option<String>,
+        #[arg(long)]
+        symbol: Option<String>,
+        /// Include pending and inactive records. MCP returns approved records only.
+        #[arg(long)]
+        all: bool,
+    },
     /// Bind an optional code locus to a memory record.
     Locus {
         id: i64,
@@ -580,6 +597,33 @@ enum KnowledgeCmd {
     },
     /// Review a node or relation. Local only.
     Review { id: String, action: String },
+}
+
+#[derive(Subcommand)]
+enum GraphCmd {
+    /// Rebuild cross-domain nodes and edges from current domain tables.
+    Backfill,
+    /// Walk the cross-domain graph from a typed node.
+    Traverse {
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        stable_id: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value_t = 2)]
+        depth: usize,
+        #[arg(long = "node-kind")]
+        node_kinds: Vec<String>,
+        #[arg(long = "edge-kind")]
+        edge_kinds: Vec<String>,
+        #[arg(long, default_value_t = 64)]
+        limit: usize,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1268,6 +1312,7 @@ fn main() -> Result<()> {
             if embed {
                 report.embedded = index.embed()?;
             }
+            service.graph_sync(t)?;
             output(report)
         }
         Command::Code {
@@ -1945,6 +1990,45 @@ fn main() -> Result<()> {
             HandoffCmd::P2p { action } => p2p_cli::run(&service, action, t),
         },
         Command::Verify => output(service.verify("local", t)?),
+        Command::Graph { action } => match action {
+            GraphCmd::Backfill => output(service.graph_sync(t)?),
+            GraphCmd::Traverse {
+                kind,
+                key,
+                stable_id,
+                path,
+                name,
+                depth,
+                node_kinds,
+                edge_kinds,
+                limit,
+            } => output(service.graph_traverse(
+                &memora::runtime::TraverseRequest {
+                    kind,
+                    key,
+                    stable_id,
+                    path,
+                    name,
+                    depth: Some(depth),
+                    node_kinds,
+                    edge_kinds,
+                    limit: Some(limit),
+                },
+                t,
+            )?),
+        },
+        Command::Anchored {
+            path,
+            stable_id,
+            symbol,
+            all,
+        } => output(service.anchored(
+            path.as_deref(),
+            stable_id.as_deref(),
+            symbol.as_deref(),
+            !all,
+            t,
+        )?),
         Command::Locus {
             id,
             path,
