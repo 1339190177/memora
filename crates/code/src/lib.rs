@@ -112,7 +112,21 @@ pub struct Report {
 #[cfg(feature = "local-model")]
 type QueryEncoder<'a> = dyn Fn(u16, &str) -> Result<memora_model::Unit> + Sync + 'a;
 
+/// Offline benchmark seam for an immutable, single-project snapshot.
+#[cfg(feature = "lexical-bench")]
+pub trait LexicalBench {
+    /// Return ranked SQLite row IDs from the matching definition or passage corpus.
+    fn rank(&self, passages: bool, expression: &str, limit: usize) -> Result<Vec<i64>>;
+}
+
+#[cfg(feature = "lexical-bench")]
+pub fn benchmark_expression(text: &str) -> String {
+    search::query(text)
+}
+
 pub struct CodeIndex<'a> {
+    #[cfg(feature = "lexical-bench")]
+    lexical_bench: Option<&'a dyn LexicalBench>,
     db: &'a Connection,
     project: &'a str,
     expand: bool,
@@ -238,6 +252,8 @@ impl<'a> CodeIndex<'a> {
         Self {
             db,
             project,
+            #[cfg(feature = "lexical-bench")]
+            lexical_bench: None,
             expand: true,
             trace_ranks: false,
             modules: false,
@@ -250,6 +266,12 @@ impl<'a> CodeIndex<'a> {
             encoder: None,
         }
     }
+    #[cfg(feature = "lexical-bench")]
+    pub fn with_lexical_bench(mut self, ranking: &'a dyn LexicalBench) -> Self {
+        self.lexical_bench = Some(ranking);
+        self
+    }
+
     pub fn with_revision_path_rules(mut self, rules: RevisionPathRules) -> Self {
         self.revision_paths = rules;
         self
