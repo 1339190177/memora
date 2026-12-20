@@ -1,6 +1,6 @@
 //! Per-search Git visibility. Always read the current index. Ask Git about
 //! ignore rules for each path before use, without walking every directory.
-use super::{git, visible, working_graph_file};
+use super::{git_command, visible, working_graph_file};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashMap,
@@ -9,16 +9,70 @@ use std::{
     process::{Child, ChildStdout, Stdio},
 };
 
+fn search_git() -> &'static Path {
+    #[cfg(target_os = "macos")]
+    if let Some(program) = apple_git() {
+        return program;
+    }
+    Path::new("git")
+}
+
+// The macOS system Git is a launcher. Resolve the selected tool once per
+// process, only when the launcher is what PATH would otherwise select.
+// Never replace a user's wrapper, relative PATH or explicit toolchain.
+#[cfg(target_os = "macos")]
+fn system_launcher(path: &std::ffi::OsStr) -> bool {
+    for dir in std::env::split_paths(path) {
+        if !dir.is_absolute() {
+            return false;
+        }
+        let candidate = dir.join("git");
+        match candidate.try_exists() {
+            Ok(true) => return candidate == Path::new("/usr/bin/git"),
+            Ok(false) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn apple_git() -> Option<&'static Path> {
+    use std::{env, process::Command, sync::OnceLock};
+    static RESOLVED: OnceLock<Option<PathBuf>> = OnceLock::new();
+    if ["DEVELOPER_DIR", "TOOLCHAINS", "SDKROOT", "GIT_EXEC_PATH"]
+        .iter()
+        .any(|key| env::var_os(key).is_some())
+        || !system_launcher(&env::var_os("PATH")?)
+    {
+        return None;
+    }
+    RESOLVED
+        .get_or_init(|| {
+            let out = Command::new("/usr/bin/xcrun")
+                .args(["--find", "git"])
+                .current_dir("/")
+                .output()
+                .ok()?;
+            let path = PathBuf::from(std::str::from_utf8(&out.stdout).ok()?.trim_end());
+            (out.status.success() && path.is_absolute() && path.ends_with("git")).then_some(path)
+        })
+        .as_deref()
+        .filter(|p| p.is_file())
+}
+
 pub(crate) struct Visibility {
-    paths: HashMap<String, Option<bool>>,
-    checker: Option<Ignore>,
+    paths: HashMap<String, bool>,
+    checker: Option<(Ignore, Tracked)>,
+    pending: Option<std::thread::JoinHandle<Result<Self>>>,
 }
 
 impl Visibility {
     pub(crate) fn checked(paths: Vec<String>) -> Self {
         Self {
-            paths: paths.into_iter().map(|p| (p, Some(true))).collect(),
+            paths: paths.into_iter().map(|p| (p, true)).collect(),
             checker: None,
+            pending: None,
         }
     }
 
@@ -30,7 +84,38 @@ impl Visibility {
         ))
     }
 
-    pub(crate) fn search(root: &Path, full_walk: bool) -> Result<Self> {
+    pub(crate) fn start(root: &Path, full_walk: bool) -> Result<Self> {
+        let directory = root.to_owned();
+        let worker = std::thread::Builder::new()
+            .name("memora-code-visibility".into())
+            .spawn(move || {
+                let mut timer = crate::IndexTimer::start();
+                let paths = Self::search(&directory, full_walk)?;
+                timer.lap("search.visible", paths.len());
+                Ok(paths)
+            });
+        match worker {
+            Ok(worker) => {
+                let mut paths = Self::checked(Vec::new());
+                paths.pending = Some(worker);
+                Ok(paths)
+            }
+            Err(_) => Self::search(root, full_walk),
+        }
+    }
+
+    pub(crate) fn wait(&mut self) -> Result<()> {
+        if let Some(worker) = self.pending.take() {
+            let mut timer = crate::IndexTimer::start();
+            *self = worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("Git visibility check stopped"))??;
+            timer.lap("search.visibility_wait", self.len());
+        }
+        Ok(())
+    }
+
+    fn search(root: &Path, full_walk: bool) -> Result<Self> {
         ensure!(
             root.is_absolute() && root.canonicalize()? == root,
             "project directory changed"
@@ -39,70 +124,76 @@ impl Visibility {
         if full_walk {
             return Self::full(root);
         }
-        let Ok(checker) = Ignore::start(root) else {
+        let mut timer = crate::IndexTimer::start();
+        let program = search_git();
+        timer.lap("git.resolve", 1);
+        // Start the longer command first. Always reap it, including when
+        // the ignore checker cannot start.
+        let listing = git_command(root, program)
+            .args(["ls-files", "--cached", "-t", "-z", "--", "."])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(listing) = listing else {
             return Self::full(root);
         };
-        let mut timer = crate::IndexTimer::start();
-        let tracked = git(root)
-            .args(["ls-files", "--cached", "-t", "-z", "--", "."])
-            .output()
-            .context("git ls-files")?;
+        let checker = Ignore::start(root, program);
+        let tracked = listing.wait_with_output().context("git ls-files")?;
         timer.lap("git.tracked", 1);
+        let Ok(checker) = checker else {
+            return Self::full(root);
+        };
         if !tracked.status.success() {
             return Self::full(root);
         }
-        let mut paths = HashMap::new();
-        for entry in tracked.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
-            // Git can use an indexed .gitignore for skip-worktree entries.
-            // Keep the original index-aware walk for sparse or unmerged trees.
-            let Some(path) = entry.strip_prefix(b"H ") else {
-                return Self::full(root);
-            };
-            if let Ok(path) = std::str::from_utf8(path) {
-                paths.insert(path.to_owned(), None);
-            }
-        }
-        timer.lap("git.filter", paths.len());
+        let Some(list) = Tracked::parse(tracked.stdout) else {
+            return Self::full(root);
+        };
+        timer.lap("git.filter", list.entries.len());
         Ok(Self {
-            paths,
-            checker: Some(checker),
+            paths: HashMap::new(),
+            checker: Some((checker, list)),
+            pending: None,
         })
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.paths.len()
+        self.checker
+            .as_ref()
+            .map_or(self.paths.len(), |(_, list)| list.entries.len())
     }
 
     pub(crate) fn contains(&mut self, path: &str) -> Result<bool> {
-        match self.paths.get(path) {
-            None => return Ok(false),
-            Some(Some(value)) => return Ok(*value),
-            Some(None) => {}
+        self.wait()?;
+        if let Some(allow) = self.paths.get(path) {
+            return Ok(*allow);
         }
-        let allow = if crate::vendored(path) || !working_graph_file(Path::new(path), true) {
-            false
-        } else {
-            let checker = self
-                .checker
-                .as_mut()
-                .context("missing Git visibility check")?;
-            let mut timer = crate::IndexTimer::start();
-            let result = checker.allows(path);
-            timer.lap("git.candidate", 1);
-            match result {
-                Ok(allow) => allow,
-                Err(_) => {
-                    // A missing or ambiguous reply never counts as permission.
-                    let full = Self::full(&checker.root)?;
-                    self.checker = None;
-                    self.paths.retain(|p, _| full.paths.contains_key(p));
-                    self.paths.values_mut().for_each(|v| *v = Some(true));
-                    return Ok(self.paths.contains_key(path));
-                }
-            }
+        let Some((checker, list)) = &mut self.checker else {
+            return Ok(false);
         };
-        *self.paths.get_mut(path).unwrap() = Some(allow);
-        Ok(allow)
+        if !list.contains(path)
+            || crate::vendored(path)
+            || !working_graph_file(Path::new(path), true)
+        {
+            return Ok(false);
+        }
+        let mut timer = crate::IndexTimer::start();
+        let result = checker.allows(path);
+        timer.lap("git.candidate", 1);
+        match result {
+            Ok(allow) => {
+                self.paths.insert(path.to_owned(), allow);
+                Ok(allow)
+            }
+            Err(_) => {
+                // A missing or ambiguous reply never counts as permission.
+                let mut full = Self::full(&checker.root)?;
+                full.paths.retain(|p, _| list.contains(p));
+                *self = full;
+                Ok(self.paths.contains_key(path))
+            }
+        }
     }
 
     pub(crate) fn matching(
@@ -110,12 +201,17 @@ impl Visibility {
         filter: impl Fn(&str) -> bool,
         limit: usize,
     ) -> Result<Vec<String>> {
-        let candidates = self
-            .paths
-            .keys()
-            .filter(|p| filter(p))
-            .cloned()
-            .collect::<Vec<_>>();
+        self.wait()?;
+        let candidates: Vec<String> = if let Some((_, list)) = &self.checker {
+            list.entries
+                .iter()
+                .filter_map(|range| std::str::from_utf8(&list.bytes[range.clone()]).ok())
+                .filter(|p| filter(p))
+                .map(str::to_owned)
+                .collect()
+        } else {
+            self.paths.keys().filter(|p| filter(p)).cloned().collect()
+        };
         let mut result = Vec::new();
         for path in candidates {
             if self.contains(&path)? {
@@ -129,6 +225,47 @@ impl Visibility {
     }
 }
 
+impl Drop for Visibility {
+    fn drop(&mut self) {
+        // An early query error must not leave a listing or child behind.
+        if let Some(worker) = self.pending.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+// Keep Git's sorted NUL-delimited output and borrow its path bytes. Only
+// the paths we actually consult need owned strings and cached decisions.
+struct Tracked {
+    bytes: Vec<u8>,
+    entries: Vec<std::ops::Range<usize>>,
+}
+
+impl Tracked {
+    fn parse(bytes: Vec<u8>) -> Option<Self> {
+        let mut entries = Vec::new();
+        let mut start = 0;
+        for (end, _) in bytes.iter().enumerate().filter(|(_, b)| **b == 0) {
+            // Sparse and unmerged entries need the original index-aware walk.
+            if !bytes[start..end].starts_with(b"H ") || end <= start + 2 {
+                return None;
+            }
+            entries.push(start + 2..end);
+            start = end + 1;
+        }
+        if start != bytes.len() || !entries.is_sorted_by_key(|r| &bytes[r.clone()]) {
+            return None;
+        }
+        Some(Self { bytes, entries })
+    }
+
+    fn contains(&self, path: &str) -> bool {
+        self.entries
+            .binary_search_by(|r| self.bytes[r.clone()].cmp(path.as_bytes()))
+            .is_ok()
+    }
+}
+
 struct Ignore {
     root: PathBuf,
     child: Child,
@@ -137,8 +274,8 @@ struct Ignore {
 }
 
 impl Ignore {
-    fn start(root: &Path) -> Result<Self> {
-        let mut child = git(root)
+    fn start(root: &Path, program: &Path) -> Result<Self> {
+        let mut child = git_command(root, program)
             .args([
                 "check-ignore",
                 "--no-index",
@@ -174,14 +311,14 @@ impl Ignore {
     fn allows(&mut self, path: &str) -> Result<bool> {
         // A relative prefix protects literal names beginning with ':' from
         // pathspec interpretation. NUL framing preserves tabs and newlines.
-        let request = format!("./{path}");
+        let request = format!("./{path}\0");
         let stdin = self
             .child
             .stdin
             .as_mut()
             .context("Git check-ignore closed")?;
         stdin.write_all(request.as_bytes())?;
-        stdin.write_all(&[0])?;
+
         let no_source = self.field()?.is_empty();
         let no_line = self.field()?.is_empty();
         let pattern = self.field()?;
@@ -197,7 +334,7 @@ impl Ignore {
             pattern.starts_with(b"!")
         };
         ensure!(
-            self.field()? == request.as_bytes(),
+            self.field()? == &request.as_bytes()[..request.len() - 1],
             "Git check-ignore path mismatch"
         );
         Ok(allow)
@@ -215,6 +352,7 @@ impl Drop for Ignore {
 
 #[cfg(test)]
 mod tests {
+    use super::super::git;
     use super::*;
     use std::fs;
 
@@ -225,6 +363,38 @@ mod tests {
             "git {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn tracked_list_handles_literal_bytes_and_rejects_ambiguous_output() {
+        let list = Tracked::parse(b"H a b.rs\0H file\n.rs\0H z.rs\0H \xff.rs\0".to_vec()).unwrap();
+        for path in ["a b.rs", "file\n.rs", "z.rs"] {
+            assert!(list.contains(path));
+        }
+        assert!(!list.contains("a") && !list.contains("Z.rs"));
+        for data in ["H a.rs", "H z\0H a\0", "S a.rs\0", "M a.rs\0", "H \0"] {
+            assert!(Tracked::parse(data.as_bytes().to_owned()).is_none());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prefer_user_git_over_apple_launcher() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("git"), "")?;
+        let system = Path::new("/usr/bin");
+        assert!(system_launcher(system.as_os_str()));
+        for first in [dir.path(), Path::new("."), Path::new("")] {
+            assert!(!system_launcher(&std::env::join_paths([first, system])?));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn background_check_propagates_errors_without_hits() -> Result<()> {
+        let mut pending = Visibility::start(Path::new("not-absolute"), false)?;
+        assert!(pending.wait().is_err());
         Ok(())
     }
 
@@ -265,7 +435,7 @@ mod tests {
         fs::write(root.join("untracked.rs"), "")?;
         for base in [root.clone(), root.join("nested")] {
             let expected = visible(&base, true)?.unwrap().0;
-            let mut lazy = Visibility::search(&base, false)?;
+            let mut lazy = Visibility::start(&base, false)?;
             let mut actual = lazy.matching(|_| true, usize::MAX)?;
             actual.sort();
             assert_eq!(actual, expected);
@@ -290,7 +460,7 @@ mod tests {
         fs::write(root.join(".gitignore"), "private.rs\n")?;
         run(&root, &["add", "-f", "--", "."])?;
         let mut lazy = Visibility::search(&root, false)?;
-        let child = &mut lazy.checker.as_mut().unwrap().child;
+        let child = &mut lazy.checker.as_mut().unwrap().0.child;
         child.kill()?;
         child.wait()?;
         assert!(!lazy.contains("private.rs")?);
