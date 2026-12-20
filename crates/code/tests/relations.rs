@@ -664,6 +664,131 @@ function run(input: { id: string }) {
 }
 
 #[test]
+fn data_flow_resolves_static_container_projections() -> Result<()> {
+    let (repo, db) = project(&[
+        (
+            "projections.ts",
+            r#"function accept(value: unknown) {}
+function reject(value: unknown) {}
+function inside() { return 1; }
+function sibling() { return 2; }
+function forward(input: string, index: number, spread: object) {
+    const payload = { nested: [0, { input }, sibling()] };
+    const { nested: [, { input: chosen }] } = payload;
+    accept(chosen);
+    reject(payload.nested[index]);
+    reject(payload.nested[0]);
+    reject(payload.nested[1].other);
+    reject({ input, ...spread }.input);
+    reject({ input, ["input"]: 0 }.input);
+}
+function literal(input: string) {
+    accept({ other: 0, items: [, input] }.items["1"]);
+}
+function modified(input: string) {
+    const payload = { input };
+    const alias = payload;
+    alias.input = "replaced";
+    reject(payload.input);
+}
+function result() {
+    const payload = { nested: [inside(), sibling()] };
+    return payload.nested[0];
+}
+"#,
+        ),
+        (
+            "projections.py",
+            r#"def accept(value): pass
+def reject(value): pass
+def inside(): return 1
+def sibling(): return 2
+def forward(value, index):
+    payload = {"nested": [value, "sibling"]}
+    chosen, other = payload["nested"]
+    accept(chosen)
+    reject(other)
+    reject(payload["nested"][index])
+def result():
+    payload = {"one": inside(), "two": sibling()}
+    return payload["one"]
+def method():
+    payload = {"keys": inside()}
+    return payload.keys
+"#,
+        ),
+        (
+            "projections.rs",
+            r#"fn accept(_: i32) {}
+fn reject(_: i32) {}
+fn inside() -> i32 { 1 }
+fn sibling() -> i32 { 2 }
+fn forward(value: i32, index: usize) {
+    let payload = ([value, 0], 1);
+    accept(payload.0[0]);
+    reject(payload.0[1]);
+    reject(payload.0[index]);
+}
+fn result() -> i32 {
+    let payload = (inside(), sibling());
+    payload.0
+}
+"#,
+        ),
+    ])?;
+    let root = repo.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for snapshot in [
+        index.snapshot_ndjson()?,
+        index.snapshot_revision_ndjson("HEAD")?,
+    ] {
+        let records = snapshot
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        let mut flows = Vec::new();
+        for record in &records {
+            if matches!(
+                record["resolution"].as_str(),
+                Some("argument_flow" | "return_flow")
+            ) {
+                let from = record["from_id"].as_str().unwrap();
+                let to = record["to_id"].as_str().unwrap();
+                let (_, path, _, name) = identifier_parts(from);
+                let (_, _, _, target) = identifier_parts(to);
+                flows.push((path, name, target));
+            }
+        }
+        flows.sort_unstable();
+        assert_eq!(
+            flows,
+            [
+                ("projections.py", "forward", "accept"),
+                ("projections.py", "inside", "result"),
+                ("projections.rs", "forward", "accept"),
+                ("projections.rs", "inside", "result"),
+                ("projections.ts", "forward", "accept"),
+                ("projections.ts", "inside", "result"),
+                ("projections.ts", "literal", "accept"),
+            ]
+        );
+    }
+    Ok(())
+}
+
+fn identifier_parts(id: &str) -> (&str, &str, &str, &str) {
+    let mut parts = id.splitn(4, ':');
+    (
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+    )
+}
+
+#[test]
 fn while_loop_return_flow_keeps_zero_and_multiple_iteration_paths() -> Result<()> {
     let (repo, db) = project(&[
         (
