@@ -22,6 +22,7 @@ from bm25_guard import deadline, session
 
 CASES = list(cases())
 SEQ = count(3)
+BEFORE = None
 
 
 def elapsed(t):
@@ -29,8 +30,10 @@ def elapsed(t):
 
 
 def command(engine, writer=None, folder=None):
-    return [BIN, "--home", LAB / "home", "--project", ROOT, "--db", (folder or DB) / (engine + ".db"),
-            *(["--maxscore"] if (writer or engine) == "maxscore" else [])]
+    binary = BEFORE if engine == "before" else BIN
+    accelerated = (writer or engine) in ("before", "after", "maxscore")
+    return [binary, "--home", LAB / "home", "--project", ROOT, "--db", (folder or DB) / (engine + ".db"),
+            *(["--maxscore"] if accelerated else [])]
 
 
 def search(client, case):
@@ -119,8 +122,13 @@ def trace():
 
 def writer(pair, e, action, queries, plain=False):
     cmd = [*command(e, "fts" if plain else None), "code-index"]
-    t = time.perf_counter()
-    with sp.Popen(cmd, stdout=sp.PIPE) as proc:
+    with ExitStack() as stack:
+        kwargs = {}
+        if BEFORE:
+            kwargs["env"] = dict(os.environ, MEMORA_INDEX_PROFILE="1")
+            kwargs["stderr"] = stack.enter_context((DB / f"{action}.{e}.prof").open("w"))
+        t = time.perf_counter()
+        proc = stack.enter_context(sp.Popen(cmd, stdout=sp.PIPE, **kwargs))
         i = 0
         while i < len(queries) and proc.poll() is None:
             case = queries[i]
@@ -187,6 +195,59 @@ def mutations(pair, path):
         new["probe"] = current
 
 
+def check_graph():
+    """The paired builds run the same write sequence, so even IDs must match."""
+    from itertools import zip_longest
+    indexes = {
+        "code_file": "id", "code_symbol": "id", "code_chunk": "id",
+        "code_import": "file,local,module,original,line",
+        "code_call": "caller,name,receiver,line,col",
+        "code_rel": "src,kind,name,receiver,line",
+    }
+    queries = [f"SELECT * FROM {table} ORDER BY {key}" for table, key in indexes.items()]
+    # Wall clock timestamps vary between the sequential writers.
+    queries.extend([
+        "SELECT project,kind,key,label,path,name FROM graph_node ORDER BY 1,2,3",
+        "SELECT project,src_kind,src_key,dst_kind,dst_key,kind,provenance FROM graph_edge ORDER BY 1,2,3,4,5,6"
+    ])
+    with ExitStack() as stack:
+        dbs = [stack.enter_context(closing(sqlite3.connect(DB / (e + ".db")))) for e in ENGINES]
+        for sql in queries:
+            for i, (left, right) in enumerate(zip_longest(*(db.execute(sql) for db in dbs)), 1):
+                if left != right:
+                    raise RuntimeError(("graph mismatch", sql, i))
+        print("graph rows match", flush=True)
+
+
+def paired_edits(pair, path, old):
+    probe = dict(id="probe", query="qzxvfixturealpha", symbol="qzxvfixturealpha",
+                 path=path.name, line=1, end=1)
+    for n, action in enumerate(("add", "edit", "repeat", "delete")):
+        if action == "delete":
+            path.unlink()
+            sp.run(["git", "-C", ROOT, "restore", "--staged", "--", path.name], check=True)
+        else:
+            path.write_text(f"pub fn qzxvfixturealpha() -> usize {{ {71+n} }}\n")
+            if action == "add":
+                sp.run(["git", "-C", ROOT, "add", "-f", "--", path.name], check=True)
+        for e in ENGINES[::(-1 if n % 2 else 1)]:
+            writer(pair, e, action, CASES if action in ("add", "repeat") else [])
+        phase = "after_" + action
+        parity(pair, [probe, *CASES], phase)
+        current = {r["id"]: r["digest"] for r in ROWS if r["phase"] == phase}
+        if current["probe"] == old.get("probe"):
+            raise RuntimeError(("unchanged probe", action))
+        for row in ROWS:
+            key = row["id"]
+            if row["phase"] == phase and key == "probe" and row["rank"] != int(action != "delete"):
+                raise RuntimeError(("unexpected probe rank", action))
+            if row["phase"] == action and row["digest"] not in (old[key], current[key]):
+                raise RuntimeError(("mixed response", row))
+        old = current
+        if action in ("edit", "delete"):
+            check_graph()
+
+
 def refresh():
     if not (ROOT / ".git").is_file() or sp.check_output(
             ["git", "-C", ROOT, "status", "--porcelain"]):
@@ -198,6 +259,14 @@ def refresh():
         pair = clients(stack)
         parity(pair, CASES, "baseline")
         ref = {r["id"]: r["digest"] for r in ROWS}
+        if BEFORE:
+            try:
+                paired_edits(pair, path, ref)
+            finally:
+                if path.is_file():
+                    path.unlink()
+                    sp.run(["git", "-C", ROOT, "restore", "--staged", "--", path.name], check=True)
+            return
         for e in ENGINES:
             todo = CASES[:]
             while todo:
@@ -333,7 +402,12 @@ if __name__ == "__main__":
     p.add_argument("binary", type=Path)
     p.add_argument("lab", type=Path)
     p.add_argument("mode", choices=["build", "benchmark", "audit", "trace", "refresh", "cutover", "paired", "report"])
+    p.add_argument("--before", type=Path, help="pair two MAXSCORE builds on before.db and after.db")
     a = p.parse_args()
+    if a.before:
+        if a.mode not in ("build", "benchmark", "refresh", "report"):
+            p.error("--before supports build, benchmark, refresh and report")
+        BEFORE, ENGINES = a.before.resolve(), ("before", "after")
     BIN, LAB = a.binary.resolve(), a.lab.resolve()
     DB, ROOT = LAB / "timing", LAB / "pero"
     ROWS = []
@@ -342,7 +416,11 @@ if __name__ == "__main__":
     if a.mode == "report":
         for path in sorted(DB.glob("*.tsv")):
             with path.open() as f:
-                report(list(csv.DictReader(f, delimiter="\t")))
+                reader = csv.DictReader(f, delimiter="\t")
+                # Compact paired summaries may live next to the raw calls.
+                if "phase" in (reader.fieldnames or []):
+                    print(path.name)
+                    report(list(reader))
     elif a.mode in ["build", "audit", "trace", "paired"]:
         globals()[a.mode]()
     else:

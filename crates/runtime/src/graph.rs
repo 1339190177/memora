@@ -745,55 +745,42 @@ fn project_code(db: &Connection, project: &str, now: i64) -> Result<()> {
     if !table_exists(db, "code_file")? || !table_exists(db, "code_symbol")? {
         return Ok(());
     }
-    let mut files = db.prepare("SELECT path FROM code_file WHERE project=? ORDER BY path")?;
-    for path in files.query_map([project], |row| row.get::<_, String>(0))? {
-        let path = path?;
-        let kind = if path.ends_with(".md") { "doc" } else { "file" };
-        upsert_node(db, project, kind, &path, &path, &path, "", now)?;
-        if kind == "doc" {
-            upsert_node(db, project, "file", &path, &path, &path, "", now)?;
-        }
-    }
-    let mut symbols = db.prepare(
-        "SELECT s.stable_id, s.name, s.qualified, f.path
-         FROM code_symbol s JOIN code_file f ON f.id=s.file
-         WHERE f.project=?
-         ORDER BY f.path, s.qualified, s.stable_id",
+    // Backfill starts from an empty project. Materialize each file once,
+    // including both projections of Markdown documents, then bulk-project
+    // symbols in the same order as the row-wise upserts (colliding stable IDs).
+    db.execute(
+        "INSERT INTO graph_node(project,kind,key,label,path,name,updated_at)
+         SELECT project,'file',path,path,path,'',?2 FROM code_file
+         WHERE project=?1 AND path!=''
+         UNION ALL
+         SELECT project,'doc',path,path,path,'',?2 FROM code_file
+         WHERE project=?1 AND substr(path,-3)='.md'",
+        params![project, now],
     )?;
-    let rows = symbols.query_map([project], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-        ))
-    })?;
-    for row in rows {
-        let (stable_id, name, qualified, path) = row?;
-        let key = symbol_key(&stable_id, &path, &qualified);
-        upsert_node(
-            db,
-            project,
-            "code_symbol",
-            &key,
-            &qualified,
-            &path,
-            &name,
-            now,
-        )?;
-        upsert_node(db, project, "file", &path, &path, &path, "", now)?;
-        upsert_edge(
-            db,
-            project,
-            "code_symbol",
-            &key,
-            "file",
-            &path,
-            "DEFINED_IN",
-            "exact",
-            now,
-        )?;
-    }
+    db.execute(
+        "INSERT INTO graph_node(project,kind,key,label,path,name,updated_at)
+         SELECT f.project,'code_symbol',coalesce(nullif(s.stable_id,''),f.path||'#'||s.qualified),
+                s.qualified,f.path,s.name,?2
+         FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.project=?1 ORDER BY f.path,s.qualified,s.stable_id
+         ON CONFLICT(project,kind,key) DO UPDATE SET
+           label=CASE WHEN excluded.label='' THEN graph_node.label ELSE excluded.label END,
+           path=CASE WHEN excluded.path='' THEN graph_node.path ELSE excluded.path END,
+           name=CASE WHEN excluded.name='' THEN graph_node.name ELSE excluded.name END,
+           updated_at=excluded.updated_at",
+        params![project, now],
+    )?;
+    // Distinct files can share a symbol key. Project every edge from the
+    // original rows, including those hidden by the node-key conflict above.
+    db.execute(
+        "INSERT INTO graph_edge(project,src_kind,src_key,dst_kind,dst_key,kind,provenance,created_at,updated_at)
+         SELECT f.project,'code_symbol',coalesce(nullif(s.stable_id,''),f.path||'#'||s.qualified),
+                'file',f.path,'DEFINED_IN','exact',?2,?2
+         FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.project=?1 AND f.path!=''
+         ON CONFLICT(project,src_kind,src_key,dst_kind,dst_key,kind) DO NOTHING",
+        params![project,now],
+    )?;
     Ok(())
 }
 
@@ -1432,6 +1419,45 @@ mod tests {
         ensure_schema(store.connection()).unwrap();
         ensure_schema(store.connection()).unwrap();
         assert!(table_exists(store.connection(), "graph_edge").unwrap());
+    }
+
+    #[test]
+    fn bulk_code_projection_preserves_collisions_legacy_keys_and_document_aliases() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        ensure_schema(&db)?;
+        db.execute_batch(
+            "
+        CREATE TABLE code_file(id INTEGER PRIMARY KEY,project TEXT,path TEXT);
+        CREATE TABLE code_symbol(file INTEGER,name TEXT,qualified TEXT,stable_id TEXT);
+        INSERT INTO code_file VALUES(1,'p','a.md'),(2,'p','b.rs'),(3,'other','c.rs');
+        INSERT INTO code_symbol VALUES(1,'old','a::old','shared'),(2,'new','b::new','shared'),
+          (2,'legacy','b::legacy',''),(3,'other','foreign','shared');",
+        )?;
+        project_code(&db, "p", 5)?;
+        let rows = db
+            .prepare("SELECT kind,key,label FROM graph_node ORDER BY kind,key")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(
+            rows,
+            [
+                ("code_symbol", "b.rs#b::legacy", "b::legacy"),
+                ("code_symbol", "shared", "b::new"),
+                ("doc", "a.md", "a.md"),
+                ("file", "a.md", "a.md"),
+                ("file", "b.rs", "b.rs")
+            ]
+            .map(|(k, id, s)| (k.to_owned(), id.to_owned(), s.to_owned()))
+        );
+        let edges=db.query_row("SELECT count(*) FROM graph_edge WHERE project='p' AND src_key='shared' AND kind='DEFINED_IN' AND created_at=5",[],|r|r.get::<_,i64>(0))?;
+        assert_eq!(edges, 2);
+        Ok(())
     }
 
     #[test]

@@ -184,6 +184,15 @@ impl FileChecks {
 }
 
 impl TrackedTree {
+    /// Resolve the macOS launcher while the CLI opens storage. This does not
+    /// enumerate files, run Git or retain any working-tree state.
+    #[cfg(target_os = "macos")]
+    pub fn prepare_search_git() {
+        let _ = std::thread::Builder::new()
+            .name("memora-git-resolve".into())
+            .spawn(visibility::search_git);
+    }
+
     pub fn supports(path: &Path) -> bool {
         parse::supports(path) || text_file(path)
     }

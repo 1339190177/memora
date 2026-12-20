@@ -9,7 +9,7 @@ use std::{
     process::{Child, ChildStdout, Stdio},
 };
 
-fn search_git() -> &'static Path {
+pub(super) fn search_git() -> &'static Path {
     #[cfg(target_os = "macos")]
     if let Some(program) = apple_git() {
         return program;
@@ -169,6 +169,41 @@ impl Visibility {
             .map_or(self.paths.len(), |(_, list)| list.entries.len())
     }
 
+    // Ask about the next group of expansion seeds in one pipe round trip.
+    // Never share Git answers across requests. A malformed response discards
+    // the entire group and uses the existing fail-closed walk.
+    pub(crate) fn prime<'a>(&mut self, paths: impl Iterator<Item = &'a str>) -> Result<()> {
+        self.wait()?;
+        let Some((checker, list)) = &mut self.checker else {
+            return Ok(());
+        };
+        let mut group = Vec::new();
+        for path in paths {
+            if !self.paths.contains_key(path)
+                && !group.contains(&path)
+                && list.contains(path)
+                && !crate::vendored(path)
+                && working_graph_file(Path::new(path), true)
+            {
+                group.push(path);
+            }
+        }
+        if group.is_empty() {
+            return Ok(());
+        }
+        match checker.batch(&group) {
+            Ok(allowed) => self
+                .paths
+                .extend(group.into_iter().map(str::to_owned).zip(allowed)),
+            Err(_) => {
+                let mut full = Self::full(&checker.root)?;
+                full.paths.retain(|p, _| list.contains(p));
+                *self = full;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn contains(&mut self, path: &str) -> Result<bool> {
         self.wait()?;
         if let Some(allow) = self.paths.get(path) {
@@ -314,16 +349,49 @@ impl Ignore {
     }
 
     fn allows(&mut self, path: &str) -> Result<bool> {
-        // A relative prefix protects literal names beginning with ':' from
-        // pathspec interpretation. NUL framing preserves tabs and newlines.
         let request = format!("./{path}\0");
-        let stdin = self
-            .child
+        self.child
             .stdin
             .as_mut()
-            .context("Git check-ignore closed")?;
-        stdin.write_all(request.as_bytes())?;
+            .context("Git check-ignore closed")?
+            .write_all(request.as_bytes())?;
+        self.reply(request.as_bytes())
+    }
 
+    fn batch(&mut self, paths: &[&str]) -> Result<Vec<bool>> {
+        // Bound writes by the POSIX minimum PIPE_BUF. Git may block on
+        // stdout, so drain a complete batch before writing the next one.
+        const PIPE_BUF_MIN: usize = 512;
+        let mut pending = paths;
+        let mut results = Vec::with_capacity(paths.len());
+        let mut buf = Vec::new();
+        while !pending.is_empty() {
+            buf.clear();
+            let mut count = 0;
+            for path in pending {
+                if count > 0 && buf.len() + path.len() + 3 > PIPE_BUF_MIN {
+                    break;
+                }
+                // Relative prefix protects literal names beginning with ':'.
+                buf.extend_from_slice(b"./");
+                buf.extend_from_slice(path.as_bytes());
+                buf.push(0);
+                count += 1;
+            }
+            self.child
+                .stdin
+                .as_mut()
+                .context("Git check-ignore closed")?
+                .write_all(&buf)?;
+            for request in buf.split_inclusive(|b| *b == 0) {
+                results.push(self.reply(request)?);
+            }
+            pending = &pending[count..];
+        }
+        Ok(results)
+    }
+
+    fn reply(&mut self, request: &[u8]) -> Result<bool> {
         let no_source = self.field()?.is_empty();
         let no_line = self.field()?.is_empty();
         let pattern = self.field()?;
@@ -339,7 +407,7 @@ impl Ignore {
             pattern.starts_with(b"!")
         };
         ensure!(
-            self.field()? == &request.as_bytes()[..request.len() - 1],
+            self.field()? == &request[..request.len() - 1],
             "Git check-ignore path mismatch"
         );
         Ok(allow)
@@ -441,6 +509,7 @@ mod tests {
         for base in [root.clone(), root.join("nested")] {
             let expected = visible(&base, true)?.unwrap().0;
             let mut lazy = Visibility::start(&base, false)?;
+            lazy.prime(names.iter().copied().chain(["untracked.rs", "kept.rs"]))?;
             let mut actual = lazy.matching(|_| true, usize::MAX)?;
             actual.sort();
             assert_eq!(actual, expected);
@@ -452,6 +521,33 @@ mod tests {
         let mut next = Visibility::search(&root, false)?;
         assert!(!next.contains("kept.rs")? && !next.contains("gone.rs")?);
         assert!(next.contains("hidden/a.rs")?);
+        Ok(())
+    }
+
+    #[test]
+    fn pipelined_ignore_reads_drain_multiple_batches() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        run(&root, &["init", "-q"])?;
+        fs::write(root.join(".gitignore"), "*private.rs\n")?;
+        let paths = (0..80)
+            .map(|n| {
+                format!(
+                    "some-long-source-file-{n}-{}.rs",
+                    if n % 2 == 0 { "private" } else { "public" }
+                )
+            })
+            .collect::<Vec<_>>();
+        for path in &paths {
+            fs::write(root.join(path), "")?;
+        }
+        run(&root, &["add", "-f", "--", "."])?;
+        let mut lazy = Visibility::search(&root, false)?;
+        lazy.prime(paths.iter().map(String::as_str))?;
+        assert!(lazy.checker.is_some());
+        for (i, p) in paths.iter().enumerate() {
+            assert_eq!(lazy.paths.get(p), Some(&(i % 2 == 1)));
+        }
         Ok(())
     }
 
@@ -468,6 +564,7 @@ mod tests {
         let child = &mut lazy.checker.as_mut().unwrap().0.child;
         child.kill()?;
         child.wait()?;
+        lazy.prime(["private.rs", "public.rs"].into_iter())?;
         assert!(!lazy.contains("private.rs")?);
         assert!(lazy.checker.is_none() && lazy.contains("public.rs")?);
         run(&root, &["update-index", "--skip-worktree", ".gitignore"])?;
