@@ -872,6 +872,10 @@ function neverExits() {
                 ),
                 (
                     "compound-v1:flow.ts:function:initial",
+                    "compound-v1:flow.ts:function:fallback"
+                ),
+                (
+                    "compound-v1:flow.ts:function:initial",
                     "compound-v1:flow.ts:function:skipped"
                 ),
                 (
@@ -887,6 +891,10 @@ function neverExits() {
                     "compound-v1:flow.ts:function:transfer"
                 ),
                 (
+                    "compound-v1:flow.ts:function:shadowed",
+                    "compound-v1:flow.ts:function:fallback"
+                ),
+                (
                     "compound-v1:lib.rs:function:initial",
                     "compound-v1:lib.rs:function:transfer"
                 ),
@@ -894,6 +902,125 @@ function neverExits() {
                     "compound-v1:lib.rs:function:load",
                     "compound-v1:lib.rs:function:transfer"
                 ),
+            ]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn while_loop_transfers_join_only_the_paths_that_reach_a_return() -> Result<()> {
+    let (repo, db) = project(&[
+        (
+            "transfers.ts",
+            r#"function initial() { return 1; }
+function inner() { return 2; }
+function exited() { return 3; }
+function unreachable() { return 4; }
+function nested() {
+    let result = initial();
+    while (true) {
+        while (true) {
+            result = inner();
+            break;
+        }
+        { const result = unreachable(); }
+        result = exited();
+        break;
+    }
+    return result;
+}
+function endless() {
+    while (true) {
+        if (false) break;
+        continue;
+    }
+    return unreachable();
+}
+function labelled(flag: boolean) {
+    let result = initial();
+    while (flag) {
+        label: while (true) {
+            result = inner();
+            break label;
+        }
+        return exited();
+    }
+    return result;
+}
+"#,
+        ),
+        (
+            "transfers.py",
+            r#"def initial(): return 1
+def restarted(): return 2
+def exited(): return 3
+def unreachable(): return 4
+def transfer(keep, retry):
+    result = initial()
+    while keep:
+        if retry:
+            result = restarted()
+            continue
+        elif False:
+            result = unreachable()
+            break
+        result = exited()
+        break
+    return result
+"#,
+        ),
+        (
+            "transfers.rs",
+            r#"fn initial() -> i32 { 1 }
+fn restarted() -> i32 { 2 }
+fn exited() -> i32 { 3 }
+fn transfer(flag: bool) -> i32 {
+    let mut result = initial();
+    while true {
+        if flag {
+            result = exited();
+            break;
+        }
+        result = restarted();
+        continue;
+    }
+    result
+}
+"#,
+        ),
+    ])?;
+    let root = repo.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for snapshot in [
+        index.snapshot_ndjson()?,
+        index.snapshot_revision_ndjson("HEAD")?,
+    ] {
+        let records = snapshot
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        let mut flows: Vec<_> = records
+            .iter()
+            .filter(|edge| edge["resolution"] == "return_flow")
+            .map(|edge| {
+                let (_, path, _, caller) = identifier_parts(edge["from_id"].as_str().unwrap());
+                let (_, _, _, target) = identifier_parts(edge["to_id"].as_str().unwrap());
+                (path, caller, target)
+            })
+            .collect();
+        flows.sort_unstable();
+        assert_eq!(
+            flows,
+            [
+                ("transfers.py", "exited", "transfer"),
+                ("transfers.py", "initial", "transfer"),
+                ("transfers.py", "restarted", "transfer"),
+                ("transfers.rs", "exited", "transfer"),
+                ("transfers.ts", "exited", "labelled"),
+                ("transfers.ts", "exited", "nested"),
             ]
         );
     }

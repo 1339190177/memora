@@ -1246,6 +1246,7 @@ impl CodeIndex<'_> {
                 "direct_return_value_flow".into(),
                 "local_return_value_flow".into(),
                 "awaited_return_value_flow".into(),
+                "while_loop_transfer_flow".into(),
                 "parameter_argument_flow".into(),
                 "static_container_projection_flow".into(),
                 "health".into(),
