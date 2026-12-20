@@ -148,6 +148,13 @@ Call `tool.search` with `{"query":"handoff."}`, an exact name or English/Chinese
 
 For long sessions, `memora mcp --tool-window 8` keeps the four core tools and up to eight additional tools in `tools/list`. A successful call helps a listed tool stay visible. This preference fades as new tools are discovered. The minimum window is eight so a full page fits. Search an older tool by exact name to list it again. Enabled tools remain directly callable by name. Discovery never enables code access. Use the window with clients that refresh their list on notifications.
 
+For clients that cache the initial list, grant individual reads at startup. For example, run `memora --project /path/to/project mcp --code --allow-tool-call code.def`. Send both requests to `tool.search` on the same connection.
+
+1. Send `{"query":"code.def"}` and check that `callable` includes `code.def`.
+2. Send `{"call":"code.def","arguments":{"symbol":"OrderFactory"}}` to get the direct handler's result. Repeat reads while the tool remains listed on this connection. If the window evicts it, search again before using `call`.
+
+**Only grant reads that may share the approval for `tool.search`.** The client sees the outer call and can skip the target's separate approval. Omit the flag to keep discovery only. Repeat it for each allowed target. Supported names are `memory.list` and, with `--code`, `code.def`, `code.explain`, `code.neighbors` and `code.impact`. A grant covers that tool's full input schema, including supported revisions. Unsupported or disabled names fail at startup. Grants apply only to calls through `tool.search`. Direct calls still follow client policy.
+
 The server does not scan or approve records. The available operations include the following.
 
 | Tool | Purpose |

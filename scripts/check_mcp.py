@@ -11,14 +11,21 @@ def run(binary, root, server=None):
     def cli(*args):
         return json.loads(subprocess.check_output([*base, *map(str, args)]))
 
-    def client(agent, code=False, window=None):
-        command = [server or binary, *base[1:], "mcp", "--agent", agent]
+    for target in ("tool.search", "memory.store", "code.def", "code.history", "session.convert",
+                   "knowledge.build", "code.*", "missing"):
+        mode = [] if target == "code.def" else ["--code"]
+        refused = subprocess.run([server or binary, *base[1:], "mcp", *mode, "--allow-tool-call", target],
+                                 input="", capture_output=True, text=True, timeout=5)
+        assert refused.returncode != 0 and "unsupported --allow-tool-call" in refused.stderr, refused
+
+    def client(agent, code=False, grants=(), window=None):
+        flags = [arg for name in grants for arg in ("--allow-tool-call", name)]
         if code:
-            command.append("--code")
+            flags.append("--code")
         if window is not None:
-            command.extend(["--tool-window", str(window)])
-        proc = subprocess.Popen(command, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, text=True)
+            flags.extend(["--tool-window", str(window)])
+        proc = subprocess.Popen([server or binary, *base[1:], "mcp", "--agent", agent, *flags],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
         changes = []
 
@@ -48,6 +55,20 @@ def run(binary, root, server=None):
             "memory.search", "memory.recall", "memory.store"}
         assert {t["name"] for t in initial} == core | {"tool.search"}
 
+        def invoke(name, args, error=None, **extra):
+            result = send("tools/call", {"name": "tool.search", "arguments": {
+                "call": name, "arguments": args, **extra}}, 204)
+            text = result["content"][0]["text"]
+            if error:
+                assert result.get("isError") and error in text, result
+            else:
+                assert not result.get("isError"), result
+                return json.loads(text)
+
+        for target in grants:
+            invoke(target, {}, "discover")
+        assert not changes
+
         def discover(query):
             found = set()
             offset = 0
@@ -56,6 +77,7 @@ def run(binary, root, server=None):
                     "query": query, "offset": offset}}, 200)
                 page = json.loads(result["content"][0]["text"])
                 assert len(page["tools"]) <= 8
+                assert set(page["callable"]) == {t["name"] for t in page["tools"]} & set(grants)
                 for tool in page["tools"]:
                     assert tool["inputSchema"] and tool["name"] not in found
                     found.add(tool["name"])
@@ -84,7 +106,9 @@ def run(binary, root, server=None):
                 assert discover(page[-1]) == {page[-1]}
                 assert not discover("unknown.tool")
                 assert not discover("code.") and len(changes) == 2
-                # Eviction affects advertising only, not direct typed calls.
+                if grants:
+                    invoke("memory.list", {}, "discover")
+                # Direct typed calls still work after eviction.
                 result = send("tools/call", {"name": "memory.list", "arguments": {}}, 212)
                 assert not result.get("isError"), result
                 assert "memory.list" not in listed() and len(changes) == 2
@@ -93,8 +117,11 @@ def run(binary, root, server=None):
                 assert before <= after and page[-1] in after and page[-2] not in after
                 assert len(changes) == 3  # same size, different membership
                 # Successful reads survive a scan. Failed calls must not earn priority.
-                result = send("tools/call", {"name": "memory.list", "arguments": {}}, 214)
-                assert not result.get("isError"), result
+                if grants:
+                    assert invoke("memory.list", {}) == []
+                else:
+                    result = send("tools/call", {"name": "memory.list", "arguments": {}}, 214)
+                    assert not result.get("isError"), result
                 assert discover("checkpoint.list") == {"checkpoint.list"}
                 send("tools/call", {"name": "checkpoint.list", "arguments": {"limit": "bad"}},
                      215, expect_unknown=True)
@@ -135,6 +162,18 @@ def run(binary, root, server=None):
         names = set()
         for prefix in ("knowledge.", "memory.", "handoff.", "session_handoff.", "session.", "checkpoint."):
             names.update(discover(prefix))
+        for target in ("memory.store", "session.convert", "knowledge.build", "tool.search",
+                       "code.history", "code.explain", "missing"):
+            if target not in grants:
+                invoke(target, {}, "not authorized")
+        if "memory.list" in grants:
+            assert invoke("memory.list", {"limit": 1}) == []
+            invoke("memory.list", {"project": "/other"}, "invalid tool arguments")
+            invoke("memory.list", {}, "cannot be combined", query="memory.list")
+        else:
+            invoke("memory.list", {}, "not authorized")
+        if not code:
+            invoke("code.def", {"symbol": "project_marker"}, "not authorized")
         expanded = send("tools/list", {}, 202)["tools"]
         assert names == {t["name"] for t in expanded
                          if not t["name"].startswith("code.") and t["name"] != "tool.search"}
@@ -155,6 +194,13 @@ def run(binary, root, server=None):
             assert hits["hits"][0]["path"] == "lib.rs" and "history" not in hits
             defined = json.loads(send("tools/call", {"name": "code.def", "arguments": {"symbol": "project_marker"}}, 4)["content"][0]["text"])
             assert defined["definitions"][0]["name"] == "project_marker"
+            assert invoke("code.def", {"symbol": "project_marker"}) == defined
+            for target in ("code.explain", "code.neighbors", "code.impact"):
+                args = {"symbol": "project_marker"}
+                direct = send("tools/call", {"name": target, "arguments": args}, 205)
+                assert invoke(target, args) == json.loads(direct["content"][0]["text"])
+            invoke("code.def", {}, "invalid tool arguments")
+            invoke("code.def", {"symbol": "project_marker", "db": "other"}, "invalid tool arguments")
             symbols = send("tools/call", {"name": "code.symbols", "arguments": {}}, 5)["content"][0]["text"]
             assert "project_marker" in symbols
             health = json.loads(send("tools/call", {"name": "code.health", "arguments": {}}, 6)["content"][0]["text"])
@@ -248,23 +294,27 @@ def run(binary, root, server=None):
             text = result["content"][0]["text"]
             return text if raw else json.loads(text)
 
-        return proc, call, handoff, work, checkpoint, session_tool
+        return proc, call, handoff, work, checkpoint, session_tool, invoke
 
     invalid = subprocess.run([server or binary, *base[1:], "mcp", "--tool-window", "7"],
                              input="", capture_output=True, text=True, timeout=5)
     assert invalid.returncode and "--tool-window must be at least 8" in invalid.stderr
     client("window", window=8)
-    enabled, _, _, _, _, _ = client("project", code=True)
+    client("granted-window", window=8, grants=("memory.list",))
+    enabled, *_ = client("project", code=True, grants=(
+        "code.def", "code.explain", "code.neighbors", "code.impact", "memory.list"))
     enabled.stdin.close()
     assert enabled.wait(timeout=5) == 0
-    writer, write, write_handoff, write_work, write_checkpoint, write_session = client("writer")
-    reader, read, read_handoff, read_work, read_checkpoint, read_session = client("reader")
+    writer, write, write_handoff, write_work, write_checkpoint, write_session, delegated = client(
+        "writer", grants=("memory.list",))
+    reader, read, read_handoff, read_work, read_checkpoint, read_session, _ = client("reader")
     try:
         first = write("store", kind="decision", topic="cache", content="Cache uses oak")
-        assert read("list") == []
+        assert delegated("memory.list", {}) == read("list") == []
         read("explain", True, id=first)
         assert cli("review", first, "approve") == "active"
         assert read("search", query="oak")[0]["id"] == first
+        assert delegated("memory.list", {})[0]["id"] == first
         explanation = read("explain", id=first)
         assert explanation["agents"] == ["writer"] and str(root) not in json.dumps(explanation)
         candidate = write("update", id=first, content="Cache uses pine")
@@ -275,7 +325,7 @@ def run(binary, root, server=None):
         assert read("recall", task="Cache")["selected"] == [current]
         read("explain", True, id=first)
         cli("review", current, "revoke")
-        assert read("list") == []
+        assert delegated("memory.list", {}) == read("list") == []
         rule = write("store", kind="decision", content="src/store.rs owns MemoryStore")
         hints = dict(task="lookup", files=["src/store.rs"])
         assert read("recall", **hints)["selected"] == []

@@ -37,6 +37,15 @@ enum Mode {
     Mcp {
         #[arg(long, default_value = "mcp")]
         agent: String,
+        /// Provider-native session ID for implicit handoff references.
+        #[arg(long)]
+        session: Option<String>,
+        /// Limit non-core tools in tools/list (minimum 8, default unlimited).
+        #[arg(long)]
+        tool_window: Option<usize>,
+        /// Allow tool.search to invoke one supported read. Repeat for additional grants.
+        #[arg(long, value_name = "NAME")]
+        allow_tool_call: Vec<String>,
         /// Allow this client to search source excerpts in the selected Git project.
         #[arg(long)]
         code: bool,
@@ -304,11 +313,25 @@ fn main() -> Result<()> {
         Some(path) => path,
         None => memora::default_database(&home)?,
     };
-    if let Some(Mode::Mcp { agent, code }) = args.command {
+    if let Some(Mode::Mcp {
+        agent,
+        code,
+        session,
+        tool_window,
+        allow_tool_call,
+    }) = args.command
+    {
         let project = args
             .project
             .ok_or_else(|| anyhow::anyhow!("MCP requires --project"))?;
-        return memora::mcp::serve_service(MemoraService::open(db, project)?, agent, code);
+        return memora::mcp::serve_with_options(
+            MemoraService::open(db, project)?,
+            agent,
+            code,
+            session,
+            tool_window,
+            allow_tool_call,
+        );
     }
     let updater = std::sync::Arc::new(std::sync::Mutex::new(update::Updater::new(&home)));
     // Native UI talks to this handle in-process. The HTTP adapter shares it so

@@ -361,6 +361,10 @@ enum Command {
         /// (minimum 8, default unlimited). Does not change call permissions.
         #[arg(long)]
         tool_window: Option<usize>,
+        /// Allow tool.search to invoke one read without a separate client approval.
+        /// Repeat for memory.list or, with --code, code.def, code.explain, code.neighbors, code.impact.
+        #[arg(long, value_name = "NAME")]
+        allow_tool_call: Vec<String>,
         /// Provider-native session ID used to bind implicit handoff SessionRefs.
         #[arg(long)]
         session: Option<String>,
@@ -1267,7 +1271,8 @@ fn main() -> Result<()> {
             session,
             code,
             tool_window,
-        } => mcp::serve_with_options(service, agent, code, session, tool_window),
+            allow_tool_call,
+        } => mcp::serve_with_options(service, agent, code, session, tool_window, allow_tool_call),
         Command::Knowledge { command } => match command {
             KnowledgeCmd::Discover {
                 scope,

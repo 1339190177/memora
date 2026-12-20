@@ -158,6 +158,13 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 长会话可用 `memora mcp --tool-window 8`，让 `tools/list` 只展示 4 个常驻工具和最多 8 个额外工具。成功调用过的可见工具会优先保留，随着新工具加入，这种优先级逐渐降低。窗口最小为 8，确保能容纳一整页。移出窗口的工具可以通过精确名称重新发现，已启用的工具仍可直接按名调用。搜索不会开启代码访问。建议在收到通知后能刷新工具列表的客户端使用此选项。
 
+如果客户端缓存了首轮工具列表，可以启动时逐项授权，例如 `memora --project /path/to/project mcp --code --allow-tool-call code.def`。在同一连接上两次调用 `tool.search`。
+
+1. 传入 `{"query":"code.def"}`，确认返回的 `callable` 包含 `code.def`。
+2. 传入 `{"call":"code.def","arguments":{"symbol":"OrderFactory"}}`，获取原工具的结果。只要该工具仍在当前连接的列表中，就可以重复调用。工具移出窗口后，需先重新搜索才能使用 `call`。
+
+**只授权可以共用 `tool.search` 审批的读取操作。** 客户端看到的是外层调用，可能不会再单独审批目标工具。默认只允许发现。每次指定一个 `--allow-tool-call`，可重复指定。支持 `memory.list`，启用 `--code` 后还支持 `code.def`、`code.explain`、`code.neighbors` 和 `code.impact`。授权涵盖目标工具的完整参数范围，包括它支持的历史版本。未启用或不支持的名称会导致启动失败。授权仅影响通过 `tool.search` 的调用，直接调用仍遵循客户端策略。
+
 给各客户端配置相同的绝对项目目录、相同的本地数据库和不同的 `--agent` 标签。stdio 进程不会主动扫描。示例参数用实际绝对路径替换。
 
 ```json
