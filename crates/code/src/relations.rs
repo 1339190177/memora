@@ -370,6 +370,37 @@ pub fn link(
             updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
             continue;
         }
+        if parsed_family.is_some_and(crate::lang::script_fields::supports)
+            && matches!(kind.as_str(), "READS_FIELD" | "WRITES_FIELD" | "ACCESSES")
+        {
+            let target = if row.get_ref(8)?.as_str_or_null()?
+                == Some(crate::lang::script_fields::LOCAL_OWNER)
+            {
+                row.get_ref(7)?.as_str_or_null()?.and_then(|owner| {
+                    let qualified = format!("{owner}::{name}");
+                    let mut fields =
+                        definitions
+                            .get(&(family, name.clone()))?
+                            .iter()
+                            .filter(|def| {
+                                def.file == file
+                                    && def.kind == "field"
+                                    && def.qualified == qualified
+                            });
+                    let field = fields.next()?;
+                    fields.next().is_none().then_some(field.id)
+                })
+            } else {
+                None
+            };
+            let (resolution, confidence) = if target.is_some() {
+                ("qualified_name", 0.95)
+            } else {
+                ("unresolved", 0.0)
+            };
+            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            continue;
+        }
         if parsed_family == Some(Family::Python) && kind == "CONSTRUCTS" {
             let scope = crate::lang::python::Scope {
                 file,

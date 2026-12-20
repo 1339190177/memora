@@ -474,9 +474,6 @@ fn heritage(node: Node, src: &str, names: &mut Vec<(String, InheritanceRelation)
 
 fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) {
     let access = match (family, node.kind()) {
-        (Family::JavaScript | Family::TypeScript, "member_expression") => {
-            Some(("property", "object"))
-        }
         (Family::Python, "attribute") => Some(("attribute", "object")),
         (Family::C | Family::Cpp, "field_expression") => Some(("field", "argument")),
         _ => None,

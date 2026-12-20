@@ -24,6 +24,7 @@ pub(crate) mod qualified;
 mod r;
 mod ruby;
 mod scala;
+pub(crate) mod script_fields;
 pub mod semantic;
 pub(crate) mod shell;
 pub mod sql;
