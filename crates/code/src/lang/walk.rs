@@ -148,6 +148,7 @@ pub fn extract_with_facts<'tree>(
                 Family::Haskell => super::haskell::identifier(&def.name),
                 Family::Ruby => super::ruby::valid_name(&def.name),
                 Family::Objc => super::objc::valid_name(&def.name),
+                Family::Elixir | Family::Erlang => super::beam::name_ok(&def.name),
                 Family::Clojure | Family::ClojureScript | Family::R => {
                     def.name.len() <= 180 && !def.name.is_empty()
                 }
@@ -157,8 +158,8 @@ pub fn extract_with_facts<'tree>(
                 // skip malformed names but keep walking children
             } else {
                 let declaration = declaration_node(node, &def);
-                if let Some(explicit) = def.owner {
-                    owner = explicit;
+                if let Some(explicit) = &def.owner {
+                    owner.clone_from(explicit);
                 }
                 let name = if spec.family == Family::Scala && def.kind == "object" {
                     // Scala companions occupy different type and term namespaces.
@@ -166,7 +167,9 @@ pub fn extract_with_facts<'tree>(
                 } else {
                     std::borrow::Cow::Borrowed(def.name.as_str())
                 };
-                owner = if owner.is_empty() {
+                owner = if super::beam::supports(spec.family) {
+                    super::beam::qualified(spec.family, node, src, &owner, &def)
+                } else if owner.is_empty() {
                     name.into_owned()
                 } else if spec.family == Family::Php && parent.is_none() {
                     format!("{owner}\\{}", def.name)

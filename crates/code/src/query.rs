@@ -1245,6 +1245,8 @@ impl CodeIndex<'_> {
                 "r".into(),
                 "objc".into(),
                 "cue".into(),
+                "elixir".into(),
+                "erlang".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),
@@ -1927,6 +1929,10 @@ fn structural_relations(records: &[serde_json::Value]) -> Vec<serde_json::Value>
         let Some(owner) = qualified
             .strip_suffix(name)
             .and_then(|prefix| prefix.strip_suffix("::"))
+            .or_else(|| {
+                let family = crate::lang::Family::of(Path::new(path))?;
+                crate::lang::beam::structural_owner(family, qualified, name)
+            })
         else {
             continue;
         };

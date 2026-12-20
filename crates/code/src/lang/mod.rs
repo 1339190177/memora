@@ -5,6 +5,7 @@ use crate::graph::Site;
 use std::path::Path;
 use tree_sitter::{Language, Node};
 
+pub(crate) mod beam;
 pub mod c;
 mod clojure;
 pub mod cobol;
@@ -66,6 +67,8 @@ pub enum Family {
     Objc,
     Haskell,
     Cue,
+    Elixir,
+    Erlang,
 }
 
 impl Family {
@@ -102,6 +105,8 @@ impl Family {
             "m" => Self::Objc,
             "hs" => Self::Haskell,
             "cue" => Self::Cue,
+            "ex" | "exs" => Self::Elixir,
+            "erl" | "hrl" => Self::Erlang,
             _ => return None,
         })
     }
@@ -153,6 +158,8 @@ impl Family {
             Self::Objc => 30,
             Self::Haskell => 28,
             Self::Cue => 25,
+            Self::Elixir => 26,
+            Self::Erlang => 27,
         }
     }
 
@@ -202,6 +209,8 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Objc => tree_sitter_objc::LANGUAGE.into(),
         Family::Haskell => tree_sitter_haskell::LANGUAGE.into(),
         Family::Cue => return None,
+        Family::Elixir => tree_sitter_elixir::LANGUAGE.into(),
+        Family::Erlang => tree_sitter_erlang::LANGUAGE.into(),
     })
 }
 
@@ -552,6 +561,8 @@ pub fn extract_new(
         Family::R => r::extract(root, src, mode),
         Family::Objc => objc::extract(root, src, mode),
         Family::Haskell => haskell::extract(root, src, mode),
+        Family::Elixir => beam::elixir::extract(root, src, mode),
+        Family::Erlang => beam::erlang::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

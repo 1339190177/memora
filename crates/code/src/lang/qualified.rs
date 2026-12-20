@@ -1,5 +1,5 @@
 //! Qualified symbol lookup shared by the working and revision graphs.
-use super::{Family, csharp, dart, scala, swift, zig};
+use super::{Family, beam, csharp, dart, scala, swift, zig};
 use crate::imports::Import;
 use std::{
     collections::HashMap,
@@ -17,6 +17,8 @@ pub(crate) fn supports(family: Family) -> bool {
             | Family::ClojureScript
             | Family::R
             | Family::Haskell
+            | Family::Elixir
+            | Family::Erlang
             | Family::Swift
             | Family::Scala
             | Family::Dart
@@ -51,6 +53,7 @@ struct Key {
 pub(crate) struct Index<T> {
     symbols: HashMap<Key, Option<T>>,
     dart_imports: dart::Imports,
+    beam: beam::Index<T>,
 }
 
 impl<T> Default for Index<T> {
@@ -58,6 +61,7 @@ impl<T> Default for Index<T> {
         Self {
             symbols: HashMap::new(),
             dart_imports: dart::Imports::default(),
+            beam: beam::Index::default(),
         }
     }
 }
@@ -101,6 +105,11 @@ impl<T: Copy> Index<T> {
         signature: &str,
         target: T,
     ) {
+        if beam::supports(scope.family) {
+            self.beam
+                .add(scope.family, scope.file, kind, qualified, signature, target);
+            return;
+        }
         let constructor;
         let qualified = if kind == "constructor" && scope.family == Family::Dart {
             constructor = dart::constructor_key(qualified);
@@ -145,6 +154,14 @@ impl<T: Copy> Index<T> {
         name: &str,
         is_type: bool,
     ) -> Option<T> {
+        if beam::supports(scope.family) {
+            return (!is_type)
+                .then(|| {
+                    self.beam
+                        .resolve(scope.family, scope.file, caller, receiver, name)
+                })
+                .flatten();
+        }
         let lookup =
             |qualified: &str, is_type| self.symbols.get(&key(scope, is_type, qualified)).copied();
         match scope.family {

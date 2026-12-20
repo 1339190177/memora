@@ -76,6 +76,8 @@ pub fn language(path: &str) -> &'static str {
         Some("m") => "objc",
         Some("hs") => "haskell",
         Some("cue") => "cue",
+        Some("ex" | "exs") => "elixir",
+        Some("erl" | "hrl") => "erlang",
         Some("kt" | "kts") => "kotlin",
         Some("c" | "h") => "c",
         Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp") => "cpp",
