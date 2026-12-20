@@ -58,6 +58,6 @@ def without_attributions(answer, refs):
     for path in sorted(paths, key=len, reverse=True):
         if re.fullmatch(PATH, path):
             answer = re.sub(
-                rf" +in +(?:the +)?(?:file +)?`?{re.escape(path)}(?::\d+)?`?(?= +\w)",
+                rf" +in +(?:the +)?(?:file +)?`?{re.escape(path)}(?::\d+)?`?(?: +file)?(?= +\w)",
                 "", answer)
     return answer
