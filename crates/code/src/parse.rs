@@ -722,7 +722,7 @@ fn call_target_ident(node: Node) -> Option<Node> {
 /// tree-sitter grammars. Explicit constructor and await sites get dedicated
 /// relation families while ordinary calls remain CALLS.
 pub(crate) fn call_relation(node: Node) -> &'static str {
-    if node.kind() == "new_expression" {
+    if matches!(node.kind(), "new_expression" | "object_creation_expression") {
         return "CONSTRUCTS";
     }
     let mut current = node.parent();

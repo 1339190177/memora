@@ -32,7 +32,8 @@ pub fn extract(
     let with_chunks = mode.chunks();
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut returns = mode.deep().then(Vec::<ValueFlow>::new);
-    let mut bindings = (mode == ExtractMode::Fast).then(shadow::Bindings::default);
+    let mut bindings = (mode == ExtractMode::Fast && spec.family != Family::CSharp)
+        .then(shadow::Bindings::default);
     let mut stack = vec![(root, String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
         if let Some(bindings) = &mut bindings {
@@ -81,7 +82,9 @@ pub fn extract(
                 }
                 owner = if owner.is_empty() {
                     def.name.clone()
-                } else if owner == def.name || owner.ends_with(&format!("::{}", def.name)) {
+                } else if spec.family != Family::CSharp
+                    && (owner == def.name || owner.ends_with(&format!("::{}", def.name)))
+                {
                     owner
                 } else {
                     format!("{owner}::{}", def.name)

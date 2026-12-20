@@ -1,7 +1,7 @@
 //! Second-pass semantic edges: type uses, implements/extends, field reads and
 //! name-based test links. Call edges stay on the existing walker.
 use super::{Family, ident_ok, line, primitive, site, text, type_name};
-use crate::parse::Symbol;
+use crate::{graph::Site, parse::Symbol};
 use tree_sitter::Node;
 
 pub fn attach(family: Family, root: Node, src: &str, symbols: &mut [Symbol]) {
@@ -73,17 +73,21 @@ fn push_type(
         return;
     }
     if let Some(site) = site(name, "", line, 0) {
-        if !matches!(relation, TypeRelation::Uses) && symbols[index].types.len() < 256 {
-            symbols[index].types.insert(site.clone());
-        }
-        let sites = match relation {
-            TypeRelation::Uses => &mut symbols[index].types,
-            TypeRelation::Parameter => &mut symbols[index].param_types,
-            TypeRelation::Return => &mut symbols[index].return_types,
-        };
-        if sites.len() < 256 {
-            sites.insert(site);
-        }
+        push_type_site(&mut symbols[index], site, relation);
+    }
+}
+
+fn push_type_site(symbol: &mut Symbol, site: Site, relation: TypeRelation) {
+    if !matches!(relation, TypeRelation::Uses) && symbol.types.len() < 256 {
+        symbol.types.insert(site.clone());
+    }
+    let sites = match relation {
+        TypeRelation::Uses => &mut symbol.types,
+        TypeRelation::Parameter => &mut symbol.param_types,
+        TypeRelation::Return => &mut symbol.return_types,
+    };
+    if sites.len() < 256 {
+        sites.insert(site);
     }
 }
 
@@ -98,6 +102,23 @@ fn walk_type_names(node: Node, src: &str, out: &mut Vec<(String, usize)>) {
 }
 
 fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) {
+    if family == Family::CSharp {
+        let (key, relation) = match node.kind() {
+            "method_declaration" => ("returns", TypeRelation::Return),
+            "local_function_statement" => ("type", TypeRelation::Return),
+            "parameter" => ("type", TypeRelation::Parameter),
+            "property_declaration" | "variable_declaration" => ("type", TypeRelation::Uses),
+            _ => return,
+        };
+        if let Some(site) = node
+            .child_by_field_name(key)
+            .and_then(|ty| super::csharp::type_site(ty, src))
+            && let Some(index) = owner_at(symbols, line(node))
+        {
+            push_type_site(&mut symbols[index], site, relation);
+        }
+        return;
+    }
     let interesting = match family {
         Family::Rust => matches!(
             node.kind(),
@@ -154,7 +175,7 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
                 | "field_declaration"
                 | "type_definition"
         ),
-        Family::Sql | Family::Cobol | Family::GraphQl | Family::Proto => false,
+        Family::Sql | Family::Cobol | Family::GraphQl | Family::Proto | Family::CSharp => false,
     };
     if !interesting {
         return;
