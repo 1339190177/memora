@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from citations import cite, cited_hit
+from client_report import ReportEvidence
 from evidence import project
 from ground import Turn
 from staged import CORE, GRANTS, Staged
@@ -39,7 +40,10 @@ def run(proc, args, question):
         raise ValueError("unexpected tool set")
     messages = [dict(role="user", content=question)]
     calls = []
-    evidence = Evidence() if getattr(args, "verify_citations", False) else None
+    render = getattr(args, "render_evidence", False)
+    evidence = None
+    if getattr(args, "verify_citations", False):
+        evidence = ReportEvidence() if render else Evidence()
     task = question.rsplit("Answer in at most 120 words. ", 1)[-1]
     turn = Turn(task, cited_hit if args.citations else None) if args.grounded else None
     blocked = turn.blocked if turn else []
@@ -101,11 +105,15 @@ def run(proc, args, question):
                     text = turn.observe(rpc, calls, event, text)
                 if evidence and not error:
                     evidence.observe(name, params, text)
+                    if render and name == "tool.search" and "call" in params:
+                        evidence.resolved(params["call"], data)
             messages.append(dict(role="tool", tool_call_id=item["id"], content=text))
     record = dict(seconds=round(time.monotonic() - start, 2), calls=calls,
                   blocked=blocked, answer=message.get("content"))
     if evidence and record["answer"]:
         record["review"] = evidence.review(record["answer"])
+        if render:
+            record["report"] = evidence.render(task, record["answer"])
     return record
 
 
@@ -123,7 +131,10 @@ def main():
                         help="Group call edges and attach source locations to individual lines")
     parser.add_argument("--verify-citations", action="store_true",
                         help="Check the answer against successful tool results in this turn")
+    parser.add_argument("--render-evidence", action="store_true",
+                        help="Build references and indexed call tables locally after generation")
     suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--report-tasks", action="store_true", help="Run the six additional report tasks")
     suites.add_argument("--audit", action="store_true", help="Use the six citation check tasks")
     suites.add_argument("--transfer", action="store_true", help="Use the six citation transfer tasks")
     suites.add_argument("--fresh", action="store_true", help="Use the separate six-question set")
@@ -134,7 +145,10 @@ def main():
         parser.error("--citations requires --grounded --staged --compact-results graph")
     if args.verify_citations and not args.citations:
         parser.error("--verify-citations requires --citations")
-    suite = next((k for k in ("transfer", "fresh", "audit") if getattr(args, k)), "questions")
+    if args.render_evidence and not args.verify_citations:
+        parser.error("--render-evidence requires --verify-citations")
+    suite = "render" if args.report_tasks else next(
+        (k for k in ("transfer", "fresh", "audit") if getattr(args, k)), "questions")
     cases = Path(__file__).with_name(f"code-{suite}.tsv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as home:
         indexed = set()
