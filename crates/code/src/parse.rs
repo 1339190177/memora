@@ -4,6 +4,7 @@ pub(crate) use value_flow::ValueFlow;
 mod boundaries;
 mod facts;
 mod http;
+mod rust_fields;
 pub(crate) mod shadow;
 mod types;
 use crate::graph::Site;
@@ -473,8 +474,17 @@ fn extract_with(
         {
             owner = short_type(text(ty, src));
         }
-        if let Some(kind) = definition(node, src)
-            && let Some(id) = node.child_by_field_name("name")
+        if mode.deep()
+            && family == Family::Rust
+            && let Some(i) = parent
+        {
+            rust_fields::observe(node, src, &mut symbols[i]);
+        }
+        if let Some(kind) = definition(node, src).or_else(|| {
+            (family == Family::Rust)
+                .then(|| rust_fields::definition(node))
+                .flatten()
+        }) && let Some(id) = node.child_by_field_name("name")
         {
             let name = text(id, src);
             if name.is_empty() || name.len() > 180 {
@@ -492,7 +502,8 @@ fn extract_with(
                 bindings.enter(parent);
             }
             parent = Some(symbols.len());
-            let mut is_test = name.starts_with("test_") || name.ends_with("_test");
+            let mut is_test = !matches!(kind, "field" | "variant")
+                && (name.starts_with("test_") || name.ends_with("_test"));
             let mut attr = node.prev_named_sibling();
             while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
                 let label = text(a, src).split(['(', ']']).next().unwrap_or("");

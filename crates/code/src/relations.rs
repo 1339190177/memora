@@ -1,6 +1,9 @@
 //! Persist and resolve semantic relation edges.
 //! CALLS and IMPORTS stay on their existing tables and linker.
-use crate::lang::Family;
+use crate::{
+    lang::Family,
+    resolve::{Lookup, Resolver},
+};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
@@ -167,12 +170,50 @@ fn go_field_target(
     members.next().is_none().then_some(member.id)
 }
 
+fn rust_field_target(
+    resolver: &Resolver,
+    definitions: &HashMap<(u8, String), Vec<Def>>,
+    file: i64,
+    path: &str,
+    ty: &str,
+    member: &str,
+) -> Option<i64> {
+    let (module, name) = ty.rsplit_once("::").unwrap_or(("", ty));
+    let (file, name) = match resolver.lookup(file, path, module, name) {
+        Lookup::Bound(target) if target.owner.is_empty() => (target.file, target.name),
+        Lookup::Unbound if module.is_empty() || module == "self" => (file, name.to_owned()),
+        _ => return None,
+    };
+    let rust = Family::Rust.id();
+    // The tracked module and the nominal type must identify a single
+    // declaration before the field name is considered.
+    let mut owners = definitions
+        .get(&(rust, name.clone()))?
+        .iter()
+        .filter(|def| def.file == file && def.qualified == name && def.kind == "type");
+    let owner = owners.next()?;
+    if owners.next().is_some() {
+        return None;
+    }
+    let mut fields = definitions
+        .get(&(rust, member.to_owned()))?
+        .iter()
+        .filter(|def| {
+            def.file == owner.file
+                && def.kind == "field"
+                && def.qualified.rsplit_once("::") == Some((owner.qualified.as_str(), member))
+        });
+    let field = fields.next()?;
+    fields.next().is_none().then_some(field.id)
+}
+
 pub fn link(
     db: &Connection,
     project: &str,
-    go: &crate::go::Packages,
+    resolver: &Resolver,
     jvm: &crate::lang::jvm::index::Index<i64>,
 ) -> Result<()> {
+    let go = resolver.go_packages();
     db.execute(
         "DELETE FROM code_rel WHERE kind='DATA_FLOWS' AND resolution='return_flow'
          AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
@@ -304,6 +345,21 @@ pub fn link(
             };
             let (resolution, confidence) = if target.is_some() {
                 ("qualified_name", 0.95)
+            } else {
+                ("unresolved", 0.0)
+            };
+            updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            continue;
+        }
+        if parsed_family == Some(Family::Rust)
+            && matches!(kind.as_str(), "READS_FIELD" | "WRITES_FIELD" | "ACCESSES")
+        {
+            let target = row
+                .get_ref(7)?
+                .as_str_or_null()?
+                .and_then(|ty| rust_field_target(resolver, &definitions, file, &path, ty, &name));
+            let (resolution, confidence) = if target.is_some() {
+                ("receiver_type", 0.95)
             } else {
                 ("unresolved", 0.0)
             };

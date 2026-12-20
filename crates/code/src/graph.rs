@@ -206,7 +206,7 @@ pub(crate) fn link_scope(
     let resolver = Resolver::load(db, project, paths)?;
     let jvm = crate::lang::jvm::index::Index::load(db, project)?;
     let rewritten = link_calls(db, project, &resolver, &jvm, changes)?;
-    crate::relations::link(db, project, resolver.go_packages(), &jvm)?;
+    crate::relations::link(db, project, &resolver, &jvm)?;
     Ok(rewritten)
 }
 
