@@ -5,6 +5,8 @@ import json
 import re
 
 from ground import query
+from evidence import sites
+from focused import source_path
 from verify_citations import Evidence, FENCE, NAME, SITE, unique
 
 
@@ -27,7 +29,10 @@ def explanation(answer):
     for text in re.split(r"\n|(?<=[.!?])\s+", prose):
         text = text.strip()
         text = re.sub(r" from (?:the )?[`\w./-]+ file,? (?:at )?line \d+\.$", ".", text)
-        if not re.search(r"[a-zA-Z]", text) or text.endswith(":") or text.startswith(("{", "[", "|")):
+        # Drop a leading location clause without losing the return behavior.
+        text = re.sub(r"^It is defined in `?[\w./-]+:\d+`? and (?=returns?\b)", "It ", text)
+        heading = bool(re.search(r"\binitializes? [^:]+ as follows:$", text))
+        if not re.search(r"[a-zA-Z]", text) or (text.endswith(":") and not heading) or text.startswith(("{", "[", "|")):
             continue
         if SITE.search(text) or re.search(
                 r"[\w.-]+/[\w./-]+\.\w+|\b\w+\.\w+ file\b|code\.\w+|tool\.\w+|"
@@ -58,7 +63,7 @@ def wanted(task, definitions, key=None):
     paths = set(re.findall(r"[\w.-]+/(?:[\w./-]+)\.\w+", task))
     if paths:
         matches = [(name, site) for name, sites in definitions.items() for site in sites
-                   if site.rsplit(":", 1)[0] in paths and name.split("::")[-1] == key]
+                   if site.rsplit(":", 1)[0] in paths and (name == key or name.split("::")[-1] == key)]
         return matches if len(matches) == 1 else []
     if not re.fullmatch(NAME, key):
         return []
@@ -86,7 +91,10 @@ def wanted(task, definitions, key=None):
         exact = [n for n in exact if "::" not in n or n.split("::")[-2] == owner[1]]
     selected = []
     for name in dict.fromkeys(exact):
-        site = unique(definitions[name])
+        locations = definitions[name]
+        if override and len(locations) > 1:
+            locations = [loc for loc in locations if source_path(loc.rsplit(":", 1)[0])]
+        site = unique(locations)
         if site:
             selected.append((name, site))
     if len(selected) > 1 and not re.search(r"\b(trace|compare|both|methods|functions)\b", task, re.I):
@@ -124,7 +132,7 @@ class ReportEvidence(Evidence):
                 self.links[self.focus].append(dict(
                     direction=field, depth=1, caller=caller, callee=callee,
                     site=e["call_site"], destination=site.rsplit(":", 1)[0] if incoming else e["file"],
-                    chain=[caller, callee],
+                    chain=[caller, callee], col=e.get("col"),
                     resolution=e.get("resolution"), confidence=e.get("confidence")))
         self.focus = None
 
@@ -183,10 +191,11 @@ class ReportEvidence(Evidence):
                          else parent[2] + [node["qualified"]])
                 parents[node["id"]] = (depth, node, chain)
                 a, b = (node, parent[1]) if direction == "callers" else (parent[1], node)
-                result.append(dict(direction=direction, depth=depth, chain=chain, caller=a["qualified"],
-                                   callee=b["qualified"], site=f"{a['path']}:{e['line']}",
-                                   destination=b["path"], resolution=e["resolution"],
-                                   confidence=e["confidence"]))
+                for site in sites(e):
+                    result.append(dict(direction=direction, depth=depth, chain=chain, caller=a["qualified"],
+                                       callee=b["qualified"], site=f"{a['path']}:{site['line']}",
+                                       destination=b["path"], resolution=site["resolution"],
+                                       confidence=site["confidence"], col=site.get("col")))
         if result not in self.indexed[ref]:
             self.indexed[ref].append(result)
 
@@ -243,9 +252,10 @@ class ReportEvidence(Evidence):
         if omitted:
             lines.append(f"\n{omitted} additional source lines omitted.")
         if edges:
+            columns = ("col",) if any(e.get("col") for e in edges) else ()
             lines.extend(["", "### Indexed calls", *table(
-                ("depth", "chain", "caller", "site", "destination", "resolution", "confidence"),
-                [dict(e, chain=" → ".join(e["chain"])) for e in edges])])
+                ("depth", "chain", "caller", "site", *columns, "destination", "resolution", "confidence"),
+                [dict(e, col=e.get("col") or "", chain=" → ".join(e["chain"])) for e in edges])])
         if not refs or (direction and not edges):
             lines.append("Insufficient evidence for the requested references.")
         elif direction and re.search(r"\b(?:two hops|depth (?:2|two))\b", task, re.I) and not any(

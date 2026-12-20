@@ -140,6 +140,7 @@ def main():
                         help="Focus host searches on named symbols and stop on complete short bodies")
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--report-tasks", action="store_true", help="Run the six additional report tasks")
+    suites.add_argument("--sites", action="store_true", help="Run the cross-file and repeated-site holdout")
     suites.add_argument("--holdout", action="store_true", help="Use the independent evidence tasks")
     suites.add_argument("--audit", action="store_true", help="Use the six citation check tasks")
     suites.add_argument("--transfer", action="store_true", help="Use the six citation transfer tasks")
@@ -156,7 +157,7 @@ def main():
     if args.focus_evidence and not args.render_evidence:
         parser.error("--focus-evidence requires --render-evidence")
     suite = "render" if args.report_tasks else next(
-        (k for k in ("transfer", "fresh", "audit", "holdout") if getattr(args, k)), "questions")
+        (k for k in ("transfer", "fresh", "audit", "holdout", "sites") if getattr(args, k)), "questions")
     cases = Path(__file__).with_name(f"code-{suite}.tsv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as home:
         indexed = set()

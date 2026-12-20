@@ -6,11 +6,23 @@ def location(item):
     return f"{item['path']}:{item['start']}"
 
 
+def sites(row, line="line"):
+    """Expand only the server's typed sites, which already include the primary."""
+    if not row.get("call_sites"):
+        yield row
+        return
+    for site in row["call_sites"]:
+        if site.get("line"):
+            yield dict(row, **{line: site["line"]}, col=site["col"],
+                       resolution=site["resolution"], confidence=site["confidence"])
+
+
 def edge(row, field, root):
     line = row.get("call_line")
     site = row["path"] if field == "callers" else root
     return dict(symbol=row["name"], file=row["path"],
                 call_site=f"{site}:{line}" if line else None,
+                **({"col": row["col"]} if row.get("col") else {}),
                 resolution=row.get("resolution"), confidence=row.get("confidence"))
 
 
@@ -55,11 +67,11 @@ def project(name, args, text, error):
         item = data["definitions"][0]
         outgoing = [dict(callee=e["symbol"]["qualified"], destination=e["symbol"]["path"],
                          call_line=e["line"], confidence=e["confidence"], resolution=e["resolution"])
-                    for e in data["callees"]]
+                    for row in data["callees"] for e in sites(row)]
         incoming = [dict(caller=e["symbol"]["qualified"],
                          file=e["symbol"]["path"], call_line=e["line"],
                          confidence=e["confidence"], resolution=e["resolution"])
-                    for e in data["callers"]]
+                    for row in data["callers"] for e in sites(row)]
         data = dict(definition=item["qualified"], location=location(item),
                     outgoing_calls=outgoing, direct_call_sites=incoming)
     else:
