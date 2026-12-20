@@ -9,6 +9,8 @@ use std::{
     path::Path,
 };
 
+pub(crate) const CONSTRUCTOR_CANDIDATE: &str = "constructor_candidate";
+
 #[derive(Clone, Debug, Ord, PartialOrd, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Site {
     pub name: String,
@@ -199,13 +201,15 @@ pub(crate) fn link_scope(
 ) -> Result<usize> {
     let resolver = Resolver::load(db, project, paths)?;
     let mut lexical = qualified::Index::default();
+    lexical.load_imports(db, project)?;
     let mut shell_functions = shell::Functions::default();
     let mut definitions: HashMap<(u8, String), Vec<Definition>> = HashMap::new();
     let mut methods: HashMap<(u8, String, String), Vec<usize>> = HashMap::new();
     let mut functions: HashMap<i64, HashSet<String>> = HashMap::new();
     let mut stmt=db.prepare("SELECT s.id,s.file,s.name,s.qualified,f.path,s.kind FROM code_symbol s JOIN code_file f ON s.file=f.id
         WHERE f.project=? AND (s.kind IN ('function','macro','type','interface','enum','alias','object')
-           OR (s.kind='field' AND f.path LIKE '%.swift'))")?;
+           OR (s.kind='field' AND f.path LIKE '%.swift')
+           OR (s.kind IN ('constructor','field','property','variable') AND f.path LIKE '%.dart'))")?;
     let mut rows = stmt.query([project])?;
     while let Some(r) = rows.next()? {
         let path: String = r.get(4)?;

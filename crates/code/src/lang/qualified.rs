@@ -1,5 +1,6 @@
 //! Qualified symbol lookup shared by the working and revision graphs.
-use super::{Family, csharp, scala, swift};
+use super::{Family, csharp, dart, scala, swift};
+use crate::imports::Import;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -8,7 +9,13 @@ use std::{
 pub(crate) fn supports(family: Family) -> bool {
     matches!(
         family,
-        Family::CSharp | Family::Php | Family::Ruby | Family::Lua | Family::Swift | Family::Scala
+        Family::CSharp
+            | Family::Php
+            | Family::Ruby
+            | Family::Lua
+            | Family::Swift
+            | Family::Scala
+            | Family::Dart
     )
 }
 
@@ -24,6 +31,7 @@ enum Visibility {
     Project,
     File(i64),
     SwiftTarget(PathBuf),
+    DartLibrary(PathBuf),
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -34,24 +42,68 @@ struct Key {
     name: String,
 }
 
-pub(crate) struct Index<T>(HashMap<Key, Option<T>>);
+pub(crate) struct Index<T> {
+    symbols: HashMap<Key, Option<T>>,
+    dart_imports: dart::Imports,
+}
 
 impl<T> Default for Index<T> {
     fn default() -> Self {
-        Self(HashMap::new())
+        Self {
+            symbols: HashMap::new(),
+            dart_imports: dart::Imports::default(),
+        }
     }
 }
 
 impl<T: Copy> Index<T> {
+    pub(crate) fn add_import(&mut self, source: &Path, import: &Import) {
+        if Family::of(source) == Some(Family::Dart) {
+            self.dart_imports.add(source, import);
+        }
+    }
+
+    pub(crate) fn load_imports(
+        &mut self,
+        db: &rusqlite::Connection,
+        project: &str,
+    ) -> rusqlite::Result<()> {
+        let mut statement = db.prepare(
+            "SELECT f.path,i.module,i.original,i.local,i.line FROM code_import i
+             JOIN code_file f ON f.id=i.file WHERE f.project=? AND f.path LIKE '%.dart'",
+        )?;
+        let mut rows = statement.query([project])?;
+        while let Some(row) = rows.next()? {
+            self.add_import(
+                Path::new(row.get_ref(0)?.as_str()?),
+                &Import {
+                    module: row.get(1)?,
+                    original: row.get(2)?,
+                    local: row.get(3)?,
+                    line: row.get::<_, i64>(4)? as usize,
+                },
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn add(&mut self, scope: Scope<'_>, kind: &str, qualified: &str, target: T) {
+        let constructor;
+        let qualified = if kind == "constructor" && scope.family == Family::Dart {
+            constructor = dart::constructor_key(qualified);
+            &constructor
+        } else {
+            qualified
+        };
         let (is_type, target) = match kind {
-            "function" | "macro" => (false, Some(target)),
+            "function" | "macro" | "constructor" => (false, Some(target)),
             "type" | "interface" | "enum" | "alias" | "object" => (true, Some(target)),
             // A property can shadow a function, even from an extension in another file.
             "field" if scope.family == Family::Swift => (false, None),
+            "field" | "property" | "variable" if scope.family == Family::Dart => (false, None),
             _ => return,
         };
-        self.0
+        self.symbols
             .entry(key(scope, is_type, qualified))
             .and_modify(|slot| *slot = None)
             .or_insert(target);
@@ -66,7 +118,7 @@ impl<T: Copy> Index<T> {
         is_type: bool,
     ) -> Option<T> {
         let lookup =
-            |qualified: &str, is_type| self.0.get(&key(scope, is_type, qualified)).copied();
+            |qualified: &str, is_type| self.symbols.get(&key(scope, is_type, qualified)).copied();
         match scope.family {
             Family::CSharp => csharp::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Php => {
@@ -93,6 +145,26 @@ impl<T: Copy> Index<T> {
             Family::Ruby | Family::Lua => lookup(&in_scope(receiver, name), is_type).flatten(),
             Family::Swift => swift::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Scala => scala::resolve_target(caller, receiver, name, is_type, lookup),
+            Family::Dart => self.dart_imports.resolve(
+                scope.path,
+                caller,
+                receiver,
+                name,
+                is_type,
+                |path, name, is_type| {
+                    self.symbols
+                        .get(&key(
+                            Scope {
+                                family: Family::Dart,
+                                file: 0,
+                                path,
+                            },
+                            is_type,
+                            name,
+                        ))
+                        .copied()
+                },
+            ),
             _ => None,
         }
     }
@@ -107,6 +179,7 @@ fn key(scope: Scope<'_>, is_type: bool, qualified: &str) -> Key {
             Family::Swift => {
                 Visibility::SwiftTarget(swift::target_directory(scope.path).to_owned())
             }
+            Family::Dart => Visibility::DartLibrary(scope.path.to_owned()),
             _ => Visibility::Project,
         },
         is_type,

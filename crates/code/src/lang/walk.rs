@@ -49,9 +49,20 @@ pub fn extract(
             && let Some(i) = parent
             && let Some(mut call) = (spec.call)(node, src)
         {
+            if spec.family == Family::Dart
+                && call.inference.as_deref() == Some(super::dart::IMPLICIT)
+                && symbols[i].constructs.len() < 1024
+            {
+                let mut candidate = call.clone();
+                candidate.inference = Some(crate::graph::CONSTRUCTOR_CANDIDATE.into());
+                symbols[i].constructs.insert(candidate);
+            }
             let relation = match spec.family {
                 Family::Ruby if super::ruby::constructor(node, src).is_some() => "CONSTRUCTS",
                 Family::Swift if call.inference.as_deref() == Some(super::swift::CONSTRUCTOR) => {
+                    "CONSTRUCTS"
+                }
+                Family::Dart if call.inference.as_deref() == Some(super::dart::EXPLICIT) => {
                     "CONSTRUCTS"
                 }
                 _ => mode.call_kind(node),

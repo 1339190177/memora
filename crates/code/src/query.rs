@@ -589,10 +589,11 @@ impl CodeIndex<'_> {
              JOIN code_file f ON f.id=s.file
              LEFT JOIN code_symbol t ON t.id=c.target
              LEFT JOIN code_file tf ON tf.id=t.file
-             WHERE f.project=? ORDER BY f.path,c.line,c.kind",
+             WHERE f.project=?1 AND (c.target IS NOT NULL OR c.inference IS NOT ?2)
+             ORDER BY f.path,c.line,c.kind",
         )?;
         let mut seen_external = std::collections::BTreeSet::new();
-        let mut rows = rels.query([self.project])?;
+        let mut rows = rels.query([self.project, crate::graph::CONSTRUCTOR_CANDIDATE])?;
         while let Some(row) = rows.next()? {
             let from_path: String = row.get(0)?;
             let from_id = match row
@@ -1222,6 +1223,7 @@ impl CodeIndex<'_> {
                 "lua".into(),
                 "swift".into(),
                 "scala".into(),
+                "dart".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

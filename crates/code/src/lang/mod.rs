@@ -9,6 +9,7 @@ pub mod c;
 pub mod cobol;
 pub mod cpp;
 pub(crate) mod csharp;
+mod dart;
 pub mod go;
 pub mod graphql;
 pub mod java;
@@ -48,6 +49,7 @@ pub enum Family {
     Lua,
     Swift,
     Scala,
+    Dart,
 }
 
 impl Family {
@@ -76,6 +78,7 @@ impl Family {
             "lua" => Self::Lua,
             "swift" => Self::Swift,
             "scala" | "sc" => Self::Scala,
+            "dart" => Self::Dart,
             _ => return None,
         })
     }
@@ -119,6 +122,7 @@ impl Family {
             Self::Lua => 17,
             Self::Swift => 18,
             Self::Scala => 19,
+            Self::Dart => 20,
         }
     }
 
@@ -161,6 +165,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Lua => tree_sitter_lua::LANGUAGE.into(),
         Family::Swift => tree_sitter_swift::LANGUAGE.into(),
         Family::Scala => tree_sitter_scala::LANGUAGE.into(),
+        Family::Dart => tree_sitter_dart::LANGUAGE.into(),
     })
 }
 
@@ -499,6 +504,7 @@ pub fn extract_new(
         Family::Lua => lua::extract(root, src, mode),
         Family::Swift => swift::extract(root, src, mode),
         Family::Scala => scala::extract(root, src, mode),
+        Family::Dart => dart::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

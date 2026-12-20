@@ -142,6 +142,7 @@ pub fn link(db: &Connection, project: &str) -> Result<()> {
          JOIN code_file f ON f.id=s.file WHERE f.project=?",
     )?;
     let mut lexical = crate::lang::qualified::Index::default();
+    lexical.load_imports(db, project)?;
     let mut hcl_targets = crate::resources::hcl::Targets::default();
     let mut rows = stmt.query([project])?;
     while let Some(row) = rows.next()? {
