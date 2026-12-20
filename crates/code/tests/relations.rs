@@ -362,6 +362,220 @@ fn direct_return_flow_uses_the_resolved_call_and_caller_location() -> Result<()>
 }
 
 #[test]
+fn local_return_flow_joins_only_reaching_assignments_across_graph_formats() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    use std::collections::BTreeSet;
+
+    let ts = r#"function first() { return 1; }
+function second() { return 2; }
+function dead() { return 0; }
+function branch(flag: boolean) {
+    let value = dead();
+    if (flag) { value = first(); } else { value = second(); }
+    const copy = value;
+    { const copy = dead(); }
+    const nested = () => { return dead(); };
+    return copy;
+}
+function overwrite() {
+    let value = dead();
+    value = first();
+    return value;
+}
+function partial(flag: boolean) {
+    let value = first();
+    if (flag) { value = second(); }
+    return value;
+}
+function terminated(flag: boolean) {
+    let value = first();
+    if (flag) { value = dead(); return 0; } else { value = second(); }
+    return value;
+    return dead();
+}
+function fallback(flag: boolean) {
+    return flag ? (first() || second()) : missing();
+}
+function destructure() {
+    const [value] = first();
+    return value;
+}
+function update() {
+    let value = dead();
+    value++;
+    return value;
+}
+function loopValue() {
+    let value = dead();
+    for (;;) { value = 0; break; }
+    return value;
+}
+"#;
+    let py = r#"def first(): return 1
+def second(): return 2
+def dead(): return 0
+def branch(flag):
+    value = dead()
+    if flag == 1:
+        value = first()
+    elif flag == 2:
+        value = second()
+    else:
+        value = 0
+    return value
+def fallback(flag):
+    return (first() or second()) if flag else 0
+"#;
+    let rs = r#"fn first() -> i32 { 1 }
+fn second() -> i32 { 2 }
+fn dead() -> i32 { 0 }
+fn branch(flag: bool) -> i32 {
+    let mut value = dead();
+    if flag { value = first(); } else { value = second(); }
+    let copy = value;
+    { let copy = dead(); }
+    copy
+}
+fn tail(flag: bool) -> i32 {
+    if flag { first() } else { second() }
+}
+fn shadow() -> i32 {
+    let value = dead();
+    let value = 0;
+    value
+}
+"#;
+    let go = r#"package fixture
+func first() int { return 1 }
+func second() int { return 2 }
+func dead() int { return 0 }
+func branch(flag bool) int {
+    var value = dead()
+    if flag { value = first() } else { value = second() }
+    { value := dead(); _ = value }
+    return value
+}
+func initial() int {
+    if value := first(); value > 0 { return value }
+    return 0
+}
+"#;
+    let (repo, db) = project(&[
+        ("flow.ts", ts),
+        ("main.py", py),
+        ("lib.rs", rs),
+        ("flow.go", go),
+    ])?;
+    let root = repo.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    type ReturnEdge = (String, String, String, u64);
+    let edges = |ndjson: &str| -> Result<BTreeSet<ReturnEdge>> {
+        let mut found = BTreeSet::new();
+        for raw in ndjson.lines() {
+            let row: serde_json::Value = serde_json::from_str(raw)?;
+            if row["resolution"] == "return_flow" {
+                let read = |key| row[key].as_str().unwrap().to_owned();
+                let evidence = &row["evidence"][0];
+                assert_eq!(row["provenance"], "inferred");
+                assert_eq!(evidence["kind"], "return_flow");
+                found.insert((
+                    read("from_id"),
+                    read("to_id"),
+                    evidence["file_path"].as_str().unwrap().to_owned(),
+                    evidence["start_line"].as_u64().unwrap(),
+                ));
+            }
+        }
+        Ok(found)
+    };
+    let expected = [
+        ("flow.ts", "first", "branch", 6),
+        ("flow.ts", "second", "branch", 6),
+        ("flow.ts", "dead", "branch::nested", 9),
+        ("flow.ts", "first", "overwrite", 14),
+        ("flow.ts", "first", "partial", 18),
+        ("flow.ts", "second", "partial", 19),
+        ("flow.ts", "second", "terminated", 24),
+        ("flow.ts", "first", "fallback", 29),
+        ("flow.ts", "second", "fallback", 29),
+        ("flow.ts", "first", "destructure", 32),
+        ("main.py", "first", "branch", 7),
+        ("main.py", "second", "branch", 9),
+        ("main.py", "first", "fallback", 14),
+        ("main.py", "second", "fallback", 14),
+        ("lib.rs", "first", "branch", 6),
+        ("lib.rs", "second", "branch", 6),
+        ("lib.rs", "first", "tail", 12),
+        ("lib.rs", "second", "tail", 12),
+        ("flow.go", "first", "branch", 7),
+        ("flow.go", "second", "branch", 7),
+        ("flow.go", "first", "initial", 12),
+    ]
+    .into_iter()
+    .map(|(file, from, to, line)| {
+        (
+            format!("compound-v1:{file}:function:{from}"),
+            format!("compound-v1:{file}:function:{to}"),
+            file.to_owned(),
+            line,
+        )
+    })
+    .collect::<BTreeSet<_>>();
+    assert_eq!(
+        edges(&index.edges_ndjson(None, None, Some("DATA_FLOWS"))?)?,
+        expected
+    );
+    assert_eq!(
+        edges(&index.edges_revision_ndjson("HEAD", None, None, Some("DATA_FLOWS"))?)?,
+        expected
+    );
+    for profile in [Fast, SyntaxOnly] {
+        assert!(edges(&index.snapshot_ndjson_profile(profile)?)?.is_empty());
+    }
+    for revision in [None, Some("HEAD")] {
+        let mut compact = Vec::new();
+        index.write_compact_snapshot(revision, Full, &mut compact)?;
+        let rows = std::str::from_utf8(&compact)?
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        let mut dictionary = vec![""];
+        let mut found = BTreeSet::new();
+        for row in &rows {
+            let lookup = |value: &serde_json::Value| dictionary[value.as_u64().unwrap() as usize];
+            match row[0].as_str() {
+                Some("d") => dictionary.extend(
+                    row[2]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|value| value.as_str().unwrap()),
+                ),
+                Some("r")
+                    if lookup(&row[3]) == "DATA_FLOWS"
+                        && row[9][0][0]
+                            .as_u64()
+                            .is_some_and(|index| dictionary[index as usize] == "return_flow") =>
+                {
+                    let evidence = &row[9][0];
+                    found.insert((
+                        lookup(&row[1]).to_owned(),
+                        lookup(&row[2]).to_owned(),
+                        lookup(&evidence[1]).to_owned(),
+                        evidence[2].as_u64().unwrap(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(found, expected, "Compact revision {revision:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn resource_chunks_survive_the_trigram_byte_limit() -> Result<()> {
     let header = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: example\ndata:\n  value: ";
     for bytes in [1099, 1100, 1101, 6143, 6144, 6145] {
