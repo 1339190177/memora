@@ -2660,3 +2660,116 @@ fn c_and_cpp_type_edges_belong_to_the_enclosing_definition() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn clojure_dialects_and_r_resolve_only_unshadowed_local_calls() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    let clj = r#"(ns demo.books)
+(defrecord Book [title])
+(defn- available? [book] (:title book))
+(defn check [book] (available? book))
+(defn shadow [available?] (available? 1))
+(defn local [] (let [available? identity] (available? 2)))
+(defn data [] '(available? 3) #_(available? 4) (comment (available? 5)) (other/available? 6))
+(defn recursive [] (fn available? [] (available?)))
+(defn local-fn [] (letfn [(helper [] (available? 1))] (helper)))
+(defn local-param [] (letfn [(helper [available?] (available? 1))] (helper identity)))
+(defmulti describe :kind)
+(defmethod describe :a [value] (available? value))
+(defmethod describe :b [value] value)
+(defn dispatch [value] (describe value))
+#_(defn ignored [] nil)
+"#;
+    let r = r#"available.book <- function(book) book$title
+check = function(book) available.book(book)
+shadow <- function(available.book) available.book(1)
+local <- function() { available.book <- identity; available.book(2) }
+data <- function() {
+    quote(available.book(3))
+    obj$available.book(4)
+    pkg::available.book(5)
+    base::quote(available.book(6))
+    base :: expression(available.book(7))
+}
+(function(book) available.book(book)) -> from_right
+"#;
+    let (tmp, db) = project(&[
+        ("model.clj", clj),
+        ("model.cljs", clj),
+        ("shared.cljc", clj),
+        ("model.R", r),
+        ("second.r", r),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let languages = CodeIndex::capabilities().semantic_languages;
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<serde_json::Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            for (path, language) in [
+                ("model.clj", "clojure"),
+                ("model.cljs", "clojurescript"),
+                ("shared.cljc", "clojure"),
+                ("model.R", "r"),
+                ("second.r", "r"),
+            ] {
+                assert!(languages.iter().any(|s| s == language));
+                let id = |name: &str| format!("compound-v1:{path}:function:{name}");
+                let target = id(if language == "r" {
+                    "available.book"
+                } else {
+                    "available?"
+                });
+                let symbol = |key: &str| {
+                    rows.iter()
+                        .any(|row| row["id"] == key && row["language"] == language)
+                };
+                assert!(symbol(&target), "{profile:?} {target}");
+                assert!(symbol(&id("check")));
+                if language != "r" {
+                    assert!(symbol(&format!("compound-v1:{path}:type:Book")));
+                    assert!(!symbol(&id("ignored")));
+                }
+                let links = |from: &str| {
+                    rows.iter().any(|row| {
+                        row["type"] == "CALLS"
+                            && row["from_id"] == id(from)
+                            && row["to_id"] == target
+                    })
+                };
+                assert_eq!(links("check"), profile != SyntaxOnly, "{profile:?} {path}");
+                if language != "r" {
+                    assert!(symbol(&id("describe::[:a]")));
+                    assert!(symbol(&id("describe::[:b]")));
+                    assert_eq!(links("describe::[:a]"), profile != SyntaxOnly);
+                    assert_eq!(links("local-fn"), profile != SyntaxOnly);
+                    assert!(!links("local-param"));
+                    assert!(!links("recursive"));
+                    assert_eq!(
+                        rows.iter().any(|row| {
+                            row["type"] == "CALLS"
+                                && row["from_id"] == id("dispatch")
+                                && row["to_id"] == id("describe")
+                        }),
+                        profile != SyntaxOnly
+                    );
+                }
+                if language == "r" {
+                    assert!(symbol(&id("from_right")));
+                    assert_eq!(links("from_right"), profile != SyntaxOnly);
+                }
+                for name in ["local", "shadow", "data"] {
+                    assert!(symbol(&id(name)));
+                    assert!(!links(name), "{profile:?} {path} {name}");
+                }
+            }
+        }
+    }
+    Ok(())
+}

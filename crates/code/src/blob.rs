@@ -44,6 +44,8 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/dart.rs"),
             include_str!("lang/dart/libraries.rs"),
             include_str!("lang/zig.rs"),
+            include_str!("lang/clojure.rs"),
+            include_str!("lang/r.rs"),
             include_str!("lang/sql.rs"),
             include_str!("lang/cobol.rs"),
             include_str!("lang/graphql.rs"),

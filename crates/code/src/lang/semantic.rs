@@ -242,6 +242,9 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Zsh
         | Family::Ruby
         | Family::Lua
+        | Family::Clojure
+        | Family::ClojureScript
+        | Family::R
         | Family::Swift
         | Family::Scala
         | Family::Dart
