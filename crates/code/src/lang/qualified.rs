@@ -1,5 +1,5 @@
 //! Qualified symbol lookup shared by the working and revision graphs.
-use super::{Family, beam, csharp, dart, perl, scala, swift, zig};
+use super::{Family, beam, csharp, dart, julia, perl, scala, swift, zig};
 use crate::imports::Import;
 use std::{
     collections::HashMap,
@@ -21,6 +21,7 @@ pub(crate) fn supports(family: Family) -> bool {
             | Family::Erlang
             | Family::Ocaml
             | Family::Perl
+            | Family::Julia
             | Family::Swift
             | Family::Scala
             | Family::Dart
@@ -112,6 +113,12 @@ impl<T: Copy> Index<T> {
                 .add(scope.family, scope.file, kind, qualified, signature, target);
             return;
         }
+        if scope.family == Family::Julia && kind == "function" {
+            if let Some(qualified) = julia::method_key(qualified) {
+                self.insert(key(scope, false, qualified), Some(target));
+            }
+            return;
+        }
         let constructor;
         let qualified = if kind == "constructor" && scope.family == Family::Dart {
             constructor = dart::constructor_key(qualified);
@@ -168,6 +175,7 @@ impl<T: Copy> Index<T> {
         let lookup =
             |qualified: &str, is_type| self.symbols.get(&key(scope, is_type, qualified)).copied();
         match scope.family {
+            Family::Julia => lookup(&in_scope(receiver, name), is_type).flatten(),
             Family::CSharp => csharp::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Php => {
                 if receiver == "*" {
@@ -261,7 +269,8 @@ fn key(scope: Scope<'_>, is_type: bool, qualified: &str) -> Key {
             | Family::ClojureScript
             | Family::R
             | Family::Haskell
-            | Family::Ocaml => Visibility::File(scope.file),
+            | Family::Ocaml
+            | Family::Julia => Visibility::File(scope.file),
             Family::Swift => {
                 Visibility::SwiftTarget(swift::target_directory(scope.path).to_owned())
             }

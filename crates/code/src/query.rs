@@ -1250,6 +1250,7 @@ impl CodeIndex<'_> {
                 "haskell".into(),
                 "ocaml".into(),
                 "perl".into(),
+                "julia".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),
@@ -1934,7 +1935,12 @@ fn structural_relations(records: &[serde_json::Value]) -> Vec<serde_json::Value>
             .and_then(|prefix| prefix.strip_suffix("::"))
             .or_else(|| {
                 let family = crate::lang::Family::of(Path::new(path))?;
-                crate::lang::beam::structural_owner(family, qualified, name)
+                match family {
+                    crate::lang::Family::Julia => {
+                        crate::lang::julia::structural_owner(qualified, name)
+                    }
+                    _ => crate::lang::beam::structural_owner(family, qualified, name),
+                }
             })
         else {
             continue;

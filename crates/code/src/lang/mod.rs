@@ -17,6 +17,7 @@ pub mod go;
 pub mod graphql;
 mod haskell;
 pub mod java;
+pub(crate) mod julia;
 pub(crate) mod jvm;
 pub mod kotlin;
 mod lua;
@@ -73,6 +74,7 @@ pub enum Family {
     Erlang,
     Ocaml,
     Perl,
+    Julia,
 }
 
 impl Family {
@@ -113,6 +115,7 @@ impl Family {
             "erl" | "hrl" => Self::Erlang,
             "ml" | "mli" => Self::Ocaml,
             "pl" | "pm" => Self::Perl,
+            "jl" => Self::Julia,
             _ => return None,
         })
     }
@@ -168,6 +171,7 @@ impl Family {
             Self::Erlang => 27,
             Self::Ocaml => 29,
             Self::Perl => 31,
+            Self::Julia => 32,
         }
     }
 
@@ -228,6 +232,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
         }
         Family::Ocaml => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
         Family::Perl => ts_parser_perl::LANGUAGE.into(),
+        Family::Julia => tree_sitter_julia::LANGUAGE.into(),
     })
 }
 
@@ -590,6 +595,7 @@ pub fn extract_new(
         Family::Erlang => beam::erlang::extract(root, src, mode),
         Family::Ocaml => ocaml::extract(root, src, mode),
         Family::Perl => perl::extract(root, src, mode),
+        Family::Julia => julia::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

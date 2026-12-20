@@ -31,6 +31,7 @@ impl Language {
                 "haskell" => Self::Haskell,
                 "ocaml" => Self::Ocaml,
                 "perl" => Self::Perl,
+                "julia" | "jl" => Self::Julia,
                 "kotlin" => Self::Kotlin,
                 "cpp" => Self::Cpp,
                 "rust" => Self::Rust,
