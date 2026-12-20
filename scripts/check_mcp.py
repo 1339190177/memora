@@ -23,6 +23,129 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode and "unknown --pin-tool" in refused.stderr, refused
 
+    for flags in (["--tool-group", "code"], ["--tool-task", " "],
+                  ["--tool-task", "测" * 86], ["--tool-embedding-port", "0"]):
+        refused = subprocess.run([server or binary, *base[1:], "mcp", *flags],
+                                 input="", capture_output=True, text=True, timeout=5)
+        assert refused.returncode and flags[0] in refused.stderr, refused
+
+    def configured(flags, check):
+        proc = subprocess.Popen([server or binary, *base[1:], "mcp", *flags],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        def send(method, **params):
+            msg = dict(jsonrpc="2.0", method=method, params=params)
+            if not method.startswith("notifications/"):
+                msg["id"] = 1
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+            while "id" in msg:
+                reply = json.loads(proc.stdout.readline())
+                if "id" in reply:
+                    return reply.get("result", reply.get("error"))
+        try:
+            send("initialize", protocolVersion="2025-06-18", capabilities={},
+                 clientInfo={"name": "discovery", "version": "1"})
+            send("notifications/initialized")
+            def catalog():
+                return {t["name"]: t["inputSchema"] for t in send("tools/list")["tools"]}
+            def call(name, **args):
+                return send("tools/call", name=name, arguments=args)
+            def find(query, **extra):
+                page = json.loads(call("tool.search", query=query, **extra)["content"][0]["text"])
+                return [t["name"] for t in page["tools"]]
+            check(catalog, call, find)
+        finally:
+            proc.stdin.close()
+            assert proc.wait(timeout=5) == 0
+
+    def preloaded(catalog, call, find):
+        initial = catalog()
+        assert len(initial) == 5 and "memory.list" in initial
+        assert "call" in initial["tool.search"]["properties"]
+        assert not any("$schema" in schema for schema in initial.values())
+        denied = call("tool.search", call="memory.list", arguments={})
+        assert denied["isError"] and "discover" in denied["content"][0]["text"]
+        assert find("memory.list") == ["memory.list"]
+        assert call("tool.search", call="memory.list", arguments={})["_meta"]["memora.dev/nextTools"] == ["memory.recall"]
+        assert catalog() == initial
+        find("handoff.")
+        assert "memory.list" not in catalog()
+        assert call("tool.search", call="memory.list", arguments={})["isError"]
+
+    configured(["--tool-task", "列出已采纳的记忆", "--compact-tools", "--tool-window", "8",
+                "--allow-tool-call", "memory.list"], preloaded)
+
+    def grouped(catalog, call, find):
+        initial = catalog()
+        assert {"code.history", "knowledge.expand", "session_handoff.get", "memory.verify"} <= initial.keys()
+        assert set(initial["tool.search"]["properties"]) == {"query", "offset"}
+        assert call("tool.search", call="memory.list", arguments={})["isError"]
+        assert "code.context" in str(call("code.read", handle="unknown"))
+        assert "memory.list" in str(call("memory.lsit"))
+        assert "memory.search" in str(call("memory.list", limit="bad"))
+        assert catalog() == initial
+        find("handoff.")
+        assert initial.keys() <= catalog().keys()
+
+    configured(["--code", "--compact-tools", "--tool-window", "8", "--pin-tool", "memory.list",
+                "--tool-group", "graph", "--tool-group", "session", "--tool-group", "code",
+                "--tool-group", "memory", "--tool-group", "memory"], grouped)
+
+    def adaptive(catalog, call, find):
+        assert len(catalog()) == 4
+        assert "code.search" not in str(call("code.def", symbol="abc"))
+        assert find("find")[0] == "checkpoint.for_commit"
+        assert find("find")[0] == "checkpoint.for_pr"
+        assert call("checkpoint.for_commit", commit=42)["isError"]
+        assert find("find")[0] == "checkpoint.for_pr"
+        assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
+        page = find("handoff.")
+        assert len(page) == 8 and page == find("handoff.")
+
+    configured(["--tool-task", "code.def", "--tool-feedback"], adaptive)
+
+    # Fixed synthetic unit vectors test fusion, transport and fallback, not model quality.
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+    requests = []
+
+    class Embeddings(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            texts = body["input"]
+            requests.append(texts)
+            def vector(text):
+                if text == "show memory":
+                    return [0]  # Invalid dimension must preserve BM25 ordering.
+                match = text == "find" or text.startswith("checkpoint.for_pr ")
+                return [int(match), int(not match)] + [0] * 1022
+            rows = [dict(index=i, embedding=vector(t)) for i, t in enumerate(texts)]
+            response = json.dumps(dict(model=body["model"], data=rows)).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    def hybrid(catalog, call, find):
+        assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
+        assert not find("code.") and not find("delete all memory") and not requests
+        assert find("find")[0] == "checkpoint.for_pr"
+        assert find("show memory")[0] == "memory.explain"
+        assert len(requests) == 3 and len(requests[0]) == 43
+        assert all(not t.startswith("code.") for t in requests[0])
+
+    with HTTPServer(("127.0.0.1", 0), Embeddings) as api:
+        worker = Thread(target=api.serve_forever, daemon=True)
+        worker.start()
+        try:
+            configured(["--tool-embedding-port", str(api.server_port)], hybrid)
+        finally:
+            api.shutdown()
+            worker.join()
+
     def client(agent, code=False, grants=(), window=None, pins=()):
         flags = [arg for name in grants for arg in ("--allow-tool-call", name)]
         flags.extend(arg for name in pins for arg in ("--pin-tool", name))
