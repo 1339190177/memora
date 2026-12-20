@@ -124,7 +124,12 @@ pub fn benchmark_expression(text: &str) -> String {
     search::query(text)
 }
 
+#[cfg(feature = "maxscore")]
+pub use memora_maxscore::Cache as MaxScoreCache;
+
 pub struct CodeIndex<'a> {
+    #[cfg(feature = "maxscore")]
+    maxscore: Option<&'a MaxScoreCache>,
     #[cfg(feature = "lexical-bench")]
     lexical_bench: Option<&'a dyn LexicalBench>,
     db: &'a Connection,
@@ -254,6 +259,8 @@ impl<'a> CodeIndex<'a> {
             project,
             #[cfg(feature = "lexical-bench")]
             lexical_bench: None,
+            #[cfg(feature = "maxscore")]
+            maxscore: None,
             expand: true,
             trace_ranks: false,
             modules: false,
@@ -269,6 +276,12 @@ impl<'a> CodeIndex<'a> {
     #[cfg(feature = "lexical-bench")]
     pub fn with_lexical_bench(mut self, ranking: &'a dyn LexicalBench) -> Self {
         self.lexical_bench = Some(ranking);
+        self
+    }
+
+    #[cfg(feature = "maxscore")]
+    pub fn with_maxscore(mut self, cache: Option<&'a MaxScoreCache>) -> Self {
+        self.maxscore = cache;
         self
     }
 
@@ -579,6 +592,12 @@ impl<'a> CodeIndex<'a> {
             )?;
             timer.lap("refresh.fts_optimize", report.chunks);
             progress(total, total)?;
+        }
+        #[cfg(feature = "maxscore")]
+        if self.maxscore.is_some() && self.document_lookup()? == postings::Lookup::Single {
+            let built = memora_maxscore::refresh(&tx)?;
+            timer.lap("refresh.maxscore", built.documents);
+            timer.lap("refresh.maxscore_shards", built.shards);
         }
         tx.commit()?;
         if let Some(checks) = checks {
