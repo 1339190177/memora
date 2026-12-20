@@ -18,6 +18,7 @@ mod php;
 pub mod proto;
 pub(crate) mod qualified;
 mod ruby;
+mod scala;
 pub mod semantic;
 pub(crate) mod shell;
 pub mod sql;
@@ -46,6 +47,7 @@ pub enum Family {
     Ruby,
     Lua,
     Swift,
+    Scala,
 }
 
 impl Family {
@@ -73,6 +75,7 @@ impl Family {
             "rb" => Self::Ruby,
             "lua" => Self::Lua,
             "swift" => Self::Swift,
+            "scala" | "sc" => Self::Scala,
             _ => return None,
         })
     }
@@ -115,6 +118,7 @@ impl Family {
             Self::Ruby => 16,
             Self::Lua => 17,
             Self::Swift => 18,
+            Self::Scala => 19,
         }
     }
 
@@ -156,6 +160,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Ruby => tree_sitter_ruby::LANGUAGE.into(),
         Family::Lua => tree_sitter_lua::LANGUAGE.into(),
         Family::Swift => tree_sitter_swift::LANGUAGE.into(),
+        Family::Scala => tree_sitter_scala::LANGUAGE.into(),
     })
 }
 
@@ -493,6 +498,7 @@ pub fn extract_new(
         Family::Ruby => ruby::extract(root, src, mode),
         Family::Lua => lua::extract(root, src, mode),
         Family::Swift => swift::extract(root, src, mode),
+        Family::Scala => scala::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

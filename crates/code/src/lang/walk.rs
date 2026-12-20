@@ -91,8 +91,14 @@ pub fn extract(
                 if let Some(explicit) = def.owner {
                     owner = explicit;
                 }
+                let name = if spec.family == Family::Scala && def.kind == "object" {
+                    // Scala companions occupy different type and term namespaces.
+                    std::borrow::Cow::Owned(format!("{}$", def.name))
+                } else {
+                    std::borrow::Cow::Borrowed(def.name.as_str())
+                };
                 owner = if owner.is_empty() {
-                    def.name.clone()
+                    name.into_owned()
                 } else if spec.family == Family::Php && parent.is_none() {
                     format!("{owner}\\{}", def.name)
                 } else if !super::qualified::supports(spec.family)
@@ -100,7 +106,7 @@ pub fn extract(
                 {
                     owner
                 } else {
-                    format!("{owner}::{}", def.name)
+                    format!("{owner}::{name}")
                 };
                 if owner.len() <= 512 {
                     if let Some(bindings) = &mut bindings {

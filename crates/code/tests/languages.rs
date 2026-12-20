@@ -1802,3 +1802,186 @@ struct ReportsOnly {
     }
     Ok(())
 }
+
+#[test]
+fn scala_links_packages_companions_and_receivers_in_both_graphs() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+
+    let ledger_path = "src/accounting/Ledger.scala";
+    let app_path = "src/accounting/LedgerApp.scala";
+    let outside_path = "src/client/Client.scala";
+    let (tmp, db) = project(&[
+        (
+            ledger_path,
+            r#"package example
+package accounting
+
+class Ledger(var total: Int = 0) {
+  def add(amount: Int): Int = total + amount
+  def throughThis(amount: Int): Int = this.add(amount)
+}
+
+object Ledger {
+  def add(amount: Int): Int = amount * 100
+}
+
+trait LedgerService {
+  def get(): Ledger
+}
+"#,
+        ),
+        (
+            app_path,
+            r#"package example.accounting
+
+object LedgerApp {
+  def ledgerDouble(amount: Int): Int = {
+    val ledger = new Ledger()
+    ledger.add(amount) * 2
+  }
+  def singleton(amount: Int): Int = Ledger.add(amount)
+  def delegate(ledger: Ledger): Int = ledger.add(2)
+  def passthrough(ledger: Ledger): Ledger = ledger
+  def shadowed(Ledger: Int => Int): Int = Ledger(3)
+  def unknown(ledger: Any): Int = ledger.add(4)
+}
+"#,
+        ),
+        (
+            outside_path,
+            r#"package example.client {
+  import example.accounting.{Ledger => Book}
+
+  object Client {
+    def fromImport(book: Book): Int = book.add(5)
+    def fromConstructor(): Int = (new Book()).add(6)
+    def fromSingleton(amount: Int): Int = _root_.example.accounting.Ledger.add(amount)
+  }
+}
+"#,
+        ),
+        (
+            "src/reports/Ledger.scala",
+            r#"package example.reports
+
+class Ledger {
+  def add(amount: Int): Int = -amount
+}
+"#,
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let id = |path, kind, name| format!("compound-v1:{path}:{kind}:{name}");
+    let model = |kind, name| id(ledger_path, kind, format!("example::accounting::{name}"));
+    let app = |name| {
+        id(
+            app_path,
+            "function",
+            format!("example::accounting::LedgerApp$::{name}"),
+        )
+    };
+    let client = |name| {
+        id(
+            outside_path,
+            "function",
+            format!("example::client::Client$::{name}"),
+        )
+    };
+    let ledger = model("type", "Ledger");
+    let singleton = model("object", "Ledger$");
+    let field = model("field", "Ledger::total");
+    let add = model("function", "Ledger::add");
+    let singleton_add = model("function", "Ledger$::add");
+    let report_add = id(
+        "src/reports/Ledger.scala",
+        "function",
+        "example::reports::Ledger::add".into(),
+    );
+
+    assert!(
+        CodeIndex::capabilities()
+            .semantic_languages
+            .iter()
+            .any(|name| name == "scala")
+    );
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<serde_json::Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            let edge = |kind: &str, from: &str, to: &str| {
+                rows.iter()
+                    .any(|row| row["type"] == kind && row["from_id"] == from && row["to_id"] == to)
+            };
+            for symbol in [
+                &ledger,
+                &singleton,
+                &field,
+                &add,
+                &singleton_add,
+                &app("ledgerDouble"),
+            ] {
+                assert!(
+                    rows.iter()
+                        .any(|row| row["id"] == symbol.as_str() && row["language"] == "scala"),
+                    "{profile:?} missing {symbol}"
+                );
+            }
+            for (owner, member) in [
+                (&ledger, &add),
+                (&ledger, &field),
+                (&singleton, &singleton_add),
+            ] {
+                assert!(
+                    edge("CONTAINS", owner, member),
+                    "{profile:?} {owner} -> {member}"
+                );
+            }
+            for (kind, from, to) in [
+                (
+                    "IMPORTS",
+                    format!("file:{outside_path}"),
+                    "external:import:example.accounting".into(),
+                ),
+                ("CONSTRUCTS", app("ledgerDouble"), ledger.clone()),
+                ("CALLS", app("ledgerDouble"), add.clone()),
+                ("CALLS", app("delegate"), add.clone()),
+                (
+                    "CALLS",
+                    model("function", "Ledger::throughThis"),
+                    add.clone(),
+                ),
+                ("CALLS", app("singleton"), singleton_add.clone()),
+                ("CALLS", client("fromImport"), add.clone()),
+                ("CONSTRUCTS", client("fromConstructor"), ledger.clone()),
+                ("CALLS", client("fromConstructor"), add.clone()),
+                ("CALLS", client("fromSingleton"), singleton_add.clone()),
+            ] {
+                assert_eq!(
+                    edge(kind, &from, &to),
+                    profile != SyntaxOnly,
+                    "{profile:?} {kind} {from} -> {to}"
+                );
+            }
+            assert_eq!(
+                edge("PARAM_TYPE", &app("passthrough"), &ledger),
+                profile == Full
+            );
+            assert_eq!(
+                edge("RETURNS_TYPE", &app("passthrough"), &ledger),
+                profile == Full
+            );
+            assert!(!edge("CALLS", &app("ledgerDouble"), &report_add));
+            assert!(!edge("CALLS", &app("delegate"), &singleton_add));
+            assert!(!edge("CALLS", &app("unknown"), &add));
+            assert!(!edge("CONSTRUCTS", &app("shadowed"), &ledger));
+        }
+    }
+    Ok(())
+}
