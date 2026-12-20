@@ -106,6 +106,7 @@ fn site(name: impl Into<String>, receiver: impl Into<String>, line: usize) -> Si
         col: 1,
         inference: None,
         inferred_type: None,
+        returned: false,
     }
 }
 

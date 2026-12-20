@@ -216,12 +216,37 @@ pub(crate) fn write(records: &[Value], output: impl Write) -> Result<()> {
                 let resolution = writer.intern(string(record, "resolution"));
                 let target_kind = writer.intern(target_kind);
                 let line = count(record, "line");
-                let evidence = if full && !source_path.is_empty() && line > 0 {
-                    let kind = writer.intern("source_location");
-                    let path = writer.intern(source_path);
-                    Some((kind, path, line, line, 0))
+                let explicit: Vec<_> = record["evidence"]
+                    .as_array()
+                    .filter(|_| full)
+                    .into_iter()
+                    .flatten()
+                    .map(|item| {
+                        (
+                            writer.intern(string(item, "kind")),
+                            writer.intern(string(item, "file_path")),
+                            count(item, "start_line"),
+                            count(item, "end_line"),
+                            writer.intern(string(item, "detail")),
+                        )
+                    })
+                    .collect();
+                let fallback = if explicit.is_empty() && full && !source_path.is_empty() && line > 0
+                {
+                    Some((
+                        writer.intern("source_location"),
+                        writer.intern(source_path),
+                        line,
+                        line,
+                        0,
+                    ))
                 } else {
                     None
+                };
+                let evidence = if explicit.is_empty() {
+                    fallback.as_slice()
+                } else {
+                    &explicit
                 };
                 writer.row((
                     "r",
@@ -233,7 +258,7 @@ pub(crate) fn write(records: &[Value], output: impl Write) -> Result<()> {
                     scope,
                     resolution,
                     target_kind,
-                    evidence.as_slice(),
+                    evidence,
                     [] as [usize; 0],
                 ))?;
             }

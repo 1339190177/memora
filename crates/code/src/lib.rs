@@ -160,6 +160,7 @@ fn migrate(db: &Connection) -> Result<()> {
         ("code_call", "col", "INTEGER NOT NULL DEFAULT 0"),
         ("code_call", "resolution", "TEXT"),
         ("code_call", "confidence", "REAL"),
+        ("code_call", "returned", "INTEGER NOT NULL DEFAULT 0"),
         (
             "code_call",
             "forwarded",
@@ -190,12 +191,13 @@ fn migrate(db: &Connection) -> Result<()> {
                 col INTEGER NOT NULL DEFAULT 0,
                 target INTEGER REFERENCES code_symbol ON DELETE SET NULL,
                 inference TEXT, inferred_type TEXT, resolution TEXT, confidence REAL,
+                returned INTEGER NOT NULL DEFAULT 0,
                 forwarded INTEGER REFERENCES code_file ON DELETE SET NULL,
                 declared INTEGER REFERENCES code_file ON DELETE SET NULL,
                 PRIMARY KEY(caller,name,receiver,line,col));
              INSERT OR IGNORE INTO code_call_new(
-                caller,name,receiver,line,col,target,inference,inferred_type,resolution,confidence,forwarded,declared)
-             SELECT caller,name,receiver,line,COALESCE(col,0),target,inference,inferred_type,resolution,confidence,forwarded,declared
+                caller,name,receiver,line,col,target,inference,inferred_type,resolution,confidence,forwarded,declared,returned)
+             SELECT caller,name,receiver,line,COALESCE(col,0),target,inference,inferred_type,resolution,confidence,forwarded,declared,returned
              FROM code_call;
              DROP TABLE code_call;
              ALTER TABLE code_call_new RENAME TO code_call;
@@ -669,7 +671,7 @@ impl<'a> CodeIndex<'a> {
             for site in &sym.calls {
                 self.db
                     .prepare_cached(
-                        "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type) VALUES(?,?,?,?,?,?,?) ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
+                        "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type,returned) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
                     )?
                     .execute(params![
                         id,
@@ -678,7 +680,8 @@ impl<'a> CodeIndex<'a> {
                         site.line as i64,
                         site.col as i64,
                         site.inference,
-                        site.inferred_type
+                        site.inferred_type,
+                        site.returned
                     ])?;
             }
             for (kind, sites) in parse::relation_sites(&sym) {

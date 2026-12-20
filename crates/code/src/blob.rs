@@ -13,6 +13,7 @@ pub(crate) fn version() -> [u8; 32] {
         for src in [
             include_str!("parse.rs"),
             include_str!("parse/behavior.rs"),
+            include_str!("parse/return_flow.rs"),
             include_str!("parse/http.rs"),
             include_str!("parse/types.rs"),
             include_str!("parse/shadow.rs"),

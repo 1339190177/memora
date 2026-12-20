@@ -133,6 +133,7 @@ pub fn site(name: &str, receiver: &str, line: usize, col: usize) -> Option<Site>
     Some(Site {
         inference: None,
         inferred_type: None,
+        returned: false,
         name: name.into(),
         receiver: receiver.into(),
         line,

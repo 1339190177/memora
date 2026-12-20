@@ -270,6 +270,98 @@ fn empty_resource_files_have_no_chunks() -> Result<()> {
 }
 
 #[test]
+fn direct_return_flow_uses_the_resolved_call_and_caller_location() -> Result<()> {
+    let caller = concat!(
+        "mod producer;\n",
+        "use crate::producer::compute;\n",
+        "fn explicit() -> i32 { return (compute()); }\n",
+        "fn tail() -> i32 { compute() }\n",
+        "fn side_effect() { compute(); }\n",
+        "fn wrapped() -> i32 { compute() + 1 }\n",
+        "fn nested() { let closure = || { return compute(); }; }\n",
+    );
+    let (repo, db) = project(&[
+        ("lib.rs", caller),
+        ("producer.rs", "pub fn compute() -> i32 { 4 }"),
+        ("other.rs", "pub fn compute() -> i32 { 9 }"),
+        (
+            "web.ts",
+            "function read() { return 1; }\nconst arrow = () => read();\n",
+        ),
+    ])?;
+    let root = repo.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    let returns = |ndjson: &str| -> Result<_> {
+        let records: Vec<serde_json::Value> = ndjson
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<serde_json::Result<_>>()?;
+        let mut edges = std::collections::BTreeSet::new();
+        for edge in records
+            .into_iter()
+            .filter(|record| record["resolution"] == "return_flow")
+        {
+            assert_eq!(edge["type"], "DATA_FLOWS");
+            assert_eq!(edge["provenance"], "inferred");
+            assert_eq!(edge["evidence"][0]["kind"], "return_flow");
+            edges.insert((
+                edge["from_id"].as_str().unwrap().to_owned(),
+                edge["to_id"].as_str().unwrap().to_owned(),
+                edge["evidence"][0]["file_path"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+                edge["evidence"][0]["start_line"].as_u64().unwrap(),
+            ));
+        }
+        Ok(edges)
+    };
+    let working = returns(&index.edges_ndjson(None, None, Some("DATA_FLOWS"))?)?;
+    let committed =
+        returns(&index.edges_revision_ndjson("HEAD", None, None, Some("DATA_FLOWS"))?)?;
+    assert_eq!(working, committed);
+    assert_eq!(
+        working,
+        [
+            (
+                "producer.rs:function:compute",
+                "lib.rs:function:explicit",
+                "lib.rs",
+                3
+            ),
+            (
+                "producer.rs:function:compute",
+                "lib.rs:function:tail",
+                "lib.rs",
+                4
+            ),
+            ("web.ts:function:read", "web.ts:function:arrow", "web.ts", 2),
+        ]
+        .map(|(from, to, path, line)| (
+            format!("compound-v1:{from}"),
+            format!("compound-v1:{to}"),
+            path.to_owned(),
+            line,
+        ))
+        .into_iter()
+        .collect()
+    );
+    assert!(returns(&index.snapshot_ndjson_profile(memora_code::IndexProfile::Fast)?)?.is_empty());
+    fs::write(
+        root.join("lib.rs"),
+        caller.replace("return (compute())", "return 0"),
+    )?;
+    index.refresh()?;
+    assert_eq!(
+        returns(&index.edges_ndjson(None, None, Some("DATA_FLOWS"))?)?.len(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
 fn resource_chunks_survive_the_trigram_byte_limit() -> Result<()> {
     let header = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: example\ndata:\n  value: ";
     for bytes in [1099, 1100, 1101, 6143, 6144, 6145] {

@@ -25,9 +25,8 @@ pub fn from_resolution(resolution: Option<&str>, confidence: Option<f64>) -> Pro
         "explicit_import" | "qualified_name" | "path_dependency" | "local_scope"
         | "imported_impl" | "resolved" | "call" => Provenance::Extracted,
         "closure_parameter" | "receiver_type" | "field_type" | "local_type" | "parameter_type"
-        | "constructor" | "implicit_interface" | "trait_dispatch" | "body_similarity" => {
-            Provenance::Inferred
-        }
+        | "constructor" | "implicit_interface" | "trait_dispatch" | "body_similarity"
+        | "return_flow" => Provenance::Inferred,
         "unique_name" | "heuristic" => Provenance::Ambiguous,
         "" => {
             if confidence.unwrap_or(0.0) >= 0.9 {

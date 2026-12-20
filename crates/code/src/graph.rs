@@ -24,6 +24,8 @@ pub struct Site {
     /// text so two same-type variables on one line stay distinct.
     #[serde(default)]
     pub inferred_type: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returned: bool,
 }
 
 struct Definition {
