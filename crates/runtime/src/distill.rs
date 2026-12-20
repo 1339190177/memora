@@ -4,9 +4,11 @@
 //! evidence rows that name the supporting sessions, checkpoints, and symbols.
 //! Review stays on the existing approve/reject path. Distillation never
 //! confirms a candidate and never deletes a conflicting record.
+//! Rejected candidates are reused on later runs and are not proposed again.
 
 use crate::graph;
 use anyhow::{Result, ensure};
+use memora_memory::store::SCOPED;
 use memora_memory::{CodeLocus, Kind, MemoryStore, Proposal};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -85,23 +87,22 @@ struct PatternHit {
     content: String,
     sessions: BTreeSet<String>,
     checkpoints: BTreeSet<String>,
-}
-
-pub fn is_distilled_topic(topic: Option<&str>) -> bool {
-    topic.is_some_and(|value| value.starts_with(TOPIC_PREFIX))
+    supports: BTreeSet<i64>,
 }
 
 pub fn run(store: &mut MemoryStore, _root: &Path, now: i64) -> Result<DistillReport> {
     memora_handoff::CheckpointStore::ensure_schema(store.connection())?;
     graph::ensure_schema(store.connection())?;
     let project = store.project().to_string();
-    let hits = detect(store.connection(), &project)?;
+    let hits = detect(store.connection(), &project, now)?;
     let mut created = 0usize;
     let mut reused = 0usize;
     let mut conflicts = 0usize;
     for hit in hits {
         let topic = topic_for(hit.pattern, &hit.locus.id());
-        if let Some(existing) = find_topic(store.connection(), &project, &topic)? {
+        if let Some(existing) =
+            find_existing(store.connection(), &project, hit.pattern, &hit.locus.id())?
+        {
             refresh_links(store, existing, &hit)?;
             reused += 1;
             if mark_conflict(store, existing, &hit, now)? {
@@ -109,7 +110,7 @@ pub fn run(store: &mut MemoryStore, _root: &Path, now: i64) -> Result<DistillRep
             }
             continue;
         }
-        if confirmed_same_content(store.connection(), &project, &hit)? {
+        if confirmed_same_content(store.connection(), &project, &hit, now)? {
             continue;
         }
         let id = store.propose(
@@ -144,20 +145,24 @@ pub fn run(store: &mut MemoryStore, _root: &Path, now: i64) -> Result<DistillRep
     })
 }
 
-pub fn list(store: &MemoryStore, id: Option<i64>, _now: i64) -> Result<Vec<DistillCandidate>> {
+pub fn list(store: &MemoryStore, id: Option<i64>, now: i64) -> Result<Vec<DistillCandidate>> {
     let project = store.project();
-    let mut sql = String::from(
-        "SELECT id, kind, state, ifnull(topic,''), content, replaces
-         FROM memory WHERE project=?1 AND topic LIKE 'distill:%'",
+    let mut sql = format!(
+        "{SCOPED}
+         SELECT id, kind, status, ifnull(topic,''), content, replaces
+         FROM scoped
+         WHERE id IN (
+           SELECT memory_id FROM evidence WHERE agent='distill' AND role='pattern' AND live=1
+         )"
     );
     if id.is_some() {
-        sql.push_str(" AND id=?2");
+        sql.push_str(" AND id=?3");
     } else {
-        sql.push_str(" AND ?2=?2");
+        sql.push_str(" AND ?3=?3");
     }
     sql.push_str(" ORDER BY id");
     let mut stmt = store.connection().prepare(&sql)?;
-    let rows = stmt.query_map(params![project, id.unwrap_or(0)], |row| {
+    let rows = stmt.query_map(params![project, now, id.unwrap_or(0)], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             json_text(row.get::<_, String>(1)?),
@@ -174,7 +179,7 @@ pub fn list(store: &MemoryStore, id: Option<i64>, _now: i64) -> Result<Vec<Disti
             id: memory_id,
             kind,
             state,
-            pattern: pattern_from_topic(&topic),
+            pattern: pattern_for_memory(store.connection(), memory_id)?,
             topic,
             content,
             replaces,
@@ -185,12 +190,20 @@ pub fn list(store: &MemoryStore, id: Option<i64>, _now: i64) -> Result<Vec<Disti
     Ok(out)
 }
 
-fn detect(db: &Connection, project: &str) -> Result<Vec<PatternHit>> {
+pub fn redact_pending(candidates: &mut [DistillCandidate]) {
+    for candidate in candidates {
+        if candidate.state != "active" {
+            candidate.content.clear();
+        }
+    }
+}
+
+fn detect(db: &Connection, project: &str, now: i64) -> Result<Vec<PatternHit>> {
     let mut hits = Vec::new();
     hits.extend(recurring_changes(db, project)?);
     hits.extend(repeated_failures(db, project)?);
     hits.extend(repeated_skills(db, project)?);
-    hits.extend(repeated_decisions(db, project)?);
+    hits.extend(repeated_decisions(db, project, now)?);
     hits.extend(repeated_session_outcomes(db, project)?);
     hits.sort_by(|a, b| {
         a.pattern
@@ -250,6 +263,7 @@ fn recurring_changes(db: &Connection, project: &str) -> Result<Vec<PatternHit>> 
             locus,
             sessions,
             checkpoints,
+            supports: BTreeSet::new(),
         });
     }
     Ok(hits)
@@ -301,6 +315,7 @@ fn repeated_failures(db: &Connection, project: &str) -> Result<Vec<PatternHit>> 
             locus,
             sessions,
             checkpoints,
+            supports: BTreeSet::new(),
         });
     }
     Ok(hits)
@@ -351,26 +366,31 @@ fn repeated_skills(db: &Connection, project: &str) -> Result<Vec<PatternHit>> {
             locus,
             sessions,
             checkpoints,
+            supports: BTreeSet::new(),
         });
     }
     Ok(hits)
 }
 
-fn repeated_decisions(db: &Connection, project: &str) -> Result<Vec<PatternHit>> {
+fn repeated_decisions(db: &Connection, project: &str, now: i64) -> Result<Vec<PatternHit>> {
     if !graph::table_exists(db, "memory_locus")? {
         return Ok(Vec::new());
     }
     let mut grouped: BTreeMap<String, (LocusKey, BTreeSet<i64>, BTreeSet<String>)> =
         BTreeMap::new();
-    let mut stmt = db.prepare(
-        "SELECT m.id, m.kind, l.path, l.stable_id, l.symbol_name
-         FROM memory m JOIN memory_locus l ON l.memory_id=m.id
-         WHERE m.project=? AND m.state IN ('pending','active')
+    let mut stmt = db.prepare(&format!(
+        "{SCOPED}
+         SELECT m.id, m.kind, l.path, l.stable_id, l.symbol_name
+         FROM scoped m JOIN memory_locus l ON l.memory_id=m.id
+         WHERE m.status='active'
            AND m.kind IN ('\"decision\"','\"constraint\"','decision','constraint')
-           AND ifnull(m.topic,'') NOT LIKE 'distill:%'
-         ORDER BY m.id, l.path, l.stable_id, l.symbol_name",
-    )?;
-    for row in stmt.query_map([project], |row| {
+           AND NOT EXISTS (
+             SELECT 1 FROM evidence e
+             WHERE e.memory_id=m.id AND e.agent='distill' AND e.role='pattern'
+           )
+         ORDER BY m.id, l.path, l.stable_id, l.symbol_name"
+    ))?;
+    for row in stmt.query_map(params![project, now], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
@@ -414,6 +434,7 @@ fn repeated_decisions(db: &Connection, project: &str) -> Result<Vec<PatternHit>>
             locus,
             sessions,
             checkpoints,
+            supports: ids,
         });
     }
     Ok(hits)
@@ -461,6 +482,7 @@ fn repeated_session_outcomes(db: &Connection, project: &str) -> Result<Vec<Patte
             locus,
             sessions,
             checkpoints,
+            supports: BTreeSet::new(),
         });
     }
     Ok(hits)
@@ -493,13 +515,17 @@ fn loci_for_checkpoint(
             }
         }
     }
-    if loci.is_empty() {
-        for path in parse_paths(targets) {
-            loci.push(LocusKey {
-                path,
-                stable_id: String::new(),
-                symbol_name: String::new(),
-            });
+    let targets = parse_paths(targets);
+    if !targets.is_empty() {
+        loci.retain(|locus| targets.iter().any(|path| path == &locus.path));
+        if loci.is_empty() {
+            for path in targets {
+                loci.push(LocusKey {
+                    path,
+                    stable_id: String::new(),
+                    symbol_name: String::new(),
+                });
+            }
         }
     }
     Ok(loci)
@@ -534,13 +560,23 @@ fn sessions_for(
 fn sessions_for_memory(db: &Connection, project: &str, memory_id: i64) -> Result<BTreeSet<String>> {
     let mut sessions = BTreeSet::new();
     let mut stmt = db.prepare(
-        "SELECT path FROM evidence e JOIN memory m ON m.id=e.memory_id
+        "SELECT e.agent, e.path, e.position FROM evidence e JOIN memory m ON m.id=e.memory_id
          WHERE m.project=? AND e.memory_id=? AND e.live=1
-         ORDER BY path",
+         ORDER BY e.agent, e.path, e.position",
     )?;
-    for path in stmt.query_map(params![project, memory_id], |row| row.get::<_, String>(0))? {
-        let path = path?;
-        if let Some(session) = session_from_path(&path) {
+    for row in stmt.query_map(params![project, memory_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })? {
+        let (agent, path, position) = row?;
+        if agent == "distill" {
+            continue;
+        }
+        let session = session_identity(&agent, &path, &position);
+        if !session.is_empty() && session != "proposal" {
             sessions.insert(session);
         }
     }
@@ -559,19 +595,22 @@ fn checkpoints_for_locus(
     let mut stmt = db.prepare(
         "SELECT DISTINCT checkpoint_id FROM work_checkpoint_change
          WHERE project=? AND path=?
-           AND (?='' OR ifnull(stable_id,'')=? OR ifnull(symbol_name,'')=?)
+           AND (
+             (? != '' AND ifnull(stable_id,'')=?)
+             OR (? = '' AND ? != '' AND ifnull(symbol_name,'')=?)
+             OR (? = '' AND ? = '')
+           )
          ORDER BY checkpoint_id",
     )?;
-    let symbol = if locus.symbol_name.is_empty() {
-        locus.stable_id.as_str()
-    } else {
-        locus.symbol_name.as_str()
-    };
     for id in stmt.query_map(
         params![
             project,
             locus.path,
-            symbol,
+            locus.stable_id,
+            locus.stable_id,
+            locus.stable_id,
+            locus.symbol_name,
+            locus.symbol_name,
             locus.stable_id,
             locus.symbol_name
         ],
@@ -595,7 +634,19 @@ fn refresh_links(store: &MemoryStore, id: i64, hit: &PatternHit) -> Result<()> {
         )?;
     }
     let db = store.connection();
-    insert_evidence(db, id, "pattern", &format!("pattern:{}", hit.pattern), "v1")?;
+    insert_evidence(
+        db,
+        id,
+        "pattern",
+        &format!("pattern:{}", hit.pattern),
+        &hit.locus.id(),
+    )?;
+    for source in &hit.supports {
+        db.execute(
+            "INSERT OR IGNORE INTO support(summary, observation) VALUES(?1, ?2)",
+            params![id, source],
+        )?;
+    }
     insert_evidence(
         db,
         id,
@@ -622,10 +673,19 @@ fn mark_conflict(store: &MemoryStore, id: i64, hit: &PatternHit, now: i64) -> Re
     let Some(old) = confirmed_conflict(store.connection(), store.project(), id, hit, now)? else {
         return Ok(false);
     };
-    store.connection().execute(
-        "UPDATE memory SET replaces=? WHERE id=? AND project=? AND state='pending'",
-        params![old, id, store.project()],
+    let old_topic: Option<String> = store.connection().query_row(
+        "SELECT topic FROM memory WHERE id=? AND project=?",
+        params![old, store.project()],
+        |row| row.get(0),
     )?;
+    let updated = store.connection().execute(
+        "UPDATE memory SET replaces=?1, topic=?2
+         WHERE id=?3 AND project=?4 AND state='pending'",
+        params![old, old_topic, id, store.project()],
+    )?;
+    if updated == 0 {
+        return Ok(false);
+    }
     insert_evidence(
         store.connection(),
         id,
@@ -641,22 +701,31 @@ fn confirmed_conflict(
     project: &str,
     candidate: i64,
     hit: &PatternHit,
-    _now: i64,
+    now: i64,
 ) -> Result<Option<i64>> {
     if !graph::table_exists(db, "memory_locus")? {
         return Ok(None);
     }
-    let mut stmt = db.prepare(
-        "SELECT m.id, m.content FROM memory m
+    let mut stmt = db.prepare(&format!(
+        "{SCOPED}
+         SELECT m.id, m.content FROM scoped m
          JOIN memory_locus l ON l.memory_id=m.id
-         WHERE m.project=?1 AND m.state='active' AND m.id!=?2
-           AND ifnull(m.topic,'') NOT LIKE 'distill:%'
-           AND l.path=?3
-           AND (?4='' OR l.stable_id=?4 OR l.symbol_name=?5 OR ?5='')
-         ORDER BY m.id",
-    )?;
+         WHERE m.status='active' AND m.id!=?3
+           AND NOT EXISTS (
+             SELECT 1 FROM evidence e
+             WHERE e.memory_id=m.id AND e.agent='distill' AND e.role='pattern'
+           )
+           AND l.path=?4
+           AND (
+             (?5 != '' AND l.stable_id=?5)
+             OR (?5 = '' AND ?6 != '' AND l.symbol_name=?6)
+             OR (?5 = '' AND ?6 = '')
+           )
+         ORDER BY m.id"
+    ))?;
     let mut rows = stmt.query(params![
         project,
+        now,
         candidate,
         hit.locus.path,
         hit.locus.stable_id,
@@ -672,25 +741,40 @@ fn confirmed_conflict(
     Ok(None)
 }
 
-fn confirmed_same_content(db: &Connection, project: &str, hit: &PatternHit) -> Result<bool> {
+fn confirmed_same_content(
+    db: &Connection,
+    project: &str,
+    hit: &PatternHit,
+    now: i64,
+) -> Result<bool> {
     if !graph::table_exists(db, "memory_locus")? {
         return Ok(false);
     }
     Ok(db
-        .prepare(
-            "SELECT 1 FROM memory m
+        .prepare(&format!(
+            "{SCOPED}
+             SELECT 1 FROM scoped m
              JOIN memory_locus l ON l.memory_id=m.id
-             WHERE m.project=?1 AND m.state='active' AND m.content=?2 AND l.path=?3
-             LIMIT 1",
-        )?
-        .exists(params![project, hit.content, hit.locus.path])?)
+             WHERE m.status='active' AND m.content=?3 AND l.path=?4
+             LIMIT 1"
+        ))?
+        .exists(params![project, now, hit.content, hit.locus.path])?)
 }
 
-fn find_topic(db: &Connection, project: &str, topic: &str) -> Result<Option<i64>> {
+fn find_existing(
+    db: &Connection,
+    project: &str,
+    pattern: &str,
+    locus: &str,
+) -> Result<Option<i64>> {
     Ok(db
         .query_row(
-            "SELECT id FROM memory WHERE project=? AND topic=? ORDER BY id LIMIT 1",
-            params![project, topic],
+            "SELECT e.memory_id FROM evidence e
+             JOIN memory m ON m.id=e.memory_id
+             WHERE m.project=?1 AND e.agent='distill' AND e.role='pattern'
+               AND e.path=?2 AND e.position=?3
+             ORDER BY e.memory_id LIMIT 1",
+            params![project, format!("pattern:{pattern}"), locus],
             |row| row.get(0),
         )
         .optional()?)
@@ -785,29 +869,41 @@ fn conflict_target(db: &Connection, memory_id: i64) -> Result<Option<i64>> {
 }
 
 fn topic_for(pattern: &str, locus: &str) -> String {
-    format!("{TOPIC_PREFIX}{pattern}:{locus}").to_lowercase()
+    let digest = blake3::hash(locus.as_bytes()).to_hex();
+    format!("{TOPIC_PREFIX}{pattern}:{digest}")
 }
 
-fn pattern_from_topic(topic: &str) -> String {
-    topic
-        .strip_prefix(TOPIC_PREFIX)
-        .and_then(|rest| rest.split_once(':').map(|(pattern, _)| pattern.to_string()))
-        .unwrap_or_else(|| topic.to_string())
+fn pattern_for_memory(db: &Connection, memory_id: i64) -> Result<String> {
+    let path: Option<String> = db
+        .query_row(
+            "SELECT path FROM evidence
+             WHERE memory_id=? AND agent=? AND role='pattern' AND live=1
+             ORDER BY path LIMIT 1",
+            params![memory_id, EVIDENCE_AGENT],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(path
+        .and_then(|value| value.strip_prefix("pattern:").map(str::to_string))
+        .unwrap_or_default())
 }
 
 fn parse_paths(raw: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
 }
 
-fn session_from_path(path: &str) -> Option<String> {
-    let name = Path::new(path)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or(path);
-    if name.is_empty() || name == "proposal" {
-        None
+fn session_identity(agent: &str, path: &str, position: &str) -> String {
+    if agent == "opencode" {
+        position
+            .split_once(':')
+            .map_or(position, |item| item.0)
+            .to_string()
     } else {
-        Some(name.to_string())
+        Path::new(path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -821,7 +917,10 @@ pub fn project_graph(db: &Connection, project: &str, now: i64) -> Result<()> {
     }
     let mut stmt = db.prepare(
         "SELECT id, kind, content, state, ifnull(topic,''), replaces
-         FROM memory WHERE project=? AND topic LIKE 'distill:%'
+         FROM memory
+         WHERE project=? AND id IN (
+           SELECT memory_id FROM evidence WHERE agent='distill' AND role='pattern' AND live=1
+         )
          ORDER BY id",
     )?;
     let rows = stmt.query_map([project], |row| {
@@ -839,7 +938,7 @@ pub fn project_graph(db: &Connection, project: &str, now: i64) -> Result<()> {
         if !matches!(state.as_str(), "pending" | "active") {
             continue;
         }
-        if state == "pending" && !pending_sources_live(db, id)? {
+        if state == "pending" && !distilled_pending_visible(db, project, id, now)? {
             continue;
         }
         let node_kind = if kind == "decision" {
@@ -1010,25 +1109,45 @@ pub fn distilled_pending_visible(
     db: &Connection,
     project: &str,
     id: i64,
-    _now: i64,
+    now: i64,
 ) -> Result<bool> {
-    let row: Option<(String, Option<String>)> = db
-        .query_row(
-            "SELECT state, topic FROM memory WHERE id=? AND project=?",
-            params![id, project],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let Some((state, topic)) = row else {
+    let distilled: bool = db
+        .prepare(
+            "SELECT 1 FROM evidence
+             WHERE memory_id=? AND agent='distill' AND role='pattern' AND live=1
+             LIMIT 1",
+        )?
+        .exists([id])?;
+    if !distilled {
         return Ok(false);
-    };
-    Ok(state == "pending" && is_distilled_topic(topic.as_deref()) && pending_sources_live(db, id)?)
+    }
+    let pending: bool = db
+        .prepare(&format!(
+            "{SCOPED} SELECT 1 FROM scoped WHERE id=?3 AND status='pending'"
+        ))?
+        .exists(params![project, now, id])?;
+    Ok(pending && pending_sources_live(db, id)?)
 }
 
 fn pending_sources_live(db: &Connection, id: i64) -> Result<bool> {
-    Ok(db
+    let live = db
         .prepare("SELECT 1 FROM evidence WHERE memory_id=? AND live=1 LIMIT 1")?
-        .exists([id])?)
+        .exists([id])?;
+    if !live {
+        return Ok(false);
+    }
+    let missing_support: bool = db
+        .prepare(
+            "SELECT EXISTS (
+               SELECT 1 FROM support s JOIN memory orig ON orig.id=s.observation
+               WHERE s.summary=? AND (
+                 orig.state NOT IN ('active','pending')
+                 OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id=orig.id AND e.live)
+               )
+             )",
+        )?
+        .query_row([id], |row| row.get(0))?;
+    Ok(!missing_support)
 }
 
 fn memory_node_kind(db: &Connection, memory_id: i64) -> Result<&'static str> {

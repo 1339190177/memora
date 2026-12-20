@@ -2010,7 +2010,11 @@ impl Server {
         description = "Distill recurring session and checkpoint patterns into pending memories. Candidates keep evidence links and never become confirmed without review."
     )]
     fn patterns_distill(&self) -> Reply {
-        self.call(|db| db.distill_patterns(now()))
+        self.call(|db| {
+            let mut report = db.distill_patterns(now())?;
+            memora_runtime::redact_pending_candidates(&mut report.candidates);
+            Ok(report)
+        })
     }
 
     #[tool(
@@ -2018,7 +2022,11 @@ impl Server {
         description = "List distilled pattern candidates with supporting sessions, checkpoints, and symbols. Pending content stays out of recall until review."
     )]
     fn patterns_list(&self, Parameters(p): Parameters<DistillList>) -> Reply {
-        self.call(|db| db.distill_candidates(p.id, now()))
+        self.call(|db| {
+            let mut candidates = db.distill_candidates(p.id, now())?;
+            memora_runtime::redact_pending_candidates(&mut candidates);
+            Ok(candidates)
+        })
     }
 
     #[tool(

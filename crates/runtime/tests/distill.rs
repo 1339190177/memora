@@ -216,6 +216,26 @@ fn conflicting_candidate_records_supersede_without_confirming_or_deleting() -> R
         "{:?}",
         walked.edges
     );
+
+    service.review(candidate.id, Review::Approve, "local", 15)?;
+    let approved: String = service.connection().query_row(
+        "SELECT state FROM memory WHERE id=?",
+        [candidate.id],
+        |row| row.get(0),
+    )?;
+    let superseded: String = service.connection().query_row(
+        "SELECT state FROM memory WHERE id=?",
+        [confirmed],
+        |row| row.get(0),
+    )?;
+    assert_eq!(approved, "active");
+    assert_eq!(superseded, "superseded");
+    let still_there: i64 = service.connection().query_row(
+        "SELECT count(*) FROM memory WHERE id=?",
+        [confirmed],
+        |row| row.get(0),
+    )?;
+    assert_eq!(still_there, 1);
     Ok(())
 }
 
@@ -405,6 +425,7 @@ fn repeated_validation_failures_and_decisions_are_distilled() -> Result<()> {
             },
             at,
         )?;
+        service.review(id, Review::Approve, "local", at + 1)?;
         service.bind_locus(
             id,
             &CodeLocus {
@@ -432,6 +453,287 @@ fn repeated_validation_failures_and_decisions_are_distilled() -> Result<()> {
             .any(|item| item.pattern == "repeated_decision" && item.state == "pending"),
         "{:?}",
         report.candidates
+    );
+    Ok(())
+}
+
+#[test]
+fn pending_decisions_are_not_repeated_decision_sources() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    let stable_id = seed_symbol(&service)?;
+    for (content, at) in [("Pending retry one", 4), ("Pending retry two", 6)] {
+        let id = service.propose(
+            "local",
+            Proposal {
+                kind: Kind::Decision,
+                content: content.into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            at,
+        )?;
+        service.bind_locus(
+            id,
+            &CodeLocus {
+                path: "retry.rs".into(),
+                symbol_name: "retry".into(),
+                stable_id: stable_id.clone(),
+                ..Default::default()
+            },
+        )?;
+    }
+    let report = service.distill_patterns(12)?;
+    assert!(
+        report
+            .candidates
+            .iter()
+            .all(|item| item.pattern != "repeated_decision"),
+        "{:?}",
+        report.candidates
+    );
+    Ok(())
+}
+
+#[test]
+fn rejected_source_decision_hides_repeated_decision_candidate() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    let stable_id = seed_symbol(&service)?;
+    let mut sources = Vec::new();
+    for (content, at) in [("Approved retry one", 4), ("Approved retry two", 6)] {
+        let id = service.propose(
+            "local",
+            Proposal {
+                kind: Kind::Decision,
+                content: content.into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            at,
+        )?;
+        service.review(id, Review::Approve, "local", at + 1)?;
+        service.bind_locus(
+            id,
+            &CodeLocus {
+                path: "retry.rs".into(),
+                symbol_name: "retry".into(),
+                stable_id: stable_id.clone(),
+                ..Default::default()
+            },
+        )?;
+        sources.push(id);
+    }
+    let report = service.distill_patterns(12)?;
+    let candidate = report
+        .candidates
+        .iter()
+        .find(|item| item.pattern == "repeated_decision")
+        .expect("candidate");
+    let support: i64 = service.connection().query_row(
+        "SELECT count(*) FROM support WHERE summary=?",
+        [candidate.id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(support, 2);
+    service.review(sources[0], Review::Revoke, "local", 13)?;
+    let listed = service.distill_candidates(Some(candidate.id), 14)?;
+    assert_eq!(listed[0].state, "stale");
+    assert!(
+        service
+            .review(candidate.id, Review::Approve, "local", 15)
+            .is_err()
+    );
+    service.graph_sync(16)?;
+    let walked = service.graph_traverse(
+        &TraverseRequest {
+            path: Some("retry.rs".into()),
+            name: Some("retry".into()),
+            depth: Some(2),
+            ..Default::default()
+        },
+        17,
+    )?;
+    assert!(
+        walked
+            .nodes
+            .iter()
+            .all(|node| node.key != candidate.id.to_string()),
+        "{:?}",
+        walked.nodes
+    );
+    Ok(())
+}
+
+#[test]
+fn validation_targets_do_not_attach_unrelated_changed_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    fs::write(dir.path().join("other.rs"), "fn other() {}\n").unwrap();
+    git(dir.path(), &["add", "other.rs"]);
+    git(dir.path(), &["commit", "-q", "-m", "other"]);
+    let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    let stable_id = seed_symbol(&service)?;
+    for (intent, session, at) in [("Fail once", "sess-a", 10), ("Fail twice", "sess-b", 11)] {
+        let view = service.checkpoint_create(
+            CheckpointCreate {
+                intent: intent.into(),
+                sessions: vec![session.into()],
+                files: vec!["retry.rs".into(), "other.rs".into()],
+                ..Default::default()
+            },
+            "local",
+            at,
+        )?;
+        service.connection().execute(
+            "UPDATE work_checkpoint_change SET symbol_name='retry', stable_id=?1
+             WHERE checkpoint_id=?2 AND path='retry.rs'",
+            rusqlite::params![stable_id, view.checkpoint.id],
+        )?;
+        service.connection().execute(
+            "INSERT INTO work_checkpoint_validation(
+                checkpoint_id,project,kind,command,status,target_paths,recorded_at)
+             VALUES(?1,?2,'test','cargo test','failed','[\"retry.rs\"]',?3)",
+            rusqlite::params![view.checkpoint.id, service.project(), at],
+        )?;
+    }
+    let report = service.distill_patterns(12)?;
+    let failures: Vec<_> = report
+        .candidates
+        .iter()
+        .filter(|item| item.pattern == "validation_failure")
+        .collect();
+    assert_eq!(failures.len(), 1, "{:?}", report.candidates);
+    assert_eq!(failures[0].evidence.path, "retry.rs");
+    Ok(())
+}
+
+#[test]
+fn distilled_candidate_verify_does_not_treat_typed_refs_as_missing_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    let stable_id = seed_symbol(&service)?;
+    record_change(&service, "Touch retry once", "sess-a", &stable_id, 10)?;
+    record_change(&service, "Touch retry twice", "sess-b", &stable_id, 11)?;
+    let report = service.distill_patterns(12)?;
+    let candidate = report
+        .candidates
+        .iter()
+        .find(|item| item.pattern == "recurring_change")
+        .expect("candidate");
+    let verdict = service
+        .verify("local", 13)?
+        .memories
+        .into_iter()
+        .find(|item| item.id == candidate.id)
+        .expect("verdict");
+    assert_ne!(format!("{:?}", verdict.state), "Orphaned", "{verdict:?}");
+    assert!(
+        verdict
+            .reasons
+            .iter()
+            .all(|reason| !reason.contains("pattern:") && !reason.contains("checkpoint:")),
+        "{verdict:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn case_distinct_paths_keep_distinct_candidates() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    git(dir.path(), &["config", "user.email", "memora@example.com"]);
+    git(dir.path(), &["config", "user.name", "Memora"]);
+    fs::write(dir.path().join("Foo.rs"), "fn foo() {}\n").unwrap();
+    fs::write(dir.path().join("foo.rs"), "fn foo() {}\n").unwrap();
+    git(dir.path(), &["add", "Foo.rs", "foo.rs"]);
+    git(dir.path(), &["commit", "-q", "-m", "seed"]);
+    let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    for (file, session, at) in [
+        ("Foo.rs", "sess-a", 10),
+        ("Foo.rs", "sess-b", 11),
+        ("foo.rs", "sess-c", 12),
+        ("foo.rs", "sess-d", 13),
+    ] {
+        service.checkpoint_create(
+            CheckpointCreate {
+                intent: format!("Touch {file}"),
+                sessions: vec![session.into()],
+                files: vec![file.into()],
+                ..Default::default()
+            },
+            "local",
+            at,
+        )?;
+    }
+    let report = service.distill_patterns(14)?;
+    let paths: Vec<_> = report
+        .candidates
+        .iter()
+        .filter(|item| item.pattern == "recurring_change")
+        .map(|item| item.evidence.path.clone())
+        .collect();
+    assert!(paths.contains(&"Foo.rs".into()), "{paths:?}");
+    assert!(paths.contains(&"foo.rs".into()), "{paths:?}");
+    Ok(())
+}
+
+#[test]
+fn opencode_sessions_use_position_identity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path());
+    let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    let stable_id = seed_symbol(&service)?;
+    for (content, session, at) in [
+        ("OpenCode retry one", "ses_aaa", 4),
+        ("OpenCode retry two", "ses_bbb", 6),
+    ] {
+        let id = service.propose(
+            "local",
+            Proposal {
+                kind: Kind::Decision,
+                content: content.into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            at,
+        )?;
+        service.review(id, Review::Approve, "local", at + 1)?;
+        service.bind_locus(
+            id,
+            &CodeLocus {
+                path: "retry.rs".into(),
+                symbol_name: "retry".into(),
+                stable_id: stable_id.clone(),
+                ..Default::default()
+            },
+        )?;
+        service.connection().execute(
+            "INSERT INTO evidence(memory_id,agent,path,position,role,event_time,hash,live)
+             VALUES(?1,'opencode','/tmp/opencode.db',?2,'user',NULL,'hash',1)",
+            rusqlite::params![id, format!("{session}:msg")],
+        )?;
+    }
+    let report = service.distill_patterns(12)?;
+    let candidate = report
+        .candidates
+        .iter()
+        .find(|item| item.pattern == "repeated_decision")
+        .expect("candidate");
+    assert!(candidate.evidence.sessions.contains(&"ses_aaa".into()));
+    assert!(candidate.evidence.sessions.contains(&"ses_bbb".into()));
+    assert!(
+        !candidate
+            .evidence
+            .sessions
+            .iter()
+            .any(|item| item == "opencode.db")
     );
     Ok(())
 }

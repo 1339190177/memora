@@ -64,7 +64,9 @@ use std::path::Path;
 
 pub use checkpoint_ops::{CheckpointCreate, CheckpointExport, CheckpointExportOutput};
 pub use continue_ops::{ContinuePack, ContinueRequest, ContinueSource};
-pub use distill::{DistillCandidate, DistillEvidence, DistillReport};
+pub use distill::{
+    DistillCandidate, DistillEvidence, DistillReport, redact_pending as redact_pending_candidates,
+};
 pub use drift::{DriftHintView, KnowledgeDrift, RecallDrift};
 pub use graph::{
     AnchoredMemory, GraphEdge, GraphNode, GraphPath, SyncReport, TraverseReport, TraverseRequest,

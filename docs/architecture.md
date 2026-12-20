@@ -105,7 +105,7 @@ flowchart TD
 
 ### 模式提炼与证据链
 
-`memora patterns run` 与 MCP `patterns.distill` 只读取当前项目已保存的会话切片、原生检查点、校验结果和带位点的决策 / 约束，用确定性规则找出重复模式：同一符号或文件多次变更、同一位点反复校验失败或会话被拒绝、同一位点反复出现决策或约束。每个候选写成 `pending` 记忆，主题为 `distill:{pattern}:{locus}`，并绑定 `memory_locus`。证据行记录支持它的 session、checkpoint 和 symbol（有 `stable_id` 时优先使用）。跨域图把这些链接投影为 `ANCHORED_TO`、`SUPPORTED_BY`、`DISTILLED_FROM`；若候选与同一位点上已确认的记忆冲突，则写入 `replaces` 以及 `SUPERSEDES` / `CONFLICTS_WITH`，双方都保留，等待现有审核路径处理。提炼不会自动确认，也不会删除旧记录。同一数据重复运行按主题复用候选。待审候选在图谱中只显示固定标签，不把正文泄漏到 MCP 图标签或 anchored 结果；拒绝、撤回或证据失效后节点不可见。`memora patterns list` 与 MCP `patterns.list` 返回候选及其证据。
+`memora patterns run` 与 MCP `patterns.distill` 只读取当前项目已保存的会话切片、原生检查点、校验结果和已批准且带位点的决策 / 约束，用确定性规则找出重复模式：同一符号或文件多次变更、同一位点反复校验失败或会话被拒绝、同一位点反复出现决策或约束。每个候选写成 `pending` 记忆，主题用 `distill:{pattern}:` 加上位点身份摘要，并绑定 `memory_locus`。证据行记录支持它的 session、checkpoint 和 symbol（有 `stable_id` 时优先使用）；重复决策候选还通过 `support` 保留来源记忆。校验候选只挂到该次校验 `target_paths` 覆盖的位点。跨域图把这些链接投影为 `ANCHORED_TO`、`SUPPORTED_BY`、`DISTILLED_FROM`；若候选与同一位点上已确认的记忆冲突，则按现有替代契约写入 `replaces` 并对齐主题，同时投影 `SUPERSEDES` / `CONFLICTS_WITH`，双方都保留，等待现有审核路径处理。批准冲突候选会按既有规则替代旧记录，提炼本身不会自动确认，也不会删除旧记录。同一数据重复运行按模式与位点复用候选；已拒绝的候选不会被重新提议。待审候选在图谱中只显示固定标签。来源决策被拒绝或撤回后，待审候选变为 stale，不再出现在图遍历中。MCP `patterns.list` 不返回未审正文；本地 `memora patterns list` 仍可供审核人查看。
 
 ### 原生 Checkpoint 与 Episode 关联
 

@@ -845,9 +845,9 @@ def run(binary, root, server=None):
         listed = read_patterns("list")
         pending = [item for item in listed if item["state"] == "pending"]
         assert pending and pending[0]["evidence"]["checkpoints"]
-        assert pending[0]["content"]
+        assert pending[0]["content"] == ""
         leaked = read_graph("traverse", kind="checkpoint", key=recorded["id"], depth=3)
-        assert all(pending[0]["content"] not in node.get("label", "") for node in leaked["nodes"])
+        assert all("Recurring change" not in node.get("label", "") for node in leaked["nodes"])
         again = write_patterns("distill")
         assert again["created"] == 0
         assert {item["id"] for item in read_patterns("list")} == {item["id"] for item in listed}
