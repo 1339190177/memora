@@ -31,13 +31,15 @@ def request(route, port, body=None):
         return json.load(response)
 
 
-def trial(send, port, task, row):
+def trial(send, port, task, row, *, static=False, prompt=None):
+    cached = send("tools/list", {})["tools"] if static else None
+    callable_names = set()
     messages = [
-        {"role": "system", "content": "Use one Memora tool at a time. If unavailable, use tool.search to discover it, then call the returned tool by name."},
+        {"role": "system", "content": prompt or "Use one Memora tool at a time. If unavailable, use tool.search to discover it, then call the returned tool by name."},
         {"role": "user", "content": task},
     ]
     for _ in range(3):
-        tools = send("tools/list", {})["tools"]
+        tools = cached or send("tools/list", {})["tools"]
         functions = [dict(type="function", function=dict(name=t["name"], description=t["description"],
                                                         parameters=t["inputSchema"])) for t in tools]
         reply = request("chat/completions", port, dict(
@@ -53,15 +55,28 @@ def trial(send, port, task, row):
         args = fn["arguments"]
         if isinstance(args, str):
             args = json.loads(args)
+        if not isinstance(args, dict):
+            row["failure"] = "invalid argument object"
+            return
+        # Score a delegated action locally. Never send it to the server.
+        if fn["name"] == "tool.search" and "call" in args:
+            if set(args) != {"call", "arguments"} or not isinstance(args["arguments"], dict):
+                row["failure"] = "invalid delegated input"
+                return
+            row["visible"] = args["call"] in callable_names
+            row["name_ok"] = args["call"] == row["target"]
+            row["args_ok"] = all(args["arguments"].get(k) == v for k, v in row["expected"].items())
+            return
         if fn["name"] != "tool.search":
             row["visible"] = fn["name"] in {t["name"] for t in tools}
             row["name_ok"] = fn["name"] == row["target"]
             row["args_ok"] = all(args.get(k) == v for k, v in row["expected"].items())
             return
-        if not isinstance(args, dict) or "query" not in args or set(args) - {"query", "offset"}:
+        if "query" not in args or set(args) - {"query", "offset"}:
             row["failure"] = "invalid discovery input"
             return
         page = lookup(send, args)
+        callable_names.update(page.get("callable", []))
         row["steps"][-1]["found"] = [t["name"] for t in page["tools"]]
         messages.extend([dict(role="assistant", content=msg.get("content") or "", tool_calls=calls),
                          dict(role="tool", tool_call_id=calls[0]["id"], content=json.dumps(page))])
