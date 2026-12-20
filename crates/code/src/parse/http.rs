@@ -278,37 +278,10 @@ impl Server {
         if let Some(branch) = self.branch(node, src, owner, site) {
             http.branches.push(branch);
         }
-        if node.kind() != "call_expression"
-            || !site.receiver.is_empty()
-            || node
-                .child_by_field_name("function")
-                .is_none_or(|n| n.kind() != "identifier")
-        {
-            return;
-        }
-        let Some(args) = node
-            .child_by_field_name("arguments")
-            .filter(|a| a.kind() == "arguments")
-        else {
-            return;
-        };
-        if args.named_child(0).is_none_or(|a| a.kind() != "string") {
-            return;
-        }
         if site.name == "fetch" {
-            if let Some(fun) = ancestor(node, "function_declaration")
-                && let Some(param) = fun
-                    .child_by_field_name("parameters")
-                    .and_then(|p| p.named_child(0))
-                && let Some(endpoint) = wrapper(
-                    args,
-                    src,
-                    text(param.child_by_field_name("pattern").unwrap_or(param), src),
-                )
-            {
-                http.endpoints.push(endpoint);
-            }
-        } else if let Some(op) = args.named_child(0).and_then(|a| literal(a, src))
+            record_endpoint(http, node, src, site);
+        } else if let Some(args) = literal_args(node, site)
+            && let Some(op) = args.named_child(0).and_then(|a| literal(a, src))
             && !op.contains(['/', '.'])
             && op.len() <= 64
             && op.starts_with(char::is_alphabetic)
@@ -316,6 +289,40 @@ impl Server {
             http.requests
                 .push((site.name.clone(), site.line, op.into()));
         }
+    }
+}
+
+fn literal_args<'tree>(node: Node<'tree>, site: &Site) -> Option<Node<'tree>> {
+    if node.kind() != "call_expression"
+        || !site.receiver.is_empty()
+        || node
+            .child_by_field_name("function")
+            .is_none_or(|n| n.kind() != "identifier")
+    {
+        return None;
+    }
+    let args = node
+        .child_by_field_name("arguments")
+        .filter(|a| a.kind() == "arguments")?;
+    args.named_child(0)
+        .is_some_and(|a| a.kind() == "string")
+        .then_some(args)
+}
+
+pub(super) fn record_endpoint(http: &mut Http, node: Node, src: &str, site: &Site) {
+    if site.name == "fetch"
+        && let Some(args) = literal_args(node, site)
+        && let Some(fun) = ancestor(node, "function_declaration")
+        && let Some(param) = fun
+            .child_by_field_name("parameters")
+            .and_then(|p| p.named_child(0))
+        && let Some(endpoint) = wrapper(
+            args,
+            src,
+            text(param.child_by_field_name("pattern").unwrap_or(param), src),
+        )
+    {
+        http.endpoints.push(endpoint);
     }
 }
 

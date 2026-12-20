@@ -19,7 +19,7 @@ pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Im
         src,
         mode,
     );
-    if mode.semantic() {
+    if mode.deep() {
         attach(root, src, &mut symbols);
     }
     (symbols, imports)

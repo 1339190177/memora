@@ -776,13 +776,14 @@ fn callback_type_does_not_cross_shadow_or_ambiguous_declaration() {
         }
     "#;
     let language = super::grammar(std::path::Path::new("lib.rs")).unwrap();
-    let (symbols, _, _) = super::extract_with(
+    let symbols = super::extract_with(
         language,
         super::Family::Rust,
         src,
         super::ExtractMode::Graph,
     )
-    .unwrap();
+    .unwrap()
+    .symbols;
     let calls = &symbols.iter().find(|s| s.name == "run").unwrap().calls;
     let site = |name: &str| calls.iter().find(|s| s.name == name).unwrap();
     assert_eq!(site("read").inferred_type.as_deref(), Some("Db"));

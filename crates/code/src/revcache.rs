@@ -15,6 +15,8 @@ pub(crate) struct CachedParse {
     pub imports: Vec<crate::imports::Import>,
     #[serde(default)]
     pub impls: Vec<parse::TraitImpl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
 }
 
 pub(crate) fn parser_version() -> [u8; 32] {

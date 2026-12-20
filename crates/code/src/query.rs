@@ -3,7 +3,6 @@ use crate::{
     CodeIndex,
     git::GitRepo,
     identity::{self, STABLE_ID_VERSION},
-    parse::{self, ExtractMode},
     profile::IndexProfile,
     provenance::{self, Provenance},
     revision::{RevSymbol, RevisionDepth, RevisionGraph},
@@ -271,8 +270,8 @@ impl CodeIndex<'_> {
         } else {
             crate::tree::TrackedTree::read(self.project)?
         };
-        let records = if profile == IndexProfile::SyntaxOnly {
-            self.working_syntax_records(&tree)?
+        let records = if profile != IndexProfile::Full {
+            self.working_light_records(&tree, profile)?
         } else if scoped {
             // A caller's rules apply to this export only. Build with the normal
             // working-tree linker in a separate index so searches keep their
@@ -285,64 +284,22 @@ impl CodeIndex<'_> {
         Ok(apply_profile(records, profile))
     }
 
-    fn working_syntax_records(
+    fn working_light_records(
         &self,
         tree: &crate::tree::TrackedTree,
+        profile: IndexProfile,
     ) -> Result<Vec<serde_json::Value>> {
-        let mut files = Vec::new();
-        let mut symbols = Vec::new();
-        let mut warnings = Vec::new();
-        let mut source_files = 0;
-        let mut indexed_files = 0;
-        let mut paths = tree.snapshot_paths().collect::<Vec<_>>();
-        paths.sort_unstable();
-        for path in paths {
-            let source = parse::supports(Path::new(path));
-            source_files += usize::from(source);
-            let diagnostic = match crate::read(&tree.root, path) {
-                Ok(Some(src)) => {
-                    if source {
-                        match parse::extract_path_with(Path::new(path), &src, ExtractMode::Syntax) {
-                            Ok((parsed, _, _)) => {
-                                let ids = identity::assign_ids(path, &parsed);
-                                symbols.extend(parsed.iter().zip(ids).map(|(symbol, id)| {
-                                    serde_json::json!({
-                                        "record_type": "symbol",
-                                        "id": id,
-                                        "kind": symbol.kind,
-                                        "name": symbol.name,
-                                        "qualified": symbol.qualified,
-                                        "path": path,
-                                        "start": symbol.start,
-                                        "end": symbol.end,
-                                        "signature": symbol.signature,
-                                        "is_test": symbol.is_test,
-                                        "language": identity::language(path),
-                                    })
-                                }));
-                                indexed_files += 1;
-                            }
-                            Err(_) => {
-                                warnings.push(source_warning(
-                                    path,
-                                    "W_PARSE_FAILED",
-                                    "source parsing failed",
-                                ));
-                                continue;
-                            }
-                        }
-                    }
-                    files.push(snapshot_file(path, &crate::digest(&src)));
-                    continue;
-                }
-                Ok(None) | Err(_) => {
-                    source_warning(path, "W_SOURCE_UNREADABLE", "source file could not be read")
-                }
-            };
-            if source {
-                warnings.push(diagnostic);
-            }
-        }
+        let depth = RevisionDepth::for_profile(profile);
+        let graph = RevisionGraph::working_light(tree, depth.extract_mode())?;
+        let warnings: Vec<_> = graph
+            .unreadable_sources
+            .iter()
+            .map(|path| {
+                source_warning(path, "W_SOURCE_UNREADABLE", "source file could not be read")
+            })
+            .collect();
+        let indexed_files = graph.parsed.len();
+        let source_files = indexed_files + warnings.len();
         let partial_failures = warnings.len();
         let flagged_percentage = failure_percentage(partial_failures, source_files);
         let mut records = vec![serde_json::json!({
@@ -358,12 +315,12 @@ impl CodeIndex<'_> {
         let summary = serde_json::json!({
             "record_type": "summary",
             "schema_version": "1.2",
-            "files": files.len(),
-            "symbols": symbols.len(),
+            "files": graph.files.len(),
+            "symbols": graph.symbols.len(),
             "warnings": warnings,
             "partial_failures": partial_failures,
             "completeness": {
-                "status": if (source_files > 0 && symbols.is_empty()) || flagged_percentage >= 5.0 {
+                "status": if (source_files > 0 && graph.symbols.is_empty()) || flagged_percentage >= 5.0 {
                     "degraded"
                 } else {
                     "ok"
@@ -375,8 +332,13 @@ impl CodeIndex<'_> {
                 "threshold_percentage": 5.0,
             }
         });
-        records.extend(files);
-        records.extend(symbols);
+        records.extend(
+            graph
+                .files
+                .iter()
+                .map(|(path, digest)| snapshot_file(path, digest)),
+        );
+        append_graph_records(&graph, &mut records, false);
         records.push(summary);
         Ok(records)
     }
@@ -748,10 +710,7 @@ impl CodeIndex<'_> {
         revision: &str,
         profile: IndexProfile,
     ) -> Result<Vec<serde_json::Value>> {
-        let depth = match profile {
-            IndexProfile::SyntaxOnly => RevisionDepth::Syntax,
-            IndexProfile::Fast | IndexProfile::Full => RevisionDepth::Resolved,
-        };
+        let depth = RevisionDepth::for_profile(profile);
         let graph = self.load_revision_at_depth(revision, depth)?;
         let warnings = graph
             .unreadable_sources
@@ -802,61 +761,7 @@ impl CodeIndex<'_> {
             let paths = graph.files.keys().cloned().collect::<BTreeSet<_>>();
             self.append_cochange_edges_with_paths(&mut lines, &mut counts, &graph.rev, &paths)?;
         }
-        for external in &graph.externals {
-            let (kind, value) = if let Some(value) = external.strip_prefix("route:") {
-                ("route", value)
-            } else if let Some((kind, value)) = external.split_once(':')
-                && matches!(
-                    kind,
-                    "http"
-                        | "channel"
-                        | "tool"
-                        | "grpc"
-                        | "graphql"
-                        | "trpc"
-                        | "config"
-                        | "resource"
-                )
-            {
-                (kind, value)
-            } else {
-                ("import", external.as_str())
-            };
-            lines.push(serde_json::json!({
-                "record_type": "external",
-                "id": format!("external:{kind}:{value}"),
-                "kind": kind,
-                "value": value,
-            }));
-        }
-        for symbol in &graph.symbols {
-            lines.push(serde_json::json!({
-                "record_type": "symbol",
-                "id": symbol.id,
-                "kind": symbol.kind,
-                "name": symbol.name,
-                "qualified": symbol.qualified,
-                "path": symbol.path,
-                "start": symbol.start,
-                "end": symbol.end,
-                "signature": symbol.signature,
-                "body_hash": symbol.body_hash,
-                "is_test": symbol.is_test,
-                "language": symbol.language,
-            }));
-        }
-        for relation in &graph.relations {
-            lines.push(serde_json::json!({
-                "record_type": "relation",
-                "from_id": relation.from_id,
-                "to_id": relation.to_id,
-                "type": relation.kind,
-                "line": relation.line,
-                "resolution": relation.resolution,
-                "confidence": relation.confidence,
-                "provenance": relation.provenance,
-            }));
-        }
+        append_graph_records(&graph, &mut lines, true);
         lines.push(serde_json::json!({
             "record_type": "summary",
             "schema_version": "1.2",
@@ -1289,6 +1194,7 @@ impl CodeIndex<'_> {
                 "committed_tree_path_rules".into(),
                 "committed_tree_syntax_only".into(),
                 "working_tree_syntax_only".into(),
+                "shallow_graph_exports".into(),
                 "working_tree_export_path_rules".into(),
                 "snapshot_structural_relations".into(),
                 "health".into(),
@@ -1730,6 +1636,64 @@ fn failure_percentage(failed: usize, total: usize) -> f64 {
     }
 }
 
+fn append_graph_records(
+    graph: &RevisionGraph,
+    lines: &mut Vec<serde_json::Value>,
+    body_hash: bool,
+) {
+    for external in &graph.externals {
+        let (kind, value) = if let Some(value) = external.strip_prefix("route:") {
+            ("route", value)
+        } else if let Some((kind, value)) = external.split_once(':')
+            && matches!(
+                kind,
+                "http" | "channel" | "tool" | "grpc" | "graphql" | "trpc" | "config" | "resource"
+            )
+        {
+            (kind, value)
+        } else {
+            ("import", external.as_str())
+        };
+        lines.push(serde_json::json!({
+            "record_type": "external",
+            "id": format!("external:{kind}:{value}"),
+            "kind": kind,
+            "value": value,
+        }));
+    }
+    for symbol in &graph.symbols {
+        let mut record = serde_json::json!({
+            "record_type": "symbol",
+            "id": symbol.id,
+            "kind": symbol.kind,
+            "name": symbol.name,
+            "qualified": symbol.qualified,
+            "path": symbol.path,
+            "start": symbol.start,
+            "end": symbol.end,
+            "signature": symbol.signature,
+            "is_test": symbol.is_test,
+            "language": symbol.language,
+        });
+        if body_hash {
+            record["body_hash"] = serde_json::json!(symbol.body_hash);
+        }
+        lines.push(record);
+    }
+    for relation in &graph.relations {
+        lines.push(serde_json::json!({
+            "record_type": "relation",
+            "from_id": relation.from_id,
+            "to_id": relation.to_id,
+            "type": relation.kind,
+            "line": relation.line,
+            "resolution": relation.resolution,
+            "confidence": relation.confidence,
+            "provenance": relation.provenance,
+        }));
+    }
+}
+
 fn snapshot_file(path: &str, digest: &str) -> serde_json::Value {
     serde_json::json!({
         "record_type": "file",
@@ -1831,9 +1795,6 @@ fn apply_profile(mut records: Vec<serde_json::Value>, profile: IndexProfile) -> 
                 if !allowed.contains(&kind) {
                     continue;
                 }
-                if profile == IndexProfile::Fast && kind == "CALLS" && !fast_call_allowed(&record) {
-                    continue;
-                }
                 if let Some(target) = record.get("to_id").and_then(|value| value.as_str())
                     && target.starts_with("external:")
                 {
@@ -1848,13 +1809,11 @@ fn apply_profile(mut records: Vec<serde_json::Value>, profile: IndexProfile) -> 
                 if profile == IndexProfile::Fast
                     && let Some(object) = record.as_object_mut()
                 {
-                    object.remove("resolution");
-                    object.remove("confidence");
                     object.remove("provenance");
                 }
                 values.push(record);
             }
-            Some("unresolved_call") if profile == IndexProfile::SyntaxOnly => {}
+            Some("unresolved_call") if profile != IndexProfile::Full => {}
             Some("header") | Some("summary") => values.push(record),
             Some("external") => {
                 values.push(record);
@@ -1897,16 +1856,7 @@ fn apply_profile(mut records: Vec<serde_json::Value>, profile: IndexProfile) -> 
             }
             if record_type == "header" {
                 value["relation_counts"] = serde_json::Value::Object(relation_counts.clone());
-                if profile == IndexProfile::Fast {
-                    let calls = relation_counts
-                        .get("CALLS")
-                        .cloned()
-                        .unwrap_or_else(|| serde_json::json!(0));
-                    value["calls_total"] = calls.clone();
-                    value["calls_resolved"] = calls;
-                    value["calls_unresolved"] = serde_json::json!(0);
-                    value["resolution_rate"] = serde_json::json!(1.0);
-                } else if profile == IndexProfile::SyntaxOnly {
+                if profile == IndexProfile::SyntaxOnly {
                     for key in [
                         "calls_total",
                         "calls_resolved",
@@ -1936,27 +1886,6 @@ fn apply_profile(mut records: Vec<serde_json::Value>, profile: IndexProfile) -> 
         })
 }
 
-fn fast_call_allowed(record: &serde_json::Value) -> bool {
-    let resolution = record
-        .get("resolution")
-        .and_then(|value| value.as_str())
-        .unwrap_or_default();
-    let confidence = record
-        .get("confidence")
-        .and_then(|value| value.as_f64())
-        .unwrap_or_default();
-    matches!(
-        resolution,
-        "path_dependency"
-            | "explicit_import"
-            | "qualified_name"
-            | "local_scope"
-            | "imported_impl"
-            | "resolved"
-            | "call"
-    ) && confidence >= 0.85
-}
-
 fn profile_limits(profile: IndexProfile) -> serde_json::Value {
     match profile {
         IndexProfile::Full => serde_json::json!({
@@ -1966,6 +1895,7 @@ fn profile_limits(profile: IndexProfile) -> serde_json::Value {
         IndexProfile::Fast => serde_json::json!({
             "evidence": "omitted",
             "call_resolution": "shallow",
+            "call_coverage": "unmeasured",
         }),
         IndexProfile::SyntaxOnly => serde_json::json!({
             "evidence": "none",

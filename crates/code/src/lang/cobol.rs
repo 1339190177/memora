@@ -28,7 +28,7 @@ pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Im
         src,
         mode,
     );
-    if mode.semantic() && (imports.is_empty() || root.has_error()) {
+    if mode.relations() && (imports.is_empty() || root.has_error()) {
         for item in copy_fallback(src) {
             if !imports
                 .iter()
@@ -39,7 +39,7 @@ pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Im
         }
     }
     expand_ranges(root, src, &mut symbols, mode.chunks());
-    if mode.semantic() {
+    if mode.relations() {
         attach_calls(root, src, &mut symbols);
     }
     (symbols, imports)

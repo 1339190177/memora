@@ -93,6 +93,7 @@ fn cache_key(
             STABLE_ID_VERSION.as_bytes(),
             include_bytes!("revision_cache.rs"),
             include_bytes!("revision.rs"),
+            include_bytes!("fast.rs"),
             include_bytes!("revision_paths.rs"),
             include_bytes!("../Cargo.toml"),
             include_bytes!("git.rs"),

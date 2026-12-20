@@ -2,6 +2,7 @@ mod behavior;
 mod boundaries;
 mod facts;
 mod http;
+pub(crate) mod shadow;
 mod types;
 use crate::graph::Site;
 use crate::lang::{self, Family, site};
@@ -187,8 +188,7 @@ fn definition(node: Node, src: &str) -> Option<&'static str> {
 fn called(
     node: Node,
     src: &str,
-    types: &types::Types,
-    server: &http::Server,
+    inference_context: Option<&(types::Types, http::Server)>,
     owner: &str,
 ) -> Option<Site> {
     let mut function = match node.kind() {
@@ -235,6 +235,7 @@ fn called(
     ) && receiver != "self"
         && receiver != "this"
         && receiver != "Self"
+        && let Some((types, server)) = inference_context
     {
         let object = function
             .child_by_field_name("value")
@@ -244,7 +245,10 @@ fn called(
         }
     }
     Some(Site {
-        inference: inference.as_ref().map(|i| i.1.to_owned()),
+        inference: inference.as_ref().map(|i| i.1.to_owned()).or_else(|| {
+            (inference_context.is_none() && function.kind() == "scoped_identifier")
+                .then(|| "syntactic_scope".into())
+        }),
         inferred_type: inference.as_ref().map(|i| i.0.clone()),
         name: ident.into(),
         receiver: receiver.into(),
@@ -256,6 +260,7 @@ fn called(
 pub(crate) enum ExtractMode {
     Index,
     Graph,
+    Fast,
     Syntax,
 }
 
@@ -264,25 +269,48 @@ impl ExtractMode {
         self == Self::Index
     }
 
-    pub(crate) fn semantic(self) -> bool {
+    pub(crate) fn relations(self) -> bool {
         self != Self::Syntax
     }
+
+    pub(crate) fn deep(self) -> bool {
+        matches!(self, Self::Graph | Self::Index)
+    }
+
+    pub(crate) fn call_kind(self, node: Node) -> &'static str {
+        if self == Self::Fast {
+            match node.kind() {
+                "new_expression" | "object_creation_expression" => "CONSTRUCTS",
+                _ => "CALLS",
+            }
+        } else {
+            call_relation(node)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Extracted {
+    pub(crate) symbols: Vec<Symbol>,
+    pub(crate) imports: Vec<crate::imports::Import>,
+    pub(crate) impls: Vec<TraitImpl>,
+    pub(crate) package: Option<String>,
 }
 
 pub fn extract_path(
     path: &Path,
     src: &str,
 ) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
-    extract_path_with(path, src, ExtractMode::Index)
+    let extracted = extract_path_with(path, src, ExtractMode::Index)?;
+    Ok((extracted.symbols, extracted.imports, extracted.impls))
 }
 
-pub(crate) fn extract_path_with(
-    path: &Path,
-    src: &str,
-    mode: ExtractMode,
-) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
+pub(crate) fn extract_path_with(path: &Path, src: &str, mode: ExtractMode) -> Result<Extracted> {
     if let Some(resources) = crate::resources::extract_path(path, src, mode)? {
-        return Ok(resources);
+        return Ok(Extracted {
+            symbols: resources.0,
+            ..Extracted::default()
+        });
     }
     let language = grammar(path).context("unsupported tracked source")?;
     let family = Family::of(path).context("unsupported tracked source")?;
@@ -311,7 +339,7 @@ fn extract_with(
     family: Family,
     src: &str,
     mode: ExtractMode,
-) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
+) -> Result<Extracted> {
     let with_chunks = mode.chunks();
     let mut parser = Parser::new();
     parser.set_language(&language)?;
@@ -338,52 +366,67 @@ fn extract_with(
         if family == Family::Sql {
             lang::sql::finish_extract(src, &mut symbols, with_chunks);
         }
-        if !mode.semantic() {
-            return Ok((symbols, Vec::new(), Vec::new()));
+        if mode.relations() {
+            boundaries::attach(src, &mut symbols, mode);
         }
-        boundaries::attach(src, &mut symbols);
-        return Ok((
+        let package = (mode == ExtractMode::Fast && family == Family::Go)
+            .then(|| lang::go::package_name(tree.root_node(), src))
+            .flatten();
+        return Ok(Extracted {
             symbols,
             imports,
-            trait_impls(tree.root_node(), parse_src.as_ref()),
-        ));
+            impls: if mode.deep() {
+                trait_impls(tree.root_node(), parse_src.as_ref())
+            } else {
+                Vec::new()
+            },
+            package,
+        });
     }
-    let semantic = mode.semantic().then(|| {
+    let semantic = mode.deep().then(|| {
         (
             types::Types::collect(tree.root_node(), src),
             http::Server::collect(tree.root_node(), src),
         )
     });
     let mut symbols: Vec<Symbol> = vec![];
+    let mut bindings = (mode == ExtractMode::Fast).then(shadow::Bindings::default);
     // An explicit stack also handles very deeply nested generated expressions.
     let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
+        if let Some(bindings) = &mut bindings {
+            bindings.observe(parent, node, src);
+        }
         if with_chunks && let Some(i) = parent {
             symbols[i].observe_behavior(node, src);
         }
-        if let Some(i) = parent
-            && let Some((types, server)) = &semantic
-            && let Some(call) = called(node, src, types, server, &symbols[i].qualified)
+        if mode.relations()
+            && let Some(i) = parent
+            && let Some(call) = called(node, src, semantic.as_ref(), &symbols[i].qualified)
         {
-            let relation = call_relation(node);
+            let relation = mode.call_kind(node);
             let symbol = &mut symbols[i];
-            if node.kind() == "macro_invocation"
-                && call.name == "json"
-                && let Some(value) = http::json_value(node, src, types, &symbol.qualified)
-            {
-                server.record(&mut symbol.http, node, src, &symbol.qualified, &value);
-                symbol.calls.insert(value);
-            }
-            server.record(&mut symbol.http, node, src, &symbol.qualified, &call);
-            for (_, line, operation) in &symbol.http.requests {
-                if let Some(request) = site(operation, "http", *line, 0)
-                    && symbol.http_calls.len() < 256
+            if let Some((types, server)) = &semantic {
+                if node.kind() == "macro_invocation"
+                    && call.name == "json"
+                    && let Some(value) = http::json_value(node, src, types, &symbol.qualified)
                 {
-                    symbol.http_calls.insert(request);
+                    server.record(&mut symbol.http, node, src, &symbol.qualified, &value);
+                    symbol.calls.insert(value);
                 }
-            }
-            if forwards_parameter(node, src) && symbol.data_flows.len() < 1024 {
-                symbol.data_flows.insert(call.clone());
+                server.record(&mut symbol.http, node, src, &symbol.qualified, &call);
+                for (_, line, operation) in &symbol.http.requests {
+                    if let Some(request) = site(operation, "http", *line, 0)
+                        && symbol.http_calls.len() < 256
+                    {
+                        symbol.http_calls.insert(request);
+                    }
+                }
+                if forwards_parameter(node, src) && symbol.data_flows.len() < 1024 {
+                    symbol.data_flows.insert(call.clone());
+                }
+            } else {
+                http::record_endpoint(&mut symbol.http, node, src, &call);
             }
             match relation {
                 "CONSTRUCTS" if symbol.constructs.len() < 1024 => {
@@ -417,6 +460,9 @@ fn extract_with(
             };
             if owner.len() > 512 {
                 continue;
+            }
+            if let Some(bindings) = &mut bindings {
+                bindings.enter(parent);
             }
             parent = Some(symbols.len());
             let mut is_test = name.starts_with("test_") || name.ends_with("_test");
@@ -494,17 +540,30 @@ fn extract_with(
             }
         }
     }
-    symbols.sort_by_key(|s| s.start);
-    if !mode.semantic() {
-        return Ok((symbols, Vec::new(), Vec::new()));
+    if let Some(bindings) = bindings {
+        bindings.prune(&mut symbols);
     }
-    lang::semantic::attach(family, tree.root_node(), src, &mut symbols);
-    boundaries::attach(src, &mut symbols);
-    Ok((
+    symbols.sort_by_key(|s| s.start);
+    if !mode.relations() {
+        return Ok(Extracted {
+            symbols,
+            ..Extracted::default()
+        });
+    }
+    if mode.deep() {
+        lang::semantic::attach(family, tree.root_node(), src, &mut symbols);
+    }
+    boundaries::attach(src, &mut symbols, mode);
+    Ok(Extracted {
         symbols,
-        crate::imports::extract(tree.root_node(), src),
-        trait_impls(tree.root_node(), src),
-    ))
+        imports: crate::imports::extract(tree.root_node(), src),
+        impls: if mode.deep() {
+            trait_impls(tree.root_node(), src)
+        } else {
+            Vec::new()
+        },
+        package: None,
+    })
 }
 
 fn trait_impls(root: Node, src: &str) -> Vec<TraitImpl> {

@@ -751,6 +751,29 @@ function handle() {}
             "{external} absent from snapshot\n{snapshot}"
         );
     }
+    for snapshot in [
+        index.snapshot_ndjson_profile(memora_code::IndexProfile::Fast)?,
+        index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::Fast)?,
+    ] {
+        for kind in ["HANDLES_TOOL", "CONFIGURES", "RESOURCE_DEPENDS_ON"] {
+            assert!(
+                snapshot.contains(&format!("\"type\":\"{kind}\"")),
+                "{snapshot}"
+            );
+        }
+        for kind in [
+            "EMITS",
+            "LISTENS_ON",
+            "HANDLES_GRPC",
+            "HANDLES_GRAPHQL",
+            "HANDLES_TRPC",
+        ] {
+            assert!(
+                !snapshot.contains(&format!("\"type\":\"{kind}\"")),
+                "{snapshot}"
+            );
+        }
+    }
     let revision = memora_code::RevisionGraph::from_sources(
         "boundary-revision",
         &[(

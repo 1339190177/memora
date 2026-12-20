@@ -21,6 +21,15 @@ pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Im
     )
 }
 
+pub(crate) fn package_name(root: Node, src: &str) -> Option<String> {
+    let mut children = root.walk();
+    let clause = root
+        .named_children(&mut children)
+        .find(|node| node.kind() == "package_clause")?;
+    let name = text(clause.named_child(0)?, src);
+    ident_ok(name).then(|| name.to_owned())
+}
+
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
     match node.kind() {
         "function_declaration" | "method_declaration" | "method_elem" | "method_spec" => {
