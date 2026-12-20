@@ -9,14 +9,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn record_package(db: &Connection, file: i64, package: Option<&str>) -> Result<()> {
-    if let Some(package) = package.filter(|name| !memora_storage::sensitive(name)) {
-        db.prepare_cached("INSERT INTO code_go_package(file,package) VALUES(?,?)")?
-            .execute(rusqlite::params![file, package])?;
-    }
-    Ok(())
-}
-
 pub(super) fn record_module(db: &Connection, file: i64, manifest: &Path, src: &str) -> Result<()> {
     if manifest.ends_with("go.mod")
         && let Some(module) =
@@ -56,8 +48,8 @@ impl Packages {
                 .insert(path.parent().unwrap().into(), (r.get(1)?, r.get(2)?));
         }
         let mut stmt = db.prepare(
-            "SELECT f.id,f.path,p.package FROM code_go_package p
-             JOIN code_file f ON f.id=p.file WHERE f.project=?",
+            "SELECT f.id,f.path,p.package FROM code_package p
+             JOIN code_file f ON f.id=p.file WHERE f.project=? AND f.path GLOB '*.go'",
         )?;
         let mut rows = stmt.query([project])?;
         while let Some(r) = rows.next()? {

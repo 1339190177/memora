@@ -620,7 +620,7 @@ impl<'a> CodeIndex<'a> {
             .prepare_cached("INSERT INTO code_file(project,path,digest) VALUES(?,?,?)")?
             .execute(params![self.project, path, digest])?;
         let file = self.db.last_insert_rowid();
-        go::record_package(self.db, file, package.as_deref())?;
+        tree::record_package(self.db, file, package.as_deref())?;
         self.db
             .prepare_cached("INSERT INTO code_blob_ref(file,blob) VALUES(?,?)")?
             .execute(params![file, blob])?;

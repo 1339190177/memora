@@ -131,7 +131,11 @@ impl Changes {
         next: &crate::tree::ParsedFile,
     ) -> Result<bool> {
         // Receiver types can affect calls whose method names are in other files.
-        if self.paths.len() >= 32 || Family::of(Path::new(path)).is_some_and(qualified::supports) {
+        if self.paths.len() >= 32
+            || Family::of(Path::new(path)).is_some_and(|family| {
+                qualified::supports(family) || crate::lang::jvm::index::supports(family)
+            })
+        {
             return Ok(false);
         }
         let file: i64 = db.query_row(
@@ -200,8 +204,9 @@ pub(crate) fn link_scope(
     changes: Option<Changes>,
 ) -> Result<usize> {
     let resolver = Resolver::load(db, project, paths)?;
-    let rewritten = link_calls(db, project, &resolver, changes)?;
-    crate::relations::link(db, project, resolver.go_packages())?;
+    let jvm = crate::lang::jvm::index::Index::load(db, project)?;
+    let rewritten = link_calls(db, project, &resolver, &jvm, changes)?;
+    crate::relations::link(db, project, resolver.go_packages(), &jvm)?;
     Ok(rewritten)
 }
 
@@ -209,6 +214,7 @@ fn link_calls(
     db: &Connection,
     project: &str,
     resolver: &Resolver,
+    jvm: &crate::lang::jvm::index::Index<i64>,
     changes: Option<Changes>,
 ) -> Result<usize> {
     let mut lexical = qualified::Index::default();
@@ -251,7 +257,10 @@ fn link_calls(
             );
             continue;
         }
-        if !matches!(kind, "function" | "macro" | "type") {
+        if !matches!(kind, "function" | "macro" | "type")
+            || (kind == "type" && Family::of(Path::new(&path)) == Some(Family::Kotlin))
+        {
+            // Kotlin classes are resolved by CONSTRUCTS, alongside Kotlin callables.
             continue;
         }
         if kind == "function" {
@@ -349,7 +358,17 @@ fn link_calls(
         let inference = r.get_ref(11)?.as_str_or_null()?;
         let inferred_type = r.get_ref(12)?.as_str_or_null()?;
         let path_ref = Path::new(path);
-        let scoped_target = if Family::shell(path_ref).is_some() {
+        let scoped_target = if crate::lang::jvm::index::typed(inference) {
+            let scope = crate::lang::jvm::index::Scope {
+                file,
+                caller: &caller,
+            };
+            Some(
+                inferred_type
+                    .and_then(|ty| jvm.member(scope, ty, name, false, inference))
+                    .map(|target| (target, "receiver_type", 0.95)),
+            )
+        } else if Family::shell(path_ref).is_some() {
             Some(
                 shell_functions
                     .resolve(file, name, resolver.shell_sources(file))

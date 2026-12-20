@@ -30,6 +30,8 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/go.rs"),
             include_str!("lang/go/fields.rs"),
             include_str!("lang/java.rs"),
+            include_str!("lang/jvm.rs"),
+            include_str!("lang/jvm/index.rs"),
             include_str!("lang/kotlin.rs"),
             include_str!("lang/c.rs"),
             include_str!("lang/cpp.rs"),
