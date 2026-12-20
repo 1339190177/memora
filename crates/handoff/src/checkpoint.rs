@@ -530,6 +530,19 @@ impl<'a> CheckpointStore<'a> {
             .optional()?)
     }
 
+    pub(crate) fn publishable_commit_links(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.checkpoint_id,c.commit_sha FROM work_checkpoint_commit c
+             JOIN work_checkpoint w ON w.id=c.checkpoint_id AND w.project=c.project
+             LEFT JOIN work_checkpoint_publication p ON p.checkpoint_id=w.id
+             WHERE c.project=? AND c.review_status='confirmed' AND w.review_status='confirmed'
+               AND w.source!='entire_import' AND p.checkpoint_id IS NULL
+             ORDER BY c.checkpoint_id,c.commit_sha",
+        )?;
+        let rows = stmt.query_map([self.project], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub(crate) fn published_checkpoint(&self, id: &str) -> Result<Option<(String, String)>> {
         Ok(self.db.query_row(
             "SELECT checkpoint_id, revision FROM work_checkpoint_publication WHERE project=? AND published_id=?",

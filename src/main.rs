@@ -669,8 +669,12 @@ enum CheckpointCmd {
 
 #[derive(Subcommand)]
 enum CheckpointHookCmd {
-    /// Install managed prepare-commit-msg, commit-msg and post-commit hooks.
-    Install,
+    /// Install checkpoint capture hooks and optionally publish after Git pushes.
+    Install {
+        /// Enable checkpoint publication for pushes to this configured remote.
+        #[arg(long, value_name = "NAME")]
+        publish_remote: Option<String>,
+    },
     /// Remove only the Memora-managed hook block.
     Uninstall,
     /// Show the resolved hooks path and installation state.
@@ -685,6 +689,10 @@ enum CheckpointHookCmd {
     CommitMsg { message_file: PathBuf },
     /// Correlate only the newly created HEAD commit. Never fails a commit.
     PostCommit,
+    #[command(hide = true)]
+    PrePush { remote: String, destination: String },
+    #[command(hide = true)]
+    PublishAfterPush { remote: String },
 }
 
 #[derive(Subcommand)]
@@ -1012,6 +1020,43 @@ fn snapshot_query(args: &SnapshotQueryArgs) -> Result<()> {
     Ok(())
 }
 
+fn checkpoint_publish_worker(
+    project: &Path,
+    db: &Path,
+    remote: &str,
+    destination: &str,
+) -> Result<()> {
+    use std::io::{Read, Seek};
+    use std::process::Stdio;
+
+    let mut input = tempfile::tempfile()?;
+    let bytes = io::copy(&mut io::stdin().lock().take(1024 * 1024 + 1), &mut input)?;
+    if bytes == 0 {
+        return Ok(());
+    }
+    ensure!(bytes <= 1024 * 1024, "Git pre-push input exceeds 1 MiB");
+    input.rewind()?;
+
+    // Detached from Git's pipes so an upload can never delay the code push.
+    let hooks = memora::handoff::resolve_hooks_dir(project)?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(hooks.join("memora-checkpoint-push.log"))?;
+    std::process::Command::new(std::env::current_exe()?)
+        .arg("--project")
+        .arg(project)
+        .arg("--db")
+        .arg(db)
+        .args(["checkpoint", "hook", "publish-after-push", "--", remote])
+        .env("MEMORA_CHECKPOINT_PUSH_LOCATION", destination)
+        .stdin(input)
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     if let Command::Code {
@@ -1131,6 +1176,32 @@ fn main() -> Result<()> {
             }
         }
         return Ok(());
+    }
+    if let Command::Checkpoint {
+        action: CheckpointCmd::Hook { action },
+    } = &args.command
+    {
+        let project = args.project.as_deref().unwrap_or_else(|| Path::new("."));
+        match action {
+            CheckpointHookCmd::PrePush {
+                remote,
+                destination,
+            } => {
+                if db.is_file() {
+                    checkpoint_publish_worker(project, &db, remote, destination)?;
+                }
+                return Ok(());
+            }
+            CheckpointHookCmd::PublishAfterPush { remote } => {
+                use std::io::Read;
+                let destination = std::env::var("MEMORA_CHECKPOINT_PUSH_LOCATION")?;
+                let mut input = String::new();
+                io::stdin().read_to_string(&mut input)?;
+                let service = MemoraService::open(&db, project)?;
+                return service.checkpoint_publish_after_push(remote, &destination, &input);
+            }
+            _ => {}
+        }
     }
     let mut service = MemoraService::open(&db, args.project.unwrap_or_else(|| PathBuf::from(".")))?;
     let t = now();
@@ -1587,16 +1658,22 @@ fn main() -> Result<()> {
                 Ok(())
             }
             CheckpointCmd::Hook { action } => match action {
-                CheckpointHookCmd::Install => {
+                CheckpointHookCmd::Install { publish_remote } => {
                     let executable =
                         std::env::current_exe().unwrap_or_else(|_| PathBuf::from("memora"));
-                    output(service.checkpoint_hook_install(&executable, &db)?)
+                    output(service.checkpoint_hook_install_with_publication(
+                        &executable,
+                        &db,
+                        publish_remote.as_deref(),
+                    )?)
                 }
                 CheckpointHookCmd::Uninstall => output(service.checkpoint_hook_uninstall()?),
                 CheckpointHookCmd::Status => output(service.checkpoint_hook_status()?),
                 CheckpointHookCmd::PrepareCommitMsg { .. }
                 | CheckpointHookCmd::CommitMsg { .. }
-                | CheckpointHookCmd::PostCommit => Ok(()),
+                | CheckpointHookCmd::PostCommit
+                | CheckpointHookCmd::PrePush { .. }
+                | CheckpointHookCmd::PublishAfterPush { .. } => Ok(()),
             },
             CheckpointCmd::Export {
                 id,

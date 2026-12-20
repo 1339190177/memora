@@ -39,11 +39,13 @@ pub use checkpoint_export::{
 pub use checkpoint_hook::{
     HOOK_BEGIN, HOOK_END, HookFileStatus, HookInstallRequest, HookStatus, absolutize_path,
     commit_message_has_user_content, has_harness_session_trailer, hook_status,
-    insert_harness_session_trailer, install_hooks, resolve_hooks_dir, skip_commit_msg,
-    skip_commit_source, uninstall_hooks,
+    insert_harness_session_trailer, install_hooks, install_hooks_with_publication,
+    resolve_hooks_dir, skip_commit_msg, skip_commit_source, uninstall_hooks,
 };
 
-pub use checkpoint_sync::{CheckpointPull, CheckpointPush, pull_checkpoint, push_checkpoint};
+pub use checkpoint_sync::{
+    CheckpointPull, CheckpointPush, publish_after_push, pull_checkpoint, push_checkpoint,
+};
 
 pub use domain::{
     CONTEXT_SCHEMA, CaptureSource, CaptureStatus, ContextPack, ContextPackContent,

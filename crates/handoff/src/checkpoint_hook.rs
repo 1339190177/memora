@@ -16,7 +16,8 @@ pub const HOOK_END: &str = "# <<< memora checkpoint hook <<<";
 const PREPARE_COMMIT_MSG: &str = "prepare-commit-msg";
 const COMMIT_MSG: &str = "commit-msg";
 const POST_COMMIT: &str = "post-commit";
-const MANAGED_HOOKS: [&str; 3] = [PREPARE_COMMIT_MSG, COMMIT_MSG, POST_COMMIT];
+const PRE_PUSH: &str = "pre-push";
+const CAPTURE_HOOKS: [&str; 3] = [PREPARE_COMMIT_MSG, COMMIT_MSG, POST_COMMIT];
 const SCISSORS_MARK: &str = ">8";
 
 #[derive(Clone, Debug)]
@@ -40,6 +41,7 @@ pub struct HookStatus {
     pub prepare_commit_msg: HookFileStatus,
     pub commit_msg: HookFileStatus,
     pub post_commit: HookFileStatus,
+    pub pre_push: HookFileStatus,
 }
 
 pub fn resolve_hooks_dir(repo: &Path) -> Result<PathBuf> {
@@ -60,19 +62,36 @@ pub fn resolve_hooks_dir(repo: &Path) -> Result<PathBuf> {
 }
 
 pub fn install_hooks(repo: &Path, request: &HookInstallRequest) -> Result<HookStatus> {
+    install_hooks_with_publication(repo, request, None)
+}
+
+pub fn install_hooks_with_publication(
+    repo: &Path,
+    request: &HookInstallRequest,
+    remote: Option<&str>,
+) -> Result<HookStatus> {
+    if let Some(remote) = remote {
+        git::checkpoint_remote_url(repo, remote, true)?;
+    }
     let hooks_dir = resolve_hooks_dir(repo)?;
     fs::create_dir_all(&hooks_dir)
         .with_context(|| format!("cannot create hooks directory {}", hooks_dir.display()))?;
-    validate_managed_hooks(&hooks_dir)?;
-    for name in MANAGED_HOOKS {
-        install_one(&hooks_dir, name, request)?;
+    let names = CAPTURE_HOOKS.into_iter().chain(remote.map(|_| PRE_PUSH));
+    validate_managed_hooks(&hooks_dir, names.clone())?;
+    for name in names {
+        let block = if name == PRE_PUSH {
+            pre_push_block(request, remote.expect("publication remote"))
+        } else {
+            managed_block(name, request)
+        };
+        install_one(&hooks_dir, name, &block)?;
     }
     hook_status(repo)
 }
 
 pub fn uninstall_hooks(repo: &Path) -> Result<HookStatus> {
     let hooks_dir = resolve_hooks_dir(repo)?;
-    for name in MANAGED_HOOKS {
+    for name in CAPTURE_HOOKS.into_iter().chain([PRE_PUSH]) {
         uninstall_one(&hooks_dir, name)?;
     }
     hook_status(repo)
@@ -85,6 +104,7 @@ pub fn hook_status(repo: &Path) -> Result<HookStatus> {
         prepare_commit_msg: file_status(&hooks_dir, PREPARE_COMMIT_MSG)?,
         commit_msg: file_status(&hooks_dir, COMMIT_MSG)?,
         post_commit: file_status(&hooks_dir, POST_COMMIT)?,
+        pre_push: file_status(&hooks_dir, PRE_PUSH)?,
     })
 }
 
@@ -178,8 +198,11 @@ pub fn insert_harness_session_trailer(message: &str, session_id: &str) -> Result
     Ok(out)
 }
 
-fn validate_managed_hooks(hooks_dir: &Path) -> Result<()> {
-    for name in MANAGED_HOOKS {
+fn validate_managed_hooks(
+    hooks_dir: &Path,
+    names: impl Iterator<Item = &'static str>,
+) -> Result<()> {
+    for name in names {
         let path = hooks_dir.join(name);
         if !path.exists() {
             continue;
@@ -190,16 +213,15 @@ fn validate_managed_hooks(hooks_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn install_one(hooks_dir: &Path, name: &str, request: &HookInstallRequest) -> Result<()> {
+fn install_one(hooks_dir: &Path, name: &str, block: &str) -> Result<()> {
     let path = hooks_dir.join(name);
-    let block = managed_block(name, request);
     if !path.exists() {
         write_hook(&path, &format!("#!/bin/sh\n{block}"), true)?;
         return Ok(());
     }
     let existing = read_hook_text(&path)?;
     ensure_shell_hook(&path, &existing)?;
-    let updated = upsert_block(&existing, &block);
+    let updated = upsert_block(&existing, block);
     write_hook(&path, &updated, false)?;
     Ok(())
 }
@@ -251,6 +273,38 @@ fn managed_block(name: &str, request: &HookInstallRequest) -> String {
     let db = sh_quote(&absolutize_path(&request.db).display().to_string());
     format!(
         "{HOOK_BEGIN}\n# Managed by memora checkpoint hook. Failures never abort git commit.\n(\n  MEMORA_BIN={executable}\n  MEMORA_DB={db}\n  MEMORA_PROJECT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)\n  if [ -x \"$MEMORA_BIN\" ]; then\n    \"$MEMORA_BIN\" --project \"$MEMORA_PROJECT\" --db \"$MEMORA_DB\" checkpoint hook {name} \"$@\"\n  elif command -v memora >/dev/null 2>&1; then\n    memora --project \"$MEMORA_PROJECT\" --db \"$MEMORA_DB\" checkpoint hook {name} \"$@\"\n  fi\n) || true\n{HOOK_END}\n"
+    )
+}
+
+fn pre_push_block(request: &HookInstallRequest, remote: &str) -> String {
+    let executable = sh_quote(&request.executable.display().to_string());
+    let db = sh_quote(&absolutize_path(&request.db).display().to_string());
+    let remote = sh_quote(remote);
+    format!(
+        r#"{HOOK_BEGIN}
+# Replay the refs to any existing pre-push hook.
+if [ "${{1-}}" = {remote} ] && MEMORA_PUSH_INPUT=$(mktemp); then
+  if ! cat >"$MEMORA_PUSH_INPUT"; then
+    rm -f -- "$MEMORA_PUSH_INPUT"
+    echo 'Memora could not preserve Git pre-push input' >&2
+    exit 1
+  fi
+  (
+    MEMORA_BIN={executable}
+    MEMORA_DB={db}
+    MEMORA_PROJECT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+    if [ -x "$MEMORA_BIN" ]; then
+      "$MEMORA_BIN" --project "$MEMORA_PROJECT" --db "$MEMORA_DB" checkpoint hook pre-push -- "$@"
+    elif command -v memora >/dev/null 2>&1; then
+      memora --project "$MEMORA_PROJECT" --db "$MEMORA_DB" checkpoint hook pre-push -- "$@"
+    fi
+  ) <"$MEMORA_PUSH_INPUT" || true
+  exec <"$MEMORA_PUSH_INPUT"
+  rm -f -- "$MEMORA_PUSH_INPUT" || true
+  unset MEMORA_PUSH_INPUT
+fi
+{HOOK_END}
+"#
     )
 }
 
