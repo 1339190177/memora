@@ -80,3 +80,5 @@ The \`Transaction.insert\_at\_eof\` function inserts the supplied text at the en
 |Transaction::insert\_at\_eof|helix-core/src/transaction.rs:657|pub fn insert\_at\_eof(mut self, text: Tendril) -&gt; Transaction {|
 |Transaction::insert\_at\_eof|helix-core/src/transaction.rs:658|self.changes.insert(text);|
 |Transaction::insert\_at\_eof|helix-core/src/transaction.rs:659|self|
+
+See also the [failure analysis and independent holdout](focused.md) for the optional focused client.

@@ -51,9 +51,10 @@ def explanation(answer):
     return " ".join(text for _, text in sorted(selected))
 
 
-def wanted(task, definitions):
+def wanted(task, definitions, key=None):
     """Resolve question identifiers against observed definitions, never the answer."""
-    key = query(task)
+    override = key
+    key = key or query(task)
     paths = set(re.findall(r"[\w.-]+/(?:[\w./-]+)\.\w+", task))
     if paths:
         matches = [(name, site) for name, sites in definitions.items() for site in sites
@@ -65,6 +66,8 @@ def wanted(task, definitions):
     exact = [name for name in definitions if re.search(
         rf"(?<![\w:]){re.escape(name)}(?!\w)", qualified)]
     if "::" in key:
+        if override and key in definitions and key not in exact:
+            exact.append(key)
         if key not in exact:
             return []
         exact = [name for name in exact if "::" in name]
@@ -187,8 +190,8 @@ class ReportEvidence(Evidence):
         if result not in self.indexed[ref]:
             self.indexed[ref].append(result)
 
-    def render(self, task, answer):
-        refs = wanted(task, self.definitions)
+    def render(self, task, answer, key=None):
+        refs = wanted(task, self.definitions, key)
         production = re.search(r"\bproduction\b|exclud\w* (?:tests|generated|bundles)", task, re.I)
 
         def in_scope(path):
