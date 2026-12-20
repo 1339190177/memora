@@ -6,8 +6,11 @@ use crate::imports::Import;
 use crate::parse::{ExtractMode, Symbol};
 use tree_sitter::Node;
 
+mod fields;
+pub(crate) const IMPLICIT_IMPORT: &str = "go_package";
+
 pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
-    walk::extract(
+    walk::extract_with_facts(
         &Spec {
             family: Family::Go,
             definition,
@@ -18,6 +21,8 @@ pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Im
         root,
         src,
         mode,
+        fields::declaration_node,
+        fields::observe,
     )
 }
 
@@ -46,6 +51,7 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
                 owner,
             })
         }
+        "field_identifier" | "type_identifier" => fields::definition(node, src),
         "const_spec" | "type_alias" => {
             let (name_node, name) = walk::name_field(node, src)?;
             let kind = if node.kind() == "const_spec" {
@@ -81,8 +87,6 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
 fn owner(node: Node, src: &str, current: &str) -> Option<String> {
     if node.kind() == "method_declaration" {
         receiver_type(node, src)
-    } else if node.kind() == "type_spec" {
-        walk::name_field(node, src).map(|(_, name)| name)
     } else {
         let _ = current;
         None
@@ -120,10 +124,20 @@ fn imports(root: Node, src: &str) -> Vec<Import> {
             if path.is_empty() {
                 continue;
             }
-            let local =
-                field(node, "name", src).unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
+            let alias = field(node, "name", src);
+            let local = alias.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
             if local != "_" && local != "." && ident_ok(local) {
-                walk::bind_import(&mut out, node, path, "*", local);
+                walk::bind_import(
+                    &mut out,
+                    node,
+                    path,
+                    if alias.is_some() {
+                        "*"
+                    } else {
+                        IMPLICIT_IMPORT
+                    },
+                    local,
+                );
             }
         }
         let mut cursor = node.walk();

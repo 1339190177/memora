@@ -200,6 +200,17 @@ pub(crate) fn link_scope(
     changes: Option<Changes>,
 ) -> Result<usize> {
     let resolver = Resolver::load(db, project, paths)?;
+    let rewritten = link_calls(db, project, &resolver, changes)?;
+    crate::relations::link(db, project, resolver.go_packages())?;
+    Ok(rewritten)
+}
+
+fn link_calls(
+    db: &Connection,
+    project: &str,
+    resolver: &Resolver,
+    changes: Option<Changes>,
+) -> Result<usize> {
     let mut lexical = qualified::Index::default();
     lexical.load_imports(db, project)?;
     let mut shell_functions = shell::Functions::default();
