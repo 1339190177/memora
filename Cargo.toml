@@ -43,6 +43,10 @@ p2p = ["memora-handoff/p2p"]
 name = "memora"
 required-features = ["cli"]
 
+[[test]]
+name = "p2p_cli"
+required-features = ["p2p"]
+
 [dependencies]
 ureq = { version="3.5", default-features=false, features=["json","rustls"], optional=true }
 memora-decision = { path = "crates/decision", optional=true }

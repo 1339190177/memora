@@ -6,6 +6,18 @@ pub const MAX_ENVELOPE_BYTES: usize = 524_288;
 pub const MAX_SYNC_EVENTS: usize = 256;
 pub const MAX_SYNC_BYTES: usize = 1_048_576;
 pub const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub const ONLINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+pub const ONLINE_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+pub const MAX_AUTH_FAILURES: u32 = 5;
+
+pub fn rpc_timeout(offline: bool) -> std::time::Duration {
+    if offline {
+        RPC_TIMEOUT
+    } else {
+        ONLINE_RPC_TIMEOUT
+    }
+}
 
 pub async fn write_frame(send: &mut SendStream, bytes: &[u8]) -> Result<()> {
     ensure!(
@@ -42,6 +54,25 @@ pub async fn read_frame(recv: &mut RecvStream, max_bytes: usize) -> Result<Vec<u
 
 pub async fn write_json<T: serde::Serialize>(send: &mut SendStream, value: &T) -> Result<()> {
     write_frame(send, &serde_json::to_vec(value)?).await
+}
+
+/// Finish a send stream and wait until the peer has acknowledged the flushed bytes.
+pub async fn finish_and_flush(send: &mut SendStream, timeout: std::time::Duration) -> Result<()> {
+    send.finish()
+        .map_err(|error| anyhow::anyhow!("finish: {error}"))?;
+    let _ = tokio::time::timeout(timeout, send.stopped()).await;
+    Ok(())
+}
+
+/// Keep the connection alive until the peer has read a rejection reply.
+pub async fn finish_rejection(
+    connection: &iroh::endpoint::Connection,
+    send: &mut SendStream,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    finish_and_flush(send, timeout).await?;
+    let _ = tokio::time::timeout(timeout, connection.closed()).await;
+    Ok(())
 }
 
 pub async fn read_json<T: serde::de::DeserializeOwned>(

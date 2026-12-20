@@ -39,6 +39,13 @@ fn draft() -> HandoffDraft {
     }
 }
 
+fn expect_err_message<T>(result: Result<T>, context: &str) -> String {
+    match result {
+        Ok(_) => panic!("{context}"),
+        Err(error) => error.to_string(),
+    }
+}
+
 fn envelope() -> Result<memora_handoff::HandoffEnvelope> {
     let db = open_in_memory()?;
     let store = HandoffStore::new(&db, "/tmp/p2p-src")?;
@@ -88,7 +95,18 @@ async fn p2p_handoff_rejects_bad_secret_expiry_and_digest() -> Result<()> {
     .await?;
     let mut bad_secret = server.ticket.clone();
     bad_secret.one_time_secret = "11".repeat(32);
-    assert!(fetch_ok(&bad_secret).await.is_err());
+    let bad_secret_message = expect_err_message(
+        fetch_ok(&bad_secret).await,
+        "wrong one-time secret must fail",
+    );
+    assert!(
+        bad_secret_message.contains("one-time secret rejected"),
+        "{bad_secret_message}"
+    );
+    assert!(
+        !bad_secret_message.contains("connection lost"),
+        "{bad_secret_message}"
+    );
     server.shutdown().await?;
 
     let expired = serve_handoff(
@@ -382,6 +400,138 @@ async fn workspace_drift_fail_closed_after_p2p_fetch() -> Result<()> {
     let behind_resume = resume_after_p2p(repo.path(), &behind_fetched.envelope, None, 200)?;
     assert!(behind_resume.blocked);
     assert_eq!(behind_resume.workspace.status, FreshnessStatus::Behind);
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_passphrase_locks_after_repeated_failures() -> Result<()> {
+    let coord_key = SessionKey::generate();
+    let host = serve_session(coord_key.clone()).await?;
+    let attacker = SessionKey::generate();
+    let first = SessionClient::connect_with_options(
+        attacker.clone(),
+        host.addr(),
+        coord_key.public(),
+        memora_handoff::p2p::SessionConnectOptions {
+            offline: true,
+            relay_url: None,
+            passphrase: "definitely-wrong-passphrase".into(),
+        },
+    )
+    .await;
+    let first_message = expect_err_message(first, "wrong passphrase must fail");
+    assert!(
+        first_message.contains("session passphrase rejected"),
+        "{first_message}"
+    );
+    assert!(
+        !first_message.contains("connection lost"),
+        "{first_message}"
+    );
+    for _ in 0..4 {
+        let result = SessionClient::connect_with_options(
+            attacker.clone(),
+            host.addr(),
+            coord_key.public(),
+            memora_handoff::p2p::SessionConnectOptions {
+                offline: true,
+                relay_url: None,
+                passphrase: "definitely-wrong-passphrase".into(),
+            },
+        )
+        .await;
+        let message = expect_err_message(result, "repeated wrong passphrase must fail");
+        assert!(!message.contains("connection lost"), "{message}");
+    }
+    let locked = SessionClient::connect_with_options(
+        attacker,
+        host.addr(),
+        coord_key.public(),
+        memora_handoff::p2p::SessionConnectOptions {
+            offline: true,
+            relay_url: None,
+            passphrase: host
+                .passphrase
+                .clone()
+                .expect("test coordinator knows its passphrase"),
+        },
+    )
+    .await;
+    let locked_message =
+        expect_err_message(locked, "lockout must reject even the correct passphrase");
+    assert!(
+        locked_message.contains("session passphrase locked after repeated failures"),
+        "{locked_message}"
+    );
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn coordinator_restart_uses_verifier_without_plaintext_passphrase() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = dir.path().join("session-state.json");
+    let key = SessionKey::generate();
+    let passphrase = "restart-session-passphrase";
+    let host = memora_handoff::p2p::serve_session_with_options(
+        key.clone(),
+        memora_handoff::p2p::SessionServeOptions {
+            offline: true,
+            relay_url: None,
+            passphrase: Some(passphrase.into()),
+            state_file: Some(state.clone()),
+        },
+    )
+    .await?;
+    host.shutdown().await?;
+    let persisted = std::fs::read_to_string(&state)?;
+    assert!(!persisted.contains(passphrase));
+    assert!(!persisted.contains("\"passphrase\":"));
+
+    let restarted = memora_handoff::p2p::serve_session_with_options(
+        key.clone(),
+        memora_handoff::p2p::SessionServeOptions {
+            offline: true,
+            relay_url: None,
+            passphrase: None,
+            state_file: Some(state.clone()),
+        },
+    )
+    .await?;
+    assert!(restarted.passphrase.is_none());
+    assert!(restarted.loaded_existing_verifier);
+    let client = SessionClient::connect_with_options(
+        SessionKey::generate(),
+        restarted.addr(),
+        key.public(),
+        memora_handoff::p2p::SessionConnectOptions {
+            offline: true,
+            relay_url: None,
+            passphrase: passphrase.into(),
+        },
+    )
+    .await?;
+    client.shutdown().await?;
+    let rejected = SessionClient::connect_with_options(
+        SessionKey::generate(),
+        restarted.addr(),
+        key.public(),
+        memora_handoff::p2p::SessionConnectOptions {
+            offline: true,
+            relay_url: None,
+            passphrase: "definitely-wrong-passphrase".into(),
+        },
+    )
+    .await;
+    let rejected = expect_err_message(
+        rejected,
+        "restarted coordinator must reject a wrong passphrase",
+    );
+    assert!(
+        rejected.contains("session passphrase rejected"),
+        "{rejected}"
+    );
+    restarted.shutdown().await?;
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 use crate::validate;
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
+use serde::{Deserialize, Serialize};
 
 pub const MAX_SESSION_ID_LEN: usize = 80;
 pub const MAX_AGENT_LABEL_LEN: usize = 64;
@@ -91,11 +92,74 @@ pub fn endpoint_id_hex(id: iroh::EndpointId) -> String {
 pub fn ct_secret_eq(left: &str, right: &str) -> bool {
     let left_hash = blake3::hash(left.as_bytes());
     let right_hash = blake3::hash(right.as_bytes());
+    ct_bytes_eq(left_hash.as_bytes(), right_hash.as_bytes()) && left.len() == right.len()
+}
+
+pub fn ct_bytes_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
     let mut diff = 0u8;
-    for (a, b) in left_hash.as_bytes().iter().zip(right_hash.as_bytes()) {
+    for (a, b) in left.iter().zip(right.iter()) {
         diff |= a ^ b;
     }
-    diff == 0 && left.len() == right.len()
+    diff == 0
+}
+
+const PASSPHRASE_KDF_CONTEXT: &str = "memora.p2p.session-passphrase.v1";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PassphraseVerifier {
+    pub salt: String,
+    pub hash: String,
+}
+
+impl PassphraseVerifier {
+    pub fn generate(passphrase: &str) -> Result<Self> {
+        let mut salt = [0u8; 32];
+        getrandom::fill(&mut salt).map_err(|error| anyhow::anyhow!("getrandom failed: {error}"))?;
+        Ok(Self {
+            salt: hex_encode(&salt),
+            hash: hash_passphrase(&salt, passphrase),
+        })
+    }
+
+    pub fn verify(&self, passphrase: &str) -> bool {
+        let Ok(salt) = hex_decode(&self.salt) else {
+            return false;
+        };
+        let Ok(expected) = hex_decode(&self.hash) else {
+            return false;
+        };
+        if salt.len() != 32 || expected.len() != 32 {
+            return false;
+        }
+        let mut salt_bytes = [0u8; 32];
+        salt_bytes.copy_from_slice(&salt);
+        ct_bytes_eq(
+            hash_passphrase_bytes(&salt_bytes, passphrase).as_bytes(),
+            &expected,
+        )
+    }
+}
+
+fn hash_passphrase(salt: &[u8; 32], passphrase: &str) -> String {
+    hex_encode(hash_passphrase_bytes(salt, passphrase).as_bytes())
+}
+
+fn hash_passphrase_bytes(salt: &[u8; 32], passphrase: &str) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new_derive_key(PASSPHRASE_KDF_CONTEXT);
+    hasher.update(salt);
+    hasher.update(passphrase.as_bytes());
+    hasher.finalize()
+}
+
+pub fn parse_verifier(value: &PassphraseVerifier) -> Result<()> {
+    let salt = hex_decode(&value.salt).context("passphrase salt is invalid")?;
+    let hash = hex_decode(&value.hash).context("passphrase hash is invalid")?;
+    ensure!(salt.len() == 32, "passphrase salt must be 32 bytes");
+    ensure!(hash.len() == 32, "passphrase hash must be 32 bytes");
+    Ok(())
 }
 
 pub fn random_secret() -> Result<String> {
