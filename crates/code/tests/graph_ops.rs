@@ -175,6 +175,162 @@ fn committed_snapshot_uses_revision_graph_and_ignores_worktree_edits() -> Result
 }
 
 #[test]
+fn committed_graph_reuses_tree_facts_and_refreshes_checkout_and_history() -> Result<()> {
+    let (tmp, db) = project(&[("a.rs", "fn alpha() {}\n"), ("b.rs", "fn beta() {}\n")])?;
+    let root = tmp.path().canonicalize()?;
+    let first_checkout = root.to_str().unwrap();
+    let index = CodeIndex::new(&db, first_checkout);
+    let initial = index.snapshot_revision_ndjson("HEAD")?;
+    assert_eq!(initial, index.snapshot_revision_ndjson("HEAD")?);
+    let initial = snapshot_records(&initial)?;
+    assert_eq!(initial[0]["project"], first_checkout);
+    assert_eq!(cochange_count(&initial), Some(1));
+
+    // Use a separate checkout and add two commits with a net-zero tree change.
+    let worktrees = tempfile::tempdir()?;
+    let linked = worktrees.path().canonicalize()?.join("linked");
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ],
+    );
+    fs::write(linked.join("a.rs"), "fn alpha() { let _ = 1; }\n")?;
+    fs::write(linked.join("b.rs"), "fn beta() { let _ = 1; }\n")?;
+    git(&linked, &["commit", "-qam", "change both"]);
+    git(&linked, &["revert", "--no-edit", "HEAD"]);
+    fs::write(linked.join("a.rs"), "fn uncommitted() {}\n")?;
+
+    db.execute_batch("DROP TABLE IF EXISTS code_rev_parse;")?;
+    let linked_checkout = linked.to_str().unwrap();
+    let linked_index = CodeIndex::new(&db, linked_checkout);
+    let next = snapshot_records(&linked_index.snapshot_revision_ndjson("HEAD")?)?;
+    assert_eq!(next[0]["tree"], initial[0]["tree"]);
+    assert_ne!(next[0]["revision"], initial[0]["revision"]);
+    assert_eq!(next[0]["project"], linked_checkout);
+    assert_eq!(cochange_count(&next), Some(3));
+    let is_static = |record: &&serde_json::Value| {
+        matches!(
+            record["record_type"].as_str(),
+            Some("file" | "symbol" | "external")
+        ) || (record["record_type"] == "relation" && record["type"] != "FILE_CHANGES_WITH")
+    };
+    assert!(
+        next.iter()
+            .filter(is_static)
+            .eq(initial.iter().filter(is_static))
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='code_rev_parse'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?,
+        0,
+        "a warm graph bypasses even the per-file parse cache"
+    );
+    Ok(())
+}
+
+fn snapshot_records(snapshot: &str) -> Result<Vec<serde_json::Value>> {
+    Ok(snapshot
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<serde_json::Result<_>>()?)
+}
+
+fn cochange_count(records: &[serde_json::Value]) -> Option<u64> {
+    records
+        .iter()
+        .find(|record| record["type"] == "FILE_CHANGES_WITH")?["count"]
+        .as_u64()
+}
+
+#[test]
+fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("lib.rs", "fn root_only() {}\n"),
+        ("nested/lib.rs", "fn nested_only() {}\n"),
+        ("nested/other.rs", "fn other() {}\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let scoped = root.join("nested");
+    let full = CodeIndex::new(&db, root.to_str().unwrap());
+    let nested = CodeIndex::new(&db, scoped.to_str().unwrap());
+    assert_eq!(
+        full.def_revision("HEAD", "root_only", None)?
+            .definitions
+            .len(),
+        1
+    );
+    assert!(
+        nested
+            .def_revision("HEAD", "root_only", None)?
+            .definitions
+            .is_empty()
+    );
+    let nested_def = nested.def_revision("HEAD", "nested_only", None)?;
+    assert_eq!(nested_def.definitions.len(), 1);
+    assert_eq!(nested_def.definitions[0].path, "lib.rs");
+    let snapshot = snapshot_records(&nested.snapshot_revision_ndjson("HEAD")?)?;
+    assert_eq!(cochange_count(&snapshot), Some(1));
+    let impact = nested.impact_revision("HEAD", "nested_only", None, 1)?;
+    assert_eq!(impact.cochange.len(), 1);
+    assert_eq!(impact.cochange[0].path, "other.rs");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| row
+            .get::<_, i64>(0))?,
+        2
+    );
+    db.execute("UPDATE code_revision_graph SET payload=X'7B'", [])?;
+    assert_eq!(
+        full.def_revision("HEAD", "root_only", None)?
+            .definitions
+            .len(),
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM code_revision_graph WHERE length(payload) > 1",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn committed_graph_retries_when_a_tree_blob_becomes_available() -> Result<()> {
+    let (tmp, db) = project(&[("main.rs", "fn restored() {}\n")])?;
+    let root = tmp.path().canonicalize()?;
+    let blob = Command::new("git")
+        .current_dir(&root)
+        .args(["rev-parse", "HEAD:main.rs"])
+        .output()?;
+    assert!(blob.status.success());
+    let hash = std::str::from_utf8(&blob.stdout)?.trim_end();
+    let object = root.join(".git/objects").join(&hash[..2]).join(&hash[2..]);
+    let backup = root.join("saved-blob");
+    fs::rename(&object, &backup)?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    assert!(index.def_revision("HEAD", "restored", None).is_err());
+    fs::rename(backup, object)?;
+    assert_eq!(
+        index
+            .def_revision("HEAD", "restored", None)?
+            .definitions
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn committed_interactive_queries_use_the_revision_graph() -> Result<()> {
     let (tmp, db) = project(&[("lib.rs", "fn callee() {}\nfn caller() { callee(); }\n")])?;
     let root = tmp.path().canonicalize()?;
@@ -453,14 +609,17 @@ fn batch_blob_reads_do_not_deadlock_and_skip_oversized_files() -> Result<()> {
         format!("fn huge() {{}}\n{}", "y".repeat(1_200_000)),
     )?;
     paths.push("huge.rs".into());
+    fs::write(root.join("-api.rs"), "fn api() {}\n")?;
+    paths.push("-api.rs".into());
     git(root, &["add", "."]);
     git(root, &["commit", "-q", "-m", "many"]);
     let repo = GitRepo::open(root.canonicalize()?.to_str().unwrap())?;
     let started = Instant::now();
     let blobs = repo.blobs("HEAD", &paths)?;
     assert!(started.elapsed().as_secs() < 20, "batch blob read stalled");
-    assert_eq!(blobs.len(), 240);
+    assert_eq!(blobs.len(), 241);
     assert!(blobs.get("f0.rs").unwrap().contains("fn f0"));
+    assert!(blobs.get("-api.rs").unwrap().contains("fn api"));
     assert!(!blobs.contains_key("huge.rs"));
     Ok(())
 }

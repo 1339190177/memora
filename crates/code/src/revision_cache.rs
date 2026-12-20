@@ -1,0 +1,157 @@
+//! Resolved facts for a committed tree. Commit, checkout and history
+//! provenance are supplied by the current request.
+use crate::{
+    RevRelation, RevSymbol, RevisionGraph, STABLE_ID_VERSION, blob,
+    git::{GitRepo, repository_key},
+};
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
+
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ENTRIES: i64 = 16;
+
+#[derive(Serialize, Deserialize)]
+struct TreeFacts {
+    files: BTreeMap<String, String>,
+    symbols: Vec<RevSymbol>,
+    relations: Vec<RevRelation>,
+    externals: BTreeSet<String>,
+}
+
+impl TreeFacts {
+    fn graph(self, rev: String, tree: String) -> RevisionGraph {
+        RevisionGraph {
+            rev,
+            tree,
+            files: self.files,
+            symbols: self.symbols,
+            relations: self.relations,
+            externals: self.externals,
+            ..RevisionGraph::default()
+        }
+    }
+}
+
+pub(crate) fn load(db: &Connection, repo: &GitRepo, revision: &str) -> Result<RevisionGraph> {
+    let commit = repo.resolve(revision)?;
+    let tree = repo.tree_id(&commit)?;
+    // Treat the persistent graph cache as optional. A read-only or busy
+    // database can still serve a committed graph directly from Git.
+    let key = cache_key(repo, &tree).ok();
+    if let Some(key) = key
+        && let Ok(Some(facts)) = read(db, &key)
+    {
+        return Ok(facts.graph(commit, tree));
+    }
+
+    let graph = RevisionGraph::load_cached(repo, &commit, Some(db))
+        .or_else(|_| RevisionGraph::load(repo, &commit))?;
+    let facts = TreeFacts {
+        files: graph.files,
+        symbols: graph.symbols,
+        relations: graph.relations,
+        externals: graph.externals,
+    };
+    if let Some(key) = key {
+        let _ = store(db, &key, &facts);
+    }
+    Ok(facts.graph(commit, tree))
+}
+
+fn cache_key(repo: &GitRepo, tree: &str) -> Result<[u8; 32]> {
+    static VERSION: OnceLock<[u8; 32]> = OnceLock::new();
+    let version = VERSION.get_or_init(|| {
+        address(&[
+            b"memora-committed-graph-v1",
+            &blob::version(),
+            STABLE_ID_VERSION.as_bytes(),
+            include_bytes!("revision_cache.rs"),
+            include_bytes!("revision.rs"),
+            include_bytes!("git.rs"),
+            include_bytes!("lib.rs"),
+            include_bytes!("identity.rs"),
+            include_bytes!("resolve.rs"),
+            include_bytes!("go.rs"),
+            include_bytes!("provenance.rs"),
+            include_bytes!("schema.sql"),
+        ])
+    });
+    Ok(address(&[
+        version,
+        &repository_key(repo.root())?,
+        repo.scope()?.as_bytes(),
+        tree.as_bytes(),
+    ]))
+}
+
+fn address(parts: &[&[u8]]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    for part in parts {
+        hash.update(&(part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    *hash.finalize().as_bytes()
+}
+
+fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
+    let Some((payload, checksum)) = db
+        .query_row(
+            "SELECT payload, checksum FROM code_revision_graph WHERE key=? AND length(payload)<=?",
+            params![key, MAX_BYTES as i64],
+            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, [u8; 32]>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    if address(&[key, &payload]) != checksum {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_slice(&payload)?))
+}
+
+fn store(db: &Connection, key: &[u8; 32], facts: &TreeFacts) -> Result<()> {
+    let mut payload = BoundedPayload(Vec::new());
+    serde_json::to_writer(&mut payload, facts)?;
+    let payload = payload.0;
+    let checksum = address(&[key, &payload]);
+    let transaction = db.unchecked_transaction()?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS code_revision_graph(
+            key BLOB NOT NULL UNIQUE, checksum BLOB NOT NULL, payload BLOB NOT NULL
+        );",
+    )?;
+    transaction.execute(
+        "INSERT OR REPLACE INTO code_revision_graph(key,checksum,payload) VALUES(?,?,?)",
+        params![key, checksum, payload],
+    )?;
+    transaction.execute(
+        "DELETE FROM code_revision_graph WHERE rowid IN (
+            SELECT rowid FROM code_revision_graph ORDER BY rowid DESC LIMIT -1 OFFSET ?
+        )",
+        [MAX_ENTRIES],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+struct BoundedPayload(Vec<u8>);
+
+impl std::io::Write for BoundedPayload {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > MAX_BYTES - self.0.len() {
+            return Err(std::io::Error::other("committed graph exceeds cache limit"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

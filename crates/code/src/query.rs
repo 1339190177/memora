@@ -6,6 +6,7 @@ use crate::{
     profile::IndexProfile,
     provenance::{self, Provenance},
     revision::{RevSymbol, RevisionGraph},
+    revision_cache,
 };
 use anyhow::{Result, ensure};
 use rusqlite::params;
@@ -247,7 +248,7 @@ impl CodeIndex<'_> {
 
     pub(crate) fn load_revision(&self, revision: &str) -> Result<RevisionGraph> {
         let repo = GitRepo::open(self.project)?;
-        RevisionGraph::load_cached(&repo, revision, Some(self.db))
+        revision_cache::load(self.db, &repo, revision)
     }
 
     pub fn snapshot_ndjson(&self) -> Result<String> {
@@ -622,13 +623,16 @@ impl CodeIndex<'_> {
         revision: &str,
         profile: IndexProfile,
     ) -> Result<String> {
-        let snapshot = self.snapshot_revision_ndjson_full(revision)?;
+        let snapshot = self.snapshot_revision_ndjson_full(revision, profile)?;
         apply_profile(&snapshot, profile)
     }
 
-    fn snapshot_revision_ndjson_full(&self, revision: &str) -> Result<String> {
-        let repo = GitRepo::open(self.project)?;
-        let graph = RevisionGraph::load_cached(&repo, revision, Some(self.db))?;
+    fn snapshot_revision_ndjson_full(
+        &self,
+        revision: &str,
+        profile: IndexProfile,
+    ) -> Result<String> {
+        let graph = self.load_revision(revision)?;
         let mut counts = serde_json::Map::<String, serde_json::Value>::new();
         for relation in &graph.relations {
             let next = counts
@@ -645,6 +649,7 @@ impl CodeIndex<'_> {
             "project": self.project,
             "view": "committed_tree",
             "revision": graph.rev,
+            "tree": graph.tree,
             "schema_features": [
                 "relation_provenance",
                 "relation_resolution",
@@ -663,12 +668,10 @@ impl CodeIndex<'_> {
                 "language": identity::language(path),
             }));
         }
-        let paths = graph
-            .files
-            .keys()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        self.append_cochange_edges_with_paths(&mut lines, &mut counts, &graph.rev, &paths)?;
+        if profile == IndexProfile::Full {
+            let paths = graph.files.keys().cloned().collect::<BTreeSet<_>>();
+            self.append_cochange_edges_with_paths(&mut lines, &mut counts, &graph.rev, &paths)?;
+        }
         for external in &graph.externals {
             let (kind, value) = if let Some(value) = external.strip_prefix("route:") {
                 ("route", value)
@@ -1156,6 +1159,7 @@ impl CodeIndex<'_> {
                 "symbols".into(),
                 "edges".into(),
                 "committed_tree_queries".into(),
+                "committed_tree_graph_cache".into(),
                 "health".into(),
                 "iac_resources".into(),
                 "resource_dependencies".into(),

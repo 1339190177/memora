@@ -87,25 +87,6 @@ pub(super) fn list_visible(
     Ok(Some((paths, skipped)))
 }
 
-// Linked worktrees share this directory. A matching remote or commit does not
-// confer membership. Include filesystem identity on Unix to handle reclones.
-fn repository_key(root: &Path) -> Result<[u8; 32]> {
-    let out = git(root).args(["rev-parse", "--git-common-dir"]).output()?;
-    ensure!(out.status.success(), "could not identify Git repository");
-    let path = std::str::from_utf8(&out.stdout)?.trim_end_matches(['\r', '\n']);
-    let common = root.join(path).canonicalize()?;
-    let mut hash = blake3::Hasher::new();
-    hash.update(common.as_os_str().as_encoded_bytes());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let meta = common.metadata()?;
-        hash.update(&meta.dev().to_le_bytes());
-        hash.update(&meta.ino().to_le_bytes());
-    }
-    Ok(*hash.finalize().as_bytes())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Stamp {
     modified: SystemTime,
@@ -187,7 +168,7 @@ impl TrackedTree {
         let Some((paths, skipped)) = visible(root, true)? else {
             return Ok(None);
         };
-        let repository = repository_key(root)?;
+        let repository = crate::git::repository_key(root)?;
         timer.lap("tree.git", paths.len());
         let mut files = Vec::with_capacity(paths.len());
         let mut manifests = Vec::new();
