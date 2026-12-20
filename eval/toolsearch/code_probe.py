@@ -12,6 +12,7 @@ from citations import cite, cited_hit
 from evidence import project
 from ground import Turn
 from staged import CORE, GRANTS, Staged
+from verify_citations import Evidence
 
 
 def run(proc, args, question):
@@ -38,6 +39,7 @@ def run(proc, args, question):
         raise ValueError("unexpected tool set")
     messages = [dict(role="user", content=question)]
     calls = []
+    evidence = Evidence() if getattr(args, "verify_citations", False) else None
     task = question.rsplit("Answer in at most 120 words. ", 1)[-1]
     turn = Turn(task, cited_hit if args.citations else None) if args.grounded else None
     blocked = turn.blocked if turn else []
@@ -97,8 +99,14 @@ def run(proc, args, question):
                 event["result_bytes"] = len(text.encode())
                 if turn:
                     text = turn.observe(rpc, calls, event, text)
+                if evidence and not error:
+                    evidence.observe(name, params, text)
             messages.append(dict(role="tool", tool_call_id=item["id"], content=text))
-    return dict(seconds=round(time.monotonic() - start, 2), calls=calls, blocked=blocked, answer=message.get("content"))
+    record = dict(seconds=round(time.monotonic() - start, 2), calls=calls,
+                  blocked=blocked, answer=message.get("content"))
+    if evidence and record["answer"]:
+        record["review"] = evidence.review(record["answer"])
+    return record
 
 
 def main():
@@ -113,7 +121,10 @@ def main():
                         help="Spend one in-budget source lookup on the question and stop repeat reads")
     parser.add_argument("--citations", action="store_true",
                         help="Group call edges and attach source locations to individual lines")
+    parser.add_argument("--verify-citations", action="store_true",
+                        help="Check the answer against successful tool results in this turn")
     suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--audit", action="store_true", help="Use the six citation check tasks")
     suites.add_argument("--transfer", action="store_true", help="Use the six citation transfer tasks")
     suites.add_argument("--fresh", action="store_true", help="Use the separate six-question set")
     args = parser.parse_args()
@@ -121,7 +132,9 @@ def main():
         parser.error("--compact-results requires --staged")
     if args.citations and not (args.grounded and args.compact_results == "graph"):
         parser.error("--citations requires --grounded --staged --compact-results graph")
-    suite = "transfer" if args.transfer else "fresh" if args.fresh else "questions"
+    if args.verify_citations and not args.citations:
+        parser.error("--verify-citations requires --citations")
+    suite = next((k for k in ("transfer", "fresh", "audit") if getattr(args, k)), "questions")
     cases = Path(__file__).with_name(f"code-{suite}.tsv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as home:
         indexed = set()
