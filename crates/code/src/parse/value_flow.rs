@@ -187,6 +187,37 @@ impl<'a> Locals<'a> {
     }
 }
 
+fn join_path<'a>(paths: &mut Option<Locals<'a>>, locals: Locals<'a>) -> Result<(), ()> {
+    if let Some(paths) = paths {
+        paths.join(locals)
+    } else {
+        *paths = Some(locals);
+        Ok(())
+    }
+}
+
+struct LoopTransfers<'a> {
+    scope_count: usize,
+    breaks: Option<Locals<'a>>,
+    continues: Option<Locals<'a>>,
+}
+
+#[derive(Clone, Copy)]
+enum LoopTransfer {
+    Break,
+    Continue,
+}
+
+impl LoopTransfer {
+    fn of(node: Node<'_>) -> Option<Self> {
+        match node.kind() {
+            "break_statement" | "break_expression" => Some(Self::Break),
+            "continue_statement" | "continue_expression" => Some(Self::Continue),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Analysis {
     returned: Sources,
@@ -260,6 +291,7 @@ fn analyze(family: Family, definition: Node<'_>, src: &str) -> Result<Analysis, 
         remaining: MAX_VISITS,
         analysis: Analysis::default(),
         parameters: BTreeSet::new(),
+        loops: Vec::new(),
     };
     let mut locals = Locals(vec![Scope::new()]);
     analyzer.seed_parameters(owner, &mut locals)?;
@@ -280,6 +312,7 @@ struct Analyzer<'a> {
     remaining: usize,
     analysis: Analysis,
     parameters: BTreeSet<Span>,
+    loops: Vec<LoopTransfers<'a>>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -404,6 +437,18 @@ impl<'a> Analyzer<'a> {
                 return Ok(false);
             }
             "raise_statement" | "throw_statement" => return Ok(false),
+            _ if let Some(transfer) = LoopTransfer::of(node)
+                && let Some(frame) = self.loops.last_mut() =>
+            {
+                let mut path = locals.clone();
+                path.0.truncate(frame.scope_count);
+                let paths = match transfer {
+                    LoopTransfer::Break => &mut frame.breaks,
+                    LoopTransfer::Continue => &mut frame.continues,
+                };
+                join_path(paths, path)?;
+                return Ok(false);
+            }
             "if_statement" | "if_expression" => {
                 return Ok(self.branch(node, locals, false, depth)?.0);
             }
@@ -542,33 +587,56 @@ impl<'a> Analyzer<'a> {
         if literal == Some(false) {
             return Ok(true);
         }
-        if self.has_loop_transfer(body, depth + 1)? {
+        if self.has_unsupported_loop_transfer(body, true, depth + 1)? {
             self.opaque(node, locals);
             return Ok(true);
         }
 
         // An unknown condition can fail immediately or after any completed iteration.
-        let falls_through = literal != Some(true);
+        let condition_can_fail = literal != Some(true);
         let mut head = locals.clone();
+        let mut exits = None;
         for _ in 0..MAX_LOOP_PASSES {
-            let mut exit = head.clone();
-            self.invalidate_on_write(condition, &mut exit, depth + 1)?;
-            let mut iteration = exit.clone();
-            let continues = self.statement(body, &mut iteration, depth + 1)?;
-            if !continues {
-                *locals = exit;
-                return Ok(falls_through);
+            let mut iteration = head.clone();
+            self.invalidate_on_write(condition, &mut iteration, depth + 1)?;
+            if condition_can_fail {
+                join_path(&mut exits, iteration.clone())?;
             }
+            self.loops.push(LoopTransfers {
+                scope_count: locals.0.len(),
+                breaks: None,
+                continues: None,
+            });
+            let falls_through = self.statement(body, &mut iteration, depth + 1)?;
+            let frame = self.loops.pop().ok_or(())?;
+            if let Some(path) = frame.breaks {
+                join_path(&mut exits, path)?;
+            }
+            let mut back_edge = frame.continues;
+            if falls_through {
+                join_path(&mut back_edge, iteration)?;
+            }
+            let Some(back_edge) = back_edge else {
+                return Ok(Self::leave_loop(locals, exits));
+            };
             let mut next = head.clone();
-            next.join(iteration)?;
+            next.join(back_edge)?;
             if next == head {
-                *locals = exit;
-                return Ok(falls_through);
+                return Ok(Self::leave_loop(locals, exits));
             }
             head = next;
         }
         self.opaque(node, locals);
-        Ok(falls_through)
+        Ok(exits.is_some())
+    }
+
+    fn leave_loop(locals: &mut Locals<'a>, exits: Option<Locals<'a>>) -> bool {
+        if let Some(exits) = exits {
+            *locals = exits;
+            true
+        } else {
+            false
+        }
     }
 
     fn literal_condition(&self, mut node: Node<'_>) -> Option<bool> {
@@ -591,18 +659,46 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn has_loop_transfer(&mut self, node: Node<'_>, depth: usize) -> Result<bool, ()> {
+    // Reject transfers whose targets or enclosing statements this pass cannot model.
+    fn has_unsupported_loop_transfer(
+        &mut self,
+        node: Node<'_>,
+        statement: bool,
+        depth: usize,
+    ) -> Result<bool, ()> {
         self.visit(depth)?;
-        if matches!(
-            node.kind(),
-            "break_statement" | "break_expression" | "continue_statement" | "continue_expression"
-        ) {
-            return Ok(true);
+        let mut cursor = node.walk();
+        if LoopTransfer::of(node).is_some() {
+            return Ok(!statement || children(node, &mut cursor).next().is_some());
         }
         if !function_boundary(node) {
-            let mut cursor = node.walk();
+            let walks_arms = !node
+                .child_by_field_name("condition")
+                .is_some_and(|node| matches!(node.kind(), "let_condition" | "let_chain"));
             for child in children(node, &mut cursor) {
-                if self.has_loop_transfer(child, depth + 1)? {
+                let child_is_statement = statement
+                    && match node.kind() {
+                        "block"
+                        | "statement_block"
+                        | "statement_list"
+                        | "expression_statement"
+                        | "else_clause" => true,
+                        "if_statement" | "if_expression" | "elif_clause" => {
+                            let mut fields = node.walk();
+                            walks_arms
+                                && (node.child_by_field_name("consequence") == Some(child)
+                                    || node
+                                        .children_by_field_name("alternative", &mut fields)
+                                        .any(|alternative| alternative == child))
+                        }
+                        "while_statement" | "while_expression" => {
+                            walks_arms
+                                && node.child_by_field_name("alternative").is_none()
+                                && node.child_by_field_name("body") == Some(child)
+                        }
+                        _ => false,
+                    };
+                if self.has_unsupported_loop_transfer(child, child_is_statement, depth + 1)? {
                     return Ok(true);
                 }
             }
@@ -878,49 +974,66 @@ impl<'a> Analyzer<'a> {
         if let Some(condition) = condition {
             self.invalidate_on_write(condition, locals, depth + 1)?;
         }
+        let literal = if go_scope {
+            None
+        } else {
+            condition.and_then(|condition| self.literal_condition(condition))
+        };
         let mut sources = Value::default();
         let mut continued = None;
-        self.arm(
-            consequence,
-            locals,
-            value,
-            depth,
-            &mut continued,
-            &mut sources,
-        )?;
-        if self.family == Family::Python && !python_expression {
-            let mut found_else = false;
-            let mut cursor = node.walk();
-            for clause in node.children_by_field_name("alternative", &mut cursor) {
-                if let Some(condition) = clause.child_by_field_name("condition") {
-                    self.invalidate_on_write(condition, locals, depth + 1)?;
-                }
-                found_else |= clause.kind() == "else_clause";
-                let arm = clause
-                    .child_by_field_name("consequence")
-                    .or_else(|| clause.child_by_field_name("body"));
-                self.arm(arm, locals, value, depth, &mut continued, &mut sources)?;
-            }
-            if !found_else {
-                self.arm(None, locals, value, depth, &mut continued, &mut sources)?;
-            }
-        } else {
-            let alternative = alternative.and_then(|arm| {
-                if arm.kind() == "else_clause" {
-                    let mut cursor = arm.walk();
-                    children(arm, &mut cursor).next()
-                } else {
-                    Some(arm)
-                }
-            });
+        if literal != Some(false) {
             self.arm(
-                alternative,
+                consequence,
                 locals,
                 value,
                 depth,
                 &mut continued,
                 &mut sources,
             )?;
+        }
+        if literal != Some(true) {
+            if self.family == Family::Python && !python_expression {
+                let mut has_fallthrough = true;
+                let mut cursor = node.walk();
+                for clause in node.children_by_field_name("alternative", &mut cursor) {
+                    let matches = if let Some(condition) = clause.child_by_field_name("condition") {
+                        self.invalidate_on_write(condition, locals, depth + 1)?;
+                        self.literal_condition(condition)
+                    } else {
+                        Some(true)
+                    };
+                    if matches != Some(false) {
+                        let arm = clause
+                            .child_by_field_name("consequence")
+                            .or_else(|| clause.child_by_field_name("body"));
+                        self.arm(arm, locals, value, depth, &mut continued, &mut sources)?;
+                    }
+                    if matches == Some(true) {
+                        has_fallthrough = false;
+                        break;
+                    }
+                }
+                if has_fallthrough {
+                    self.arm(None, locals, value, depth, &mut continued, &mut sources)?;
+                }
+            } else {
+                let alternative = alternative.and_then(|arm| {
+                    if arm.kind() == "else_clause" {
+                        let mut cursor = arm.walk();
+                        children(arm, &mut cursor).next()
+                    } else {
+                        Some(arm)
+                    }
+                });
+                self.arm(
+                    alternative,
+                    locals,
+                    value,
+                    depth,
+                    &mut continued,
+                    &mut sources,
+                )?;
+            }
         }
         let falls_through = continued.is_some();
         if let Some(continued) = continued {
@@ -956,11 +1069,7 @@ impl<'a> Analyzer<'a> {
             None => true,
         };
         if falls_through {
-            if let Some(continued) = continued {
-                continued.join(arm)?;
-            } else {
-                *continued = Some(arm);
-            }
+            join_path(continued, arm)?;
         }
         Ok(())
     }
