@@ -1,0 +1,76 @@
+mode	target	query
+default	memory.recall	Recall project decisions and constraints before modifying the code.
+default	memory.list	Show me all the memories that have been adopted so far.
+default	memory.explain	Check which assistants contributed to memory 42.
+default	memory.store	Create a new project memory proposal.
+default	memory.update	Revise the memory body while keeping the original category and expiration date intact.
+default	knowledge.build	Build a domain knowledge graph from the documentation.
+default	knowledge.inspect	Inspect the provenance and review history of domain relationships.
+default	knowledge.recall	Produce a context bundle per task, including domain paths and coverage gaps.
+default	handoff.prepare	Prepare the work item handoff and freeze the context.
+default	handoff.list	Enumerate the work item handoffs.
+default	handoff.accept	Accept a work item handoff and obtain the lease.
+default	handoff.context	Read one section of the handoff snapshot by cursor.
+default	handoff.reject	Decline the work item that's up for takeover
+default	handoff.renew	Extend the handover lease currently held
+default	session_handoff.create	Produce a session handover summary and log any outstanding to-dos
+default	session_handoff.get	Retrieve a session handover using the idempotency key
+default	session_handoff.cancel	Abort a session handover
+default	session_handoff.pull	Pull the handover envelope from the remote
+default	session_handoff.import	Import the portable handoff envelope.
+default	session.convert	Convert the native session JSONL format.
+default	checkpoint.list	Show the most recent checkpoints.
+default	checkpoint.for_commit	Look up a checkpoint by its commit hash.
+default	checkpoint.record	Log a checkpoint that is pending review.
+default	checkpoint.export	Export the confirmed checkpoint evidence bundle.
+code	code.context	Locate the relevant files and signatures, then return the handle.
+code	code.search	Search through the source code for matching snippets.
+code	code.explain	Explain the callers and callees of this function.
+code	code.impact	Assess the impact scope of modifying a given function.
+code	code.diff	Compare the semantic differences between two branches.
+code	code.symbols	Export only the symbol records.
+code	code.health	Inspect the code index coverage and unresolved calls.
+code	code.history	Examine the historical evolution of the function.
+default	-	Locate the code definition.
+default	-	Purge all stored memories.
+code	-	Launch the browser to download the attachment.
+default	graph.traverse	Starting from a node in the cross-domain graph, explore associations within two hops.
+default	graph.anchored	Trace back from the symbol to locate the anchored decision in the cross-domain graph.
+default	graph.backfill	Refill the cross-domain graph using the existing evidence.
+default	memory.search	用关键词检索已批准的记忆条目
+default	memory.verify	校验证据哈希值并确认存储完整性
+default	memory.supersede	将当前活跃记忆替换为一种新的类型
+default	knowledge.query	查找处于待处理状态的领域节点
+default	knowledge.expand	从某个领域节点展开其带类型的关联关系
+default	handoff.get	获取工作项交接状态及版本号
+default	handoff.cancel	在expected_version=3的情况下取消WorkItem交接
+default	handoff.refresh	刷新不可变的work item pack
+default	handoff.complete	记录结果并关闭该work item handoff
+default	handoff.recover	恢复已过期的lease
+default	session_handoff.list	列出所有session handoffs
+default	session_handoff.accept	用successor session id接受session handoff
+default	session_handoff.consume	把当前会话的交接标记为已消费
+default	session_handoff.export	将可移植交接导出到 git refs 中
+default	session_handoff.resume	在工作区存在漂移的情况下恢复交接
+default	session.continue	在新的 worktree 里继续内联会话
+default	checkpoint.show	展示单个检查点图
+default	checkpoint.for_pr	哪些检查点关联到了 PR 77
+default	checkpoint.correlate	把 git 提交记录和已导入的会话关联起来
+code	code.read	通过句柄读取下一批源文件字节
+code	code.def	定位这个符号的定义位置
+code	code.neighbors	展开传入方向的导入邻居节点
+code	code.commit	对某个提交的第一父级做语义差异比较
+code	code.snapshot	将完整图导出为 ndjson 格式
+code	code.edges	导出已过滤的关系边
+code	code.capabilities	目前支持哪些编程语言
+default	-	打开 code.def
+default	-	执行代码搜索
+default	-	批准待处理的内存
+default	-	帮我去买些杂货
+default	-	把id=42的记录更新到expected_version=3
+code	-	帮我查一下当前天气情况
+code	-	执行tool.search搜索
+code	-	调用unknown.tool
+code	-	发一封邮件出去
+default	checkpoint.for_symbol	哪些检查点修改过这个符号？
+default	memory.anchored	查看绑定到该路径的已批准记忆有哪些？

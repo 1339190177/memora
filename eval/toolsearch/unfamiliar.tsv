@@ -1,0 +1,35 @@
+mode	target	query
+default	memory.recall	Review project conventions before modifying the interface
+default	memory.update	Revise existing memory content while keeping the category unchanged
+default	knowledge.expand	Enumerate direct relationships between domain concepts
+default	handoff.get	Inspect version number of the handover ticket without claiming it
+default	handoff.recover	Release expired work-item lease so another party can re-claim it
+default	session_handoff.resume	Resume the transferred session and verify working directory for discrepancies
+default	session_handoff.export	Export to Git after taking over session handoff
+default	checkpoint.record	Record checkpoint for the newly created PR
+default	session.continue	Switch to a different worktree and resume this session
+code	code.neighbors	Query inbound CALLS relationships for a given symbol
+code	code.impact	Identify all impact sites affected by modifying this class
+code	code.read	Continue reading the next code segment using the handle from the previous response
+default	-	Merge the pull request on GitHub
+default	-	Push latest code to production environment
+default	-	Locate the function definition
+code	-	Create a new git branch
+code	-	Check tomorrow's schedule
+default	memory.explain	查询已批准记忆的编写者
+default	memory.verify	校验已存储证据的哈希是否仍然有效
+default	knowledge.query	检索领域图谱中未经审核的概念
+default	knowledge.inspect	展示领域关系的审核轨迹
+default	handoff.renew	续延已接受工作项的租约期限
+default	session_handoff.get	按密钥读取单条可移植会话传输记录
+default	checkpoint.for_pr	定位已合并GitHub Pull Request的检查点
+default	checkpoint.for_commit	将Git提交哈希映射至对应检查点
+code	code.history	追溯某方法实现的演变历程
+code	code.diff	比对两个Git标签间的变更内容
+code	code.health	展示未解析引用及索引统计信息
+code	memory.recall	编辑代码前检索已批准的设计决策
+default	-	为我的分支创建新的拉取请求
+default	-	批准此检查点
+default	-	将一次提交推送至远端
+code	-	将工作项发送至Slack
+code	-	重命名源代码中的符号
