@@ -6,6 +6,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node};
 
 pub mod c;
+mod clojure;
 pub mod cobol;
 pub mod cpp;
 pub(crate) mod csharp;
@@ -18,6 +19,7 @@ mod lua;
 mod php;
 pub mod proto;
 pub(crate) mod qualified;
+mod r;
 mod ruby;
 mod scala;
 pub mod semantic;
@@ -52,6 +54,9 @@ pub enum Family {
     Scala,
     Dart,
     Zig,
+    Clojure,
+    ClojureScript,
+    R,
 }
 
 impl Family {
@@ -82,6 +87,9 @@ impl Family {
             "scala" | "sc" => Self::Scala,
             "dart" => Self::Dart,
             "zig" => Self::Zig,
+            "clj" | "cljc" => Self::Clojure,
+            "cljs" => Self::ClojureScript,
+            "r" => Self::R,
             _ => return None,
         })
     }
@@ -127,6 +135,9 @@ impl Family {
             Self::Scala => 19,
             Self::Dart => 20,
             Self::Zig => 21,
+            Self::Clojure => 22,
+            Self::ClojureScript => 23,
+            Self::R => 24,
         }
     }
 
@@ -171,6 +182,8 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Scala => tree_sitter_scala::LANGUAGE.into(),
         Family::Dart => tree_sitter_dart::LANGUAGE.into(),
         Family::Zig => tree_sitter_zig::LANGUAGE.into(),
+        Family::Clojure | Family::ClojureScript => tree_sitter_clojure::LANGUAGE.into(),
+        Family::R => tree_sitter_r::LANGUAGE.into(),
     })
 }
 
@@ -511,6 +524,8 @@ pub fn extract_new(
         Family::Scala => scala::extract(root, src, mode),
         Family::Dart => dart::extract(root, src, mode),
         Family::Zig => zig::extract(root, src, mode),
+        Family::Clojure | Family::ClojureScript => clojure::extract(family, root, src, mode),
+        Family::R => r::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

@@ -104,6 +104,9 @@ pub fn extract_with_types<Types: IntoIterator<Item = (Site, semantic::TypeRelati
             let valid = match spec.family {
                 Family::Bash | Family::Zsh => super::shell::valid_name(&def.name),
                 Family::Ruby => super::ruby::valid_name(&def.name),
+                Family::Clojure | Family::ClojureScript | Family::R => {
+                    def.name.len() <= 180 && !def.name.is_empty()
+                }
                 _ => ident_ok(&def.name),
             };
             if !valid {
