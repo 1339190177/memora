@@ -125,3 +125,12 @@ CREATE TABLE IF NOT EXISTS work_checkpoint_audit (
 );
 CREATE INDEX IF NOT EXISTS work_checkpoint_audit_checkpoint
   ON work_checkpoint_audit(project, checkpoint_id, at, id);
+
+CREATE TABLE IF NOT EXISTS work_checkpoint_publication (
+  project TEXT NOT NULL,
+  published_id TEXT NOT NULL,
+  checkpoint_id TEXT NOT NULL REFERENCES work_checkpoint(id),
+  revision TEXT NOT NULL,
+  PRIMARY KEY(project, published_id),
+  UNIQUE(checkpoint_id)
+);
