@@ -399,7 +399,7 @@ fn link_calls(
                 .filter(|family| qualified::supports(*family))
                 .map(|family| {
                     lexical
-                        .resolve(
+                        .resolve_call(
                             qualified::Scope {
                                 family,
                                 file,
@@ -409,6 +409,7 @@ fn link_calls(
                             &receiver,
                             name,
                             false,
+                            inference,
                         )
                         .map(|id| (id, "qualified_name", 0.95))
                 })
