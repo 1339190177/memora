@@ -49,7 +49,8 @@ impl From<ReviewArg> for Review {
     }
 }
 use std::{
-    path::PathBuf,
+    io::{self, BufWriter, Write},
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -219,6 +220,9 @@ enum CodeGraph {
         profile: ProfileArg,
         #[arg(long, value_enum, default_value = "ndjson")]
         format: SnapshotFormat,
+        /// Write the artifact to this file instead of stdout.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
     },
     /// Query a saved compact snapshot.
     SnapshotQuery(SnapshotQueryArgs),
@@ -230,6 +234,9 @@ enum CodeGraph {
         revision: GraphSourceArgs,
         #[arg(long, value_enum, default_value = "full")]
         profile: ProfileArg,
+        /// Write the records to this file instead of stdout.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
     },
     /// Export relation records as NDJSON.
     Edges {
@@ -243,6 +250,9 @@ enum CodeGraph {
         revision: GraphSourceArgs,
         #[arg(long, value_enum, default_value = "full")]
         profile: ProfileArg,
+        /// Write the records to this file instead of stdout.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
     },
     /// Report working-tree index coverage.
     Health,
@@ -923,9 +933,47 @@ fn write_export(
     }
     Ok(())
 }
-fn snapshot_query(args: &SnapshotQueryArgs) -> Result<()> {
-    use std::io::Write;
 
+fn write_graph_artifact<T>(
+    destination: Option<&Path>,
+    write: impl FnOnce(&mut dyn Write) -> Result<T>,
+) -> Result<T> {
+    let Some(path) = destination else {
+        let mut output = BufWriter::new(io::stdout().lock());
+        let result = write(&mut output)?;
+        output.flush()?;
+        return Ok(result);
+    };
+
+    let save = || -> Result<T> {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => ensure!(
+                metadata.is_file(),
+                "destination must be a regular file and cannot be a symbolic link"
+            ),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+            Err(err) => return Err(err.into()),
+        }
+        let directory = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut file = tempfile::Builder::new()
+            .prefix(".memora-export-")
+            .tempfile_in(directory)?;
+        let result = {
+            let mut output = BufWriter::new(file.as_file_mut());
+            let result = write(&mut output)?;
+            output.flush()?;
+            result
+        };
+        file.persist(path)?;
+        Ok(result)
+    };
+    save().with_context(|| format!("write --output {}", path.display()))
+}
+
+fn snapshot_query(args: &SnapshotQueryArgs) -> Result<()> {
     let file = std::fs::File::open(&args.input)
         .with_context(|| format!("open compact snapshot {}", args.input.display()))?;
     let query = memora::code::CompactSnapshotQuery {
@@ -1194,34 +1242,34 @@ fn main() -> Result<()> {
                         revision,
                         profile,
                         format,
+                        output,
                     } => {
                         let profile = profile.into();
                         let index =
                             index.with_revision_path_rules(revision.rules(service.project())?);
                         let head = revision.head.as_deref();
-                        match format {
-                            SnapshotFormat::Ndjson => {
-                                let snapshot = match head {
-                                    Some(head) => {
-                                        index.snapshot_revision_ndjson_profile(head, profile)?
-                                    }
-                                    None => index.snapshot_ndjson_profile(profile)?,
-                                };
-                                print!("{snapshot}");
-                            }
-                            SnapshotFormat::CompactNdjson | SnapshotFormat::Scip => {
-                                use std::io::Write;
-                                let mut output = std::io::BufWriter::new(std::io::stdout().lock());
-                                if matches!(format, SnapshotFormat::Scip) {
-                                    let report =
-                                        index.write_scip_snapshot(head, profile, &mut output)?;
-                                    output.flush()?;
-                                    eprintln!("{report}");
-                                } else {
-                                    index.write_compact_snapshot(head, profile, &mut output)?;
-                                    output.flush()?;
+                        let report =
+                            write_graph_artifact(output.as_deref(), |writer| match format {
+                                SnapshotFormat::Ndjson => {
+                                    let snapshot = match head {
+                                        Some(head) => {
+                                            index.snapshot_revision_ndjson_profile(head, profile)?
+                                        }
+                                        None => index.snapshot_ndjson_profile(profile)?,
+                                    };
+                                    writer.write_all(snapshot.as_bytes())?;
+                                    Ok(None)
                                 }
-                            }
+                                SnapshotFormat::CompactNdjson => {
+                                    index.write_compact_snapshot(head, profile, writer)?;
+                                    Ok(None)
+                                }
+                                SnapshotFormat::Scip => {
+                                    Ok(Some(index.write_scip_snapshot(head, profile, writer)?))
+                                }
+                            })?;
+                        if let Some(report) = report {
+                            eprintln!("{report}");
                         }
                         Ok(())
                     }
@@ -1229,6 +1277,7 @@ fn main() -> Result<()> {
                         file,
                         revision,
                         profile,
+                        output,
                     } => {
                         let profile = profile.into();
                         let index =
@@ -1241,8 +1290,9 @@ fn main() -> Result<()> {
                             )?,
                             None => index.symbols_ndjson_profile(file.as_deref(), profile)?,
                         };
-                        print!("{symbols}");
-                        Ok(())
+                        write_graph_artifact(output.as_deref(), |writer| {
+                            Ok(writer.write_all(symbols.as_bytes())?)
+                        })
                     }
                     CodeGraph::Edges {
                         from,
@@ -1250,6 +1300,7 @@ fn main() -> Result<()> {
                         relation,
                         revision,
                         profile,
+                        output,
                     } => {
                         let profile = profile.into();
                         let index =
@@ -1269,8 +1320,9 @@ fn main() -> Result<()> {
                                 profile,
                             )?,
                         };
-                        print!("{edges}");
-                        Ok(())
+                        write_graph_artifact(output.as_deref(), |writer| {
+                            Ok(writer.write_all(edges.as_bytes())?)
+                        })
                     }
                     CodeGraph::Health => output(service.code_health()?),
                     CodeGraph::Capabilities => output(service.code_capabilities()),
