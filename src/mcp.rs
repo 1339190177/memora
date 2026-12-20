@@ -350,6 +350,13 @@ struct DistillList {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = guidance::optional_inputs)]
+struct LifecycleQuery {
+    /// Show one confirmed memory by id.
+    id: Option<i64>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CheckpointCorrelate {
     range: Option<String>,
     limit: Option<usize>,
@@ -1409,6 +1416,20 @@ impl Server {
         self.call(|db| db.verify_redacted("mcp", now()))
     }
     #[tool(
+        name = "memory.lifecycle",
+        description = "Show confirmed-memory lifecycle health from vitality, code-locus drift, and conflict signals. Does not delete records."
+    )]
+    fn lifecycle(&self, Parameters(p): Parameters<LifecycleQuery>) -> Reply {
+        self.call(|db| db.lifecycle_status(p.id, now()))
+    }
+    #[tool(
+        name = "memory.lifecycle_sweep",
+        description = "Queue drifted or critically stale confirmed memories for review. Repeated sweeps reuse pending items and never delete confirmed records."
+    )]
+    fn lifecycle_sweep(&self) -> Reply {
+        self.call(|db| db.lifecycle_sweep("mcp", now()))
+    }
+    #[tool(
         name = "memory.explain",
         description = "Show current memory and contributing agent labels without paths or transcripts."
     )]
@@ -2336,6 +2357,7 @@ impl ToolGroup {
                 "memory.update",
                 "memory.supersede",
                 "memory.verify",
+                "memory.lifecycle",
             ],
             Self::Session => &[
                 "session_handoff.list",

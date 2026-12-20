@@ -37,6 +37,29 @@ pub fn record(
     Ok(())
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct VitalityStats {
+    pub serve_count: i64,
+    pub last_served_at: Option<i64>,
+    pub first_served_at: Option<i64>,
+}
+
+pub fn stats(db: &Connection, memory_id: i64) -> Result<VitalityStats> {
+    db.query_row(
+        "SELECT count(*), max(served_at), min(served_at)
+         FROM memory_vitality WHERE memory_id=?",
+        [memory_id],
+        |r| {
+            Ok(VitalityStats {
+                serve_count: r.get(0)?,
+                last_served_at: r.get(1)?,
+                first_served_at: r.get(2)?,
+            })
+        },
+    )
+    .map_err(Into::into)
+}
+
 pub fn list(db: &Connection, memory_id: i64) -> Result<Vec<VitalityReceipt>> {
     let mut stmt = db.prepare(
         "SELECT id,memory_id,surface,head_commit,task_sha256,served_at

@@ -29,6 +29,12 @@ pub(super) fn task(name: &str) -> &'static str {
             "Which project conventions apply before a refactor? 重构前应遵循哪些项目规约？"
         }
         "memory.verify" => "Check for tampered evidence. 检查记忆证据是否遭到篡改。",
+        "memory.lifecycle" => {
+            "Which confirmed memories are stale or drifted? 哪些已确认记忆已经过期或位点漂移？"
+        }
+        "memory.lifecycle_sweep" => {
+            "Queue drifted memories for review without deleting them. 把漂移记忆送入复查队列且不删除。"
+        }
         "memory.explain" => "Who contributed to this memory? 哪些助手参与了这条记忆？",
         "memory.store" => "Propose a new team preference. 提议记住团队偏好。",
         "memory.update" => {

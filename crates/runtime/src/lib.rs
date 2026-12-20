@@ -52,6 +52,7 @@ mod graph;
 mod handoff_ops;
 mod history;
 mod hook;
+mod lifecycle;
 mod verify;
 mod work_ops;
 
@@ -74,6 +75,7 @@ pub use graph::{
 pub use handoff_ops::{ResumeContextPack, ResumePack, TransferReport};
 pub use history::{EnrichedHistory, LinkedCheckpoint, LinkedDecision, LinkedSession};
 pub use hook::{HookOutput, read_stdin as read_hook_stdin};
+pub use lifecycle::{LifecycleStatus, LifecycleSweepReport};
 pub use verify::{IntegrityReport, MemoryVerdict, VerifyReport, VerifyState};
 
 /// Unified host entry for a project-bound memory store and context engine.
@@ -130,6 +132,7 @@ impl MemoraService {
     }
 
     pub fn context(&self, request: &ContextRequest, now: i64) -> Result<Context> {
+        lifecycle::refresh(&self.store, now)?;
         let mut context = self.engine().recall(request, now)?;
         self.attach_recall_metadata(&mut context, request, "memory.recall", now)?;
         Ok(context)
@@ -187,6 +190,21 @@ impl MemoraService {
 
     pub fn distill_candidates(&self, id: Option<i64>, now: i64) -> Result<Vec<DistillCandidate>> {
         distill::list(&self.store, id, now)
+    }
+
+    pub fn lifecycle_status(&self, id: Option<i64>, now: i64) -> Result<LifecycleStatus> {
+        lifecycle::status(&self.store, id, now)
+    }
+
+    pub fn lifecycle_sweep(&self, actor: &str, now: i64) -> Result<LifecycleSweepReport> {
+        lifecycle::sweep(&self.store, actor, now)
+    }
+
+    pub fn lifecycle_reviews(
+        &self,
+        pending_only: bool,
+    ) -> Result<Vec<memora_memory::LifecycleReview>> {
+        self.store.lifecycle_reviews(pending_only)
     }
 
     pub fn graph_sync(&self, now: i64) -> Result<SyncReport> {
@@ -259,6 +277,7 @@ impl MemoraService {
     }
 
     pub fn context_pack(&self, request: &PackRequest, now: i64) -> Result<ContextPack> {
+        lifecycle::refresh(&self.store, now)?;
         let mut pack = self.engine().context_pack(request, now)?;
         self.attach_pack_drift(&mut pack, now)?;
         rebudget_pack(&mut pack)?;
@@ -317,7 +336,9 @@ impl MemoraService {
         let mut filled = locus.clone();
         drift::populate_locus(self, &mut filled)?;
         self.store.bind_locus(memory_id, &filled)?;
-        let _ = self.graph_sync(memora_storage::unix_now());
+        let now = memora_storage::unix_now();
+        let _ = self.graph_sync(now);
+        let _ = lifecycle::refresh(&self.store, now);
         Ok(())
     }
 

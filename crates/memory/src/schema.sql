@@ -20,13 +20,18 @@ CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(body);
 CREATE TABLE IF NOT EXISTS support(
  summary INTEGER REFERENCES memory, observation INTEGER REFERENCES memory,
  PRIMARY KEY(summary, observation));
-CREATE VIEW IF NOT EXISTS supported_memory AS
+DROP VIEW IF EXISTS supported_memory;
+CREATE VIEW supported_memory AS
  SELECT m.*,
  (SELECT count(*) FROM evidence e WHERE e.memory_id=m.id AND e.live)
  + (SELECT count(*) FROM support s WHERE s.summary=m.id) AS sources,
- EXISTS (SELECT 1 FROM support s JOIN memory orig ON orig.id=s.observation
+ (EXISTS (SELECT 1 FROM support s JOIN memory orig ON orig.id=s.observation
          WHERE s.summary=m.id AND (orig.state NOT IN ('active','pending')
-           OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id=orig.id AND e.live))) AS missing_support
+           OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id=orig.id AND e.live)))
+  OR (EXISTS (SELECT 1 FROM evidence d WHERE d.memory_id=m.id AND d.agent='distill' AND d.role='pattern' AND d.live)
+      AND EXISTS (SELECT 1 FROM support s JOIN memory orig ON orig.id=s.observation
+         WHERE s.summary=m.id AND (orig.state != 'active'
+           OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id=orig.id AND e.live))))) AS missing_support
  FROM memory m;
 CREATE TABLE IF NOT EXISTS model_cache(
  project TEXT NOT NULL, digest TEXT NOT NULL, response TEXT NOT NULL,
@@ -85,3 +90,27 @@ CREATE TABLE IF NOT EXISTS memory_vitality(
  task_sha256 TEXT NOT NULL,
  served_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS memory_vitality_memory ON memory_vitality(memory_id, served_at);
+CREATE TABLE IF NOT EXISTS memory_lifecycle(
+ memory_id INTEGER PRIMARY KEY REFERENCES memory,
+ health TEXT NOT NULL,
+ vitality TEXT NOT NULL,
+ drift TEXT NOT NULL DEFAULT 'current',
+ conflict INTEGER NOT NULL DEFAULT 0,
+ serve_count INTEGER NOT NULL DEFAULT 0,
+ last_served_at INTEGER,
+ demotion INTEGER NOT NULL DEFAULT 0,
+ reasons TEXT NOT NULL DEFAULT '[]',
+ evidence TEXT NOT NULL DEFAULT '{}',
+ updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS memory_lifecycle_review(
+ id INTEGER PRIMARY KEY,
+ memory_id INTEGER NOT NULL REFERENCES memory,
+ fingerprint TEXT NOT NULL,
+ reason TEXT NOT NULL,
+ evidence TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'pending',
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL,
+ UNIQUE(memory_id, fingerprint));
+CREATE INDEX IF NOT EXISTS memory_lifecycle_review_state
+ ON memory_lifecycle_review(state, memory_id);
