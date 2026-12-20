@@ -6,19 +6,22 @@ use crate::{
     imports::Import,
     parse::{ExtractMode, Symbol},
 };
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 use tree_sitter::Node;
 
 pub(super) fn extract(root: Node<'_>, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
-    let signatures = if mode.deep() {
-        signatures(root, src)
-    } else {
-        HashMap::new()
-    };
-    walk::extract_with_types(
+    let signatures = signatures(root, src);
+    let declarations = RefCell::new(Vec::new());
+    let (symbols, imports) = walk::extract_with_types(
         &walk::Spec {
             family: Family::Haskell,
-            definition,
+            definition: |node, src| {
+                let def = definition(node, src)?;
+                if apostrophe_ident_ok(&def.name) {
+                    declarations.borrow_mut().push(node);
+                }
+                Some(def)
+            },
             owner: |_: Node, _: &str, _: &str| None,
             call,
             imports,
@@ -27,7 +30,89 @@ pub(super) fn extract(root: Node<'_>, src: &str, mode: ExtractMode) -> (Vec<Symb
         src,
         mode,
         |node, src| type_uses(node, src, &signatures),
+    );
+    (
+        combine_equations(declarations.into_inner(), symbols, src, &signatures),
+        imports,
     )
+}
+
+fn combine_equations(
+    mut declarations: Vec<Node<'_>>,
+    symbols: Vec<Symbol>,
+    src: &str,
+    signatures: &Signatures<'_>,
+) -> Vec<Symbol> {
+    // The walker sorts by line and preserves visit order for same-line symbols.
+    // Keep the node association before ordering equations by byte offset.
+    declarations.sort_by_key(|node| line(*node));
+    if declarations.len() != symbols.len()
+        || declarations.iter().zip(&symbols).any(|(node, symbol)| {
+            line(*node) != symbol.start || field(*node, "name", src) != Some(symbol.name.as_str())
+        })
+    {
+        return symbols;
+    }
+    let mut definitions = declarations.into_iter().zip(symbols).collect::<Vec<_>>();
+    definitions.sort_by_key(|(node, _)| node.start_byte());
+    let mut combined = Vec::<Symbol>::with_capacity(definitions.len());
+    let mut previous = None;
+    for (node, mut symbol) in definitions {
+        let arity = equation_arity(node);
+        if let Some((last, last_arity)) = previous
+            && let Some(declaration) = combined.last_mut()
+            && declaration.name == symbol.name
+            && arity == Some(last_arity)
+            && next_declaration(last) == Some(node)
+        {
+            declaration.end = symbol.end;
+            declaration.chunks.append(&mut symbol.chunks);
+            declaration.calls.append(&mut symbol.calls);
+            declaration.async_calls.append(&mut symbol.async_calls);
+            declaration.data_flows.append(&mut symbol.data_flows);
+            declaration.types.append(&mut symbol.types);
+            declaration.param_types.append(&mut symbol.param_types);
+            declaration.return_types.append(&mut symbol.return_types);
+            declaration.tests.append(&mut symbol.tests);
+            declaration.is_test |= symbol.is_test;
+            declaration.behavior.push_str(&symbol.behavior);
+            declaration.similarity_sketch = None;
+            let mut hash = blake3::Hasher::new();
+            hash.update(declaration.body_hash.as_bytes());
+            hash.update(symbol.body_hash.as_bytes());
+            declaration.body_hash = hash.finalize().to_hex().to_string();
+            if let Some(Some(ty)) = signatures.get(declaration.name.as_str()) {
+                declaration.signature =
+                    format!("{} :: {}", declaration.name, super::declaration(*ty, src),);
+            }
+        } else {
+            combined.push(symbol);
+        }
+        previous = arity.map(|arity| (node, arity));
+    }
+    combined
+}
+
+fn equation_arity(node: Node<'_>) -> Option<usize> {
+    if node.kind() != "function" || node.parent()?.kind() != "declarations" {
+        return None;
+    }
+    let patterns = node.child_by_field_name("patterns")?;
+    let mut cursor = patterns.walk();
+    Some(
+        patterns
+            .named_children(&mut cursor)
+            .filter(|node| !node.is_extra())
+            .count(),
+    )
+}
+
+fn next_declaration(node: Node<'_>) -> Option<Node<'_>> {
+    let mut next = node.next_named_sibling()?;
+    while matches!(next.kind(), "comment" | "haddock") {
+        next = next.next_named_sibling()?;
+    }
+    Some(next)
 }
 
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<walk::Def<'a>> {
