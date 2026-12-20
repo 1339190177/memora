@@ -357,6 +357,10 @@ enum Command {
     Mcp {
         #[arg(long, default_value = "mcp")]
         agent: String,
+        /// Allow tool.search to invoke one read without a separate client approval.
+        /// Repeat for memory.list or, with --code, code.def, code.explain, code.neighbors, code.impact.
+        #[arg(long, value_name = "NAME")]
+        allow_tool_call: Vec<String>,
         /// Provider-native session ID used to bind implicit handoff SessionRefs.
         #[arg(long)]
         session: Option<String>,
@@ -1262,7 +1266,8 @@ fn main() -> Result<()> {
             agent,
             session,
             code,
-        } => mcp::serve_with_code_and_session(service.into(), agent, code, session),
+            allow_tool_call,
+        } => mcp::serve_with_tool_grants(service, agent, code, session, allow_tool_call),
         Command::Knowledge { command } => match command {
             KnowledgeCmd::Discover {
                 scope,
