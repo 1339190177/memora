@@ -39,8 +39,11 @@ fn system_launcher(path: &std::ffi::OsStr) -> bool {
 #[cfg(target_os = "macos")]
 fn apple_git() -> Option<&'static Path> {
     use std::{env, process::Command, sync::OnceLock};
-    static RESOLVED: OnceLock<Option<PathBuf>> = OnceLock::new();
-    if ["DEVELOPER_DIR", "TOOLCHAINS", "SDKROOT", "GIT_EXEC_PATH"]
+    // Some launchers (including system Python) export SDKROOT. Let
+    // xcrun resolve in that environment, and only reuse it for the same SDK.
+    static RESOLVED: OnceLock<Option<(Option<std::ffi::OsString>, PathBuf)>> = OnceLock::new();
+    let sdk = env::var_os("SDKROOT");
+    if ["DEVELOPER_DIR", "TOOLCHAINS", "GIT_EXEC_PATH"]
         .iter()
         .any(|key| env::var_os(key).is_some())
         || !system_launcher(&env::var_os("PATH")?)
@@ -55,10 +58,12 @@ fn apple_git() -> Option<&'static Path> {
                 .output()
                 .ok()?;
             let path = PathBuf::from(std::str::from_utf8(&out.stdout).ok()?.trim_end());
-            (out.status.success() && path.is_absolute() && path.ends_with("git")).then_some(path)
+            (out.status.success() && path.is_absolute() && path.ends_with("git"))
+                .then(|| (sdk.clone(), path))
         })
-        .as_deref()
-        .filter(|p| p.is_file())
+        .as_ref()
+        .filter(|(selected, path)| selected == &sdk && path.is_file())
+        .map(|(_, path)| path.as_path())
 }
 
 pub(crate) struct Visibility {

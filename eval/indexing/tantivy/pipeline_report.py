@@ -138,6 +138,10 @@ def report(folder):
                 delta = [median(b)-median(a) for a, b in zip(*groups)]
                 print(engine, *(stats(sum(group, [])) for group in groups),
                       "faster", sum(d < 0 for d in delta), "delta", round(median(delta)/1000, 2))
+                for variant, group in zip(("before", "after"), groups):
+                    print(variant, engine, "under 10ms", sum(v < 10000 for times in group for v in times),
+                          "of", sum(map(len, group)), "case medians",
+                          sum(median(times) < 10000 for times in group), "of", len(group))
     with (folder / "stages.tsv").open() as f:
         traces = list(csv.DictReader(f, delimiter="\t"))
     for variant in ("before", "after"):
