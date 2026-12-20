@@ -92,6 +92,7 @@ enum SnapshotFormat {
     Ndjson,
     #[value(name = "compact-ndjson")]
     CompactNdjson,
+    Scip,
 }
 
 #[derive(Parser)]
@@ -1132,22 +1133,31 @@ fn main() -> Result<()> {
                         let profile = profile.into();
                         let index =
                             index.with_revision_path_rules(revision.rules(service.project())?);
-                        if matches!(format, SnapshotFormat::CompactNdjson) {
-                            use std::io::Write;
-                            let mut output = std::io::BufWriter::new(std::io::stdout().lock());
-                            index.write_compact_snapshot(
-                                revision.head.as_deref(),
-                                profile,
-                                &mut output,
-                            )?;
-                            output.flush()?;
-                            return Ok(());
+                        let head = revision.head.as_deref();
+                        match format {
+                            SnapshotFormat::Ndjson => {
+                                let snapshot = match head {
+                                    Some(head) => {
+                                        index.snapshot_revision_ndjson_profile(head, profile)?
+                                    }
+                                    None => index.snapshot_ndjson_profile(profile)?,
+                                };
+                                print!("{snapshot}");
+                            }
+                            SnapshotFormat::CompactNdjson | SnapshotFormat::Scip => {
+                                use std::io::Write;
+                                let mut output = std::io::BufWriter::new(std::io::stdout().lock());
+                                if matches!(format, SnapshotFormat::Scip) {
+                                    let report =
+                                        index.write_scip_snapshot(head, profile, &mut output)?;
+                                    output.flush()?;
+                                    eprintln!("{report}");
+                                } else {
+                                    index.write_compact_snapshot(head, profile, &mut output)?;
+                                    output.flush()?;
+                                }
+                            }
                         }
-                        let snapshot = match revision.head.as_deref() {
-                            Some(head) => index.snapshot_revision_ndjson_profile(head, profile)?,
-                            None => index.snapshot_ndjson_profile(profile)?,
-                        };
-                        print!("{snapshot}");
                         Ok(())
                     }
                     CodeGraph::Symbols {

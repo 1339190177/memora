@@ -17,6 +17,7 @@ mod imports;
 mod lang;
 mod modules;
 mod navigation;
+mod scip;
 pub use navigation::{Navigation, NavigationOptions, NavigationSession, SourceSlice};
 mod parse;
 mod postings;
