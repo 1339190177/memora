@@ -1,5 +1,5 @@
 use anyhow::Result;
-use memora_code::{CodeIndex, IndexProfile};
+use memora_code::{CodeIndex, CompactSnapshotQuery, IndexProfile, query_compact_snapshot};
 use rusqlite::Connection;
 use serde_json::Value;
 use std::{collections::BTreeSet, fs, process::Command};
@@ -18,6 +18,24 @@ end
 function double(amount::Int)
     return add(Ledger(0), amount) * 2
 end
+
+end
+
+module Mutations
+
+mutable struct Counter
+    total::Int
+end
+
+add(counter::Counter, amount::Int) = counter.total + amount
+
+function add!(counter::Counter, amount::Int)
+    counter.total += amount
+end
+
+apply_add!(counter::Counter) = Mutations.add!(counter, 2)
+apply_unqualified(counter::Counter) = add!(counter, 3)
+shadow_add(add!, counter::Counter) = add!(counter, 2)
 
 end
 
@@ -108,6 +126,12 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
     let total = id("field", "Ledgers::Ledger::total");
     let add = id("function", "Ledgers::add(Ledger,Int)");
     let double = id("function", "Ledgers::double(Int)");
+    let mutations = id("module", "Mutations");
+    let add_mut = id("function", "Mutations::add!(Counter,Int)");
+    let add_counter = id("function", "Mutations::add(Counter,Int)");
+    let shadow_add = id("function", "Mutations::shadow_add(Any,Counter)");
+    let apply_add = id("function", "Mutations::apply_add!(Counter)");
+    let apply_unqualified = id("function", "Mutations::apply_unqualified(Counter)");
     let examples = id("module", "Examples");
     let entry = id("type", "Examples::Entry");
     let abstract_entry = id("type", "Examples::AbstractEntry");
@@ -138,6 +162,12 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
                 &total,
                 &add,
                 &double,
+                &mutations,
+                &add_mut,
+                &add_counter,
+                &shadow_add,
+                &apply_add,
+                &apply_unqualified,
                 &examples,
                 &entry,
                 &abstract_entry,
@@ -162,6 +192,10 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
                     .iter()
                     .any(|row| row["record_type"] == "symbol" && row["name"] == "quoted")
             );
+            assert!(
+                rows.iter()
+                    .any(|row| row["id"] == add_mut && row["name"] == "add!")
+            );
             let targets = |kind: &str, source: &str| {
                 rows.iter()
                     .filter(|row| row["type"] == kind && row["from_id"] == source)
@@ -172,6 +206,8 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
                 (&ledgers, &ledger),
                 (&ledger, &total),
                 (&ledgers, &add),
+                (&mutations, &add_mut),
+                (&mutations, &apply_add),
                 (&examples, &nested),
                 (&nested, &work),
                 (&examples, &choose_entry),
@@ -184,6 +220,8 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
             }
             for (relation, caller, target) in [
                 ("CALLS", &double, &add),
+                ("CALLS", &apply_add, &add_mut),
+                ("CALLS", &apply_unqualified, &add_mut),
                 ("CALLS", &use_nested, &work),
                 ("CONSTRUCTS", &double, &ledger),
                 ("CONSTRUCTS", &copy_entry, &entry),
@@ -205,6 +243,7 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
                 );
             }
             for (relation, caller) in [
+                ("CALLS", "Mutations::shadow_add(Any,Counter)"),
                 ("CALLS", "Examples::uncertain(Any)"),
                 ("CALLS", "Examples::shadowed_namespace(Any)"),
                 ("CALLS", "Examples::wrong_arity()"),
@@ -217,6 +256,36 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
                     "{profile:?} {caller}"
                 );
             }
+        }
+        for revision in [None, Some("HEAD")] {
+            let mut compact = Vec::new();
+            index.write_compact_snapshot(revision, profile, &mut compact)?;
+            let records = query_compact_snapshot(
+                compact.as_slice(),
+                CompactSnapshotQuery {
+                    symbol: Some("add!"),
+                    from: Some(&apply_add),
+                    relation: Some("CALLS"),
+                },
+            )?
+            .records;
+            let symbol = records
+                .iter()
+                .find(|row| row["record_type"] == "symbol")
+                .unwrap();
+            assert_eq!(symbol["id"], add_mut);
+            assert_eq!(symbol["qualified_name"], "Mutations::add!(Counter,Int)");
+            let targets = records
+                .iter()
+                .filter(|row| row["record_type"] == "relation")
+                .filter_map(|row| row["to_id"].as_str())
+                .collect::<BTreeSet<_>>();
+            let expected = if profile == IndexProfile::SyntaxOnly {
+                BTreeSet::new()
+            } else {
+                BTreeSet::from([add_mut.as_str()])
+            };
+            assert_eq!(targets, expected, "{profile:?} {revision:?}");
         }
     }
     Ok(())

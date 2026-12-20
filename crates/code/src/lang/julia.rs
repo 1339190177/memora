@@ -83,6 +83,11 @@ fn quoted(node: Node<'_>) -> bool {
     false
 }
 
+pub(super) fn identifier(name: &str) -> bool {
+    // A trailing ! is part of a Julia mutating function's identifier.
+    name.len() <= 180 && ident_ok(name.trim_end_matches('!'))
+}
+
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
     let (kind, name_node) = match node.kind() {
         "module_definition" => ("module", node.child_by_field_name("name")?),
@@ -97,7 +102,7 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<Def<'a>> {
         _ => return None,
     };
     let name = text(name_node, src);
-    (name_node.kind() == "identifier" && ident_ok(name) && !quoted(node)).then(|| Def {
+    (name_node.kind() == "identifier" && identifier(name) && !quoted(node)).then(|| Def {
         kind,
         name_node,
         name: name.to_owned(),
