@@ -13,6 +13,7 @@ pub(crate) mod csharp;
 mod dart;
 pub mod go;
 pub mod graphql;
+mod haskell;
 pub mod java;
 pub(crate) mod jvm;
 pub mod kotlin;
@@ -62,6 +63,7 @@ pub enum Family {
     ClojureScript,
     R,
     Objc,
+    Haskell,
 }
 
 impl Family {
@@ -96,6 +98,7 @@ impl Family {
             "cljs" => Self::ClojureScript,
             "r" => Self::R,
             "m" => Self::Objc,
+            "hs" => Self::Haskell,
             _ => return None,
         })
     }
@@ -145,6 +148,7 @@ impl Family {
             Self::ClojureScript => 23,
             Self::R => 24,
             Self::Objc => 30,
+            Self::Haskell => 28,
         }
     }
 
@@ -192,6 +196,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Clojure | Family::ClojureScript => tree_sitter_clojure::LANGUAGE.into(),
         Family::R => tree_sitter_r::LANGUAGE.into(),
         Family::Objc => tree_sitter_objc::LANGUAGE.into(),
+        Family::Haskell => tree_sitter_haskell::LANGUAGE.into(),
     })
 }
 
@@ -541,6 +546,7 @@ pub fn extract_new(
         Family::Clojure | Family::ClojureScript => clojure::extract(family, root, src, mode),
         Family::R => r::extract(root, src, mode),
         Family::Objc => objc::extract(root, src, mode),
+        Family::Haskell => haskell::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

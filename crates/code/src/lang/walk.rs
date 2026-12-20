@@ -145,6 +145,7 @@ pub fn extract_with_facts<'tree>(
         if let Some(def) = (spec.definition)(node, src) {
             let valid = match spec.family {
                 Family::Bash | Family::Zsh => super::shell::valid_name(&def.name),
+                Family::Haskell => super::haskell::identifier(&def.name),
                 Family::Ruby => super::ruby::valid_name(&def.name),
                 Family::Objc => super::objc::valid_name(&def.name),
                 Family::Clojure | Family::ClojureScript | Family::R => {

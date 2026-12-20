@@ -16,6 +16,7 @@ pub(crate) fn supports(family: Family) -> bool {
             | Family::Clojure
             | Family::ClojureScript
             | Family::R
+            | Family::Haskell
             | Family::Swift
             | Family::Scala
             | Family::Dart
@@ -172,6 +173,7 @@ impl<T: Copy> Index<T> {
             Family::Ruby | Family::Lua | Family::Clojure | Family::ClojureScript | Family::R => {
                 lookup(&in_scope(receiver, name), is_type).flatten()
             }
+            Family::Haskell if receiver.is_empty() => lookup(name, is_type).flatten(),
             Family::Swift => swift::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Scala => scala::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Zig => zig::resolve_target(
@@ -223,9 +225,12 @@ fn key(scope: Scope<'_>, is_type: bool, qualified: &str) -> Key {
     Key {
         family,
         visibility: match family {
-            Family::Lua | Family::Ruby | Family::Clojure | Family::ClojureScript | Family::R => {
-                Visibility::File(scope.file)
-            }
+            Family::Lua
+            | Family::Ruby
+            | Family::Clojure
+            | Family::ClojureScript
+            | Family::R
+            | Family::Haskell => Visibility::File(scope.file),
             Family::Swift => {
                 Visibility::SwiftTarget(swift::target_directory(scope.path).to_owned())
             }
