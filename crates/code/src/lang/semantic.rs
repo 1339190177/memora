@@ -257,7 +257,8 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Haskell
         | Family::Cue
         | Family::Ocaml
-        | Family::Perl => false,
+        | Family::Perl
+        | Family::Groovy => false,
     };
     if !interesting {
         return;

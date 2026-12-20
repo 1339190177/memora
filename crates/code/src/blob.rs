@@ -64,6 +64,7 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/cobol.rs"),
             include_str!("lang/cue.rs"),
             include_str!("lang/graphql.rs"),
+            include_str!("lang/groovy.rs"),
             include_str!("lang/proto.rs"),
             include_str!("relations.rs"),
             include_str!("similarity.rs"),
@@ -82,6 +83,7 @@ pub(crate) fn version() -> [u8; 32] {
                     || trimmed.starts_with("name = \"arborium-cobol\"")
                     || trimmed.starts_with("name = \"rscue-")
                     || trimmed.starts_with("name = \"ts-parser-perl\"")
+                    || trimmed.starts_with("name = \"dekobon-tree-sitter-groovy\"")
             })
         {
             h.update(package.as_bytes());

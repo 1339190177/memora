@@ -329,6 +329,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11c0bd7d22989969a619bae09147b992a6aa7f31dd4f9d9af6345f533744781f"
 
 [[package]]
+name = "dekobon-tree-sitter-groovy"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "040d5ddbfe523b53f354c5c86f60bbedcf7eab55fff53a51ad96bb7788be9032"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -866,6 +876,7 @@ dependencies = [
  "anyhow",
  "arborium-cobol",
  "blake3",
+ "dekobon-tree-sitter-groovy",
  "ignore",
  "libc",
  "memora-model",

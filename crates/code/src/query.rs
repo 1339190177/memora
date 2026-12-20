@@ -1252,6 +1252,7 @@ impl CodeIndex<'_> {
                 "perl".into(),
                 "julia".into(),
                 "fsharp".into(),
+                "groovy".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

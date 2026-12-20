@@ -16,6 +16,7 @@ mod dart;
 mod fsharp;
 pub mod go;
 pub mod graphql;
+mod groovy;
 mod haskell;
 pub mod java;
 pub(crate) mod julia;
@@ -77,6 +78,7 @@ pub enum Family {
     Perl,
     Julia,
     FSharp,
+    Groovy,
 }
 
 impl Family {
@@ -119,6 +121,7 @@ impl Family {
             "pl" | "pm" => Self::Perl,
             "jl" => Self::Julia,
             "fs" | "fsi" | "fsx" => Self::FSharp,
+            "groovy" => Self::Groovy,
             _ => return None,
         })
     }
@@ -176,6 +179,7 @@ impl Family {
             Self::Perl => 31,
             Self::Julia => 32,
             Self::FSharp => 33,
+            Self::Groovy => 34,
         }
     }
 
@@ -245,6 +249,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
             tree_sitter_fsharp::LANGUAGE_SIGNATURE.into()
         }
         Family::FSharp => tree_sitter_fsharp::LANGUAGE_FSHARP.into(),
+        Family::Groovy => dekobon_tree_sitter_groovy::LANGUAGE.into(),
     })
 }
 
@@ -609,6 +614,7 @@ pub fn extract_new(
         Family::Perl => perl::extract(root, src, mode),
         Family::Julia => julia::extract(root, src, mode),
         Family::FSharp => fsharp::extract(root, src, mode),
+        Family::Groovy => groovy::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

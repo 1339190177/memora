@@ -392,7 +392,9 @@ fn extract_with(
         }
         let package = match family {
             Family::Go => lang::go::package_name(tree.root_node(), src),
-            Family::Java | Family::Kotlin => lang::jvm::package_name(tree.root_node(), src),
+            Family::Java | Family::Kotlin | Family::Groovy => {
+                lang::jvm::package_name(tree.root_node(), src)
+            }
             _ => None,
         };
         return Ok(Extracted {

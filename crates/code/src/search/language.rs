@@ -33,6 +33,7 @@ impl Language {
                 "perl" => Self::Perl,
                 "julia" | "jl" => Self::Julia,
                 "fsharp" => Self::FSharp,
+                "groovy" => Self::Groovy,
                 "kotlin" => Self::Kotlin,
                 "cpp" => Self::Cpp,
                 "rust" => Self::Rust,

@@ -19,7 +19,7 @@ pub(crate) fn package_name(root: Node, src: &str) -> Option<String> {
     let name = children(package).find(|node| {
         matches!(
             node.kind(),
-            "identifier" | "scoped_identifier" | "qualified_identifier"
+            "identifier" | "scoped_identifier" | "qualified_identifier" | "qualified_name"
         )
     })?;
     dotted(text(name, src))
@@ -57,7 +57,7 @@ pub(super) fn declared_type(mut node: Node<'_>, src: &str) -> Option<String> {
                     .collect::<Vec<_>>();
                 return dotted(&names.join("."));
             }
-            "type_identifier" | "scoped_type_identifier" | "identifier" => {
+            "type_identifier" | "scoped_type_identifier" | "qualified_type" | "identifier" => {
                 return dotted(text(node, src));
             }
             _ => return None,
@@ -87,7 +87,7 @@ pub(super) fn property_definition<'a>(
     src: &'a str,
 ) -> Option<Def<'a>> {
     let name_node = match (family, node.kind()) {
-        (Family::Java, "variable_declarator")
+        (Family::Java | Family::Groovy, "variable_declarator")
             if matches!(
                 node.parent()?.kind(),
                 "field_declaration" | "constant_declaration"
