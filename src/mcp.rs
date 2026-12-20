@@ -22,6 +22,7 @@ mod examples;
 mod feedback;
 mod guidance;
 mod hybrid;
+mod reads;
 mod search;
 
 #[derive(Deserialize, JsonSchema)]
@@ -873,11 +874,11 @@ fn read_handler(name: &str) -> Option<ReadHandler> {
 }
 
 impl Server {
-    fn outcome(&self, name: &str, success: bool) {
+    fn outcome(&self, name: &str, success: bool, suggestions: &'static [&'static str]) {
         if let Some(feedback) = &self.feedback
             && let Ok(mut f) = feedback.lock()
         {
-            f.record(name, success);
+            f.record(name, success, suggestions);
         }
         if success && let Ok(mut listed) = self.listed.lock() {
             listed.used(name);
@@ -931,7 +932,10 @@ impl Server {
             }
             let args = p.arguments.ok_or("call requires an arguments object")?;
             let result = handler(self, serde_json::Value::Object(args));
-            self.outcome(&name, result.is_ok());
+            let next = result
+                .as_deref()
+                .map_or(&[][..], |text| guidance::next(&name, text));
+            self.outcome(&name, result.is_ok(), next);
             return result.map_err(|e| format!("{e}. {}", self.recovery(&name)));
         }
         if p.arguments.is_some() {
@@ -2115,7 +2119,7 @@ impl ServerHandler for Server {
             .map_err(|mut error| {
                 if name != "tool.search" {
                     if self.tool_router.get(&name).is_some() {
-                        self.outcome(&name, false);
+                        self.outcome(&name, false, &[]);
                     }
                     error.message = format!("{}. {}", error.message, self.recovery(&name)).into();
                 }
@@ -2124,8 +2128,8 @@ impl ServerHandler for Server {
         if let CallToolResponse::Complete(result) = &mut response {
             let success = !result.is_error.unwrap_or(false);
             if name != "tool.search" {
-                self.outcome(&name, success);
-                self.guide(&name, result);
+                let suggestions = self.guide(&name, result);
+                self.outcome(&name, success, suggestions);
             } else if success && let Some(target) = delegated {
                 self.guide(&target, result);
             }
@@ -2288,6 +2292,12 @@ pub struct ToolOptions {
     /// Blend BM25 with Memora embeddings on this loopback port. Sends tool metadata and search text.
     #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "PORT"))]
     pub tool_embedding_port: Option<u16>,
+    /// Compare reciprocal rank fusion with the default weighted blend.
+    #[cfg_attr(feature = "mcp-cli", arg(long))]
+    pub tool_rrf: bool,
+    /// Estimated token limit for additional task schemas (one token per four JSON bytes).
+    #[cfg_attr(feature = "mcp-cli", arg(long))]
+    pub tool_task_tokens: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2365,8 +2375,18 @@ async fn serve_async(
         compact_tools,
         tool_feedback,
         tool_embedding_port,
+        tool_rrf,
+        tool_task_tokens,
     }: ToolOptions,
 ) -> Result<()> {
+    ensure!(
+        !tool_rrf || tool_embedding_port.is_some(),
+        "--tool-rrf requires --tool-embedding-port"
+    );
+    ensure!(
+        tool_task_tokens.is_none() || task.is_some(),
+        "--tool-task-tokens requires --tool-task"
+    );
     let limit = tool_window.unwrap_or(usize::MAX);
     ensure!(
         limit >= search::PREFIX_PAGE,
@@ -2421,7 +2441,7 @@ async fn serve_async(
     let search_index = OnceLock::new();
     if let Some(port) = tool_embedding_port {
         ensure!(port != 0, "--tool-embedding-port must be nonzero");
-        search_index.get_or_init(|| search::Index::hybrid(tool_router.list_all(), port));
+        search_index.get_or_init(|| search::Index::hybrid(tool_router.list_all(), port, tool_rrf));
     }
     let mut recent = Vec::new();
     if let Some(hint) = task {
@@ -2431,15 +2451,28 @@ async fn serve_async(
             "--tool-task requires 1..256 query bytes"
         );
         let index = search_index.get_or_init(|| search::Index::new(tool_router.list_all()));
-        for name in index.preload(query).into_iter().rev() {
-            if !permanent.contains_key(name) {
-                recent.push(ListedTool {
-                    name: name.to_owned(),
-                    credit: 0,
-                    discovered: false,
-                });
+        let mut remaining = tool_task_tokens.unwrap_or(usize::MAX);
+        for name in index.preload(query) {
+            if permanent.contains_key(name) {
+                continue;
             }
+            if tool_task_tokens.is_some() {
+                let Some(tool) = tool_router.get(name) else {
+                    continue;
+                };
+                let cost = serde_json::to_vec(tool)?.len().div_ceil(4);
+                if cost > remaining {
+                    break;
+                }
+                remaining -= cost;
+            }
+            recent.push(ListedTool {
+                name: name.to_owned(),
+                credit: 0,
+                discovered: false,
+            });
         }
+        recent.reverse();
     }
     let server = Server {
         grants,

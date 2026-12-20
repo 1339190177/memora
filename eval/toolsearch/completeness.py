@@ -11,8 +11,8 @@ READS = {"list", "show", "get", "query", "inspect", "expand", "search", "explain
          "for_commit", "for_pr", "for_symbol", "recall", "context", "verify", "anchored"}
 
 
-def measure(binary, flags):
-    with Path(__file__).with_suffix(".tsv").open() as f:
+def measure(binary, flags, suite):
+    with suite.open() as f:
         for row in csv.DictReader(f, delimiter="\t"):
             query = row["query"]
             required = [] if row["required"] == "-" else row["required"].split(",")
@@ -28,9 +28,10 @@ def measure(binary, flags):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", type=Path, default=Path(__file__).with_suffix(".tsv"))
     parser.add_argument("binary")
     parser.add_argument("flags", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     writer.writerow(["split", "required", "initial_ok", "page_ok", "non_read", "initial", "page", "query"])
-    writer.writerows(measure(args.binary, args.flags))
+    writer.writerows(measure(args.binary, args.flags, args.suite))

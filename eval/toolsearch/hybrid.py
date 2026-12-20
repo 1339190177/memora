@@ -9,8 +9,10 @@ from time import perf_counter_ns
 from bench import client, lookup
 
 
-def measure(binary, mode, rows, port=None, log=None):
+def measure(binary, mode, rows, port=None, log=None, rrf=False):
     flags = ["--tool-embedding-port", str(port)] if port else []
+    if rrf:
+        flags.append("--tool-rrf")
     with client(binary, mode, flags=flags) as send:
         def run(query):
             start = perf_counter_ns()
@@ -41,6 +43,7 @@ def main():
     parser.add_argument("binary")
     parser.add_argument("port", type=int, metavar="PORT")
     parser.add_argument("--log", type=Path, help="Dedicated llama-server log to detect request activity")
+    parser.add_argument("--rrf", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("port must be in 1..65535")
@@ -54,7 +57,7 @@ def main():
     for mode in ("default", "code"):
         subset = [r for r in rows if r["mode"] == mode]
         baseline = measure(args.binary, mode, subset)
-        hybrid = measure(args.binary, mode, subset, args.port, args.log)
+        hybrid = measure(args.binary, mode, subset, args.port, args.log, args.rrf)
         for row, a, b in zip(subset, baseline, hybrid):
             out.writerow([mode, row["suite"], row["target"], row["query"], *a[:3], *b])
 
