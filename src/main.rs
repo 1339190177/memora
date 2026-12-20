@@ -303,6 +303,9 @@ enum Command {
     },
     /// Index tracked source files in the current Git working tree.
     CodeIndex {
+        /// Keep the database journal mode instead of enabling WAL (e.g. on network storage).
+        #[arg(long)]
+        keep_journal_mode: bool,
         /// Merge definition and passage FTS segments across this database.
         #[arg(long)]
         optimize: bool,
@@ -1317,7 +1320,18 @@ fn main() -> Result<()> {
             std::thread::sleep(Duration::from_secs(seconds));
         },
         Command::CodeDeps { path } => output(service.engine().code_index().dependencies(&path)?),
-        Command::CodeIndex { embed, optimize } => {
+        Command::CodeIndex {
+            embed,
+            optimize,
+            keep_journal_mode,
+        } => {
+            // Match the workbench so MCP readers can use the last committed
+            // snapshot throughout both index refresh and graph backfill.
+            if !keep_journal_mode {
+                service
+                    .connection()
+                    .pragma_update(None, "journal_mode", "WAL")?;
+            }
             let engine = service.engine();
             let index = engine.code_index();
             let mut report = if optimize {
