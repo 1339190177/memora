@@ -616,7 +616,7 @@ def run(binary, root, server=None):
                        "reject", "cancel", "refresh", "renew", "recover")}
         memory_tools = {"memory." + s for s in
                         ("list", "search", "recall", "explain", "store", "update", "supersede", "verify",
-                         "anchored")}
+                         "anchored", "lifecycle", "lifecycle_sweep")}
         checkpoint_tools = {"checkpoint." + s for s in
                             ("list", "show", "correlate", "for_commit", "for_pr", "for_symbol",
                              "record", "export")}

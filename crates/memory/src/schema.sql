@@ -85,3 +85,27 @@ CREATE TABLE IF NOT EXISTS memory_vitality(
  task_sha256 TEXT NOT NULL,
  served_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS memory_vitality_memory ON memory_vitality(memory_id, served_at);
+CREATE TABLE IF NOT EXISTS memory_lifecycle(
+ memory_id INTEGER PRIMARY KEY REFERENCES memory,
+ health TEXT NOT NULL,
+ vitality TEXT NOT NULL,
+ drift TEXT NOT NULL DEFAULT 'current',
+ conflict INTEGER NOT NULL DEFAULT 0,
+ serve_count INTEGER NOT NULL DEFAULT 0,
+ last_served_at INTEGER,
+ demotion INTEGER NOT NULL DEFAULT 0,
+ reasons TEXT NOT NULL DEFAULT '[]',
+ evidence TEXT NOT NULL DEFAULT '{}',
+ updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS memory_lifecycle_review(
+ id INTEGER PRIMARY KEY,
+ memory_id INTEGER NOT NULL REFERENCES memory,
+ fingerprint TEXT NOT NULL,
+ reason TEXT NOT NULL,
+ evidence TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'pending',
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL,
+ UNIQUE(memory_id, fingerprint));
+CREATE INDEX IF NOT EXISTS memory_lifecycle_review_state
+ ON memory_lifecycle_review(state, memory_id);

@@ -1,0 +1,212 @@
+//! Closed-loop lifecycle sweep over confirmed memories.
+//!
+//! Combines vitality receipts, code-locus drift, and conflict signals. Drifted
+//! or critically stale records enter a review queue. Confirmed memories stay
+//! stored and recall only demotes them.
+use crate::drift::detect_locus_at;
+use anyhow::Result;
+use memora_memory::lifecycle::{self, HealthInput, LifecycleReview, LifecycleSnapshot};
+use memora_memory::store::SCOPED;
+use memora_memory::{CodeLocus, MemoryStore};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LifecycleStatus {
+    pub memories: Vec<LifecycleSnapshot>,
+    pub reviews: Vec<LifecycleReview>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LifecycleSweepReport {
+    pub scanned: usize,
+    pub queued: usize,
+    pub reused: usize,
+    pub cleared: usize,
+    pub reviews: Vec<LifecycleReview>,
+    pub memories: Vec<LifecycleSnapshot>,
+}
+
+pub fn refresh(store: &MemoryStore, now: i64) -> Result<Vec<LifecycleSnapshot>> {
+    let mut out = Vec::new();
+    for input in confirmed_inputs(store, now)? {
+        let snapshot = lifecycle::evaluate(store.connection(), &input, now)?;
+        lifecycle::store_snapshot(store.connection(), &snapshot)?;
+        out.push(snapshot);
+    }
+    Ok(out)
+}
+
+pub fn status(store: &MemoryStore, id: Option<i64>, now: i64) -> Result<LifecycleStatus> {
+    refresh(store, now)?;
+    let memories = if let Some(id) = id {
+        lifecycle::load_snapshot(store.connection(), id)?
+            .into_iter()
+            .collect()
+    } else {
+        lifecycle::list_snapshots(store.connection(), store.project())?
+    };
+    Ok(LifecycleStatus {
+        memories,
+        reviews: lifecycle::list_reviews(store.connection(), true)?,
+    })
+}
+
+pub fn sweep(store: &MemoryStore, actor: &str, now: i64) -> Result<LifecycleSweepReport> {
+    let snapshots = refresh(store, now)?;
+    let mut queued = 0usize;
+    let mut reused = 0usize;
+    let mut cleared = 0usize;
+    for snapshot in &snapshots {
+        if lifecycle::needs_review(&snapshot.health) {
+            if lifecycle::queue_review(store.connection(), snapshot, actor, now)? {
+                queued += 1;
+            } else {
+                reused += 1;
+            }
+        } else {
+            cleared += lifecycle::clear_resolved(store.connection(), snapshot, actor, now)?;
+        }
+    }
+    store.record_audit(
+        None,
+        actor,
+        &format!(
+            "lifecycle:sweep scanned={} queued={} reused={} cleared={}",
+            snapshots.len(),
+            queued,
+            reused,
+            cleared
+        ),
+        now,
+    )?;
+    Ok(LifecycleSweepReport {
+        scanned: snapshots.len(),
+        queued,
+        reused,
+        cleared,
+        reviews: lifecycle::list_reviews(store.connection(), true)?,
+        memories: snapshots,
+    })
+}
+
+fn confirmed_inputs(store: &MemoryStore, now: i64) -> Result<Vec<HealthInput>> {
+    let mut stmt = store.connection().prepare(&format!(
+        "{SCOPED}
+         SELECT id, coalesce(valid_from, observed_at)
+         FROM scoped WHERE status='active' ORDER BY id"
+    ))?;
+    let rows = stmt.query_map(params![store.project(), now], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, confirmed_at) = row?;
+        let loci = store.loci(id)?;
+        let drift = worst_drift(store, &loci)?;
+        let conflict_ids = conflict_ids(store, id, now)?;
+        out.push(HealthInput {
+            memory_id: id,
+            confirmed_at,
+            drift,
+            conflict: !conflict_ids.is_empty(),
+            conflict_ids,
+            loci: loci.iter().map(locus_label).collect(),
+        });
+    }
+    Ok(out)
+}
+
+fn worst_drift(store: &MemoryStore, loci: &[CodeLocus]) -> Result<String> {
+    let mut worst = "current".to_string();
+    for locus in loci {
+        let hint = detect_locus_at(store.connection(), store.project(), locus)?;
+        worst = worse_drift(&worst, &hint.kind).to_string();
+    }
+    Ok(worst)
+}
+
+fn worse_drift<'a>(left: &'a str, right: &'a str) -> &'a str {
+    if rank_drift(right) > rank_drift(left) {
+        right
+    } else {
+        left
+    }
+}
+
+fn rank_drift(kind: &str) -> u8 {
+    match kind {
+        "file_missing" | "symbol_deleted" => 3,
+        "current" | "" => 0,
+        _ => 2,
+    }
+}
+
+fn locus_label(locus: &CodeLocus) -> String {
+    if !locus.stable_id.is_empty() {
+        locus.stable_id.clone()
+    } else if !locus.symbol_name.is_empty() {
+        format!("{}#{}", locus.path, locus.symbol_name)
+    } else {
+        locus.path.clone()
+    }
+}
+
+fn conflict_ids(store: &MemoryStore, memory_id: i64, now: i64) -> Result<Vec<i64>> {
+    let mut ids = Vec::new();
+    let topic: Option<String> = store.connection().query_row(
+        "SELECT topic FROM memory WHERE id=? AND project=?",
+        params![memory_id, store.project()],
+        |r| r.get(0),
+    )?;
+    if let Some(topic) = topic.filter(|value| !value.is_empty()) {
+        let mut stmt = store.connection().prepare(&format!(
+            "{SCOPED}
+             SELECT id FROM scoped
+             WHERE status='active' AND topic=?3 AND id!=?4
+             ORDER BY id"
+        ))?;
+        for id in stmt.query_map(params![store.project(), now, topic, memory_id], |r| {
+            r.get(0)
+        })? {
+            ids.push(id?);
+        }
+    }
+    let mut replacements = store.connection().prepare(
+        "SELECT id FROM memory
+         WHERE project=? AND state='pending' AND replaces=?
+         ORDER BY id",
+    )?;
+    for id in replacements.query_map(params![store.project(), memory_id], |r| r.get(0))? {
+        ids.push(id?);
+    }
+    if table_exists(store, "brief_item")? {
+        let peer: Option<i64> = store
+            .connection()
+            .query_row(
+                "SELECT peer FROM brief_item WHERE id=? AND peer IS NOT NULL",
+                [memory_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(peer) = peer {
+            ids.push(peer);
+        }
+        let mut peers = store
+            .connection()
+            .prepare("SELECT id FROM brief_item WHERE peer=? ORDER BY id")?;
+        for id in peers.query_map([memory_id], |r| r.get(0))? {
+            ids.push(id?);
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+fn table_exists(store: &MemoryStore, name: &str) -> Result<bool> {
+    Ok(store
+        .connection()
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")?
+        .exists([name])?)
+}

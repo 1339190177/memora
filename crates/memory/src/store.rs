@@ -188,9 +188,15 @@ impl MemoryStore {
         Ok(id)
     }
     pub fn review(&mut self, id: i64, action: Review, actor: &str, now: i64) -> Result<State> {
+        if action == Review::Approve {
+            ensure_distill_sources_ready(&self.db, id)?;
+        }
         let tx = self.db.transaction()?;
         let next = decide(&tx, &self.project, id, action, actor, now)?;
         tx.commit()?;
+        if next == State::Active {
+            crate::lifecycle::clear_after_approval(&self.db, id, actor, now)?;
+        }
         Ok(next)
     }
     pub fn adopt(&mut self, ids: Vec<i64>, now: i64) -> Result<()> {
@@ -417,6 +423,20 @@ impl MemoryStore {
     pub fn vitality(&self, memory_id: i64) -> Result<Vec<crate::VitalityReceipt>> {
         crate::vitality::list(&self.db, memory_id)
     }
+    pub fn lifecycle_status(
+        &self,
+        memory_id: Option<i64>,
+    ) -> Result<Vec<crate::LifecycleSnapshot>> {
+        if let Some(id) = memory_id {
+            return Ok(crate::lifecycle::load_snapshot(&self.db, id)?
+                .into_iter()
+                .collect());
+        }
+        crate::lifecycle::list_snapshots(&self.db, &self.project)
+    }
+    pub fn lifecycle_reviews(&self, pending_only: bool) -> Result<Vec<crate::LifecycleReview>> {
+        crate::lifecycle::list_reviews(&self.db, pending_only)
+    }
     pub fn record_audit(
         &self,
         memory_id: Option<i64>,
@@ -430,6 +450,14 @@ impl MemoryStore {
         )?;
         Ok(())
     }
+}
+
+fn ensure_distill_sources_ready(db: &Connection, id: i64) -> Result<()> {
+    ensure!(
+        crate::lifecycle::distill_sources_ready(db, id)?,
+        "distilled candidate sources are not confirmed"
+    );
+    Ok(())
 }
 
 pub(crate) fn summary(
@@ -484,8 +512,19 @@ fn decide(
     let m = get(tx, project, id, now)?;
     let next = m.transition(action, owner(tx, project, &m, now)?)?;
     if next == State::Pending {
-        let can_reopen:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM brief_item b LEFT JOIN memory p ON b.peer=p.id WHERE b.id=? AND b.rank IS NOT NULL AND (p.state IS NULL OR p.state!='active'))",[id],|r|r.get(0))?;
-        ensure!(can_reopen, "请先撤回已采纳的另一条建议");
+        let brief: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM brief_item WHERE id=? AND rank IS NOT NULL)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if brief {
+            let can_reopen: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM brief_item b LEFT JOIN memory p ON b.peer=p.id WHERE b.id=? AND b.rank IS NOT NULL AND (p.state IS NULL OR p.state!='active'))",
+                [id],
+                |r| r.get(0),
+            )?;
+            ensure!(can_reopen, "请先撤回已采纳的另一条建议");
+        }
         tx.execute(
             "UPDATE memory SET valid_from=NULL,valid_until=NULL WHERE id=?",
             [id],

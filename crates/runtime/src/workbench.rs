@@ -891,6 +891,7 @@ impl Workbench {
                                 });
                                 if organized.is_ok() {
                                     c.connection().execute("UPDATE auto_brief SET dirty=0,completed=?,failure=NULL WHERE workspace_id=?",params![now,id])?;
+                                    let _ = crate::lifecycle::sweep(&c, "local", now);
                                 } else if automatic {
                                     c.connection().execute("UPDATE auto_brief SET failure='整理失败，下一轮同步后重试' WHERE workspace_id=?",[id])?;
                                 }

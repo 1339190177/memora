@@ -103,9 +103,13 @@ flowchart TD
 
 `memora-runtime` 在 SQLite 中维护 `graph_node` / `graph_edge`。节点种类包括 `code_symbol`、`file`、`doc`、`knowledge_node`、`memory`、`decision`、`session`、`checkpoint`、`commit` 和 `pr`。边携带 `exact` / `extracted` / `inferred` 来源。打开项目时应用幂等 schema。`memory_locus`、`work_checkpoint*`、`knowledge_node` / `knowledge_relation` 与 `FILE_CHANGES_WITH` 共变文件会投影为跨域边；多数领域写入后同步，也可通过 `memora graph backfill` 或 MCP `graph.backfill` 重建。分阶段的 `knowledge discover` 会直接构建知识图，不会自动调用 `graph_sync`；若跨域图已经存在，需要再执行 graph backfill 才能看到新知识节点。遍历默认 2 跳、最多 3 跳，按节点种类和边种类过滤，并返回显式路径。`code history` 优先使用 `stable_id`、检查点、位点和跨域边；只有没有精确链接时才回退到关键词与 ±1 天时间窗，并用 `exact` / `heuristic` 标记。召回在请求给出文件或符号时提升位点命中的记忆。
 
+### 记忆生命周期闭环
+
+已确认记忆的健康度由三部分确定性合成：`memory_vitality` 的召回回执（最近一次送达与从未使用的陈旧程度）、`memory_locus` 相对当前代码的漂移（文件或符号缺失、重命名、移动、正文或签名变化），以及整理 / 替代 / 同位点冲突信号。健康度写入 `memory_lifecycle`，召回排序按固定权重降低陈旧或漂移记录，但仍保留可解释信号。`memora lifecycle sweep`、MCP `memory.lifecycle_sweep` 以及本机 `consolidate` 会把漂移或严重陈旧的已确认记忆送入 `memory_lifecycle_review` 复查队列，附带原因和证据；重复扫描复用同一指纹，不删除已确认记录。位点重新绑定、再次送达或审核通过后，已恢复的记录会关闭对应复查项。`memora lifecycle status` 与 MCP `memory.lifecycle` 可检查当前健康度和待审项。
+
 ### 模式提炼与证据链
 
-`memora patterns run` 与 MCP `patterns.distill` 只读取当前项目已保存的会话切片、原生检查点、校验结果和已批准且带位点的决策 / 约束，用确定性规则找出重复模式：同一符号或文件多次变更、同一位点反复校验失败或会话被拒绝、同一位点反复出现决策或约束。每个候选写成 `pending` 记忆，主题用 `distill:{pattern}:` 加上位点身份摘要，并绑定 `memory_locus`。证据行记录支持它的 session、checkpoint 和 symbol（有 `stable_id` 时优先使用）；重复决策候选还通过 `support` 保留来源记忆。校验候选只挂到该次校验 `target_paths` 覆盖的位点。跨域图把这些链接投影为 `ANCHORED_TO`、`SUPPORTED_BY`、`DISTILLED_FROM`；若候选与同一位点上已确认的记忆冲突，则按现有替代契约写入 `replaces` 并对齐主题，同时投影 `SUPERSEDES` / `CONFLICTS_WITH`，双方都保留，等待现有审核路径处理。批准冲突候选会按既有规则替代旧记录，提炼本身不会自动确认，也不会删除旧记录。同一数据重复运行按模式与位点复用候选；已拒绝的候选不会被重新提议。待审候选在图谱中只显示固定标签。来源决策被拒绝或撤回后，待审候选变为 stale，不再出现在图遍历中。MCP `patterns.list` 不返回未审正文；本地 `memora patterns list` 仍可供审核人查看。
+`memora patterns run` 与 MCP `patterns.distill` 只读取当前项目已保存的会话切片、原生检查点、校验结果和已批准且带位点的决策 / 约束，用确定性规则找出重复模式：同一符号或文件多次变更、同一位点反复校验失败或会话被拒绝、同一位点反复出现决策或约束。每个候选写成 `pending` 记忆，主题用 `distill:{pattern}:` 加上位点身份摘要，并绑定 `memory_locus`。证据行记录支持它的 session、checkpoint 和 symbol（有 `stable_id` 时优先使用）；重复决策候选还通过 `support` 保留来源记忆。校验候选只挂到该次校验 `target_paths` 覆盖的位点。跨域图把这些链接投影为 `ANCHORED_TO`、`SUPPORTED_BY`、`DISTILLED_FROM`；若候选与同一位点上已确认的记忆在主题或主张上确实冲突，则按现有替代契约写入 `replaces` 并沿用对方主题，同时投影 `SUPERSEDES` / `CONFLICTS_WITH`，双方都保留，等待现有审核路径处理。仅共享位点、主张彼此兼容的已确认记忆不会被标成冲突。批准冲突候选会按既有规则替代旧记录，提炼本身不会自动确认，也不会删除旧记录。同一数据重复运行按模式与位点复用候选；已拒绝的候选不会被重新提议。待审候选在图谱中只显示固定标签。来源决策被拒绝或撤回后，待审候选变为 stale，不再出现在图遍历中。来源被重新打开为 pending 时，候选仍保持 stale，必须等来源再次确认后才恢复；已拒绝的候选不会因为来源重开而重新进入待审。MCP `patterns.list` 不返回未审正文；本地 `memora patterns list` 仍可供审核人查看。
 
 ### 原生 Checkpoint 与 Episode 关联
 
@@ -272,7 +276,7 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 | audit | 提议、批准、拒绝、撤回、替代事件及执行者和记录时间 |
 | terms | FTS5 派生索引。清空后可以由正文重建 |
 
-`Kind` 分为 episodic、semantic、procedural、decision、preference、constraint、closed_negative。`closed_negative` 记录已否决方案及重新考虑条件。会话用有限关键词分类，原始文本仍需审核。相同项目、来源类别、正文与属性的提议按指纹复用 ID，多条证据独立保存。相近表达和不同条件不能靠字面去重解决。记忆可绑定可选代码位点（路径、`stable_id`、符号名、`body_hash`、文件摘要）。`memory.recall` 与 `knowledge.recall` 只把位点漂移作为结构化提示返回，不改审核状态。`memora verify` 把证据锚点分成 `verified`、`stale`、`orphaned`、`unverifiable_here`，并做存储完整性核对后写入 audit。`memora hook pre-edit` 与 `memora hook post-failure` 只返回已批准记忆，空结果保持沉默，失败也以 0 退出。
+`Kind` 分为 episodic、semantic、procedural、decision、preference、constraint、closed_negative。`closed_negative` 记录已否决方案及重新考虑条件。会话用有限关键词分类，原始文本仍需审核。相同项目、来源类别、正文与属性的提议按指纹复用 ID，多条证据独立保存。相近表达和不同条件不能靠字面去重解决。记忆可绑定可选代码位点（路径、`stable_id`、符号名、`body_hash`、文件摘要）。`memory.recall` 与 `knowledge.recall` 只把位点漂移作为结构化提示返回，不改审核状态。`memora verify` 把证据锚点分成 `verified`、`stale`、`orphaned`、`unverifiable_here`，并做存储完整性核对后写入 audit。提炼写入的 `session:` 与 `symbol:` 引用必须能在检查点切片、来源证据、代码索引或位点表中解析，不能只因字符串非空就通过。`memora hook pre-edit` 与 `memora hook post-failure` 只返回已批准记忆，空结果保持沉默，失败也以 0 退出。
 
 - 扫描或写入产生 pending。人可以拒绝、直接批准，或用 distill 写一个新的候选。审核发生在本机工作台或 CLI。
 - 一个主题表达一个可替代属性。已存在 active 值时，必须指向当前 ID。批准替代项的事务同时关闭旧项有效期并激活新项。审核旧提案时再次核对当前版本。无 topic 的自然语言冲突仍靠人判断。
@@ -288,6 +292,8 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 | memory.list | limit | 已批准的当前记录，最多 50 条 |
 | memory.search | query、limit | 按 BM25 排序的当前记录 |
 | memory.recall | task，可选 budget、files、symbols | text、selected、over_budget、bytes，以及可选 drift 提示 |
+| memory.lifecycle | 可选 id | 已确认记忆的生命周期健康度、漂移、vitality 与待审复查项 |
+| memory.lifecycle_sweep | 无 | 把漂移或严重陈旧的已确认记忆送入复查队列，不删除记录 |
 | memory.verify | 无 | 四态核验计数、逐条结论与存储完整性 |
 | memory.explain | id | 当前记录及去重后的 Agent 标签，不返回源路径字段 |
 | memory.store | kind、content，可选 topic、valid_until | 新建或复用候选 |

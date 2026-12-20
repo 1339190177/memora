@@ -175,6 +175,13 @@ pub fn list(store: &MemoryStore, id: Option<i64>, now: i64) -> Result<Vec<Distil
     let mut out = Vec::new();
     for row in rows {
         let (memory_id, kind, state, topic, content, replaces) = row?;
+        let state = if matches!(state.as_str(), "pending" | "active")
+            && !memora_memory::lifecycle::distill_sources_ready(store.connection(), memory_id)?
+        {
+            "stale".into()
+        } else {
+            state
+        };
         out.push(DistillCandidate {
             id: memory_id,
             kind,
@@ -731,14 +738,126 @@ fn confirmed_conflict(
         hit.locus.stable_id,
         hit.locus.symbol_name
     ])?;
+    let candidate_topic: Option<String> = db
+        .query_row(
+            "SELECT topic FROM memory WHERE id=? AND project=?",
+            params![candidate, project],
+            |row| row.get(0),
+        )
+        .optional()?;
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
+        if hit.supports.contains(&id) {
+            continue;
+        }
         let content: String = row.get(1)?;
-        if content.trim() != hit.content.trim() {
+        let kind: String =
+            db.query_row("SELECT kind FROM memory WHERE id=?", [id], |row| row.get(0))?;
+        let topic: Option<String> =
+            db.query_row("SELECT topic FROM memory WHERE id=?", [id], |row| {
+                row.get(0)
+            })?;
+        if claims_conflict(
+            &kind,
+            &content,
+            topic.as_deref(),
+            candidate_topic.as_deref(),
+            hit,
+        ) {
             return Ok(Some(id));
         }
     }
     Ok(None)
+}
+
+fn claims_conflict(
+    existing_kind: &str,
+    existing_content: &str,
+    existing_topic: Option<&str>,
+    candidate_topic: Option<&str>,
+    hit: &PatternHit,
+) -> bool {
+    if existing_content.trim() == hit.content.trim() {
+        return false;
+    }
+    if let (Some(left), Some(right)) = (existing_topic, candidate_topic)
+        && !left.is_empty()
+        && left == right
+    {
+        return true;
+    }
+    let existing_neg = negative_claim(existing_kind, existing_content);
+    let hit_neg = negative_claim(kind_name(hit.kind), &hit.content);
+    if existing_neg == hit_neg {
+        return false;
+    }
+    topical_overlap(existing_content, hit)
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Episodic => "episodic",
+        Kind::Semantic => "semantic",
+        Kind::Procedural => "procedural",
+        Kind::Decision => "decision",
+        Kind::Preference => "preference",
+        Kind::Constraint => "constraint",
+        Kind::ClosedNegative => "closed_negative",
+    }
+}
+
+fn negative_claim(kind: &str, content: &str) -> bool {
+    let kind = kind.trim_matches('"');
+    if kind == "closed_negative" {
+        return true;
+    }
+    let text = content.to_lowercase();
+    [
+        "do not",
+        "must not",
+        "never ",
+        "don't",
+        "rejected",
+        "禁止",
+        "不允许",
+        "不再",
+        "不要",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
+fn topical_overlap(existing: &str, hit: &PatternHit) -> bool {
+    let existing_tokens = claim_tokens(existing);
+    let mut hit_tokens = claim_tokens(&hit.content);
+    if !hit.locus.symbol_name.is_empty() {
+        hit_tokens.insert(hit.locus.symbol_name.to_lowercase());
+    }
+    if !hit.locus.path.is_empty() {
+        hit_tokens.insert(hit.locus.path.to_lowercase());
+        if let Some(stem) = Path::new(&hit.locus.path)
+            .file_stem()
+            .and_then(|value| value.to_str())
+        {
+            hit_tokens.insert(stem.to_lowercase());
+        }
+    }
+    existing_tokens.intersection(&hit_tokens).count() >= 1
+        && (existing_tokens.intersection(&hit_tokens).count() >= 2
+            || existing_tokens
+                .iter()
+                .any(|token| token == &hit.locus.symbol_name.to_lowercase())
+            || (!hit.locus.path.is_empty()
+                && existing
+                    .to_lowercase()
+                    .contains(&hit.locus.path.to_lowercase())))
+}
+
+fn claim_tokens(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|token| token.len() > 2)
+        .map(|token| token.to_lowercase())
+        .collect()
 }
 
 fn confirmed_same_content(
@@ -1136,18 +1255,7 @@ fn pending_sources_live(db: &Connection, id: i64) -> Result<bool> {
     if !live {
         return Ok(false);
     }
-    let missing_support: bool = db
-        .prepare(
-            "SELECT EXISTS (
-               SELECT 1 FROM support s JOIN memory orig ON orig.id=s.observation
-               WHERE s.summary=? AND (
-                 orig.state NOT IN ('active','pending')
-                 OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id=orig.id AND e.live)
-               )
-             )",
-        )?
-        .query_row([id], |row| row.get(0))?;
-    Ok(!missing_support)
+    memora_memory::lifecycle::distill_sources_ready(db, id)
 }
 
 fn memory_node_kind(db: &Connection, memory_id: i64) -> Result<&'static str> {

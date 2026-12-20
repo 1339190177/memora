@@ -522,6 +522,11 @@ enum Command {
         #[command(subcommand)]
         action: PatternsCmd,
     },
+    /// Inspect or sweep confirmed-memory lifecycle health without deleting records.
+    Lifecycle {
+        #[command(subcommand)]
+        action: LifecycleCmd,
+    },
     /// List memories and decisions anchored to a file path or symbol.
     Anchored {
         #[arg(long)]
@@ -605,6 +610,19 @@ enum KnowledgeCmd {
     },
     /// Review a node or relation. Local only.
     Review { id: String, action: String },
+}
+
+#[derive(Subcommand)]
+enum LifecycleCmd {
+    /// Show lifecycle health, drift, vitality, and pending review items.
+    Status {
+        /// Show one confirmed memory by id.
+        id: Option<i64>,
+    },
+    /// Flag drifted or critically stale confirmed memories for review.
+    Sweep,
+    /// List pending lifecycle review items.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -1657,9 +1675,17 @@ fn main() -> Result<()> {
         } => output(service.distill("local", observations, content, kind.into(), t)?),
         #[cfg(feature = "web")]
         Command::Web { .. } => unreachable!(),
-        Command::Consolidate { port } => output(
-            service.consolidate_with_port(port, |i, n| eprintln!("Local inference {i}/{n}"))?,
-        ),
+        Command::Consolidate { port } => {
+            let report =
+                service.consolidate_with_port(port, |i, n| eprintln!("Local inference {i}/{n}"))?;
+            let _ = service.lifecycle_sweep("local", t);
+            output(report)
+        }
+        Command::Lifecycle { action } => match action {
+            LifecycleCmd::Status { id } => output(service.lifecycle_status(id, t)?),
+            LifecycleCmd::Sweep => output(service.lifecycle_sweep("local", t)?),
+            LifecycleCmd::List => output(service.lifecycle_reviews(true)?),
+        },
         Command::Reindex => service.reindex(),
         Command::Mcp {
             agent,
