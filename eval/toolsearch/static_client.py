@@ -24,16 +24,21 @@ GRANTS = ("memory.list", "code.def", "code.explain", "code.neighbors", "code.imp
 PROMPT = "Use one Memora tool at a time. Discover missing tools with tool.search."
 
 
-def compare(binary, port, *, pin=False, other=False, prefetch=False):
+def compare(binary, port, *, pin=False, other=False, prefetch=False, preload=False, compact=False, no_grants=False):
     if MODEL not in {m["id"] for m in request("models", port)["data"]}:
         raise SystemExit("Requested oMLX model unavailable")
     for mode, task, target, expected in (OTHER_READS if other else READS):
         grants = GRANTS if mode == "code" else GRANTS[:1]
+        if no_grants:
+            grants = ()
+        flags = ["--tool-task", task] if preload else []
+        if compact:
+            flags.append("--compact-tools")
         pins = (GRANTS[1:] if mode == "code" else GRANTS[:1]) if pin else ()
         for static in ((False,) if other else (False, True)):
             row = dict(static=static, pins=pins, task=task, target=target, expected=expected, steps=[])
             try:
-                with client(binary, mode, grants=grants, pins=pins) as send:
+                with client(binary, mode, grants=grants, pins=pins, flags=flags) as send:
                     if prefetch:
                         # The host knows the request. Only the discovery query reaches MCP.
                         page = lookup(send, {"query": task})
@@ -55,5 +60,8 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--prefetch", action="store_true", help="Discover using the task before the first model request")
     group.add_argument("--pin", action="store_true", help="Pin the same tools for every task in a mode")
+    group.add_argument("--preload", action="store_true", help="Pass the task at server startup")
+    parser.add_argument("--compact", action="store_true", help="Use compact tool schemas")
+    parser.add_argument("--no-grants", action="store_true", help="Disable delegated calls")
     parser.add_argument("--other", action="store_true", help="Check discovery outside the fixed set")
     compare(**vars(parser.parse_args()))

@@ -5049,6 +5049,7 @@ version = "0.0.2"
 dependencies = [
  "anyhow",
  "blake3",
+ "clap",
  "getrandom 0.4.4",
  "memora-context",
  "memora-handoff",

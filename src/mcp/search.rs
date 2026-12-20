@@ -13,6 +13,7 @@ pub(super) struct Index {
     names: Vec<String>,
     postings: HashMap<String, Vec<Posting>>,
     phrases: Vec<String>,
+    hybrid: Option<super::hybrid::Hybrid>,
 }
 
 pub(super) const SHORTLIST: usize = 3;
@@ -21,6 +22,38 @@ pub(super) const PREFIX_PAGE: usize = 8;
 pub(super) struct Matches<'a> {
     pub names: Vec<&'a str>,
     pub page_size: usize,
+}
+
+// Adaptive signals may reorder lookups, never promote a write or transfer.
+// This is a ranking constraint only. Delegation uses the separate grant list.
+pub(super) fn rankable_read(name: &str) -> bool {
+    matches!(
+        name.split_once('.').map(|p| p.1),
+        Some(
+            "list"
+                | "search"
+                | "recall"
+                | "query"
+                | "get"
+                | "show"
+                | "explain"
+                | "inspect"
+                | "expand"
+                | "def"
+                | "neighbors"
+                | "impact"
+                | "history"
+                | "for_commit"
+                | "for_pr"
+                | "verify"
+                | "read"
+                | "context"
+                | "health"
+                | "capabilities"
+                | "diff"
+                | "commit"
+        )
+    )
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -317,6 +350,15 @@ impl Index {
             names,
             postings,
             phrases,
+            hybrid: None,
+        }
+    }
+
+    pub fn hybrid(tools: Vec<Tool>, port: u16) -> Self {
+        let hybrid = super::hybrid::Hybrid::new(port, &tools);
+        Self {
+            hybrid: Some(hybrid),
+            ..Self::new(tools)
         }
     }
 
@@ -473,6 +515,45 @@ impl Index {
         // Avoid filling the page with weak matches on a shared noun.
         if let Some(&(_, (hits, best))) = ranked.first() {
             ranked.retain(|(_, (count, score))| (hits == 0 || *count > 0) && *score >= best * 0.4);
+        }
+        // For paginated results only reorder the first page. A timeout on a
+        // later page must never change membership across an offset.
+        if !browse
+            && ranked.iter().take(SHORTLIST).all(|(n, _)| rankable_read(n))
+            && !matches!(ranked.as_slice(), [(_, (1.., _))])
+            && (!ranked.is_empty()
+                || scope.is_some_and(|s| self.names.iter().any(|n| n.starts_with(s))))
+            && let Some(hybrid) = &self.hybrid
+            && let Some(dense) = tokio::task::block_in_place(|| hybrid.scores(step))
+        {
+            let (hits, best) = ranked.first().map(|r| r.1).unwrap_or_default();
+            // Without an operation match a confident in-scope vector can recover
+            // a synonym missed by the sparse index. Never widen an unscoped query.
+            let paged = ranked.len() > SHORTLIST;
+            if !paged
+                && hits == 0
+                && let Some(scope) = scope
+            {
+                for name in &self.names {
+                    if name.starts_with(scope)
+                        && rankable_read(name)
+                        && dense[name.as_str()] >= 0.65
+                        && !ranked.iter().any(|(n, _)| *n == name)
+                    {
+                        ranked.push((name, (0, 0.)));
+                    }
+                }
+            }
+            let end = if paged { SHORTLIST } else { ranked.len() };
+            for (name, (_, score)) in &mut ranked[..end] {
+                let lexical = *score / best.max(f64::EPSILON);
+                let cosine = dense[name.as_str()].max(0.);
+                *score = 0.45 * lexical + 0.55 * cosine;
+            }
+            ranked[..end].sort_by(|(_, (ha, a)), (_, (hb, b))| hb.cmp(ha).then(b.total_cmp(a)));
+            if !paged {
+                ranked.truncate(SHORTLIST);
+            }
         }
         if browse {
             ranked.sort_by_key(|(name, _)| match name.split_once('.').map(|p| p.1) {

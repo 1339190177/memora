@@ -11,9 +11,10 @@ from time import perf_counter_ns
 
 
 @contextmanager
-def client(binary, mode, window=None, *, grants=(), pins=()):
+def client(binary, mode, window=None, *, grants=(), pins=(), flags=()):
     with tempfile.TemporaryDirectory() as root:
         cmd = [binary, "--project", root, "--db", str(Path(root) / "db"), "mcp"]
+        cmd.extend(flags)
         if mode == "code":
             cmd.append("--code")
         for name in pins:

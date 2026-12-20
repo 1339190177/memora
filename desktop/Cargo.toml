@@ -20,7 +20,7 @@ wry = {package = "lb-wry", version = "=0.53.3"}
 # Desktop is a separate workspace. The UI opens `memora-runtime` in-process.
 # `mcp` keeps the desktop binary's MCP subcommand. `web` serves the loopback
 # URL used only when opening the current session in an external browser.
-memora = { path = "..", default-features = false, features = ["web", "mcp"] }
+memora = { path = "..", default-features = false, features = ["web", "mcp-cli"] }
 memora-runtime = { path = "../crates/runtime" }
 
 [patch.crates-io]

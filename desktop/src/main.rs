@@ -40,15 +40,8 @@ enum Mode {
         /// Provider-native session ID for implicit handoff references.
         #[arg(long)]
         session: Option<String>,
-        /// Limit newly discovered tools in tools/list (minimum 8, default unlimited).
-        #[arg(long)]
-        tool_window: Option<usize>,
-        /// Keep an enabled tool visible from startup, outside the window. Repeat for more tools.
-        #[arg(long, value_name = "NAME")]
-        pin_tool: Vec<String>,
-        /// Allow tool.search to invoke one supported read. Repeat for additional grants.
-        #[arg(long, value_name = "NAME")]
-        allow_tool_call: Vec<String>,
+        #[command(flatten)]
+        tools: memora::mcp::ToolOptions,
         /// Allow this client to search source excerpts in the selected Git project.
         #[arg(long)]
         code: bool,
@@ -320,9 +313,7 @@ fn main() -> Result<()> {
         agent,
         code,
         session,
-        tool_window,
-        pin_tool,
-        allow_tool_call,
+        tools,
     }) = args.command
     {
         let project = args
@@ -333,11 +324,7 @@ fn main() -> Result<()> {
             agent,
             code,
             session,
-            memora::mcp::ToolOptions {
-                tool_window,
-                grants: allow_tool_call,
-                pins: pin_tool,
-            },
+            tools,
         );
     }
     let updater = std::sync::Arc::new(std::sync::Mutex::new(update::Updater::new(&home)));
