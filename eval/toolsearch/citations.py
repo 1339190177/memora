@@ -1,7 +1,7 @@
 """Optional, read-only projection of MCP evidence for the retrieval probe."""
 import json
 
-from evidence import edge, location, project
+from evidence import edge, location, project, sites
 
 
 def cited_hit(hit):
@@ -9,7 +9,8 @@ def cited_hit(hit):
     row = dict(symbol=hit["name"], definition=location(hit))
     for field in ("callers", "callees"):
         if hit.get(field):
-            row[field] = [edge(e, field, hit["path"]) for e in hit[field][:6]]
+            row[field] = [edge(e, field, hit["path"]) for row in hit[field][:6]
+                          for e in sites(row, "call_line")]
             if len(hit[field]) > 6:
                 row["hidden_" + field] = len(hit[field]) - 6
     lines = dict(enumerate(hit.get("opening_lines", []), hit["start"]))
@@ -30,7 +31,7 @@ def impact(data):
     root = data["definitions"][0]
     rows = []
     for field in ("callers", "callees"):
-        edges = data[field]
+        edges = [e for row in data[field] for e in sites(row)]
         symbols = {e["symbol"]["id"]: e["symbol"] for e in edges}
         for e in edges:
             depth = e.get("depth")

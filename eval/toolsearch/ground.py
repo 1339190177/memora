@@ -74,6 +74,9 @@ class Turn:
         self.finish = True
         return json.dumps({"duplicate_of_request": previous})
 
+    def lookup(self):
+        return self.key
+
     def matches(self, result, graph_lookup):
         return candidates(result["hits"], self.key, None if graph_lookup else self.render)
 
@@ -90,11 +93,12 @@ class Turn:
         if self.checked or len(calls) >= 8 or "query" not in params:
             return text
         self.checked = True
-        if not self.key or params["query"] == self.key:
+        key = self.lookup()
+        if not key or params["query"] == key:
             return text
         if name == "tool.search" and (self.explicit or not event.get("callable")):
             return text
-        request = dict(name="code.search", arguments={"query": self.key})
+        request = dict(name="code.search", arguments={"query": key})
         result = rpc("tools/call", request)
         error = bool(result.get("isError") or "error" in result)
         extra = dict(**request, origin="host", error=error, result_bytes=0)

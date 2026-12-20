@@ -187,25 +187,22 @@ impl CodeIndex<'_> {
         // Pick the strongest valid site per endpoint and direction. A stale
         // forwarding module also invalidates an otherwise unchanged call.
         let mut stmt=self.db.prepare_cached("WITH adjacent AS (
-            SELECT caller AS endpoint,1 AS incoming,line,resolution,confidence,forwarded,declared FROM code_call WHERE target=?1
+            SELECT caller AS endpoint,1 AS incoming,line,col,resolution,confidence,forwarded,declared FROM code_call WHERE target=?1
             UNION ALL
-            SELECT target,0,line,resolution,confidence,forwarded,declared FROM code_call WHERE caller=?1 AND target IS NOT NULL
+            SELECT target,0,line,col,resolution,confidence,forwarded,declared FROM code_call WHERE caller=?1 AND target IS NOT NULL
         )
         SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.id,a.line,a.incoming,
-           a.resolution,a.confidence,s.is_test,b.path,b.digest,d.path,d.digest,s.file
+           a.resolution,a.confidence,s.is_test,b.path,b.digest,d.path,d.digest,s.file,a.col
         FROM adjacent a JOIN code_symbol s ON s.id=a.endpoint JOIN code_file f ON f.id=s.file
         LEFT JOIN code_file b ON b.id=a.forwarded LEFT JOIN code_file d ON d.id=a.declared
-        WHERE f.project=?2 AND s.id!=?1 ORDER BY a.confidence DESC,a.line,a.resolution")?;
+        WHERE f.project=?2 AND s.id!=?1 ORDER BY a.confidence DESC,a.line,a.resolution,a.col")?;
         let mut rows = stmt.query(params![id, self.project])?;
-        let mut links = Vec::new();
-        let mut seen = BTreeSet::new();
+        let mut links: Vec<Neighbor> = Vec::new();
+        let mut positions = HashMap::<(i64, bool), usize>::new();
         let root = Path::new(self.project);
         'site: while let Some(r) = rows.next()? {
             let next = r.get(6)?;
             let incoming: bool = r.get(8)?;
-            if seen.contains(&(next, incoming)) {
-                continue;
-            }
             for (i, hash) in [(0, 5), (12, 13), (14, 15)] {
                 if let Some(path) = r.get_ref(i)?.as_str_or_null()?
                     && !verify(verified, root, path, r.get(hash)?)?
@@ -213,9 +210,21 @@ impl CodeIndex<'_> {
                     continue 'site;
                 }
             }
-            seen.insert((next, incoming));
+            let site = crate::CallSite {
+                line: r.get::<_, i64>(7)? as usize,
+                col: r.get::<_, i64>(17)? as usize,
+                resolution: r.get(9)?,
+                confidence: r.get(10)?,
+            };
+            // Verify each site before attaching it. Rank and expand the endpoint once.
+            if let Some(&i) = positions.get(&(next, incoming)) {
+                links[i].loc.call_sites.push(site);
+                continue;
+            }
+            positions.insert((next, incoming), links.len());
             let mut loc = location(r)?;
-            loc.call_line = Some(r.get::<_, i64>(7)? as usize);
+            loc.call_line = Some(site.line);
+            loc.call_sites.push(site);
             let confidence: f32 = r.get(10)?;
             loc.resolution = Some(r.get(9)?);
             loc.confidence = Some(confidence);

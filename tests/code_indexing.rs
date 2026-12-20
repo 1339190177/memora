@@ -920,7 +920,7 @@ fn repeated_calls_on_one_line_keep_distinct_graph_sites() -> Result<()> {
     git(&root, &["init", "-q"]);
     fs::write(
         root.join("calls.rs"),
-        "fn start() { run(); run(); }\nfn run() {}\n",
+        "fn start() { run(); run();\n run(); }\nfn run() {}\nfn entry() { start(); }\n",
     )?;
     git(&root, &["add", "."]);
     let db = Center::open(":memory:", &root)?;
@@ -935,6 +935,47 @@ fn repeated_calls_on_one_line_keep_distinct_graph_sites() -> Result<()> {
         )?,
         2
     );
+    for (name, direction) in [("run", "in"), ("start", "out")] {
+        let graph = index.graph_neighbors(name, None, "CALLS", direction, 2)?;
+        let first = &graph.neighbors[0];
+        let coords = first
+            .call_sites
+            .iter()
+            .map(|s| (s.line, s.col))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(coords.len(), 3);
+        assert_eq!(coords.iter().filter(|s| s.0 == 1).count(), 2);
+        assert_eq!(graph.neighbors.len(), if direction == "in" { 2 } else { 1 });
+        if direction == "in" {
+            assert_eq!(graph.neighbors[1].via_id.as_ref(), Some(&first.symbol.id));
+            assert!(
+                serde_json::to_value(&graph.neighbors[1])?
+                    .get("call_sites")
+                    .is_none()
+            );
+        }
+        let results = index.search(name, 8, false, &[])?;
+        let hit = results
+            .hits
+            .iter()
+            .find(|h| h.location.name == name)
+            .unwrap();
+        let adjacent = if direction == "in" {
+            &hit.callers
+        } else {
+            &hit.callees
+        };
+        assert_eq!(adjacent.len(), 1);
+        let link = &adjacent[0];
+        assert_eq!(link.call_line, Some(link.call_sites[0].line));
+        assert_eq!(
+            link.call_sites
+                .iter()
+                .map(|s| (s.line, s.col))
+                .collect::<std::collections::BTreeSet<_>>(),
+            coords
+        );
+    }
     Ok(())
 }
 
@@ -1251,5 +1292,31 @@ fn watched_edits_recheck_replacements_and_fold_only_live_directories() -> Result
     fs::write(root.join(".gitignore"), "src/other.rs\n")?;
     let removed = index.refresh_watched(&scan()?, Some(&mut checks), |_, _| Ok(()))?;
     assert_eq!((removed.removed, removed.modules), (1, 0));
+    Ok(())
+}
+
+#[test]
+fn calls_in_overloads_stay_with_their_own_definition() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("overload.cpp"),
+        "void save() {}\nvoid write(int x) { save(); save(); }\nvoid write(double y) { save(); }\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let graph = index.graph_neighbors("save", None, "CALLS", "in", 1)?;
+    assert_eq!(graph.neighbors.len(), 2);
+    assert_ne!(graph.neighbors[0].symbol.id, graph.neighbors[1].symbol.id);
+    for edge in graph.neighbors {
+        assert_eq!(
+            edge.call_sites.len(),
+            if edge.symbol.start == 2 { 2 } else { 1 }
+        );
+        assert!(edge.call_sites.iter().all(|s| s.line == edge.symbol.start));
+    }
     Ok(())
 }
