@@ -153,6 +153,8 @@ When the host starts a connection for a specific task, try `memora mcp --code --
 - Repeat `--tool-group` to pin curated sets. Choose `code` (requires `--code`), `memory`, `session` (portable handoffs), or `graph` (domain knowledge). Groups and individual pins share one permanent list.
 - `--compact-tools` drops the repeated schema dialect declaration and shortens discovery help. With no grants, both modes require `query` and hide the delegated inputs `call` and `arguments`. Server validation stays in place.
 - Errors suggest enabled schemas to look up. Selected successful calls include read suggestions in `_meta["memora.dev/nextTools"]`. Clients decide whether to show them. Suggestions never run or load a tool.
+- Task discovery can include a preceding read to obtain a missing ID or handle. Use `--tool-task-tokens N` with `--tool-task` to limit extra schemas. The estimate rounds each four JSON bytes up to one token. A low cap can omit a prerequisite.
+- With `--tool-embedding-port`, add `--tool-rrf` to compare reciprocal rank fusion against the default weighted blend. See [coverage and cost measurements](eval/toolsearch/completeness.md).
 - `--tool-feedback` reorders ambiguous single-page reads using recent call outcomes and consecutive repeated searches. Counters and the last query digest expire with the connection.
 - Full `tool.search` results include English and Chinese task examples. Both full and compact modes use the examples to rank tools within the detected domain. The initial list stays the same.
 - Optional `--tool-embedding-port PORT` sends enabled read-only tool descriptions, examples and ambiguous search text (including task hints) to a trusted loopback Memora embedding server (Qwen3-Embedding-0.6B-Q8_0, 1024 dimensions). Exact lookups, browsing, clear action matches and first pages containing writes skip embeddings. Errors preserve lexical ranking. The server must already be running.
@@ -331,6 +333,8 @@ node desktop/cargo.mjs run --locked
 ```
 
 For browser regression tests, install Playwright 1.57.0 and Chromium, then run `node scripts/check_workbench.cjs`.
+
+Windows CI compiles the workspace and smoke-tests the release CLI.
 
 ## License
 

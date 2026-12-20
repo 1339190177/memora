@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 pub(super) struct Hybrid {
+    pub rrf: bool,
     port: u16,
     client: memora_model::Client,
     documents: Vec<(String, String)>,
@@ -12,21 +13,23 @@ pub(super) struct Hybrid {
 }
 
 impl Hybrid {
-    pub fn new(port: u16, tools: &[Tool]) -> Self {
+    pub fn new(port: u16, tools: &[Tool], rrf: bool) -> Self {
         let documents = tools
             .iter()
             .filter(|t| super::search::rankable_read(&t.name))
             .map(|tool| {
                 let text = format!(
-                    "{} {} {}",
+                    "{} {} {} {}",
                     tool.name,
                     tool.description.as_deref().unwrap_or_default(),
+                    super::reads::detail(&tool.name).map_or("", |info| info.fields),
                     super::examples::task(&tool.name)
                 );
                 (tool.name.to_string(), text)
             })
             .collect();
         Self {
+            rrf,
             port,
             client: client(2),
             documents,

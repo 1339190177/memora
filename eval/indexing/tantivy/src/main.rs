@@ -1,9 +1,7 @@
-mod aligned;
+use memora_maxscore::{aligned, block, tokenize};
 mod audit;
-mod block;
 mod corpus;
 mod prune;
-mod tokenize;
 mod wand;
 use anyhow::{Context, Result, ensure};
 use corpus::{Document, TABLES};
@@ -138,8 +136,47 @@ fn open(path: &Path) -> Result<Connection> {
     )?)
 }
 
+// Replay the actual persisted shards with production cutoffs as well as an
+// unlimited heap. Check both rowids and the exact FTS5 score bits.
+fn audit_live(db: &Connection, questions: &[Case<'_>]) -> Result<()> {
+    let tx = db.unchecked_transaction()?;
+    let cache = memora_maxscore::Cache::default();
+    let mut total = 0;
+    for case in questions {
+        for (i, table) in TABLES.iter().enumerate() {
+            let expected = audit::reference(&tx, table, &case.expression)?;
+            for limit in [LIMITS[i], usize::MAX] {
+                let actual = cache
+                    .rank(&tx, i == 1, &case.expression, limit)?
+                    .context("unexpected FTS5 fallback")?;
+                ensure!(
+                    actual.len() == limit.min(expected.len())
+                        && actual
+                            .iter()
+                            .zip(&expected)
+                            .all(|(a, b)| a.0 == b.0 && a.1.to_bits() == b.1.to_bits()),
+                    "live score or order mismatch on {} {table} k={limit}",
+                    case.id
+                );
+            }
+            total += expected.len();
+        }
+    }
+    println!(
+        "{} cases, {total} matching rows, all ordered scores equal",
+        questions.len()
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().collect();
+    if args.len() == 4 && args[3] == "--audit-live" {
+        return audit_live(
+            &open(Path::new(&args[1]))?,
+            &cases(&fs::read_to_string(&args[2])?)?,
+        );
+    }
     ensure!(
         args.len() == 6
             || (args.len() == 7 && matches!(args[6].as_str(), "--prune" | "--pipeline")),

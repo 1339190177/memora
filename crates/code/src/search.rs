@@ -793,20 +793,23 @@ impl CodeIndex<'_> {
         // MCP requests semantic search even on lexical-only indexes. Only
         // automatic vector routing may visit modules across the whole tree.
         let automatic = semantic && self.automatic()?;
+        // Pin the revision, both posting lookups and hydrated graph to one
+        // snapshot. Keep automatic embedding scheduling on its original path.
+        #[cfg(feature = "maxscore")]
+        let lexical_snapshot = if self.maxscore.is_some() && !automatic && self.db.is_autocommit() {
+            Some(rusqlite::Transaction::new_unchecked(
+                self.db,
+                rusqlite::TransactionBehavior::Deferred,
+            )?)
+        } else {
+            None
+        };
         // Git visibility and lexical scoring are independent. The database
         // stays on this thread. Do not open a source file or follow an alias
         // until the current tracked set and Git ignore rules allow its path.
         let mut scores = Scores::new();
-        let project = self.project;
-        let (paths, q, precise) = std::thread::scope(|scope| -> Result<_> {
-            let paths = std::thread::Builder::new()
-                .name("memora-code-visibility".into())
-                .spawn_scoped(scope, move || {
-                    let mut timer = crate::IndexTimer::start();
-                    let paths = Visibility::search(Path::new(project), automatic)?;
-                    timer.lap("search.visible", paths.len());
-                    Ok::<_, anyhow::Error>(paths)
-                });
+        let paths = Visibility::start(Path::new(self.project), automatic)?;
+        let (q, precise) = {
             let mut exact = self.db.prepare(
                 "SELECT s.id FROM code_symbol s CROSS JOIN code_file f ON s.file=f.id
              WHERE f.project=?1 AND (s.name=?2 OR s.qualified=?2)",
@@ -851,17 +854,9 @@ impl CodeIndex<'_> {
             timer.lap("search.passages", scores.len());
             self.substrings(task, &mut scores)?;
             timer.lap("search.substring", scores.len());
-            let paths = match paths {
-                Ok(worker) => worker
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("Git visibility check stopped"))??,
-                Err(_) => Visibility::search(Path::new(project), automatic)?,
-            };
-            timer.lap("search.visibility_wait", paths.len());
-            Ok((paths, q, precise))
-        })?;
+            (q, precise)
+        };
         let mut verified = Verified::from_visibility(paths);
-        timer.lap("search.allowlist", verified.allowed.len());
         if let Some(first) = original {
             // A ticket crosses HTTP requests. Re-read the original evidence
             // against this request's fresh Git allowlist, including neighbors.
@@ -981,6 +976,10 @@ impl CodeIndex<'_> {
             self.support_enclosing_functions(&mut scores)?;
         }
         timer.lap("search.fusion", scores.len());
+        // Prior alias, ticket or module checks may already have joined Git.
+        // Propagate listing errors even if the search returns no candidates.
+        verified.allowed.wait()?;
+        timer.lap("search.allowlist", verified.allowed.len());
         if self.expand {
             self.expand_calls(&mut scores, &mut verified, intent)?;
         }
@@ -1280,6 +1279,10 @@ impl CodeIndex<'_> {
             hits.truncate(limit);
         }
         timer.lap("search.documents", hits.len());
+        #[cfg(feature = "maxscore")]
+        if let Some(tx) = lexical_snapshot {
+            tx.commit()?;
+        }
         let mut stale = verified
             .checked
             .iter()

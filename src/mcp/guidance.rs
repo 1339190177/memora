@@ -81,29 +81,36 @@ pub(super) fn code_usage(tool: &mut Tool) {
 pub(super) fn read_successors(name: &str) -> &'static [&'static str] {
     match name {
         "memory.search" | "memory.list" => &["memory.explain"],
-        "knowledge.query" => &["knowledge.inspect", "knowledge.expand"],
         "knowledge.inspect" => &["knowledge.expand"],
-        "code.context" => &["code.read"],
-        "checkpoint.list" | "checkpoint.for_commit" | "checkpoint.for_pr" => &["checkpoint.show"],
-        "session_handoff.list" => &["session_handoff.get"],
-        "handoff.list" => &["handoff.get"],
-        _ => &[],
+        "checkpoint.for_commit" | "checkpoint.for_pr" => &["checkpoint.show"],
+        _ => super::reads::from_provider(name).map_or(&[], |path| path.consumers),
     }
 }
 
 // Use only known result fields. Never copy text from the project into hints.
-fn next(name: &str, text: &str) -> &'static [&'static str] {
+pub(super) fn next(name: &str, text: &str) -> &'static [&'static str] {
+    if let Some(path) = super::reads::from_provider(name) {
+        let usable = serde_json::from_str::<Value>(text).is_ok_and(|v| {
+            let rows = v.as_array().or_else(|| v["entries"].as_array());
+            rows.is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    let key = &row[path.output];
+                    key.is_number() || key.as_str().is_some_and(|s| !s.is_empty())
+                })
+            })
+        });
+        return if usable {
+            path.consumers
+        } else {
+            match name {
+                "knowledge.query" => &["knowledge.recall"],
+                "code.context" => &["code.search"],
+                _ => &[],
+            }
+        };
+    }
     match name {
         "memory.search" | "memory.list" if text == "[]" => &["memory.recall"],
-        "code.context" => {
-            if serde_json::from_str::<Value>(text)
-                .is_ok_and(|v| v["entries"].as_array().is_some_and(|a| !a.is_empty()))
-            {
-                read_successors(name)
-            } else {
-                &["code.search"]
-            }
-        }
         "code.read"
             if serde_json::from_str::<Value>(text).is_ok_and(|v| v["next_offset"].is_number()) =>
         {
@@ -152,11 +159,12 @@ impl Server {
         }
     }
 
-    pub(super) fn guide(&self, name: &str, result: &mut CallToolResult) {
+    pub(super) fn guide(&self, name: &str, result: &mut CallToolResult) -> &'static [&'static str] {
         if result.is_error.unwrap_or(false) {
             result.content.push(ContentBlock::text(self.recovery(name)));
         } else if let Some(text) = result.content.first().and_then(ContentBlock::as_text) {
-            let names: Vec<_> = next(name, &text.text)
+            let suggested = next(name, &text.text);
+            let names: Vec<_> = suggested
                 .iter()
                 .filter(|n| self.tool_router.get(n).is_some())
                 .collect();
@@ -167,7 +175,9 @@ impl Server {
                     .0
                     .insert("memora.dev/nextTools".into(), json!(names));
             }
+            return suggested;
         }
+        &[]
     }
 }
 
@@ -184,6 +194,12 @@ mod tests {
         );
         assert_eq!(next("code.read", r#"{"next_offset":4}"#), ["code.read"]);
         assert!(next("code.read", r#"{"next_offset":null}"#).is_empty());
+        assert_eq!(next("knowledge.query", "[]"), ["knowledge.recall"]);
+        assert_eq!(
+            next("knowledge.query", r#"[{"id":"a"}]"#),
+            ["knowledge.inspect", "knowledge.expand"]
+        );
+        assert!(next("checkpoint.list", r#"[{"id":null}]"#).is_empty());
         assert_eq!(next("memory.list", "[]"), ["memory.recall"]);
         assert_eq!(next("memory.list", "[{}]"), ["memory.explain"]);
     }

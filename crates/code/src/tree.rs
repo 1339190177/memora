@@ -12,7 +12,11 @@ use std::{
 
 // A subprocess inherited from a hook must still inspect the selected worktree.
 fn git(root: &Path) -> Command {
-    let mut git = Command::new("git");
+    git_command(root, Path::new("git"))
+}
+
+fn git_command(root: &Path, program: &Path) -> Command {
+    let mut git = Command::new(program);
     for name in [
         "GIT_DIR",
         "GIT_WORK_TREE",

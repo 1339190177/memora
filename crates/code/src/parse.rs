@@ -4,6 +4,7 @@ pub(crate) use value_flow::ValueFlow;
 mod boundaries;
 mod facts;
 mod http;
+mod rust_fields;
 pub(crate) mod shadow;
 mod types;
 use crate::graph::Site;
@@ -410,12 +411,19 @@ fn extract_with(
     });
     let mut symbols: Vec<Symbol> = vec![];
     let mut returns = mode.deep().then(Vec::<ValueFlow>::new);
-    let mut bindings = (mode == ExtractMode::Fast).then(shadow::Bindings::default);
+    let python = family == Family::Python;
+    let mut bindings =
+        (mode == ExtractMode::Fast || (python && mode.relations())).then(shadow::Bindings::default);
+    let mut script_owners =
+        (mode.deep() && lang::script_fields::supports(family)).then(std::collections::HashMap::new);
     // An explicit stack also handles very deeply nested generated expressions.
     let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
         if let Some(bindings) = &mut bindings {
             bindings.observe(parent, node, src);
+            if python {
+                bindings.observe_python(parent, node, src);
+            }
         }
         if with_chunks && let Some(i) = parent {
             symbols[i].observe_behavior(node, src);
@@ -428,6 +436,16 @@ fn extract_with(
             call.returned = matches!(relation, "CALLS" | "ASYNC_CALLS")
                 && returns.as_ref().is_some_and(|flows| flows[i].returns(node));
             let symbol = &mut symbols[i];
+            if python
+                && call.receiver != "*"
+                && symbol.constructs.len() < 1024
+                && lang::python::constructor_candidate(node)
+            {
+                let mut candidate = call.clone();
+                candidate.inference = Some(crate::graph::CONSTRUCTOR_CANDIDATE.into());
+                candidate.returned = false;
+                symbol.constructs.insert(candidate);
+            }
             if let Some((types, server)) = &semantic {
                 if node.kind() == "macro_invocation"
                     && call.name == "json"
@@ -473,26 +491,57 @@ fn extract_with(
         {
             owner = short_type(text(ty, src));
         }
-        if let Some(kind) = definition(node, src)
-            && let Some(id) = node.child_by_field_name("name")
+        if mode.deep()
+            && family == Family::Rust
+            && let Some(i) = parent
         {
+            rust_fields::observe(node, src, &mut symbols[i]);
+        }
+        let script_field = lang::script_fields::supports(family)
+            .then(|| lang::script_fields::declaration(node, src))
+            .flatten();
+        let def = if let Some(name) = script_field {
+            Some(("field", name))
+        } else {
+            let kind = definition(node, src).or_else(|| {
+                (family == Family::Rust)
+                    .then(|| rust_fields::definition(node))
+                    .flatten()
+            });
+            kind.zip(node.child_by_field_name("name"))
+        };
+        if let Some((kind, id)) = def {
             let name = text(id, src);
             if name.is_empty() || name.len() > 180 {
                 continue;
             }
-            owner = if owner.is_empty() {
+            let qualified = if owner.is_empty() {
                 name.into()
             } else {
                 format!("{owner}::{name}")
             };
-            if owner.len() > 512 {
+            if qualified.len() > 512 {
                 continue;
             }
             if let Some(bindings) = &mut bindings {
                 bindings.enter(parent);
             }
-            parent = Some(symbols.len());
-            let mut is_test = name.starts_with("test_") || name.ends_with("_test");
+            // Adding a field symbol preserves the call owner of its initializer.
+            if script_field.is_none() {
+                parent = Some(symbols.len());
+                owner.clone_from(&qualified);
+            }
+            if let Some(owners) = &mut script_owners
+                && kind == "type"
+                && matches!(
+                    node.kind(),
+                    "class_declaration" | "abstract_class_declaration"
+                )
+            {
+                owners.insert(node.id(), qualified.clone());
+            }
+            let mut is_test = !matches!(kind, "field" | "variant")
+                && (name.starts_with("test_") || name.ends_with("_test"));
             let mut attr = node.prev_named_sibling();
             while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
                 let label = text(a, src).split(['(', ']']).next().unwrap_or("");
@@ -531,7 +580,7 @@ fn extract_with(
                 http: Default::default(),
                 is_test,
                 name: name.into(),
-                qualified: owner.clone(),
+                qualified,
                 kind: kind.into(),
                 start: node.start_position().row + 1,
                 end: node.end_position().row + 1,
@@ -568,15 +617,21 @@ fn extract_with(
                 },
             });
         }
+        if let Some(owners) = &script_owners
+            && let Some(i) = parent
+            && let Some((access, reads, writes)) = lang::script_fields::observe(node, src, owners)
+        {
+            lang::semantic::push_field_site(&mut symbols[i], access, reads, writes);
+        }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            if child.named_child_count() > 0 {
+            if child.named_child_count() > 0 || (python && child.kind() == "wildcard_import") {
                 stack.push((child, owner.clone(), parent));
             }
         }
     }
     if let Some(bindings) = bindings {
-        bindings.prune(&mut symbols);
+        bindings.prune_sites(&mut symbols, mode == ExtractMode::Fast);
     }
     symbols.sort_by_key(|s| s.start);
     if !mode.relations() {
@@ -830,8 +885,11 @@ fn fingerprint(node: Node, src: &str, name: &str) -> (String, String) {
     let signature = declaration(node, src);
     let start = node.start_byte();
     let mut ranges = Vec::new();
-    if let Some(declared) = node.child_by_field_name("name")
-        && text(declared, src) == name
+    if let Some(declared) = node.child_by_field_name("name").or_else(|| {
+        (node.kind() == "field_definition")
+            .then(|| node.child_by_field_name("property"))
+            .flatten()
+    }) && text(declared, src) == name
     {
         ranges.push((declared.start_byte(), declared.end_byte()));
     }

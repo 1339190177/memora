@@ -23,7 +23,7 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode and "unknown --pin-tool" in refused.stderr, refused
 
-    for flags in (["--tool-group", "code"], ["--tool-task", " "],
+    for flags in (["--tool-rrf"], ["--tool-task-tokens", "30"], ["--tool-group", "code"], ["--tool-task", " "],
                   ["--tool-task", "测" * 86], ["--tool-embedding-port", "0"]):
         refused = subprocess.run([server or binary, *base[1:], "mcp", *flags],
                                  input="", capture_output=True, text=True, timeout=5)
@@ -77,6 +77,15 @@ def run(binary, root, server=None):
 
     configured(["--tool-task", "列出已采纳的记忆", "--compact-tools", "--tool-window", "8",
                 "--allow-tool-call", "memory.list"], preloaded)
+
+    def budgeted(catalog, call, find):
+        initial = catalog()
+        assert len(initial) == 5 and "checkpoint.list" in initial
+        assert find("Which files did the latest checkpoint touch?") == ["checkpoint.show", "checkpoint.list"]
+        assert "checkpoint.show" in catalog()
+
+    configured(["--tool-task", "Which files did the latest checkpoint touch?",
+                "--tool-task-tokens", "0", "--pin-tool", "checkpoint.list"], budgeted)
 
     def evidence(catalog, call, find):
         assert catalog()["code.search"]["properties"]["full"]["type"] == "boolean"
@@ -260,6 +269,17 @@ def run(binary, root, server=None):
         worker.start()
         try:
             configured(["--tool-embedding-port", str(api.server_port)], hybrid)
+            requests.clear()
+
+            def reciprocal(catalog, call, find):
+                assert find("checkpoint.show") == ["checkpoint.show"]
+                assert find("Which files did the latest checkpoint touch?") == ["checkpoint.show", "checkpoint.list"]
+                assert not requests
+                assert set(find("find")) == set(lexical["find"])
+                assert requests[-1] == ["find"]
+                assert find("show memory") == lexical["show memory"]
+
+            configured(["--tool-embedding-port", str(api.server_port), "--tool-rrf"], reciprocal)
         finally:
             api.shutdown()
             worker.join()

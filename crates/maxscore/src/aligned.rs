@@ -14,6 +14,14 @@ unsafe extern "C" {
 const B: f64 = 0.75;
 pub(crate) const WEIGHTS: [u32; 3] = [8, 3, 1];
 
+pub(crate) fn norm(length: f64, avg: f64) -> f64 {
+    if avg > 0. {
+        1.0 - B + B * length / avg
+    } else {
+        0.
+    }
+}
+
 pub fn idf(n: usize, hits: usize) -> f64 {
     let df = hits as f64;
     let value = ((n as f64 - df + 0.5) / (df + 0.5)).ln();
@@ -35,7 +43,7 @@ pub fn score(idfs: &[f64], row: &[f64], norm: f64) -> f64 {
 }
 
 pub struct Stats {
-    pub(crate) rows: Vec<(i64, f64)>,
+    pub rows: Vec<(i64, f64)>,
     pub(crate) indexes: Vec<Arc<InvertedIndexReader>>,
 }
 
@@ -61,11 +69,7 @@ impl Stats {
         for doc in 0..segment.num_docs() {
             let length = lengths.first(doc).context("missing length")?;
             sum += length;
-            let norm = if total > 0 {
-                1.0 - B + B * length as f64 / avg
-            } else {
-                0.0
-            };
+            let norm = norm(length as f64, avg);
             rows.push((ids.first(doc).context("missing rowid")?.try_into()?, norm));
         }
         ensure!(

@@ -1,5 +1,6 @@
 //! A connection-local search index over enabled tool metadata. The router remains
 //! the only source of schemas and the only path to execution.
+use super::reads;
 use rmcp::model::Tool;
 use std::collections::{BTreeSet, HashMap};
 
@@ -11,6 +12,7 @@ struct Posting {
 
 pub(super) struct Index {
     names: Vec<String>,
+    paths: HashMap<String, &'static reads::ReadPath>,
     postings: HashMap<String, Vec<Posting>>,
     phrases: Vec<String>,
     hybrid: Option<super::hybrid::Hybrid>,
@@ -92,6 +94,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             "inbound" => "incoming",
             "outbound" => "outgoing",
             "files" => "file",
+            "paths" => "path",
             "signatures" => "signature",
             "cancelling" | "canceling" | "cancelled" | "canceled" | "abort" => "cancel",
             "preparing" | "prep" => "prepare",
@@ -345,6 +348,11 @@ impl<'a> Intent<'a> {
                     .map(String::as_str),
             );
         }
+        // Phrasal lookup verbs are not Git pull requests or transfers.
+        if query.contains("pull up") && !terms.contains("request") {
+            terms.remove("pull");
+            terms.insert("lookup");
+        }
         if (terms.contains("session")
             && (query.contains("pick up")
                 || query.contains("picking up")
@@ -386,7 +394,10 @@ impl<'a> Intent<'a> {
         {
             terms.extend(["code", "impact", "blast"]);
         }
-        if terms.contains("checkpoint") && terms.contains("recent") {
+        if terms.contains("checkpoint")
+            && terms.contains("recent")
+            && !reads::matches_fields("checkpoint.show", query, &terms)
+        {
             terms.insert("list");
             // "Show recent checkpoints" asks for a collection, not a single ID.
             if query.contains("checkpoints") {
@@ -400,6 +411,12 @@ impl<'a> Intent<'a> {
             && (query.contains("查找") || query.contains("找出"))
         {
             terms.insert("查询");
+        }
+        if query.split_whitespace().any(|w| w == "where")
+            && terms.contains("come")
+            && query.contains("from")
+        {
+            terms.insert("origin");
         }
         if query.contains("未经审核") || query.contains("未审核") {
             terms.insert("pending");
@@ -533,6 +550,46 @@ impl<'a> Intent<'a> {
                     .any(|s| step.contains(s)))
     }
 
+    fn read_request(&self) -> bool {
+        let first = self
+            .step
+            .trim_start_matches("please ")
+            .split_whitespace()
+            .next();
+        matches!(
+            first,
+            Some(
+                "which"
+                    | "what"
+                    | "who"
+                    | "where"
+                    | "whose"
+                    | "list"
+                    | "find"
+                    | "retrieve"
+                    | "read"
+                    | "lookup"
+                    | "inspect"
+                    | "show"
+                    | "display"
+                    | "view"
+                    | "get"
+                    | "query"
+                    | "search"
+            )
+        ) || self.any(&["lookup", "列出"])
+            || (first == Some("fetch") && !self.any(&["shared", "remote", "origin", "handoff"]))
+            || [
+                "查看", "查询", "读取", "列出", "查找", "搜索", "展示", "获取", "取出",
+            ]
+            .iter()
+            .any(|word| self.step.trim_start_matches('请').starts_with(word))
+            || (!self.any(&["resume", "接着做", "接续", "继续"])
+                && ["哪些", "哪个", "什么", "谁", "哪段"]
+                    .iter()
+                    .any(|word| self.step.contains(word)))
+    }
+
     fn unsupported(&self, action: &str) -> bool {
         // Distinguish external writes from local lookups of Git evidence.
         let git_object = self.any(&["pr", "branch", "repository"])
@@ -556,7 +613,19 @@ impl<'a> Intent<'a> {
                 || ["创建", "新建", "发起", "开个", "开一个"]
                     .iter()
                     .any(|w| action.contains(w));
-            if mutation || (create && !local) {
+            let external_first = action.split_once("checkpoint").is_some_and(|(before, _)| {
+                let words: Vec<_> = before.split_whitespace().collect();
+                words.iter().any(|w| matches!(*w, "open" | "create"))
+                    && words
+                        .iter()
+                        .any(|w| matches!(*w, "pr" | "request" | "branch" | "repository"))
+            });
+            let external_after = action.split_once("检查点").is_some_and(|(_, tail)| {
+                ["创建", "新建", "发起"]
+                    .iter()
+                    .any(|verb| tail.contains(verb))
+            });
+            if mutation || (create && (!local || external_first || external_after)) {
                 return true;
             }
         }
@@ -573,6 +642,8 @@ impl<'a> Intent<'a> {
             || (!action.contains("已批准") && action.contains("批准"))
             || [
                 "删除",
+                "删掉",
+                "清除",
                 "清空",
                 "扫描",
                 "撤销记忆",
@@ -593,11 +664,15 @@ impl<'a> Intent<'a> {
 impl Index {
     pub fn new(tools: Vec<Tool>) -> Self {
         let mut names = Vec::new();
+        let mut paths = HashMap::new();
         let mut example_terms = HashMap::<String, Vec<usize>>::new();
         let mut parameters = HashMap::<String, Vec<usize>>::new();
         let mut docs = Vec::new();
         let mut frequency = HashMap::new();
         for tool in tools.into_iter().filter(|t| t.name != "tool.search") {
+            if let Some(path) = reads::required_by(&tool) {
+                paths.insert(tool.name.to_string(), path);
+            }
             let name = tool.name.into_owned();
             let (namespace, action) = name.split_once('.').unwrap_or(("", &name));
             let description = tool
@@ -683,7 +758,9 @@ impl Index {
                 phrases.push(marker.to_owned());
             }
         }
+        paths.retain(|_, path| names.iter().any(|name| name == path.provider));
         Self {
+            paths,
             names,
             postings,
             phrases,
@@ -693,8 +770,8 @@ impl Index {
         }
     }
 
-    pub fn hybrid(tools: Vec<Tool>, port: u16) -> Self {
-        let hybrid = super::hybrid::Hybrid::new(port, &tools);
+    pub fn hybrid(tools: Vec<Tool>, port: u16, rrf: bool) -> Self {
+        let hybrid = super::hybrid::Hybrid::new(port, &tools, rrf);
         Self {
             hybrid: Some(hybrid),
             ..Self::new(tools)
@@ -742,7 +819,20 @@ impl Index {
         let clean = without_assignments(query);
         let query = before_exclusions(&clean);
         let Some((head, step)) = split_steps(query) else {
-            return self.rank_step(Intent::parse(query, &self.phrases), None, None, true);
+            let intent = Intent::parse(query, &self.phrases);
+            let mut matches = self.rank_step(intent, None, None, true);
+            // Resolve an implicit prerequisite only for natural language. A
+            // literal tool reference is always an exact schema lookup.
+            if let Some(&target) = matches.names.first()
+                && let Some(path) = self.paths.get(target)
+                && matches.names.len() <= SHORTLIST
+                && !query.contains(target)
+                && !path.available(before_exclusions(&lower))
+            {
+                matches.names.retain(|name| *name != path.provider);
+                matches.names.insert(1, path.provider);
+            }
+            return matches;
         };
         // Only the immediately preceding action supplies a referent. Never
         // recursively search a chain of instructions or preload a prior write.
@@ -832,6 +922,7 @@ impl Index {
                     | "query"
                     | "查看"
                     | "查找"
+                    | "追踪"
                     | "读取"
                     | "列出"
                     | "搜索"
@@ -849,6 +940,22 @@ impl Index {
                 names: vec![],
                 page_size: SHORTLIST,
             };
+        }
+        let read_only = intent.read_request() && !generic(step);
+        // Specific requested outputs outrank incidental mentions in prose.
+        if read_only
+            && let Some(scope) = scope
+            && (!intent.any(&["list", "列出", "列表"])
+                || intent.any(&["file", "path"])
+                || self
+                    .paths
+                    .iter()
+                    .any(|(name, path)| name.starts_with(scope) && path.available(step)))
+            && let Some(name) = self.names.iter().find(|name| {
+                name.starts_with(scope) && reads::matches_fields(name, step, &intent.terms)
+            })
+        {
+            return self.exact(name);
         }
         let terms = &intent.terms;
         // For an object without an action, show inspection before mutation.
@@ -922,7 +1029,11 @@ impl Index {
             .names
             .iter()
             .zip(scores)
-            .filter(|(name, (_, score))| *score > 0. && scope.is_none_or(|s| name.starts_with(s)))
+            .filter(|(name, (_, score))| {
+                *score > 0.
+                    && scope.is_none_or(|s| name.starts_with(s))
+                    && (!read_only || rankable_read(name))
+            })
             .collect();
         ranked.sort_by(|(a, (hits_a, score_a)), (b, (hits_b, score_b))| {
             hits_b
@@ -966,10 +1077,25 @@ impl Index {
                 }
             }
             let end = if paged { SHORTLIST } else { ranked.len() };
-            for (name, (_, score)) in &mut ranked[..end] {
-                let lexical = *score / best.max(f64::EPSILON);
-                let cosine = dense[name.as_str()].max(0.);
-                *score = 0.45 * lexical + 0.55 * cosine;
+            if hybrid.rrf {
+                // Keep operation hits primary. Missing sparse hits contribute
+                // nothing. Equal cosine scores share a rank.
+                let mut similarities: Vec<_> = ranked[..end]
+                    .iter()
+                    .map(|(name, _)| dense[name.as_str()])
+                    .collect();
+                similarities.sort_by(|a, b| b.total_cmp(a));
+                for (i, (name, (_, score))) in ranked[..end].iter_mut().enumerate() {
+                    let d = similarities.partition_point(|s| *s > dense[name.as_str()]);
+                    let reciprocal = |rank: usize| 1. / (60. + (rank + 1) as f64);
+                    *score = reciprocal(d) + if *score > 0. { reciprocal(i) } else { 0. };
+                }
+            } else {
+                for (name, (_, score)) in &mut ranked[..end] {
+                    let lexical = *score / best.max(f64::EPSILON);
+                    let cosine = dense[name.as_str()].max(0.);
+                    *score = 0.45 * lexical + 0.55 * cosine;
+                }
             }
             ranked[..end].sort_by(|(_, (ha, a)), (_, (hb, b))| hb.cmp(ha).then(b.total_cmp(a)));
             if !paged {
@@ -999,6 +1125,80 @@ mod tests {
         let mut tools = Server::tool_router().list_all();
         tools.retain(|t| code || !t.name.starts_with("code."));
         Index::new(tools)
+    }
+
+    #[test]
+    fn implicit_paths_are_enabled_reads_with_matching_required_arguments() {
+        let all = index(true);
+        for path in reads::PATHS {
+            assert!(rankable_read(path.provider));
+            for &consumer in path.consumers {
+                assert!(rankable_read(consumer));
+                assert_eq!(all.paths[consumer].provider, path.provider);
+            }
+        }
+        for (task, expected) in [
+            (
+                "Show files from the latest checkpoint",
+                vec!["checkpoint.show", "checkpoint.list"],
+            ),
+            ("Show checkpoint changes id=wc_123", vec!["checkpoint.show"]),
+            (
+                "Show latest checkpoint files limit=2",
+                vec!["checkpoint.show", "checkpoint.list"],
+            ),
+            (
+                "Show latest checkpoint files topic=wc_unrelated",
+                vec!["checkpoint.show", "checkpoint.list"],
+            ),
+            ("Show checkpoint changes wc_abc", vec!["checkpoint.show"]),
+            ("show checkpoint.show", vec!["checkpoint.show"]),
+            ("read source by handle", vec!["code.read", "code.context"]),
+            ("read source by handle handle=h1", vec!["code.read"]),
+        ] {
+            assert_eq!(all.preload(task), expected, "{task}");
+        }
+        let mut tools = Server::tool_router().list_all();
+        tools.retain(|t| t.name != "checkpoint.list");
+        assert_eq!(
+            Index::new(tools).preload("show files from the latest checkpoint"),
+            ["checkpoint.show"]
+        );
+    }
+
+    #[test]
+    fn complete_read_sets_and_unrelated_requests() {
+        for index in [index(false), index(true)] {
+            for row in [
+                include_str!("../../eval/toolsearch/completeness.tsv"),
+                include_str!("../../eval/toolsearch/completeness-blind.tsv"),
+                include_str!("../../eval/toolsearch/completeness-mixed.tsv"),
+            ]
+            .into_iter()
+            .flat_map(|suite| suite.lines().skip(1))
+            {
+                let (_, rest) = row.split_once('\t').unwrap();
+                let (expected, task) = rest.split_once('\t').unwrap();
+                let page = index.search(task);
+                for names in [
+                    &index.preload(task)[..],
+                    &page.names[..page.names.len().min(SHORTLIST)],
+                ] {
+                    if expected == "-" {
+                        assert!(names.is_empty(), "{row}: {names:?}");
+                    } else {
+                        assert!(
+                            expected.split(',').all(|name| names.contains(&name)),
+                            "{row}: {names:?}"
+                        );
+                        assert!(
+                            names.iter().all(|name| rankable_read(name)),
+                            "{row}: {names:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

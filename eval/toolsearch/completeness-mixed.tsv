@@ -1,0 +1,27 @@
+split	required	query
+fresh	checkpoint.show,checkpoint.list	最近一条检查点的变更文件和来源会话是什么？
+fresh	checkpoint.show,checkpoint.list	List the changed files and source session for the latest checkpoint.
+fresh	checkpoint.show,checkpoint.list	最新检查点动了哪些文件，来自哪个会话？
+fresh	checkpoint.show,checkpoint.list	Which files were modified in the latest checkpoint?
+fresh	knowledge.inspect,knowledge.query	Domain knowledge 里 parcel retry decision 的来源是什么？
+fresh	checkpoint.show	Fetch checkpoint wc_abc123 by ID and display its changed files.
+fresh	-	把最新的检查点删掉
+fresh	-	Create a pull request from the latest checkpoint.
+fresh	checkpoint.show,checkpoint.list	Most recent checkpoint 改了哪些路径？
+fresh	checkpoint.show,checkpoint.list	上个检查点涉及哪些文件？关联的会话是哪段？
+fresh	knowledge.inspect,knowledge.query	Show the provenance of the cache retention node in domain knowledge.
+fresh	knowledge.inspect,knowledge.query	领域知识中 parcel 重试规则的出处在哪里？
+fresh	handoff.get,handoff.list	最新 work item 的 acceptance criteria 有哪些？
+fresh	handoff.get,handoff.list	最近的工单交接目前处于哪个阶段？
+fresh	session_handoff.get,session_handoff.list	Which files changed during the newest session handoff?
+fresh	session_handoff.get,session_handoff.list	最近一份会话移交记录的来源运行环境是什么？
+fresh	checkpoint.show	Display changes for checkpoint id=wc_demo.
+fresh	session_handoff.get	Pull up session handoff number 1.
+fresh	handoff.get	Read work item status handoff_id=w_12
+fresh	checkpoint.list	Show a list of recent checkpoints.
+fresh	-	Push the newest checkpoint to a remote repository.
+fresh	-	将领域知识节点发送到邮箱
+fresh	-	Delete all session handoff records.
+fresh	-	Show my flight ticket for tomorrow
+fresh	-	追踪今日天气预报
+fresh	-	Rename a work item handoff

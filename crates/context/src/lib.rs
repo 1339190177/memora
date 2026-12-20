@@ -88,6 +88,8 @@ pub struct Inspection {
 }
 
 pub struct ContextEngine<'a> {
+    #[cfg(feature = "maxscore")]
+    maxscore: Option<&'a memora_code::MaxScoreCache>,
     db: &'a Connection,
     project: &'a str,
 }
@@ -96,7 +98,17 @@ impl<'a> ContextEngine<'a> {
         Self::new(store.connection(), store.project())
     }
     pub fn new(db: &'a Connection, project: &'a str) -> Self {
-        Self { db, project }
+        Self {
+            db,
+            project,
+            #[cfg(feature = "maxscore")]
+            maxscore: None,
+        }
+    }
+    #[cfg(feature = "maxscore")]
+    pub fn with_maxscore(mut self, cache: Option<&'a memora_code::MaxScoreCache>) -> Self {
+        self.maxscore = cache;
+        self
     }
     pub fn recall(&self, q: &ContextRequest, now: i64) -> Result<Context> {
         Ok(self.inspect(q, now)?.context)

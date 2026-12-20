@@ -611,7 +611,14 @@ fn imported_type_users_are_one_hop_evidence_even_without_calls() -> Result<()> {
     )?;
     let stale = index.search("Envelope", 10, false, &[])?;
     assert_eq!(stale.stale, ["decode.ts"]);
-    assert_eq!(stale.hits.len(), 1);
+    assert_eq!(stale.hits[0].location.name, "Envelope");
+    assert!(
+        stale
+            .hits
+            .iter()
+            .all(|hit| { hit.location.path == "api.ts" && hit.imported_from.is_none() }),
+        "{stale:?}"
+    );
     index.refresh()?;
     assert!(index.dependencies("api.ts")?.imported_by.is_empty());
     Ok(())
