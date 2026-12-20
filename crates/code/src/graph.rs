@@ -222,7 +222,16 @@ pub(crate) fn link_scope(
         if let Some(family) =
             Family::of(Path::new(&path)).filter(|family| qualified::supports(*family))
         {
-            lexical.add(family, file, kind, &qualified, id);
+            lexical.add(
+                qualified::Scope {
+                    family,
+                    file,
+                    path: Path::new(&path),
+                },
+                kind,
+                &qualified,
+                id,
+            );
             continue;
         }
         if !matches!(kind, "function" | "macro" | "type") {
@@ -344,7 +353,17 @@ pub(crate) fn link_scope(
                 .filter(|family| qualified::supports(*family))
                 .map(|family| {
                     lexical
-                        .resolve(family, file, &caller, &receiver, name, false)
+                        .resolve(
+                            qualified::Scope {
+                                family,
+                                file,
+                                path: path_ref,
+                            },
+                            &caller,
+                            &receiver,
+                            name,
+                            false,
+                        )
                         .map(|id| (id, "qualified_name", 0.95))
                 })
         };

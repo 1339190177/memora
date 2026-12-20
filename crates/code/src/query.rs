@@ -1215,6 +1215,7 @@ impl CodeIndex<'_> {
                 "zsh".into(),
                 "ruby".into(),
                 "lua".into(),
+                "swift".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

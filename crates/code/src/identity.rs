@@ -69,6 +69,7 @@ pub fn language(path: &str) -> &'static str {
         Some("php") => "php",
         Some("rb") => "ruby",
         Some("lua") => "lua",
+        Some("swift") => "swift",
         Some("kt" | "kts") => "kotlin",
         Some("c" | "h") => "c",
         Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp") => "cpp",
