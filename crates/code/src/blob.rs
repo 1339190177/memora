@@ -38,6 +38,7 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/cpp.rs"),
             include_str!("lang/csharp.rs"),
             include_str!("lang/php.rs"),
+            include_str!("lang/python.rs"),
             include_str!("lang/qualified.rs"),
             include_str!("lang/shell.rs"),
             include_str!("lang/ruby.rs"),

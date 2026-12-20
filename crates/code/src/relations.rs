@@ -223,9 +223,10 @@ pub fn link(
     let mut go_methods: HashMap<(String, String), HashSet<String>> = HashMap::new();
     let mut go_interfaces: Vec<GoInterface> = Vec::new();
     let mut stmt = db.prepare(
-        "SELECT s.id,s.file,s.name,s.qualified,s.kind,f.path,s.signature FROM code_symbol s
+        "SELECT s.id,s.file,s.name,s.qualified,s.kind,f.path,s.signature,s.first_line FROM code_symbol s
          JOIN code_file f ON f.id=s.file WHERE f.project=?",
     )?;
+    let mut python = crate::lang::python::Classes::default();
     let mut lexical = crate::lang::qualified::Index::default();
     lexical.load_imports(db, project)?;
     let mut hcl_targets = crate::resources::hcl::Targets::default();
@@ -240,6 +241,9 @@ pub fn link(
         let file: i64 = row.get(1)?;
         let id: i64 = row.get(0)?;
         hcl_targets.add(Path::new(&path), &qualified, id);
+        if parsed_family == Some(Family::Python) {
+            python.add(file, &kind, &qualified, id, row.get::<_, i64>(7)? as usize);
+        }
         if let Some(family) =
             parsed_family.filter(|family| crate::lang::qualified::supports(*family))
         {
@@ -285,7 +289,7 @@ pub fn link(
     drop(rows);
 
     let mut edges = db.prepare(
-        "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver,r.inferred_type,r.inference
+        "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver,r.inferred_type,r.inference,r.line
          FROM code_rel r
          JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
@@ -364,6 +368,22 @@ pub fn link(
                 ("unresolved", 0.0)
             };
             updates.push((row.get::<_, i64>(0)?, target, resolution, confidence));
+            continue;
+        }
+        if parsed_family == Some(Family::Python) && kind == "CONSTRUCTS" {
+            let scope = crate::lang::python::Scope {
+                file,
+                caller: &caller,
+                line: row.get::<_, i64>(9)? as usize,
+            };
+            let resolved = python.constructor(scope, &receiver, &name, |local| {
+                resolver.import_slot(file, local)
+            });
+            updates.push(match resolved {
+                Some((target, true)) => (row.get(0)?, Some(target), "explicit_import", 1.0),
+                Some((target, false)) => (row.get(0)?, Some(target), "local_scope", 0.95),
+                None => (row.get(0)?, None, "unresolved", 0.0),
+            });
             continue;
         }
         if parsed_family == Some(Family::Go)

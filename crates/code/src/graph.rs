@@ -258,9 +258,13 @@ fn link_calls(
             continue;
         }
         if !matches!(kind, "function" | "macro" | "type")
-            || (kind == "type" && Family::of(Path::new(&path)) == Some(Family::Kotlin))
+            || (kind == "type"
+                && matches!(
+                    Family::of(Path::new(&path)),
+                    Some(Family::Kotlin | Family::Python)
+                ))
         {
-            // Kotlin classes are resolved by CONSTRUCTS, alongside Kotlin callables.
+            // Kotlin and Python classes are resolved through CONSTRUCTS.
             continue;
         }
         if kind == "function" {

@@ -7,6 +7,7 @@ use tree_sitter::Node;
 #[derive(Default)]
 pub(crate) struct Bindings<'src> {
     names: HashMap<Option<usize>, HashSet<&'src str>>,
+    python_names: HashMap<Option<usize>, HashSet<&'src str>>,
     parents: Vec<Option<usize>>,
 }
 
@@ -18,7 +19,7 @@ impl<'src> Bindings<'src> {
     pub(crate) fn observe(&mut self, scope: Option<usize>, node: Node, src: &'src str) {
         let fields: &[&str] = match node.kind() {
             "parameters" | "lambda_parameters" | "closure_parameters" => {
-                self.collect(scope, node, src);
+                Self::collect(&mut self.names, scope, node, src);
                 return;
             }
             "parameter" | "required_parameter" | "optional_parameter" => &["pattern", "name"],
@@ -42,20 +43,59 @@ impl<'src> Bindings<'src> {
         for name in fields {
             let mut cursor = node.walk();
             for pattern in node.children_by_field_name(name, &mut cursor) {
-                self.collect(scope, pattern, src);
+                Self::collect(&mut self.names, scope, pattern, src);
             }
         }
     }
 
-    fn collect(&mut self, scope: Option<usize>, node: Node, src: &'src str) {
+    pub(crate) fn observe_python(&mut self, scope: Option<usize>, node: Node, src: &'src str) {
+        let pattern = match node.kind() {
+            "wildcard_import" => {
+                self.python_names.entry(scope).or_default().insert("*");
+                return;
+            }
+            "import_statement" | "import_from_statement"
+                if node
+                    .parent()
+                    .is_some_and(|parent| parent.kind() != "module") =>
+            {
+                // The project import index includes direct module imports.
+                // A local or conditional binding prevents that fallback.
+                let names = self.python_names.entry(scope).or_default();
+                let mut cursor = node.walk();
+                for item in node.children_by_field_name("name", &mut cursor) {
+                    let local = item
+                        .child_by_field_name("alias")
+                        .map(|alias| text(alias, src))
+                        .or_else(|| text(item, src).split('.').next());
+                    if let Some(local) = local {
+                        names.insert(local);
+                    }
+                }
+                return;
+            }
+            "augmented_assignment" => node.child_by_field_name("left"),
+            "named_expression" => node.child_by_field_name("name"),
+            "as_pattern" | "except_clause" => node.child_by_field_name("alias"),
+            "delete_statement" => node.named_child(0),
+            _ => None,
+        };
+        if let Some(pattern) = pattern {
+            Self::collect(&mut self.python_names, scope, pattern, src);
+        }
+    }
+
+    fn collect(
+        names: &mut HashMap<Option<usize>, HashSet<&'src str>>,
+        scope: Option<usize>,
+        node: Node,
+        src: &'src str,
+    ) {
         let mut stack = vec![node];
         while let Some(pattern) = stack.pop() {
             match pattern.kind() {
                 "identifier" | "shorthand_property_identifier_pattern" => {
-                    self.names
-                        .entry(scope)
-                        .or_default()
-                        .insert(text(pattern, src));
+                    names.entry(scope).or_default().insert(text(pattern, src));
                 }
                 "parameters"
                 | "lambda_parameters"
@@ -70,6 +110,7 @@ impl<'src> Bindings<'src> {
                 | "rest_pattern"
                 | "list_splat_pattern"
                 | "dictionary_splat_pattern"
+                | "as_pattern_target"
                 | "reference_pattern"
                 | "mut_pattern"
                 | "pointer_declarator" => {
@@ -91,14 +132,23 @@ impl<'src> Bindings<'src> {
     }
 
     pub(crate) fn prune(self, symbols: &mut [Symbol]) {
+        self.prune_sites(symbols, true);
+    }
+
+    pub(crate) fn prune_sites(self, symbols: &mut [Symbol], prune_calls: bool) {
         for (index, symbol) in symbols.iter_mut().enumerate() {
-            let visible = |name: &str| {
+            let visible = |name: &str, constructor: bool| {
                 let mut scope = Some(index);
                 loop {
                     if self
                         .names
                         .get(&scope)
                         .is_some_and(|names| names.contains(name))
+                        || (constructor
+                            && self
+                                .python_names
+                                .get(&scope)
+                                .is_some_and(|names| names.contains(name) || names.contains("*")))
                     {
                         return false;
                     }
@@ -106,19 +156,24 @@ impl<'src> Bindings<'src> {
                     scope = self.parents[index];
                 }
             };
-            let keep = |site: &crate::graph::Site| {
+            let keep = |site: &crate::graph::Site, constructor| {
                 if crate::lang::jvm::index::typed(site.inference.as_deref()) {
                     true
                 } else if site.receiver.is_empty() {
-                    visible(&site.name)
+                    visible(&site.name, constructor)
                 } else if site.inference.as_deref() == Some("syntactic_scope") {
                     true // Rust's type/module namespace is separate from value bindings.
                 } else {
-                    visible(site.receiver.split('.').next().unwrap_or(&site.receiver))
+                    visible(
+                        site.receiver.split('.').next().unwrap_or(&site.receiver),
+                        constructor,
+                    )
                 }
             };
-            symbol.calls.retain(keep);
-            symbol.constructs.retain(keep);
+            if prune_calls {
+                symbol.calls.retain(|site| keep(site, false));
+            }
+            symbol.constructs.retain(|site| keep(site, true));
         }
     }
 }

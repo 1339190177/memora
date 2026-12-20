@@ -19,6 +19,7 @@ pub mod kotlin;
 mod lua;
 mod php;
 pub mod proto;
+pub(crate) mod python;
 pub(crate) mod qualified;
 mod r;
 mod ruby;

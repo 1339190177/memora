@@ -411,12 +411,17 @@ fn extract_with(
     });
     let mut symbols: Vec<Symbol> = vec![];
     let mut returns = mode.deep().then(Vec::<ValueFlow>::new);
-    let mut bindings = (mode == ExtractMode::Fast).then(shadow::Bindings::default);
+    let python = family == Family::Python;
+    let mut bindings =
+        (mode == ExtractMode::Fast || (python && mode.relations())).then(shadow::Bindings::default);
     // An explicit stack also handles very deeply nested generated expressions.
     let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
         if let Some(bindings) = &mut bindings {
             bindings.observe(parent, node, src);
+            if python {
+                bindings.observe_python(parent, node, src);
+            }
         }
         if with_chunks && let Some(i) = parent {
             symbols[i].observe_behavior(node, src);
@@ -429,6 +434,16 @@ fn extract_with(
             call.returned = matches!(relation, "CALLS" | "ASYNC_CALLS")
                 && returns.as_ref().is_some_and(|flows| flows[i].returns(node));
             let symbol = &mut symbols[i];
+            if python
+                && call.receiver != "*"
+                && symbol.constructs.len() < 1024
+                && lang::python::constructor_candidate(node)
+            {
+                let mut candidate = call.clone();
+                candidate.inference = Some(crate::graph::CONSTRUCTOR_CANDIDATE.into());
+                candidate.returned = false;
+                symbol.constructs.insert(candidate);
+            }
             if let Some((types, server)) = &semantic {
                 if node.kind() == "macro_invocation"
                     && call.name == "json"
@@ -581,13 +596,13 @@ fn extract_with(
         }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            if child.named_child_count() > 0 {
+            if child.named_child_count() > 0 || (python && child.kind() == "wildcard_import") {
                 stack.push((child, owner.clone(), parent));
             }
         }
     }
     if let Some(bindings) = bindings {
-        bindings.prune(&mut symbols);
+        bindings.prune_sites(&mut symbols, mode == ExtractMode::Fast);
     }
     symbols.sort_by_key(|s| s.start);
     if !mode.relations() {
