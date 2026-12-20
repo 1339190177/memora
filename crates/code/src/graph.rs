@@ -206,7 +206,7 @@ pub(crate) fn link_scope(
     let resolver = Resolver::load(db, project, paths)?;
     let jvm = crate::lang::jvm::index::Index::load(db, project)?;
     let rewritten = link_calls(db, project, &resolver, &jvm, changes)?;
-    crate::relations::link(db, project, resolver.go_packages(), &jvm)?;
+    crate::relations::link(db, project, &resolver, &jvm)?;
     Ok(rewritten)
 }
 
@@ -258,9 +258,13 @@ fn link_calls(
             continue;
         }
         if !matches!(kind, "function" | "macro" | "type")
-            || (kind == "type" && Family::of(Path::new(&path)) == Some(Family::Kotlin))
+            || (kind == "type"
+                && matches!(
+                    Family::of(Path::new(&path)),
+                    Some(Family::Kotlin | Family::Python)
+                ))
         {
-            // Kotlin classes are resolved by CONSTRUCTS, alongside Kotlin callables.
+            // Kotlin and Python classes are resolved through CONSTRUCTS.
             continue;
         }
         if kind == "function" {

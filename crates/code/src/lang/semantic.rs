@@ -474,10 +474,6 @@ fn heritage(node: Node, src: &str, names: &mut Vec<(String, InheritanceRelation)
 
 fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) {
     let access = match (family, node.kind()) {
-        (Family::Rust, "field_expression") => Some(("field", "value")),
-        (Family::JavaScript | Family::TypeScript, "member_expression") => {
-            Some(("property", "object"))
-        }
         (Family::Python, "attribute") => Some(("attribute", "object")),
         (Family::C | Family::Cpp, "field_expression") => Some(("field", "argument")),
         _ => None,
@@ -515,7 +511,7 @@ fn collect_fields(family: Family, node: Node, src: &str, symbols: &mut [Symbol])
     }
 }
 
-pub(super) fn push_field_site(symbol: &mut Symbol, site: Site, read: bool, write: bool) {
+pub(crate) fn push_field_site(symbol: &mut Symbol, site: Site, read: bool, write: bool) {
     if symbol.accesses.len() < 256 {
         symbol.accesses.insert(site.clone());
     }
