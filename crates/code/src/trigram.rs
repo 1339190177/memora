@@ -134,6 +134,7 @@ fn all_phases_and_unicode_use_byte_positions() {
             symbols,
             imports,
             impls,
+            package: None,
             digest: String::new(),
         };
 

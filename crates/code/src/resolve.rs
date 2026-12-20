@@ -543,7 +543,7 @@ fn binding(
             }
             py(&base)?
         }
-        "go" => go_package(files, path, module, &crates.go_modules)?,
+        "go" => return go_package(files, path, module, &crates.go_modules).map(module_binding),
         "java" => java_type(files, module, name, "java")?,
         "cs" | "php" | "swift" | "scala" | "sc" => return None,
         "dart" if name != "?" => *files.get(&dart_import(path, module)?)?,
@@ -588,6 +588,10 @@ pub(crate) fn shallow_binding(
 }
 
 impl Resolver {
+    pub(crate) fn go_packages(&self) -> &crate::go::Packages {
+        &self.go
+    }
+
     pub fn load(db: &Connection, project: &str, paths: &PathDeps) -> Result<Self> {
         let files: Files = db
             .prepare("SELECT path,id FROM code_file WHERE project=?")?
@@ -611,7 +615,13 @@ impl Resolver {
             let module = row.get_ref(4)?.as_str()?;
             let original = row.get_ref(5)?.as_str()?;
             if row.get_ref(2)?.as_str()?.ends_with(".go") {
-                go.import(file, row.get(3)?, module);
+                go.import(
+                    file,
+                    Path::new(row.get_ref(2)?.as_str()?),
+                    row.get(3)?,
+                    module,
+                    original == crate::lang::go::IMPLICIT_IMPORT,
+                );
             }
             let value = if module.is_empty() {
                 Some(Binding {

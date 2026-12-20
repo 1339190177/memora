@@ -95,6 +95,244 @@ fn go_indexes_symbols_imports_types_and_diff() -> Result<()> {
 }
 
 #[test]
+fn go_field_relations_follow_lexical_types_and_packages() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    use serde_json::Value;
+
+    let (tmp, db) = project(&[
+        ("go.mod", "module example.com/graph\n"),
+        (
+            "ledger.go",
+            r#"package fixtures
+
+type Ledger struct {
+    Total int
+}
+
+func (l Ledger) Add(amount int) int {
+    return l.Total + amount
+}
+
+func LedgerDouble(amount int) int {
+    ledger := Ledger{}
+    return ledger.Add(amount) * 2
+}
+"#,
+        ),
+        (
+            "state.go",
+            r#"package fixtures
+
+type Balance struct {
+    Total, Pending int
+    *Ledger
+    Balance int
+}
+"#,
+        ),
+        (
+            "edit.go",
+            r#"package fixtures
+
+func Update(b *Balance) {
+    b.Pending = 1
+    b.Total += 2
+    b.Balance++
+    _ = b.Ledger
+}
+
+func FromLiteral() int {
+    ledger := &Ledger{}
+    return ledger.Total
+}
+
+func Shadow(original Ledger) int {
+    first := original.Total
+    {
+        type Ledger struct { Total int }
+        original := Ledger{}
+        return first + original.Total
+    }
+}
+
+func RangeShadow(b *Balance, items []struct{ Total int }) {
+    for _, b := range items {
+        _ = b.Total
+    }
+}
+
+func SameLine(l Ledger, b Balance) { _ = l.Total; { l := b; _ = l.Total } }
+"#,
+        ),
+        (
+            "extra_test.go",
+            r#"package fixtures_test
+
+type Ledger struct { Total int }
+
+func Outside(l Ledger) int { return l.Total }
+"#,
+        ),
+        (
+            "types/v2/store.go",
+            r#"package balances
+
+type Ledger struct {
+    Total int
+    private int
+}
+"#,
+        ),
+        (
+            "imported/imported.go",
+            r#"package imported
+
+import "example.com/graph/types/v2"
+
+func Remote(l *balances.Ledger) int { return l.Total }
+"#,
+        ),
+        (
+            "aliased/aliased.go",
+            r#"package aliased
+
+import store "example.com/graph/types/v2"
+
+func Remote(l *store.Ledger) int { return l.Total }
+func Invalid(l *store.Ledger) int { return l.private }
+"#,
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let id = |path: &str, kind: &str, name: &str| format!("compound-v1:{path}:{kind}:{name}");
+    let field = |path, name| id(path, "field", name);
+    let function = |path, name| id(path, "function", name);
+    let local_total = field("ledger.go", "Ledger::Total");
+    let remote_total = field("types/v2/store.go", "Ledger::Total");
+    let external_test_total = field("extra_test.go", "Ledger::Total");
+    let balance_total = field("state.go", "Balance::Total");
+    let pending = field("state.go", "Balance::Pending");
+    let repeated_owner = field("state.go", "Balance::Balance");
+    let embedded = field("state.go", "Balance::Ledger");
+    let update = function("edit.go", "Update");
+
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            for symbol in [
+                &local_total,
+                &remote_total,
+                &external_test_total,
+                &balance_total,
+                &pending,
+                &repeated_owner,
+                &embedded,
+            ] {
+                assert!(
+                    rows.iter().any(|row| row["id"] == symbol.as_str()),
+                    "{profile:?} is missing {symbol}",
+                );
+            }
+            let targets = |kind: &str, source: &str| {
+                rows.iter()
+                    .filter(|row| row["type"] == kind && row["from_id"] == source)
+                    .filter_map(|row| row["to_id"].as_str())
+                    .filter(|to| !to.starts_with("unresolved:"))
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let full = profile == Full;
+            for (kind, source, expected) in [
+                (
+                    "READS_FIELD",
+                    function("ledger.go", "Ledger::Add"),
+                    vec![local_total.as_str()],
+                ),
+                (
+                    "READS_FIELD",
+                    function("edit.go", "FromLiteral"),
+                    vec![local_total.as_str()],
+                ),
+                (
+                    "READS_FIELD",
+                    function("edit.go", "Shadow"),
+                    vec![local_total.as_str()],
+                ),
+                ("READS_FIELD", function("edit.go", "RangeShadow"), vec![]),
+                ("READS_FIELD", function("edit.go", "SameLine"), vec![]),
+                (
+                    "READS_FIELD",
+                    function("extra_test.go", "Outside"),
+                    vec![external_test_total.as_str()],
+                ),
+                (
+                    "READS_FIELD",
+                    function("imported/imported.go", "Remote"),
+                    vec![remote_total.as_str()],
+                ),
+                (
+                    "READS_FIELD",
+                    function("aliased/aliased.go", "Remote"),
+                    vec![remote_total.as_str()],
+                ),
+                (
+                    "READS_FIELD",
+                    function("aliased/aliased.go", "Invalid"),
+                    vec![],
+                ),
+                (
+                    "READS_FIELD",
+                    update.clone(),
+                    vec![
+                        balance_total.as_str(),
+                        repeated_owner.as_str(),
+                        embedded.as_str(),
+                    ],
+                ),
+                (
+                    "WRITES_FIELD",
+                    update.clone(),
+                    vec![
+                        balance_total.as_str(),
+                        pending.as_str(),
+                        repeated_owner.as_str(),
+                    ],
+                ),
+                (
+                    "ACCESSES",
+                    update.clone(),
+                    vec![
+                        balance_total.as_str(),
+                        pending.as_str(),
+                        repeated_owner.as_str(),
+                        embedded.as_str(),
+                    ],
+                ),
+            ] {
+                let expected = if full {
+                    expected.into_iter().collect()
+                } else {
+                    Default::default()
+                };
+                assert_eq!(
+                    targets(kind, &source),
+                    expected,
+                    "{profile:?} {kind} {source}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn java_indexes_symbols_imports_types_and_diff() -> Result<()> {
     let (tmp, db) = project(&[
         (

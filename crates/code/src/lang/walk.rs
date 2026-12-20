@@ -39,6 +39,28 @@ pub fn extract_with_types<Types: IntoIterator<Item = (Site, semantic::TypeRelati
     mode: ExtractMode,
     type_uses: impl Fn(Node, &str) -> Types,
 ) -> (Vec<Symbol>, Vec<Import>) {
+    extract_with_facts(
+        spec,
+        root,
+        src,
+        mode,
+        |node, _| node,
+        |node, src, symbol| {
+            for (site, relation) in type_uses(node, src) {
+                semantic::push_type_site(symbol, site, relation);
+            }
+        },
+    )
+}
+
+pub fn extract_with_facts(
+    spec: &Spec<impl Fn(Node, &str, &str) -> Option<String>, impl Fn(Node, &str) -> Option<Site>>,
+    root: Node,
+    src: &str,
+    mode: ExtractMode,
+    declaration_node: for<'a> fn(Node<'a>, &Def<'a>) -> Node<'a>,
+    observe: impl Fn(Node, &str, &mut Symbol),
+) -> (Vec<Symbol>, Vec<Import>) {
     let with_chunks = mode.chunks();
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut returns = mode.deep().then(Vec::<ValueFlow>::new);
@@ -112,6 +134,7 @@ pub fn extract_with_types<Types: IntoIterator<Item = (Site, semantic::TypeRelati
             if !valid {
                 // skip malformed names but keep walking children
             } else {
+                let declaration = declaration_node(node, &def);
                 if let Some(explicit) = def.owner {
                     owner = explicit;
                 }
@@ -126,6 +149,7 @@ pub fn extract_with_types<Types: IntoIterator<Item = (Site, semantic::TypeRelati
                 } else if spec.family == Family::Php && parent.is_none() {
                     format!("{owner}\\{}", def.name)
                 } else if !super::qualified::supports(spec.family)
+                    && def.kind != "field"
                     && (owner == def.name || owner.ends_with(&format!("::{}", def.name)))
                 {
                     owner
@@ -140,7 +164,8 @@ pub fn extract_with_types<Types: IntoIterator<Item = (Site, semantic::TypeRelati
                     if let Some(returns) = &mut returns {
                         returns.push(ValueFlow::collect(spec.family, node, src));
                     }
-                    let (signature, body_hash) = fingerprint(node, def.name_node, src, &def.name);
+                    let (signature, body_hash) =
+                        fingerprint(declaration, def.name_node, src, &def.name);
                     symbols.push(Symbol {
                         behavior: String::new(),
                         facts: vec![],
@@ -150,10 +175,10 @@ pub fn extract_with_types<Types: IntoIterator<Item = (Site, semantic::TypeRelati
                         name: def.name,
                         qualified: owner.clone(),
                         kind: def.kind.into(),
-                        start: node.start_position().row + 1,
-                        end: node.end_position().row + 1,
+                        start: declaration.start_position().row + 1,
+                        end: declaration.end_position().row + 1,
                         chunks: if with_chunks {
-                            crate::chunk::split(node, src, docs_before(node, src))
+                            crate::chunk::split(declaration, src, docs_before(declaration, src))
                         } else {
                             Vec::new()
                         },
@@ -194,9 +219,7 @@ pub fn extract_with_types<Types: IntoIterator<Item = (Site, semantic::TypeRelati
         if mode.deep()
             && let Some(index) = parent
         {
-            for (site, relation) in type_uses(node, src) {
-                semantic::push_type_site(&mut symbols[index], site, relation);
-            }
+            observe(node, src, &mut symbols[index]);
         }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
