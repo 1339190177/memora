@@ -30,6 +30,7 @@ impl Language {
                 "erlang" => Self::Erlang,
                 "haskell" => Self::Haskell,
                 "ocaml" => Self::Ocaml,
+                "perl" => Self::Perl,
                 "kotlin" => Self::Kotlin,
                 "cpp" => Self::Cpp,
                 "rust" => Self::Rust,

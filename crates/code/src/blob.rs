@@ -44,6 +44,7 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/shell.rs"),
             include_str!("lang/ruby.rs"),
             include_str!("lang/lua.rs"),
+            include_str!("lang/perl.rs"),
             include_str!("lang/swift.rs"),
             include_str!("lang/scala.rs"),
             include_str!("lang/dart.rs"),
@@ -78,6 +79,7 @@ pub(crate) fn version() -> [u8; 32] {
                 trimmed.starts_with("name = \"tree-sitter")
                     || trimmed.starts_with("name = \"arborium-cobol\"")
                     || trimmed.starts_with("name = \"rscue-")
+                    || trimmed.starts_with("name = \"ts-parser-perl\"")
             })
         {
             h.update(package.as_bytes());

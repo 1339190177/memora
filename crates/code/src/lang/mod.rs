@@ -22,6 +22,7 @@ pub mod kotlin;
 mod lua;
 mod objc;
 mod ocaml;
+mod perl;
 mod php;
 pub mod proto;
 pub(crate) mod python;
@@ -71,6 +72,7 @@ pub enum Family {
     Elixir,
     Erlang,
     Ocaml,
+    Perl,
 }
 
 impl Family {
@@ -110,6 +112,7 @@ impl Family {
             "ex" | "exs" => Self::Elixir,
             "erl" | "hrl" => Self::Erlang,
             "ml" | "mli" => Self::Ocaml,
+            "pl" | "pm" => Self::Perl,
             _ => return None,
         })
     }
@@ -164,6 +167,7 @@ impl Family {
             Self::Elixir => 26,
             Self::Erlang => 27,
             Self::Ocaml => 29,
+            Self::Perl => 31,
         }
     }
 
@@ -223,6 +227,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
             tree_sitter_ocaml::LANGUAGE_OCAML_INTERFACE.into()
         }
         Family::Ocaml => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
+        Family::Perl => ts_parser_perl::LANGUAGE.into(),
     })
 }
 
@@ -584,6 +589,7 @@ pub fn extract_new(
         Family::Elixir => beam::elixir::extract(root, src, mode),
         Family::Erlang => beam::erlang::extract(root, src, mode),
         Family::Ocaml => ocaml::extract(root, src, mode),
+        Family::Perl => perl::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

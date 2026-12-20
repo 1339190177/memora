@@ -1,5 +1,5 @@
 //! Qualified symbol lookup shared by the working and revision graphs.
-use super::{Family, beam, csharp, dart, scala, swift, zig};
+use super::{Family, beam, csharp, dart, perl, scala, swift, zig};
 use crate::imports::Import;
 use std::{
     collections::HashMap,
@@ -20,6 +20,7 @@ pub(crate) fn supports(family: Family) -> bool {
             | Family::Elixir
             | Family::Erlang
             | Family::Ocaml
+            | Family::Perl
             | Family::Swift
             | Family::Scala
             | Family::Dart
@@ -199,6 +200,9 @@ impl<T: Copy> Index<T> {
                     lookup(path, is_type)
                 })
                 .flatten()
+            }
+            Family::Perl if !is_type => {
+                perl::resolve_call(receiver, name, |qualified| lookup(qualified, false))
             }
             Family::Swift => swift::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Scala => scala::resolve_target(caller, receiver, name, is_type, lookup),

@@ -1249,6 +1249,7 @@ impl CodeIndex<'_> {
                 "erlang".into(),
                 "haskell".into(),
                 "ocaml".into(),
+                "perl".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),
