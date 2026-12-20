@@ -411,7 +411,7 @@ fn extract_with(
             && let Some(mut call) = called(node, src, semantic.as_ref(), &symbols[i].qualified)
         {
             let relation = mode.call_kind(node);
-            call.returned = relation == "CALLS"
+            call.returned = matches!(relation, "CALLS" | "ASYNC_CALLS")
                 && returns
                     .as_ref()
                     .is_some_and(|flows| flows[i].contains(node));

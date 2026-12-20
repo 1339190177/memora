@@ -1246,6 +1246,8 @@ impl CodeIndex<'_> {
                 "snapshot_structural_relations".into(),
                 "near_clone_similarity".into(),
                 "direct_return_value_flow".into(),
+                "local_return_value_flow".into(),
+                "awaited_return_value_flow".into(),
                 "health".into(),
                 "iac_resources".into(),
                 "resource_dependencies".into(),

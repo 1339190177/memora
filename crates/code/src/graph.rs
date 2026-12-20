@@ -256,7 +256,7 @@ pub(crate) fn link_scope(
         }
     }
     let mut query = String::from(
-        "SELECT c.rowid,s.file,s.qualified,f.path,c.name,c.receiver,c.target,c.resolution,c.confidence,c.forwarded,c.declared,c.inference,c.inferred_type FROM code_call c
+        "SELECT c.rowid,s.file,s.qualified,f.path,c.name,c.receiver,c.target,c.resolution,c.confidence,c.forwarded,c.declared,c.inference,c.inferred_type,0 FROM code_call c
         JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=?1",
     );
     let mut args = vec![project.to_owned()];
@@ -278,10 +278,20 @@ pub(crate) fn link_scope(
         args.push(serde_json::to_string(&changes.names)?);
         args.push(serde_json::to_string(&changes.paths)?);
     }
+    // Semantic relations already relink all awaited sites on each refresh.
+    // Feed those sites through the same import and receiver lookup as calls.
+    query.push_str(
+        " UNION ALL
+         SELECT r.rowid,s.file,s.qualified,f.path,r.name,r.receiver,r.target,r.resolution,
+                r.confidence,NULL,NULL,r.inference,r.inferred_type,1
+         FROM code_rel r JOIN code_symbol s ON s.id=r.src JOIN code_file f ON f.id=s.file
+         WHERE f.project=?1 AND r.kind='ASYNC_CALLS'",
+    );
     let mut calls = db.prepare(&query)?;
     let mut updates = Vec::new();
     let mut rows = calls.query(rusqlite::params_from_iter(args))?;
     while let Some(r) = rows.next()? {
+        let awaited: bool = r.get(13)?;
         let file: i64 = r.get(1)?;
         let caller: String = r.get(2)?;
         let receiver: String = r.get(5)?;
@@ -481,23 +491,31 @@ pub(crate) fn link_scope(
             }
         }
         let target = link.map(|l| l.0);
-        let basis = link.map(|l| {
-            if inference == Some("closure_parameter") {
-                "closure_parameter"
-            } else if matches!(
-                l.1,
-                "go_import" | "go_package" | "trait_dispatch" | "imported_impl" | "explicit_import"
-            ) {
-                l.1
-            } else {
-                inference.unwrap_or(l.1)
-            }
-        });
-        let confidence: Option<f64> = link.map(|l| match inference {
-            Some("constructor") => 0.68,
-            Some(_) => 0.88,
-            None => l.2,
-        });
+        let basis = link
+            .map(|l| {
+                if inference == Some("closure_parameter") {
+                    "closure_parameter"
+                } else if matches!(
+                    l.1,
+                    "go_import"
+                        | "go_package"
+                        | "trait_dispatch"
+                        | "imported_impl"
+                        | "explicit_import"
+                ) {
+                    l.1
+                } else {
+                    inference.unwrap_or(l.1)
+                }
+            })
+            .or(awaited.then_some("unresolved"));
+        let confidence: Option<f64> = link
+            .map(|l| match inference {
+                Some("constructor") => 0.68,
+                Some(_) => 0.88,
+                None => l.2,
+            })
+            .or(awaited.then_some(0.0));
         // A forwarded import and a separate impl can both depend on files
         // other than the two endpoints. Verify those files at query time too.
         let forwarded = link.and_then(|_| bound?.forwarded);
@@ -508,10 +526,10 @@ pub(crate) fn link_scope(
         if target != r.get(6)?
             || basis != r.get_ref(7)?.as_str_or_null()?
             || confidence != r.get(8)?
-            || forwarded != r.get(9)?
-            || declared != r.get(10)?
+            || (!awaited && (forwarded != r.get(9)? || declared != r.get(10)?))
         {
             updates.push((
+                awaited,
                 r.get::<_, i64>(0)?,
                 target,
                 basis.map(str::to_owned),
@@ -524,8 +542,15 @@ pub(crate) fn link_scope(
     drop(rows);
     let mut write = db.prepare("UPDATE code_call SET target=?,resolution=?,confidence=?,forwarded=?,declared=? WHERE rowid=?")?;
     let rewritten = updates.len();
-    for (id, target, basis, confidence, forwarded, declared) in updates {
-        write.execute(params![target, basis, confidence, forwarded, declared, id])?;
+    let mut write_awaited = db.prepare(
+        "UPDATE code_rel SET target=?,resolution=?,confidence=? WHERE rowid=? AND kind='ASYNC_CALLS'",
+    )?;
+    for (awaited, id, target, basis, confidence, forwarded, declared) in updates {
+        if awaited {
+            write_awaited.execute(params![target, basis, confidence, id])?;
+        } else {
+            write.execute(params![target, basis, confidence, forwarded, declared, id])?;
+        }
     }
     Ok(rewritten)
 }
