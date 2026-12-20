@@ -8,6 +8,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from evidence import project
 from staged import CORE, GRANTS, Staged
 
 
@@ -74,6 +75,11 @@ def run(proc, args, question):
                 calls.append(event)
                 if view:
                     text = view.observe(name, params, text, error)
+                    if args.compact_results == "all" or (
+                        args.compact_results == "graph" and name == "tool.search"
+                    ):
+                        text = project(name, params, text, error)
+                event["result_bytes"] = len(text.encode())
             messages.append(dict(role="tool", tool_call_id=item["id"], content=text))
     return dict(seconds=round(time.monotonic() - start, 2), calls=calls, answer=message.get("content"))
 
@@ -84,7 +90,11 @@ def main():
     parser.add_argument("source", type=Path, help="R05, R07 and R09 checkout parent")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--staged", action="store_true")
+    parser.add_argument("--compact-results", choices=["graph", "all"],
+                        help="Reduce model-visible results after staged discovery")
     args = parser.parse_args()
+    if args.compact_results and not args.staged:
+        parser.error("--compact-results requires --staged")
     cases = Path(__file__).with_name("code-questions.tsv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as home:
         indexed = set()
