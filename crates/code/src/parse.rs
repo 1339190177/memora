@@ -170,6 +170,16 @@ fn definition(node: Node, src: &str) -> Option<&'static str> {
             || raw.contains("@tool"))
         .then_some("constant");
     }
+    // A named callback or conditional function expression can own calls even
+    // when its enclosing export is anonymous. Direct variable initializers
+    // already have a symbol under the variable name.
+    if node.kind() == "function_expression"
+        && node
+            .parent()
+            .is_some_and(|p| p.kind() != "variable_declarator")
+    {
+        return Some("function");
+    }
     Some(match node.kind() {
         "function_item"
         | "function_signature_item"

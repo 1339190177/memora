@@ -3,6 +3,22 @@ use super::Server;
 use rmcp::model::{CallToolResult, ContentBlock, Tool};
 use serde_json::{Value, json};
 
+// Some function-calling adapters stringify values for union types. Describe
+// absence by omission on the four entry tools. Serde still accepts legacy nulls.
+pub(super) fn optional_inputs(schema: &mut schemars::Schema) {
+    let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for field in properties.values_mut() {
+        if let Some(kind) = field.get_mut("type")
+            && let Some([concrete, null]) = kind.as_array().map(Vec::as_slice)
+            && null == "null"
+        {
+            *kind = concrete.clone();
+        }
+    }
+}
+
 pub(super) fn compact(tool: &mut Tool, delegated: bool) {
     let schema = std::sync::Arc::make_mut(&mut tool.input_schema);
     schema.remove("$schema");

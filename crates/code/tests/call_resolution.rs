@@ -396,3 +396,57 @@ fn run(left: &Index, right: &Index) { left.impact(); right.impact(); }
     );
     Ok(())
 }
+
+#[test]
+fn named_javascript_callbacks_own_import_calls_without_duplicate_bindings() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("path.js", "export default function makePath() {}"),
+        (
+            "xhr.js",
+            r#"import makePath from './path.js';
+export default ready && function () {
+  return new Promise(function dispatchXhr() {
+    makePath();
+  });
+}"#,
+        ),
+        (
+            "http.ts",
+            r#"import makePath from './path.js';
+export default ready && function adapter() {
+  return run(async function dispatchHttp() {
+    makePath();
+  });
+}"#,
+        ),
+        ("bound.js", "const bound = function internal() {};"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    CodeIndex::new(&db, root.to_str().unwrap()).refresh()?;
+    let mut stmt = db.prepare(
+        "SELECT s.qualified,c.line FROM code_call c
+         JOIN code_symbol s ON s.id=c.caller
+         JOIN code_symbol t ON t.id=c.target
+         WHERE t.name='makePath' AND c.resolution='explicit_import'
+         ORDER BY s.qualified",
+    )?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(
+        rows,
+        vec![
+            ("adapter::dispatchHttp".into(), 4),
+            ("dispatchXhr".into(), 4)
+        ]
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM code_symbol WHERE name='internal'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    Ok(())
+}
