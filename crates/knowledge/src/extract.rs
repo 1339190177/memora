@@ -16,6 +16,7 @@ pub fn build(store: &KnowledgeStore<'_>, now: i64) -> Result<BuildReport> {
     let tx = store.connection().unchecked_transaction()?;
     let mut extracted = Extracted::default();
     read_docs(root, store.project(), &mut extracted)?;
+    read_other_docs(root, store.project(), &mut extracted)?;
     read_crates(root, store.project(), &mut extracted)?;
     read_memories(store, now, &mut extracted)?;
     let operations = crate::discovery::operations(store, "")?;
@@ -62,6 +63,7 @@ pub fn build(store: &KnowledgeStore<'_>, now: i64) -> Result<BuildReport> {
         pending,
         sources: extracted.sources,
         skipped_sensitive: extracted.skipped_sensitive,
+        skipped_unreadable: extracted.skipped_unreadable,
         revision,
     })
 }
@@ -72,6 +74,7 @@ struct Extracted {
     relations: BTreeMap<String, Relation>,
     sources: usize,
     skipped_sensitive: usize,
+    skipped_unreadable: usize,
     hasher: blake3::Hasher,
 }
 
@@ -110,6 +113,100 @@ fn read_docs(root: &Path, project: &str, extracted: &mut Extracted) -> Result<()
             break;
         }
         ingest_markdown(root, project, &path, extracted)?;
+    }
+    Ok(())
+}
+
+fn read_other_docs(root: &Path, project: &str, extracted: &mut Extracted) -> Result<()> {
+    for path in crate::docs::collect_project_docs(root)? {
+        if extracted.nodes.len() >= MAX_DOC_NODES {
+            break;
+        }
+        match crate::docs::extract_document(root, &path) {
+            crate::docs::ExtractOutcome::Skip(reason) => {
+                let _ = reason;
+                extracted.skipped_unreadable += 1;
+            }
+            crate::docs::ExtractOutcome::Text(doc) => {
+                ingest_extracted(root, project, &path, &doc, extracted)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ingest_extracted(
+    root: &Path,
+    project: &str,
+    path: &Path,
+    doc: &crate::docs::ExtractedDoc,
+    extracted: &mut Extracted,
+) -> Result<()> {
+    let rel = relative(root, path)?;
+    let joined = doc
+        .blocks
+        .iter()
+        .map(|block| format!("{}\n{}", block.heading, block.body))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if memora_storage::sensitive(&joined) {
+        extracted.skipped_sensitive += 1;
+        return Ok(());
+    }
+    extracted.sources += 1;
+    let digest = blake3::hash(joined.as_bytes()).to_hex().to_string();
+    let adr = is_adr(&rel);
+    for block in &doc.blocks {
+        if extracted.nodes.len() >= MAX_DOC_NODES {
+            break;
+        }
+        let source = crate::docs::document_source(&rel, doc.format, &block.anchor);
+        if block.heading.len() >= 3 {
+            let (kind, modality, review_state) = classify_heading(&block.heading, adr);
+            extracted.add_node(doc_node_from(
+                project,
+                kind,
+                &block.heading,
+                &format!("{rel} {} {}", doc.format, block.anchor),
+                &rel,
+                &digest,
+                &source,
+                modality,
+                review_state,
+            ));
+        }
+        for line in block.body.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if is_rule_line(trimmed) {
+                extracted.add_node(doc_node_from(
+                    project,
+                    NodeKind::Rule,
+                    &clip(strip_bullet(trimmed), 120),
+                    trimmed,
+                    &rel,
+                    &digest,
+                    &source,
+                    Modality::Declared,
+                    ReviewState::Approved,
+                ));
+            }
+        }
+        if adr && !block.heading.is_empty() {
+            extracted.add_node(doc_node_from(
+                project,
+                NodeKind::Decision,
+                &block.heading,
+                &clip(&block.body, 400),
+                &rel,
+                &digest,
+                &source,
+                Modality::Declared,
+                ReviewState::Approved,
+            ));
+        }
     }
     Ok(())
 }
@@ -988,15 +1085,40 @@ fn doc_node(
     modality: Modality,
     review_state: ReviewState,
 ) -> Node {
+    doc_node_from(
+        project,
+        kind,
+        name,
+        evidence,
+        rel,
+        digest,
+        &format!("doc:{rel}:{line}"),
+        modality,
+        review_state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn doc_node_from(
+    project: &str,
+    kind: NodeKind,
+    name: &str,
+    evidence: &str,
+    rel: &str,
+    digest: &str,
+    source: &str,
+    modality: Modality,
+    review_state: ReviewState,
+) -> Node {
     let name = canonical_name(name);
     Node {
-        id: node_id_from(project, kind, &name, &format!("doc:{rel}:{line}")),
+        id: node_id_from(project, kind, &name, source),
         kind,
         name: name.clone(),
         summary: clip(evidence, 400),
-        aliases: vec![name.clone()],
+        aliases: vec![name.clone(), format!("format-source:{source}")],
         provenance: Provenance {
-            source: format!("doc:{rel}:{line}"),
+            source: source.into(),
             evidence: clip(evidence, 240),
             scope: project.into(),
             modality,
@@ -1245,6 +1367,27 @@ pub(crate) fn read_project_file(root: &Path, path: &Path) -> Result<Option<Strin
     ensure!(canon.starts_with(&canon_root), "path escapes project");
     match fs::read_to_string(&canon) {
         Ok(text) => Ok(Some(text)),
+        Err(_) => Ok(None),
+    }
+}
+
+pub(crate) fn read_project_bytes(
+    root: &Path,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Option<Vec<u8>>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || meta.len() > max_bytes {
+        return Ok(None);
+    }
+    let canon_root = root.canonicalize()?;
+    let canon = path.canonicalize()?;
+    ensure!(canon.starts_with(&canon_root), "path escapes project");
+    match fs::read(&canon) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(_) => Ok(None),
     }
 }

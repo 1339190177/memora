@@ -332,6 +332,9 @@ struct GraphTraverse {
     #[serde(default)]
     edge_kinds: Vec<String>,
     limit: Option<usize>,
+    /// Follow persisted links into other registered projects. Default is single-project isolation.
+    #[serde(default)]
+    cross_repo: bool,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1968,7 +1971,7 @@ impl Server {
 
     #[tool(
         name = "graph.traverse",
-        description = "Walk the cross-domain graph from a typed node, stable_id, or path+name. Default depth 2, maximum 3."
+        description = "Walk the cross-domain graph from a typed node, stable_id, or path+name. Default depth 2, maximum 3. Set cross_repo to follow links into other registered projects."
     )]
     fn graph_traverse(&self, Parameters(p): Parameters<GraphTraverse>) -> Reply {
         self.call(|db| {
@@ -1983,6 +1986,7 @@ impl Server {
                     node_kinds: p.node_kinds,
                     edge_kinds: p.edge_kinds,
                     limit: p.limit,
+                    cross_repo: p.cross_repo,
                 },
                 now(),
             )

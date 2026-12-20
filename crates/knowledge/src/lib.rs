@@ -5,11 +5,13 @@ pub mod boundaries;
 mod discovery;
 pub mod inference;
 pub use discovery::{Candidate, Fact, Operation, operations};
+mod docs;
 mod domain;
 mod extract;
 mod graph;
 mod store;
 
+pub use docs::is_doc_path as docs_path;
 pub use domain::*;
 pub use extract::build;
 pub use graph::{Direction, Expansion, QueryMode, expand, expand_filtered, templates};

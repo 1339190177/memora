@@ -188,7 +188,7 @@ The server does not scan or approve records. The available operations include th
 | `checkpoint.record`, `checkpoint.correlate` | Record a proposed checkpoint or correlate commits; heuristic links stay proposed until review |
 | `checkpoint.for_commit`, `checkpoint.for_pr`, `checkpoint.for_symbol` | Open the same graph from a commit SHA, pull request number, or symbol |
 | `checkpoint.export` | Export a redacted evidence packet of confirmed checkpoints |
-| `graph.backfill`, `graph.traverse` | Rebuild and walk persisted cross-domain edges from a symbol, file, checkpoint, or other typed node |
+| `graph.backfill`, `graph.traverse` | Rebuild and walk persisted cross-domain edges from a symbol, file, checkpoint, or other typed node. `graph.traverse` stays inside the bound project unless `cross_repo` is set |
 
 ## CLI reference
 
@@ -217,6 +217,7 @@ memora web
 | Show semantic history for a symbol | `memora code history retry_payment` |
 | Rebuild the cross-domain graph | `memora graph backfill` |
 | Walk two hops from a symbol | `memora graph traverse --stable-id <id> --depth 2` |
+| Walk into linked registered projects | `memora graph traverse --stable-id <id> --cross-repo` |
 | Find memories anchored to a file | `memora anchored --path src/retry.rs` |
 | Preview [domain candidates](crates/knowledge/README.md) from indexed Rust operations | `memora knowledge discover --scope crates/memory` |
 | Build Domain IR from project sources | `memora knowledge build` |
