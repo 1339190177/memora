@@ -21,6 +21,7 @@ mod ruby;
 pub mod semantic;
 pub(crate) mod shell;
 pub mod sql;
+mod swift;
 mod walk;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -44,6 +45,7 @@ pub enum Family {
     Zsh,
     Ruby,
     Lua,
+    Swift,
 }
 
 impl Family {
@@ -70,6 +72,7 @@ impl Family {
             "php" => Self::Php,
             "rb" => Self::Ruby,
             "lua" => Self::Lua,
+            "swift" => Self::Swift,
             _ => return None,
         })
     }
@@ -111,6 +114,7 @@ impl Family {
             Self::Bash | Self::Zsh => 15,
             Self::Ruby => 16,
             Self::Lua => 17,
+            Self::Swift => 18,
         }
     }
 
@@ -151,6 +155,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Zsh => tree_sitter_zsh::LANGUAGE.into(),
         Family::Ruby => tree_sitter_ruby::LANGUAGE.into(),
         Family::Lua => tree_sitter_lua::LANGUAGE.into(),
+        Family::Swift => tree_sitter_swift::LANGUAGE.into(),
     })
 }
 
@@ -487,6 +492,7 @@ pub fn extract_new(
         Family::Bash | Family::Zsh => shell::extract(family, root, src, mode),
         Family::Ruby => ruby::extract(root, src, mode),
         Family::Lua => lua::extract(root, src, mode),
+        Family::Swift => swift::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

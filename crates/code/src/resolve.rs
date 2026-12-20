@@ -532,7 +532,7 @@ fn binding(
         }
         "go" => go_package(files, path, module, &crates.go_modules)?,
         "java" => java_type(files, module, name, "java")?,
-        "cs" | "php" => return None,
+        "cs" | "php" | "swift" => return None,
         "kt" | "kts" => java_type(files, module, name, "kt")?,
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => {
             include_file(files, path, module, name == "system")?

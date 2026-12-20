@@ -17,6 +17,7 @@ impl Language {
                 "zsh" => Self::Zsh,
                 "ruby" => Self::Ruby,
                 "lua" => Self::Lua,
+                "swift" => Self::Swift,
                 "kotlin" => Self::Kotlin,
                 "cpp" => Self::Cpp,
                 "rust" => Self::Rust,

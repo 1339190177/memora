@@ -184,7 +184,8 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Bash
         | Family::Zsh
         | Family::Ruby
-        | Family::Lua => false,
+        | Family::Lua
+        | Family::Swift => false,
     };
     if !interesting {
         return;
