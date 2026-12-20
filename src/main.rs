@@ -636,6 +636,18 @@ enum CheckpointCmd {
         #[arg(long, value_name = "NAME")]
         remote: Option<String>,
     },
+    /// Publish the reviewed evidence for a checkpoint to a configured Git remote.
+    Push {
+        id: String,
+        #[arg(long, value_name = "NAME")]
+        remote: String,
+    },
+    /// Pull a published checkpoint for local review.
+    Pull {
+        id: String,
+        #[arg(long, value_name = "NAME")]
+        remote: String,
+    },
     /// Print a Memora-Checkpoint trailer for opt-in commit hooks.
     Trailer { id: String },
     /// Install, inspect or run optional Git capture hooks.
@@ -1587,6 +1599,10 @@ fn main() -> Result<()> {
                 Some(remote) => service.checkpoint_import_entire_remote(&remote, "local", t)?,
                 None => service.checkpoint_import_entire("local", t)?,
             }),
+            CheckpointCmd::Push { id, remote } => output(service.checkpoint_push(&remote, &id)?),
+            CheckpointCmd::Pull { id, remote } => {
+                output(service.checkpoint_pull(&remote, &id, "local", t)?)
+            }
             CheckpointCmd::Trailer { id } => {
                 println!("{}", service.checkpoint_trailer(&id)?);
                 Ok(())

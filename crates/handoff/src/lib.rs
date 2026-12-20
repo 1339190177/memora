@@ -8,6 +8,7 @@
 mod checkpoint;
 mod checkpoint_export;
 mod checkpoint_hook;
+mod checkpoint_sync;
 mod domain;
 mod envelope;
 mod error;
@@ -41,6 +42,8 @@ pub use checkpoint_hook::{
     insert_harness_session_trailer, install_hooks, resolve_hooks_dir, skip_commit_msg,
     skip_commit_source, uninstall_hooks,
 };
+
+pub use checkpoint_sync::{CheckpointPull, CheckpointPush, pull_checkpoint, push_checkpoint};
 
 pub use domain::{
     CONTEXT_SCHEMA, CaptureSource, CaptureStatus, ContextPack, ContextPackContent,

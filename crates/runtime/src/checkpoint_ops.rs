@@ -172,6 +172,31 @@ impl MemoraService {
         )
     }
 
+    pub fn checkpoint_push(
+        &self,
+        remote: &str,
+        id: &str,
+    ) -> Result<memora_handoff::CheckpointPush> {
+        memora_handoff::push_checkpoint(&self.checkpoint_store()?, &self.project_path(), remote, id)
+    }
+
+    pub fn checkpoint_pull(
+        &self,
+        remote: &str,
+        id: &str,
+        actor: &str,
+        now: i64,
+    ) -> Result<memora_handoff::CheckpointPull> {
+        memora_handoff::pull_checkpoint(
+            &self.checkpoint_store()?,
+            &self.project_path(),
+            remote,
+            id,
+            actor,
+            now,
+        )
+    }
+
     pub fn checkpoint_trailer(&self, id: &str) -> Result<String> {
         let view = self.checkpoint_store()?.show(id)?;
         trailer_line(&view.checkpoint.id)

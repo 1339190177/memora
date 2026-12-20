@@ -530,6 +530,96 @@ impl<'a> CheckpointStore<'a> {
             .optional()?)
     }
 
+    pub(crate) fn published_checkpoint(&self, id: &str) -> Result<Option<(String, String)>> {
+        Ok(self.db.query_row(
+            "SELECT checkpoint_id, revision FROM work_checkpoint_publication WHERE project=? AND published_id=?",
+            params![self.project, id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?)
+    }
+
+    pub(crate) fn is_imported_checkpoint(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare(
+                "SELECT 1 FROM work_checkpoint_publication WHERE project=? AND checkpoint_id=?",
+            )?
+            .exists(params![self.project, id])?)
+    }
+
+    pub(crate) fn import_published(
+        &self,
+        publication: crate::checkpoint_sync::Publication<'_>,
+        mut draft: CheckpointDraft,
+        actor: &str,
+        now: i64,
+    ) -> Result<String> {
+        normalize_draft(&mut draft)?;
+        validate::text(actor, "actor", 256, true)?;
+        let current = rusqlite::Transaction::new_unchecked(
+            self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let previous = self.published_checkpoint(publication.id)?;
+        ensure!(
+            previous.as_ref().map(|(_, revision)| revision.as_str()) == publication.previous,
+            "checkpoint import changed concurrently; retry the pull"
+        );
+        let local_id = if let Some((id, _)) = previous {
+            let existing = self
+                .load_checkpoint(&id)?
+                .context("imported checkpoint is missing")?;
+            ensure!(
+                existing.review_status != "rejected",
+                "rejected checkpoints cannot be updated"
+            );
+            let changed = insert_children(&current, self.project, &id, &draft, now)?
+                || existing.intent != draft.intent
+                || existing.branch != draft.branch;
+            current.execute(
+                "UPDATE work_checkpoint SET intent=?,branch=?,review_status=?,updated_at=? WHERE project=? AND id=?",
+                params![draft.intent, draft.branch, if changed { "proposed" } else { &existing.review_status }, now, self.project, id],
+            )?;
+            id
+        } else {
+            ensure!(
+                self.load_checkpoint(publication.id)?.is_none(),
+                "a local checkpoint already uses this published identifier"
+            );
+            let taken = current
+                .prepare("SELECT 1 FROM work_checkpoint WHERE id=?")?
+                .exists([publication.id])?;
+            let id = if taken {
+                self.new_id("wc_")?
+            } else {
+                publication.id.to_owned()
+            };
+            current.execute(
+                "INSERT INTO work_checkpoint(id,project,intent,branch,created_at,updated_at,source,external_id)
+                 VALUES(?,?,?,?,?,?,'native',?)",
+                params![id, self.project, draft.intent, draft.branch, now, now, publication.id],
+            )?;
+            insert_children(&current, self.project, &id, &draft, now)?;
+            id
+        };
+        current.execute(
+            "INSERT INTO work_checkpoint_publication(project,published_id,checkpoint_id,revision) VALUES(?,?,?,?)
+             ON CONFLICT(project,published_id) DO UPDATE SET revision=excluded.revision",
+            params![self.project, publication.id, local_id, publication.revision],
+        )?;
+        append_audit(
+            &current,
+            self.project,
+            &local_id,
+            actor,
+            "pulled_checkpoint",
+            json!({"published_id":publication.id,"revision":publication.revision}),
+            now,
+        )?;
+        current.commit()?;
+        Ok(local_id)
+    }
+
     pub fn link_commit(
         &self,
         checkpoint_id: &str,

@@ -213,12 +213,16 @@ memora web
 | Record a native work checkpoint | `memora checkpoint create "Add retry helper" --session sess-1 --file src/retry.rs` |
 | Correlate commits with sessions | `memora checkpoint correlate --limit 32` |
 | Review a proposed checkpoint | `memora checkpoint review <id> --approve` |
-| Import local Entire checkpoints | `memora checkpoint import-entire` |
+| Import Entire checkpoints | `memora checkpoint import-entire` or `memora checkpoint import-entire --remote origin` |
+| Publish confirmed checkpoint evidence | `memora checkpoint push <id> --remote origin` |
+| Pull checkpoint evidence for local review | `memora checkpoint pull <id> --remote origin` |
 | Print a commit trailer | `memora checkpoint trailer <id>` |
 | Install optional capture hooks | `memora checkpoint hook install` |
 | Export confirmed checkpoint evidence | `memora checkpoint export --format markdown` |
 | Propose summaries with a local model | `memora consolidate` |
 | Build the vector index | `memora embed` |
+
+Checkpoint push and pull use a dedicated Git ref per checkpoint. Publishing requires a confirmed checkpoint and includes its confirmed commit and PR links. The evidence packet omits prompts, transcripts, and local paths. Pull preserves the remote revision and creates a proposed local checkpoint for review. Pulling the same revision again leaves the local review intact.
 
 ## Code search
 

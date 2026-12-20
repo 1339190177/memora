@@ -29,7 +29,7 @@ pub struct PacketCommit {
     pub review_status: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PacketAudit {
     pub at: i64,
     pub actor: String,
