@@ -13,6 +13,7 @@ from client_report import ReportEvidence
 from evidence import project
 from ground import Turn
 from focused import FocusedTurn
+from source_view import SourceTurn, without_attributions
 from staged import CORE, GRANTS, Staged
 from verify_citations import Evidence
 
@@ -47,7 +48,10 @@ def run(proc, args, question):
         evidence = ReportEvidence() if render else Evidence()
     task = question.rsplit("Answer in at most 120 words. ", 1)[-1]
     focused = getattr(args, "focus_evidence", False)
+    source_view = getattr(args, "source_view", False)
     turn_type = FocusedTurn if focused else Turn
+    if source_view:
+        turn_type = SourceTurn
     turn = turn_type(task, cited_hit if args.citations else None) if args.grounded else None
     blocked = turn.blocked if turn else []
     start = time.monotonic()
@@ -107,16 +111,29 @@ def run(proc, args, question):
                 if turn:
                     text = turn.observe(rpc, calls, event, text)
                 if evidence and not error:
-                    evidence.observe(name, params, text)
+                    if source_view and turn.pending is not None:
+                        text = turn.take_view(evidence, json.loads(text)["question_matches"])
+                        event["result_bytes"] = 0
+                        calls[-1]["result_bytes"] = len(text.encode())
+                    else:
+                        evidence.observe(name, params, text)
                     if render and name == "tool.search" and "call" in params:
                         evidence.resolved(params["call"], data)
             messages.append(dict(role="tool", tool_call_id=item["id"], content=text))
     record = dict(seconds=round(time.monotonic() - start, 2), calls=calls,
                   blocked=blocked, answer=message.get("content"))
+    if source_view:
+        record["source_view"] = turn.projected
     if evidence and record["answer"]:
         record["review"] = evidence.review(record["answer"])
         if render:
-            record["report"] = evidence.render(task, record["answer"], turn.key if focused else None)
+            key = turn.key if focused else None
+            report = evidence.render(task, record["answer"], key)
+            if source_view and turn.projected:
+                record["original_behavior"] = report["behavior"]
+                prose = without_attributions(record["answer"], report["citations"])
+                report = evidence.render(task, prose, key)
+            record["report"] = report
     return record
 
 
@@ -138,8 +155,11 @@ def main():
                         help="Build references and indexed call tables locally after generation")
     parser.add_argument("--focus-evidence", action="store_true",
                         help="Focus host searches on named symbols and stop on complete short bodies")
+    parser.add_argument("--source-view", action="store_true",
+                        help="Present complete selected functions as continuous numbered source")
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--report-tasks", action="store_true", help="Run the six additional report tasks")
+    suites.add_argument("--behavior", action="store_true", help="Run the behavior holdout")
     suites.add_argument("--sites", action="store_true", help="Run the cross-file and repeated-site holdout")
     suites.add_argument("--holdout", action="store_true", help="Use the independent evidence tasks")
     suites.add_argument("--audit", action="store_true", help="Use the six citation check tasks")
@@ -156,8 +176,10 @@ def main():
         parser.error("--render-evidence requires --verify-citations")
     if args.focus_evidence and not args.render_evidence:
         parser.error("--focus-evidence requires --render-evidence")
+    if args.source_view and not args.focus_evidence:
+        parser.error("--source-view requires --focus-evidence")
     suite = "render" if args.report_tasks else next(
-        (k for k in ("transfer", "fresh", "audit", "holdout", "sites") if getattr(args, k)), "questions")
+        (k for k in ("transfer", "fresh", "audit", "holdout", "sites", "behavior") if getattr(args, k)), "questions")
     cases = Path(__file__).with_name(f"code-{suite}.tsv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as home:
         indexed = set()

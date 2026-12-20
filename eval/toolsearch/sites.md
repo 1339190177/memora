@@ -60,3 +60,5 @@ for suite in "" "--fresh" "--transfer" "--audit" "--report-tasks" "--holdout" "-
 done
 python3 eval/toolsearch/check_sites.py "$INDEX_DIR/keys.txt" < "$OUT/--sites.jsonl"
 ```
+
+The [numbered source experiment](behavior.md) retests these 48 tasks and eight blind behavior questions.
