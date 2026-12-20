@@ -10,6 +10,7 @@ mod clojure;
 pub mod cobol;
 pub mod cpp;
 pub(crate) mod csharp;
+pub(crate) mod cue;
 mod dart;
 pub mod go;
 pub mod graphql;
@@ -64,6 +65,7 @@ pub enum Family {
     R,
     Objc,
     Haskell,
+    Cue,
 }
 
 impl Family {
@@ -99,6 +101,7 @@ impl Family {
             "r" => Self::R,
             "m" => Self::Objc,
             "hs" => Self::Haskell,
+            "cue" => Self::Cue,
             _ => return None,
         })
     }
@@ -149,6 +152,7 @@ impl Family {
             Self::R => 24,
             Self::Objc => 30,
             Self::Haskell => 28,
+            Self::Cue => 25,
         }
     }
 
@@ -197,6 +201,7 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::R => tree_sitter_r::LANGUAGE.into(),
         Family::Objc => tree_sitter_objc::LANGUAGE.into(),
         Family::Haskell => tree_sitter_haskell::LANGUAGE.into(),
+        Family::Cue => return None,
     })
 }
 

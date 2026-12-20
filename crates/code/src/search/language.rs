@@ -25,6 +25,7 @@ impl Language {
                 "clojure" | "clj" | "cljc" => Self::Clojure,
                 "clojurescript" | "cljs" => Self::ClojureScript,
                 "r" if token == "R" => Self::R,
+                "cue" if token == "CUE" => Self::Cue,
                 "kotlin" => Self::Kotlin,
                 "cpp" => Self::Cpp,
                 "rust" => Self::Rust,

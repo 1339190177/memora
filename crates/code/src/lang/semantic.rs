@@ -250,7 +250,8 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Dart
         | Family::Zig
         | Family::Objc
-        | Family::Haskell => false,
+        | Family::Haskell
+        | Family::Cue => false,
     };
     if !interesting {
         return;

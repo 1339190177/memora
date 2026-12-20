@@ -1244,6 +1244,7 @@ impl CodeIndex<'_> {
                 "clojurescript".into(),
                 "r".into(),
                 "objc".into(),
+                "cue".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

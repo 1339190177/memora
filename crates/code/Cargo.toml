@@ -27,6 +27,7 @@ scip = "0.10"
 protobuf = "3.7.2"
 url = "2"
 zstd = "0.13"
+rscue-parser = "0.18"
 toml = { version = "1", default-features = false, features = ["parse", "std", "serde"] }
 tree-sitter = "0.25"
 tree-sitter-rust = "0.24"

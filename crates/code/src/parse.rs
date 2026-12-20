@@ -18,10 +18,10 @@ pub fn grammar(path: &Path) -> Option<Language> {
 }
 
 pub fn supports(path: &Path) -> bool {
-    grammar(path).is_some() || crate::resources::supports(path)
+    Family::of(path).is_some() || crate::resources::supports(path)
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Symbol {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) behavior: String,
@@ -330,8 +330,11 @@ pub(crate) fn extract_path_with(path: &Path, src: &str, mode: ExtractMode) -> Re
             ..Extracted::default()
         });
     }
-    let language = grammar(path).context("unsupported tracked source")?;
     let family = Family::of(path).context("unsupported tracked source")?;
+    if family == Family::Cue {
+        return Ok(lang::cue::extract(src, mode));
+    }
+    let language = grammar(path).context("unsupported tracked source")?;
     extract_with(language, family, src, mode)
 }
 
