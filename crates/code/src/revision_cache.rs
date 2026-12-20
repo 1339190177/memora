@@ -12,7 +12,8 @@ use std::{
     sync::OnceLock,
 };
 
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EXPANDED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ENTRIES: i64 = 16;
 
 #[derive(Serialize, Deserialize)]
@@ -67,7 +68,7 @@ fn cache_key(repo: &GitRepo, tree: &str) -> Result<[u8; 32]> {
     static VERSION: OnceLock<[u8; 32]> = OnceLock::new();
     let version = VERSION.get_or_init(|| {
         address(&[
-            b"memora-committed-graph-v1",
+            b"memora-committed-graph-zstd-v1",
             &blob::version(),
             STABLE_ID_VERSION.as_bytes(),
             include_bytes!("revision_cache.rs"),
@@ -102,7 +103,7 @@ fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
     let Some((payload, checksum)) = db
         .query_row(
             "SELECT payload, checksum FROM code_revision_graph WHERE key=? AND length(payload)<=?",
-            params![key, MAX_BYTES as i64],
+            params![key, MAX_STORED_BYTES as i64],
             |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, [u8; 32]>(1)?)),
         )
         .optional()?
@@ -112,13 +113,23 @@ fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
     if address(&[key, &payload]) != checksum {
         return Ok(None);
     }
-    Ok(Some(serde_json::from_slice(&payload)?))
+    let Ok(Some(expanded)) = zstd::zstd_safe::get_frame_content_size(&payload) else {
+        return Ok(None);
+    };
+    if expanded > MAX_EXPANDED_BYTES as u64 {
+        return Ok(None);
+    }
+    let decoded = zstd::bulk::decompress(&payload, expanded as usize)?;
+    Ok(Some(serde_json::from_slice(&decoded)?))
 }
 
 fn store(db: &Connection, key: &[u8; 32], facts: &TreeFacts) -> Result<()> {
-    let mut payload = BoundedPayload(Vec::new());
-    serde_json::to_writer(&mut payload, facts)?;
-    let payload = payload.0;
+    let mut json = BoundedJson(Vec::new());
+    serde_json::to_writer(&mut json, facts)?;
+    let payload = zstd::bulk::compress(&json.0, 1)?;
+    if payload.len() > MAX_STORED_BYTES {
+        return Ok(());
+    }
     let checksum = address(&[key, &payload]);
     let transaction = db.unchecked_transaction()?;
     transaction.execute_batch(
@@ -140,11 +151,11 @@ fn store(db: &Connection, key: &[u8; 32], facts: &TreeFacts) -> Result<()> {
     Ok(())
 }
 
-struct BoundedPayload(Vec<u8>);
+struct BoundedJson(Vec<u8>);
 
-impl std::io::Write for BoundedPayload {
+impl std::io::Write for BoundedJson {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > MAX_BYTES - self.0.len() {
+        if bytes.len() > MAX_EXPANDED_BYTES - self.0.len() {
             return Err(std::io::Error::other("committed graph exceeds cache limit"));
         }
         self.0.extend_from_slice(bytes);
