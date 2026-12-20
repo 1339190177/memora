@@ -214,6 +214,7 @@ fn now_secs() -> i64 {
         .as_secs() as i64
 }
 
+#[cfg(feature = "code")]
 fn stable_id_for(service: &MemoraService, path: &str, name: &str) -> Result<String> {
     Ok(service.connection().query_row(
         "SELECT s.stable_id FROM code_symbol s
@@ -225,6 +226,7 @@ fn stable_id_for(service: &MemoraService, path: &str, name: &str) -> Result<Stri
     )?)
 }
 
+#[cfg(feature = "code")]
 #[test]
 fn unknown_stable_id_does_not_select_another_symbol() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -256,6 +258,7 @@ fn checkpoint_sessions_resolve_by_identity_not_message_text() -> Result<()> {
     let dir = tempfile::tempdir()?;
     init_repo(dir.path());
     let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    #[cfg(feature = "code")]
     service.engine().code_index().refresh()?;
     let now = now_secs();
     let linked = approve(
@@ -325,6 +328,7 @@ fn checkpoint_sessions_resolve_by_identity_not_message_text() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "code")]
 #[test]
 fn same_name_symbols_do_not_cross_match_exact_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -385,6 +389,7 @@ fn same_name_symbols_do_not_cross_match_exact_history() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "code")]
 #[test]
 fn historical_stable_id_still_matches_after_index_refresh() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -423,6 +428,7 @@ fn historical_stable_id_still_matches_after_index_refresh() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "code")]
 #[test]
 fn same_file_checkpoint_for_another_symbol_is_not_exact() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -476,6 +482,7 @@ fn memory_locus_does_not_bleed_across_projects() -> Result<()> {
     git(dir_a.path(), &["add", "common.rs"]);
     git(dir_a.path(), &["commit", "-q", "-m", "common"]);
     let service_a = MemoraService::open(dir_a.path().join("center.sqlite3"), dir_a.path())?;
+    #[cfg(feature = "code")]
     service_a.engine().code_index().refresh()?;
     let now = now_secs();
     let checkpoint = service_a.checkpoint_create(
@@ -516,6 +523,7 @@ fn ineligible_memories_stay_out_of_graph_and_anchored_results() -> Result<()> {
     let dir = tempfile::tempdir()?;
     init_repo(dir.path());
     let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    #[cfg(feature = "code")]
     service.engine().code_index().refresh()?;
     let pending = service.propose(
         "local",
@@ -574,32 +582,35 @@ fn ineligible_memories_stay_out_of_graph_and_anchored_results() -> Result<()> {
         .connection()
         .execute("UPDATE evidence SET live=0 WHERE memory_id=?", [withdrawn])?;
     service.graph_sync(16)?;
-    let report = service.graph_traverse(
-        &TraverseRequest {
-            path: Some("retry.rs".into()),
-            name: Some("retry".into()),
-            depth: Some(2),
-            ..Default::default()
-        },
-        17,
-    )?;
-    for hidden in [pending, rejected, withdrawn] {
-        assert!(
-            report
-                .nodes
-                .iter()
-                .all(|node| node.key != hidden.to_string()),
-            "leaked {hidden} in {:?}",
-            report.nodes
-        );
-        assert!(
-            report
-                .nodes
-                .iter()
-                .all(|node| !node.label.contains("must stay hidden")),
-            "{:?}",
-            report.nodes
-        );
+    #[cfg(feature = "code")]
+    {
+        let report = service.graph_traverse(
+            &TraverseRequest {
+                path: Some("retry.rs".into()),
+                name: Some("retry".into()),
+                depth: Some(2),
+                ..Default::default()
+            },
+            17,
+        )?;
+        for hidden in [pending, rejected, withdrawn] {
+            assert!(
+                report
+                    .nodes
+                    .iter()
+                    .all(|node| node.key != hidden.to_string()),
+                "leaked {hidden} in {:?}",
+                report.nodes
+            );
+            assert!(
+                report
+                    .nodes
+                    .iter()
+                    .all(|node| !node.label.contains("must stay hidden")),
+                "{:?}",
+                report.nodes
+            );
+        }
     }
     let hits = service.anchored(Some("retry.rs"), None, Some("retry"), true, 18)?;
     assert!(
@@ -615,6 +626,7 @@ fn node_kind_filter_keeps_matches_behind_other_kinds() -> Result<()> {
     let dir = tempfile::tempdir()?;
     init_repo(dir.path());
     let mut service = MemoraService::open(dir.path().join("center.sqlite3"), dir.path())?;
+    #[cfg(feature = "code")]
     service.engine().code_index().refresh()?;
     let decision = approve(
         &mut service,
