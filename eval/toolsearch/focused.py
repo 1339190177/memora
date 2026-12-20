@@ -26,7 +26,7 @@ class FocusedTurn(Turn):
         self.task = task
         self.key = identifier(task)
         self.graph = bool(re.search(
-            r"\b(graph|callers?|callees?|directly call|who calls|call sites?|upstream|outgoing|where is it called|impact)\b",
+            r"\b(graph|callers?|callees?|directly calls?|who calls|call sites?|upstream|outgoing|where is it called|impact)\b",
             task, re.I))
         self.named = bool(re.fullmatch(NAME, self.key))
         if self.named and not self.graph:
