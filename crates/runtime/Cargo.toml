@@ -35,6 +35,7 @@ memora-storage = { path = "../storage" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = { version = "1", default-features = false, features = ["parse", "std"] }
 tempfile = { version = "3", optional = true }
 walkdir = { version = "2", optional = true }
 

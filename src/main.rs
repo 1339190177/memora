@@ -664,6 +664,9 @@ enum GraphCmd {
         edge_kinds: Vec<String>,
         #[arg(long, default_value_t = 64)]
         limit: usize,
+        /// Follow persisted links into other registered projects in this database.
+        #[arg(long)]
+        cross_repo: bool,
     },
 }
 
@@ -2086,6 +2089,7 @@ fn main() -> Result<()> {
                 node_kinds,
                 edge_kinds,
                 limit,
+                cross_repo,
             } => output(service.graph_traverse(
                 &memora::runtime::TraverseRequest {
                     kind,
@@ -2097,6 +2101,7 @@ fn main() -> Result<()> {
                     node_kinds,
                     edge_kinds,
                     limit: Some(limit),
+                    cross_repo,
                 },
                 t,
             )?),

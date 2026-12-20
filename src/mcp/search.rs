@@ -218,7 +218,7 @@ fn aliases(name: &str) -> &'static str {
         "checkpoint.for_pr" => "pull request 拉取请求 合并请求 关联",
         "checkpoint.for_symbol" => "symbol stable_id 符号 关联",
         "graph.backfill" => "rebuild project sync refill 重建 投影 回填",
-        "graph.traverse" => "walk hop neighbors 遍历 多跳 邻居",
+        "graph.traverse" => "walk hop neighbors cross repo 遍历 多跳 邻居 跨项目",
         "graph.anchored" => "locus reverse lookup 位点 锚定 反向",
         "patterns.distill" => "pattern recurring checkpoint 提炼 模式 重复 检查点",
         "patterns.list" => "candidate pending distilled 候选 待审 模式",

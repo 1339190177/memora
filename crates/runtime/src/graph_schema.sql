@@ -34,3 +34,21 @@ CREATE TABLE IF NOT EXISTS graph_meta(
   edges INTEGER NOT NULL,
   source_digest TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS graph_cross_edge(
+  src_project TEXT NOT NULL,
+  src_kind TEXT NOT NULL,
+  src_key TEXT NOT NULL,
+  dst_project TEXT NOT NULL,
+  dst_kind TEXT NOT NULL,
+  dst_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  provenance TEXT NOT NULL
+    CHECK (provenance IN ('exact','extracted','inferred')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(src_project, src_kind, src_key, dst_project, dst_kind, dst_key, kind)
+);
+CREATE INDEX IF NOT EXISTS graph_cross_edge_src
+  ON graph_cross_edge(src_project, src_kind, src_key, kind);
+CREATE INDEX IF NOT EXISTS graph_cross_edge_dst
+  ON graph_cross_edge(dst_project, dst_kind, dst_key, kind);
