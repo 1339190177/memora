@@ -784,6 +784,110 @@ impl Index {
         names
     }
 
+    // Plan bounded reads for clients that cannot refresh their tool catalog.
+    // Only schema-checked providers can bring in an implicit detail read.
+    pub fn plan(&self, query: &str) -> Vec<&str> {
+        let lower = query.to_ascii_lowercase();
+        let task = before_exclusions(&lower);
+        let intent = Intent::parse(task, &self.phrases);
+        let fallback = self.preload(query);
+        if intent.unsupported(task) || fallback.first().is_some_and(|n| !rankable_read(n)) {
+            return fallback;
+        }
+        // Preserve exact names and allow a third explicitly requested read.
+        let mut named = Vec::new();
+        for token in task.split_whitespace() {
+            let key = token.trim_matches(|c: char| !c.is_alphanumeric());
+            if let Some(name) = self.names.iter().find(|n| n.as_str() == key) {
+                if !rankable_read(name) {
+                    return fallback;
+                }
+                if !named.contains(&name.as_str()) {
+                    named.push(name.as_str());
+                }
+            }
+        }
+        if named.len() == SHORTLIST && split_steps(task).is_some() {
+            return named;
+        }
+        if !named.is_empty() || (task.ends_with('.') && !task.contains(' ') && task.is_ascii()) {
+            return fallback;
+        }
+        let check = intent.any(&["checkpoint", "检查点"]);
+        let work = intent.any(&["workitem", "工单", "工作项"]);
+        let session = task.contains("session handoff")
+            || task.contains("session transfer")
+            || task.contains("会话交接")
+            || task.contains("会话移交");
+        let knowledge = intent.any(&["knowledge", "知识", "领域"]);
+        let memory = intent.any(&["memory", "记忆"])
+            && (!knowledge || task.contains("project memory") || task.contains("项目记忆"));
+        let mut scopes = Vec::new();
+        for (present, provider) in [
+            (check, "checkpoint.list"),
+            (work, "handoff.list"),
+            (session, "session_handoff.list"),
+            (knowledge, "knowledge.query"),
+            (memory, "memory.list"),
+        ] {
+            if present && self.names.iter().any(|n| n == provider) {
+                scopes.push(provider);
+            }
+        }
+        if scopes.is_empty()
+            || !(intent.read_request()
+                || task.contains('?')
+                || task.contains('？')
+                || task.contains("核对")
+                || task.contains("查")
+                || task.starts_with("i need ")
+                || intent.any(&["latest", "recent", "newest", "current", "最近", "最新"]))
+        {
+            return fallback;
+        }
+        let mut plan = Vec::new();
+        let mut details = Vec::new();
+        for provider in scopes {
+            let Some(path) = reads::from_provider(provider) else {
+                continue;
+            };
+            let mut consumer = path.consumers[0];
+            if provider == "handoff.list" && intent.any(&["context", "上下文", "cursor", "游标"])
+            {
+                consumer = "handoff.context";
+            }
+            if !path.available(task) {
+                plan.push(provider);
+            }
+            if self
+                .paths
+                .get(consumer)
+                .is_some_and(|p| p.provider == provider)
+            {
+                details.push(consumer);
+            }
+        }
+        details.sort_by_key(|name| !reads::matches_fields(name, task, &intent.terms));
+        // A node's memory_id can lead to authorship even if the query result
+        // needs inspection first. Keep unrelated namespaces separate.
+        if knowledge
+            && intent.any(&["agent", "author", "作者", "代理"])
+            && self.paths.contains_key("memory.explain")
+        {
+            details.push("memory.explain");
+        }
+        for name in details
+            .into_iter()
+            .chain(fallback.into_iter().filter(|n| rankable_read(n)))
+        {
+            if !plan.contains(&name) {
+                plan.push(name);
+            }
+        }
+        plan.truncate(SHORTLIST);
+        plan
+    }
+
     pub fn search(&self, query: &str) -> Matches<'_> {
         self.resolve(query, false)
     }
