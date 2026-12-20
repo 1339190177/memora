@@ -588,6 +588,82 @@ func initial() int {
 }
 
 #[test]
+fn parameter_flow_uses_resolved_calls_and_tracks_container_arguments() -> Result<()> {
+    let (repo, db) = project(&[
+        (
+            "client.ts",
+            r#"import { consume as deliver } from './target';
+import { consume as missing } from './missing';
+function consume(value: unknown) {}
+function inspect(value: unknown) {}
+function normalize(value: unknown) { return {}; }
+function ignore(value: unknown) {}
+function run(input: { id: string }) {
+    const alias = input.id;
+    const payload = { id: alias, unrelated: false };
+    deliver(payload);
+    inspect([input.id, { alias }]);
+    ignore(payload.unrelated);
+    ignore(normalize(input));
+    { const input = 'shadow'; ignore([input]); }
+    missing(payload);
+}
+"#,
+        ),
+        ("target.ts", "export function consume(value: unknown) {}\n"),
+        (
+            "flow.py",
+            "def sink(value): pass\ndef run(value: str):\n    payload = {'id': [value]}\n    sink(payload)\n",
+        ),
+        (
+            "lib.rs",
+            "fn sink(_: [i32; 1]) {}\nfn run(value: i32) {\n    let payload = [value];\n    sink(payload);\n}\n",
+        ),
+    ])?;
+    let root = repo.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for snapshot in [
+        index.snapshot_ndjson()?,
+        index.snapshot_revision_ndjson("HEAD")?,
+    ] {
+        let records = snapshot
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        let mut flows = Vec::new();
+        for record in records
+            .iter()
+            .filter(|record| record["resolution"] == "argument_flow")
+        {
+            assert_eq!(record["type"], "DATA_FLOWS");
+            assert_eq!(record["provenance"], "inferred");
+            let evidence = &record["evidence"][0];
+            assert_eq!(evidence["kind"], "argument_flow");
+            assert_eq!(evidence["start_line"], record["line"]);
+            flows.push((
+                record["to_id"].as_str().unwrap(),
+                evidence["file_path"].as_str().unwrap(),
+                record["line"].as_u64().unwrap(),
+            ));
+        }
+        flows.sort_unstable();
+        assert_eq!(
+            flows,
+            [
+                ("compound-v1:client.ts:function:inspect", "client.ts", 11),
+                ("compound-v1:client.ts:function:normalize", "client.ts", 13),
+                ("compound-v1:flow.py:function:sink", "flow.py", 4),
+                ("compound-v1:lib.rs:function:sink", "lib.rs", 4),
+                ("compound-v1:target.ts:function:consume", "client.ts", 10),
+            ]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn while_loop_return_flow_keeps_zero_and_multiple_iteration_paths() -> Result<()> {
     let (repo, db) = project(&[
         (

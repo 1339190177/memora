@@ -1,6 +1,6 @@
 mod behavior;
-mod return_flow;
-pub(crate) use return_flow::ReturnFlow;
+mod value_flow;
+pub(crate) use value_flow::ValueFlow;
 mod boundaries;
 mod facts;
 mod http;
@@ -395,7 +395,7 @@ fn extract_with(
         )
     });
     let mut symbols: Vec<Symbol> = vec![];
-    let mut returns = mode.deep().then(Vec::<ReturnFlow>::new);
+    let mut returns = mode.deep().then(Vec::<ValueFlow>::new);
     let mut bindings = (mode == ExtractMode::Fast).then(shadow::Bindings::default);
     // An explicit stack also handles very deeply nested generated expressions.
     let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
@@ -412,9 +412,7 @@ fn extract_with(
         {
             let relation = mode.call_kind(node);
             call.returned = matches!(relation, "CALLS" | "ASYNC_CALLS")
-                && returns
-                    .as_ref()
-                    .is_some_and(|flows| flows[i].contains(node));
+                && returns.as_ref().is_some_and(|flows| flows[i].returns(node));
             let symbol = &mut symbols[i];
             if let Some((types, server)) = &semantic {
                 if node.kind() == "macro_invocation"
@@ -432,7 +430,12 @@ fn extract_with(
                         symbol.http_calls.insert(request);
                     }
                 }
-                if forwards_parameter(node, src) && symbol.data_flows.len() < 1024 {
+                if matches!(relation, "CALLS" | "ASYNC_CALLS")
+                    && returns
+                        .as_ref()
+                        .is_some_and(|flows| flows[i].forwards_parameter(family, node, src))
+                    && symbol.data_flows.len() < 1024
+                {
                     symbol.data_flows.insert(call.clone());
                 }
             } else {
@@ -505,7 +508,7 @@ fn extract_with(
                     Default::default()
                 };
             if let Some(returns) = &mut returns {
-                returns.push(ReturnFlow::collect(family, node, src));
+                returns.push(ValueFlow::collect(family, node, src));
             }
             symbols.push(Symbol {
                 behavior: String::new(),

@@ -105,6 +105,20 @@ fn opaque_expression(kind: &str) -> bool {
     )
 }
 
+fn is_container(kind: &str) -> bool {
+    matches!(
+        kind,
+        "array"
+            | "object"
+            | "list"
+            | "tuple"
+            | "set"
+            | "dictionary"
+            | "array_expression"
+            | "tuple_expression"
+    )
+}
+
 const MAX_DEPTH: usize = 64;
 const MAX_VISITS: usize = 8192;
 const MAX_BINDINGS: usize = 128;
@@ -194,16 +208,17 @@ impl<'a> Locals<'a> {
 #[derive(Default)]
 struct Analysis {
     returned: Sources,
+    forwarded: BTreeSet<Span>,
     // Keep explicit direct returns within syntax this pass doesn't model.
     opaque: BTreeMap<usize, usize>,
 }
 
-pub(crate) struct ReturnFlow<'tree> {
+pub(crate) struct ValueFlow<'tree> {
     definition: Node<'tree>,
     analysis: Option<Analysis>,
 }
 
-impl<'tree> ReturnFlow<'tree> {
+impl<'tree> ValueFlow<'tree> {
     pub(crate) fn collect(family: Family, definition: Node<'tree>, src: &str) -> Self {
         Self {
             definition,
@@ -211,7 +226,7 @@ impl<'tree> ReturnFlow<'tree> {
         }
     }
 
-    pub(crate) fn contains(&self, call: Node<'_>) -> bool {
+    pub(crate) fn returns(&self, call: Node<'_>) -> bool {
         match &self.analysis {
             Some(analysis) if analysis.returned.contains(&span(call)) => true,
             Some(analysis) => {
@@ -225,13 +240,27 @@ impl<'tree> ReturnFlow<'tree> {
             None => returns_call(call, self.definition),
         }
     }
+
+    pub(crate) fn forwards_parameter(&self, family: Family, call: Node<'_>, src: &str) -> bool {
+        if supports_value_flow(family) {
+            return self
+                .analysis
+                .as_ref()
+                .is_some_and(|analysis| analysis.forwarded.contains(&span(call)));
+        }
+        super::forwards_parameter(call, src)
+    }
+}
+
+fn supports_value_flow(family: Family) -> bool {
+    matches!(
+        family,
+        Family::Rust | Family::JavaScript | Family::TypeScript | Family::Python | Family::Go
+    )
 }
 
 fn analyze(family: Family, definition: Node<'_>, src: &str) -> Result<Analysis, ()> {
-    if !matches!(
-        family,
-        Family::Rust | Family::JavaScript | Family::TypeScript | Family::Python | Family::Go
-    ) {
+    if !supports_value_flow(family) {
         return Err(());
     }
     let owner = if definition.kind() == "variable_declarator" {
@@ -248,8 +277,11 @@ fn analyze(family: Family, definition: Node<'_>, src: &str) -> Result<Analysis, 
         family,
         remaining: MAX_VISITS,
         analysis: Analysis::default(),
+        parameters: BTreeSet::new(),
+        containers: BTreeSet::new(),
     };
     let mut locals = Locals(vec![Scope::new()]);
+    analyzer.seed_parameters(owner, &mut locals)?;
     if family == Family::Rust
         || (owner.kind() == "arrow_function" && body.kind() != "statement_block")
     {
@@ -266,9 +298,60 @@ struct Analyzer<'a> {
     family: Family,
     remaining: usize,
     analysis: Analysis,
+    parameters: BTreeSet<Span>,
+    containers: BTreeSet<Span>,
 }
 
 impl<'a> Analyzer<'a> {
+    fn seed_parameters(&mut self, owner: Node<'_>, locals: &mut Locals<'a>) -> Result<(), ()> {
+        if let Some(parameter) = owner.child_by_field_name("parameter") {
+            self.seed_parameter(parameter, locals)?;
+        }
+        let Some(parameters) = owner.child_by_field_name("parameters") else {
+            return Ok(());
+        };
+        let mut cursor = parameters.walk();
+        for parameter in children(parameters, &mut cursor) {
+            let pattern = match parameter.kind() {
+                "parameter_declaration" | "variadic_parameter_declaration" => {
+                    let mut names = parameter.walk();
+                    for name in parameter.children_by_field_name("name", &mut names) {
+                        self.seed_parameter(name, locals)?;
+                    }
+                    None
+                }
+                "parameter" | "required_parameter" | "optional_parameter" => parameter
+                    .child_by_field_name("pattern")
+                    .or_else(|| parameter.child_by_field_name("name")),
+                "default_parameter" | "typed_default_parameter" => {
+                    parameter.child_by_field_name("name")
+                }
+                "typed_parameter" => parameter.named_child(0),
+                "identifier" | "assignment_pattern" | "array_pattern" | "object_pattern"
+                | "rest_pattern" | "list_splat_pattern" => Some(parameter),
+                _ => None,
+            };
+            if let Some(pattern) = pattern {
+                self.seed_parameter(pattern, locals)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn seed_parameter(&mut self, pattern: Node<'_>, locals: &mut Locals<'a>) -> Result<(), ()> {
+        let origin = span(pattern);
+        self.parameters.insert(origin);
+        let mut bound = Locals(vec![Scope::new()]);
+        self.bind(
+            pattern,
+            &Sources::from([origin]),
+            &mut bound,
+            Binding::Block,
+            0,
+        )?;
+        locals.join(bound)
+    }
+
     fn visit(&mut self, depth: usize) -> Result<(), ()> {
         if depth > MAX_DEPTH || self.remaining == 0 {
             return Err(());
@@ -573,6 +656,13 @@ impl<'a> Analyzer<'a> {
             for child in children(node, &mut cursor) {
                 self.invalidate_on_write(child, locals, depth + 1)?;
             }
+            if !self.parameters.is_empty()
+                && matches!(node.kind(), "call" | "call_expression")
+                && let Some(arguments) = node.child_by_field_name("arguments")
+                && self.argument_contains_parameter(arguments, locals, true, depth + 1)?
+            {
+                self.analysis.forwarded.insert(span(node));
+            }
         }
         Ok(())
     }
@@ -642,7 +732,13 @@ impl<'a> Analyzer<'a> {
                 }
             }
             "array_pattern" | "object_pattern" | "list_pattern" | "tuple_pattern"
-            | "pattern_list" | "mut_pattern" | "rest_pattern" | "list_splat_pattern" => {
+            | "pattern_list" | "rest_pattern" | "list_splat_pattern" => {
+                let sources = self.without_container_origins(sources.clone());
+                for child in children(node, &mut cursor) {
+                    self.bind(child, &sources, locals, binding, depth + 1)?;
+                }
+            }
+            "mut_pattern" => {
                 for child in children(node, &mut cursor) {
                     self.bind(child, sources, locals, binding, depth + 1)?;
                 }
@@ -686,7 +782,19 @@ impl<'a> Analyzer<'a> {
                     "selector_expression" => "operand",
                     _ => "object",
                 };
-                self.optional_value(field(receiver), locals, depth + 1)
+                let sources = self.optional_value(field(receiver), locals, depth + 1)?;
+                Ok(self.without_container_origins(sources))
+            }
+            kind if is_container(kind) => {
+                self.invalidate_on_write(node, locals, depth + 1)?;
+                if !self.parameters.is_empty()
+                    && self.argument_contains_parameter(node, locals, true, depth + 1)?
+                {
+                    let origin = span(node);
+                    self.containers.insert(origin);
+                    return Ok(Sources::from([origin]));
+                }
+                Ok(Sources::new())
             }
             "parenthesized"
             | "parenthesized_expression"
@@ -736,6 +844,80 @@ impl<'a> Analyzer<'a> {
                 self.invalidate_on_write(node, locals, depth + 1)?;
                 Ok(Sources::new())
             }
+        }
+    }
+
+    fn without_container_origins(&self, mut sources: Sources) -> Sources {
+        sources.retain(|source| !self.containers.contains(source));
+        sources
+    }
+
+    fn argument_contains_parameter(
+        &mut self,
+        node: Node<'_>,
+        locals: &Locals<'a>,
+        include_containers: bool,
+        depth: usize,
+    ) -> Result<bool, ()> {
+        self.visit(depth)?;
+        let field = |name| node.child_by_field_name(name);
+        let mut cursor = node.walk();
+        let value = match node.kind() {
+            "identifier" | "shorthand_property_identifier" => {
+                let sources = locals.read(lang::text(node, self.src));
+                return Ok(sources.iter().any(|source| {
+                    self.parameters.contains(source)
+                        || (include_containers && self.containers.contains(source))
+                }));
+            }
+            "attribute" | "member_expression" | "subscript_expression" => {
+                return self.parameter_projection(field("object"), locals, depth);
+            }
+            "selector_expression" => {
+                return self.parameter_projection(field("operand"), locals, depth);
+            }
+            "field_expression" | "subscript" => {
+                return self.parameter_projection(field("value"), locals, depth);
+            }
+            "pair" | "keyword_argument" => field("value"),
+            "spread_element"
+            | "list_splat"
+            | "dictionary_splat"
+            | "variadic_argument"
+            | "parenthesized_expression"
+            | "parenthesized"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression" => children(node, &mut cursor).next(),
+            kind if include_containers
+                && (is_container(kind) || matches!(kind, "arguments" | "argument_list")) =>
+            {
+                for child in children(node, &mut cursor) {
+                    if self.argument_contains_parameter(child, locals, true, depth + 1)? {
+                        return Ok(true);
+                    }
+                }
+                None
+            }
+            _ => None,
+        };
+        match value {
+            Some(value) => {
+                self.argument_contains_parameter(value, locals, include_containers, depth + 1)
+            }
+            None => Ok(false),
+        }
+    }
+
+    fn parameter_projection(
+        &mut self,
+        receiver: Option<Node<'_>>,
+        locals: &Locals<'a>,
+        depth: usize,
+    ) -> Result<bool, ()> {
+        match receiver {
+            Some(receiver) => self.argument_contains_parameter(receiver, locals, false, depth + 1),
+            None => Ok(false),
         }
     }
 
