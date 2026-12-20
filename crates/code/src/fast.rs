@@ -194,7 +194,7 @@ impl<'a> Index<'a> {
             {
                 index
                     .lexical
-                    .add(family, &symbol.kind, &symbol.qualified, symbol);
+                    .add(family, file, &symbol.kind, &symbol.qualified, symbol);
             }
             if let Some(package) = index.packages[file as usize]
                 && symbol.qualified == symbol.name
@@ -240,9 +240,14 @@ impl<'a> Index<'a> {
             return Some((target, if imported { "import_resolved" } else { "exact" }));
         }
         if let Some(family) = Family::of(path).filter(|family| qualified::supports(*family)) {
-            let target =
-                self.lexical
-                    .resolve(family, &from.qualified, receiver, name, construct)?;
+            let target = self.lexical.resolve(
+                family,
+                file as i64,
+                &from.qualified,
+                receiver,
+                name,
+                construct,
+            )?;
             return Some((target, "exact"));
         }
         let owner = from.qualified.rsplit_once("::").map(|(owner, _)| owner);

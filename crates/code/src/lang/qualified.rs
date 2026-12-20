@@ -1,12 +1,23 @@
-//! Project-wide symbol lookup for languages with qualified lexical targets.
+//! Qualified symbol lookup shared by the working and revision graphs.
 use super::{Family, csharp};
 use std::collections::HashMap;
 
 pub(crate) fn supports(family: Family) -> bool {
-    matches!(family, Family::CSharp | Family::Php)
+    matches!(
+        family,
+        Family::CSharp | Family::Php | Family::Ruby | Family::Lua
+    )
 }
 
-pub(crate) struct Index<T>(HashMap<(Family, bool, String), Option<T>>);
+#[derive(Eq, Hash, PartialEq)]
+struct Key {
+    family: Family,
+    file: Option<i64>,
+    is_type: bool,
+    name: String,
+}
+
+pub(crate) struct Index<T>(HashMap<Key, Option<T>>);
 
 impl<T> Default for Index<T> {
     fn default() -> Self {
@@ -15,14 +26,21 @@ impl<T> Default for Index<T> {
 }
 
 impl<T: Copy> Index<T> {
-    pub(crate) fn add(&mut self, family: Family, kind: &str, qualified: &str, target: T) {
+    pub(crate) fn add(
+        &mut self,
+        family: Family,
+        file: i64,
+        kind: &str,
+        qualified: &str,
+        target: T,
+    ) {
         let is_type = match kind {
             "function" | "macro" => false,
             "type" | "interface" | "enum" | "alias" => true,
             _ => return,
         };
         self.0
-            .entry((family, is_type, key(family, qualified)))
+            .entry(key(family, file, is_type, qualified))
             .and_modify(|slot| *slot = None)
             .or_insert(Some(target));
     }
@@ -30,16 +48,14 @@ impl<T: Copy> Index<T> {
     pub(crate) fn resolve(
         &self,
         family: Family,
+        file: i64,
         caller: &str,
         receiver: &str,
         name: &str,
         is_type: bool,
     ) -> Option<T> {
-        let lookup = |qualified: &str, is_type| {
-            self.0
-                .get(&(family, is_type, key(family, qualified)))
-                .copied()
-        };
+        let lookup =
+            |qualified: &str, is_type| self.0.get(&key(family, file, is_type, qualified)).copied();
         match family {
             Family::CSharp => csharp::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Php => {
@@ -63,16 +79,23 @@ impl<T: Copy> Index<T> {
                     None => None,
                 }
             }
+            Family::Ruby | Family::Lua => lookup(&in_scope(receiver, name), is_type).flatten(),
             _ => None,
         }
     }
 }
 
-fn key(family: Family, qualified: &str) -> String {
-    if family == Family::Php {
-        qualified.to_ascii_lowercase()
-    } else {
-        qualified.to_owned()
+fn key(family: Family, file: i64, is_type: bool, qualified: &str) -> Key {
+    Key {
+        family,
+        // A separate file can define the same table or class independently.
+        file: matches!(family, Family::Lua | Family::Ruby).then_some(file),
+        is_type,
+        name: if family == Family::Php {
+            qualified.to_ascii_lowercase()
+        } else {
+            qualified.to_owned()
+        },
     }
 }
 

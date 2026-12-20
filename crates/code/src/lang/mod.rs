@@ -13,9 +13,11 @@ pub mod go;
 pub mod graphql;
 pub mod java;
 pub mod kotlin;
+mod lua;
 mod php;
 pub mod proto;
 pub(crate) mod qualified;
+mod ruby;
 pub mod semantic;
 pub(crate) mod shell;
 pub mod sql;
@@ -40,6 +42,8 @@ pub enum Family {
     Php,
     Bash,
     Zsh,
+    Ruby,
+    Lua,
 }
 
 impl Family {
@@ -64,6 +68,8 @@ impl Family {
             "proto" => Self::Proto,
             "cs" => Self::CSharp,
             "php" => Self::Php,
+            "rb" => Self::Ruby,
+            "lua" => Self::Lua,
             _ => return None,
         })
     }
@@ -103,6 +109,8 @@ impl Family {
             Self::CSharp => 13,
             Self::Php => 14,
             Self::Bash | Self::Zsh => 15,
+            Self::Ruby => 16,
+            Self::Lua => 17,
         }
     }
 
@@ -141,6 +149,8 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Php => tree_sitter_php::LANGUAGE_PHP.into(),
         Family::Bash => tree_sitter_bash::LANGUAGE.into(),
         Family::Zsh => tree_sitter_zsh::LANGUAGE.into(),
+        Family::Ruby => tree_sitter_ruby::LANGUAGE.into(),
+        Family::Lua => tree_sitter_lua::LANGUAGE.into(),
     })
 }
 
@@ -361,6 +371,9 @@ pub fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (Strin
 
 fn call_target_ident(node: Node) -> Option<Node> {
     match node.kind() {
+        "call" if node.child_by_field_name("method").is_some() => {
+            node.child_by_field_name("method")
+        }
         "call_expression" | "call" => {
             let mut function = node
                 .child_by_field_name("function")
@@ -393,6 +406,15 @@ fn call_target_ident(node: Node) -> Option<Node> {
             }
         }
         "method_invocation" => node.child_by_field_name("name"),
+        "function_call" => {
+            let function = node.child_by_field_name("name")?;
+            match function.kind() {
+                "identifier" => Some(function),
+                "dot_index_expression" => function.child_by_field_name("field"),
+                "method_index_expression" => function.child_by_field_name("method"),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -463,6 +485,8 @@ pub fn extract_new(
         Family::CSharp => csharp::extract(root, src, mode),
         Family::Php => php::extract(root, src, mode),
         Family::Bash | Family::Zsh => shell::extract(family, root, src, mode),
+        Family::Ruby => ruby::extract(root, src, mode),
+        Family::Lua => lua::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

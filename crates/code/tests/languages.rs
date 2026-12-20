@@ -1326,3 +1326,212 @@ fn existing_languages_still_index_and_diff() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn ruby_and_lua_resolve_file_local_calls_in_each_graph_profile() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    use serde_json::Value;
+
+    let (tmp, db) = project(&[
+        (
+            "ledger.rb",
+            r#"module Books
+  class Ledger
+    def initialize
+      @total = 0
+    end
+    def add(amount)
+      @total + amount
+    end
+    def checked?(amount)
+      self.add(amount) > 0
+    end
+    def self.lookup
+      1
+    end
+  end
+end
+
+def ledger_double(amount)
+  ledger = Books::Ledger.new
+  ledger.add(amount) * 2
+end
+
+def different_dispatch(input)
+  ledger = Books::Ledger.new
+  ledger = input if input
+  ledger.add(1)
+  input.add(2)
+  Books::Ledger.lookup()
+end
+
+def conditional_dispatch(input)
+  ledger = Books::Ledger.new
+  if input
+    ledger = input
+    ledger.add(1)
+  end
+end
+"#,
+        ),
+        (
+            "another.rb",
+            "module Books\n  class Ledger\n    def add(n) = 0\n  end\nend\n",
+        ),
+        (
+            "ledger.lua",
+            r#"local Ledger = {}
+Ledger.__index = Ledger
+
+function Ledger.new()
+  return setmetatable({ total = 0 }, Ledger)
+end
+
+function Ledger:add(amount)
+  return self.total + amount
+end
+
+local function ledger_double(amount)
+  local ledger = Ledger.new()
+  return Ledger.add(ledger, amount) * 2
+end
+
+local function call_colon(amount)
+  return Ledger:add(amount)
+end
+
+local function shadowed(Ledger)
+  return Ledger.add(nil, 0)
+end
+
+local function dynamic(key)
+  return Ledger[key](nil, 0)
+end
+
+local function remote()
+  return external()
+end
+
+function Ledger.replaceable() return 1 end
+Ledger.replaceable = other_callback
+local function replaced_member()
+  return Ledger.replaceable()
+end
+
+do
+  local function hidden_target() return 0 end
+end
+local function outside_block()
+  return hidden_target()
+end
+
+return ledger_double
+"#,
+        ),
+        (
+            "another.lua",
+            "local Ledger = {}\nfunction Ledger.add(a) return a end\nfunction external() return 0 end\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let capabilities = CodeIndex::capabilities();
+    for language in ["ruby", "lua"] {
+        assert!(
+            capabilities
+                .semantic_languages
+                .iter()
+                .any(|entry| entry == language)
+        );
+    }
+    index.refresh()?;
+    let ruby = |kind, name| format!("compound-v1:ledger.rb:{kind}:{name}");
+    let lua = |name| format!("compound-v1:ledger.lua:function:{name}");
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            for (id, language) in [
+                (ruby("type", "Books::Ledger"), "ruby"),
+                (ruby("function", "Books::Ledger::initialize"), "ruby"),
+                (ruby("function", "Books::Ledger::checked?"), "ruby"),
+                (lua("Ledger::new"), "lua"),
+                (lua("Ledger::add"), "lua"),
+                (lua("ledger_double"), "lua"),
+            ] {
+                assert!(
+                    rows.iter()
+                        .any(|row| row["id"] == id && row["language"] == language),
+                    "{profile:?} missing {id}"
+                );
+            }
+            let has_edge = |kind: &str, from: String, to: String| {
+                rows.iter()
+                    .any(|row| row["type"] == kind && row["from_id"] == from && row["to_id"] == to)
+            };
+            assert!(has_edge(
+                "CONTAINS",
+                ruby("type", "Books::Ledger"),
+                ruby("function", "Books::Ledger::initialize"),
+            ));
+            let relations = profile != SyntaxOnly;
+            for (kind, from, to) in [
+                (
+                    "CONSTRUCTS",
+                    ruby("function", "ledger_double"),
+                    ruby("type", "Books::Ledger"),
+                ),
+                (
+                    "CALLS",
+                    ruby("function", "ledger_double"),
+                    ruby("function", "Books::Ledger::add"),
+                ),
+                (
+                    "CALLS",
+                    ruby("function", "Books::Ledger::checked?"),
+                    ruby("function", "Books::Ledger::add"),
+                ),
+                (
+                    "CALLS",
+                    ruby("function", "different_dispatch"),
+                    ruby("function", "Books::Ledger::self::lookup"),
+                ),
+                ("CALLS", lua("ledger_double"), lua("Ledger::new")),
+                ("CALLS", lua("ledger_double"), lua("Ledger::add")),
+                ("CALLS", lua("call_colon"), lua("Ledger::add")),
+            ] {
+                assert_eq!(
+                    has_edge(kind, from.clone(), to.clone()),
+                    relations,
+                    "{profile:?} {kind} {from} -> {to}"
+                );
+            }
+            for (from, to) in [
+                (
+                    ruby("function", "different_dispatch"),
+                    ruby("function", "Books::Ledger::add"),
+                ),
+                (
+                    ruby("function", "conditional_dispatch"),
+                    ruby("function", "Books::Ledger::add"),
+                ),
+                (lua("replaced_member"), lua("Ledger::replaceable")),
+                (lua("outside_block"), lua("hidden_target")),
+                (lua("shadowed"), lua("Ledger::add")),
+                (lua("dynamic"), lua("Ledger::add")),
+                (
+                    lua("remote"),
+                    "compound-v1:another.lua:function:external".into(),
+                ),
+            ] {
+                assert!(!has_edge("CALLS", from, to));
+            }
+        }
+    }
+    Ok(())
+}
