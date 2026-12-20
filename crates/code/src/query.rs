@@ -1238,6 +1238,7 @@ impl CodeIndex<'_> {
                 "shallow_graph_exports".into(),
                 "working_tree_export_path_rules".into(),
                 "snapshot_structural_relations".into(),
+                "near_clone_similarity".into(),
                 "health".into(),
                 "iac_resources".into(),
                 "resource_dependencies".into(),

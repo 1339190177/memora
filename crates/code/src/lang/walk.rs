@@ -127,6 +127,11 @@ pub fn extract(
                         tests: BTreeSet::new(),
                         signature,
                         body_hash,
+                        similarity_sketch: if mode.deep() && def.kind == "function" {
+                            crate::similarity::sketch(node, src)
+                        } else {
+                            None
+                        },
                     });
                 }
             }

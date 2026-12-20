@@ -342,15 +342,17 @@ fn resource_target(
     ))
 }
 
-/// Emit bounded, high-confidence clone hints for symbols with the same
-/// non-trivial body hash and kind. Exact body equality is deliberately used so
-/// this relation remains evidence-backed and cheap to recompute.
 fn derive_similar(db: &Connection, project: &str) -> Result<()> {
     db.execute(
         "DELETE FROM code_rel WHERE kind='SIMILAR_TO'
          AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
         [project],
     )?;
+    derive_exact_clones(db, project)?;
+    derive_near_clones(db, project)
+}
+
+fn derive_exact_clones(db: &Connection, project: &str) -> Result<()> {
     let mut stmt = db.prepare(
         "SELECT s.id,s.name,s.kind,s.body_hash
          FROM code_symbol s JOIN code_file f ON f.id=s.file
@@ -392,6 +394,57 @@ fn derive_similar(db: &Connection, project: &str) -> Result<()> {
             }
         }
         start = end;
+    }
+    Ok(())
+}
+
+fn derive_near_clones(db: &Connection, project: &str) -> Result<()> {
+    struct Candidate {
+        id: i64,
+        name: String,
+        stable_id: String,
+        body_hash: String,
+    }
+    let mut stmt = db.prepare(
+        "SELECT s.id,s.name,s.stable_id,s.body_hash,s.similarity_sketch
+         FROM code_symbol s JOIN code_file f ON f.id=s.file
+         WHERE f.project=? AND s.similarity_sketch IS NOT NULL
+         ORDER BY s.stable_id",
+    )?;
+    let mut rows = stmt.query([project])?;
+    let mut candidates = Vec::new();
+    let mut sketches = Vec::new();
+    while let Some(row) = rows.next()? {
+        let Some(sketch) = crate::similarity::Sketch::decode(row.get_ref(4)?.as_blob()?) else {
+            continue;
+        };
+        candidates.push(Candidate {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            stable_id: row.get(2)?,
+            body_hash: row.get(3)?,
+        });
+        sketches.push(sketch);
+    }
+    let mut insert = db.prepare(
+        "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
+         VALUES(?,'SIMILAR_TO',?,?,0,?,'body_similarity',?)",
+    )?;
+    for (left, right, score) in crate::similarity::pairs(&sketches) {
+        let left = &candidates[left];
+        let right = &candidates[right];
+        if left.body_hash == right.body_hash {
+            continue;
+        }
+        for (source, target) in [(left, right), (right, left)] {
+            insert.execute(params![
+                source.id,
+                target.name,
+                target.stable_id,
+                target.id,
+                score
+            ])?;
+        }
     }
     Ok(())
 }

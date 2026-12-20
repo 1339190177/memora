@@ -182,6 +182,81 @@ fn derives_bounded_similar_to_edges_from_exact_body_hashes() -> Result<()> {
 }
 
 #[test]
+fn full_graph_connects_near_clones_in_worktree_and_commit() -> Result<()> {
+    let original = r#"
+fn process_batch(input: Batch) -> Report {
+    let settings = load_settings();
+    let records = validate_records(input, &settings);
+    let planned = plan_updates(records, settings.concurrency);
+    let selected = filter_updates(planned, is_active);
+    let result = execute_updates(selected);
+    if result.requires_retry() {
+        schedule_retry(result.failed_ids());
+    }
+    record_audit(result.summary());
+    publish_report(result)
+}
+fn tiny() { 1; }
+"#;
+    let edited = original
+        .replace("record_audit", "write_audit")
+        .replace("fn tiny() { 1; }", "fn small() { 2; }");
+    let (repo, db) = project(&[
+        ("a.rs", original),
+        ("b.rs", &edited),
+        ("c.rs", "fn unrelated() { panic!(\"stop\"); }"),
+    ])?;
+    let root = repo.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let near_edges = |ndjson: &str| -> Result<Vec<serde_json::Value>> {
+        let records: Vec<serde_json::Value> = ndjson
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<serde_json::Result<_>>()?;
+        Ok(records
+            .into_iter()
+            .filter(|record| record["resolution"] == "body_similarity")
+            .collect())
+    };
+    let working = near_edges(&index.edges_ndjson(None, None, Some("SIMILAR_TO"))?)?;
+    let committed =
+        near_edges(&index.edges_revision_ndjson("HEAD", None, None, Some("SIMILAR_TO"))?)?;
+    assert_eq!(working.len(), 2, "{working:?}");
+    let projection = |entries: Vec<serde_json::Value>| {
+        entries
+            .into_iter()
+            .map(|edge| {
+                assert_eq!(edge["provenance"], "inferred");
+                assert!(edge["confidence"].as_f64().unwrap() >= 0.82);
+                assert!(
+                    edge["from_id"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with(":process_batch")
+                );
+                assert!(edge["to_id"].as_str().unwrap().ends_with(":process_batch"));
+                format!(
+                    "{} {} {}",
+                    edge["from_id"], edge["to_id"], edge["confidence"]
+                )
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(projection(working), projection(committed));
+    assert!(
+        near_edges(&index.snapshot_ndjson_profile(memora_code::IndexProfile::Fast)?)?.is_empty()
+    );
+
+    fs::write(root.join("b.rs"), "fn process_batch() { 4; }")?;
+    index.refresh()?;
+    assert!(near_edges(&index.edges_ndjson(None, None, Some("SIMILAR_TO"))?)?.is_empty());
+    let committed_again = index.edges_revision_ndjson("HEAD", None, None, Some("SIMILAR_TO"))?;
+    assert_eq!(near_edges(&committed_again)?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn empty_resource_files_have_no_chunks() -> Result<()> {
     let (tmp, db) = project(&[
         ("Dockerfile", ""),

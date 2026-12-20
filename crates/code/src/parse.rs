@@ -110,6 +110,8 @@ pub struct Symbol {
     /// legacy blobs.
     #[serde(default)]
     pub body_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) similarity_sketch: Option<crate::similarity::Sketch>,
 }
 
 /// Semantic relation sites persisted for both working-tree and revision graphs.
@@ -531,6 +533,11 @@ fn extract_with(
                 tests: BTreeSet::new(),
                 signature,
                 body_hash,
+                similarity_sketch: if mode.deep() && kind == "function" {
+                    crate::similarity::sketch(node, src)
+                } else {
+                    None
+                },
             });
         }
         let mut cursor = node.walk();

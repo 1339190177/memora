@@ -559,8 +559,8 @@ impl RevisionGraph {
             let ids = assign_ids(path, &unit.symbols);
             for (symbol, stable) in unit.symbols.iter().zip(ids) {
                 db.prepare_cached(
-                    "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash)
-                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,similarity_sketch)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 )?
                 .execute(params![
                         file,
@@ -574,7 +574,8 @@ impl RevisionGraph {
                         symbol.is_test,
                         stable,
                         symbol.signature,
-                        symbol.body_hash
+                        symbol.body_hash,
+                        symbol.similarity_sketch.as_ref().map(crate::similarity::Sketch::encode)
                     ],
                 )?;
                 let id = db.last_insert_rowid();
@@ -618,7 +619,7 @@ impl RevisionGraph {
         graph::link(db, project, &paths)?;
         crate::relations::link(db, project)?;
         let mut similar = db.prepare(
-            "SELECT s.stable_id,s.name,t.stable_id,t.name,c.resolution,c.confidence
+            "SELECT s.stable_id,s.name,t.stable_id,c.receiver,c.resolution,c.confidence
              FROM code_rel c
              JOIN code_symbol s ON s.id=c.src
              JOIN code_symbol t ON t.id=c.target
@@ -639,7 +640,7 @@ impl RevisionGraph {
                 confidence,
                 provenance: provenance::from_resolution(Some(&resolution), Some(confidence)),
                 call_name: row.get(1)?,
-                call_receiver: "body_hash".into(),
+                call_receiver: row.get(3)?,
             });
         }
         let mut resolved_rel = BTreeMap::new();

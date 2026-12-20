@@ -32,6 +32,7 @@ mod revision;
 mod revision_cache;
 mod revision_paths;
 mod search;
+mod similarity;
 mod tree;
 mod trigram;
 pub use diff::{
@@ -152,6 +153,7 @@ fn migrate(db: &Connection) -> Result<()> {
         ("code_symbol", "stable_id", "TEXT NOT NULL DEFAULT ''"),
         ("code_symbol", "signature", "TEXT NOT NULL DEFAULT ''"),
         ("code_symbol", "body_hash", "TEXT NOT NULL DEFAULT ''"),
+        ("code_symbol", "similarity_sketch", "BLOB"),
         ("code_call", "inference", "TEXT"),
         ("code_call", "inferred_type", "TEXT"),
         ("code_call", "col", "INTEGER NOT NULL DEFAULT 0"),
@@ -614,11 +616,12 @@ impl<'a> CodeIndex<'a> {
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project,facts,flow)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project,facts,flow,similarity_sketch)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
                 file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
-                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project, serde_json::to_string(&sym.facts)?, serde_json::to_string(&sym.flow)?
+                snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project, serde_json::to_string(&sym.facts)?, serde_json::to_string(&sym.flow)?,
+                sym.similarity_sketch.as_ref().map(similarity::Sketch::encode)
             ])?;
             let id = self.db.last_insert_rowid();
             if !sym.behavior.is_empty() {
