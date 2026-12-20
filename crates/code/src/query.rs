@@ -1463,24 +1463,39 @@ impl CodeIndex<'_> {
             symbol.id.clone(),
         )];
         let mut seen = std::collections::BTreeSet::new();
-        seen.insert((symbol.path.clone(), symbol.qualified.clone()));
+        // Stable IDs distinguish overloads sharing the same file and display name.
+        let key = |path: &str, name: &str, id: &str| {
+            (
+                path.to_owned(),
+                name.to_owned(),
+                (relation == "CALLS").then(|| id.to_owned()),
+            )
+        };
+        seen.insert(key(&symbol.path, &symbol.qualified, &symbol.id));
         for hop in 1..=depth.min(4) {
             let mut next = Vec::new();
             for (current_path, current, current_id) in &frontier {
                 // Only coalesce sites belonging to this parent. Other paths to an
                 // already visited node must not inherit its first predecessor.
-                let mut positions = BTreeMap::<(String, String), usize>::new();
+                let mut positions = BTreeMap::<_, usize>::new();
                 let sql = neighbor_sql(relation, direction);
                 let mut stmt = self.db.prepare(sql)?;
                 let mut rows = if relation == "CALLS" {
-                    stmt.query(params![self.project, current_path, current])?
+                    stmt.query(params![self.project, current_path, current, current_id])?
                 } else {
                     stmt.query(params![self.project, current_path, current, relation])?
                 };
                 while let Some(row) = rows.next()? {
                     let path: String = row.get(0)?;
                     let qualified: String = row.get(2)?;
-                    let key = (path.clone(), qualified.clone());
+                    let kind: String = row.get(3)?;
+                    let stored: String = row.get(9)?;
+                    let id = if stored.is_empty() {
+                        identity::stable_id(&path, &kind, &qualified)
+                    } else {
+                        stored
+                    };
+                    let key = key(&path, &qualified, &id);
                     let site = || -> Result<crate::CallSite> {
                         Ok(crate::CallSite {
                             line: row.get::<_, i64>(10)? as usize,
@@ -1500,16 +1515,10 @@ impl CodeIndex<'_> {
                         positions.insert(key, out.len());
                         call_sites.push(site()?);
                     }
-                    let kind: String = row.get(3)?;
-                    let stored: String = row.get(9)?;
                     let resolution: Option<String> = row.get(11)?;
                     let confidence: Option<f64> = row.get(12)?;
                     let card = SymbolCard {
-                        id: if stored.is_empty() {
-                            identity::stable_id(&path, &kind, &qualified)
-                        } else {
-                            stored
-                        },
+                        id,
                         path: path.clone(),
                         name: row.get(1)?,
                         qualified: qualified.clone(),
@@ -2087,7 +2096,8 @@ fn neighbor_sql(relation: &str, direction: &str) -> &'static str {
              JOIN code_file f ON f.id=s.file
              JOIN code_symbol t ON t.id=c.target
              JOIN code_file tf ON tf.id=t.file
-             WHERE f.project=? AND f.path=? AND s.qualified=?"
+             WHERE f.project=? AND f.path=? AND s.qualified=?
+               AND (s.stable_id=? OR COALESCE(s.stable_id,'')='')"
         } else {
             "SELECT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.snippet,s.is_test,
                     COALESCE(s.signature,''),COALESCE(s.stable_id,''),c.line,c.resolution,c.confidence,c.col
@@ -2096,7 +2106,8 @@ fn neighbor_sql(relation: &str, direction: &str) -> &'static str {
              JOIN code_file tf ON tf.id=t.file
              JOIN code_symbol s ON s.id=c.caller
              JOIN code_file f ON f.id=s.file
-             WHERE tf.project=? AND tf.path=? AND t.qualified=?"
+             WHERE tf.project=? AND tf.path=? AND t.qualified=?
+               AND (t.stable_id=? OR COALESCE(t.stable_id,'')='')"
         }
     } else if direction == "out" {
         "SELECT tf.path,t.name,t.qualified,t.kind,t.first_line,t.last_line,t.snippet,t.is_test,

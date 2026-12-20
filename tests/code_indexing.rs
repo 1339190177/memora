@@ -1294,3 +1294,29 @@ fn watched_edits_recheck_replacements_and_fold_only_live_directories() -> Result
     assert_eq!((removed.removed, removed.modules), (1, 0));
     Ok(())
 }
+
+#[test]
+fn calls_in_overloads_stay_with_their_own_definition() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("overload.cpp"),
+        "void save() {}\nvoid write(int x) { save(); save(); }\nvoid write(double y) { save(); }\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let graph = index.graph_neighbors("save", None, "CALLS", "in", 1)?;
+    assert_eq!(graph.neighbors.len(), 2);
+    assert_ne!(graph.neighbors[0].symbol.id, graph.neighbors[1].symbol.id);
+    for edge in graph.neighbors {
+        assert_eq!(
+            edge.call_sites.len(),
+            if edge.symbol.start == 2 { 2 } else { 1 }
+        );
+        assert!(edge.call_sites.iter().all(|s| s.line == edge.symbol.start));
+    }
+    Ok(())
+}
