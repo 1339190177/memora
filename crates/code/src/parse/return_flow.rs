@@ -109,6 +109,7 @@ const MAX_DEPTH: usize = 64;
 const MAX_VISITS: usize = 8192;
 const MAX_BINDINGS: usize = 128;
 const MAX_SOURCES: usize = 32;
+const MAX_LOOP_PASSES: usize = 16;
 
 type Span = (usize, usize);
 type Sources = BTreeSet<Span>;
@@ -133,7 +134,7 @@ fn merge_sources(into: &mut Sources, from: Sources) {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Locals<'a>(Vec<Scope<'a>>);
 
 #[derive(Clone, Copy)]
@@ -343,6 +344,7 @@ impl<'a> Analyzer<'a> {
             "if_statement" | "if_expression" => {
                 return Ok(self.branch(node, locals, false, depth)?.0);
             }
+            "while_statement" | "while_expression" => return self.while_loop(node, locals, depth),
             "expression_statement"
             | "lexical_declaration"
             | "variable_declaration"
@@ -452,6 +454,97 @@ impl<'a> Analyzer<'a> {
             .opaque
             .insert(node.start_byte(), node.end_byte());
         locals.invalidate();
+    }
+
+    fn while_loop(
+        &mut self,
+        node: Node<'_>,
+        locals: &mut Locals<'a>,
+        depth: usize,
+    ) -> Result<bool, ()> {
+        let (Some(condition), Some(body)) = (
+            node.child_by_field_name("condition"),
+            node.child_by_field_name("body"),
+        ) else {
+            self.opaque(node, locals);
+            return Ok(true);
+        };
+        if node.child_by_field_name("alternative").is_some()
+            || matches!(condition.kind(), "let_condition" | "let_chain")
+        {
+            self.opaque(node, locals);
+            return Ok(true);
+        }
+        let literal = self.literal_condition(condition);
+        if literal == Some(false) {
+            return Ok(true);
+        }
+        if self.has_loop_transfer(body, depth + 1)? {
+            self.opaque(node, locals);
+            return Ok(true);
+        }
+
+        // An unknown condition can fail immediately or after any completed iteration.
+        let falls_through = literal != Some(true);
+        let mut head = locals.clone();
+        for _ in 0..MAX_LOOP_PASSES {
+            let mut exit = head.clone();
+            self.invalidate_on_write(condition, &mut exit, depth + 1)?;
+            let mut iteration = exit.clone();
+            let continues = self.statement(body, &mut iteration, depth + 1)?;
+            if !continues {
+                *locals = exit;
+                return Ok(falls_through);
+            }
+            let mut next = head.clone();
+            next.join(iteration)?;
+            if next == head {
+                *locals = exit;
+                return Ok(falls_through);
+            }
+            head = next;
+        }
+        self.opaque(node, locals);
+        Ok(falls_through)
+    }
+
+    fn literal_condition(&self, mut node: Node<'_>) -> Option<bool> {
+        loop {
+            match node.kind() {
+                "true" => return Some(true),
+                "false" => return Some(false),
+                "boolean_literal" => return Some(lang::text(node, self.src) == "true"),
+                "parenthesized_expression" => {
+                    let mut cursor = node.walk();
+                    let mut parts = children(node, &mut cursor);
+                    let expression = parts.next()?;
+                    if parts.next().is_some() {
+                        return None;
+                    }
+                    node = expression;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn has_loop_transfer(&mut self, node: Node<'_>, depth: usize) -> Result<bool, ()> {
+        self.visit(depth)?;
+        if matches!(
+            node.kind(),
+            "break_statement" | "break_expression" | "continue_statement" | "continue_expression"
+        ) {
+            return Ok(true);
+        }
+        if !function_boundary(node) {
+            let mut cursor = node.walk();
+            for child in children(node, &mut cursor) {
+                if self.has_loop_transfer(child, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn invalidate_on_write(
@@ -614,6 +707,10 @@ impl<'a> Analyzer<'a> {
             "block" if self.family == Family::Rust => Ok(self.block(node, locals, true, depth)?.1),
             "ternary_expression" | "conditional_expression" | "if_expression" => {
                 Ok(self.branch(node, locals, true, depth)?.1)
+            }
+            "while_expression" => {
+                self.while_loop(node, locals, depth)?;
+                Ok(Sources::new())
             }
             "binary_expression" | "boolean_operator"
                 if matches!(
