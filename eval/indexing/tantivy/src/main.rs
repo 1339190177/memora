@@ -1,6 +1,8 @@
 mod aligned;
 mod audit;
+mod block;
 mod corpus;
+mod prune;
 mod tokenize;
 mod wand;
 use anyhow::{Context, Result, ensure};
@@ -139,8 +141,8 @@ fn open(path: &Path) -> Result<Connection> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().collect();
     ensure!(
-        args.len() == 6,
-        "usage: memora-wand-bench SOURCE_DB CASES.tsv NEW_DIR BUILD_ROUNDS SEARCH_ROUNDS"
+        args.len() == 6 || (args.len() == 7 && args[6] == "--prune"),
+        "usage: memora-wand-bench SOURCE_DB CASES.tsv NEW_DIR BUILD_ROUNDS SEARCH_ROUNDS [--prune]"
     );
     let db = open(Path::new(&args[1]))?;
     let tsv = fs::read_to_string(&args[2])?;
@@ -183,6 +185,9 @@ fn main() -> Result<()> {
         })
     );
     fs::create_dir(root)?;
+    if args.len() == 7 {
+        return prune::run(&db, &project, &questions, root, docs, builds, rounds);
+    }
     for i in 0..builds {
         let dir = root.join(i.to_string());
         fs::create_dir(&dir)?;

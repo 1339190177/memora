@@ -12,11 +12,31 @@ unsafe extern "C" {
     fn memora_bm25(count: i32, idf: *const f64, freq: *const f64, norm: f64) -> f64;
 }
 const B: f64 = 0.75;
-const WEIGHTS: [u32; 3] = [8, 3, 1];
+pub(crate) const WEIGHTS: [u32; 3] = [8, 3, 1];
+
+pub fn idf(n: usize, hits: usize) -> f64 {
+    let df = hits as f64;
+    let value = ((n as f64 - df + 0.5) / (df + 0.5)).ln();
+    if value <= 0.0 { 1e-6 } else { value }
+}
+
+#[inline]
+pub fn score(idfs: &[f64], row: &[f64], norm: f64) -> f64 {
+    assert_eq!(idfs.len(), row.len());
+    // SAFETY: The C loop reads count elements from each slice and retains neither.
+    unsafe {
+        memora_bm25(
+            i32::try_from(row.len()).expect("query width"),
+            idfs.as_ptr(),
+            row.as_ptr(),
+            norm,
+        )
+    }
+}
 
 pub struct Stats {
-    rows: Vec<(i64, f64)>,
-    indexes: Vec<Arc<InvertedIndexReader>>,
+    pub(crate) rows: Vec<(i64, f64)>,
+    pub(crate) indexes: Vec<Arc<InvertedIndexReader>>,
 }
 
 impl Stats {
@@ -103,9 +123,7 @@ impl Stats {
                     };
                     collect(&self.indexes[i], field, phrase, &mut add)?;
                 }
-                let df = touched.len() as f64;
-                let idf = ((n as f64 - df + 0.5) / (df + 0.5)).ln();
-                let idf = if idf <= 0.0 { 1e-6 } else { idf };
+                let idf = idf(n, touched.len());
                 let col = idfs.len();
                 idfs.push(idf);
                 let mut hits = Vec::new();
@@ -141,7 +159,6 @@ impl Stats {
             }
         }
         let mut scores = vec![0.0; n];
-        let width = i32::try_from(count)?;
         let mut row = vec![0.0; count];
         for &doc in &candidates {
             row.fill(0.0);
@@ -151,10 +168,7 @@ impl Stats {
                 row[entry.col] = entry.tf as f64;
                 cursor = entry.previous;
             }
-            // SAFETY: the two arrays have exactly count double values. The
-            // C function only reads them during this call.
-            scores[doc] =
-                unsafe { memora_bm25(width, idfs.as_ptr(), row.as_ptr(), self.rows[doc].1) };
+            scores[doc] = score(&idfs, &row, self.rows[doc].1);
         }
         let cmp = |&a: &usize, &b: &usize| {
             scores[a]

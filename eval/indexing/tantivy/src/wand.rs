@@ -189,6 +189,27 @@ impl Corpus {
         Ok(BooleanQuery::union(clauses))
     }
 
+    pub fn stats(&self) -> Result<&Stats> {
+        self.stats.as_ref().context("requires exact lengths")
+    }
+
+    // A body filter changes document frequency. Multi-token terms require
+    // positions. Neither may reuse an unrestricted single-token bound.
+    pub fn terms(&self, expression: &str) -> Result<Option<Vec<String>>> {
+        if expression.starts_with("body : (") {
+            return Ok(None);
+        }
+        let mut terms = Vec::new();
+        for part in expression.split(" OR ") {
+            let mut tokens = self.parse(part)?;
+            if tokens.len() != 1 {
+                return Ok(None);
+            }
+            terms.push(tokens.pop().unwrap().text);
+        }
+        Ok(Some(terms))
+    }
+
     pub fn scores(&self, expression: &str, k: usize) -> Result<Vec<(i64, f64)>> {
         let body = expression
             .strip_prefix("body : (")
@@ -208,12 +229,7 @@ impl Corpus {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        self.stats.as_ref().context("requires exact lengths")?.rank(
-            &self.fields,
-            body.is_some(),
-            &groups,
-            k,
-        )
+        self.stats()?.rank(&self.fields, body.is_some(), &groups, k)
     }
 
     pub fn search(&self, expression: &str, k: usize, mode: Mode) -> Result<Vec<i64>> {
