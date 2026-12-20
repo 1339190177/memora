@@ -19,6 +19,7 @@ pub(crate) fn supports(family: Family) -> bool {
             | Family::Haskell
             | Family::Elixir
             | Family::Erlang
+            | Family::Ocaml
             | Family::Swift
             | Family::Scala
             | Family::Dart
@@ -123,6 +124,7 @@ impl<T: Copy> Index<T> {
             // A property can shadow a function, even from an extension in another file.
             "field" if scope.family == Family::Swift => (false, None),
             "field" | "property" | "variable" if scope.family == Family::Dart => (false, None),
+            "variable" if scope.family == Family::Ocaml => (false, None),
             _ => return,
         };
         if scope.family == Family::Zig && zig::is_public(signature) {
@@ -191,6 +193,13 @@ impl<T: Copy> Index<T> {
                 lookup(&in_scope(receiver, name), is_type).flatten()
             }
             Family::Haskell if receiver.is_empty() => lookup(name, is_type).flatten(),
+            Family::Ocaml => {
+                let caller_scope = caller.rsplit_once("::").map_or("", |(owner, _)| owner);
+                lookup_lexical(caller_scope, &in_scope(receiver, name), |path| {
+                    lookup(path, is_type)
+                })
+                .flatten()
+            }
             Family::Swift => swift::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Scala => scala::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Zig => zig::resolve_target(
@@ -247,7 +256,8 @@ fn key(scope: Scope<'_>, is_type: bool, qualified: &str) -> Key {
             | Family::Clojure
             | Family::ClojureScript
             | Family::R
-            | Family::Haskell => Visibility::File(scope.file),
+            | Family::Haskell
+            | Family::Ocaml => Visibility::File(scope.file),
             Family::Swift => {
                 Visibility::SwiftTarget(swift::target_directory(scope.path).to_owned())
             }

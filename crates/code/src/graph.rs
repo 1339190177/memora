@@ -226,6 +226,7 @@ fn link_calls(
     let mut stmt=db.prepare("SELECT s.id,s.file,s.name,s.qualified,f.path,s.kind,s.signature FROM code_symbol s JOIN code_file f ON s.file=f.id
         WHERE f.project=? AND (s.kind IN ('function','macro','type','interface','enum','alias','object','module')
            OR (s.kind='field' AND f.path LIKE '%.swift')
+           OR (s.kind='variable' AND (f.path LIKE '%.ml' OR f.path LIKE '%.mli'))
            OR (s.kind IN ('constructor','field','property','variable') AND f.path LIKE '%.dart'))")?;
     let mut rows = stmt.query([project])?;
     while let Some(r) = rows.next()? {

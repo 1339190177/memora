@@ -1,4 +1,5 @@
 //! Haskell declarations, type signatures and function applications.
+use super::apostrophe_ident_ok;
 use super::{Family, col, field, line, semantic::TypeRelation, site, text, walk};
 use crate::{
     graph::Site,
@@ -27,14 +28,6 @@ pub(super) fn extract(root: Node<'_>, src: &str, mode: ExtractMode) -> (Vec<Symb
         mode,
         |node, src| type_uses(node, src, &signatures),
     )
-}
-
-pub(super) fn identifier(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 180
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\''))
 }
 
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<walk::Def<'a>> {
@@ -66,7 +59,7 @@ fn imports(root: Node<'_>, src: &str) -> Vec<Import> {
             continue;
         };
         let local = field(declaration, "alias", src).unwrap_or(module);
-        if module.split('.').all(identifier) && local.split('.').all(identifier) {
+        if module.split('.').all(apostrophe_ident_ok) && local.split('.').all(apostrophe_ident_ok) {
             walk::bind_import(&mut result, declaration, module, "*", local);
         }
     }
@@ -105,7 +98,7 @@ fn call(node: Node<'_>, src: &str) -> Option<Site> {
         _ => return None,
     };
     let ident = text(name, src);
-    if !identifier(ident) || !visible(node, ident, module.is_empty(), src) {
+    if !apostrophe_ident_ok(ident) || !visible(node, ident, module.is_empty(), src) {
         return None;
     }
     site(ident, module, line(name), col(name))
@@ -261,7 +254,7 @@ fn collect_types(
         };
         if let Some((name, module)) = candidate {
             if name.kind() == "name"
-                && identifier(text(name, src))
+                && apostrophe_ident_ok(text(name, src))
                 && let Some(site) = site(text(name, src), module, line(name), col(name))
             {
                 sites.push((site, relation));

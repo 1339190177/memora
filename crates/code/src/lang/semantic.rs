@@ -253,7 +253,8 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Zig
         | Family::Objc
         | Family::Haskell
-        | Family::Cue => false,
+        | Family::Cue
+        | Family::Ocaml => false,
     };
     if !interesting {
         return;

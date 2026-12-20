@@ -21,6 +21,7 @@ pub(crate) mod jvm;
 pub mod kotlin;
 mod lua;
 mod objc;
+mod ocaml;
 mod php;
 pub mod proto;
 pub(crate) mod python;
@@ -69,6 +70,7 @@ pub enum Family {
     Cue,
     Elixir,
     Erlang,
+    Ocaml,
 }
 
 impl Family {
@@ -107,6 +109,7 @@ impl Family {
             "cue" => Self::Cue,
             "ex" | "exs" => Self::Elixir,
             "erl" | "hrl" => Self::Erlang,
+            "ml" | "mli" => Self::Ocaml,
             _ => return None,
         })
     }
@@ -160,6 +163,7 @@ impl Family {
             Self::Cue => 25,
             Self::Elixir => 26,
             Self::Erlang => 27,
+            Self::Ocaml => 29,
         }
     }
 
@@ -211,6 +215,14 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Cue => return None,
         Family::Elixir => tree_sitter_elixir::LANGUAGE.into(),
         Family::Erlang => tree_sitter_erlang::LANGUAGE.into(),
+        Family::Ocaml
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mli")) =>
+        {
+            tree_sitter_ocaml::LANGUAGE_OCAML_INTERFACE.into()
+        }
+        Family::Ocaml => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
     })
 }
 
@@ -228,6 +240,14 @@ pub fn ident_ok(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '-'))
+}
+
+fn apostrophe_ident_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 180
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\''))
 }
 
 pub fn simple_receiver(receiver: &str, sep: &str) -> bool {
@@ -563,6 +583,7 @@ pub fn extract_new(
         Family::Haskell => haskell::extract(root, src, mode),
         Family::Elixir => beam::elixir::extract(root, src, mode),
         Family::Erlang => beam::erlang::extract(root, src, mode),
+        Family::Ocaml => ocaml::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }
