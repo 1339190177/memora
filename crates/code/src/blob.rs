@@ -59,6 +59,7 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/beam/erlang.rs"),
             include_str!("lang/ocaml.rs"),
             include_str!("lang/julia.rs"),
+            include_str!("lang/fsharp.rs"),
             include_str!("lang/sql.rs"),
             include_str!("lang/cobol.rs"),
             include_str!("lang/cue.rs"),

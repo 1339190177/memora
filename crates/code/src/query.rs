@@ -1251,6 +1251,7 @@ impl CodeIndex<'_> {
                 "ocaml".into(),
                 "perl".into(),
                 "julia".into(),
+                "fsharp".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

@@ -81,6 +81,7 @@ pub fn language(path: &str) -> &'static str {
         Some("ml" | "mli") => "ocaml",
         Some("pl" | "pm") => "perl",
         Some("jl") => "julia",
+        Some("fs" | "fsi" | "fsx") => "fsharp",
         Some("kt" | "kts") => "kotlin",
         Some("c" | "h") => "c",
         Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp") => "cpp",

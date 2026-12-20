@@ -248,6 +248,7 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Elixir
         | Family::Erlang
         | Family::Julia
+        | Family::FSharp
         | Family::Swift
         | Family::Scala
         | Family::Dart

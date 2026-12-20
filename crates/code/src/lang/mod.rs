@@ -13,6 +13,7 @@ pub mod cpp;
 pub(crate) mod csharp;
 pub(crate) mod cue;
 mod dart;
+mod fsharp;
 pub mod go;
 pub mod graphql;
 mod haskell;
@@ -75,6 +76,7 @@ pub enum Family {
     Ocaml,
     Perl,
     Julia,
+    FSharp,
 }
 
 impl Family {
@@ -116,6 +118,7 @@ impl Family {
             "ml" | "mli" => Self::Ocaml,
             "pl" | "pm" => Self::Perl,
             "jl" => Self::Julia,
+            "fs" | "fsi" | "fsx" => Self::FSharp,
             _ => return None,
         })
     }
@@ -172,6 +175,7 @@ impl Family {
             Self::Ocaml => 29,
             Self::Perl => 31,
             Self::Julia => 32,
+            Self::FSharp => 33,
         }
     }
 
@@ -233,6 +237,14 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Ocaml => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
         Family::Perl => ts_parser_perl::LANGUAGE.into(),
         Family::Julia => tree_sitter_julia::LANGUAGE.into(),
+        Family::FSharp
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("fsi")) =>
+        {
+            tree_sitter_fsharp::LANGUAGE_SIGNATURE.into()
+        }
+        Family::FSharp => tree_sitter_fsharp::LANGUAGE_FSHARP.into(),
     })
 }
 
@@ -596,6 +608,7 @@ pub fn extract_new(
         Family::Ocaml => ocaml::extract(root, src, mode),
         Family::Perl => perl::extract(root, src, mode),
         Family::Julia => julia::extract(root, src, mode),
+        Family::FSharp => fsharp::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }
