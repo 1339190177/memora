@@ -1,5 +1,5 @@
 //! Qualified symbol lookup shared by the working and revision graphs.
-use super::{Family, csharp, dart, scala, swift};
+use super::{Family, csharp, dart, scala, swift, zig};
 use crate::imports::Import;
 use std::{
     collections::HashMap,
@@ -16,6 +16,7 @@ pub(crate) fn supports(family: Family) -> bool {
             | Family::Swift
             | Family::Scala
             | Family::Dart
+            | Family::Zig
     )
 }
 
@@ -31,7 +32,8 @@ enum Visibility {
     Project,
     File(i64),
     SwiftTarget(PathBuf),
-    DartLibrary(PathBuf),
+    Module(PathBuf),
+    ExportedModule(PathBuf),
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -87,7 +89,14 @@ impl<T: Copy> Index<T> {
         Ok(())
     }
 
-    pub(crate) fn add(&mut self, scope: Scope<'_>, kind: &str, qualified: &str, target: T) {
+    pub(crate) fn add(
+        &mut self,
+        scope: Scope<'_>,
+        kind: &str,
+        qualified: &str,
+        signature: &str,
+        target: T,
+    ) {
         let constructor;
         let qualified = if kind == "constructor" && scope.family == Family::Dart {
             constructor = dart::constructor_key(qualified);
@@ -103,8 +112,23 @@ impl<T: Copy> Index<T> {
             "field" | "property" | "variable" if scope.family == Family::Dart => (false, None),
             _ => return,
         };
+        if scope.family == Family::Zig && zig::is_public(signature) {
+            self.insert(
+                Key {
+                    family: scope.family,
+                    visibility: Visibility::ExportedModule(scope.path.to_owned()),
+                    is_type,
+                    name: qualified.to_owned(),
+                },
+                target,
+            );
+        }
+        self.insert(key(scope, is_type, qualified), target);
+    }
+
+    fn insert(&mut self, key: Key, target: Option<T>) {
         self.symbols
-            .entry(key(scope, is_type, qualified))
+            .entry(key)
             .and_modify(|slot| *slot = None)
             .or_insert(target);
     }
@@ -145,6 +169,25 @@ impl<T: Copy> Index<T> {
             Family::Ruby | Family::Lua => lookup(&in_scope(receiver, name), is_type).flatten(),
             Family::Swift => swift::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Scala => scala::resolve_target(caller, receiver, name, is_type, lookup),
+            Family::Zig => zig::resolve_target(
+                scope.path,
+                caller,
+                receiver,
+                name,
+                is_type,
+                lookup,
+                |path, name, is_type| {
+                    self.symbols
+                        .get(&Key {
+                            family: Family::Zig,
+                            visibility: Visibility::ExportedModule(path.to_owned()),
+                            is_type,
+                            name: name.to_owned(),
+                        })
+                        .copied()
+                        .flatten()
+                },
+            ),
             Family::Dart => self.dart_imports.resolve(
                 scope.path,
                 caller,
@@ -179,7 +222,7 @@ fn key(scope: Scope<'_>, is_type: bool, qualified: &str) -> Key {
             Family::Swift => {
                 Visibility::SwiftTarget(swift::target_directory(scope.path).to_owned())
             }
-            Family::Dart => Visibility::DartLibrary(scope.path.to_owned()),
+            Family::Dart | Family::Zig => Visibility::Module(scope.path.to_owned()),
             _ => Visibility::Project,
         },
         is_type,

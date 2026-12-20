@@ -29,6 +29,16 @@ pub fn extract(
     src: &str,
     mode: ExtractMode,
 ) -> (Vec<Symbol>, Vec<Import>) {
+    extract_with_types(spec, root, src, mode, |_, _| None)
+}
+
+pub fn extract_with_types(
+    spec: &Spec<impl Fn(Node, &str, &str) -> Option<String>, impl Fn(Node, &str) -> Option<Site>>,
+    root: Node,
+    src: &str,
+    mode: ExtractMode,
+    type_use: impl Fn(Node, &str) -> Option<(Site, semantic::TypeRelation)>,
+) -> (Vec<Symbol>, Vec<Import>) {
     let with_chunks = mode.chunks();
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut returns = mode.deep().then(Vec::<ValueFlow>::new);
@@ -177,6 +187,12 @@ pub fn extract(
                     });
                 }
             }
+        }
+        if mode.deep()
+            && let Some(index) = parent
+            && let Some((site, relation)) = type_use(node, src)
+        {
+            semantic::push_type_site(&mut symbols[index], site, relation);
         }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {

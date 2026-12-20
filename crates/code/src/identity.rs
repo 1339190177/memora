@@ -72,6 +72,7 @@ pub fn language(path: &str) -> &'static str {
         Some("swift") => "swift",
         Some("scala" | "sc") => "scala",
         Some("dart") => "dart",
+        Some("zig") => "zig",
         Some("kt" | "kts") => "kotlin",
         Some("c" | "h") => "c",
         Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp") => "cpp",

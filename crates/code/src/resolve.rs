@@ -116,6 +116,11 @@ fn normalize(base: &Path, relative: &str) -> Option<PathBuf> {
     Some(buf)
 }
 
+pub(crate) fn zig_import(path: &Path, module: &str) -> Option<PathBuf> {
+    let target = normalize(path.parent()?, module)?;
+    (crate::lang::Family::of(&target) == Some(crate::lang::Family::Zig)).then_some(target)
+}
+
 pub(crate) fn dart_import(path: &Path, uri: &str) -> Option<PathBuf> {
     if uri.is_empty() || uri.contains([':', '?', '#', '%', '\\']) {
         return None;
@@ -543,6 +548,7 @@ fn binding(
         "cs" | "php" | "swift" | "scala" | "sc" => return None,
         "dart" if name != "?" => *files.get(&dart_import(path, module)?)?,
         "dart" => return None,
+        "zig" => *files.get(&zig_import(path, module)?)?,
         "kt" | "kts" => java_type(files, module, name, "kt")?,
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => {
             include_file(files, path, module, name == "system")?

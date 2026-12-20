@@ -2218,3 +2218,163 @@ class Hidden {}
     }
     Ok(())
 }
+
+#[test]
+fn zig_resolves_edges_through_types_and_explicit_module_paths() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+
+    let ledger_path = "model/ledger.zig";
+    let app_path = "app.zig";
+    let other_path = "other/ledger.zig";
+    let ledger_source = r#"const std = @import("std");
+
+pub const Ledger = struct {
+    total: i32,
+
+    pub fn add(self: Ledger, amount: i32) i32 {
+        return self.total + amount;
+    }
+
+    pub fn again(self: *const @This(), amount: i32) i32 {
+        return self.add(amount);
+    }
+
+    fn hidden(self: Ledger) i32 { return self.total; }
+};
+
+pub fn ledgerDouble(amount: i32) i32 {
+    const ledger = Ledger{ .total = 0 };
+    return ledger.add(amount) * 2;
+}
+
+pub fn top(value: i32) i32 { return value; }
+pub fn project(value: Ledger) i32 { return top(value.total); }
+pub fn plain() i32 { return top(1); }
+pub fn viaRoot(value: i32) i32 { return @This().top(value); }
+"#;
+    let (tmp, db) = project(&[
+        (ledger_path, ledger_source),
+        (other_path, ledger_source),
+        (
+            app_path,
+            r#"const ledger = @import("model/ledger.zig");
+const missing = @import("missing/ledger.zig");
+
+pub fn delegated(value: *const ledger.Ledger) i32 { return value.add(1); }
+pub fn typed(value: ledger.Ledger) ledger.Ledger { return value; }
+pub fn make() i32 {
+    const value = ledger.Ledger{ .total = 0 };
+    return value.add(1);
+}
+pub fn imported(amount: i32) i32 { return ledger.top(amount); }
+pub fn direct(amount: i32) i32 { return @import("model/ledger.zig").top(amount); }
+pub fn unknown(value: anytype) i32 { return value.add(1); }
+pub fn hidden(value: ledger.Ledger) i32 { return value.hidden(); }
+pub fn absent(amount: i32) i32 { return missing.top(amount); }
+pub fn shadowed(ledger: anytype) i32 { return ledger.top(0); }
+pub fn localModule(amount: i32) i32 {
+    const local = @import("model/ledger.zig");
+    return local.top(amount);
+}
+"#,
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let id = |path, kind, name| format!("compound-v1:{path}:{kind}:{name}");
+    let model = |kind, name| id(ledger_path, kind, name);
+    let app = |name| id(app_path, "function", name);
+    let ledger = model("type", "Ledger");
+    let add = model("function", "Ledger::add");
+    let again = model("function", "Ledger::again");
+    let double = model("function", "ledgerDouble");
+    let other_add = id(other_path, "function", "Ledger::add");
+    let top = model("function", "top");
+    assert!(
+        CodeIndex::capabilities()
+            .semantic_languages
+            .iter()
+            .any(|name| name == "zig")
+    );
+
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<serde_json::Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            let edge = |kind: &str, from: &str, to: &str| {
+                rows.iter()
+                    .any(|row| row["type"] == kind && row["from_id"] == from && row["to_id"] == to)
+            };
+            for symbol in [&ledger, &add, &double, &again] {
+                assert!(
+                    rows.iter()
+                        .any(|row| row["id"] == symbol.as_str() && row["language"] == "zig"),
+                    "{profile:?} missing {symbol}"
+                );
+            }
+            assert!(edge("DEFINES", &format!("file:{ledger_path}"), &ledger));
+            assert!(edge("CONTAINS", &ledger, &add));
+            assert!(edge("CONTAINS", &ledger, &model("field", "Ledger::total")));
+            for (from, to) in [
+                (&double, &add),
+                (&again, &add),
+                (&model("function", "viaRoot"), &top),
+                (&app("delegated"), &add),
+                (&app("make"), &add),
+                (&app("imported"), &top),
+                (&app("direct"), &top),
+                (&app("localModule"), &top),
+            ] {
+                assert_eq!(
+                    edge("CALLS", from, to),
+                    profile != SyntaxOnly,
+                    "{profile:?} {from} -> {to}"
+                );
+            }
+            for (kind, from, to) in [
+                ("PARAM_TYPE", &add, &ledger),
+                ("PARAM_TYPE", &again, &ledger),
+                ("PARAM_TYPE", &app("typed"), &ledger),
+                ("RETURNS_TYPE", &app("typed"), &ledger),
+                ("USES_TYPE", &double, &ledger),
+                ("USES_TYPE", &app("make"), &ledger),
+                ("DATA_FLOWS", &model("function", "project"), &top),
+                ("DATA_FLOWS", &app("direct"), &top),
+            ] {
+                assert_eq!(
+                    edge(kind, from, to),
+                    profile == Full,
+                    "{profile:?} {kind} {from} -> {to}"
+                );
+            }
+            assert!(!edge("DATA_FLOWS", &model("function", "plain"), &top));
+            for (from, to) in [
+                (&double, &other_add),
+                (&app("delegated"), &other_add),
+                (&app("unknown"), &add),
+                (&app("absent"), &top),
+                (&app("shadowed"), &top),
+                (&app("hidden"), &model("function", "Ledger::hidden")),
+            ] {
+                assert!(
+                    !edge("CALLS", from, to),
+                    "{profile:?} false link {from} -> {to}"
+                );
+            }
+            assert_eq!(
+                edge(
+                    "IMPORTS",
+                    &format!("file:{app_path}"),
+                    &format!("file:{ledger_path}")
+                ),
+                profile != SyntaxOnly,
+            );
+        }
+    }
+    Ok(())
+}

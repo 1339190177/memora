@@ -1239,6 +1239,7 @@ impl CodeIndex<'_> {
                 "swift".into(),
                 "scala".into(),
                 "dart".into(),
+                "zig".into(),
                 "kotlin".into(),
                 "c".into(),
                 "cpp".into(),

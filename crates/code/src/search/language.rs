@@ -20,6 +20,7 @@ impl Language {
                 "swift" => Self::Swift,
                 "scala" => Self::Scala,
                 "dart" => Self::Dart,
+                "zig" => Self::Zig,
                 "kotlin" => Self::Kotlin,
                 "cpp" => Self::Cpp,
                 "rust" => Self::Rust,
