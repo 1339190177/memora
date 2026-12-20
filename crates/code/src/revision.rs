@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::Result;
 use rusqlite::{Connection, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -123,7 +123,7 @@ fn cache_key(path: &str, src: &str) -> (String, String) {
     (cache_grammar(path), revcache::digest(src))
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RevSymbol {
     pub id: String,
     pub path: String,
@@ -138,7 +138,7 @@ pub struct RevSymbol {
     pub language: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RevRelation {
     pub from_id: String,
     pub to_id: String,
@@ -156,6 +156,7 @@ pub struct RevRelation {
 #[derive(Clone, Debug, Default)]
 pub struct RevisionGraph {
     pub rev: String,
+    pub(crate) tree: String,
     pub files: BTreeMap<String, String>,
     pub symbols: Vec<RevSymbol>,
     pub relations: Vec<RevRelation>,
@@ -191,6 +192,7 @@ impl RevisionGraph {
             manifests: repo.manifests(&rev)?,
             ..Self::default()
         };
+        let paths_from_tree = paths.is_none();
         let paths = match paths {
             Some(paths) => paths
                 .iter()
@@ -200,7 +202,11 @@ impl RevisionGraph {
                 .collect::<Vec<_>>(),
             None => repo.source_files(&rev)?,
         };
-        let blobs = repo.blobs(&rev, &paths)?;
+        let blobs = if paths_from_tree {
+            repo.tree_blobs(&rev, &paths)?
+        } else {
+            repo.blobs(&rev, &paths)?
+        };
         let parsed = parse_many(&blobs, db)?;
         for (path, src) in blobs {
             if let Some(unit) = parsed.get(&path) {
@@ -245,7 +251,7 @@ impl RevisionGraph {
             }
         }
         if !reload.is_empty() {
-            let blobs = repo.blobs(&rev, &reload)?;
+            let blobs = repo.tree_blobs(&rev, &reload)?;
             let parsed = parse_many(&blobs, db)?;
             for (path, src) in blobs {
                 if let Some(unit) = parsed.get(&path) {

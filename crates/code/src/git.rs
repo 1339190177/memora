@@ -29,8 +29,12 @@ fn git(root: &Path) -> Command {
     ] {
         git.env_remove(name);
     }
-    git.current_dir(root)
-        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"]);
+    git.current_dir(root).args([
+        "--no-optional-locks",
+        "--no-replace-objects",
+        "-c",
+        "core.fsmonitor=false",
+    ]);
     git
 }
 
@@ -52,6 +56,26 @@ fn text(root: &Path, args: &[&str]) -> Result<String> {
         .to_owned())
 }
 
+/// Linked worktrees share the Git common directory. Include the filesystem
+/// identity on Unix so a new clone at the same path gets its own cache.
+pub(crate) fn repository_key(root: &Path) -> Result<[u8; 32]> {
+    let common = run(root, &["rev-parse", "--git-common-dir"])?;
+    let common = common
+        .strip_suffix(b"\n")
+        .context("invalid Git directory")?;
+    let common = root.join(std::str::from_utf8(common)?).canonicalize()?;
+    let mut hash = blake3::Hasher::new();
+    hash.update(common.as_os_str().as_encoded_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = common.metadata()?;
+        hash.update(&metadata.dev().to_le_bytes());
+        hash.update(&metadata.ino().to_le_bytes());
+    }
+    Ok(*hash.finalize().as_bytes())
+}
+
 fn safe_ref(name: &str) -> Result<&str> {
     ensure!(
         !name.is_empty()
@@ -71,7 +95,6 @@ pub(crate) fn skip_revision_path(path: &str) -> bool {
 fn safe_path(path: &str) -> Result<&str> {
     ensure!(
         !path.is_empty()
-            && !path.starts_with('-')
             && !path.contains('\0')
             && Path::new(path)
                 .components()
@@ -126,6 +149,20 @@ impl GitRepo {
             &self.root,
             &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
         )
+    }
+
+    pub(crate) fn tree_id(&self, commit: &str) -> Result<String> {
+        let commit = safe_ref(commit)?;
+        text(
+            &self.root,
+            &["rev-parse", "--verify", &format!("{commit}^{{tree}}")],
+        )
+    }
+
+    pub(crate) fn scope(&self) -> Result<String> {
+        let mut prefix = run(&self.root, &["rev-parse", "--show-prefix"])?;
+        ensure!(prefix.pop() == Some(b'\n'), "invalid Git project prefix");
+        String::from_utf8(prefix).context("Git project prefix is not UTF-8")
     }
 
     pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool> {
@@ -198,25 +235,45 @@ impl GitRepo {
     }
 
     pub fn blobs(&self, rev: &str, paths: &[String]) -> Result<BTreeMap<String, String>> {
+        self.read_blobs(rev, paths, false)
+    }
+
+    pub(crate) fn tree_blobs(
+        &self,
+        rev: &str,
+        paths: &[String],
+    ) -> Result<BTreeMap<String, String>> {
+        self.read_blobs(rev, paths, true)
+    }
+
+    fn read_blobs(
+        &self,
+        rev: &str,
+        paths: &[String],
+        require_objects: bool,
+    ) -> Result<BTreeMap<String, String>> {
         use std::io::{BufRead, BufReader, Read, Write};
         const MAX_BLOB: usize = 1_048_576;
         let rev = self.resolve(rev)?;
+        if paths.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let requests = paths
+            .iter()
+            .map(|path| safe_path(path).map(|path| format!("{rev}:./{path}\0")))
+            .collect::<Result<Vec<_>>>()?;
         let mut child = git(&self.root)
-            .args(["cat-file", "--batch"])
+            .args(["cat-file", "--batch", "-z"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
             .context("git cat-file --batch")?;
         let mut stdin = child.stdin.take().context("git cat-file stdin")?;
-        let requests = paths
-            .iter()
-            .map(|path| safe_path(path).map(|path| format!("{rev}:{path}")))
-            .collect::<Result<Vec<_>>>()?;
         // Feed stdin while stdout is read. Writing every request first deadlocks
         // once git fills the stdout pipe and stops reading stdin.
         let writer = std::thread::spawn(move || -> Result<()> {
             for request in requests {
-                writeln!(stdin, "{request}")?;
+                stdin.write_all(request.as_bytes())?;
             }
             Ok(())
         });
@@ -228,14 +285,17 @@ impl GitRepo {
                 reader.read_line(&mut header)?;
                 let header = header.trim_end();
                 if header.ends_with(" missing") {
+                    ensure!(!require_objects, "missing Git tree blob for {path:?}");
                     continue;
                 }
-                let size = header
-                    .rsplit(' ')
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .context("git cat-file header")?;
-                if size > MAX_BLOB {
+                let (_, metadata) = header.split_once(' ').context("git cat-file header")?;
+                let (kind, size) = metadata.split_once(' ').context("git cat-file metadata")?;
+                let size = size.parse::<usize>().context("git cat-file size")?;
+                ensure!(
+                    !require_objects || kind == "blob",
+                    "expected Git blob for {path:?}"
+                );
+                if kind != "blob" || size > MAX_BLOB {
                     drain(&mut reader, size)?;
                     let mut newline = [0; 1];
                     reader.read_exact(&mut newline)?;
@@ -254,12 +314,15 @@ impl GitRepo {
             }
             Ok(())
         })();
+        // A malformed response may leave Git blocked writing the rest of the
+        // batch. Close the pipe before joining the request writer.
+        drop(reader);
         let write_result = writer
             .join()
             .map_err(|_| anyhow::anyhow!("git cat-file writer panicked"))?;
+        let status = child.wait()?;
         read_result?;
         write_result?;
-        let status = child.wait()?;
         ensure!(status.success(), "git cat-file --batch failed");
         Ok(found)
     }
@@ -267,7 +330,7 @@ impl GitRepo {
     pub fn blob(&self, rev: &str, path: &str) -> Result<Option<String>> {
         let rev = self.resolve(rev)?;
         let path = safe_path(path)?;
-        let spec = format!("{rev}:{path}");
+        let spec = format!("{rev}:./{path}");
         let out = git(&self.root)
             .args(["cat-file", "-p", &spec])
             .output()
@@ -283,45 +346,41 @@ impl GitRepo {
 
     pub fn manifests(&self, rev: &str) -> Result<Vec<(std::path::PathBuf, String)>> {
         let rev = self.resolve(rev)?;
-        let out = run(&self.root, &["ls-tree", "-r", "-z", "--name-only", &rev])?;
-        let mut paths = Vec::new();
-        for bytes in out.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            let Ok(path) = std::str::from_utf8(bytes) else {
-                continue;
-            };
-            let name = Path::new(path);
-            if (name.ends_with("Cargo.toml")
-                || name.file_name().and_then(|s| s.to_str()) == Some("go.mod"))
-                && !skip_revision_path(path)
-            {
-                paths.push(path.to_owned());
-            }
-        }
-        let blobs = self.blobs(&rev, &paths)?;
-        Ok(paths
+        let paths = self.regular_tree_paths(&rev, |path| {
+            matches!(
+                path.file_name().and_then(|s| s.to_str()),
+                Some("Cargo.toml" | "go.mod")
+            )
+        })?;
+        Ok(self
+            .tree_blobs(&rev, &paths)?
             .into_iter()
-            .filter_map(|path| {
-                blobs
-                    .get(&path)
-                    .cloned()
-                    .map(|src| (std::path::PathBuf::from(path), src))
-            })
+            .map(|(path, src)| (PathBuf::from(path), src))
             .collect())
     }
 
     pub fn source_files(&self, rev: &str) -> Result<Vec<String>> {
         let rev = self.resolve(rev)?;
-        let out = run(&self.root, &["ls-tree", "-r", "-z", "--name-only", &rev])?;
-        let mut paths = Vec::new();
-        for bytes in out.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            let Ok(path) = std::str::from_utf8(bytes) else {
-                continue;
-            };
-            if !crate::vendored(path) && crate::parse::supports(Path::new(path)) {
-                paths.push(path.to_owned());
-            }
-        }
-        Ok(paths)
+        self.regular_tree_paths(&rev, crate::parse::supports)
+    }
+
+    fn regular_tree_paths(
+        &self,
+        commit: &str,
+        include: impl Fn(&Path) -> bool,
+    ) -> Result<Vec<String>> {
+        let listing = run(&self.root, &["ls-tree", "-rz", commit])?;
+        Ok(listing
+            .split(|byte| *byte == 0)
+            .filter_map(|record| {
+                let (metadata, path) = std::str::from_utf8(record).ok()?.split_once('\t')?;
+                let mode = metadata.split_once(' ')?.0;
+                (matches!(mode, "100644" | "100755")
+                    && !skip_revision_path(path)
+                    && include(Path::new(path)))
+                .then(|| path.to_owned())
+            })
+            .collect())
     }
 
     pub fn history(&self, rev: &str, limit: usize) -> Result<Vec<CommitInfo>> {
@@ -366,6 +425,8 @@ impl GitRepo {
     ) -> Result<Vec<(String, usize)>> {
         let rev = self.resolve(rev)?;
         let path = safe_path(path)?;
+        let scope = self.scope()?;
+        let scoped_path = format!("{scope}{path}");
         let max_commits = max_commits.clamp(1, 256);
         let out = run(
             &self.root,
@@ -386,10 +447,12 @@ impl GitRepo {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut current = BTreeSet::new();
         let flush = |current: &mut BTreeSet<String>, counts: &mut BTreeMap<String, usize>| {
-            if current.contains(path) && current.len() > 1 && current.len() <= 50 {
+            if current.contains(&scoped_path) && current.len() > 1 && current.len() <= 50 {
                 for other in current.iter() {
-                    if other != path {
-                        *counts.entry(other.clone()).or_default() += 1;
+                    if let Some(other) = other.strip_prefix(&scope)
+                        && other != path
+                    {
+                        *counts.entry(other.to_owned()).or_default() += 1;
                     }
                 }
             }
@@ -425,6 +488,7 @@ impl GitRepo {
         max_commits: usize,
     ) -> Result<Vec<(String, String, usize)>> {
         let rev = self.resolve(rev)?;
+        let scope = self.scope()?;
         let max_commits = max_commits.clamp(1, 256);
         let out = run(
             &self.root,
@@ -451,13 +515,13 @@ impl GitRepo {
             }
             let selected = current
                 .iter()
+                .filter_map(|path| path.strip_prefix(&scope))
                 .filter(|path| paths.contains(*path))
-                .cloned()
                 .collect::<Vec<_>>();
             for left in 0..selected.len() {
                 for right in (left + 1)..selected.len() {
                     *counts
-                        .entry((selected[left].clone(), selected[right].clone()))
+                        .entry((selected[left].to_owned(), selected[right].to_owned()))
                         .or_default() += 1;
                 }
             }
