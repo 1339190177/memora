@@ -62,7 +62,7 @@ pub(super) fn configure(tool: &mut Tool, compact: bool, delegated: bool) {
 pub(super) fn code_usage(tool: &mut Tool) {
     let hint = match tool.name.as_ref() {
         "code.search" => {
-            "Cite declaration_line and count statements from snippet_start. Stop once requested facts are covered. For call graphs use tool.search. For test assertions use code.context with excerpt_bytes."
+            "Search Type.method or two space-separated methods. Cite declaration_line and individual statement lines from line_prefixes or snippet_start, even for one expression. Stop when answered. For graphs use tool.search, for tests code.context with excerpt_bytes."
         }
         "code.context" => "Use for missing source. Skip code.read when excerpts suffice.",
         "tool.search" => {

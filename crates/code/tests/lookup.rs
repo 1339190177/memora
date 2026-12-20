@@ -259,11 +259,30 @@ fn qualified_method_with_trailing_prose_keeps_its_definition() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let index = CodeIndex::new(&db, root.to_str().unwrap());
     index.refresh()?;
-    for query in ["Patch::apply document length", "Patch::apply 文档长度"] {
+    for query in [
+        "Patch::apply document length",
+        "Patch::apply 文档长度",
+        "Patch.apply document length",
+        "Patch.apply() 文档长度",
+        "Patch::apply()",
+    ] {
         let result = index.search(query, 1, false, &[])?;
         assert_eq!(result.hits[0].location.name, "Patch::apply");
         assert!(result.hits[0].snippet.contains("false"));
     }
+    let mut pair = index.search("Patch.apply Document::apply", 2, false, &[])?;
+    assert!(
+        pair.defer_secondary_matches("Patch.apply Document::apply")
+            .is_empty()
+    );
+    assert_eq!(pair.hits.len(), 2);
+    for name in ["Patch::apply", "Document::apply"] {
+        assert!(pair.hits.iter().any(|h| h.location.name == name));
+    }
+    let mut single = index.search("Patch.apply", 8, false, &[])?;
+    let deferred = single.defer_secondary_matches("Patch.apply");
+    assert!(deferred.iter().any(|h| h.name == "Document::apply"));
+    assert_eq!(single.hits[0].location.name, "Patch::apply");
     Ok(())
 }
 

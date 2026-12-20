@@ -88,6 +88,17 @@ def run(binary, root, server=None):
         java = search("ParcelBuilder disableRetry")
         method = next(h for h in java["hits"] if h["name"] == "ParcelBuilder::disableRetry")
         assert method["start"] == 2 and method["declaration_line"] == 3
+        assert method["line_prefixes"]["3"].startswith("public ParcelBuilder")
+        single = search("Draft.ready()")
+        assert single["hits"][0]["name"] == "Draft::ready"
+        assert single["hits"][0]["line_prefixes"]["4"] == "self.confirmed"
+        assert any(h["name"] == "Receipt::ready" for h in single["secondary_matches"])
+        restored = search("Draft.ready()", full=True)
+        assert "secondary_matches" not in restored
+        assert any(h["name"] == "Receipt::ready" and h["snippet"] for h in restored["hits"])
+        pair = search("Draft.ready Receipt::ready", limit=2)
+        assert {h["name"] for h in pair["hits"]} == {"Draft::ready", "Receipt::ready"}
+        assert "secondary_matches" not in pair
         whole = search("splitResponse")["hits"][0]
         assert whole["snippet_start"] == whole["start"] and whole["snippet_end"] == whole["end"]
         assert "return false" in whole["snippet"] and "return true" in whole["snippet"]
@@ -102,7 +113,7 @@ def run(binary, root, server=None):
         second = search("normalizeHeaders whitespace")
         assert second["hits"][0]["snippet"]
         repeated = [h for h in second["hits"] if h.get("snippet_repeated")]
-        assert repeated and all(h["snippet"] == "" for h in repeated)
+        assert repeated and all(h["snippet"] == "" and "line_prefixes" not in h for h in repeated)
         retry = search("normalizeHeaders whitespace")
         assert all(h["snippet"] for h in retry["hits"])
         full = search("normalizeHeaders", full=True)
@@ -143,6 +154,9 @@ def run(binary, root, server=None):
             "class ParcelBuilder {\n  @Deprecated\n  public ParcelBuilder disableRetry() { return this; }\n}\n")
         (fixture / "src/normalizeHeaders.spec.js").write_text(
             "it('unicode', () => {\n  expect(normalizeHeaders('ok')).toBe('ok');\n});\n")
+        (fixture / "src/status.rs").write_text(
+            "struct Draft { confirmed: bool }\nimpl Draft {\n    fn ready(&self) -> bool {\n"
+            "        self.confirmed\n    }\n}\nstruct Receipt;\nimpl Receipt { fn ready(&self) -> bool { true } }\n")
         (fixture / "src/split.js").write_text(
             "function splitResponse(v) {\n  if (!v) return false;\n"
             + "  v = v.trim(); // " + "padding " * 150 + "\n  return true;\n}\n")
