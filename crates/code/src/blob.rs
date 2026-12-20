@@ -51,8 +51,15 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/zig.rs"),
             include_str!("lang/clojure.rs"),
             include_str!("lang/r.rs"),
+            include_str!("lang/objc.rs"),
+            include_str!("lang/haskell.rs"),
+            include_str!("lang/beam.rs"),
+            include_str!("lang/beam/elixir.rs"),
+            include_str!("lang/beam/erlang.rs"),
+            include_str!("lang/ocaml.rs"),
             include_str!("lang/sql.rs"),
             include_str!("lang/cobol.rs"),
+            include_str!("lang/cue.rs"),
             include_str!("lang/graphql.rs"),
             include_str!("lang/proto.rs"),
             include_str!("relations.rs"),
@@ -70,6 +77,7 @@ pub(crate) fn version() -> [u8; 32] {
                 let trimmed = p.trim_start();
                 trimmed.starts_with("name = \"tree-sitter")
                     || trimmed.starts_with("name = \"arborium-cobol\"")
+                    || trimmed.starts_with("name = \"rscue-")
             })
         {
             h.update(package.as_bytes());

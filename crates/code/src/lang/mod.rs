@@ -5,18 +5,23 @@ use crate::graph::Site;
 use std::path::Path;
 use tree_sitter::{Language, Node};
 
+pub(crate) mod beam;
 pub mod c;
 mod clojure;
 pub mod cobol;
 pub mod cpp;
 pub(crate) mod csharp;
+pub(crate) mod cue;
 mod dart;
 pub mod go;
 pub mod graphql;
+mod haskell;
 pub mod java;
 pub(crate) mod jvm;
 pub mod kotlin;
 mod lua;
+mod objc;
+mod ocaml;
 mod php;
 pub mod proto;
 pub(crate) mod python;
@@ -60,6 +65,12 @@ pub enum Family {
     Clojure,
     ClojureScript,
     R,
+    Objc,
+    Haskell,
+    Cue,
+    Elixir,
+    Erlang,
+    Ocaml,
 }
 
 impl Family {
@@ -93,6 +104,12 @@ impl Family {
             "clj" | "cljc" => Self::Clojure,
             "cljs" => Self::ClojureScript,
             "r" => Self::R,
+            "m" => Self::Objc,
+            "hs" => Self::Haskell,
+            "cue" => Self::Cue,
+            "ex" | "exs" => Self::Elixir,
+            "erl" | "hrl" => Self::Erlang,
+            "ml" | "mli" => Self::Ocaml,
             _ => return None,
         })
     }
@@ -141,6 +158,12 @@ impl Family {
             Self::Clojure => 22,
             Self::ClojureScript => 23,
             Self::R => 24,
+            Self::Objc => 30,
+            Self::Haskell => 28,
+            Self::Cue => 25,
+            Self::Elixir => 26,
+            Self::Erlang => 27,
+            Self::Ocaml => 29,
         }
     }
 
@@ -187,6 +210,19 @@ pub fn grammar(path: &Path) -> Option<Language> {
         Family::Zig => tree_sitter_zig::LANGUAGE.into(),
         Family::Clojure | Family::ClojureScript => tree_sitter_clojure::LANGUAGE.into(),
         Family::R => tree_sitter_r::LANGUAGE.into(),
+        Family::Objc => tree_sitter_objc::LANGUAGE.into(),
+        Family::Haskell => tree_sitter_haskell::LANGUAGE.into(),
+        Family::Cue => return None,
+        Family::Elixir => tree_sitter_elixir::LANGUAGE.into(),
+        Family::Erlang => tree_sitter_erlang::LANGUAGE.into(),
+        Family::Ocaml
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mli")) =>
+        {
+            tree_sitter_ocaml::LANGUAGE_OCAML_INTERFACE.into()
+        }
+        Family::Ocaml => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
     })
 }
 
@@ -204,6 +240,14 @@ pub fn ident_ok(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '-'))
+}
+
+fn apostrophe_ident_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 180
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\''))
 }
 
 pub fn simple_receiver(receiver: &str, sep: &str) -> bool {
@@ -464,6 +508,12 @@ fn body_node(node: Node) -> Option<Node> {
     {
         return value.child_by_field_name("body");
     }
+    if node.kind() == "method_definition" {
+        let mut cursor = node.walk();
+        return node
+            .named_children(&mut cursor)
+            .find(|child| child.kind() == "compound_statement");
+    }
     zig::container_body(node)
 }
 
@@ -529,6 +579,11 @@ pub fn extract_new(
         Family::Zig => zig::extract(root, src, mode),
         Family::Clojure | Family::ClojureScript => clojure::extract(family, root, src, mode),
         Family::R => r::extract(root, src, mode),
+        Family::Objc => objc::extract(root, src, mode),
+        Family::Haskell => haskell::extract(root, src, mode),
+        Family::Elixir => beam::elixir::extract(root, src, mode),
+        Family::Erlang => beam::erlang::extract(root, src, mode),
+        Family::Ocaml => ocaml::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

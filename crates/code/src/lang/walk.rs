@@ -8,9 +8,9 @@ use crate::parse::{ExtractMode, Symbol, ValueFlow, shadow};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
-pub struct Spec<Owner, Call> {
+pub struct Spec<Definition, Owner, Call> {
     pub family: Family,
-    pub definition: for<'a> fn(Node<'a>, &'a str) -> Option<Def<'a>>,
+    pub definition: Definition,
     pub owner: Owner,
     pub call: Call,
     pub imports: fn(Node, &str) -> Vec<Import>,
@@ -23,19 +23,27 @@ pub struct Def<'a> {
     pub owner: Option<String>,
 }
 
-pub fn extract(
-    spec: &Spec<impl Fn(Node, &str, &str) -> Option<String>, impl Fn(Node, &str) -> Option<Site>>,
-    root: Node,
-    src: &str,
+pub fn extract<'tree>(
+    spec: &Spec<
+        impl Fn(Node<'tree>, &'tree str) -> Option<Def<'tree>>,
+        impl Fn(Node, &str, &str) -> Option<String>,
+        impl Fn(Node, &str) -> Option<Site>,
+    >,
+    root: Node<'tree>,
+    src: &'tree str,
     mode: ExtractMode,
 ) -> (Vec<Symbol>, Vec<Import>) {
     extract_with_types(spec, root, src, mode, |_, _| None)
 }
 
-pub fn extract_with_types<Types: IntoIterator<Item = (Site, semantic::TypeRelation)>>(
-    spec: &Spec<impl Fn(Node, &str, &str) -> Option<String>, impl Fn(Node, &str) -> Option<Site>>,
-    root: Node,
-    src: &str,
+pub fn extract_with_types<'tree, Types: IntoIterator<Item = (Site, semantic::TypeRelation)>>(
+    spec: &Spec<
+        impl Fn(Node<'tree>, &'tree str) -> Option<Def<'tree>>,
+        impl Fn(Node, &str, &str) -> Option<String>,
+        impl Fn(Node, &str) -> Option<Site>,
+    >,
+    root: Node<'tree>,
+    src: &'tree str,
     mode: ExtractMode,
     type_uses: impl Fn(Node, &str) -> Types,
 ) -> (Vec<Symbol>, Vec<Import>) {
@@ -53,10 +61,14 @@ pub fn extract_with_types<Types: IntoIterator<Item = (Site, semantic::TypeRelati
     )
 }
 
-pub fn extract_with_facts(
-    spec: &Spec<impl Fn(Node, &str, &str) -> Option<String>, impl Fn(Node, &str) -> Option<Site>>,
-    root: Node,
-    src: &str,
+pub fn extract_with_facts<'tree>(
+    spec: &Spec<
+        impl Fn(Node<'tree>, &'tree str) -> Option<Def<'tree>>,
+        impl Fn(Node, &str, &str) -> Option<String>,
+        impl Fn(Node, &str) -> Option<Site>,
+    >,
+    root: Node<'tree>,
+    src: &'tree str,
     mode: ExtractMode,
     declaration_node: for<'a> fn(Node<'a>, &Def<'a>) -> Node<'a>,
     observe: impl Fn(Node, &str, &mut Symbol),
@@ -133,7 +145,10 @@ pub fn extract_with_facts(
         if let Some(def) = (spec.definition)(node, src) {
             let valid = match spec.family {
                 Family::Bash | Family::Zsh => super::shell::valid_name(&def.name),
+                Family::Haskell | Family::Ocaml => super::apostrophe_ident_ok(&def.name),
                 Family::Ruby => super::ruby::valid_name(&def.name),
+                Family::Objc => super::objc::valid_name(&def.name),
+                Family::Elixir | Family::Erlang => super::beam::name_ok(&def.name),
                 Family::Clojure | Family::ClojureScript | Family::R => {
                     def.name.len() <= 180 && !def.name.is_empty()
                 }
@@ -143,8 +158,8 @@ pub fn extract_with_facts(
                 // skip malformed names but keep walking children
             } else {
                 let declaration = declaration_node(node, &def);
-                if let Some(explicit) = def.owner {
-                    owner = explicit;
+                if let Some(explicit) = &def.owner {
+                    owner.clone_from(explicit);
                 }
                 let name = if spec.family == Family::Scala && def.kind == "object" {
                     // Scala companions occupy different type and term namespaces.
@@ -152,7 +167,9 @@ pub fn extract_with_facts(
                 } else {
                     std::borrow::Cow::Borrowed(def.name.as_str())
                 };
-                owner = if owner.is_empty() {
+                owner = if super::beam::supports(spec.family) {
+                    super::beam::qualified(spec.family, node, src, &owner, &def)
+                } else if owner.is_empty() {
                     name.into_owned()
                 } else if spec.family == Family::Php && parent.is_none() {
                     format!("{owner}\\{}", def.name)

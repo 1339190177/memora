@@ -245,10 +245,16 @@ fn collect_types(family: Family, node: Node, src: &str, symbols: &mut [Symbol]) 
         | Family::Clojure
         | Family::ClojureScript
         | Family::R
+        | Family::Elixir
+        | Family::Erlang
         | Family::Swift
         | Family::Scala
         | Family::Dart
-        | Family::Zig => false,
+        | Family::Zig
+        | Family::Objc
+        | Family::Haskell
+        | Family::Cue
+        | Family::Ocaml => false,
     };
     if !interesting {
         return;

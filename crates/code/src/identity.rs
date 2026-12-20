@@ -50,9 +50,6 @@ pub fn language(path: &str) -> &'static str {
     if lower_name == "chart.yaml" {
         return "helm";
     }
-    if lower_name.contains("compose") {
-        return "docker-compose";
-    }
     match path_ref
         .extension()
         .and_then(|s| s.to_str())
@@ -76,6 +73,12 @@ pub fn language(path: &str) -> &'static str {
         Some("clj" | "cljc") => "clojure",
         Some("cljs") => "clojurescript",
         Some("r") => "r",
+        Some("m") => "objc",
+        Some("hs") => "haskell",
+        Some("cue") => "cue",
+        Some("ex" | "exs") => "elixir",
+        Some("erl" | "hrl") => "erlang",
+        Some("ml" | "mli") => "ocaml",
         Some("kt" | "kts") => "kotlin",
         Some("c" | "h") => "c",
         Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp") => "cpp",
@@ -85,6 +88,7 @@ pub fn language(path: &str) -> &'static str {
         Some("proto") => "protobuf",
         Some("tf" | "tfvars") => "terraform",
         Some("hcl") => "hcl",
+        Some("yaml" | "yml") if lower_name.contains("compose") => "docker-compose",
         Some("yaml" | "yml") => "yaml",
         _ => "unknown",
     }

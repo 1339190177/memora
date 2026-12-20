@@ -1,5 +1,5 @@
 //! Qualified symbol lookup shared by the working and revision graphs.
-use super::{Family, csharp, dart, scala, swift, zig};
+use super::{Family, beam, csharp, dart, scala, swift, zig};
 use crate::imports::Import;
 use std::{
     collections::HashMap,
@@ -16,6 +16,10 @@ pub(crate) fn supports(family: Family) -> bool {
             | Family::Clojure
             | Family::ClojureScript
             | Family::R
+            | Family::Haskell
+            | Family::Elixir
+            | Family::Erlang
+            | Family::Ocaml
             | Family::Swift
             | Family::Scala
             | Family::Dart
@@ -50,6 +54,7 @@ struct Key {
 pub(crate) struct Index<T> {
     symbols: HashMap<Key, Option<T>>,
     dart_imports: dart::Imports,
+    beam: beam::Index<T>,
 }
 
 impl<T> Default for Index<T> {
@@ -57,6 +62,7 @@ impl<T> Default for Index<T> {
         Self {
             symbols: HashMap::new(),
             dart_imports: dart::Imports::default(),
+            beam: beam::Index::default(),
         }
     }
 }
@@ -100,6 +106,11 @@ impl<T: Copy> Index<T> {
         signature: &str,
         target: T,
     ) {
+        if beam::supports(scope.family) {
+            self.beam
+                .add(scope.family, scope.file, kind, qualified, signature, target);
+            return;
+        }
         let constructor;
         let qualified = if kind == "constructor" && scope.family == Family::Dart {
             constructor = dart::constructor_key(qualified);
@@ -113,6 +124,7 @@ impl<T: Copy> Index<T> {
             // A property can shadow a function, even from an extension in another file.
             "field" if scope.family == Family::Swift => (false, None),
             "field" | "property" | "variable" if scope.family == Family::Dart => (false, None),
+            "variable" if scope.family == Family::Ocaml => (false, None),
             _ => return,
         };
         if scope.family == Family::Zig && zig::is_public(signature) {
@@ -144,6 +156,14 @@ impl<T: Copy> Index<T> {
         name: &str,
         is_type: bool,
     ) -> Option<T> {
+        if beam::supports(scope.family) {
+            return (!is_type)
+                .then(|| {
+                    self.beam
+                        .resolve(scope.family, scope.file, caller, receiver, name)
+                })
+                .flatten();
+        }
         let lookup =
             |qualified: &str, is_type| self.symbols.get(&key(scope, is_type, qualified)).copied();
         match scope.family {
@@ -171,6 +191,14 @@ impl<T: Copy> Index<T> {
             }
             Family::Ruby | Family::Lua | Family::Clojure | Family::ClojureScript | Family::R => {
                 lookup(&in_scope(receiver, name), is_type).flatten()
+            }
+            Family::Haskell if receiver.is_empty() => lookup(name, is_type).flatten(),
+            Family::Ocaml => {
+                let caller_scope = caller.rsplit_once("::").map_or("", |(owner, _)| owner);
+                lookup_lexical(caller_scope, &in_scope(receiver, name), |path| {
+                    lookup(path, is_type)
+                })
+                .flatten()
             }
             Family::Swift => swift::resolve_target(caller, receiver, name, is_type, lookup),
             Family::Scala => scala::resolve_target(caller, receiver, name, is_type, lookup),
@@ -223,9 +251,13 @@ fn key(scope: Scope<'_>, is_type: bool, qualified: &str) -> Key {
     Key {
         family,
         visibility: match family {
-            Family::Lua | Family::Ruby | Family::Clojure | Family::ClojureScript | Family::R => {
-                Visibility::File(scope.file)
-            }
+            Family::Lua
+            | Family::Ruby
+            | Family::Clojure
+            | Family::ClojureScript
+            | Family::R
+            | Family::Haskell
+            | Family::Ocaml => Visibility::File(scope.file),
             Family::Swift => {
                 Visibility::SwiftTarget(swift::target_directory(scope.path).to_owned())
             }

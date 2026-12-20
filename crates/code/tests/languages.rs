@@ -3019,3 +3019,80 @@ data <- function() {
     }
     Ok(())
 }
+
+#[test]
+fn objc_joins_declarations_and_implementations_in_both_snapshots() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    use serde_json::Value;
+
+    let (tmp, db) = project(&[(
+        "Ledger.m",
+        r#"@interface Ledger : NSObject
+@property (nonatomic) int total;
+- (int)add:(int)amount;
+- (int)add:(int)amount withTax:(int)tax;
++ (int)add:(int)amount;
+@end
+
+@implementation Ledger
+- (int)add:(int)amount {
+    return self.total + amount;
+}
+@end
+
+@implementation Ledger (Reporting)
+- (int)report { return 0; }
+@end
+
+int LedgerDouble(int amount) { return amount * 2; }
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+
+    for profile in [Full, Fast, SyntaxOnly] {
+        for snapshot in [
+            index.snapshot_ndjson_profile(profile)?,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+        ] {
+            let rows = snapshot
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            let symbols = |qualified: &str| {
+                rows.iter()
+                    .filter(|row| row["record_type"] == "symbol" && row["qualified"] == qualified)
+                    .collect::<Vec<_>>()
+            };
+            let ledger = symbols("Ledger");
+            let category = symbols("Ledger(Reporting)");
+            assert_eq!(ledger.len(), 1);
+            assert_eq!(category.len(), 1);
+            let methods = symbols("Ledger::add");
+            assert_eq!(methods.len(), 3);
+            assert_eq!(methods.iter().filter(|row| row["start"] == 9).count(), 1);
+            assert_eq!(symbols("Ledger::total").len(), 1);
+            assert_eq!(symbols("LedgerDouble").len(), 1);
+            for (owner, members) in [
+                (ledger[0], methods),
+                (ledger[0], symbols("Ledger::total")),
+                (category[0], symbols("Ledger(Reporting)::report")),
+            ] {
+                assert_eq!(owner["language"], "objc");
+                assert!(!members.is_empty());
+                for member in members {
+                    assert!(
+                        rows.iter().any(|row| {
+                            row["type"] == "CONTAINS"
+                                && row["from_id"] == owner["id"]
+                                && row["to_id"] == member["id"]
+                        }),
+                        "missing CONTAINS relation for {member:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
