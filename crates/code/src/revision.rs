@@ -4,7 +4,7 @@ use crate::{
     git::{self, GitRepo},
     graph,
     identity::{self, assign_ids},
-    parse,
+    parse::{self, ExtractMode},
     provenance::{self, Provenance},
     relations,
     resolve::PathDeps,
@@ -97,22 +97,8 @@ fn remember(cache: &mut ParseCache, key: (String, String), unit: Arc<ParsedUnit>
     }
 }
 
-fn parse_one(path: &str, src: &str) -> Result<ParsedUnit> {
-    if parse::grammar(Path::new(path)).is_none() {
-        let (symbols, imports, impls) = parse::extract_path(Path::new(path), src)?;
-        return Ok(ParsedUnit {
-            symbols,
-            imports,
-            impls,
-        });
-    }
-    let Some(language) = parse::grammar(Path::new(path)) else {
-        anyhow::bail!("unsupported grammar");
-    };
-    let Some(family) = crate::lang::Family::of(Path::new(path)) else {
-        anyhow::bail!("unsupported grammar");
-    };
-    let (symbols, imports, impls) = parse::extract_graph(language, family, src)?;
+fn parse_one(path: &str, src: &str, mode: ExtractMode) -> Result<ParsedUnit> {
+    let (symbols, imports, impls) = parse::extract_path_with(Path::new(path), src, mode)?;
     Ok(ParsedUnit {
         symbols,
         imports,
@@ -120,8 +106,43 @@ fn parse_one(path: &str, src: &str) -> Result<ParsedUnit> {
     })
 }
 
-fn cache_key(path: &str, src: &str) -> (String, String) {
-    (cache_grammar(path), revcache::digest(src))
+fn cache_key(path: &str, src: &str, mode: ExtractMode) -> (String, String) {
+    let grammar = cache_grammar(path);
+    // Some resource names incorporate their repository-relative path.
+    let grammar = if crate::resources::supports(Path::new(path)) {
+        format!("{grammar}:{path}")
+    } else {
+        grammar
+    };
+    let grammar = if mode == ExtractMode::Syntax {
+        format!("syntax:{grammar}")
+    } else {
+        grammar
+    };
+    (grammar, revcache::digest(src))
+}
+
+/// Controls which facts are built and reused in a committed export.
+#[derive(Clone, Copy)]
+pub(crate) enum RevisionDepth {
+    Syntax,
+    Resolved,
+}
+
+impl RevisionDepth {
+    pub(crate) fn cache_tag(self) -> &'static [u8] {
+        match self {
+            Self::Syntax => b"syntax",
+            Self::Resolved => b"resolved",
+        }
+    }
+
+    fn extract_mode(self) -> ExtractMode {
+        match self {
+            Self::Syntax => ExtractMode::Syntax,
+            Self::Resolved => ExtractMode::Graph,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -159,6 +180,7 @@ pub struct RevisionGraph {
     pub rev: String,
     pub(crate) tree: String,
     pub(crate) path_selection: PathSelectionSummary,
+    pub(crate) unreadable_sources: Vec<String>,
     pub files: BTreeMap<String, String>,
     pub symbols: Vec<RevSymbol>,
     pub relations: Vec<RevRelation>,
@@ -173,19 +195,29 @@ impl RevisionGraph {
         rev: &str,
         db: Option<&Connection>,
         selected: &RevisionPaths,
+        depth: RevisionDepth,
     ) -> Result<Self> {
-        let manifests = repo.tree_blobs(rev, &selected.manifests)?;
         let mut graph = Self {
             rev: rev.to_owned(),
             path_selection: selected.summary,
-            manifests: manifests
-                .into_iter()
-                .map(|(path, text)| (PathBuf::from(path), text))
-                .collect(),
             ..Self::default()
         };
-        graph.add_blobs(repo.tree_blobs(rev, &selected.source)?, db)?;
-        graph.resolve_links()?;
+        let blobs = repo.tree_blobs(rev, &selected.source)?;
+        graph.unreadable_sources = selected
+            .source
+            .iter()
+            .filter(|path| !blobs.contains_key(*path))
+            .cloned()
+            .collect();
+        graph.add_blobs(blobs, db, depth.extract_mode())?;
+        if matches!(depth, RevisionDepth::Resolved) {
+            graph.manifests = repo
+                .tree_blobs(rev, &selected.manifests)?
+                .into_iter()
+                .map(|(path, text)| (PathBuf::from(path), text))
+                .collect();
+            graph.resolve_links()?;
+        }
         Ok(graph)
     }
 
@@ -230,7 +262,7 @@ impl RevisionGraph {
         } else {
             repo.blobs(&rev, &paths)?
         };
-        graph.add_blobs(blobs, db)?;
+        graph.add_blobs(blobs, db, ExtractMode::Graph)?;
         Ok(graph)
     }
 
@@ -269,7 +301,7 @@ impl RevisionGraph {
             }
         }
         if !reload.is_empty() {
-            graph.add_blobs(repo.tree_blobs(&rev, &reload)?, db)?;
+            graph.add_blobs(repo.tree_blobs(&rev, &reload)?, db, ExtractMode::Graph)?;
         }
         Ok(graph)
     }
@@ -283,7 +315,7 @@ impl RevisionGraph {
         for (path, src) in files {
             blobs.insert((*path).to_owned(), (*src).to_owned());
         }
-        let parsed = parse_many(&blobs, None)?;
+        let parsed = parse_many(&blobs, None, ExtractMode::Graph)?;
         for (path, src) in blobs {
             if let Some(unit) = parsed.get(&path) {
                 graph.add_parsed(&path, &src, unit)?;
@@ -301,8 +333,9 @@ impl RevisionGraph {
         &mut self,
         blobs: BTreeMap<String, String>,
         db: Option<&Connection>,
+        mode: ExtractMode,
     ) -> Result<()> {
-        let parsed = parse_many(&blobs, db)?;
+        let parsed = parse_many(&blobs, db, mode)?;
         for (path, src) in blobs {
             if let Some(unit) = parsed.get(&path) {
                 self.add_parsed(&path, &src, unit)?;
@@ -738,6 +771,7 @@ impl RevisionGraph {
 fn parse_many(
     blobs: &BTreeMap<String, String>,
     db: Option<&Connection>,
+    mode: ExtractMode,
 ) -> Result<BTreeMap<String, Arc<ParsedUnit>>> {
     if let Some(db) = db {
         revcache::ensure(db)?;
@@ -748,7 +782,7 @@ fn parse_many(
         if !parse::supports(Path::new(path)) {
             continue;
         }
-        let key = cache_key(path, src);
+        let key = cache_key(path, src, mode);
         if let Some(hit) = parse_cache().lock().unwrap().entries.get(&key).cloned() {
             parsed.insert(path.clone(), hit);
             continue;
@@ -776,7 +810,7 @@ fn parse_many(
                 joins.push(scope.spawn(move || {
                     let mut local = Vec::new();
                     for (path, src, key) in group {
-                        local.push((path.clone(), key.clone(), parse_one(path, src)?));
+                        local.push((path.clone(), key.clone(), parse_one(path, src, mode)?));
                     }
                     Ok::<_, anyhow::Error>(local)
                 }));

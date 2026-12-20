@@ -252,16 +252,41 @@ fn called(
         col: name.start_position().column + 1,
     })
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ExtractMode {
+    Index,
+    Graph,
+    Syntax,
+}
+
+impl ExtractMode {
+    pub(crate) fn chunks(self) -> bool {
+        self == Self::Index
+    }
+
+    pub(crate) fn semantic(self) -> bool {
+        self != Self::Syntax
+    }
+}
+
 pub fn extract_path(
     path: &Path,
     src: &str,
 ) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
-    if let Some(resources) = crate::resources::extract_path(path, src)? {
+    extract_path_with(path, src, ExtractMode::Index)
+}
+
+pub(crate) fn extract_path_with(
+    path: &Path,
+    src: &str,
+    mode: ExtractMode,
+) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
+    if let Some(resources) = crate::resources::extract_path(path, src, mode)? {
         return Ok(resources);
     }
     let language = grammar(path).context("unsupported tracked source")?;
     let family = Family::of(path).context("unsupported tracked source")?;
-    extract(language, family, src)
+    extract_with(language, family, src, mode)
 }
 
 fn short_type(raw: &str) -> String {
@@ -281,29 +306,13 @@ pub struct TraitImpl {
     pub line: usize,
 }
 
-pub fn extract(
-    language: Language,
-    family: Family,
-    src: &str,
-) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
-    extract_with(language, family, src, true)
-}
-
-/// Revision graphs only need symbols, calls, imports, impls and structural hashes.
-pub fn extract_graph(
-    language: Language,
-    family: Family,
-    src: &str,
-) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
-    extract_with(language, family, src, false)
-}
-
 fn extract_with(
     language: Language,
     family: Family,
     src: &str,
-    with_chunks: bool,
+    mode: ExtractMode,
 ) -> Result<(Vec<Symbol>, Vec<crate::imports::Import>, Vec<TraitImpl>)> {
+    let with_chunks = mode.chunks();
     let mut parser = Parser::new();
     parser.set_language(&language)?;
     let parse_src = if family == Family::Cobol {
@@ -316,7 +325,7 @@ fn extract_with(
         .context("incomplete code parse")?;
     if !family.legacy() {
         let (mut symbols, imports) =
-            lang::extract_new(family, tree.root_node(), parse_src.as_ref(), with_chunks);
+            lang::extract_new(family, tree.root_node(), parse_src.as_ref(), mode);
         if family == Family::Cobol {
             lang::cobol::finish_extract(
                 tree.root_node(),
@@ -329,6 +338,9 @@ fn extract_with(
         if family == Family::Sql {
             lang::sql::finish_extract(src, &mut symbols, with_chunks);
         }
+        if !mode.semantic() {
+            return Ok((symbols, Vec::new(), Vec::new()));
+        }
         boundaries::attach(src, &mut symbols);
         return Ok((
             symbols,
@@ -336,8 +348,12 @@ fn extract_with(
             trait_impls(tree.root_node(), parse_src.as_ref()),
         ));
     }
-    let server = http::Server::collect(tree.root_node(), src);
-    let types = types::Types::collect(tree.root_node(), src);
+    let semantic = mode.semantic().then(|| {
+        (
+            types::Types::collect(tree.root_node(), src),
+            http::Server::collect(tree.root_node(), src),
+        )
+    });
     let mut symbols: Vec<Symbol> = vec![];
     // An explicit stack also handles very deeply nested generated expressions.
     let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
@@ -346,13 +362,14 @@ fn extract_with(
             symbols[i].observe_behavior(node, src);
         }
         if let Some(i) = parent
-            && let Some(call) = called(node, src, &types, &server, &symbols[i].qualified)
+            && let Some((types, server)) = &semantic
+            && let Some(call) = called(node, src, types, server, &symbols[i].qualified)
         {
             let relation = call_relation(node);
             let symbol = &mut symbols[i];
             if node.kind() == "macro_invocation"
                 && call.name == "json"
-                && let Some(value) = http::json_value(node, src, &types, &symbol.qualified)
+                && let Some(value) = http::json_value(node, src, types, &symbol.qualified)
             {
                 server.record(&mut symbol.http, node, src, &symbol.qualified, &value);
                 symbol.calls.insert(value);
@@ -478,6 +495,9 @@ fn extract_with(
         }
     }
     symbols.sort_by_key(|s| s.start);
+    if !mode.semantic() {
+        return Ok((symbols, Vec::new(), Vec::new()));
+    }
     lang::semantic::attach(family, tree.root_node(), src, &mut symbols);
     boundaries::attach(src, &mut symbols);
     Ok((

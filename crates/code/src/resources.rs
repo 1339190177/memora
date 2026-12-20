@@ -6,7 +6,7 @@
 use crate::{
     graph::Site,
     imports::Import,
-    parse::{Symbol, TraitImpl},
+    parse::{ExtractMode, Symbol, TraitImpl},
 };
 use anyhow::Result;
 use std::{collections::BTreeSet, path::Path};
@@ -49,7 +49,7 @@ pub(crate) fn cache_kind(path: &Path) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn extract_path(path: &Path, src: &str) -> Result<Option<Extracted>> {
+pub(crate) fn extract_path(path: &Path, src: &str, mode: ExtractMode) -> Result<Option<Extracted>> {
     let kind = if path.file_name().and_then(|value| value.to_str()) == Some("Dockerfile")
         || path
             .file_name()
@@ -71,9 +71,9 @@ pub(crate) fn extract_path(path: &Path, src: &str) -> Result<Option<Extracted>> 
         return Ok(Some((Vec::new(), Vec::new(), Vec::new())));
     }
     let symbols = match kind {
-        Kind::Terraform => terraform(path, src),
-        Kind::Yaml => yaml(path, src),
-        Kind::Dockerfile => dockerfile(path, src),
+        Kind::Terraform => terraform(path, src, mode),
+        Kind::Yaml => yaml(path, src, mode),
+        Kind::Dockerfile => dockerfile(path, src, mode),
     };
     Ok(Some((symbols, Vec::new(), Vec::new())))
 }
@@ -120,7 +120,7 @@ struct SymbolSpec {
     dependencies: Vec<Site>,
 }
 
-fn symbol(spec: SymbolSpec) -> Symbol {
+fn symbol(mode: ExtractMode, spec: SymbolSpec) -> Symbol {
     let SymbolSpec {
         name,
         qualified,
@@ -142,7 +142,11 @@ fn symbol(spec: SymbolSpec) -> Symbol {
         kind,
         start,
         end,
-        chunks: crate::chunk::resource(&body, start),
+        chunks: if mode.chunks() {
+            crate::chunk::resource(&body, start)
+        } else {
+            Vec::new()
+        },
         is_test: false,
         http: Default::default(),
         calls: BTreeSet::new(),
@@ -181,7 +185,7 @@ fn quoted(line: &str) -> Vec<String> {
         .collect()
 }
 
-fn terraform(path: &Path, src: &str) -> Vec<Symbol> {
+fn terraform(path: &Path, src: &str, mode: ExtractMode) -> Vec<Symbol> {
     let lines = src.lines().collect::<Vec<_>>();
     let mut out = Vec::new();
     let mut index = 0;
@@ -231,7 +235,7 @@ fn terraform(path: &Path, src: &str) -> Vec<Symbol> {
             }
         }
         let body = block_body(&lines, index, end);
-        let dependencies = if index < end {
+        let dependencies = if mode.semantic() && index < end {
             terraform_dependencies(&lines[index + 1..=end], start + 1)
         } else {
             Vec::new()
@@ -241,16 +245,19 @@ fn terraform(path: &Path, src: &str) -> Vec<Symbol> {
         } else {
             "config"
         };
-        out.push(symbol(SymbolSpec {
-            name,
-            qualified,
-            kind: kind.into(),
-            start,
-            end: end + 1,
-            body,
-            signature: trimmed.trim_end_matches('{').trim().to_owned(),
-            dependencies,
-        }));
+        out.push(symbol(
+            mode,
+            SymbolSpec {
+                name,
+                qualified,
+                kind: kind.into(),
+                start,
+                end: end + 1,
+                body,
+                signature: trimmed.trim_end_matches('{').trim().to_owned(),
+                dependencies,
+            },
+        ));
         index = end.saturating_add(1);
     }
     if out.is_empty() && !src.trim().is_empty() {
@@ -259,20 +266,23 @@ fn terraform(path: &Path, src: &str) -> Vec<Symbol> {
             .and_then(|value| value.to_str())
             .unwrap_or("terraform")
             .to_owned();
-        out.push(symbol(SymbolSpec {
-            name: name.clone(),
-            qualified: format!("terraform.file.{name}"),
-            kind: "config".into(),
-            start: 1,
-            end: lines.len().max(1),
-            body: lines
-                .iter()
-                .map(|line| clean_line(line))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            signature: "terraform file".into(),
-            dependencies: Vec::new(),
-        }));
+        out.push(symbol(
+            mode,
+            SymbolSpec {
+                name: name.clone(),
+                qualified: format!("terraform.file.{name}"),
+                kind: "config".into(),
+                start: 1,
+                end: lines.len().max(1),
+                body: lines
+                    .iter()
+                    .map(|line| clean_line(line))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                signature: "terraform file".into(),
+                dependencies: Vec::new(),
+            },
+        ));
     }
     out
 }
@@ -311,7 +321,7 @@ fn terraform_dependencies(lines: &[&str], first_line: usize) -> Vec<Site> {
     out
 }
 
-fn yaml(path: &Path, src: &str) -> Vec<Symbol> {
+fn yaml(path: &Path, src: &str, mode: ExtractMode) -> Vec<Symbol> {
     let lines = src.lines().collect::<Vec<_>>();
     let name = path
         .file_name()
@@ -319,21 +329,21 @@ fn yaml(path: &Path, src: &str) -> Vec<Symbol> {
         .unwrap_or("");
     let lower = name.to_ascii_lowercase();
     if lower == "kustomization.yaml" || lower == "kustomization.yml" {
-        return yaml_kustomization(path, &lines);
+        return yaml_kustomization(path, &lines, mode);
     }
     if lower == "chart.yaml" {
-        return yaml_chart(path, &lines);
+        return yaml_chart(path, &lines, mode);
     }
     if lower.contains("compose") || lower == "compose.yaml" || lower == "compose.yml" {
-        let services = yaml_compose(path, &lines);
+        let services = yaml_compose(&lines, mode);
         if !services.is_empty() {
             return services;
         }
     }
-    yaml_documents(path, &lines)
+    yaml_documents(&lines, mode)
 }
 
-fn yaml_documents(_path: &Path, lines: &[&str]) -> Vec<Symbol> {
+fn yaml_documents(lines: &[&str], mode: ExtractMode) -> Vec<Symbol> {
     let mut out = Vec::new();
     let mut start = 0;
     for index in 0..=lines.len() {
@@ -341,7 +351,7 @@ fn yaml_documents(_path: &Path, lines: &[&str]) -> Vec<Symbol> {
             continue;
         }
         if start < index
-            && let Some(symbol) = yaml_document(lines, start, index - 1)
+            && let Some(symbol) = yaml_document(lines, start, index - 1, mode)
         {
             out.push(symbol);
         }
@@ -350,7 +360,7 @@ fn yaml_documents(_path: &Path, lines: &[&str]) -> Vec<Symbol> {
     out
 }
 
-fn yaml_document(lines: &[&str], start: usize, end: usize) -> Option<Symbol> {
+fn yaml_document(lines: &[&str], start: usize, end: usize, mode: ExtractMode) -> Option<Symbol> {
     let mut api_version = None;
     let mut kind = None;
     let mut metadata_name = None;
@@ -387,17 +397,24 @@ fn yaml_document(lines: &[&str], start: usize, end: usize) -> Option<Symbol> {
     let scope = namespace.clone().unwrap_or_else(|| "default".into());
     let qualified = format!("kubernetes:{scope}/{kind}/{name}");
     let body = block_body(lines, start, end);
-    let dependencies = yaml_dependencies(lines, start, end, &kind, &name);
-    Some(symbol(SymbolSpec {
-        name,
-        qualified,
-        kind: "resource".into(),
-        start: start + 1,
-        end: end + 1,
-        body,
-        signature: format!("{api_version} {kind}"),
-        dependencies,
-    }))
+    let dependencies = if mode.semantic() {
+        yaml_dependencies(lines, start, end, &kind, &name)
+    } else {
+        Vec::new()
+    };
+    Some(symbol(
+        mode,
+        SymbolSpec {
+            name,
+            qualified,
+            kind: "resource".into(),
+            start: start + 1,
+            end: end + 1,
+            body,
+            signature: format!("{api_version} {kind}"),
+            dependencies,
+        },
+    ))
 }
 
 fn yaml_dependencies(
@@ -469,7 +486,7 @@ fn yaml_dependencies(
     out
 }
 
-fn yaml_compose(path: &Path, lines: &[&str]) -> Vec<Symbol> {
+fn yaml_compose(lines: &[&str], mode: ExtractMode) -> Vec<Symbol> {
     let mut services_indent = None;
     let mut services = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -497,19 +514,25 @@ fn yaml_compose(path: &Path, lines: &[&str]) -> Vec<Symbol> {
             .map(|(_, next)| next.saturating_sub(1))
             .unwrap_or_else(|| lines.len().saturating_sub(1));
         let body = block_body(lines, *start, end);
-        let dependencies = compose_dependencies(lines, *start, end);
-        out.push(symbol(SymbolSpec {
-            name: service.clone(),
-            qualified: format!("compose.service.{service}"),
-            kind: "resource".into(),
-            start: start + 1,
-            end: end + 1,
-            body,
-            signature: "compose service".into(),
-            dependencies,
-        }));
+        let dependencies = if mode.semantic() {
+            compose_dependencies(lines, *start, end)
+        } else {
+            Vec::new()
+        };
+        out.push(symbol(
+            mode,
+            SymbolSpec {
+                name: service.clone(),
+                qualified: format!("compose.service.{service}"),
+                kind: "resource".into(),
+                start: start + 1,
+                end: end + 1,
+                body,
+                signature: "compose service".into(),
+                dependencies,
+            },
+        ));
     }
-    let _ = path;
     out
 }
 
@@ -549,11 +572,16 @@ fn compose_dependencies(lines: &[&str], start: usize, end: usize) -> Vec<Site> {
     out
 }
 
-fn yaml_kustomization(path: &Path, lines: &[&str]) -> Vec<Symbol> {
+fn yaml_kustomization(path: &Path, lines: &[&str], mode: ExtractMode) -> Vec<Symbol> {
     let name = path.to_string_lossy();
     let mut dependencies = Vec::new();
     let mut active = false;
-    for (index, line) in lines.iter().enumerate() {
+    for (index, line) in
+        lines
+            .iter()
+            .enumerate()
+            .take(if mode.semantic() { lines.len() } else { 0 })
+    {
         let trimmed = line.trim();
         if matches!(trimmed, "resources:" | "bases:" | "components:") {
             active = true;
@@ -572,38 +600,49 @@ fn yaml_kustomization(path: &Path, lines: &[&str]) -> Vec<Symbol> {
             }
         }
     }
-    Some(symbol(SymbolSpec {
-        name: "kustomization".into(),
-        qualified: format!("kustomize:{name}"),
-        kind: "config".into(),
-        start: 1,
-        end: lines.len().max(1),
-        body: block_body(lines, 0, lines.len().saturating_sub(1)),
-        signature: "kustomization".into(),
-        dependencies,
-    }))
+    Some(symbol(
+        mode,
+        SymbolSpec {
+            name: "kustomization".into(),
+            qualified: format!("kustomize:{name}"),
+            kind: "config".into(),
+            start: 1,
+            end: lines.len().max(1),
+            body: block_body(lines, 0, lines.len().saturating_sub(1)),
+            signature: "kustomization".into(),
+            dependencies,
+        },
+    ))
     .into_iter()
     .collect()
 }
 
-fn yaml_chart(path: &Path, lines: &[&str]) -> Vec<Symbol> {
+fn yaml_chart(path: &Path, lines: &[&str], mode: ExtractMode) -> Vec<Symbol> {
     let name = path.to_string_lossy();
-    vec![symbol(SymbolSpec {
-        name: "chart".into(),
-        qualified: format!("helm:chart:{name}"),
-        kind: "config".into(),
-        start: 1,
-        end: lines.len().max(1),
-        body: block_body(lines, 0, lines.len().saturating_sub(1)),
-        signature: "helm chart".into(),
-        dependencies: Vec::new(),
-    })]
+    vec![symbol(
+        mode,
+        SymbolSpec {
+            name: "chart".into(),
+            qualified: format!("helm:chart:{name}"),
+            kind: "config".into(),
+            start: 1,
+            end: lines.len().max(1),
+            body: block_body(lines, 0, lines.len().saturating_sub(1)),
+            signature: "helm chart".into(),
+            dependencies: Vec::new(),
+        },
+    )]
 }
 
-fn dockerfile(path: &Path, src: &str) -> Vec<Symbol> {
+fn dockerfile(path: &Path, src: &str, mode: ExtractMode) -> Vec<Symbol> {
     let lines = src.lines().collect::<Vec<_>>();
     let mut dependencies = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
+    for (index, line) in
+        lines
+            .iter()
+            .enumerate()
+            .take(if mode.semantic() { lines.len() } else { 0 })
+    {
         let trimmed = line.trim();
         let Some(rest) = trimmed.strip_prefix("FROM ") else {
             continue;
@@ -614,14 +653,17 @@ fn dockerfile(path: &Path, src: &str) -> Vec<Symbol> {
         }
     }
     let path = path.to_string_lossy();
-    vec![symbol(SymbolSpec {
-        name: "dockerfile".into(),
-        qualified: format!("dockerfile:{path}"),
-        kind: "resource".into(),
-        start: 1,
-        end: lines.len().max(1),
-        body: block_body(&lines, 0, lines.len().saturating_sub(1)),
-        signature: "Dockerfile".into(),
-        dependencies,
-    })]
+    vec![symbol(
+        mode,
+        SymbolSpec {
+            name: "dockerfile".into(),
+            qualified: format!("dockerfile:{path}"),
+            kind: "resource".into(),
+            start: 1,
+            end: lines.len().max(1),
+            body: block_body(&lines, 0, lines.len().saturating_sub(1)),
+            signature: "Dockerfile".into(),
+            dependencies,
+        },
+    )]
 }

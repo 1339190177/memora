@@ -214,6 +214,13 @@ impl TrackedTree {
         Ok(found)
     }
 
+    pub(super) fn snapshot_paths(&self) -> impl Iterator<Item = &str> {
+        self.files
+            .iter()
+            .chain(&self.manifests)
+            .map(|(path, _)| path.as_str())
+    }
+
     pub fn file_count(&self) -> usize {
         self.files.len()
     }

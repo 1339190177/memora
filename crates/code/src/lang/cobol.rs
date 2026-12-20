@@ -3,7 +3,7 @@ use super::walk::{self, Def, Spec};
 use super::{Family, ident_ok, line, site, text};
 use crate::graph::Site;
 use crate::imports::Import;
-use crate::parse::Symbol;
+use crate::parse::{ExtractMode, Symbol};
 use std::borrow::Cow;
 use tree_sitter::Node;
 
@@ -15,7 +15,7 @@ pub fn prepare_source(src: &str) -> Cow<'_, str> {
     }
 }
 
-pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Import>) {
+pub fn extract(root: Node, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
     let (mut symbols, mut imports) = walk::extract(
         &Spec {
             family: Family::Cobol,
@@ -26,9 +26,9 @@ pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Im
         },
         root,
         src,
-        with_chunks,
+        mode,
     );
-    if imports.is_empty() || root.has_error() {
+    if mode.semantic() && (imports.is_empty() || root.has_error()) {
         for item in copy_fallback(src) {
             if !imports
                 .iter()
@@ -38,8 +38,10 @@ pub fn extract(root: Node, src: &str, with_chunks: bool) -> (Vec<Symbol>, Vec<Im
             }
         }
     }
-    expand_ranges(root, src, &mut symbols, with_chunks);
-    attach_calls(root, src, &mut symbols);
+    expand_ranges(root, src, &mut symbols, mode.chunks());
+    if mode.semantic() {
+        attach_calls(root, src, &mut symbols);
+    }
     (symbols, imports)
 }
 

@@ -12,6 +12,8 @@ pub enum IndexProfile {
     SyntaxOnly,
 }
 
+pub(crate) const STRUCTURAL_RELATIONS: [&str; 2] = ["DEFINES", "CONTAINS"];
+
 impl IndexProfile {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -22,9 +24,9 @@ impl IndexProfile {
     }
 
     pub fn relation_set(self) -> Vec<&'static str> {
-        match self {
-            Self::Full => crate::relations::RELATION_TYPES.to_vec(),
-            Self::Fast => vec![
+        let semantic: &[&str] = match self {
+            Self::Full => &crate::relations::RELATION_TYPES,
+            Self::Fast => &[
                 "CALLS",
                 "IMPORTS",
                 "CONSTRUCTS",
@@ -33,16 +35,21 @@ impl IndexProfile {
                 "HANDLES_TOOL",
                 "RESOURCE_DEPENDS_ON",
             ],
-            Self::SyntaxOnly => Vec::new(),
-        }
+            Self::SyntaxOnly => &[],
+        };
+        STRUCTURAL_RELATIONS
+            .into_iter()
+            .chain(semantic.iter().copied())
+            .collect()
     }
 
     pub fn skipped_relation_families(self) -> Vec<String> {
         let allowed = self.relation_set();
-        crate::relations::RELATION_TYPES
-            .iter()
+        Self::Full
+            .relation_set()
+            .into_iter()
             .filter(|kind| !allowed.contains(kind))
-            .map(|kind| (*kind).into())
+            .map(String::from)
             .collect()
     }
 }

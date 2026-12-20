@@ -115,6 +115,18 @@ def run(binary, root, server=None):
             invalid = navigate("snapshot", {"path_rules": {"exclude": ["/lib.rs"]}}, 209)
             assert invalid["isError"] and "requires a committed revision" in invalid["content"][0]["text"]
 
+            syntax_args = {"profile": "syntax-only", "revision": "HEAD"}
+            syntax = json.loads(navigate("snapshot", syntax_args, 210)["content"][0]["text"])
+            syntax_records = [json.loads(line) for line in syntax.splitlines()]
+            assert syntax_records[0]["relation_set"] == ["DEFINES", "CONTAINS"]
+            assert {record["type"] for record in syntax_records if record["record_type"] == "relation"} == {"DEFINES"}
+            edges = json.loads(navigate("edges", {**syntax_args, "relation": "DEFINES"}, 211)["content"][0]["text"])
+            cli_edges = subprocess.check_output(
+                [*base, "code", "edges", "--head", "HEAD", "--profile", "syntax-only", "--relation", "DEFINES"],
+                text=True,
+            )
+            assert edges == cli_edges
+
             (root / "exclude.txt").write_text("/lib.rs\n")
             (root / "include.txt").write_text("/lib.rs\n")
             omitted = cli("code", "def", "project_marker", "--head", "HEAD",

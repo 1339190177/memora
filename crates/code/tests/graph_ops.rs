@@ -478,38 +478,203 @@ fn committed_interactive_queries_use_the_revision_graph() -> Result<()> {
     Ok(())
 }
 
+fn records_of(snapshot: &str, kind: &str) -> Vec<serde_json::Value> {
+    snapshot
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|record| record["record_type"] == kind)
+        .collect()
+}
+
 #[test]
-fn snapshot_profiles_declare_and_filter_relation_families() -> Result<()> {
-    let (tmp, db) = project(&[(
-        "lib.rs",
-        "struct Item { value: i32 }\nfn callee() {}\nfn caller() { callee(); }\n",
-    )])?;
+fn snapshot_profiles_share_inventory_and_isolate_committed_caches() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    let (tmp, db) = project(&[
+        ("lib.rs", "fn callee() {}\nfn caller() { callee(); }\n"),
+        ("Model.java", "class Model { int value() { return 1; } }\n"),
+        (
+            "storage.sql",
+            "CREATE TABLE customer (id INTEGER PRIMARY KEY);\n",
+        ),
+        (
+            "api.proto",
+            "syntax = \"proto3\"; message Request {} service Api { rpc Get(Request) returns (Request); }\n",
+        ),
+        (
+            "api.graphql",
+            "type Query { item: Item }\ntype Item { id: ID }\n",
+        ),
+        ("app/Dockerfile", "FROM scratch\n"),
+        ("build/Dockerfile", "FROM scratch\n"),
+        ("oversized-or-binary.rs", "\0"),
+        (".graphignore", "excluded.rs\n"),
+        ("excluded.rs", "fn excluded() {}\n"),
+    ])?;
     let root = tmp.path().canonicalize()?;
     let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let syntax = index.snapshot_revision_ndjson_profile("HEAD", SyntaxOnly)?;
+    assert_eq!(
+        syntax,
+        index.snapshot_revision_ndjson_profile("HEAD", SyntaxOnly)?
+    );
+    let cached: i64 = db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| {
+        row.get(0)
+    })?;
+    assert_eq!(cached, 1);
+    let compiled: i64 = db.query_row(
+        "SELECT count(*) FROM code_rev_parse WHERE lang NOT LIKE 'syntax:%'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        compiled, 0,
+        "syntax exports populate only the syntax parse cache"
+    );
 
-    let full = index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::Full)?;
-    let fast = index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::Fast)?;
-    let syntax =
-        index.snapshot_revision_ndjson_profile("HEAD", memora_code::IndexProfile::SyntaxOnly)?;
+    let full = index.snapshot_revision_ndjson_profile("HEAD", Full)?;
+    let fast = index.snapshot_revision_ndjson_profile("HEAD", Fast)?;
+    for (snapshot, profile) in [(&full, Full), (&fast, Fast), (&syntax, SyntaxOnly)] {
+        let header = &records_of(snapshot, "header")[0];
+        assert_eq!(header["profile"], profile.as_str());
+        assert_eq!(
+            header["relation_set"],
+            serde_json::json!(profile.relation_set())
+        );
+        for record_type in ["file", "symbol"] {
+            assert_eq!(
+                records_of(snapshot, record_type),
+                records_of(&full, record_type)
+            );
+        }
+    }
+    let header = &records_of(&syntax, "header")[0];
+    assert_eq!(header["warnings"][0]["path"], "oversized-or-binary.rs");
+    assert_eq!(header["partial_failures"], 1);
+    assert!(!syntax.contains("file:excluded.rs"));
+    let symbols = records_of(&syntax, "symbol");
+    for path in [
+        "lib.rs",
+        "Model.java",
+        "storage.sql",
+        "api.proto",
+        "api.graphql",
+        "app/Dockerfile",
+        "build/Dockerfile",
+    ] {
+        assert!(
+            symbols.iter().any(|symbol| symbol["path"] == path),
+            "{path}"
+        );
+    }
+    for path in ["app", "build"] {
+        assert!(
+            symbols
+                .iter()
+                .any(|symbol| symbol["qualified"] == format!("dockerfile:{path}/Dockerfile"))
+        );
+    }
+    let edges = records_of(&syntax, "relation");
+    assert!(
+        edges
+            .iter()
+            .all(|edge| edge["type"] == "DEFINES" || edge["type"] == "CONTAINS")
+    );
+    assert!(records_of(&syntax, "external").is_empty());
+    for symbol in &symbols {
+        assert!(edges.iter().any(|edge| edge["type"] == "DEFINES"
+            && edge["from_id"] == format!("file:{}", symbol["path"].as_str().unwrap())
+            && edge["to_id"] == symbol["id"]));
+    }
+    let model = symbols
+        .iter()
+        .find(|symbol| symbol["qualified"] == "Model")
+        .unwrap();
+    let value = symbols
+        .iter()
+        .find(|symbol| symbol["qualified"] == "Model::value")
+        .unwrap();
+    let containment = index.edges_revision_ndjson_profile(
+        "HEAD",
+        model["id"].as_str(),
+        value["id"].as_str(),
+        Some("CONTAINS"),
+        SyntaxOnly,
+    )?;
+    assert_eq!(records_of(&containment, "relation").len(), 1);
+    assert!(
+        !index
+            .symbols_revision_ndjson_profile("HEAD", Some("lib.rs"), SyntaxOnly)?
+            .is_empty()
+    );
+    assert!(fast.contains("\"type\":\"CALLS\""));
+    assert!(
+        index
+            .explain_revision("HEAD", "caller", Some("lib.rs"))?
+            .callees
+            .iter()
+            .any(|neighbor| neighbor.symbol.name == "callee")
+    );
+    let cached: i64 = db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| {
+        row.get(0)
+    })?;
+    assert_eq!(cached, 2, "fast shares the resolved cache");
+    assert_eq!(
+        syntax,
+        index.snapshot_revision_ndjson_profile("HEAD", SyntaxOnly)?
+    );
+    Ok(())
+}
 
-    let full_header: serde_json::Value = serde_json::from_str(full.lines().next().unwrap())?;
-    let fast_header: serde_json::Value = serde_json::from_str(fast.lines().next().unwrap())?;
-    let syntax_header: serde_json::Value = serde_json::from_str(syntax.lines().next().unwrap())?;
-    assert_eq!(full_header["profile"], "full");
-    assert_eq!(fast_header["profile"], "fast");
-    assert_eq!(syntax_header["profile"], "syntax-only");
-    assert!(fast.contains("\"type\":\"CALLS\"") || fast.contains("\"type\": \"CALLS\""));
-    assert!(
-        !fast.contains("\"type\":\"READS_FIELD\"") && !fast.contains("\"type\": \"READS_FIELD\"")
+#[test]
+fn working_syntax_snapshot_reports_fresh_structure_without_refreshing_index() -> Result<()> {
+    use memora_code::IndexProfile::SyntaxOnly;
+    let (tmp, db) = project(&[
+        ("lib.rs", "struct Api;\nimpl Api { fn previous() {} }\n"),
+        ("unreadable.rs", "fn missing() {}\n"),
+        ("Cargo.toml", "[package]\nname = \"fixture\"\n"),
+        ("README.md", "README\n"),
+        (".gitignore", "hidden.rs\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    fs::write(
+        root.join("lib.rs"),
+        "struct Api;\nimpl Api { fn current() {} }\n",
+    )?;
+    fs::remove_file(root.join("unreadable.rs"))?;
+    fs::write(root.join("hidden.rs"), "fn hidden() {}\n")?;
+    let snapshot = index.snapshot_ndjson_profile(SyntaxOnly)?;
+    let sqlite_tables: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE type = 'table'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        sqlite_tables, 0,
+        "syntax export does not refresh the working-tree index"
     );
-    assert!(
-        !syntax.contains("\"record_type\":\"relation\"")
-            && !syntax.contains("\"record_type\": \"relation\"")
+    let header = &records_of(&snapshot, "header")[0];
+    assert_eq!(header["warnings"][0]["path"], "unreadable.rs");
+    assert_eq!(header["partial_failures"], 1);
+    assert_eq!(
+        records_of(&snapshot, "summary")[0]["completeness"]["indexed_files"],
+        1
     );
+    let syntax_files = records_of(&snapshot, "file");
+    assert_eq!(syntax_files.len(), 3);
+    let mut syntax_symbols = records_of(&snapshot, "symbol");
     assert!(
-        syntax.contains("\"record_type\":\"symbol\"")
-            || syntax.contains("\"record_type\": \"symbol\"")
+        syntax_symbols
+            .iter()
+            .any(|symbol| symbol["qualified"] == "Api::current")
     );
+    assert!(!snapshot.contains("Api::previous"));
+    let full = index.snapshot_ndjson()?;
+    let mut full_symbols = records_of(&full, "symbol");
+    syntax_symbols.sort_by_key(|symbol| symbol["id"].to_string());
+    full_symbols.sort_by_key(|symbol| symbol["id"].to_string());
+    assert_eq!(syntax_symbols, full_symbols);
+    assert_eq!(syntax_files, records_of(&full, "file"));
     Ok(())
 }
 
