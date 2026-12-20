@@ -36,7 +36,7 @@ impl ToolProfile {
                 "Read evidence for a node by id from knowledge.query. For project memory authors pass node.memory_id to memory.explain."
             }
             "knowledge.query" => {
-                "Find domain nodes by one literal keyword. Returns summary, source and aliases. Pending candidates excluded by default."
+                "Find domain nodes with a single keyword in the original language. Try the base verb or another noun on misses. Returns summary, source and aliases. Pending candidates excluded by default."
             }
             "checkpoint.list" => {
                 "List recent checkpoints. Pass id to checkpoint.show for session, file or audit details."
@@ -84,8 +84,15 @@ impl ToolProfile {
             return;
         };
         if let Ok(mut value) = serde_json::from_str::<Value>(&text.text) {
+            let empty = value.as_array().is_some_and(Vec::is_empty);
             omit_absent(&mut value);
             text.text = value.to_string();
+            if empty && self == Self::Guided && matches!(name, "memory.search" | "knowledge.query")
+            {
+                result.content.push(rmcp::model::ContentBlock::text(
+                    "No matches. Retry with a single concrete noun or base verb in the source language. Avoid repeating the same terms."
+                ));
+            }
         }
     }
 }
@@ -98,5 +105,21 @@ fn omit_absent(value: &mut Value) {
         }
         Value::Array(rows) => rows.iter_mut().for_each(omit_absent),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn keep_array_positions_empty_lists_and_false_values() {
+        let mut v = json!([null,{"missing":null,"count":0,"empty":[],"live":false,"row":{"id":"x","other":null}}]);
+        omit_absent(&mut v);
+        assert_eq!(
+            v,
+            json!([null,{"count":0,"empty":[],"live":false,"row":{"id":"x"}}])
+        );
     }
 }

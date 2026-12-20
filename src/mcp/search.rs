@@ -791,7 +791,33 @@ impl Index {
         let task = before_exclusions(&lower);
         let intent = Intent::parse(task, &self.phrases);
         let fallback = self.preload(query);
-        if intent.unsupported(task) || fallback.first().is_some_and(|n| !rankable_read(n)) {
+        if intent.unsupported(task)
+            || intent.any(&[
+                "create", "generate", "record", "accept", "consume", "resume", "reject", "cancel",
+                "renew", "refresh", "export", "import", "prepare", "complete", "store", "update",
+                "build", "pull", "push",
+            ])
+            || [
+                "创建",
+                "记录一",
+                "生成",
+                "接手",
+                "接续",
+                "拒绝",
+                "取消",
+                "续租",
+                "导出",
+                "导入",
+                "准备",
+                "完成交接",
+                "存储",
+                "更新",
+                "构建",
+                "拉取",
+            ]
+            .iter()
+            .any(|v| task.contains(v))
+        {
             return fallback;
         }
         // Preserve exact names and allow a third explicitly requested read.
@@ -856,7 +882,12 @@ impl Index {
             {
                 consumer = "handoff.context";
             }
-            if !path.available(task) {
+            // A requested key in the output is not necessarily an input.
+            if !path.available(task)
+                || (provider == "session_handoff.list"
+                    && intent.any(&["latest", "recent", "newest", "最近", "最新"])
+                    && !task.contains("id="))
+            {
                 plan.push(provider);
             }
             if self
@@ -867,7 +898,24 @@ impl Index {
                 details.push(consumer);
             }
         }
-        details.sort_by_key(|name| !reads::matches_fields(name, task, &intent.terms));
+        // Prefer details whose fields are absent from the summary when
+        // several scopes compete for the final schema slot.
+        details.sort_by_key(|name| {
+            let missing = match *name {
+                "checkpoint.show" => {
+                    intent.any(&["audit", "author", "file", "path", "session"])
+                        || ["作者", "代理", "路径", "变更文件", "来源会话"]
+                            .iter()
+                            .any(|v| task.contains(v))
+                }
+                "handoff.get" => {
+                    intent.any(&["acceptance", "goal", "criteria", "title"])
+                        || ["验收", "目标", "标题"].iter().any(|v| task.contains(v))
+                }
+                _ => false,
+            };
+            (!missing, !reads::matches_fields(name, task, &intent.terms))
+        });
         // A node's memory_id can lead to authorship even if the query result
         // needs inspection first. Keep unrelated namespaces separate.
         if knowledge
@@ -1229,6 +1277,75 @@ mod tests {
         let mut tools = Server::tool_router().list_all();
         tools.retain(|t| code || !t.name.starts_with("code."));
         Index::new(tools)
+    }
+
+    #[test]
+    fn profile_plans_are_bounded_and_respect_the_router() {
+        let idx = index(false);
+        assert_eq!(
+            idx.plan("knowledge.query then knowledge.inspect then memory.explain"),
+            ["knowledge.query", "knowledge.inspect", "memory.explain"]
+        );
+        assert_eq!(
+            idx.plan("Who is the author of the domain knowledge?"),
+            ["knowledge.query", "knowledge.inspect", "memory.explain"]
+        );
+        assert_eq!(idx.plan("checkpoint.show"), ["checkpoint.show"]);
+        assert_eq!(idx.plan("checkpoint."), idx.preload("checkpoint."));
+        assert!(idx.plan("delete latest checkpoint").is_empty());
+        let plan = idx.plan("Show the latest checkpoint and session handoff");
+        assert!(plan.contains(&"checkpoint.list") && plan.contains(&"session_handoff.list"));
+        assert!(plan.len() <= SHORTLIST);
+        let mut tools = Server::tool_router().list_all();
+        tools.retain(|t| t.name != "knowledge.inspect");
+        let idx = Index::new(tools);
+        assert!(
+            !idx.plan("Who is the author of the domain knowledge?")
+                .contains(&"knowledge.inspect")
+        );
+    }
+
+    #[test]
+    fn requested_summary_fields_are_reads() {
+        let idx = index(false);
+        for query in [
+            "Show the latest session handoff summary",
+            "最近的会话交接摘要是什么？",
+            "Which idempotency key belongs to the newest session handoff?",
+        ] {
+            let plan = idx.plan(query);
+            assert!(plan.contains(&"session_handoff.list"), "{plan:?}");
+            assert!(plan.iter().all(|n| rankable_read(n)));
+        }
+        for query in [
+            "Create a session handoff",
+            "接手最近的会话交接",
+            "checkpoint.list",
+            "handoff.",
+        ] {
+            assert_eq!(idx.plan(query), idx.preload(query));
+        }
+    }
+
+    #[test]
+    fn schema_links_reject_mismatched_inputs_and_writes() {
+        let router = Server::tool_router();
+        let mut read = router.get("memory.explain").unwrap().clone();
+        assert_eq!(reads::required_by(&read).unwrap().provider, "memory.list");
+        std::sync::Arc::make_mut(&mut read.input_schema)
+            .get_mut("properties")
+            .unwrap()["id"]["type"] = serde_json::json!("string");
+        assert!(reads::required_by(&read).is_none());
+        let mut item = router.get("handoff.context").unwrap().clone();
+        assert_eq!(reads::required_by(&item).unwrap().provider, "handoff.list");
+        item.name = "handoff.cancel".into();
+        assert!(reads::required_by(&item).is_none());
+        item.name = "handoff.get".into();
+        std::sync::Arc::make_mut(&mut item.input_schema).insert(
+            "required".into(),
+            serde_json::json!(["handoff_id", "token"]),
+        );
+        assert!(reads::required_by(&item).is_none());
     }
 
     #[test]

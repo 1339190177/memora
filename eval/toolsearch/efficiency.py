@@ -115,8 +115,10 @@ def score(row, trace, answer):
         repeats += key in seen
         seen.add(key)
         path.append(name)
-        text = "".join(c.get("text", "") for c in result.get("content", []))
-        size += len(text.encode())
+        blocks = [c.get("text", "") for c in result.get("content", [])]
+        size += sum(len(block.encode()) for block in blocks)
+        # Only the original JSON payload can supply evidence. Recovery hints count toward cost.
+        text = blocks[0] if blocks else ""
         ident = args.get("handoff_id", args.get("id"))
         if ident is not None and ids.get(scope) and str(ident) not in ids[scope]:
             bad_id += 1

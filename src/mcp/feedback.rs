@@ -128,6 +128,39 @@ impl Feedback {
 mod tests {
     use super::*;
     #[test]
+    fn history_persists_only_supported_successful_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.sqlite");
+        let next = super::super::guidance::read_successors("knowledge.query");
+        {
+            let mut f = Feedback::open(&file).unwrap();
+            f.record("knowledge.query", true, next);
+            f.record("knowledge.inspect", false, &[]);
+            f.record("knowledge.query", true, next);
+            f.record("memory.list", true, &[]);
+            f.record("knowledge.query", true, next);
+            f.record("knowledge.expand", true, &[]);
+        }
+        let mut f = Feedback::open(&file).unwrap();
+        let count: i64 = f
+            .history
+            .as_ref()
+            .unwrap()
+            .query_row("SELECT count(*) FROM memora_read_edges", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(f.historical("knowledge.expand"), 0);
+        f.record("knowledge.query", true, next);
+        let mut m = Matches {
+            names: vec!["knowledge.inspect", "knowledge.expand"],
+            page_size: SHORTLIST,
+        };
+        f.rerank("domain", &mut m);
+        assert_eq!(m.names[0], "knowledge.expand");
+        assert!(Feedback::default().history.is_none());
+    }
+
+    #[test]
     fn completed_reads_break_ties_for_the_next_step() {
         let mut f = Feedback::default();
         f.record(
