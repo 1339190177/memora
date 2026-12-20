@@ -1,0 +1,33 @@
+mode	target	query
+default	memory.explain	Who contributed to this memory entry?
+default	memory.verify	Has the evidence for this project memory been tampered with?
+default	memory.recall	What conventions in the project should we follow before we start coding?
+default	knowledge.inspect	Where was this piece of domain knowledge extracted from?
+default	knowledge.expand	What other nodes are linked to this domain knowledge node?
+default	checkpoint.for_pr	Can you find the checkpoints tied to PR 52?
+default	handoff.get	Hey, what's the current status on this ticket?
+default	session_handoff.resume	Can you pick up where the last dev left off? I want to check what's been changed locally.
+code	code.history	What did this function look like before?
+code	code.impact	If I modify this function, what else might break?
+code	code.read	Let's keep digging into that source we found earlier — there's already a handler in place.
+code	code.health	How many unresolved call references are still in the code index?
+default	-	Hey, can you shoot me an email to remind me when the ticket is about to expire?
+default	-	Could you go ahead and rename this class in the source code?
+code	-	Mind removing this piece of code?
+code	-	Can you sync the latest memory to the remote cloud drive?
+default	memory.search	哪些已批准的记忆里有提到蓝橡树？
+default	memory.list	把最近审核过的五条记忆发我看看呗。
+default	memory.update	有个记忆内容里有个错别字，能帮忙改一下吗？
+default	knowledge.query	还有哪些领域术语没审核完？
+default	checkpoint.for_commit	abc123这个版本号对应的是哪个检查点？
+default	handoff.renew	帮我续一下我现在占用的工作项，别让它过期了。
+default	session_handoff.get	帮我查一下key是abc的那个便携交接记录在哪？
+default	session.continue	能把这个对话转到另一个checkout上吗？
+code	code.explain	这个函数是干嘛的，谁在调它？
+code	code.def	parse_index这个函数在哪声明的？
+code	code.neighbors	代码图里process_batch的相邻节点有哪些？
+code	code.diff	两个版本的代码图对比一下，差异在哪？
+default	-	帮我把日历里的日程归档一下呗？
+default	-	那个工作项的PR能帮忙合一下吗？
+code	-	代码往FTP服务器上丢一下行不行？
+code	-	外面雨大不大啊？

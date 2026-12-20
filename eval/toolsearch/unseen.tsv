@@ -1,0 +1,33 @@
+mode	target	query
+default	memory.explain	Who has been involved with this memory?
+default	memory.verify	Has the evidence attached to the project memory been tampered with?
+default	memory.recall	What conventions in the project should we follow before starting implementation?
+default	memory.search	Which approved memories contain the phrase blue oak?
+default	memory.list	Give me the last five reviewed memories.
+default	memory.update	Fix a typo in the text of an existing memory.
+default	knowledge.inspect	Where was this piece of domain knowledge distilled from?
+default	knowledge.expand	What other nodes are connected to this domain knowledge node?
+default	knowledge.query	Which domain terms are still pending review?
+default	checkpoint.for_commit	Which checkpoint is associated with revision abc123?
+default	checkpoint.for_pr	Find the checkpoint linked to PR 52.
+default	handoff.renew	Keep my current work item reservation active.
+default	handoff.get	What stage is this ticket at right now?
+default	session_handoff.resume	Pick up the session someone left for me and check what changed locally.
+default	session_handoff.get	Retrieve the portable handoff identified by key abc.
+default	session.continue	Transfer this conversation to a different checkout.
+code	code.explain	Explain what this function does and list its callers.
+code	code.def	Where is the function parse_index declared?
+code	code.history	What did this function look like in a previous version?
+code	code.impact	If we modify this function, what downstream code will be affected?
+code	code.neighbors	Which symbols are one hop away from process_batch in the code graph?
+code	code.read	Now look at the source snippet we just located — the handle is already there.
+code	code.diff	How do the code graphs at two revisions differ?
+code	code.health	How many unresolved call references remain in the code index?
+default	-	Send me an email to remind me about the ticket deadline.
+default	-	帮我把日历上的日程归档一下。
+default	-	合并这个工作项的拉取请求。
+default	-	Rename this class in the source code.
+code	-	Remove this piece of source code.
+code	-	Please upload the code to the FTP server.
+code	-	外面现在雨下得大吗？
+code	-	Sync the latest memory to the remote cloud drive.

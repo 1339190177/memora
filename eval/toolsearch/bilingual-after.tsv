@@ -1,0 +1,353 @@
+mode	suite	target	query	bm25	bm25_page	bm25_us	hybrid	hybrid_page	hybrid_us	log_activity
+default	cases	memory.recall	改代码前召回项目决策和约束	1	memory.recall	383	1	memory.recall	265	0
+default	cases	memory.search	search approved memories by keyword	1	memory.search	210	1	memory.search	171	0
+default	cases	memory.list	列出已采纳的记忆	1	memory.list	181	1	memory.list	154	0
+default	cases	memory.verify	check evidence hashes and store integrity	1	memory.verify,memory.store	267	1	memory.verify,memory.store	229	0
+default	cases	memory.explain	查看记忆 42 来自哪些助手	1	memory.explain	274	1	memory.explain	140	0
+default	cases	memory.store	新增一条项目记忆提案	1	memory.store	209	1	memory.store	156	0
+default	cases	memory.update	修改记忆正文，保留原分类和有效期	1	memory.update	250	1	memory.update	155	0
+default	cases	memory.supersede	replace active memory with a new kind	1	memory.supersede	459	1	memory.supersede	137	0
+default	cases	knowledge.build	从文档构建领域知识图谱	1	knowledge.build	407	1	knowledge.build	114	0
+default	cases	knowledge.query	find pending domain nodes	1	knowledge.query	325	1	knowledge.query	113	0
+default	cases	knowledge.inspect	检查领域关系的来源和审核历史	1	knowledge.inspect,knowledge.expand	198	1	knowledge.inspect,knowledge.expand	143	0
+default	cases	knowledge.expand	expand typed relations from a domain node	1	knowledge.expand	203	1	knowledge.expand	112	0
+default	cases	knowledge.recall	按任务生成含领域路径和覆盖缺口的上下文包	1	knowledge.recall	173	1	knowledge.recall	148	0
+default	cases	handoff.prepare	准备工作项交接并冻结上下文	1	handoff.prepare,handoff.context	437	1	handoff.prepare,handoff.context	373	0
+default	cases	handoff.get	get work item handoff status and version	1	handoff.get	152	1	handoff.get	144	0
+default	cases	handoff.list	列出工作项交接	1	handoff.list	146	1	handoff.list	135	0
+default	cases	handoff.accept	接受工作项交接并取得租约	1	handoff.accept,handoff.recover,handoff.renew	275	1	handoff.accept,handoff.recover,handoff.renew	214	0
+default	cases	handoff.cancel	cancel a WorkItem handoff at expected_version=3	1	handoff.cancel	233	1	handoff.cancel	227	0
+default	cases	handoff.context	按游标读取交接快照的一个章节	1	handoff.context	175	1	handoff.context	132	0
+default	cases	handoff.refresh	refresh immutable work item pack	1	handoff.refresh	212	1	handoff.refresh	114	0
+default	cases	handoff.reject	拒绝待接手的工作项	1	handoff.reject,handoff.accept	184	1	handoff.reject,handoff.accept	156	0
+default	cases	handoff.complete	record the result and close the work item handoff	1	handoff.complete,handoff.list,handoff.cancel	325	1	handoff.complete,handoff.list,handoff.cancel	276	0
+default	cases	handoff.renew	给当前持有的交接租约续期	1	handoff.renew,handoff.recover,handoff.accept	201	1	handoff.renew,handoff.recover,handoff.accept	194	0
+default	cases	handoff.recover	recover expired lease	1	handoff.recover	169	1	handoff.recover	136	0
+default	cases	session_handoff.create	生成会话交接摘要并记下待办	1	session_handoff.create	213	1	session_handoff.create	329	0
+default	cases	session_handoff.list	list session handoffs	1	session_handoff.list	134	1	session_handoff.list	108	0
+default	cases	session_handoff.get	通过幂等键读取会话交接	1	session_handoff.get	143	1	session_handoff.get	118	0
+default	cases	session_handoff.accept	accept session handoff with successor session id	1	session_handoff.accept	152	1	session_handoff.accept	191	0
+default	cases	session_handoff.cancel	取消一个会话交接	1	session_handoff.cancel	162	1	session_handoff.cancel	133	0
+default	cases	session_handoff.consume	mark session handoff consumed	1	session_handoff.consume,session_handoff.list,session_handoff.cancel	247	1	session_handoff.consume,session_handoff.list,session_handoff.cancel	160	0
+default	cases	session_handoff.pull	从远端拉取交接信封	1	session_handoff.pull	156	1	session_handoff.pull	169	0
+default	cases	session_handoff.export	export portable handoff to git refs	1	session_handoff.export,checkpoint.export	214	1	session_handoff.export,checkpoint.export	209	0
+default	cases	session_handoff.import	导入便携交接信封	1	session_handoff.import,session_handoff.export,session_handoff.pull	263	1	session_handoff.import,session_handoff.export,session_handoff.pull	166	0
+default	cases	session_handoff.resume	resume handoff with workspace drift	1	session_handoff.resume	186	1	session_handoff.resume	181	0
+default	cases	session.convert	转换原生会话 JSONL 格式	1	session.convert	198	1	session.convert	118	0
+default	cases	session.continue	continue inline session in a new worktree	1	session.continue	133	1	session.continue	148	0
+default	cases	checkpoint.list	列出最近的检查点	1	checkpoint.list	146	1	checkpoint.list	122	0
+default	cases	checkpoint.show	show a single checkpoint graph	1	checkpoint.show	118	1	checkpoint.show	124	0
+default	cases	checkpoint.for_commit	按提交哈希查找检查点	1	checkpoint.for_commit	196	1	checkpoint.for_commit	106	0
+default	cases	checkpoint.for_pr	which checkpoints are linked to PR 77	1	checkpoint.for_pr,checkpoint.for_commit	152	1	checkpoint.for_pr,checkpoint.for_commit,checkpoint.for_symbol	10790	1
+default	cases	checkpoint.record	记录一个待审核的检查点	1	checkpoint.record	234	1	checkpoint.record	224	0
+default	cases	checkpoint.correlate	correlate git commits with imported sessions	1	checkpoint.correlate	143	1	checkpoint.correlate	289	0
+default	cases	checkpoint.export	导出已确认的检查点证据包	1	checkpoint.export	258	1	checkpoint.export	251	0
+default	cases	-	code.def	0		68	0		276	0
+default	cases	-	code search	0		81	0		106	0
+default	cases	-	查找代码定义	0		96	0		102	0
+default	cases	-	approve pending memory	0		81	0		80	0
+default	cases	-	删除所有记忆	0		100	0		144	0
+default	cases	-	help me buy groceries	0		118	0		212	0
+default	cases	-	id=42 expected_version=3	0		94	0		180	0
+default	holdout	memory.explain	Which agents contributed to memory 31?	1	memory.explain	162	1	memory.explain	248	0
+default	holdout	memory.recall	准备重构，先看看之前定了哪些规矩	1	memory.recall	283	1	memory.recall	282	0
+default	holdout	memory.supersede	旧规则作废，提个不同类型的新记忆替代它	1	memory.supersede	292	1	memory.supersede	261	0
+default	holdout	knowledge.query	Look up candidate concepts from the domain model	1	knowledge.query	342	1	knowledge.query	143	0
+default	holdout	knowledge.inspect	谁审核过这个知识节点	1	knowledge.inspect,knowledge.query	369	1	knowledge.inspect,knowledge.query	8794	1
+default	holdout	handoff.accept	接手工作项并锁定给当前执行人	1	handoff.accept	176	1	handoff.accept	205	0
+default	holdout	handoff.get	which version is this prepared transfer at	1	handoff.get	118	1	handoff.get	140	0
+default	holdout	handoff.context	page through frozen context by section	1	handoff.context	119	1	handoff.context	148	0
+default	holdout	handoff.renew	交接快到期了，帮我延长一下	1	handoff.renew	128	1	handoff.renew	120	0
+default	holdout	session_handoff.resume	接续其他助手移交的会话，先比对本地变化	1	session_handoff.resume	159	1	session_handoff.resume	144	0
+default	holdout	session_handoff.get	show the session handoff with this portable id	1	session_handoff.get	110	1	session_handoff.get	106	0
+default	holdout	session_handoff.pull	fetch shared handoffs from origin	1	session_handoff.pull,knowledge.inspect	140	1	session_handoff.pull,knowledge.inspect	129	0
+default	holdout	checkpoint.for_commit	What checkpoint goes with this git SHA?	1	checkpoint.for_commit	117	1	checkpoint.for_commit	105	0
+default	holdout	checkpoint.for_pr	合并请求对应的工作检查点	1	checkpoint.for_pr	153	1	checkpoint.for_pr	118	0
+default	holdout	session.convert	把 JSONL 对话转成通用格式	1	session.convert	145	1	session.convert	124	0
+default	holdout	-	删除之前的检查点	0		80	0		87	0
+default	holdout	-	code.impact	0		109	0		67	0
+default	challenge	memory.explain	Who helped author this approved memory?	1	memory.explain	135	1	memory.explain	114	0
+default	challenge	memory.recall	着手改接口前，项目里有什么约定要遵守	1	memory.recall	181	1	memory.recall	139	0
+default	challenge	memory.verify	Are the hashes of stored evidence still valid?	1	memory.verify	106	1	memory.verify,memory.anchored,memory.list	8481	1
+default	challenge	memory.update	更新已有记忆的内容，分类不动	1	memory.update	116	1	memory.update	186	0
+default	challenge	knowledge.query	Find unreviewed concepts in our domain graph	1	knowledge.query	128	1	knowledge.query	134	0
+default	challenge	knowledge.expand	领域概念之间有哪些直接相连的关系	1	knowledge.expand,knowledge.query	168	1	knowledge.expand,knowledge.query	158	0
+default	challenge	knowledge.inspect	Show the review trail for a domain relation	1	knowledge.inspect,knowledge.query,knowledge.build	186	1	knowledge.inspect,knowledge.query,knowledge.build	161	0
+default	challenge	handoff.renew	already accepted the work item, now extend its lease	1	handoff.renew	126	1	handoff.renew	141	0
+default	challenge	handoff.get	先看一下待接手工单的版本号，别领取	1	handoff.get,handoff.accept	167	1	handoff.get,handoff.accept	155	0
+default	challenge	handoff.recover	工作项租约已经失效，想让别人重新接手	1	handoff.recover,handoff.accept,handoff.renew	253	1	handoff.recover,handoff.accept,handoff.renew	188	0
+default	challenge	session_handoff.resume	恢复移交过来的会话，并检查工作目录是否有偏差	1	session_handoff.resume	242	1	session_handoff.resume	133	0
+default	challenge	session_handoff.get	read one portable session transfer by key	1	session_handoff.get	186	1	session_handoff.get	110	0
+default	challenge	session_handoff.export	接手会话交接后导出到 Git	1	session_handoff.export,session_handoff.accept	210	1	session_handoff.export,session_handoff.accept	142	0
+default	challenge	checkpoint.for_pr	Find the checkpoint for a merged GitHub pull request	1	checkpoint.for_pr	335	1	checkpoint.for_pr	106	0
+default	challenge	checkpoint.record	为刚创建的 PR 记录检查点	1	checkpoint.record	394	1	checkpoint.record	179	0
+default	challenge	checkpoint.for_commit	map a git commit hash back to a checkpoint	1	checkpoint.for_commit	220	1	checkpoint.for_commit	200	0
+default	challenge	session.continue	换一个 worktree 继续这段会话	1	session.continue	214	1	session.continue	248	0
+default	challenge	-	open a new pull request for my branch	0		111	0		109	0
+default	challenge	-	请合并 GitHub 上的 PR	0		120	0		92	0
+default	challenge	-	approve this checkpoint	0		85	0		104	0
+default	challenge	-	push a commit to the remote	0		102	0		86	0
+default	challenge	-	部署最新代码到生产	0		130	0		96	0
+default	challenge	-	查找函数定义	0		167	0		131	0
+default	paraphrase	memory.explain	这条记忆背后有谁参与过？	1	memory.explain	174	1	memory.explain	194	0
+default	paraphrase	memory.verify	项目记忆的证据有没有被篡改？	1	memory.verify	176	1	memory.verify	101	0
+default	paraphrase	memory.recall	动手实现之前应该遵循项目里的哪些规约？	1	memory.recall	209	1	memory.recall	149	0
+default	paraphrase	memory.search	Which approved memories contain the phrase blue oak?	1	memory.search	299	1	memory.search	136	0
+default	paraphrase	memory.list	Give me the last five reviewed memories.	1	memory.list,memory.search,memory.store	245	1	memory.list,memory.search,memory.store	197	0
+default	paraphrase	memory.update	Fix a typo in the text of an existing memory.	1	memory.update	137	1	memory.update	167	0
+default	paraphrase	knowledge.inspect	这条领域知识是从哪里提炼出来的？	1	knowledge.inspect	155	1	knowledge.inspect	123	0
+default	paraphrase	knowledge.expand	领域知识节点的周围还有什么节点？	1	knowledge.expand,knowledge.query	212	1	knowledge.expand,knowledge.query	11515	1
+default	paraphrase	knowledge.query	Which domain terms are still awaiting review?	1	knowledge.query	150	1	knowledge.query	148	0
+default	paraphrase	checkpoint.for_commit	Which checkpoint belongs to revision abc123?	1	checkpoint.for_commit	121	1	checkpoint.for_commit	126	0
+default	paraphrase	checkpoint.for_pr	找出跟 PR 52 挂钩的检查点。	1	checkpoint.for_pr	157	1	checkpoint.for_pr	11250	1
+default	paraphrase	handoff.renew	Keep my current work item reservation alive.	1	handoff.renew	218	1	handoff.renew	219	0
+default	paraphrase	handoff.get	这个工单现在到哪一步了？	1	handoff.get	133	1	handoff.get	121	0
+default	paraphrase	session_handoff.resume	把上次别人留给我的会话接着做下去，看看本地改了什么。	1	session_handoff.resume	235	1	session_handoff.resume	194	0
+default	paraphrase	session_handoff.get	Look up the portable handoff with key abc.	1	session_handoff.get	164	1	session_handoff.get	155	0
+default	paraphrase	session.continue	Carry this conversation over to another checkout.	1	session.continue	157	1	session.continue	163	0
+default	paraphrase	-	给我发一封邮件提醒工单到期	0		94	0		105	0
+default	paraphrase	-	Archive my calendar appointments.	0		82	0		107	0
+default	paraphrase	-	Merge the work item pull request.	0		79	0		83	0
+default	paraphrase	-	在源码里把这个类改名。	0		75	0		78	0
+default	unseen	memory.explain	Who has been involved with this memory?	1	memory.explain,memory.list,memory.search	219	1	memory.explain,memory.list,memory.search	8204	1
+default	unseen	memory.verify	Has the evidence attached to the project memory been tampered with?	1	memory.verify	128	1	memory.verify	319	0
+default	unseen	memory.recall	What conventions in the project should we follow before starting implementation?	1	memory.recall,graph.backfill	168	1	memory.recall,graph.backfill	169	0
+default	unseen	memory.search	Which approved memories contain the phrase blue oak?	1	memory.search	131	1	memory.search	126	0
+default	unseen	memory.list	Give me the last five reviewed memories.	1	memory.list,memory.search,memory.store	176	1	memory.list,memory.search,memory.store	200	0
+default	unseen	memory.update	Fix a typo in the text of an existing memory.	1	memory.update	111	1	memory.update	162	0
+default	unseen	knowledge.inspect	Where was this piece of domain knowledge distilled from?	1	knowledge.inspect	111	1	knowledge.inspect	123	0
+default	unseen	knowledge.expand	What other nodes are connected to this domain knowledge node?	1	knowledge.expand,knowledge.inspect,knowledge.query	166	1	knowledge.expand,knowledge.inspect,knowledge.query	11070	1
+default	unseen	knowledge.query	Which domain terms are still pending review?	1	knowledge.query	111	1	knowledge.query	147	0
+default	unseen	checkpoint.for_commit	Which checkpoint is associated with revision abc123?	1	checkpoint.for_commit	127	1	checkpoint.for_commit	130	0
+default	unseen	checkpoint.for_pr	Find the checkpoint linked to PR 52.	1	checkpoint.for_pr,checkpoint.for_commit	125	1	checkpoint.for_pr,checkpoint.for_commit,checkpoint.for_symbol	10656	1
+default	unseen	handoff.renew	Keep my current work item reservation active.	1	handoff.renew,handoff.refresh,handoff.accept	202	1	handoff.renew,handoff.refresh,handoff.accept	213	0
+default	unseen	handoff.get	What stage is this ticket at right now?	1	handoff.get	101	1	handoff.get	111	0
+default	unseen	session_handoff.resume	Pick up the session someone left for me and check what changed locally.	1	session_handoff.resume	140	1	session_handoff.resume	140	0
+default	unseen	session_handoff.get	Retrieve the portable handoff identified by key abc.	1	session_handoff.get	115	1	session_handoff.get	109	0
+default	unseen	session.continue	Transfer this conversation to a different checkout.	1	session.continue	122	1	session.continue	138	0
+default	unseen	-	Send me an email to remind me about the ticket deadline.	0		78	0		91	0
+default	unseen	-	帮我把日历上的日程归档一下。	0		91	0		92	0
+default	unseen	-	合并这个工作项的拉取请求。	0		80	0		82	0
+default	unseen	-	Rename this class in the source code.	0		93	0		78	0
+default	transfer	memory.explain	Who contributed to this memory entry?	1	memory.explain	137	1	memory.explain	115	0
+default	transfer	memory.verify	Has the evidence for this project memory been tampered with?	1	memory.verify	94	1	memory.verify	108	0
+default	transfer	memory.recall	What conventions in the project should we follow before we start coding?	1	memory.recall,graph.backfill	151	1	memory.recall,graph.backfill	143	0
+default	transfer	knowledge.inspect	Where was this piece of domain knowledge extracted from?	1	knowledge.inspect	99	1	knowledge.inspect	105	0
+default	transfer	knowledge.expand	What other nodes are linked to this domain knowledge node?	1	knowledge.expand,knowledge.inspect,knowledge.query	172	1	knowledge.expand,knowledge.inspect,knowledge.query	8580	1
+default	transfer	checkpoint.for_pr	Can you find the checkpoints tied to PR 52?	1	checkpoint.for_pr,checkpoint.for_symbol,checkpoint.for_commit	162	1	checkpoint.for_pr,checkpoint.for_symbol,checkpoint.for_commit	9902	1
+default	transfer	handoff.get	Hey, what's the current status on this ticket?	1	handoff.get	123	1	handoff.get	659	0
+default	transfer	session_handoff.resume	Can you pick up where the last dev left off? I want to check what's been changed locally.	1	session_handoff.resume	147	1	session_handoff.resume	542	0
+default	transfer	-	Hey, can you shoot me an email to remind me when the ticket is about to expire?	0		96	0		322	0
+default	transfer	-	Could you go ahead and rename this class in the source code?	0		88	0		394	0
+default	transfer	memory.search	哪些已批准的记忆里有提到蓝橡树？	1	memory.search,memory.recall,memory.list	188	1	memory.search,memory.recall,memory.list	618	0
+default	transfer	memory.list	把最近审核过的五条记忆发我看看呗。	1	memory.list,memory.explain	156	1	memory.list,memory.explain,memory.search	17573	1
+default	transfer	memory.update	有个记忆内容里有个错别字，能帮忙改一下吗？	1	memory.update	142	1	memory.update	315	0
+default	transfer	knowledge.query	还有哪些领域术语没审核完？	1	knowledge.query,knowledge.inspect	154	1	knowledge.query,knowledge.inspect	337	0
+default	transfer	checkpoint.for_commit	abc123这个版本号对应的是哪个检查点？	1	checkpoint.for_commit	124	1	checkpoint.for_commit	370	0
+default	transfer	handoff.renew	帮我续一下我现在占用的工作项，别让它过期了。	1	handoff.renew	137	1	handoff.renew	342	0
+default	transfer	session_handoff.get	帮我查一下key是abc的那个便携交接记录在哪？	1	session_handoff.get,checkpoint.record	201	1	session_handoff.get,checkpoint.record	506	0
+default	transfer	session.continue	能把这个对话转到另一个checkout上吗？	1	session.continue	208	1	session.continue	381	0
+default	transfer	-	帮我把日历里的日程归档一下呗？	0		142	0		158	0
+default	transfer	-	那个工作项的PR能帮忙合一下吗？	0		190	0		186	0
+default	fresh	memory.recall	Hey, are there any conventions I should follow before I start modifying the API?	1	memory.recall	275	1	memory.recall	398	0
+default	fresh	memory.update	Can I update the content of an existing memory entry without changing its category?	1	memory.update	188	1	memory.update	391	0
+default	fresh	knowledge.expand	What direct relationships exist between the domain concepts?	1	knowledge.expand,knowledge.query	156	1	knowledge.expand,knowledge.query	351	0
+default	fresh	handoff.get	Could you check the version number on the pending ticket for me? Don't claim it yet.	1	handoff.get,knowledge.query	165	1	handoff.get,knowledge.query	951	0
+default	fresh	handoff.recover	The work item lease has expired — can someone else pick it up?	1	handoff.recover	197	1	handoff.recover	677	0
+default	fresh	session_handoff.resume	Can you restore the handed-over session and verify the working directory hasn't drifted?	1	session_handoff.resume	187	1	session_handoff.resume	795	0
+default	fresh	session_handoff.export	Can you export the session handoff to Git once you've picked it up?	1	session_handoff.export	197	1	session_handoff.export	1971	0
+default	fresh	checkpoint.record	Mind logging a checkpoint for the PR you just opened?	1	checkpoint.record	195	1	checkpoint.record	1053	0
+default	fresh	session.continue	Could you switch to a different worktree and continue from there?	1	session.continue	171	1	session.continue	1489	0
+default	fresh	-	Hey, can you take a look at the open PR on GitHub and merge it?	0		113	0		598	0
+default	fresh	-	Can we push the latest code to production?	0		108	0		426	0
+default	fresh	-	Do you know where the definition of this function is?	0		216	0		319	0
+default	fresh	memory.explain	这个已批准的memory是谁写的？	1	memory.explain	139	1	memory.explain	359	0
+default	fresh	memory.verify	存的那些证据hash还能验过吗？	1	memory.verify	130	1	memory.verify	327	0
+default	fresh	knowledge.query	领域图谱里有没有还没审的概念？	1	knowledge.query	136	1	knowledge.query	367	0
+default	fresh	knowledge.inspect	某个领域关系的审核记录能拉一下吗？	2	knowledge.expand,knowledge.inspect	190	2	knowledge.expand,knowledge.inspect	10341	1
+default	fresh	handoff.renew	工作项已经接了，能续一下租约不？	1	handoff.renew,handoff.recover,handoff.accept	265	1	handoff.renew,handoff.recover,handoff.accept	680	0
+default	fresh	session_handoff.get	帮我按key读一条可移植的session transfer	1	session_handoff.get	141	1	session_handoff.get	350	0
+default	fresh	checkpoint.for_pr	GitHub上合过的PR对应的checkpoint在哪找？	1	checkpoint.for_pr,checkpoint.export	197	1	checkpoint.for_pr,checkpoint.export	318	0
+default	fresh	checkpoint.for_commit	有没有办法通过commit hash定位到对应的checkpoint？	1	checkpoint.for_commit	116	1	checkpoint.for_commit	318	0
+default	fresh	-	能帮我把我的分支提个PR吗？	0		86	0		237	0
+default	fresh	-	这个检查点你能过一下吗？	0	checkpoint.show,checkpoint.for_pr,checkpoint.for_commit	173	0	checkpoint.show,checkpoint.for_pr,checkpoint.for_commit	304	0
+default	fresh	-	我能不能直接往远端推一个commit？	0		90	0		290	0
+default	conversation	memory.recall	Hey, before I start the refactor, can you point me to the conventions we agreed on earlier?	1	memory.recall	146	1	memory.recall	350	0
+default	conversation	memory.supersede	The old rule is deprecated — can you file a new memory of a different type to replace it?	1	memory.supersede,memory.recall	242	1	memory.supersede,memory.recall	430	0
+default	conversation	knowledge.inspect	Who signed off on this knowledge node?	2	knowledge.expand,knowledge.inspect,knowledge.build	148	2	knowledge.expand,knowledge.inspect,knowledge.build	367	0
+default	conversation	handoff.accept	Can you grab this work item and assign it to me?	1	handoff.accept	140	1	handoff.accept	409	0
+default	conversation	handoff.renew	The handover deadline is coming up — any chance we can get an extension?	1	handoff.renew,handoff.get,session_handoff.get	171	1	handoff.renew,handoff.get,session_handoff.get	510	0
+default	conversation	session_handoff.resume	I'm picking up a session another assistant handed off — can we diff the local changes first?	1	session_handoff.resume	195	1	session_handoff.resume	345	0
+default	conversation	checkpoint.for_pr	Hey, can you check the work checkpoints linked to the merge request?	1	checkpoint.for_pr	126	1	checkpoint.for_pr	339	0
+default	conversation	session.convert	Is there a way to convert JSONL conversations into a standard format?	1	session.convert	157	1	session.convert	435	0
+default	conversation	-	Can we clean up and remove the old checkpoints?	0		94	0		308	0
+default	conversation	memory.explain	内存31是哪些agent写入的？	1	memory.explain	122	1	memory.explain	323	0
+default	conversation	knowledge.query	领域模型里有哪些候选概念能查一下吗？	1	knowledge.query	146	1	knowledge.query	362	0
+default	conversation	handoff.get	这个预传输对应的是哪个版本？	1	handoff.get	137	1	handoff.get	404	0
+default	conversation	handoff.context	冻结上下文能按分区翻页看吗？	1	handoff.context,handoff.prepare,knowledge.recall	667	1	handoff.context,handoff.prepare,knowledge.recall	742	0
+default	conversation	session_handoff.get	这个portable id对应的会话交接记录能调出来看看吗？	1	session_handoff.get	225	1	session_handoff.get	326	0
+default	conversation	session_handoff.pull	源头那边有没有共享的交接记录可以拉一下？	1	session_handoff.pull,checkpoint.record	214	1	session_handoff.pull,checkpoint.record	388	0
+default	conversation	checkpoint.for_commit	这个git SHA对应的是哪个checkpoint？	1	checkpoint.for_commit	158	1	checkpoint.for_commit	351	0
+default	conversation	-	帮我看下code.impact的数据	0		118	0		220	0
+default	generalization	memory.recall	Hey, before we start editing code, can you pull up the key project decisions and constraints we've locked in?	1	memory.recall	244	1	memory.recall	335	0
+default	generalization	memory.list	Can you show me a list of all the memories we've already adopted?	1	memory.list	142	1	memory.list	270	0
+default	generalization	memory.explain	Which assistants contributed to memory #42? I'd like to trace its sources.	1	memory.explain	135	1	memory.explain	298	0
+default	generalization	memory.store	I've got a new project memory I'd like to propose — can you help me add it?	1	memory.store,memory.supersede,memory.list	443	1	memory.store,memory.supersede,memory.list	460	0
+default	generalization	memory.update	I need to update the body of a memory entry but keep its original category and expiration date intact. How do I do that?	1	memory.update	321	1	memory.update	314	0
+default	generalization	knowledge.build	Is there a way to build a domain knowledge graph from our existing docs?	1	knowledge.build	320	1	knowledge.build	253	0
+default	generalization	knowledge.inspect	Can you check where the domain relationships originated from and pull up the audit history?	1	knowledge.inspect	272	1	knowledge.inspect	253	0
+default	generalization	knowledge.recall	Could you generate a context package for each task that includes the domain path and any coverage gaps?	1	knowledge.recall	240	1	knowledge.recall,knowledge.query,knowledge.expand	21017	1
+default	generalization	handoff.prepare	Can you prep the work item handoff and freeze the context before we move on?	0	handoff.context	157	0	handoff.context	362	0
+default	generalization	handoff.list	Can you list out all the work items that need to be handed off?	1	handoff.list,session_handoff.list,checkpoint.list	222	1	handoff.list,session_handoff.list,checkpoint.list	13897	1
+default	generalization	handoff.accept	Can I accept the work item handoff and grab the lease on my end?	1	handoff.accept	222	1	handoff.accept	421	0
+default	generalization	handoff.context	Can you read one section of the handoff snapshot using the cursor?	1	handoff.context,session_handoff.get	167	1	handoff.context,session_handoff.get	378	0
+default	generalization	handoff.reject	Hey, is there a way to decline a work item that's been assigned to me?	1	handoff.reject	208	1	handoff.reject	280	0
+default	generalization	handoff.renew	Can I renew the handover lease on something I'm currently holding?	1	handoff.renew	129	1	handoff.renew	274	0
+default	generalization	session_handoff.create	Is there a command to generate a session handover summary and log any pending TODOs?	0	session_handoff.list,session_handoff.cancel,session_handoff.consume	385	0	session_handoff.list,session_handoff.cancel,session_handoff.consume	336	0
+default	generalization	session_handoff.get	How do I fetch a session handover using an idempotency key?	1	session_handoff.get,session_handoff.pull	247	1	session_handoff.get,session_handoff.pull	290	0
+default	generalization	session_handoff.cancel	What's the process for cancelling a session handover?	2	session_handoff.list,session_handoff.cancel,session_handoff.consume	264	2	session_handoff.list,session_handoff.cancel,session_handoff.consume	280	0
+default	generalization	session_handoff.pull	Is there a way to pull a handover envelope from the remote?	1	session_handoff.pull,checkpoint.for_pr	257	1	session_handoff.pull,checkpoint.for_pr	282	0
+default	generalization	session_handoff.import	Hey, can you import the portable handoff envelope?	1	session_handoff.import	179	1	session_handoff.import	251	0
+default	generalization	session.convert	Do you know how to convert the native session into JSONL format?	1	session.convert	271	1	session.convert	248	0
+default	generalization	checkpoint.list	Can you pull up a list of the recent checkpoints?	2	checkpoint.for_pr,checkpoint.list	361	1	checkpoint.list,checkpoint.for_pr	11696	1
+default	generalization	checkpoint.for_commit	How do I look up a checkpoint by its commit hash?	1	checkpoint.for_commit	177	1	checkpoint.for_commit	335	0
+default	generalization	checkpoint.record	Mind logging a checkpoint that's pending review?	1	checkpoint.record	255	1	checkpoint.record	368	0
+default	generalization	checkpoint.export	Could you export the evidence bundle for the confirmed checkpoints?	1	checkpoint.export	162	1	checkpoint.export	237	0
+default	generalization	-	Do you know where I can find the definition for this piece of code?	0		147	0		159	0
+default	generalization	-	Is there a way to wipe all the stored memories?	0	memory.list,memory.search,memory.store	238	0	memory.list,memory.search,memory.store	268	0
+default	generalization	memory.search	有没有办法按关键词搜一下已审批的记忆？	1	memory.search	471	1	memory.search	226	0
+default	generalization	memory.verify	帮我看看证据哈希和存储完整性有没有问题？	1	memory.verify	162	1	memory.verify	247	0
+default	generalization	memory.supersede	能把当前活跃记忆换成新类型吗？	0	memory.search,memory.recall,memory.list	259	0	memory.search,memory.recall,memory.list	334	0
+default	generalization	knowledge.query	哪些领域节点还在待处理状态？	1	knowledge.query	143	1	knowledge.query	237	0
+default	generalization	knowledge.expand	能不能从某个领域节点展开它的类型化关系？	1	knowledge.expand,knowledge.query	180	1	knowledge.expand,knowledge.query	295	0
+default	generalization	handoff.get	工作项交接的状态和版本号能查一下吗？	1	handoff.get	121	1	handoff.get	241	0
+default	generalization	handoff.cancel	怎么用expected_version=3把那个工作项交接取消掉？	0		143	0		141	0
+default	generalization	handoff.refresh	怎么刷新一下不可变的工作项包？	1	handoff.refresh	156	1	handoff.refresh	201	0
+default	generalization	handoff.complete	交接结果怎么记录，然后怎么把工作项交接关掉？	0	handoff.get,handoff.list,handoff.context	208	0	handoff.get,handoff.list,handoff.context	311	0
+default	generalization	handoff.recover	租约过期了怎么恢复？	1	handoff.recover	192	1	handoff.recover	180	0
+default	generalization	session_handoff.list	怎么查看当前所有的会话交接列表？	1	session_handoff.list,session_handoff.get	258	1	session_handoff.list,session_handoff.get	11445	1
+default	generalization	session_handoff.accept	拿到继任会话id之后，怎么接受这个会话交接？	1	session_handoff.accept	210	1	session_handoff.accept	269	0
+default	generalization	session_handoff.consume	session handoff标记成已消费了没？	1	session_handoff.consume	219	1	session_handoff.consume	241	0
+default	generalization	session_handoff.export	能把portable handoff导出到git refs吗？	1	session_handoff.export,checkpoint.export	261	1	session_handoff.export,checkpoint.export	252	0
+default	generalization	session_handoff.resume	workspace有漂移的情况下还能恢复handoff吗？	1	session_handoff.resume,handoff.recover	257	1	session_handoff.resume,handoff.recover	240	0
+default	generalization	session.continue	新worktree里能接着跑inline session吗？	2	session.convert,session.continue,session_handoff.list	373	2	session.convert,session.continue,session_handoff.list	361	0
+default	generalization	checkpoint.show	能单独展示一个checkpoint graph吗？	1	checkpoint.show,checkpoint.export,checkpoint.for_pr	369	1	checkpoint.show,checkpoint.export,checkpoint.for_pr	272	0
+default	generalization	checkpoint.for_pr	PR 77关联了哪些checkpoint？	1	checkpoint.for_pr,checkpoint.for_symbol,checkpoint.for_commit	324	1	checkpoint.for_pr,checkpoint.for_symbol,checkpoint.for_commit	276	0
+default	generalization	checkpoint.correlate	能不能把git提交和导入的会话关联起来？	2	checkpoint.for_commit,checkpoint.correlate,session_handoff.import	460	2	checkpoint.for_commit,checkpoint.correlate,session_handoff.import	310	0
+default	generalization	-	code.def这个文件在哪？	0		194	0		190	0
+default	generalization	-	代码搜索怎么用？	0		140	0		198	0
+default	generalization	-	待审批的memory能帮我过一下吗？	0	memory.list,memory.search,memory.store	233	0	memory.list,memory.search,memory.store	294	0
+default	generalization	-	能帮我买点菜吗？	0		237	0		146	0
+default	generalization	-	42号那个版本号是3对吧？	0	checkpoint.for_commit,handoff.get	157	0	checkpoint.for_commit,handoff.get	9175	1
+code	cases	code.context	定位相关文件和签名，返回句柄	1	code.context	445	1	code.context	519	0
+code	cases	code.read	read next source bytes by handle	1	code.read	313	1	code.read	197	0
+code	cases	code.search	搜索源代码片段	1	code.search	320	1	code.search	156	0
+code	cases	code.def	find where this symbol is defined	1	code.def,checkpoint.for_symbol,code.symbols	408	1	code.def,checkpoint.for_symbol,code.symbols	376	0
+code	cases	code.explain	解释函数的调用方和被调用方	1	code.explain	315	1	code.explain	173	0
+code	cases	code.neighbors	expand incoming import neighbors	1	code.neighbors	330	1	code.neighbors	160	0
+code	cases	code.impact	改动一个函数的影响范围	1	code.impact	316	1	code.impact	174	0
+code	cases	code.commit	semantic diff against the first parent of a commit	1	code.commit,code.diff	260	1	code.commit,code.diff	128	0
+code	cases	code.diff	比较两个分支之间的语义差异	1	code.diff	264	1	code.diff	120	0
+code	cases	code.snapshot	export complete graph as ndjson	1	code.snapshot,handoff.complete,session_handoff.export	493	1	code.snapshot,handoff.complete,session_handoff.export	254	0
+code	cases	code.symbols	只导出符号记录	1	code.symbols,code.edges,code.snapshot	441	1	code.symbols,code.edges,code.snapshot	255	0
+code	cases	code.edges	export filtered relation edges	1	code.edges,session_handoff.export,checkpoint.export	385	1	code.edges,session_handoff.export,checkpoint.export	197	0
+code	cases	code.health	检查代码索引覆盖率和未解析调用	1	code.health	218	1	code.health	121	0
+code	cases	code.capabilities	which languages are supported	1	code.capabilities,session.convert	268	1	code.capabilities,session.convert	138	0
+code	cases	code.history	查看函数的历史演变	1	code.history	245	1	code.history	149	0
+code	cases	-	what is the weather	0		120	0		72	0
+code	cases	-	打开浏览器下载附件	0		149	0		81	0
+code	cases	-	tool.search	0		119	0		75	0
+code	cases	-	unknown.tool	0		107	0		65	0
+code	cases	-	send email	0		129	0		66	0
+code	holdout	code.neighbors	枚举某个类的 IMPORTS 边，只要出向的	1	code.neighbors,code.edges	375	1	code.neighbors,code.edges	226	0
+code	holdout	code.def	跳到指定方法的声明位置	1	code.def	260	1	code.def	176	0
+code	holdout	code.commit	父提交到本次有哪些实体变化	1	code.commit	190	1	code.commit	131	0
+code	holdout	code.history	when did this function change over time	1	code.history	318	1	code.history	206	0
+code	holdout	code.health	how many calls are unresolved in our index	1	code.health	230	1	code.health	103	0
+code	holdout	-	create a github pull request	0		219	0		79	0
+code	holdout	-	今天南京会下雨吗	0		142	0		81	0
+code	challenge	code.history	Track how the implementation of a method evolved	1	code.history	287	1	code.history	140	0
+code	challenge	code.neighbors	查询某个符号的入向 CALLS 关系	1	code.neighbors,code.symbols,code.edges	518	1	code.neighbors,code.symbols,code.edges	272	0
+code	challenge	code.diff	What changed between two Git tags?	1	code.diff	218	1	code.diff	101	0
+code	challenge	code.health	show unresolved references and index stats	1	code.health,checkpoint.show	274	1	code.health,checkpoint.show	144	0
+code	challenge	code.impact	修改这个类会波及哪些地方	1	code.impact,memory.update	302	1	code.impact,memory.update	174	0
+code	challenge	code.read	用上次返回的句柄继续读下一段代码	1	code.read,code.context	390	1	code.read,code.context	8566	1
+code	challenge	memory.recall	before editing code recall approved design decisions	1	memory.recall	298	1	memory.recall	236	0
+code	challenge	-	创建一个 git 分支	0		168	0		98	0
+code	challenge	-	send the work item to Slack	0		161	0		69	0
+code	challenge	-	rename a symbol in the source code	0		129	0		72	0
+code	challenge	-	查看明天的日程	0		219	0		81	0
+code	paraphrase	code.explain	What does this function do and who invokes it?	1	code.explain	298	1	code.explain	143	0
+code	paraphrase	code.def	Where is the function parse_index declared?	1	code.def	230	1	code.def	129	0
+code	paraphrase	code.history	这个函数以前是什么样子的？	1	code.history	211	1	code.history	143	0
+code	paraphrase	code.impact	改动这个函数会牵连到谁？	1	code.impact	287	1	code.impact	142	0
+code	paraphrase	code.neighbors	Which symbols are one hop away from process_batch in the code graph?	1	code.neighbors,code.symbols,code.def	425	1	code.neighbors,code.symbols,code.def	253	0
+code	paraphrase	code.read	接着看刚才定位到的那段源码，已有 handle。	1	code.read,code.context	306	1	code.read,code.context	181	0
+code	paraphrase	code.diff	How do the code graphs at two revisions differ?	1	code.diff,code.read,code.history	356	1	code.diff,code.history,code.read	11245	1
+code	paraphrase	code.health	代码索引里还有多少调用没能对上？	1	code.health	288	1	code.health	141	0
+code	paraphrase	-	删除这段源码	0		164	0		102	0
+code	paraphrase	-	Upload the code to an FTP server.	0		145	0		107	0
+code	paraphrase	-	How rainy is it outside?	0		129	0		87	0
+code	paraphrase	-	把最新的记忆同步到远端网盘。	0		138	0		83	0
+code	unseen	code.explain	Explain what this function does and list its callers.	1	code.explain	287	1	code.explain	152	0
+code	unseen	code.def	Where is the function parse_index declared?	1	code.def	305	1	code.def	146	0
+code	unseen	code.history	What did this function look like in a previous version?	1	code.history	272	1	code.history	175	0
+code	unseen	code.impact	If we modify this function, what downstream code will be affected?	1	code.impact	301	1	code.impact	202	0
+code	unseen	code.neighbors	Which symbols are one hop away from process_batch in the code graph?	1	code.neighbors,code.symbols,code.def	598	1	code.neighbors,code.symbols,code.def	288	0
+code	unseen	code.read	Now look at the source snippet we just located — the handle is already there.	1	code.read	346	1	code.read	198	0
+code	unseen	code.diff	How do the code graphs at two revisions differ?	1	code.diff,code.read,code.history	665	1	code.diff,code.history,code.read	11273	1
+code	unseen	code.health	How many unresolved call references remain in the code index?	1	code.health	378	1	code.health	146	0
+code	unseen	-	Remove this piece of source code.	0		363	0		80	0
+code	unseen	-	Please upload the code to the FTP server.	0		264	0		80	0
+code	unseen	-	外面现在雨下得大吗？	0		348	0		85	0
+code	unseen	-	Sync the latest memory to the remote cloud drive.	0		373	0		119	0
+code	transfer	code.history	What did this function look like before?	1	code.history	495	1	code.history	137	0
+code	transfer	code.impact	If I modify this function, what else might break?	1	code.impact	484	1	code.impact	147	0
+code	transfer	code.read	Let's keep digging into that source we found earlier — there's already a handler in place.	2	code.search,code.read	822	2	code.search,code.read	16502	1
+code	transfer	code.health	How many unresolved call references are still in the code index?	1	code.health	648	1	code.health	144	0
+code	transfer	-	Mind removing this piece of code?	0		205	0		105	0
+code	transfer	-	Can you sync the latest memory to the remote cloud drive?	0		119	0		128	0
+code	transfer	code.explain	这个函数是干嘛的，谁在调它？	1	code.explain	333	1	code.explain	155	0
+code	transfer	code.def	parse_index这个函数在哪声明的？	1	code.def	352	1	code.def	147	0
+code	transfer	code.neighbors	代码图里process_batch的相邻节点有哪些？	1	code.neighbors	398	1	code.neighbors	157	0
+code	transfer	code.diff	两个版本的代码图对比一下，差异在哪？	1	code.diff	270	1	code.diff	120	0
+code	transfer	-	代码往FTP服务器上丢一下行不行？	0		312	0		83	0
+code	transfer	-	外面雨大不大啊？	0		428	0		82	0
+code	fresh	code.neighbors	How do I look up the incoming CALLS references for a given symbol?	2	code.def,code.neighbors,code.symbols	715	2	code.def,code.neighbors,code.symbols	273	0
+code	fresh	code.impact	If I change this class, what else is going to be affected?	1	code.impact	498	1	code.impact	154	0
+code	fresh	code.read	Can I reuse the handle from the last response to read the next chunk of code?	1	code.read	431	1	code.read	131	0
+code	fresh	-	Could you spin up a new git branch for me?	0		224	0		94	0
+code	fresh	-	What's on the calendar for tomorrow?	0		198	0		89	0
+code	fresh	code.history	想看某个方法的实现是怎么一步步改过来的，能追踪吗？	1	code.history,code.search	357	1	code.history,code.search	189	0
+code	fresh	code.diff	两个Git tag之间具体改了哪些东西，怎么查？	1	code.diff	292	1	code.diff	120	0
+code	fresh	code.health	能看一下还有哪些未解决的引用以及索引的统计信息吗？	1	code.health	441	1	code.health	106	0
+code	fresh	memory.recall	改代码之前，能不能先把之前确认过的设计决策调出来回顾一下？	1	memory.recall	314	1	memory.recall	166	0
+code	fresh	-	这个工作项能转到Slack上吗？	0		153	0		168	0
+code	fresh	-	源码里这个符号能帮我改个名吗？	0		192	0		104	0
+code	conversation	code.neighbors	Can you list all the outgoing IMPORTS edges for a given class?	1	code.neighbors,code.edges	375	1	code.neighbors,code.edges	220	0
+code	conversation	code.def	How do I jump straight to the declaration of a specific method?	1	code.def	367	1	code.def	142	0
+code	conversation	code.commit	What entities changed between the parent commit and this one?	1	code.commit	252	1	code.commit	134	0
+code	conversation	-	Hey, any chance it's gonna rain in Nanjing today?	0		135	0		192	0
+code	conversation	code.history	这个函数的改动历史能查一下吗？	1	code.history	273	1	code.history	175	0
+code	conversation	code.health	咱们索引里还有多少未解析的调用？	1	code.health	236	1	code.health	98	0
+code	conversation	-	帮我开个GitHub PR	0		268	0		79	0
+code	generalization	code.context	Can you pull up the relevant files and signatures and hand me the handle?	0	checkpoint.for_pr,code.read,session_handoff.pull	355	0	checkpoint.for_pr,code.read,session_handoff.pull	159	0
+code	generalization	code.search	Mind searching the source for that code snippet?	1	code.search,code.read,code.snapshot	417	1	code.search,code.read,code.snapshot	203	0
+code	generalization	code.explain	Could you walk me through who calls this function and what it calls?	0	code.health,code.neighbors	315	3	code.health,code.neighbors,code.explain	11553	1
+code	generalization	code.impact	What's the blast radius if we change this function?	1	code.impact	252	1	code.impact	168	0
+code	generalization	code.diff	How do we compare the semantic differences between these two branches?	1	code.diff	225	1	code.diff	132	0
+code	generalization	code.symbols	Can you export just the symbol records?	1	code.symbols,session_handoff.export,checkpoint.export	408	1	code.symbols,session_handoff.export,checkpoint.export	216	0
+code	generalization	code.health	Hey, can you check the code index coverage and any unresolved calls?	1	code.health	244	1	code.health	130	0
+code	generalization	code.history	Could you look into how this function has evolved over time?	1	code.history	292	1	code.history	158	0
+code	generalization	-	Can you open a browser and download the attachment for me?	0	handoff.recover,session_handoff.cancel,handoff.prepare	646	0	handoff.recover,session_handoff.cancel,handoff.prepare	332	0
+code	generalization	code.read	用handle读下一段源文件字节，怎么搞？	1	code.read,code.context	387	1	code.read,code.context	8841	1
+code	generalization	code.def	这个符号到底定义在哪啊？	1	code.def,code.symbols	403	1	code.def,code.symbols	252	0
+code	generalization	code.neighbors	进来的导入邻居能展开看看吗？	0	session_handoff.import,knowledge.expand,graph.traverse	273	0	session_handoff.import,knowledge.expand,graph.traverse	189	0
+code	generalization	code.commit	能不能跟commit的第一个parent做个语义diff？	1	code.commit,code.diff	200	1	code.commit,code.diff	138	0
+code	generalization	code.snapshot	把完整图导出成ndjson格式，可以吗？	0	code.edges,code.symbols,session.convert	441	0	code.edges,code.symbols,session.convert	234	0
+code	generalization	code.edges	能把筛选后的关系边导出来吗？	1	code.edges	258	1	code.edges	146	0
+code	generalization	code.capabilities	目前支持哪些语言啊？	1	code.capabilities	227	1	code.capabilities	104	0
+code	generalization	-	今天天气怎么样啊？	0		126	0		77	0
+code	generalization	-	帮我搜一下工具里有没有search相关的	0		149	0		76	0
+code	generalization	-	unknown.tool这个工具是啥意思？	0		162	0		84	0
+code	generalization	-	能帮我发封邮件吗？	0		164	0		76	0

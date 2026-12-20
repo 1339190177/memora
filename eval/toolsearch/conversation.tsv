@@ -1,0 +1,25 @@
+mode	target	query
+default	memory.recall	Hey, before I start the refactor, can you point me to the conventions we agreed on earlier?
+default	memory.supersede	The old rule is deprecated — can you file a new memory of a different type to replace it?
+default	knowledge.inspect	Who signed off on this knowledge node?
+default	handoff.accept	Can you grab this work item and assign it to me?
+default	handoff.renew	The handover deadline is coming up — any chance we can get an extension?
+default	session_handoff.resume	I'm picking up a session another assistant handed off — can we diff the local changes first?
+default	checkpoint.for_pr	Hey, can you check the work checkpoints linked to the merge request?
+default	session.convert	Is there a way to convert JSONL conversations into a standard format?
+code	code.neighbors	Can you list all the outgoing IMPORTS edges for a given class?
+code	code.def	How do I jump straight to the declaration of a specific method?
+code	code.commit	What entities changed between the parent commit and this one?
+default	-	Can we clean up and remove the old checkpoints?
+code	-	Hey, any chance it's gonna rain in Nanjing today?
+default	memory.explain	内存31是哪些agent写入的？
+default	knowledge.query	领域模型里有哪些候选概念能查一下吗？
+default	handoff.get	这个预传输对应的是哪个版本？
+default	handoff.context	冻结上下文能按分区翻页看吗？
+default	session_handoff.get	这个portable id对应的会话交接记录能调出来看看吗？
+default	session_handoff.pull	源头那边有没有共享的交接记录可以拉一下？
+default	checkpoint.for_commit	这个git SHA对应的是哪个checkpoint？
+code	code.history	这个函数的改动历史能查一下吗？
+code	code.health	咱们索引里还有多少未解析的调用？
+default	-	帮我看下code.impact的数据
+code	-	帮我开个GitHub PR

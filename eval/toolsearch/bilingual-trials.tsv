@@ -1,0 +1,17 @@
+static	pins	task	target	expected	steps	bytes	count	visible	name_ok	args_ok	ok
+False	[]	请按关键词 oak 搜索已审核的项目记忆。	memory.search	"{""query"": ""oak""}"	"[{""name"": ""memory.search"", ""arguments"": ""{\""query\"": \""oak\""}""}]"	2195	4	True	True	True	True
+True	[]	请按关键词 oak 搜索已审核的项目记忆。	memory.search	"{""query"": ""oak""}"	"[{""name"": ""memory.search"", ""arguments"": ""{\""query\"": \""oak\""}""}]"	2195	4	True	True	True	True
+False	[]	Find source excerpts for cache_entry.	code.search	"{""query"": ""cache_entry""}"	"[{""name"": ""code.search"", ""arguments"": ""{\""query\"": \""cache_entry\"", \""limit\"": 10}""}]"	2324	4	True	True	True	True
+True	[]	Find source excerpts for cache_entry.	code.search	"{""query"": ""cache_entry""}"	"[{""name"": ""code.search"", ""arguments"": ""{\""query\"": \""cache_entry\"", \""limit\"": 10}""}]"	2324	4	True	True	True	True
+False	[]	Show the blast radius for symbol parse_index.	code.impact	"{""symbol"": ""parse_index""}"	"[{""name"": ""code.impact"", ""arguments"": ""{\""symbol\"": \""parse_index\""}""}]"	3418	6	True	True	True	True
+True	[]	Show the blast radius for symbol parse_index.	code.impact	"{""symbol"": ""parse_index""}"	"[{""name"": ""code.impact"", ""arguments"": ""{\""symbol\"": \""parse_index\""}""}]"	3418	6	True	True	True	True
+False	[]	列出最近的 3 条记忆。	memory.list	"{""limit"": 3}"	"[{""name"": ""memory.list"", ""arguments"": ""{\""limit\"": 3}""}]"	2427	5	True	True	True	True
+True	[]	列出最近的 3 条记忆。	memory.list	"{""limit"": 3}"	"[{""name"": ""memory.list"", ""arguments"": ""{\""limit\"": 3}""}]"	2427	5	True	True	True	True
+False	[]	Find the definition of process_batch.	code.def	"{""symbol"": ""process_batch""}"	"[{""name"": ""code.def"", ""arguments"": ""{\""symbol\"": \""process_batch\""}""}]"	3068	5	True	True	True	True
+True	[]	Find the definition of process_batch.	code.def	"{""symbol"": ""process_batch""}"	"[{""name"": ""code.def"", ""arguments"": ""{\""symbol\"": \""process_batch\""}""}]"	3068	5	True	True	True	True
+False	[]	解释函数 parse_index。	code.explain	"{""symbol"": ""parse_index""}"	"[{""name"": ""code.explain"", ""arguments"": ""{\""symbol\"": \""parse_index\""}""}]"	3069	5	True	True	True	True
+True	[]	解释函数 parse_index。	code.explain	"{""symbol"": ""parse_index""}"	"[{""name"": ""code.explain"", ""arguments"": ""{\""symbol\"": \""parse_index\""}""}]"	3069	5	True	True	True	True
+False	[]	List graph neighbors of cache_entry.	code.neighbors	"{""symbol"": ""cache_entry""}"	"[{""name"": ""code.neighbors"", ""arguments"": ""{\""symbol\"": \""cache_entry\"", \""relation\"": \""ALL\""}""}]"	4177	7	True	True	True	True
+True	[]	List graph neighbors of cache_entry.	code.neighbors	"{""symbol"": ""cache_entry""}"	"[{""name"": ""code.neighbors"", ""arguments"": ""{\""symbol\"": \""cache_entry\"", \""relation\"": \""ALL\""}""}]"	4177	7	True	True	True	True
+False	[]	查看 build_cache 的影响范围。	code.impact	"{""symbol"": ""build_cache""}"	"[{""name"": ""code.impact"", ""arguments"": ""{\""symbol\"": \""build_cache\""}""}]"	3418	6	True	True	True	True
+True	[]	查看 build_cache 的影响范围。	code.impact	"{""symbol"": ""build_cache""}"	"[{""name"": ""code.impact"", ""arguments"": ""{\""symbol\"": \""build_cache\""}""}]"	3418	6	True	True	True	True

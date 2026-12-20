@@ -62,6 +62,9 @@ def run(binary, root, server=None):
         initial = catalog()
         assert len(initial) == 5 and "memory.list" in initial
         assert "call" in initial["tool.search"]["properties"]
+        compact = json.loads(call("tool.search", query="memory.explain")["content"][0]["text"])
+        assert "参与" not in compact["tools"][0]["description"]
+        initial = catalog()
         assert not any("$schema" in schema for schema in initial.values())
         denied = call("tool.search", call="memory.list", arguments={})
         assert denied["isError"] and "discover" in denied["content"][0]["text"]
@@ -94,10 +97,11 @@ def run(binary, root, server=None):
     def adaptive(catalog, call, find):
         assert len(catalog()) == 4
         assert "code.search" not in str(call("code.def", symbol="abc"))
-        assert find("find")[0] == "checkpoint.for_commit"
-        assert find("find")[0] == "checkpoint.for_pr"
-        assert call("checkpoint.for_commit", commit=42)["isError"]
-        assert find("find")[0] == "checkpoint.for_pr"
+        first = find("find")
+        assert set(first) == {"checkpoint.for_pr", "checkpoint.for_commit", "checkpoint.for_symbol"}
+        assert find("find")[0] == first[1]
+        assert call(first[0], invalid=True)["isError"]
+        assert find("find")[0] == first[1]
         assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
         page = find("handoff.")
         assert len(page) == 8 and page == find("handoff.")
@@ -120,7 +124,7 @@ def run(binary, root, server=None):
             def vector(text):
                 if text == "show memory":
                     return [0]  # Invalid dimension must preserve BM25 ordering.
-                match = text == "find" or text.startswith("checkpoint.for_pr ")
+                match = text == "find" or text.startswith(lexical["find"][1] + " ")
                 return [int(match), int(not match)] + [0] * 1022
             rows = [dict(index=i, embedding=vector(t)) for i, t in enumerate(texts)]
             response = json.dumps(dict(model=body["model"], data=rows)).encode()
@@ -129,19 +133,32 @@ def run(binary, root, server=None):
             self.end_headers()
             self.wfile.write(response)
 
+    lexical = {}
+    def reference(catalog, call, find):
+        lexical["find"] = find("find")
+        lexical["show memory"] = find("show memory")
+        definition = json.loads(call("tool.search", query="memory.explain")["content"][0]["text"])
+        assert "参与" in definition["tools"][0]["description"]
+    configured([], reference)
+
     def hybrid(catalog, call, find):
         assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
         assert not find("code.") and not find("delete all memory") and not requests
-        # Even a high cosine must not promote a mutation over a read.
-        assert find("Fix a typo in the text of an existing memory.")[0] == "memory.list"
+        # Clear or mutating requests should not even encode the catalog.
+        assert find("Fix a typo in the text of an existing memory.")[0] == "memory.update"
+        assert find("Which agents contributed to memory 31?")[0] == "memory.explain"
+        assert find("记忆证据有没有被篡改？")[0] == "memory.verify"
+        assert "checkpoint.show" in find("checkpoint.")
         assert not requests
-        assert find("find")[0] == "checkpoint.for_pr"
-        assert find("show memory")[0] == "memory.explain"
+        assert find("find")[0] == lexical["find"][1]
+        assert find("show memory") == lexical["show memory"]
         assert len(requests) == 3
         embedded = [text.split(" ", 1)[0] for text in requests[0]]
         assert len(embedded) == len(set(embedded))
         assert {"checkpoint.for_symbol", "graph.traverse", "memory.anchored"} <= set(embedded)
+        assert not {"tool.search", "memory.store", "memory.update", "graph.backfill"} & set(embedded)
         assert all(not name.startswith("code.") for name in embedded)
+        assert any(t.startswith("memory.explain ") and "参与" in t for t in requests[0])
 
     with HTTPServer(("127.0.0.1", 0), Embeddings) as api:
         worker = Thread(target=api.serve_forever, daemon=True)
