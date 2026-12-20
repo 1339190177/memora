@@ -9,6 +9,10 @@ use std::{
     path::Path,
 };
 
+mod reader;
+pub use reader::{CompactSnapshotMatches, CompactSnapshotQuery, query_compact_snapshot};
+
+const FORMAT_VERSION: u64 = 1;
 const SCHEMA_VERSION: &str = "1.6";
 const RECORD_LIMIT: usize = 16 * 1024 * 1024;
 const SUMMARY_LIMIT: usize = 128 * 1024 * 1024;
@@ -137,7 +141,7 @@ pub(crate) fn write(records: &[Value], output: impl Write) -> Result<()> {
         additions: Vec::new(),
         line: Vec::new(),
     };
-    writer.write(("h", 1, file_header), RECORD_LIMIT)?;
+    writer.write(("h", FORMAT_VERSION, file_header), RECORD_LIMIT)?;
     for id in unresolved {
         writer.external(id, "unresolved", id.trim_start_matches("unresolved:"))?;
     }
