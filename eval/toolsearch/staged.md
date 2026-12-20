@@ -51,3 +51,28 @@ Earlier exploratory runs showed the model copying a literal symbol placeholder f
 | Ollama | Staged | 35/56 | 0/8 | — | 0/8 |
 
 Ollama found a callable target on questions 2 and 7 but never delegated. llama.cpp hit an output format error on question 1 in both modes, after some valid requests. Metal compute failures during concurrent experiments were discarded and affected runs restarted. The final 32 traces were replayed against the real stdio server to check the client projection. No additional model trials are counted from that replay.
+
+## Result formatting follow-up on da6a838
+
+The [paired runs](evidence-8b.tsv) use the same questions, original staged schemas, grants and call budget. Both options below transform successful results in the probe after the server has processed the unchanged request. They never add a read, repair a handle or change the prompt. The default is unchanged.
+
+- Use `--staged --compact-results graph` to simplify only a resolved code.explain result with a single definition. Outgoing calls give the destination file and line in the current function. Incoming sites give the caller file and line in that caller. Keep confidence and resolution. Leave ambiguous lookups, errors and discovery intact.
+- Use `--staged --compact-results all` to reproduce the broader experiment. It also keeps the first three navigation entries and four search hits, reports hidden counts, shortens outlines and numbers snippets and initial read pages. This can discard useful evidence.
+
+| Runtime | Mode | Complete | Accepted / sent | Successful delegations | Result bytes |
+|---|---|---:|---:|---:|---:|
+| llama.cpp | Staged | 1/8 | 40/40 | 15 | 86,058 |
+| llama.cpp | Compact all | 2/8 | 49/49 | 19 | 55,687 |
+| Ollama | Staged | 0/8 | 35/56 | 0 | 232,327 |
+| Ollama | Compact all | 0/8 | 35/56 | 0 | 71,996 |
+
+Bytes count UTF-8 tool result text sent to the model including MCP errors. They exclude client budget rejections. The two llama.cpp runs both had a provider output format failure on task 1. Model runs overlapped, so these data do not support latency comparisons.
+
+### Where the answer was lost
+
+- **2, Axios callers.** The baseline had all three call sites but included bundle definitions in its answer. A shorter representation with a combined path and line still lost the line numbers. Separate file and call_line fields produced all three correct pairs, http.js 222, xhr.js 85 and Axios.js 187, in three requests instead of five. Result text fell from 9,872 to 993 bytes.
+- **8, Axios callees.** An early symmetric format swapped callers and callees in the answer. Explicit outgoing_calls and direct_call_sites restored the two correct edges and their confidence. Repeated requests increased from five total calls to eight. Output also referred to the definition at line 16. The requested call lines were 17 and 18.
+- **1 and 3–7.** Many requests missed the needed evidence. For instance the baseline llama.cpp date-adapter lookup searched for JsonReader. The compose result included Transaction::compose but missed the ChangeSet invariant. The impact probe selected generated code. No amount of formatting can recover absent evidence. Ollama found the three production functions on task 2 but omitted lines. It made no delegated calls in either mode.
+- **Coverage limits.** Neither mode returned the required Gson call site on Ollama task 3. The digits 886 in opaque handles are unrelated to source lines. On llama.cpp task 7 total result bytes grew from 19,863 to 25,766 as the tool sequence changed. Reducing page size alone did not improve completion.
+
+The compact run is exploratory. After inspecting the first pass, we tried several graph encodings and reran the two affected llama.cpp tasks (2 and 8) end to end. We replayed all recorded calls against real stdio servers to verify the final projection. For graph-only mode, those two turns used only tool.search. All other staged baseline turns produced identical model-visible results under graph-only replay. This is trace reuse, not a third independent model run. Prefer graph-only for further trials to retain the original search evidence. Fresh tasks are needed before changing production defaults.
