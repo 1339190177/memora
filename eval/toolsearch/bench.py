@@ -51,13 +51,21 @@ def lookup(send, args):
     return json.loads(result["content"][0]["text"])
 
 
-def bench(binary, suite="cases.tsv"):
+def bench(binary, *suites):
+    writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
+    writer.writerow(["mode", "target", "initial", "rank", "first_page", "bytes", "warm_us",
+                     "cold_us", "suite", "query"])
+    for suite in suites or ("cases.tsv",):
+        run_suite(binary, suite, writer)
+
+
+def run_suite(binary, suite, writer):
     with Path(__file__).with_name(suite).open() as f:
         cases = list(csv.DictReader(f, delimiter="\t"))
-    writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
-    writer.writerow(["mode", "target", "initial", "rank", "first_page", "bytes", "warm_us"])
     for mode in ("default", "code"):
         rows = [r for r in cases if r["mode"] == mode]
+        if not rows:
+            continue
         with client(binary, mode) as send:
             initial = {t["name"] for t in send("tools/list", {})["tools"]}
             def run(row):
@@ -66,7 +74,7 @@ def bench(binary, suite="cases.tsv"):
                 return page, round((perf_counter_ns() - start) / 1000)
             first = [run(r) for r in rows]
             print(mode, "first lookup us", first[0][1], file=sys.stderr)
-            for row, (page, _) in zip(rows, first):
+            for i, (row, (page, elapsed)) in enumerate(zip(rows, first)):
                 times = []
                 for _ in range(5):
                     again, us = run(row)
@@ -77,7 +85,8 @@ def bench(binary, suite="cases.tsv"):
                 rank = names.index(target) + 1 if target in names else 0
                 size = len(json.dumps(page, ensure_ascii=False, separators=(",", ":")).encode())
                 writer.writerow([mode, target, int(target in initial), rank,
-                                 ",".join(names), size, median(times)])
+                                 ",".join(names), size, median(times),
+                                 elapsed if i == 0 else "", suite, row["query"]])
 
 
 if __name__ == "__main__":

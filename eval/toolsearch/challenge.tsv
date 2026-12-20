@@ -1,0 +1,35 @@
+mode	target	query
+default	memory.explain	Who helped author this approved memory?
+default	memory.recall	着手改接口前，项目里有什么约定要遵守
+default	memory.verify	Are the hashes of stored evidence still valid?
+default	memory.update	更新已有记忆的内容，分类不动
+default	knowledge.query	Find unreviewed concepts in our domain graph
+default	knowledge.expand	领域概念之间有哪些直接相连的关系
+default	knowledge.inspect	Show the review trail for a domain relation
+default	handoff.renew	already accepted the work item, now extend its lease
+default	handoff.get	先看一下待接手工单的版本号，别领取
+default	handoff.recover	工作项租约已经失效，想让别人重新接手
+default	session_handoff.resume	恢复移交过来的会话，并检查工作目录是否有偏差
+default	session_handoff.get	read one portable session transfer by key
+default	session_handoff.export	接手会话交接后导出到 Git
+default	checkpoint.for_pr	Find the checkpoint for a merged GitHub pull request
+default	checkpoint.record	为刚创建的 PR 记录检查点
+default	checkpoint.for_commit	map a git commit hash back to a checkpoint
+default	session.continue	换一个 worktree 继续这段会话
+code	code.history	Track how the implementation of a method evolved
+code	code.neighbors	查询某个符号的入向 CALLS 关系
+code	code.diff	What changed between two Git tags?
+code	code.health	show unresolved references and index stats
+code	code.impact	修改这个类会波及哪些地方
+code	code.read	用上次返回的句柄继续读下一段代码
+code	memory.recall	before editing code recall approved design decisions
+default	-	open a new pull request for my branch
+default	-	请合并 GitHub 上的 PR
+default	-	approve this checkpoint
+default	-	push a commit to the remote
+default	-	部署最新代码到生产
+default	-	查找函数定义
+code	-	创建一个 git 分支
+code	-	send the work item to Slack
+code	-	rename a symbol in the source code
+code	-	查看明天的日程
