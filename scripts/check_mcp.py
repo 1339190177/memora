@@ -137,8 +137,11 @@ def run(binary, root, server=None):
         assert not requests
         assert find("find")[0] == "checkpoint.for_pr"
         assert find("show memory")[0] == "memory.explain"
-        assert len(requests) == 3 and len(requests[0]) == 43
-        assert all(not t.startswith("code.") for t in requests[0])
+        assert len(requests) == 3
+        embedded = [text.split(" ", 1)[0] for text in requests[0]]
+        assert len(embedded) == len(set(embedded))
+        assert {"checkpoint.for_symbol", "graph.traverse", "memory.anchored"} <= set(embedded)
+        assert all(not name.startswith("code.") for name in embedded)
 
     with HTTPServer(("127.0.0.1", 0), Embeddings) as api:
         worker = Thread(target=api.serve_forever, daemon=True)

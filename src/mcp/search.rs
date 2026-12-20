@@ -27,6 +27,9 @@ pub(super) struct Matches<'a> {
 // Adaptive signals may reorder lookups, never promote a write or transfer.
 // This is a ranking constraint only. Delegation uses the separate grant list.
 pub(super) fn rankable_read(name: &str) -> bool {
+    if name == "checkpoint.for_symbol" {
+        return true;
+    }
     matches!(
         name.split_once('.').map(|p| p.1),
         Some(
