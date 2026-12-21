@@ -2,124 +2,6 @@
 //! paired field reads/writes and tests near concrete literals.
 use super::{candidates::Seed, *};
 
-pub(super) fn expand(q: &str) -> String {
-    let mut out = q.to_owned();
-    let mut add = |words: &str| {
-        if out.len() + words.len() < 4096 {
-            out.push(' ');
-            out.push_str(words);
-        }
-    };
-    for (phrase, words) in [
-        ("跟随", "follow"),
-        ("链接", "links"),
-        ("测试", "test"),
-        ("断言", "assert test"),
-        ("构造", "new"),
-        ("调用", "call"),
-        ("并行", "parallel"),
-        ("回调", "callback"),
-        ("遍历", "walk"),
-        ("标准输入", "stdin"),
-        ("标准输出", "stdout"),
-        ("元数据", "metadata"),
-        ("错误", "error"),
-        ("路径", "path"),
-        ("分支", "branch"),
-        ("默认", "default"),
-        ("过滤", "filter"),
-        ("标准", "standard"),
-        ("命令", "command"),
-        ("规则", "rule"),
-        ("配置", "config"),
-        ("匹配", "match"),
-        ("绝对", "absolute"),
-        ("相对", "relative"),
-        ("选项", "option"),
-        ("覆盖", "override"),
-        ("忽略", "ignore"),
-        ("隐藏", "hidden"),
-        ("父", "parent"),
-        ("子目录", "child"),
-        ("全局", "global"),
-        ("仓库", "repository git"),
-        ("版本控制", "git"),
-        ("排除", "exclude"),
-        ("目录", "dir directory"),
-        ("文件", "file"),
-        ("符号链接", "symlink"),
-        ("大小写", "case"),
-        ("不区分", "insensitive"),
-        ("注释", "comment"),
-        ("前缀", "prefix"),
-        ("尾空", "trailing space"),
-        ("空格", "space"),
-        ("空", "empty"),
-        ("数量", "count num"),
-        ("白名单", "whitelist"),
-        ("大小", "size"),
-        ("类型", "type"),
-        ("选择", "select"),
-        ("增量", "incremental"),
-        ("嵌套", "nested"),
-        ("限制", "limit"),
-        ("自定义", "custom"),
-        ("优先", "precedence"),
-        ("反转", "invert reverse"),
-        ("逆序", "reverse"),
-        ("否定", "negate"),
-        ("不匹配", "unmatched"),
-        ("直接", "directly"),
-        ("下钻", "descend"),
-        ("斜线", "slash"),
-        ("未闭合", "unclosed"),
-        ("访问", "visit"),
-        ("要求", "require"),
-        ("至少", "min"),
-        ("最大", "max"),
-        ("缓存", "cache"),
-        ("读取", "read"),
-        ("写入", "write"),
-        ("重试", "retry"),
-        ("超时", "timeout"),
-        ("并发", "concurrent"),
-        ("鉴权", "auth"),
-        ("认证", "auth"),
-        ("登录", "login"),
-        ("令牌", "token"),
-        ("请求", "request"),
-        ("响应", "response"),
-        ("支付", "payment"),
-        ("数据库", "database"),
-        ("连接", "connection"),
-        ("失败", "fail"),
-        ("取消", "cancel"),
-        ("队列", "queue"),
-        ("解析", "parse"),
-        ("编码", "encode"),
-        ("索引", "index"),
-        ("搜索", "search"),
-        ("更新", "update"),
-        ("删除", "delete"),
-        ("加载", "load"),
-        ("保存", "save"),
-        ("启动", "start"),
-        ("关闭", "close"),
-        ("校验", "validate"),
-        ("注册", "register"),
-        ("路由", "route"),
-        ("事务", "transaction"),
-        ("权限", "permission"),
-        ("加锁", "lock"),
-        ("释放", "release"),
-    ] {
-        if q.contains(phrase) {
-            add(words);
-        }
-    }
-    out
-}
-
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|s| s.len() >= 3 && s.len() <= 96)
@@ -221,9 +103,37 @@ impl Plan {
         if tests {
             self.test_pairs(&lower, &literals, |name| terms.contains(stem(name)));
         }
+        let execution = [
+            "async",
+            "await",
+            "schedule",
+            "scheduler",
+            "runtime",
+            "trigger",
+            "dispatch",
+            "commit",
+            "callback",
+            "render",
+            "state",
+            "blocking",
+            "cancel",
+            "send",
+            "notify",
+            "invoke",
+            "execute",
+            "flush",
+            "load",
+            "fetch",
+            "update",
+            "create",
+            "cache",
+        ]
+        .iter()
+        .any(|word| terms.contains(word));
+        let fifo = terms.contains("fifo") || terms.contains("dequeue");
         let mut signals = Vec::new();
         let mut counts = HashMap::<String, usize>::new();
-        let mut budget = 1024 * 1024usize;
+        let mut budget = 2 * 1024 * 1024usize;
         let ordinal = step(q);
         let mut reached = HashSet::new();
         // Use ordinal hints only when a query actually names a fluent chain.
@@ -272,7 +182,7 @@ impl Plan {
                 &reached,
             );
         }
-        for (file, f) in self.files.iter().enumerate().take(16) {
+        for (file, f) in self.files.iter().enumerate().take(32) {
             let mut test = supplement::test_file(&f.path);
             for (i, line) in f.lines.iter().enumerate() {
                 budget = budget.saturating_sub(line.len() + 1);
@@ -291,6 +201,24 @@ impl Plan {
                 }
                 let l = line.to_ascii_lowercase();
                 let mut found = Vec::new();
+                // Match compound names in either camelCase or snake_case.
+                if line.bytes().any(|b| b.is_ascii_uppercase()) {
+                    for word in words(line).filter(|w| w.bytes().any(|b| b.is_ascii_uppercase())) {
+                        let parts = crate::search::terms(word);
+                        let count = parts
+                            .split_whitespace()
+                            .filter(|part| terms.contains(stem(part)))
+                            .count();
+                        if count > 0 && parts.split_whitespace().count() > 1 {
+                            let key = word.to_ascii_lowercase();
+                            if terms.contains(key.as_str()) {
+                                continue;
+                            }
+                            *counts.entry(key.clone()).or_default() += 1;
+                            found.push((key, count as f32));
+                        }
+                    }
+                }
                 for word in words(&l) {
                     let parts = word
                         .split('_')
@@ -316,7 +244,11 @@ impl Plan {
                     *counts.entry(word.to_owned()).or_default() += 1;
                     found.push((word.to_owned(), boost));
                 }
-                let literal = literals.iter().any(|w| l.contains(w));
+                let literal = literals.iter().any(|w| l.contains(w))
+                    || fifo
+                        && [".pop(0)", ".popleft(", ".pop_front(", ".shift("]
+                            .iter()
+                            .any(|call| l.contains(call));
                 if !found.is_empty() || literal {
                     signals.push((file, i, test, literal, found));
                 }
@@ -359,7 +291,26 @@ impl Plan {
                     0.
                 }
                 + if comment { -20. } else { 0. };
-            let score = 57. + (score * 41.).min(94.) + hint;
+            // Conditions and calls that actually use the requested name carry
+            // more information than nearby imports or repeated type signatures.
+            let operation = if !execution {
+                0.
+            } else if line.starts_with("import ") || line.starts_with("use ") {
+                -18.
+            } else if !test
+                && !comment
+                && (line.contains(".await")
+                    || line.contains(" = ")
+                        && (line.contains('(')
+                            || line.contains(" = true")
+                            || line.contains(" = false"))
+                    || line.contains('(') && (line.contains("null") || line.contains("None")))
+            {
+                12.
+            } else {
+                0.
+            };
+            let score = 57. + (score * 41.).min(94.) + hint + operation;
             ranked.push(Seed {
                 file,
                 start: i + 1,

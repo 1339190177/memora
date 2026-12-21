@@ -10,6 +10,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::Path,
 };
+pub(crate) use supplement::text_path;
 
 mod range;
 
@@ -99,6 +100,7 @@ pub struct SourceSlice {
 pub struct NavigationSession {
     #[cfg(feature = "local-model")]
     cache: Option<std::sync::Arc<crate::VectorCache>>,
+    task_checks: crate::FileChecks,
     issued: VecDeque<Locator>,
     contexts: VecDeque<compact::session::Cursor>,
 }

@@ -20,7 +20,7 @@ fn drain(reader: &mut impl std::io::Read, mut left: usize) -> Result<()> {
 }
 
 fn git(root: &Path) -> Command {
-    let mut git = Command::new("git");
+    let mut git = Command::new(crate::tree::visibility::search_git());
     for name in [
         "GIT_DIR",
         "GIT_WORK_TREE",

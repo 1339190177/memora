@@ -432,3 +432,87 @@ fn task_skips_oversize_line_and_preserves_the_selected_handle() -> Result<()> {
     assert_eq!(read.text, row["excerpt"]);
     Ok(())
 }
+
+#[test]
+fn task_session_rechecks_same_size_edits_ignored_files_and_database_rows() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    fixture(path)?;
+    let db = MemoraService::open(":memory:", path)?;
+    let mut nav = NavigationSession::default();
+    let lookup = |nav: &mut NavigationSession| -> Result<String> {
+        let result = task(&db, nav, "retry_payment", 4096, false)?;
+        Ok(result
+            .evidence
+            .iter()
+            .filter(|v| v["path"] == "pay.rs")
+            .filter_map(|v| v["excerpt"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"))
+    };
+    assert!(lookup(&mut nav)?.contains("{ 2 }"));
+    fs::write(path.join("pay.rs"), "pub fn retry_payment() -> u8 { 4 }")?;
+    assert!(lookup(&mut nav)?.contains("{ 4 }"));
+    db.connection()
+        .execute("DELETE FROM code_file WHERE path='pay.rs'", [])?;
+    assert!(lookup(&mut nav)?.contains("{ 4 }"));
+    fs::write(path.join(".gitignore"), "pay.rs\n")?;
+    assert!(lookup(&mut nav)?.is_empty());
+    fs::write(path.join(".gitignore"), "")?;
+    assert!(lookup(&mut nav)?.contains("{ 4 }"));
+    Ok(())
+}
+
+#[test]
+fn task_rejects_changed_visibility_before_issuing_any_handles() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    fs::write(
+        root.path().join("settings.json"),
+        r#"{"retry_payment":true}"#,
+    )?;
+    git(root.path(), &["add", "settings.json"]);
+    let db = MemoraService::open(":memory:", root.path())?;
+    let engine = db.engine();
+    let mut nav = NavigationSession::default();
+    let (plan, _) = nav.prepare_task(engine.code_index(), "retry_payment", false, |_| None)?;
+    let page = plan.page(0..1)?;
+    fs::write(root.path().join(".gitignore"), "settings.json\n")?;
+    assert!(plan.issue(&mut nav, 0..1).is_err());
+    assert!(
+        nav.read(
+            &engine.code_index(),
+            &page.entries[0].ranges[0].handle,
+            0,
+            200
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn task_records_vitality_only_for_returned_memories() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    let mut db = MemoraService::open(":memory:", root.path())?;
+    let text = format!(
+        "retry_payment must use jitter. {}",
+        "Policy detail. ".repeat(42)
+    );
+    let id = db.propose("review", proposal(&text), 1)?;
+    db.review(id, Review::Approve, "owner", 2)?;
+    let query = "should retry_payment";
+    let candidates = db
+        .engine()
+        .recall(&memora::ContextRequest::new(query, 1024), 50)?;
+    assert!(candidates.selected.contains(&id));
+    let mut nav = NavigationSession::default();
+    let small = task(&db, &mut nav, query, 1024, false)?;
+    assert!(small.evidence.iter().all(|v| v["id"] != id));
+    assert!(db.vitality(id)?.is_empty());
+    let large = task(&db, &mut nav, query, 4096, false)?;
+    assert!(large.evidence.iter().any(|v| v["id"] == id));
+    assert_eq!(db.vitality(id)?.len(), 1);
+    Ok(())
+}

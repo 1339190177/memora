@@ -346,12 +346,18 @@ impl<'a> CodeIndex<'a> {
         checks: Option<&mut FileChecks>,
         progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<Report> {
-        self.refresh_inner(tree, checks, progress, false)
+        self.refresh_inner(tree, checks, progress, false, true)
     }
 
     /// Explicit maintenance also compacts existing and shared FTS indexes.
     pub fn refresh_and_optimize(&self) -> Result<Report> {
-        self.refresh_inner(&TrackedTree::read(self.project)?, None, |_, _| Ok(()), true)
+        self.refresh_inner(
+            &TrackedTree::read(self.project)?,
+            None,
+            |_, _| Ok(()),
+            true,
+            true,
+        )
     }
 
     fn refresh_inner(
@@ -360,6 +366,7 @@ impl<'a> CodeIndex<'a> {
         checks: Option<&mut FileChecks>,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
         optimize: bool,
+        count_rows: bool,
     ) -> Result<Report> {
         let mut timer = IndexTimer::start();
         let root = Path::new(self.project);
@@ -567,31 +574,33 @@ impl<'a> CodeIndex<'a> {
             report.cache_hits = self.refresh_bindings(tree, changed, || progress(total, total))?;
         }
         timer.lap("refresh.rebind", report.cache_hits);
-        report.linked_imports = tx.query_row(
-            "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
+        if count_rows {
+            report.linked_imports = tx.query_row(
+                "SELECT count(*) FROM code_import i JOIN code_file f ON f.id=i.file
              WHERE f.project=? AND i.target IS NOT NULL",
-            [self.project],
-            |r| r.get::<_, i64>(0),
-        )? as usize;
-        report.linked_calls = tx.query_row(
-            "SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller
+                [self.project],
+                |r| r.get::<_, i64>(0),
+            )? as usize;
+            report.linked_calls = tx.query_row(
+                "SELECT count(*) FROM code_call c JOIN code_symbol s ON s.id=c.caller
              JOIN code_file f ON f.id=s.file WHERE f.project=? AND c.target IS NOT NULL",
-            [self.project],
-            |r| r.get::<_, i64>(0),
-        )? as usize;
-        report.symbols = tx.query_row(
+                [self.project],
+                |r| r.get::<_, i64>(0),
+            )? as usize;
+            report.symbols = tx.query_row(
             "SELECT count(*) FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?",
             [self.project],
             |r| r.get::<_, i64>(0),
         )? as usize;
-        report.chunks = tx.query_row(
-            "SELECT count(*) FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol
+            report.chunks = tx.query_row(
+                "SELECT count(*) FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol
              JOIN code_file f ON f.id=s.file WHERE f.project=?",
-            [self.project],
-            |r| r.get::<_, i64>(0),
-        )? as usize;
-        progress(total, total)?;
-        timer.lap("refresh.count", report.symbols);
+                [self.project],
+                |r| r.get::<_, i64>(0),
+            )? as usize;
+            progress(total, total)?;
+            timer.lap("refresh.count", report.symbols);
+        }
         // A parser upgrade replaces the old postings with deletes + inserts.
         // Merge once at the end, never on ordinary saves or watcher polls.
         // FTS tables span projects, so shared databases require explicit opt-in.
