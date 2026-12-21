@@ -3,6 +3,7 @@ use crate::{
     git::GitRepo,
     provenance::Provenance,
     revision::{RevSymbol, RevisionGraph},
+    revision_cache,
 };
 use anyhow::Result;
 use rusqlite::Connection;
@@ -75,64 +76,103 @@ pub fn diff_refs(
     base: &str,
     head: &str,
 ) -> Result<ChangeSet> {
-    let changed = repo.changed_files(base, head)?;
-    let cached = |revision| {
-        db.and_then(|db| {
-            crate::revision_cache::read_for_diff(db, repo, revision)
+    let base = repo.resolve(base)?;
+    let head = repo.resolve(head)?;
+    let changed = repo.changed_files(&base, &head)?;
+    // Finish and release each graph before opening the other revision.
+    let before = DiffFacts::load(db, repo, &base)?;
+    let after = DiffFacts::load(db, repo, &head)?;
+    Ok(compare_sides(
+        before.side(&base),
+        after.side(&head),
+        &changed,
+    ))
+}
+
+#[derive(Default, Serialize, serde::Deserialize)]
+pub(crate) struct DiffFacts {
+    symbols: Vec<RevSymbol>,
+    dependents: Dependents,
+}
+
+struct Side<'a> {
+    rev: &'a str,
+    symbols: &'a [RevSymbol],
+    dependents: &'a Dependents,
+}
+
+impl DiffFacts {
+    fn side<'a>(&'a self, rev: &'a str) -> Side<'a> {
+        Side {
+            rev,
+            symbols: &self.symbols,
+            dependents: &self.dependents,
+        }
+    }
+
+    fn load(db: Option<&Connection>, repo: &GitRepo, commit: &str) -> Result<Self> {
+        let mut timer = crate::IndexTimer::start();
+        let cache = db.and_then(|db| {
+            revision_cache::diff_key(repo, commit)
+                .ok()
+                .map(|key| (db, key))
+        });
+        if let Some((db, key)) = cache
+            && let Ok(Some(side)) = revision_cache::read_diff(db, &key)
+        {
+            timer.record("revision.diff", "hit", side.symbols.len(), 0);
+            return Ok(side);
+        }
+        let cached = db.and_then(|db| {
+            revision_cache::read_for_diff(db, repo, commit)
                 .ok()
                 .flatten()
-        })
-    };
-    let (before, after) = match (cached(base), cached(head)) {
-        (Some(before), Some(after)) => (before, after),
-        (Some(before), None) => (before, RevisionGraph::load_cached(repo, head, db)?),
-        (None, Some(after)) => (RevisionGraph::load_cached(repo, base, db)?, after),
-        (None, None) => {
-            let mut before = RevisionGraph::load_unresolved_cached(repo, base, db, None)?;
-            let mut dirty = BTreeSet::new();
-            for file in &changed {
-                dirty.insert(file.path.clone());
-                if let Some(old) = &file.old_path {
-                    dirty.insert(old.clone());
-                }
+        });
+        let status = if cached.is_some() { "graph" } else { "build" };
+        let side = {
+            let graph = match cached {
+                Some(graph) => graph,
+                None => RevisionGraph::for_diff(repo, commit, db).or_else(|err| {
+                    if db.is_some() {
+                        RevisionGraph::for_diff(repo, commit, None)
+                    } else {
+                        Err(err)
+                    }
+                })?,
+            };
+            Self {
+                dependents: dependents_index(&graph),
+                symbols: graph.symbols,
             }
-            let mut after = RevisionGraph::load_reusing(repo, head, db, &before, &dirty)?;
-            std::thread::scope(|scope| {
-                let left = scope.spawn(|| before.resolve_links());
-                let right = scope.spawn(|| after.resolve_links());
-                left.join().unwrap()?;
-                right.join().unwrap()?;
-                Ok::<_, anyhow::Error>(())
-            })?;
-            (before, after)
+        };
+        if let Some((db, key)) = cache {
+            let _ = revision_cache::store_diff(db, &key, &side);
         }
-    };
-    Ok(compare(&before, &after, &changed))
+        timer.record("revision.diff", status, side.symbols.len(), 0);
+        Ok(side)
+    }
 }
 
 pub fn diff_root(db: Option<&Connection>, repo: &GitRepo, head: &str) -> Result<ChangeSet> {
-    let after = match db.and_then(|db| {
-        crate::revision_cache::read_for_diff(db, repo, head)
-            .ok()
-            .flatten()
-    }) {
-        Some(graph) => graph,
-        None => RevisionGraph::load_cached(repo, head, db)?,
-    };
-    let before = RevisionGraph {
-        rev: String::new(),
-        ..RevisionGraph::default()
-    };
+    let head = repo.resolve(head)?;
+    let after = DiffFacts::load(db, repo, &head)?;
     let changed = after
-        .files
-        .keys()
+        .symbols
+        .iter()
+        .map(|s| &s.path)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .map(|path| crate::git::ChangedFile {
             status: "A".into(),
             path: path.clone(),
             old_path: None,
         })
         .collect::<Vec<_>>();
-    Ok(compare(&before, &after, &changed))
+    Ok(compare_sides(
+        DiffFacts::default().side(""),
+        after.side(&head),
+        &changed,
+    ))
 }
 
 pub fn compare(
@@ -140,17 +180,37 @@ pub fn compare(
     after: &RevisionGraph,
     changed: &[crate::git::ChangedFile],
 ) -> ChangeSet {
-    let before_dependents = dependents_index(before);
-    let after_dependents = dependents_index(after);
+    compare_sides(
+        Side {
+            rev: &before.rev,
+            symbols: &before.symbols,
+            dependents: &dependents_index(before),
+        },
+        Side {
+            rev: &after.rev,
+            symbols: &after.symbols,
+            dependents: &dependents_index(after),
+        },
+        changed,
+    )
+}
+
+fn compare_sides(
+    before: Side<'_>,
+    after: Side<'_>,
+    changed: &[crate::git::ChangedFile],
+) -> ChangeSet {
+    let before_dependents = before.dependents;
+    let after_dependents = after.dependents;
     let mut before_by_path: BTreeMap<&str, Vec<&RevSymbol>> = BTreeMap::new();
     let mut after_by_path: BTreeMap<&str, Vec<&RevSymbol>> = BTreeMap::new();
-    for symbol in &before.symbols {
+    for symbol in before.symbols {
         before_by_path
             .entry(symbol.path.as_str())
             .or_default()
             .push(symbol);
     }
-    for symbol in &after.symbols {
+    for symbol in after.symbols {
         after_by_path
             .entry(symbol.path.as_str())
             .or_default()
@@ -182,7 +242,7 @@ pub fn compare(
         let (mut changes, removed, added) = compare_file(&old, &new);
         leftover_removed.extend(removed);
         leftover_added.extend(added);
-        attach_dependents(&mut changes, &after_dependents, &before_dependents);
+        attach_dependents(&mut changes, after_dependents, before_dependents);
         if changes.is_empty() {
             continue;
         }
@@ -203,8 +263,8 @@ pub fn compare(
         &mut leftover_removed,
         &mut leftover_added,
         &mut files,
-        &after_dependents,
-        &before_dependents,
+        after_dependents,
+        before_dependents,
     );
 
     files.retain(|f| !f.changes.is_empty());
@@ -213,8 +273,8 @@ pub fn compare(
     let risk = score_risk(&files);
     let _ = seen_paths;
     ChangeSet {
-        base: before.rev.clone(),
-        head: after.rev.clone(),
+        base: before.rev.to_owned(),
+        head: after.rev.to_owned(),
         files,
         risk,
         provenance,
@@ -318,8 +378,8 @@ fn reconcile_moves(
     removed: &mut Vec<&RevSymbol>,
     added: &mut Vec<&RevSymbol>,
     files: &mut Vec<FileChange>,
-    after: &Dependents<'_>,
-    before: &Dependents<'_>,
+    after: &Dependents,
+    before: &Dependents,
 ) {
     let mut used_added = HashSet::new();
     let mut used_removed = HashSet::new();
@@ -472,29 +532,25 @@ fn removed_change(symbol: &RevSymbol) -> EntityChange {
     }
 }
 
-type Dependents<'a> = HashMap<&'a str, (usize, bool)>;
+type Dependents = HashMap<String, (usize, bool)>;
 
-fn dependents_index(graph: &RevisionGraph) -> Dependents<'_> {
+fn dependents_index(graph: &RevisionGraph) -> Dependents {
     let mut index = Dependents::new();
     for edge in graph.relations.iter().filter(|edge| edge.kind == "CALLS") {
-        let (count, ambiguous) = index.entry(&edge.to_id).or_default();
+        let (count, ambiguous) = index.entry(edge.to_id.clone()).or_default();
         *count += 1;
         *ambiguous |= edge.provenance == Provenance::Ambiguous;
     }
     index
 }
 
-fn attach_dependents(
-    changes: &mut [EntityChange],
-    after: &Dependents<'_>,
-    before: &Dependents<'_>,
-) {
+fn attach_dependents(changes: &mut [EntityChange], after: &Dependents, before: &Dependents) {
     for change in changes {
         attach_one(change, after, before);
     }
 }
 
-fn attach_one(change: &mut EntityChange, after: &Dependents<'_>, before: &Dependents<'_>) {
+fn attach_one(change: &mut EntityChange, after: &Dependents, before: &Dependents) {
     let index = if change.kind == "removed" {
         before
     } else {

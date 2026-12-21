@@ -139,10 +139,12 @@ fn render(activation: &Activation, title: &str, installed: bool) -> Result<Strin
             "memora code def SYMBOL --head HEAD\n",
             "memora code neighbors SYMBOL --head HEAD --relation CALLS\n",
             "memora code impact SYMBOL --head HEAD\n",
+            "memora graph query \"QUESTION\" --depth 3\n",
+            "memora graph path DOC.md#HEADING FILE::SYMBOL --weighted\n",
             "memora code architecture --head HEAD --format summary\n",
             "memora code path FROM TO --head HEAD\n",
             "```\n\n",
-            "Check source and tests for current behavior. Treat inferred graph relationships as leads to verify.\n",
+            "Use graph query and graph path for Markdown and code in the current working tree. Check source and tests for current behavior. Treat inferred graph relationships as leads to verify.\n",
         ));
     }
     Ok(content)

@@ -81,6 +81,8 @@ pub use distill::{
     DistillCandidate, DistillEvidence, DistillReport, redact_pending as redact_pending_candidates,
 };
 pub use drift::{DriftHintView, KnowledgeDrift, RecallDrift};
+#[cfg(feature = "code")]
+pub use graph::evidence;
 pub use graph::{
     AnchoredMemory, GraphEdge, GraphNode, GraphPath, SyncReport, TraverseReport, TraverseRequest,
 };

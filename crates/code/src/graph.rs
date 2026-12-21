@@ -317,6 +317,19 @@ pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) ->
     let (_, candidates) = link_scope(db, project, paths, None)?;
     candidates.ok_or_else(|| anyhow::anyhow!("full linker did not count clone candidates"))
 }
+/// Diff consumes only resolved calls. Keep the same resolver and call
+/// evidence as a full link, skipping the subsequent non-call derivations.
+pub(crate) fn link_diff_calls(
+    db: &Connection,
+    project: &str,
+    paths: &crate::resolve::PathDeps,
+) -> Result<()> {
+    let resolver = Resolver::load(db, project, paths)?;
+    let jvm = crate::lang::jvm::index::Index::load(db, project)?;
+    link_calls(db, project, &resolver, &jvm, None)?;
+    Ok(())
+}
+
 pub(crate) fn link_scope(
     db: &Connection,
     project: &str,

@@ -21,8 +21,12 @@ pub(super) struct CallSite {
 }
 
 impl CallSite {
-    pub(super) fn from_relation(relation: memora_code::RevRelation, from: &str, to: &str) -> Self {
-        Self::take_relation(&mut { relation }, from, to)
+    pub(super) fn from_relation(
+        mut relation: memora_code::RevRelation,
+        from: &str,
+        to: &str,
+    ) -> Self {
+        Self::take_relation(&mut relation, from, to)
     }
 
     pub(super) fn take_relation(

@@ -55,14 +55,15 @@ pub use history::{HistoryEvent, HistoryReport};
 pub use identity::STABLE_ID_VERSION;
 pub use impact::{CochangeHit, ImpactReport, RouteHit};
 pub use profile::{IndexProfile, IndexTimer};
-pub use provenance::Provenance;
+pub use provenance::{Provenance, from_resolution as relation_provenance};
 pub use query::{
     Capabilities, DefResult, ExplainResult, HealthDiagnostic, HealthReport, Neighbor,
     NeighborResult, SymbolCard,
 };
+pub use relations::external_descriptor;
 pub use revision::{FilePair, RelationGroups, RevRelation, RevSymbol, RevisionGraph, SymbolPair};
 pub use revision_paths::RevisionPathRules;
-pub use tree::{FileChecks, TrackedTree};
+pub use tree::{FileChecks, MARKDOWN_EXTENSIONS, TrackedTree, text_file as is_markdown};
 #[cfg(feature = "local-model")]
 mod vectors;
 use anyhow::{Result, ensure};
@@ -186,6 +187,53 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
 fn digest(src: &str) -> String {
     // v8 indexes Rust operation facts alongside the call graph.
     format!("v8:{}", blake3::hash(src.as_bytes()).to_hex())
+}
+
+/// Read an indexed document only if it still matches the selected tree snapshot.
+/// Callers obtain the relative path and digest from this project's code_file rows.
+pub fn indexed_markdown(project: &Path, path: &str, expected: &str) -> Result<Option<String>> {
+    ensure!(tree::text_file(Path::new(path)), "expected a Markdown file");
+    Ok(read(project, path)?.filter(|src| digest(src) == expected))
+}
+
+/// Explicit offline previews only. Check visibility again and require the
+/// exact indexed bytes. Do not return a whole file or a sensitive source.
+pub fn indexed_source_lines<'a>(
+    project: &Path,
+    sites: impl Iterator<Item = (&'a str, &'a str, usize)>,
+) -> Result<BTreeMap<String, BTreeMap<usize, String>>> {
+    use std::collections::BTreeSet;
+    let mut files = BTreeMap::new();
+    for (path, digest, line) in sites.take(2048) {
+        files
+            .entry((path, digest))
+            .or_insert_with(BTreeSet::new)
+            .insert(line);
+    }
+    let mut result = BTreeMap::new();
+    let Some((tracked, _)) = tree::visible(project, true)? else {
+        return Ok(result);
+    };
+    let visible = tracked.into_iter().collect::<BTreeSet<_>>();
+    for ((path, expected), lines) in files {
+        if !visible.contains(path) {
+            continue;
+        }
+        let Some(src) = read(project, path)? else {
+            continue;
+        };
+        if digest(&src) != expected || memora_storage::sensitive(&src) {
+            continue;
+        }
+        let preview = src
+            .lines()
+            .enumerate()
+            .filter(|(i, s)| lines.contains(&(i + 1)) && s.len() <= 1024)
+            .map(|(i, s)| (i + 1, s.trim().to_owned()))
+            .collect();
+        result.insert(path.to_owned(), preview);
+    }
+    Ok(result)
 }
 
 fn migrate(db: &Connection) -> Result<()> {
@@ -958,7 +1006,6 @@ impl<'a> CodeIndex<'a> {
     }
 
     pub fn commit_change(&self, rev: &str) -> Result<(CommitInfo, ChangeSet)> {
-        revcache::ensure(self.db)?;
         let repo = GitRepo::open(self.project)?;
         let info = repo.commit(rev)?;
         let parent = info
@@ -975,7 +1022,6 @@ impl<'a> CodeIndex<'a> {
     }
 
     pub fn diff_change(&self, base: &str, head: &str) -> Result<ChangeSet> {
-        revcache::ensure(self.db)?;
         let repo = GitRepo::open(self.project)?;
         diff::diff_refs(Some(self.db), &repo, base, head)
     }
