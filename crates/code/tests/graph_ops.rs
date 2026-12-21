@@ -1782,3 +1782,60 @@ fn ts_and_tsx_with_the_same_bytes_keep_separate_parses() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn committed_stream_profiles_have_consistent_counts_and_propagate_write_errors() -> Result<()> {
+    use memora_code::IndexProfile;
+    use serde_json::Value;
+    let (tmp, db) = project(&[
+        (
+            "a.py",
+            "class Outer:\n    def f(self):\n        print('hello')\n",
+        ),
+        ("b.py", "import a\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    for profile in [
+        IndexProfile::Full,
+        IndexProfile::Fast,
+        IndexProfile::SyntaxOnly,
+    ] {
+        let mut output = Vec::new();
+        index.write_revision_ndjson("HEAD", profile, &mut output)?;
+        let text = String::from_utf8(output)?;
+        assert_eq!(
+            text,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?
+        );
+        let records = text
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        assert_eq!(records[0]["record_type"], "header");
+        let summary = records.last().unwrap();
+        assert_eq!(summary["record_type"], "summary");
+        let mut counts = serde_json::Map::new();
+        for edge in records.iter().filter(|v| v["record_type"] == "relation") {
+            let kind = edge["type"].as_str().unwrap();
+            assert!(profile.relation_set().contains(&kind));
+            assert_eq!(
+                edge.get("provenance").is_none(),
+                profile == IndexProfile::Fast
+            );
+            let count = counts.entry(kind).or_insert(Value::from(0));
+            *count = Value::from(count.as_u64().unwrap() + 1);
+        }
+        assert!(counts.contains_key("CONTAINS"));
+        assert_eq!(records[0]["relation_counts"], Value::Object(counts));
+        assert_eq!(records[0]["relation_counts"], summary["relations"]);
+    }
+    let mut short = [0u8; 256];
+    assert!(
+        index
+            .write_revision_ndjson("HEAD", IndexProfile::Full, &mut short[..])
+            .is_err()
+    );
+    assert!(short.starts_with(b"{"));
+    Ok(())
+}
