@@ -106,6 +106,12 @@ flowchart TD
 
 `memora-runtime` 在 SQLite 中维护 `graph_node` / `graph_edge`。节点种类包括 `code_symbol`、`file`、`doc`、`knowledge_node`、`memory`、`decision`、`session`、`checkpoint`、`commit` 和 `pr`。边携带 `exact` / `extracted` / `inferred` 来源。打开项目时应用幂等 schema。`memory_locus`、`work_checkpoint*`、`knowledge_node` / `knowledge_relation` 与 `FILE_CHANGES_WITH` 共变文件会投影为跨域边；多数领域写入后同步，也可通过 `memora graph backfill` 或 MCP `graph.backfill` 重建。同一数据库里已登记的项目还会写入 `graph_cross_edge`：清单依赖（`Cargo.toml`、`package.json`、`go.mod`、`pyproject.toml`、`pom.xml` / `build.gradle`）、OpenAPI / proto / GraphQL 引用，以及跨项目共享的限定符号、主题和已批准记忆。遍历默认 2 跳、最多 3 跳，按节点种类和边种类过滤，并返回显式路径。默认只走当前项目；CLI `--cross-repo` 或 MCP `graph.traverse` 的 `cross_repo` 才会跨项目，返回带 `project` 的节点和边。其他项目的 pending / rejected / revoked 记忆不会进入遍历。分阶段的 `knowledge discover` 会直接构建知识图，不会自动调用 `graph_sync`；若跨域图已经存在，需要再执行 graph backfill 才能看到新知识节点。`knowledge build` 除 Markdown 外还读取 `docs/`、`adr/`、`rfcs/` 等目录中的 `.txt` / `.rst` / `.adoc`，以及识别为 ticket / spec / ADR 的 `.json` / `.yaml`，还有 `.docx` 与 `.pdf`。每条记录保留路径、格式和 section / page / record 锚点。锁文件、`node_modules` 与构建产物不会入库。损坏、加密或纯图像 PDF 会计入 `skipped_unreadable`，不会中断构建。`code history` 优先使用 `stable_id`、检查点、位点和跨域边；只有没有精确链接时才回退到关键词与 ±1 天时间窗，并用 `exact` / `heuristic` 标记。召回在请求给出文件或符号时提升位点命中的记忆。
 
+### Markdown 与代码的统一证据图
+
+启用 `code` 后，[`MemoraService::evidence_graph`](../crates/runtime/src/graph/evidence.rs) 从当前项目的文件、符号、调用、导入、类型关系、静态 SQL 和已审核的 Domain IR 构建有向多重图。Markdown 先按内容摘要缓存语法，再对完整可见符号表解析引用。新增同名定义可以使旧的唯一名称引用失效。读图事务结束后才按当前摘要写入新缓存，避免并发查询把同一份读快照升级成写事务。
+
+`graph query/path/chain/communities` 和全功能 `mcp --code` 共用这份投影。`graph export` 可以输出原生或 Graphify 格式，交互 HTML 只展示某次查询的结果。模型生成、审核和文件写出留在本地 CLI。跨项目记忆与会话关联仍走 `graph traverse`，提交级代码分析使用 `code path` 和 `code architecture`。见[设计、查询语义与审核流程](evidence-graph.md)。
+
 ### 记忆生命周期闭环
 
 已确认记忆的健康度由三部分确定性合成：`memory_vitality` 的召回回执（最近一次送达与从未使用的陈旧程度）、`memory_locus` 相对当前代码的漂移（文件或符号缺失、重命名、移动、正文或签名变化），以及整理 / 替代 / 同位点冲突信号。健康度写入 `memory_lifecycle`，召回排序按固定权重降低陈旧或漂移记录，但仍保留可解释信号。`memora lifecycle sweep`、MCP `memory.lifecycle_sweep` 以及本机 `consolidate` 会把漂移或严重陈旧的已确认记忆送入 `memory_lifecycle_review` 复查队列，附带原因和证据；重复扫描复用同一指纹，不删除已确认记录。位点重新绑定、再次送达或审核通过后，已恢复的记录会关闭对应复查项。`memora lifecycle status` 与 MCP `memory.lifecycle` 可检查当前健康度和待审项。

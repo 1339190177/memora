@@ -216,7 +216,7 @@ codex plugin add memora@memora-local
 
 按任务启动连接时，可以用 `memora mcp --code --tool-task "code.explain" --compact-tools`。宿主提供 1–256 个 UTF-8 字节的简短提示，避免把敏感信息放进命令行。首轮最多预加载三项，占用发现窗口。委托读取仍需显式搜索。
 
-- 可多次传入 `--tool-group` 固定工具组。支持 `code`（需要 `--code`）、`memory`、`session`（可移交会话）、`graph`（领域知识图谱）。同名单项和组内工具自动去重。
+- 可多次传入 `--tool-group` 固定工具组。支持 `code`（需要 `--code`）、`memory`、`session`（可移交会话）、`graph`（领域知识图谱）。启用 `--code` 时，`graph` 还会固定 `graph.query`、`graph.path`、`graph.chain` 和 `graph.communities`。同名单项和组内工具自动去重。
 - `--compact-tools` 去掉重复的 Schema 版本声明，缩短发现说明。没有授权时，两种模式都要求提供 `query`，并隐藏委托参数 `call` 和 `arguments`。服务端仍会校验输入和授权。
 - 调用出错时提示检查输入参数或搜索可用工具。部分成功结果通过 `_meta["memora.dev/nextTools"]` 提供后续只读工具名，宿主决定是否展示。推荐不会加载或调用工具。
 - 同一命名空间内，如果只有一个无需参数的只读工具声明了名称和类型匹配的输出字段，任务规划可补入该前置读取。只返回文本的工具无法通过这种方式建立关联。`--tool-task-tokens N` 配合 `--tool-task` 限制额外预载量，按每份定义的 JSON 字节数除以四向上取整。预算过低可能漏掉前置工具。
@@ -286,6 +286,20 @@ git clone https://github.com/phodal/memora.git
 cd memora
 cargo install --path . --locked
 ```
+
+### 从文档追到实现
+
+在 Memora 源码目录运行以下命令，可以从 README 的架构章节找到打开数据库的代码。每条边带有来源文件、行号和置信度。
+
+```sh
+memora graph build --format graphify --output graph.json
+memora graph query --seed 'README.md#architecture' --depth 2 --direction out
+memora graph path 'README.md#architecture' 'crates/memory/src/store.rs::MemoryStore::connection' --relation REFERENCES,CALLS --weighted --html path.html
+memora graph chain 'src/lib.rs::Center::open' 'crates/memory/src/store.rs::MemoryStore::connection'
+memora graph communities --limit 5
+```
+
+查询自动刷新当前项目的工作树索引。用 `--html path.html --with-source` 可以把本次结果的证据行放进离线页面。导出可能含有项目内部信息，请留意文件的分享范围。默认只运行确定性解析，本机模型提出的关系需要审核。详见[统一证据图的设计与使用](docs/evidence-graph.md)和[实测记录](eval/graph/evidence.md)。
 
 ### 接入自己的项目
 

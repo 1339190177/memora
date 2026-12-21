@@ -1,0 +1,49 @@
+split	project	question	expected
+dev	memora	project architecture Rust hosts	README.md#architecture
+dev	memora	补查 Markdown 已解析关系	docs/code-navigation.md#补查的边界
+dev	memora	修复报错时如何选出函数片段	docs/code-navigation.md#修复任务的紧凑上下文
+dev	memora	code.read 如何继续读取区间	docs/code-navigation.md#读取一个区间
+dev	memora	审核模型候选 facts	crates/knowledge/README.md#输出与审核
+dev	memora	聚合不变量如何证明	crates/knowledge/README.md#聚合不变量
+dev	memora	architecture 读写矩阵与边界	crates/knowledge/README.md#路径读写矩阵和边界
+dev	memora	MemoraService::open	crates/runtime/src/lib.rs::MemoraService::open
+dev	pero	JSONLSessionPersistence durability	agent/harness/go/session/README.md#ownership-and-durability
+dev	pero	Session.Flush persistence writer lease	agent/harness/go/session/README.md#ownership-and-durability
+dev	pero	Windows ACL partial mode network isolation	agent/harness/go/shell/README.md#windows-acl-partial-mode
+dev	pero	StartTerminal live PTY termination	agent/harness/go/shell/README.md#explicit-pty-execution
+dev	pero	Windows OpenScopedTextFiles write	agent/harness/go/fstools/README.md#windows-native-subset
+dev	pero	foreground shell NewLocalExecutor	agent/harness/go/shell/README.md#foreground-shell-executor
+dev	pero	Windows NtCreateFile reparse	agent/harness/go/fstools/README.md#windows-native-subset
+dev	pero	JSONLSessionPersistence.Attach	agent/harness/go/session/persistence.go::JSONLSessionPersistence::Attach
+fresh	memora	为什么 why 会多预留提交预算	docs/task-context.md#意图与预算
+fresh	memora	多工作区共享一个 MCP 进程怎么配	docs/task-context.md#mcp-工作区
+fresh	memora	What does Continue On do with uncommitted changes in a new worktree?	docs/session-jsonl.md#continue-on-mapping
+fresh	memora	Which native session formats can memora-session convert?	docs/session-jsonl.md#native-inputs
+fresh	memora	How do I dry run release.yml before publishing?	docs/releasing.md#github
+fresh	memora	Can the npm package be published by the GitHub workflow?	docs/releasing.md#npm
+fresh	memora	如何区分调用者上报的工作区状态和 Memora 验证过的快照	docs/handoff-domain-model.md#workspacesnapshot-与-freshness
+fresh	memora	交接时 observed declared inferred 这些证据等级有什么区别	docs/handoff-domain-model.md#43-证据等级
+fresh	pero	Which connection receives the App instructions and frozen Skills before ACP starts?	docs/adr/0027-app-agent-plugins.md#session-assembly
+fresh	pero	Where is the enabled flag for an installed agent plugin kept?	docs/adr/0027-app-agent-plugins.md#installation-and-dependency-resolution
+fresh	pero	When can automation requests to recheck the same PR be coalesced?	docs/adr/0024-event-driven-automation.md#input-obligations-and-coalescing
+fresh	pero	How does a time trigger identify a scheduled request after a missed tick?	docs/adr/0024-event-driven-automation.md#composable-triggers-and-methods
+fresh	pero	How do GitHub Issues and ROADMAP items enter the same Task inbox?	docs/adr/0002-remote-task-dispatch.md#task-sources-and-authority
+fresh	pero	Which domain serves the web app and same-origin API?	docs/adr/0002-remote-task-dispatch.md#hosting
+fresh	pero	Which missing reader wasm binding blocks the artifact provenance check?	docs/fitness/artifact-provenance.md#remaining-verification-scope
+fresh	pero	How does the Compare action move from paper discovery into research?	docs/design-docs/paper-reading-first.md#navigation-and-accessibility
+heldout	memora	没有 Git 仓库能否用 DirectContext 打开一个已有索引	docs/context-connectors-and-sdk.md#两种打开方式一套读接口
+heldout	memora	工作树和评审评论一起返回时怎么合并重复证据并计算 token 预算	docs/context-connectors-and-sdk.md#一条查询怎样组合多个来源
+heldout	memora	连接器同步被中断或游标失效时还能读取上一版吗	docs/context-connectors-and-sdk.md#同步失败和数据变化时如何处理
+heldout	memora	GitHub 行评论被编辑或删除后适配器给 DirectWriter 传什么	docs/context-engine-sdk-api.md#43-github-pr-适配器的实际分工
+heldout	memora	开启代码能力后首轮工具目录占多少 UTF-8 字节	docs/mcp-toolsearch-audit.md#目录预算
+heldout	memora	离线 ticket 可以通过 relay 跨 NAT 吗	docs/p2p-handoff-poc.md#传输模式
+heldout	memora	同一 Endpoint 的两个 agent 怎么用 lease_epoch 协调租约	docs/p2p-handoff-poc.md#协同-session
+heldout	memora	VectorQueue 和 AutoQueue 的 SQL 更新共同检查了什么	docs/aggregate-invariants.md#code-index
+heldout	pero	How does the Host handle a prefix collision when assigning keyboard chords?	docs/adr/0031-keyboard-shortcut-contract.md#decision
+heldout	pero	Which notebook checks run in regular CI and which probes run separately?	docs/adr/0033-notebook-interop-and-computation.md#migration-and-phased-delivery
+heldout	pero	Does the conversation tool row run the vanilla MCP example a second time?	docs/adr/0036-mcp-apps-host-runtime.md#official-compatibility-example-and-conversation-direction
+heldout	pero	When does the Notebook Inspector lose saved-read access between Agent turns?	docs/adr/0036-mcp-apps-host-runtime.md#notebook-example-and-authority
+heldout	pero	Does device.files.pick give the browser a real filesystem path or a handle?	docs/adr/0043-device-files.md#decision
+heldout	pero	Can a future Android picker read the selected handle in the background?	docs/adr/0043-device-files.md#native-providers
+heldout	pero	What happens if the machine retries confirmation for a consumed Worker pairing code?	docs/adr/0049-browser-worker-pairing.md#decision
+heldout	pero	Has the browser pairing flow been tested in Safari on a physical iPad?	docs/adr/0049-browser-worker-pairing.md#residual
