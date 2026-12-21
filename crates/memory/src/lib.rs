@@ -4,12 +4,14 @@ pub mod domain;
 pub mod lifecycle;
 mod locus;
 pub mod store;
+mod strength;
 mod vitality;
 pub use collect::{Inventory, Scan, Source, extract_evidence_text};
 pub use domain::*;
 pub use lifecycle::{LifecycleReview, LifecycleSnapshot};
 pub use locus::CodeLocus;
 pub use store::MemoryStore;
+pub use strength::Strength;
 pub use vitality::{VitalityReceipt, VitalityStats};
 #[cfg(feature = "local-model")]
 pub mod embedding;

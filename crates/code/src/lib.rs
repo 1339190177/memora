@@ -16,11 +16,14 @@ mod identity;
 mod impact;
 mod imports;
 mod lang;
+mod lineage;
+pub use lineage::{ChangeSummary, Lineage};
 mod modules;
 mod navigation;
 mod scip;
 pub use navigation::{
-    Budget, Compact, Navigation, NavigationOptions, NavigationSession, SourceSlice, fingerprint,
+    Budget, Compact, Navigation, NavigationOptions, NavigationSession, SourceSlice, TaskPlan,
+    fingerprint, token_count,
 };
 mod parse;
 mod postings;

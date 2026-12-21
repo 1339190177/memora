@@ -4,7 +4,7 @@
 
 <h1 align="center">Memora</h1>
 
-<p align="center">Local-first, project-scoped memory for coding agents.</p>
+<p align="center">A local-first context engine for coding agents.</p>
 
 <p align="center">
   <a href="https://github.com/phodal/memora/actions/workflows/ci.yml"><img src="https://github.com/phodal/memora/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
@@ -14,16 +14,36 @@
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-Memora imports project rules and local coding sessions into a SQLite database. New records stay pending until you review them. Agents receive only approved memories for the selected project, packed into a configurable UTF-8 byte budget.
+Give Memora a task and a token budget. It follows code relationships across files and brings together the relevant implementation, tests, docs, recent Git commits and approved project decisions. Agents can check each result against source lines, commit hashes or memory IDs.
 
-Everything runs locally. Memora includes a Rust library, CLI, MCP server, browser workbench and native macOS app.
+Retrieval runs locally through the CLI or MCP. You can start with a Git checkout alone, then use the browser workbench or macOS app to turn project rules and past coding sessions into reviewed project memory.
 
-> **Product tour**
-> Open the [offline HTML tour](docs/demo.html) locally, or [download it from GitHub](https://github.com/phodal/memora/raw/refs/heads/main/docs/demo.html). It is a read-only demo and does not need a model, server or database.
+## Context Engine
+
+**Can previewing a pending memory change what an agent receives?** Run this from the root of the Memora checkout. It uses the current branch’s Rust sources and needs no model or imported sessions. The v0.0.2 release predates `task-context`.
+
+```sh
+cargo run --locked -- task-context "ContextEngine::simulate preview tests" --lexical --budget-tokens 4096
+```
+
+Look for two pieces of evidence in the JSON. The [implementation](crates/context/src/lib.rs) computes the actual result before building the preview. The [test](tests/context.rs) checks that the preview includes the pending record while the agent still receives only the approved one.
+
+Memora infers intent from English or Chinese keywords. Use `--intent` to control how it allocates the budget.
+
+| Question | Intent | Evidence given priority |
+| --- | --- | --- |
+| What does this code do? | `what` | Current definitions, callers, tests and documentation |
+| Why did it change? | `why` | Recent commits, changes to symbols and any rationale in the commit message |
+| What rules should a change follow? | `should` | Approved project decisions and constraints |
+
+The token or byte budget covers the entire JSON result, including metadata. Check `omitted_lines` and `omitted` to see what didn't fit. For MCP, start `memora mcp --code --pin-tool code.task`, then use `code.task` to gather evidence and `code.read` to read a source range by handle in the same session.
+
+On a [fixed bilingual regression set](eval/evidence/budget/task/README.md), Memora returned every required source line in the first response for **100 of 150 queries at 4,096 tokens** and **119 of 150 at 8,192 tokens**. These figures measure evidence coverage on the cases used for tuning. See [task context and budgets](docs/task-context.md) for details.
 
 ## Contents
 
-- [How it works](#how-it-works)
+- [Context Engine](#context-engine)
+- [Project memory](#project-memory)
 - [Quick start](#quick-start)
 - [Installation](#installation)
 - [Workbench](#workbench)
@@ -36,9 +56,9 @@ Everything runs locally. Memora includes a Rust library, CLI, MCP server, browse
 - [Privacy](#privacy)
 - [Development](#development)
 
-## How it works
+## Project memory
 
-Memora keeps the review boundary explicit.
+Memora stores project rules and coding sessions in local SQLite. Only approved memories for the selected project enter agent recall.
 
 1. **Import** rules and supported local sessions with `discover` and `scan`.
 2. **Review** the imported evidence in the workbench or CLI. Approve, reject, revoke or reopen records. Distilled summaries and model-generated proposals remain pending until you decide.
@@ -52,17 +72,6 @@ flowchart LR
     C -->|approve| B
     B -->|approved context| E[MCP clients]
 ```
-
-The workspace is a four-layer stack. Dependencies point downward only.
-
-| Layer | Crates | Responsibility |
-| --- | --- | --- |
-| L0 Foundation | [`memora-storage`](crates/storage), [`memora-model`](crates/model) | Shared SQLite access and local model clients |
-| L1 Domain engines | [`memora-memory`](crates/memory), [`memora-code`](crates/code), [`memora-decision`](crates/decision), [`memora-knowledge`](crates/knowledge), [`memora-context`](crates/context), [`memora-handoff`](crates/handoff), [`memora-session`](crates/session) | Import and review, code index and search, decision rules, Domain IR, retrieval and byte-budget packing, structured session handoff, universal session JSONL |
-| L2 Application runtime | [`memora-runtime`](crates/runtime) | `MemoraService` plus workbench orchestration |
-| L3 Host adapters | [`memora`](src/lib.rs), [`desktop/`](desktop) | CLI, MCP, Web HTTP, and the native desktop app |
-
-`memora-code` does not depend on `memora-memory`. The root crate keeps the `Center` compatibility facade and opens projects through `MemoraService`.
 
 ## Quick start
 
@@ -104,6 +113,9 @@ The final command returns the approved summary. Use `memora explain 2` to inspec
 The latest tagged release is **v0.0.2**. Features added after that release are available from a source build.
 
 ## Workbench
+
+> **Product tour**
+> Open the [offline HTML tour](docs/demo.html) locally, or [download it from GitHub](https://github.com/phodal/memora/raw/refs/heads/main/docs/demo.html). It is a read-only demo and does not need a model, server or database.
 
 Start the browser workbench with:
 
@@ -177,6 +189,7 @@ The server does not scan or approve records. The available operations include th
 
 | Tool | Purpose |
 | --- | --- |
+| `code.task`, `code.read` | With `--code`, gather task evidence within a token or byte budget and read verified source ranges |
 | `memory.search`, `memory.list` | Read approved memories for the bound project |
 | `memory.recall` | Assemble approved context within a UTF-8 byte budget, with optional code-locus drift hints |
 | `memory.lifecycle`, `memory.lifecycle_sweep` | Inspect confirmed-memory health and queue drifted or stale records for review without deleting them |
@@ -221,6 +234,7 @@ memora acp
 | Create a proposal from observations | `memora distill "Run tests before release" 42 57` |
 | Approve a record | `memora review 42 approve` |
 | Preview approved context | `memora recall "prepare release" --budget 4096` |
+| Trace a change across code and Git history | `memora task-context "why retry_payment" --budget-tokens 4096` |
 | Verify evidence hashes and store integrity | `memora verify` |
 | Inspect or sweep memory lifecycle health | `memora lifecycle status` / `memora lifecycle sweep` |
 | Show semantic history for a symbol | `memora code history retry_payment` |
@@ -296,15 +310,26 @@ Memora does not download model weights. Configure trusted local `llama-server` i
 
 ## Architecture
 
+The workspace is a four-layer stack. Dependencies point downward only.
+
+| Layer | Crates | Responsibility |
+| --- | --- | --- |
+| L0 Foundation | [`memora-storage`](crates/storage), [`memora-model`](crates/model) | Shared SQLite access and local model clients |
+| L1 Domain engines | [`memora-memory`](crates/memory), [`memora-code`](crates/code), [`memora-decision`](crates/decision), [`memora-knowledge`](crates/knowledge), [`memora-context`](crates/context), [`memora-handoff`](crates/handoff), [`memora-session`](crates/session) | Import and review, code index and search, decision rules, Domain IR, retrieval and byte-budget packing, structured session handoff, universal session JSONL |
+| L2 Application runtime | [`memora-runtime`](crates/runtime) | `MemoraService` plus workbench orchestration |
+| L3 Host adapters | [`memora`](src/lib.rs), [`desktop/`](desktop) | CLI, MCP, Web HTTP, and the native desktop app |
+
+`memora-code` does not depend on `memora-memory`. The root crate keeps the `Center` compatibility facade and opens projects through `MemoraService`.
+
 - [`memora-storage`](crates/storage) and [`memora-model`](crates/model) provide shared SQLite access and local model clients.
 - [`memora-memory`](crates/memory) stores imported evidence, proposals and review history in SQLite.
 - [`memora-code`](crates/code) builds a local source index and resolves code relationships. It does not depend on `memora-memory`.
 - [`memora-knowledge`](crates/knowledge) stores Domain IR nodes and typed relations with provenance and review state.
-- [`memora-context`](crates/context) retrieves approved memories and packs them into a byte budget.
+- [`memora-context`](crates/context) ranks approved memories, explains selections and assembles Context Packs with domain knowledge and code references.
 - [`memora-handoff`](crates/handoff) stores structured session handoffs, native work checkpoints, and portable envelopes through Git refs.
 - [`memora-session`](crates/session) converts Claude Code, Codex, Cursor, Pi, Omnigent and Orca transcripts into `memora.session/v1`. See [session JSONL](docs/session-jsonl.md).
 - [`memora-harness`](crates/harness) owns ACP transport, agent discovery, chat sessions, and dock state. `memora-runtime` enables it with the `workbench` or `acp` feature. `memora acp` serves project memory and code-graph context over stdio ACP.
-- [`memora-runtime`](crates/runtime) owns `MemoraService` and workbench orchestration.
+- [`memora-runtime`](crates/runtime) owns `MemoraService`, [task context assembly](crates/runtime/src/task.rs) and workbench orchestration.
 - [`src/lib.rs`](src/lib.rs) keeps the `Center` facade. CLI, MCP, the web adapter and the desktop app call `MemoraService`.
 - [`desktop/`](desktop) is a separate workspace. The native UI dispatches workbench commands in-process through [`desktop/src/studio/client.rs`](desktop/src/studio/client.rs). Opening the current session in a browser still starts the loopback HTTP adapter on the same runtime handle.
 

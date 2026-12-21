@@ -147,6 +147,7 @@ impl Status {
 }
 
 struct Request {
+    matrix: Arc<memora_context::code::VectorCache>,
     router: Arc<router::Router>,
     project: String,
     status: Weak<Mutex<Status>>,
@@ -194,7 +195,7 @@ impl Writes {
 
 pub(crate) struct Indexing {
     pub writes: Writes,
-    matrix: memora_context::code::VectorCache,
+    matrix: Arc<memora_context::code::VectorCache>,
     router: Arc<router::Router>,
     pub adaptive: bool,
     tx: mpsc::Sender<Request>,
@@ -256,10 +257,11 @@ impl Indexing {
         {
             return Ok(());
         }
-        self.matrix.clear();
+        self.matrix = Arc::default();
         let status = Arc::new(Mutex::new(Status::default()));
         self.router = Arc::default();
         self.tx.send(Request {
+            matrix: self.matrix.clone(),
             router: self.router.clone(),
             project,
             status: Arc::downgrade(&status),
@@ -451,6 +453,10 @@ fn watch(
                     pool.idle();
                     if let Some(mut timer) = initial.take() {
                         timer.lap("model.ready", queue.progress().covered_symbols);
+                        if job.active() && FOREGROUND.load(Ordering::Acquire) == 0 {
+                            // Optional acceleration. A failed warmup must not fail indexing.
+                            let _ = job.matrix.warm(&index);
+                        }
                     }
                     Phase::Ready
                 } else if FOREGROUND.load(Ordering::Acquire) > 0 {

@@ -127,6 +127,9 @@ pub(super) fn task(name: &str) -> &'static str {
         }
         "code.neighbors" => "Show symbols one hop away in the graph. 查看与符号直接相邻的节点。",
         "code.impact" => "What would break if this function changed? 修改函数会牵连哪些模块？",
+        "code.task" => {
+            "Why was retry added and which tests cover it? 为什么修改重试逻辑，有哪些测试和已采纳的约定？"
+        }
         "code.history" => {
             "How did earlier versions of this method differ? 追踪方法以前的实现和变迁。"
         }

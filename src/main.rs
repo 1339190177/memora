@@ -117,10 +117,7 @@ struct SnapshotQueryArgs {
 }
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "A local, project-bound memory center for coding agents"
-)]
+#[command(version, about)]
 struct Args {
     /// Build or use the experimental Tantivy MAXSCORE accelerator for code-index, code and mcp --code.
     #[cfg(feature = "maxscore")]
@@ -463,6 +460,22 @@ enum Command {
     Knowledge {
         #[command(subcommand)]
         command: KnowledgeCmd,
+    },
+    /// Retrieve versioned implementation, tests, documentation, changes and approved rules.
+    TaskContext {
+        query: String,
+        #[arg(long,default_value="auto",value_parser=["auto","what","why","should"])]
+        intent: String,
+        #[arg(long)]
+        budget: Option<usize>,
+        /// Also limit the whole response in cl100k_base tokens (512..32768).
+        #[arg(long)]
+        budget_tokens: Option<usize>,
+        /// Include unreviewed local session excerpts. Never enabled for MCP.
+        #[arg(long)]
+        sessions: bool,
+        #[arg(long)]
+        lexical: bool,
     },
     /// Assemble a task-driven Context Pack from Domain IR, memory, and code.
     ContextPack {
@@ -1765,6 +1778,30 @@ fn main() -> Result<()> {
                 t,
             )?),
         },
+        Command::TaskContext {
+            query,
+            intent,
+            budget,
+            budget_tokens,
+            sessions,
+            lexical,
+        } => {
+            let task = service.task_context_with_tokens(
+                memora::runtime::TaskRequest {
+                    query: &query,
+                    intent: &intent,
+                    budget: budget.unwrap_or(if budget_tokens.is_some() { 65536 } else { 8192 }),
+                    sessions,
+                    semantic: !lexical,
+                    workspace: "default",
+                },
+                &mut Default::default(),
+                t,
+                budget_tokens,
+            )?;
+            println!("{}", serde_json::to_string(&task)?);
+            Ok(())
+        }
         Command::ContextPack {
             query,
             mode,
