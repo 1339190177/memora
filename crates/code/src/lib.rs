@@ -426,6 +426,8 @@ impl<'a> CodeIndex<'a> {
         };
         let trusted_relation_inputs =
             !incremental || certificate.as_ref().is_some_and(|proof| proof.trusted);
+        let maintain_projection = trusted_relation_inputs
+            && revision::projection::is_active(&tx, self.project).unwrap_or(false);
         let mut lsh_candidates = certificate.as_ref().and_then(|proof| proof.lsh_candidates);
         let mut relation_inputs = if incremental {
             certificate.map(|proof| proof.inputs)
@@ -503,15 +505,30 @@ impl<'a> CodeIndex<'a> {
                     if checks.is_some() {
                         hashes.insert(path.to_owned(), parsed.digest.clone());
                     }
-                    if let Some(inputs) = &mut relation_inputs {
-                        inputs.add_source(
+                    let projection = if let Some(inputs) = &mut relation_inputs {
+                        let fragment = inputs.add_source(
                             path,
                             &parsed.symbols,
                             &parsed.imports,
                             &parsed.impls,
                             parsed.package.as_deref(),
                         )?;
-                    }
+                        if maintain_projection {
+                            revision::projection::PreparedSource::build(
+                                path,
+                                &parsed.digest,
+                                fragment,
+                                &parsed.symbols,
+                                &parsed.imports,
+                            )
+                            .ok()
+                            .flatten()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     let replace = remaining.remove(path);
                     if !(replace
                         && blob::Cache::rebind_equivalent(
@@ -534,6 +551,9 @@ impl<'a> CodeIndex<'a> {
                         strict_local_relink &= declarations_unchanged;
                         write.lap("file.insert", 1);
                         replaced_source = true;
+                    }
+                    if let Some(projection) = projection {
+                        let _ = projection.store(&tx, self.project, path);
                     }
                     if incremental {
                         report.changed_paths.push(path.to_owned());
@@ -1014,6 +1034,133 @@ mod incremental_certificate_tests {
             serde_json::to_value(&actual.relations)?,
             serde_json::to_value(&expected.relations)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn certified_source_projection_preserves_order_and_repairs_cache() -> Result<()> {
+        let source = "from helper import run as one, run as two\ndef entry():\n    return one() + one() + two()\n";
+        let updated = "from helper import run as one, run as two\ndef entry():\n    return two() + two() + one()\n";
+        let dir = project(&[
+            ("main.py", source),
+            ("helper.py", "def run():\n    return 1\n"),
+            ("README.md", "Docs\n"),
+        ])?;
+        let root = dir.path().canonicalize()?;
+        let project = root.to_str().unwrap();
+        let repo = GitRepo::open(project)?;
+        let store = tempfile::tempdir()?;
+        let path = store.path().join("projection.sqlite3");
+        {
+            let db = Connection::open(&path)?;
+            CodeIndex::new(&db, project).refresh()?;
+        }
+        // Use a new DB connection, rather than relying on in-memory parse state.
+        let db = Connection::open(&path)?;
+        let check = |expect_projection: bool| -> Result<()> {
+            let rev = repo.resolve("HEAD")?;
+            let selected = RevisionPathRules::default().select(&repo, &rev)?;
+            let expected = RevisionGraph::load_selected(
+                &repo,
+                &rev,
+                None,
+                &selected,
+                RevisionDepth::Resolved,
+            )?;
+            let blobs = repo.tree_blobs(&rev, &selected.source)?;
+            let manifests = repo
+                .tree_blobs(&rev, &selected.manifests)?
+                .into_iter()
+                .map(|(path, src)| (std::path::PathBuf::from(path), src))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                RevisionGraph::try_project(&db, &repo, &blobs, &manifests)
+                    .ok()
+                    .flatten()
+                    .is_some(),
+                expect_projection,
+                "unexpected projection path"
+            );
+            let actual = RevisionGraph::load_selected_for_cache(
+                &repo,
+                &rev,
+                Some(&db),
+                &selected,
+                RevisionDepth::Resolved,
+            )?;
+            assert!(actual.parsed.is_empty());
+            assert_eq!(
+                serde_json::to_vec(&actual.unresolved_calls)?,
+                serde_json::to_vec(&expected.unresolved_calls)?
+            );
+            assert_eq!(actual.files, expected.files);
+            assert_eq!(actual.externals, expected.externals);
+            assert_eq!(actual.manifests, expected.manifests);
+            assert_eq!(
+                serde_json::to_vec(&actual.symbols)?,
+                serde_json::to_vec(&expected.symbols)?
+            );
+            assert_eq!(
+                serde_json::to_vec(&actual.relations)?,
+                serde_json::to_vec(&expected.relations)?
+            );
+            // Same-line call sites are distinct in the immutable graph even
+            // though the resolution lookup deliberately coalesces columns.
+            let matching = actual
+                .relations
+                .iter()
+                .filter(|r| {
+                    r.kind == "CALLS" && r.from_id.contains(":entry") && r.call_name == "one"
+                })
+                .count();
+            assert!(matching > 0);
+            Ok(())
+        };
+        check(false)?;
+        check(true)?;
+        let old_helper: Vec<u8> = db.query_row(
+            "SELECT p.checksum FROM code_graph_projection p JOIN code_file f ON f.id=p.file
+             WHERE f.project=? AND f.path='helper.py'",
+            [project],
+            |r| r.get(0),
+        )?;
+        fs::write(root.join("main.py"), updated)?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.parsed, 1);
+        check(true)?;
+        let helper: Vec<u8> = db.query_row(
+            "SELECT p.checksum FROM code_graph_projection p JOIN code_file f ON f.id=p.file
+             WHERE f.project=? AND f.path='helper.py'",
+            [project],
+            |r| r.get(0),
+        )?;
+        assert_eq!(helper, old_helper);
+
+        // A damaged or missing optional projection cannot silently omit
+        // parser sites. The full certified path repairs it for future reads.
+        db.execute(
+            "UPDATE code_graph_projection SET payload=x'00' WHERE file IN
+             (SELECT id FROM code_file WHERE project=? AND path='main.py')",
+            [project],
+        )?;
+        check(false)?;
+        check(true)?;
+        db.execute_batch("DROP TABLE code_graph_projection")?;
+        check(false)?;
+        check(true)?;
+
+        // An output-only certificate is insufficient to skip input validation.
+        db.execute(
+            "UPDATE code_relation_certificate SET trusted=0 WHERE project=?",
+            [project],
+        )?;
+        check(false)?;
+
+        // A working-tree edit whose digest differs from HEAD is not a committed
+        // projection, even if the live index has been refreshed.
+        fs::write(root.join("main.py"), source)?;
+        CodeIndex::new(&db, project).refresh()?;
+        check(false)?;
         Ok(())
     }
 

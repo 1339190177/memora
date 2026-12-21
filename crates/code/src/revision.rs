@@ -21,6 +21,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+pub(crate) mod projection;
 mod raw_audit;
 
 const PARSE_CACHE_LIMIT: usize = 2048;
@@ -247,7 +248,7 @@ impl RevisionDepth {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RevSymbol {
     pub id: String,
     pub path: String,
@@ -366,12 +367,6 @@ impl RevisionGraph {
             .filter(|path| !blobs.contains_key(*path))
             .cloned()
             .collect();
-        // Resolved graphs need parser facts and symbols to run the linker.
-        // Defer materializing the much larger raw edge vector until the
-        // resolved evidence is available.
-        let defer_relations = matches!(depth, RevisionDepth::Resolved);
-        graph.add_blobs_with_projection(blobs, db, repo, depth.extract_mode(), !defer_relations)?;
-        timer.lap("revision.raw_graph", graph.symbols.len());
         if !matches!(depth, RevisionDepth::Syntax) {
             graph.manifests = repo
                 .tree_blobs(rev, &selected.manifests)?
@@ -380,9 +375,27 @@ impl RevisionGraph {
                 .collect();
             timer.lap("revision.manifest_read", graph.manifests.len());
         }
+        if !retain_parsed
+            && matches!(depth, RevisionDepth::Resolved)
+            && graph.unreadable_sources.is_empty()
+            && graph.manifests.len() == selected.manifests.len()
+            && let Some(db) = db
+            && let Ok(Some(mut projected)) = Self::try_project(db, repo, &blobs, &graph.manifests)
+        {
+            projected.rev = graph.rev;
+            projected.path_selection = graph.path_selection;
+            projected.manifests = graph.manifests;
+            return Ok(projected);
+        }
+        // Use the existing deferred raw relation path on a projection miss.
+        let defer_relations = matches!(depth, RevisionDepth::Resolved);
+        graph.add_blobs_with_projection(blobs, db, repo, depth.extract_mode(), !defer_relations)?;
+        timer.lap("revision.raw_graph", graph.symbols.len());
         match depth {
             RevisionDepth::Resolved => {
-                let links = match db.and_then(|db| graph.try_reuse_links(db, repo, selected)) {
+                let links = match db
+                    .and_then(|db| graph.try_reuse_links_inner(db, repo, selected, !retain_parsed))
+                {
                     Some(links) => links,
                     None => graph.resolve_links_certified(db, repo, selected)?,
                 };
@@ -395,6 +408,54 @@ impl RevisionGraph {
             graph.parsed.clear();
         }
         Ok(graph)
+    }
+
+    pub(super) fn try_project(
+        db: &Connection,
+        repo: &GitRepo,
+        blobs: &BTreeMap<String, String>,
+        manifests: &[(PathBuf, String)],
+    ) -> Result<Option<Self>> {
+        let mut timer = crate::IndexTimer::start();
+        let Some(project) = repo.root().to_str() else {
+            return Ok(None);
+        };
+        // Proof, raw projections and resolved links share one SQLite snapshot.
+        let tx = db.unchecked_transaction()?;
+        let files = blobs
+            .iter()
+            .map(|(path, source)| (path.clone(), revcache::digest(source)))
+            .collect::<BTreeMap<_, _>>();
+        let Some(sources) =
+            crate::revision_reuse::projection_sources(&tx, repo, &files, manifests)?
+        else {
+            return Ok(None);
+        };
+        timer.lap("revision.projection.proof", sources.len());
+        let symbols = crate::revision_reuse::read_projection_symbols(&tx, project)?;
+        timer.lap("revision.projection.symbols", symbols.len());
+        let mut links = ResolvedLinks::read(&tx, project, &symbols)?;
+        timer.lap(
+            "revision.links.reuse_read",
+            links.relations.len() + links.calls.len(),
+        );
+        // Decode one bounded source batch, apply its resolved evidence and
+        // drop the raw facts before reading the next batch. The same emitter
+        // and compact unresolved-call evidence preserve the main path's order.
+        let Some(mut graph) = projection::load(&tx, &sources, symbols, &mut links)? else {
+            return Ok(None);
+        };
+        if graph.files != files {
+            return Ok(None);
+        }
+        tx.commit()?;
+        links.append_derived(&mut graph);
+        timer.lap(
+            "revision.projection.project_resolved",
+            graph.relations.len(),
+        );
+        timer.record("revision.projection.hit", "certified", graph.files.len(), 0);
+        Ok(Some(graph))
     }
 
     pub(crate) fn working_light(
@@ -572,9 +633,13 @@ impl RevisionGraph {
             if let Some(unit) = parsed.get(&path) {
                 self.record_parsed(&path, &revcache::digest(&src), unit);
                 if project_raw_relations {
-                    Self::raw_relations(&path, unit, &mut self.externals, |relation| {
-                        self.relations.push(relation)
-                    });
+                    Self::raw_relations(
+                        &path,
+                        &unit.symbols,
+                        &unit.imports,
+                        &mut self.externals,
+                        |relation| self.relations.push(relation),
+                    );
                 }
             }
         }
@@ -588,17 +653,25 @@ impl RevisionGraph {
         unit: &Arc<ParsedUnit>,
     ) -> Result<()> {
         self.record_parsed(path, digest, unit);
-        Self::raw_relations(path, unit, &mut self.externals, |relation| {
-            self.relations.push(relation)
-        });
+        Self::raw_relations(
+            path,
+            &unit.symbols,
+            &unit.imports,
+            &mut self.externals,
+            |relation| self.relations.push(relation),
+        );
         Ok(())
     }
 
     fn record_parsed(&mut self, path: &str, digest: &str, unit: &Arc<ParsedUnit>) {
         self.parsed.insert(path.to_owned(), unit.clone());
         self.files.insert(path.to_owned(), digest.to_owned());
-        let ids = assign_ids(path, &unit.symbols);
-        for (symbol, id) in unit.symbols.iter().zip(ids) {
+        self.record_source_symbols(path, &unit.symbols);
+    }
+
+    fn record_source_symbols(&mut self, path: &str, symbols: &[parse::Symbol]) {
+        let ids = assign_ids(path, symbols);
+        for (symbol, id) in symbols.iter().zip(ids) {
             self.symbols.push(RevSymbol {
                 id,
                 path: path.to_owned(),
@@ -617,11 +690,12 @@ impl RevisionGraph {
 
     fn raw_relations(
         path: &str,
-        unit: &ParsedUnit,
+        symbols: &[parse::Symbol],
+        imports: &[crate::imports::Import],
         externals: &mut BTreeSet<String>,
         mut emit: impl FnMut(RevRelation),
     ) {
-        for import in &unit.imports {
+        for import in imports {
             externals.insert(import.module.clone());
             emit(RevRelation {
                 from_id: format!("file:{path}"),
@@ -635,8 +709,8 @@ impl RevisionGraph {
                 call_receiver: String::new(),
             });
         }
-        let ids = assign_ids(path, &unit.symbols);
-        for (symbol, id) in unit.symbols.iter().zip(ids) {
+        let ids = assign_ids(path, symbols);
+        for (symbol, id) in symbols.iter().zip(ids) {
             for call in &symbol.calls {
                 emit(RevRelation {
                     from_id: id.clone(),
@@ -735,14 +809,20 @@ impl RevisionGraph {
         // releasing the parser products file by file when the caller does not
         // need them for historical diff reuse or auditing.
         for (path, unit) in std::mem::take(&mut self.parsed) {
-            Self::raw_relations(&path, &unit, &mut self.externals, |mut relation| {
-                links.apply_relation(&mut relation);
-                if keep_relation(&relation) {
-                    self.relations.push(relation);
-                } else if relation.kind == "CALLS" {
-                    self.unresolved_calls.push(links.unresolved_call(&relation));
-                }
-            });
+            Self::raw_relations(
+                &path,
+                &unit.symbols,
+                &unit.imports,
+                &mut self.externals,
+                |mut relation| {
+                    links.apply_relation(&mut relation);
+                    if keep_relation(&relation) {
+                        self.relations.push(relation);
+                    } else if relation.kind == "CALLS" {
+                        self.unresolved_calls.push(links.unresolved_call(&relation));
+                    }
+                },
+            );
             if retain_parsed {
                 self.parsed.insert(path, unit);
             }
@@ -852,7 +932,7 @@ impl RevisionGraph {
                 return Ok(None);
             }
             let links = ResolvedLinks::read(&tx, project, &self.symbols)?;
-            crate::revision_reuse::certify_revision(&tx, &proof, true, Some(candidates))?;
+            crate::revision_reuse::certify_revision(&tx, &proof, self, true, Some(candidates))?;
             tx.commit()?;
             timer.lap(
                 "revision.links.certify_existing_write",
@@ -903,7 +983,7 @@ impl RevisionGraph {
                 self.symbols.len(),
                 0,
             );
-            crate::revision_reuse::certify_revision(&tx, &proof, trusted, None)?;
+            crate::revision_reuse::certify_revision(&tx, &proof, self, trusted, None)?;
             tx.commit()?;
             clock.lap("revision.links.certify_write", 1);
             Ok(true)
@@ -913,11 +993,22 @@ impl RevisionGraph {
         }
     }
 
+    #[cfg(test)]
     fn try_reuse_links(
         &self,
         db: &Connection,
         repo: &GitRepo,
         selected: &RevisionPaths,
+    ) -> Option<ResolvedLinks> {
+        self.try_reuse_links_inner(db, repo, selected, false)
+    }
+
+    fn try_reuse_links_inner(
+        &self,
+        db: &Connection,
+        repo: &GitRepo,
+        selected: &RevisionPaths,
+        repair_projection: bool,
     ) -> Option<ResolvedLinks> {
         let mut clock = crate::IndexTimer::start();
         // The proof and the relation reads must see the same SQLite snapshot.
@@ -933,6 +1024,15 @@ impl RevisionGraph {
             }
             clock.lap("revision.links.reuse_proof", self.files.len());
             let links = ResolvedLinks::read(&tx, project, &self.symbols)?;
+            if repair_projection
+                && let Ok(repository) = git::repository_key(repo.root())
+                && let Ok(Some(proof)) =
+                    crate::revision_reuse::index_certificate(&tx, project, &repository)
+                && proof.trusted
+            {
+                let _ =
+                    projection::store_graph(&tx, project, self, proof.inputs.source_fragments());
+            }
             tx.commit()?;
             Ok(Some(links))
         })();
