@@ -159,7 +159,7 @@ impl Plan {
         if supplement {
             self.pairs(&seeds, &terms, tests);
             self.chains(&seeds, &lower, tests);
-            if result.is_some_and(|r| !r.literal_only) {
+            if result.is_some_and(|r| !r.literal_only) || repair::report(q) {
                 self.repair(index, q, report, &seeds, allowed)?;
             }
         }

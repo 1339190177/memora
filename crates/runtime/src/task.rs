@@ -33,7 +33,7 @@ pub struct TaskContext {
 }
 
 fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
-    let q = q.to_lowercase();
+    let q = TaskPlan::intent_text(q).to_lowercase();
     let has = |terms: &[&str]| {
         terms.iter().any(|w| {
             if w.is_ascii() {
@@ -139,11 +139,16 @@ impl TaskContext {
     // Charge whole records first. Lend all unused space to verified source
     // ranges, then to any lower-priority evidence if the plan is exhausted.
     fn assemble(&mut self, plan: &TaskPlan, mut groups: [Vec<Value>; 3]) -> Result<Range<usize>> {
-        let (weights, order) = match self.intent.as_str() {
+        let (mut weights, order) = match self.intent.as_str() {
             "why" => ([43, 20, 5], [0, 1, 2]),
             "should" => ([15, 45, 5], [1, 0, 2]),
             _ => ([15, 15, 5], [1, 0, 2]),
         };
+        // Keep the requested memory/session shares. For detailed repairs
+        // reserve less incidental history and backfill it after source.
+        if plan.source_first && self.intent != "why" {
+            weights[0] = 5;
+        }
         self.omitted = groups.iter().map(Vec::len).sum();
         self.omitted_lines = plan.lines();
         let available = self.limit_bytes.saturating_sub(self.measure()?);
@@ -360,6 +365,20 @@ impl MemoraService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_body_does_not_switch_the_requested_evidence_source() -> Result<()> {
+        let body = "Why this is a problem: the implementation must preserve state. ".repeat(4);
+        let report = format!("Cache loses state\n{body}");
+        assert_eq!(intent("auto", &report)?, "what");
+        assert_eq!(intent("why", &report)?, "why");
+        assert_eq!(
+            intent("auto", &format!("Why was this introduced?\n{body}"))?,
+            "why"
+        );
+        assert_eq!(intent("auto", "Cache\nshould it persist?")?, "should");
+        Ok(())
+    }
 
     #[test]
     fn history_accepts_semantic_evidence_without_keyword_overlap() {

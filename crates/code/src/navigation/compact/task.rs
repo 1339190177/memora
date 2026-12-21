@@ -15,6 +15,7 @@ pub struct TaskPlan {
     order: Vec<(usize, usize)>,
     boundaries: Vec<usize>,
     pub files: Vec<String>,
+    pub source_first: bool,
     pub symbols: Vec<String>,
 }
 
@@ -24,6 +25,16 @@ pub fn token_count(text: &str) -> usize {
 }
 
 impl TaskPlan {
+    /// Body text in a detailed issue may include unrelated history, quoted
+    /// expectations or tracebacks. Infer the request from its heading.
+    pub fn intent_text(query: &str) -> &str {
+        if repair::report(query) {
+            query.lines().next().unwrap_or(query)
+        } else {
+            query
+        }
+    }
+
     pub fn head(&self) -> Option<&str> {
         self.plan.head.as_deref()
     }
@@ -143,8 +154,15 @@ impl NavigationSession {
             "invalid or sensitive query"
         );
         index.evidence_pool = true;
+        // A detailed report already supplies identifiers and reproduction steps.
+        // Use the compact source ranking unchanged. Preserve task expansion
+        // for short questions, translated terms and history-directed lookups.
         let extra = rewrite::rewrite(q);
-        let expanded = if extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
+        let shared = repair::report(q)
+            && history_path.is_none()
+            && (extra.is_empty() || !q.chars().any(crate::search::han))
+            && std::env::var("MEMORA_REPAIR_SLICES").as_deref() != Ok("0");
+        let expanded = if shared || extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
             q.to_owned()
         } else {
             format!("{q} {extra}")
@@ -173,13 +191,21 @@ impl NavigationSession {
         } else {
             None
         };
+        let source_first = shared
+            && result
+                .as_ref()
+                .is_some_and(|r| !r.literal_only && !r.hits.is_empty());
         let mut plan = Plan {
             head,
             id: String::new(),
             project: index.project.into(),
             files: vec![],
             items: vec![],
-            limit: 12,
+            limit: if source_first {
+                NavigationOptions::default().limit
+            } else {
+                12
+            },
             semantic: result.as_ref().is_some_and(|r| r.semantic),
             offline: result.as_ref().is_some_and(|r| r.offline),
         };
@@ -191,8 +217,10 @@ impl NavigationSession {
             prompt.push_str(path);
         }
         plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
-        plan.focus(&prompt);
-        plan.blocks(&prompt);
+        if !source_first {
+            plan.focus(&prompt);
+            plan.blocks(&prompt);
+        }
         let mut boundaries = vec![];
         let order = plan.order_blocks(&mut boundaries);
         let mut files = Vec::new();
@@ -204,6 +232,7 @@ impl NavigationSession {
         }
         Ok(TaskPlan {
             snapshot: None,
+            source_first,
             plan,
             order,
             boundaries,
