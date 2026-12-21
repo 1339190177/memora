@@ -145,7 +145,10 @@ impl Plan {
             }
         }
         out.extend(later);
-        Ok(join_close(out, &self.files))
+        Ok(join_close(
+            defer_repeats(out, &self.files, query),
+            &self.files,
+        ))
     }
 }
 
@@ -193,6 +196,55 @@ fn join_close(order: Vec<(usize, usize)>, files: &[File]) -> Vec<(usize, usize)>
     joined
 }
 
+// Collapse only the first simple string for comparison. Preserve the rest
+// of the assertion, including predicates, flags and expected values.
+fn assertion_shape(line: &str) -> Option<(&str, &str)> {
+    let (prefix, rest) = line.split_once('"')?;
+    let (literal, suffix) = rest.split_once('"')?;
+    (literal.len() >= 3 && !literal.contains('\\')).then_some((prefix, suffix))
+}
+
+// Table-driven tests can produce dozens of isolated assertions with the
+// same predicate. Keep two examples and any exact input in rank order.
+// Restore each deferred line as soon as its surrounding block is selected.
+fn defer_repeats(
+    mut order: Vec<(usize, usize)>,
+    files: &[File],
+    query: &str,
+) -> Vec<(usize, usize)> {
+    let positions = order
+        .iter()
+        .enumerate()
+        .map(|(rank, &loc)| (loc, rank))
+        .collect::<HashMap<_, _>>();
+    let mut groups = HashMap::<_, Vec<_>>::new();
+    for (rank, &(file, n)) in order.iter().enumerate() {
+        let line = files[file].lines[n - 1].trim();
+        if line.len() > 512 || !supplement::assertion(line) || matches_input(line, query) {
+            continue;
+        }
+        let next = [n - 1, n + 1]
+            .iter()
+            .filter_map(|&m| positions.get(&(file, m)))
+            .copied()
+            .min()
+            .unwrap_or(order.len());
+        if next > rank + 32
+            && let Some(shape) = assertion_shape(line)
+        {
+            groups.entry((file, shape)).or_default().push((rank, next));
+        }
+    }
+    let mut ranks = (0..order.len()).collect::<Vec<_>>();
+    for group in groups.values().filter(|g| g.len() >= 6) {
+        for &(rank, next) in &group[2..] {
+            ranks[rank] = next;
+        }
+    }
+    order.sort_by_key(|loc| ranks[positions[loc]]);
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +272,42 @@ mod tests {
         f.lines[4] = "中文".repeat(24);
         let order = join_close(vec![(0, 4), (0, 1), (0, 3), (0, 6), (0, 18)], &[f]);
         assert_eq!(order, [(0, 4), (0, 1), (0, 2), (0, 3), (0, 6), (0, 18)]);
+    }
+
+    #[test]
+    fn repetitive_assertions_stay_available_after_distinct_inputs_and_predicates() {
+        let mut lines = vec![String::new(); 39];
+        for (i, input) in [
+            "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+        ]
+        .iter()
+        .enumerate()
+        {
+            lines[i * 3] = format!(r#"assert!(check("{input}").ok());"#);
+        }
+        lines[12] = r#"assert!(check("five").failed());"#.into();
+
+        let other = File {
+            path: "other.rs".into(),
+            hash: String::new(),
+            lines: lines.clone(),
+        };
+        let file = File {
+            path: "lib.rs".into(),
+            hash: String::new(),
+            lines,
+        };
+        let mut order = (0..9).map(|i| (0, i * 3 + 1)).collect::<Vec<_>>();
+        order.push((1, 1));
+        order.extend((1..=33).map(|i| (1, i + 1)));
+        order.push((0, 8));
+        let result = defer_repeats(order, &[file, other], "test four");
+        assert_eq!(&result[..5], &[(0, 1), (0, 4), (0, 10), (0, 13), (1, 1)]);
+        assert_eq!(
+            &result[result.len() - 6..],
+            &[(0, 7), (0, 8), (0, 16), (0, 19), (0, 22), (0, 25)]
+        );
+        assert!(assertion_shape(r#"assert_eq!("a\"bc", result);"#).is_none());
     }
 
     #[test]
