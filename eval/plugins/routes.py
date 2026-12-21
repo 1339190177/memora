@@ -14,7 +14,7 @@ def compare(trials, expected):
     for case, mode in expected.items():
         trial = trials[case + "-m"]
         if trial["status"] != "ok":
-            yield [case, mode, trial["status"], "", "", "", ""]
+            yield [case, mode, trial["status"], "-", "-", "-", "-"]
             continue
         guides = [
             guide.removesuffix(".md")

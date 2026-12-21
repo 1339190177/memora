@@ -212,7 +212,7 @@ time.sleep(30)
         trials = {"alpha-m": trial, "beta-m": {"status": "discarded"}}
         first, second = compare(trials, expected)
         self.assertEqual(first[2:], ["second", 0, 1, "1", 0])
-        self.assertEqual(second[2:], ["discarded", "", "", "", ""])
+        self.assertEqual(second[2:], ["discarded", "-", "-", "-", "-"])
 
     def test_no_benchmark_answers_in_plugin(self):
         # A narrow guard for accidental copying, not a proof of independence.
