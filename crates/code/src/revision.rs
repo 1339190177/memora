@@ -322,6 +322,12 @@ pub struct RevisionGraph {
     pub(crate) parsed: BTreeMap<String, Arc<ParsedUnit>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Projection {
+    Complete,
+    DiffCalls,
+}
+
 impl RevisionGraph {
     #[cfg(test)]
     pub(crate) fn load_selected(
@@ -392,7 +398,7 @@ impl RevisionGraph {
             && matches!(depth, RevisionDepth::Resolved)
             && batched::eligible(&blobs, db, repo)
         {
-            graph.build_batched(blobs, db, repo)?;
+            graph.build_batched(blobs, db, repo, Projection::Complete)?;
             return Ok(graph);
         }
         // Use the existing deferred raw relation path on a projection miss.
@@ -502,6 +508,25 @@ impl RevisionGraph {
 
     pub fn load(repo: &GitRepo, rev: &str) -> Result<Self> {
         Self::load_cached(repo, rev, None)
+    }
+
+    /// Diff needs the full linker inventory, but only CALLS contribute to
+    /// dependent counts. This partial projection must never enter graph caches.
+    pub(crate) fn for_diff(repo: &GitRepo, rev: &str, db: Option<&Connection>) -> Result<Self> {
+        let paths = repo.source_files(rev)?;
+        let blobs = repo.tree_blobs(rev, &paths)?;
+        let mut graph = Self {
+            rev: rev.to_owned(),
+            manifests: repo.manifests(rev)?,
+            ..Self::default()
+        };
+        if batched::eligible(&blobs, None, repo) {
+            graph.build_batched(blobs, db, repo, Projection::DiffCalls)?;
+        } else {
+            graph.add_blobs(blobs, db, repo, ExtractMode::Graph)?;
+            graph.resolve_links()?;
+        }
+        Ok(graph)
     }
 
     pub fn load_cached(repo: &GitRepo, rev: &str, db: Option<&Connection>) -> Result<Self> {
@@ -700,6 +725,25 @@ impl RevisionGraph {
         }
     }
 
+    fn raw_calls(id: &str, symbol: &parse::Symbol, mut emit: impl FnMut(RevRelation)) {
+        for call in &symbol.calls {
+            emit(RevRelation {
+                from_id: id.to_owned(),
+                to_id: format!("unresolved:{}:{}", call.receiver, call.name),
+                kind: "CALLS".into(),
+                line: call.line,
+                resolution: call
+                    .inference
+                    .clone()
+                    .unwrap_or_else(|| "unresolved".into()),
+                confidence: 0.0,
+                provenance: Provenance::Ambiguous,
+                call_name: call.name.clone(),
+                call_receiver: call.receiver.clone(),
+            });
+        }
+    }
+
     fn raw_relations(
         path: &str,
         symbols: &[parse::Symbol],
@@ -723,22 +767,7 @@ impl RevisionGraph {
         }
         let ids = assign_ids(path, symbols);
         for (symbol, id) in symbols.iter().zip(ids) {
-            for call in &symbol.calls {
-                emit(RevRelation {
-                    from_id: id.clone(),
-                    to_id: format!("unresolved:{}:{}", call.receiver, call.name),
-                    kind: "CALLS".into(),
-                    line: call.line,
-                    resolution: call
-                        .inference
-                        .clone()
-                        .unwrap_or_else(|| "unresolved".into()),
-                    confidence: 0.0,
-                    provenance: Provenance::Ambiguous,
-                    call_name: call.name.clone(),
-                    call_receiver: call.receiver.clone(),
-                });
-            }
+            Self::raw_calls(&id, symbol, &mut emit);
             for (kind, sites) in parse::relation_sites(symbol) {
                 for site in sites {
                     let (to_id, resolution, confidence, provenance) = if let Some((to_id, _, _)) =
@@ -1086,10 +1115,10 @@ impl RevisionGraph {
                 continue;
             };
             let file = file_ids[path];
-            Self::index_unit(db, file, path, unit)?;
+            Self::index_unit(db, file, path, unit, Projection::Complete)?;
         }
         timer.lap("revision.links.transient_index", self.symbols.len());
-        self.link_scratch(db)?;
+        self.link_scratch(db, Projection::Complete)?;
         timer.lap("revision.links.transient_link", self.symbols.len());
         let links = ResolvedLinks::read(db, project, &self.symbols)?;
         timer.lap(
@@ -1117,7 +1146,13 @@ impl RevisionGraph {
         Ok(())
     }
 
-    fn index_unit(db: &Connection, file: i64, path: &str, unit: &ParsedUnit) -> Result<()> {
+    fn index_unit(
+        db: &Connection,
+        file: i64,
+        path: &str,
+        unit: &ParsedUnit,
+        projection: Projection,
+    ) -> Result<()> {
         crate::tree::record_package(db, file, unit.package.as_deref())?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS code_impl(
@@ -1187,15 +1222,22 @@ impl RevisionGraph {
                         site.returned
                     ])?;
             }
-            crate::relations::insert_sites(db, id, symbol)?;
+            // The call linker reads definitions, imports and code_call.
+            // Its code_rel branch only updates non-call sites.
+            if projection == Projection::Complete {
+                crate::relations::insert_sites(db, id, symbol)?;
+            }
         }
         Ok(())
     }
 
-    fn link_scratch(&self, db: &Connection) -> Result<()> {
+    fn link_scratch(&self, db: &Connection, projection: Projection) -> Result<()> {
         let mut paths = PathDeps::default();
         for (manifest, src) in &self.manifests {
             paths.collect(manifest, src);
+        }
+        if projection == Projection::DiffCalls {
+            return graph::link_diff_calls(db, "revision", &paths);
         }
         graph::link(db, "revision", &paths)?;
         Ok(())
@@ -1478,6 +1520,55 @@ impl ResolvedLinks {
         Ok(indexed)
     }
 
+    fn read_calls(
+        &mut self,
+        db: &Connection,
+        project: &str,
+        indexed_symbols: &HashMap<i64, LinkSymbol>,
+        symbols: (i64, i64),
+    ) -> Result<()> {
+        let mut stmt = db.prepare_cached(
+            "SELECT c.caller,c.line,c.name,c.receiver,c.target,c.resolution,c.confidence
+             FROM code_call c
+             JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file sf ON sf.id=s.file AND sf.project=?1
+             WHERE c.caller BETWEEN ?2 AND ?3 ORDER BY c.col",
+        )?;
+        let mut rows = stmt.query(params![project, symbols.0, symbols.1])?;
+        while let Some(row) = rows.next()? {
+            let strings = &mut self.strings;
+            let caller = indexed_symbols
+                .get(&row.get::<_, i64>(0)?)
+                .ok_or_else(|| anyhow::anyhow!("unknown call source"))?;
+            let key = (
+                caller.id,
+                row.get::<_, i64>(1)? as usize,
+                strings.intern(row.get_ref(2)?.as_str()?),
+                strings.intern(row.get_ref(3)?.as_str()?),
+            );
+            let target = if let Some(id) = row.get::<_, Option<i64>>(4)? {
+                let symbol = indexed_symbols
+                    .get(&id)
+                    .ok_or_else(|| anyhow::anyhow!("unknown or cross-project call target"))?;
+                Some(LinkTarget {
+                    id: symbol.id,
+                    resolution: row
+                        .get_ref(5)?
+                        .as_str_or_null()?
+                        .map(|value| strings.intern(value)),
+                    confidence: row.get(6)?,
+                })
+            } else {
+                None
+            };
+            // Raw call sites include the column, while RevRelation does not.
+            // Preserve the linker's last-site-wins semantics for same-line calls.
+            self.calls.insert(key, target);
+        }
+
+        Ok(())
+    }
+
     fn read_range(
         &mut self,
         db: &Connection,
@@ -1569,44 +1660,7 @@ impl ResolvedLinks {
             self.relations.insert(key, target);
         }
 
-        let mut stmt = db.prepare_cached(
-            "SELECT c.caller,c.line,c.name,c.receiver,c.target,c.resolution,c.confidence
-             FROM code_call c
-             JOIN code_symbol s ON s.id=c.caller
-             JOIN code_file sf ON sf.id=s.file AND sf.project=?1
-             WHERE c.caller BETWEEN ?2 AND ?3 ORDER BY c.col",
-        )?;
-        let mut rows = stmt.query(params![project, symbols.0, symbols.1])?;
-        while let Some(row) = rows.next()? {
-            let strings = &mut self.strings;
-            let caller = indexed_symbols
-                .get(&row.get::<_, i64>(0)?)
-                .ok_or_else(|| anyhow::anyhow!("unknown call source"))?;
-            let key = (
-                caller.id,
-                row.get::<_, i64>(1)? as usize,
-                strings.intern(row.get_ref(2)?.as_str()?),
-                strings.intern(row.get_ref(3)?.as_str()?),
-            );
-            let target = if let Some(id) = row.get::<_, Option<i64>>(4)? {
-                let symbol = indexed_symbols
-                    .get(&id)
-                    .ok_or_else(|| anyhow::anyhow!("unknown or cross-project call target"))?;
-                Some(LinkTarget {
-                    id: symbol.id,
-                    resolution: row
-                        .get_ref(5)?
-                        .as_str_or_null()?
-                        .map(|value| strings.intern(value)),
-                    confidence: row.get(6)?,
-                })
-            } else {
-                None
-            };
-            // Raw call sites include the column, while RevRelation does not.
-            // Preserve the linker's last-site-wins semantics for same-line calls.
-            self.calls.insert(key, target);
-        }
+        self.read_calls(db, project, indexed_symbols, symbols)?;
 
         let mut stmt = db.prepare_cached(
             "SELECT f.path,i.line,t.path,t.project FROM code_import i
@@ -2029,6 +2083,14 @@ mod index_parse_tests {
         let paths = crate::RevisionPathRules::default().select(&repo, &rev)?;
         let expected =
             RevisionGraph::load_selected(&repo, &rev, None, &paths, RevisionDepth::Resolved)?;
+        let partial = RevisionGraph::for_diff(&repo, &rev, None)?;
+        assert!(
+            partial.relations.iter().eq(expected
+                .relations
+                .iter()
+                .filter(|edge| edge.kind == "CALLS"))
+        );
+        assert!(partial.unresolved_calls.is_empty());
         let db = Connection::open_in_memory()?;
         let check = |actual: RevisionGraph| -> Result<()> {
             assert_eq!(actual.files, expected.files);

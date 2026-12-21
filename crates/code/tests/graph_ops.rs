@@ -460,6 +460,9 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
             .len(),
         1
     );
+    // Navigation warms the full graph. Capture its key before opening
+    // the nested scope so corruption targets the graph we later reload.
+    let key: Vec<u8> = db.query_row("SELECT key FROM code_revision_graph", [], |row| row.get(0))?;
     assert!(
         nested
             .def_revision("HEAD", "root_only", None)?
@@ -487,11 +490,6 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
     );
     // An old packed JSON cache must be rejected even if the entry has a
     // valid checksum. Rebuild the same graph through the public snapshot API.
-    let key: Vec<u8> = db.query_row(
-        "SELECT key FROM code_revision_graph ORDER BY rowid DESC LIMIT 1",
-        [],
-        |row| row.get(0),
-    )?;
     let legacy = zstd::bulk::compress(
         br#"{"files":{},"symbols":[],"relations":[],"unresolved_calls":[],"strings":[],"externals":[],"path_selection":{"selected_source_files":0,"excluded_source_files":0},"unreadable_sources":[]}"#,
         1,
@@ -1864,5 +1862,50 @@ fn committed_stream_profiles_have_consistent_counts_and_propagate_write_errors()
             .is_err()
     );
     assert!(short.starts_with(b"{"));
+    Ok(())
+}
+
+#[test]
+fn diff_cache_survives_same_tree_commits_and_rebuilds_corruption() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("api.py", "def target():\n    return 1\n"),
+        (
+            "caller.py",
+            "from api import target\ndef caller():\n    target(); target()\n",
+        ),
+        (".graphignore", "api.py\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let repo = GitRepo::open(root.to_str().unwrap())?;
+    let base = repo.resolve("HEAD")?;
+    fs::write(root.join("api.py"), "def target():\n    return 2\n")?;
+    git(&root, &["commit", "-qam", "change"]);
+    // The graph export excludes api.py. Diff still sees tracked sources.
+    CodeIndex::new(&db, root.to_str().unwrap()).load_revision("HEAD")?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let diff = || index.diff_change(&base, "HEAD");
+    let original = diff()?;
+    assert_eq!(original.files[0].changes[0].dependents_count, 2);
+    db.execute_batch("DROP TABLE IF EXISTS code_rev_parse")?;
+    git(&root, &["commit", "--allow-empty", "-qm", "same tree"]);
+    let warm = diff()?;
+    assert_ne!(original.head, warm.head);
+    assert_eq!(warm.head, repo.resolve("HEAD")?);
+    assert_eq!(
+        serde_json::to_value(original.files)?,
+        serde_json::to_value(&warm.files)?
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='code_rev_parse'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    db.execute_batch(
+        "UPDATE code_revision_graph SET checksum=zeroblob(32); PRAGMA query_only=ON;",
+    )?;
+    assert_eq!(serde_json::to_value(diff()?)?, serde_json::to_value(warm)?);
     Ok(())
 }

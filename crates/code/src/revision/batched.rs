@@ -1,8 +1,8 @@
 //! Large cold builds keep resolver evidence in the scratch index. Only the
 //! ordered projection (including duplicate sites) must survive until linking.
 use super::{
-    ExtractMode, GitRepo, LinkStrings, Provenance, ResolvedLinks, RevRelation, RevisionGraph, git,
-    keep_relation, parse_batch, revcache,
+    ExtractMode, GitRepo, LinkStrings, Projection, Provenance, ResolvedLinks, RevRelation,
+    RevisionGraph, git, keep_relation, parse_batch, revcache,
 };
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
@@ -91,6 +91,7 @@ impl RevisionGraph {
         blobs: BTreeMap<String, String>,
         db: Option<&Connection>,
         repo: &GitRepo,
+        projection: Projection,
     ) -> Result<()> {
         let mut timer = crate::IndexTimer::start();
         let mut scratch = Self::open_scratch(true)?;
@@ -122,14 +123,22 @@ impl RevisionGraph {
                     params![path, digest],
                 )?;
                 let file = tx.last_insert_rowid();
-                Self::index_unit(&tx, file, &path, &unit)?;
-                Self::raw_relations(
-                    &path,
-                    &unit.symbols,
-                    &unit.imports,
-                    &mut self.externals,
-                    |edge| sites.push(Site::pack(edge, &mut links.strings)),
-                );
+                Self::index_unit(&tx, file, &path, &unit, projection)?;
+                let mut emit = |edge| sites.push(Site::pack(edge, &mut links.strings));
+                if projection == Projection::DiffCalls {
+                    let start = self.symbols.len() - unit.symbols.len();
+                    for (symbol, record) in unit.symbols.iter().zip(&self.symbols[start..]) {
+                        Self::raw_calls(&record.id, symbol, &mut emit);
+                    }
+                } else {
+                    Self::raw_relations(
+                        &path,
+                        &unit.symbols,
+                        &unit.imports,
+                        &mut self.externals,
+                        emit,
+                    );
+                }
                 file_ids.insert(path, file);
             }
             batches.push(Batch {
@@ -142,7 +151,7 @@ impl RevisionGraph {
         self.index_manifests(&tx, &mut file_ids)?;
         drop(file_ids);
         timer.lap("revision.batch.index", self.symbols.len());
-        self.link_scratch(&tx)?;
+        self.link_scratch(&tx, projection)?;
         timer.lap("revision.links.transient_link", self.symbols.len());
         let canonical_ids = self
             .symbols
@@ -154,13 +163,17 @@ impl RevisionGraph {
         let mut return_targets = HashMap::new();
         for batch in &mut batches {
             let first_return = links.returns.len();
-            links.read_range(
-                &tx,
-                "revision",
-                &indexed_symbols,
-                batch.symbols,
-                batch.files,
-            )?;
+            if projection == Projection::DiffCalls {
+                links.read_calls(&tx, "revision", &indexed_symbols, batch.symbols)?;
+            } else {
+                links.read_range(
+                    &tx,
+                    "revision",
+                    &indexed_symbols,
+                    batch.symbols,
+                    batch.files,
+                )?;
+            }
             batch.sites.retain_mut(|site| {
                 let mut edge = site.unpack(&links.strings);
                 links.apply_relation(&mut edge);
@@ -168,7 +181,7 @@ impl RevisionGraph {
                     *site = Site::pack(edge, &mut links.strings);
                     return true;
                 }
-                if edge.kind == "CALLS" {
+                if projection == Projection::Complete && edge.kind == "CALLS" {
                     self.unresolved_calls.push(links.unresolved_call(&edge));
                 }
                 false
