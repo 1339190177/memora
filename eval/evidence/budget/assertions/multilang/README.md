@@ -77,3 +77,9 @@ cat main.jsonl memora.jsonl auggie.jsonl > runs.jsonl
 复现消融时，依次在独立构建中按表修改 compact.rs 的 compact 函数或 compact/candidates.rs 的 collect 函数。跳过扩展时令 expanded 等于原始 q。用各自独立的二进制名执行 fetch，以 inspect 替换 answer 输出逐题命中位、区间数与展示 token 数。
 
 Memora 每档分别调用词法模式 code.context，按 cl100k_base 检查完整 JSON。Auggie 1.3.1 等待索引完成，每问一次 codebase-retrieval，两档共用一次响应和耗时。三组统一转成路径、行号和源码，再按 4096 或 8192 token 保留完整行，核对本地源码。MCP 耗时不含索引与生成，Auggie 有索引预热请求，机器负载与网络未隔离。每组单独打乱问法与预算，Qoder CLI 的 DeepSeek-Flash 只看问题、项目名和所给代码，不能补查。每个条件仅生成一次，共 144 次。单轮问答有随机性，无法据此推断完整 Agent 工作流、其他项目或 Auggie 的服务端预算策略。
+
+## 后续保护测试套件
+
+在原有 24 题上增加了 focus_tests，先保留与题目直接相关的测试套件，再进行原有代码图和 MMR 排序。旧题证据收齐从 PR 当前版本的 4K 6/24、8K 12/24 提高到 4K 16/24、8K 18/24。
+
+留出题见 holdout.tsv 和 holdout-README.md。6 道新题的中英文问法均在 4K、8K 收齐，结果只代表检索完整性，尚未代表新的 Agent 严格通过率。
