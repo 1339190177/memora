@@ -612,3 +612,124 @@ fn compact_repair_finds_a_distant_predicate_and_rechecks_the_source() -> Result<
     assert!(!serde_json::to_string(&fresh)?.contains("request.used"));
     Ok(())
 }
+
+#[test]
+fn issue_tail_names_a_type_reached_through_a_local_helper() -> Result<()> {
+    let app = format!(
+        "from policy import QuotaPolicy\nfrom trace import trace_payload\n\ndef submit_payment(order):\n    trace_payload(order)\n    return process(order)\n\ndef process(order):\n{}    return QuotaPolicy().authorize_charge(order)\n",
+        "    trace_payload(order)\n".repeat(36)
+    );
+    let policy = format!(
+        "class QuotaPolicy:\n    def authorize_charge(self, order):\n        return self.permits(order)\n\n    def permits(self, order):\n{}        return order.balance > 0\n",
+        "        audit(order)\n".repeat(32)
+    );
+    let tmp = repo(&[
+        ("app.py", &app),
+        ("trace.py", "def trace_payload(order):\n    print(order)\n"),
+        ("policy.py", &policy),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let db = Connection::open_in_memory()?;
+    let index = || CodeIndex::new(&db, root.to_str().unwrap());
+    index().refresh()?;
+    assert!(
+        db.query_row(
+            "SELECT count(*) FROM code_call WHERE name='trace_payload' AND target IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )? > 32
+    );
+    let query = format!(
+        "Fix submit_payment(order) failure\n{}\nSuspect QuotaPolicy.",
+        "verbose reproduction ".repeat(40)
+    );
+    let mut session = NavigationSession::default();
+    let options = || NavigationOptions { limit: 2, ..opts() };
+    let page = session.compact(index(), &query, options(), Budget::new(Some(1024), None)?)?;
+    let text = serde_json::to_string(&page)?;
+    assert!(
+        text.contains("submit_payment")
+            && text.contains("authorize_charge")
+            && text.contains("order.balance"),
+        "{text}"
+    );
+    assert_eq!(page.entries.len(), 2);
+    assert!(
+        tiktoken_rs::cl100k_base_singleton()
+            .encode_ordinary(&text)
+            .len()
+            <= 1024
+    );
+    let entry = page.entries.iter().find(|e| e.path == "policy.py").unwrap();
+    // A partial match must not displace the first direct dependency.
+    let other = session.compact(
+        index(),
+        &query.replace("QuotaPolicy", "QuotaPolicyFactory"),
+        options(),
+        Budget::new(Some(1024), None)?,
+    )?;
+    assert!(other.entries.iter().any(|e| e.path == "trace.py"));
+    let single = session.compact(
+        index(),
+        &query,
+        NavigationOptions { limit: 1, ..opts() },
+        Budget::new(Some(1024), None)?,
+    )?;
+    assert_eq!(single.entries[0].path, "app.py");
+    // Keep the name and definition but remove the resolved edge.
+    db.execute_batch(
+        "SAVEPOINT disconnect; UPDATE code_call SET target=NULL WHERE name='authorize_charge'",
+    )?;
+    let disconnected =
+        session.compact(index(), &query, options(), Budget::new(Some(1024), None)?)?;
+    assert!(disconnected.entries.iter().any(|e| e.path == "trace.py"));
+    db.execute_batch("ROLLBACK TO disconnect; RELEASE disconnect")?;
+    fs::write(root.join("policy.py"), policy.replace("balance", "changed"))?;
+    assert!(
+        session
+            .read(&index(), &entry.ranges[0].handle, 0, 4096)
+            .is_err()
+    );
+    let stale = session.compact(index(), &query, options(), Budget::new(Some(1024), None)?)?;
+    assert!(!stale.entries.iter().any(|e| e.path == "policy.py"));
+    Ok(())
+}
+
+#[test]
+fn named_rust_dependency_can_have_a_separate_impl() -> Result<()> {
+    let tmp = repo(&[
+        (
+            "lib.rs",
+            "mod policy;\nmod trace;\nuse policy::QuotaPolicy;\nuse trace::trace_payload;\nfn submit_payment(n: i32) -> bool {\n    trace_payload(n);\n    QuotaPolicy::authorize_charge(n)\n}\n",
+        ),
+        (
+            "trace.rs",
+            "pub fn trace_payload(n: i32) { println!(\"{n}\"); }\n",
+        ),
+        (
+            "policy.rs",
+            "pub struct QuotaPolicy;\n\nimpl QuotaPolicy {\n    pub fn authorize_charge(n: i32) -> bool {\n        n > 0\n    }\n}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let db = Connection::open_in_memory()?;
+    let index = || CodeIndex::new(&db, root.to_str().unwrap());
+    index().refresh()?;
+    assert!(db.query_row("SELECT EXISTS(SELECT 1 FROM code_call c JOIN code_symbol s ON c.target=s.id WHERE s.qualified='QuotaPolicy::authorize_charge')", [], |r| r.get::<_, bool>(0))?);
+    let query = format!(
+        "Fix submit_payment(n) failure\n{}\nSuspect QuotaPolicy.",
+        "verbose reproduction ".repeat(40)
+    );
+    let page = NavigationSession::default().compact(
+        index(),
+        &query,
+        NavigationOptions { limit: 2, ..opts() },
+        Budget::new(Some(1024), None)?,
+    )?;
+    let text = serde_json::to_string(&page)?;
+    assert!(
+        text.contains("struct QuotaPolicy") && text.contains("n > 0"),
+        "{text}"
+    );
+    Ok(())
+}

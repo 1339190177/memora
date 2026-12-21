@@ -284,7 +284,7 @@ impl NavigationSession {
             semantic: result.as_ref().is_some_and(|r| r.semantic),
             offline: result.as_ref().is_some_and(|r| r.offline),
         };
-        plan.collect(&index, q, &allowed, result.as_ref(), o.supplement)?;
+        plan.collect(&index, q, q, &allowed, result.as_ref(), o.supplement)?;
         self.start(plan, budget)
     }
 }
