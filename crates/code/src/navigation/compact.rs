@@ -8,6 +8,7 @@ mod chains;
 mod flow;
 mod focus;
 mod related;
+mod repair;
 mod rewrite;
 mod task;
 mod tests_and_code;
