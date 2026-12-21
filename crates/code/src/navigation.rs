@@ -1,6 +1,6 @@
 //! Opt-in, working-tree-only navigation. Keep source bytes out of the session.
 mod compact;
-pub use compact::{Budget, Compact, fingerprint};
+pub use compact::{Budget, Compact, TaskPlan, fingerprint, token_count};
 mod supplement;
 use crate::{CodeIndex, Results, TrackedTree, digest, read, tree};
 use anyhow::{Context, Result, ensure};
@@ -76,7 +76,7 @@ pub struct Entry {
 
 #[derive(Serialize)]
 pub struct Declaration {
-    name: String,
+    pub name: String,
     kind: String,
     start: usize,
     end: usize,
@@ -97,11 +97,14 @@ pub struct SourceSlice {
 
 #[derive(Default)]
 pub struct NavigationSession {
+    #[cfg(feature = "local-model")]
+    cache: Option<std::sync::Arc<crate::VectorCache>>,
     issued: VecDeque<Locator>,
     contexts: VecDeque<compact::session::Cursor>,
 }
 
 struct Locator {
+    head: Option<String>,
     handle: String,
     project: String,
     path: String,
@@ -142,7 +145,7 @@ fn bridge_connects_out_of_order_hits_without_crossing_gaps() {
     );
 }
 
-fn visible(project: &str) -> Result<HashSet<String>> {
+pub(crate) fn visible(project: &str) -> Result<HashSet<String>> {
     let root = Path::new(project);
     ensure!(
         root.is_absolute() && root.canonicalize()? == root,
@@ -212,7 +215,21 @@ pub(crate) fn test_excerpt(
     Ok(None)
 }
 
+fn verify_head(project: &str, expected: Option<&str>) -> Result<()> {
+    ensure!(
+        crate::GitRepo::open(project)?.head()?.as_deref() == expected,
+        "stale context: HEAD changed"
+    );
+    Ok(())
+}
+
 impl NavigationSession {
+    #[cfg(feature = "local-model")]
+    pub fn with_cache(mut self, cache: std::sync::Arc<crate::VectorCache>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
     pub fn read(
         &self,
         index: &CodeIndex<'_>,
@@ -236,6 +253,7 @@ impl NavigationSession {
             digest(&src) == loc.hash && admissible(&loc.path, &src),
             "stale context: rerun code.context"
         );
+        verify_head(index.project, loc.head.as_deref())?;
         let body = section(&src, loc.start, loc.end);
         ensure!(body.is_char_boundary(offset), "invalid source byte offset");
         let next = body.floor_char_boundary((offset + bytes).min(body.len()));
@@ -252,9 +270,20 @@ impl NavigationSession {
 
     pub fn navigate(
         &mut self,
-        mut index: CodeIndex<'_>,
+        index: CodeIndex<'_>,
         query: &str,
         o: NavigationOptions,
+    ) -> Result<Navigation> {
+        let head = crate::GitRepo::open(index.project)?.head()?;
+        self.navigate_at(index, query, o, head.as_deref())
+    }
+
+    pub fn navigate_at(
+        &mut self,
+        index: CodeIndex<'_>,
+        query: &str,
+        o: NavigationOptions,
+        head: Option<&str>,
     ) -> Result<Navigation> {
         ensure!(
             (1..=24).contains(&o.limit) && (512..=65536).contains(&o.budget_bytes),
@@ -275,6 +304,12 @@ impl NavigationSession {
             !q.is_empty() && q.len() <= 4096 && !memora_storage::sensitive(q),
             "invalid or sensitive query"
         );
+        #[cfg(feature = "local-model")]
+        let index = match &self.cache {
+            Some(cache) if index.cache.is_none() => index.with_cache(cache),
+            _ => index,
+        };
+        let mut index = index;
         index.trace_ranks = !o.inspect.is_empty();
         let allowed = visible(index.project)?;
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
@@ -360,6 +395,7 @@ impl NavigationSession {
             outline.truncate(6);
             let handle = blake3::hash(&serde_json::to_vec(&(
                 index.project,
+                head,
                 &c.path,
                 &hash,
                 start,
@@ -398,6 +434,7 @@ impl NavigationSession {
                 bodies.push(section(&src, start, end))
             }
             pending.push(Locator {
+                head: head.map(str::to_owned),
                 handle,
                 project: index.project.to_owned(),
                 path: c.path.clone(),
@@ -432,11 +469,22 @@ impl NavigationSession {
                 nav.diagnostics.push(trace);
             }
         }
+        verify_head(index.project, head)?;
         self.issued.extend(pending);
         while self.issued.len() > 256 {
             self.issued.pop_front();
         }
         Ok(nav)
+    }
+}
+
+fn category(path: &str) -> &'static str {
+    if test_file(path) {
+        "test"
+    } else if tree::text_file(Path::new(path)) || supplement::text_path(Path::new(path)) {
+        "document"
+    } else {
+        "code"
     }
 }
 

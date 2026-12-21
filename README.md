@@ -259,6 +259,8 @@ Use `memora mcp --code-only` for a fixed, read-only catalog of `code.search`, `c
 
 With `memora mcp --code`, use `code.context` to locate related files and signatures within a byte budget. Pass a returned handle to `code.read` in the same session to read verified source. See the [navigation guide](docs/code-navigation.md).
 
+Use `memora task-context "why retry_payment" --budget-tokens 4096` to combine current code, tests, docs, recent commits and approved memory. Discover `code.task` with `tool.search` under `mcp --code`. See [task context, budgets and workspace aliases](docs/task-context.md) (Chinese).
+
 Code search indexes tracked Rust, Go, JavaScript, TypeScript, Python, Java, Kotlin, C and C++ files outside vendor directories in a Git working tree. Markdown, MDX and SQL get a separate text index with source line numbers. These documents do not generate code vectors. Go calls can be resolved within a package and through explicit imports in the same tracked Go module. Dynamic dispatch and external dependencies are not resolved.
 
 The workbench watches for file changes and also polls every two seconds. An unambiguous identifier can return a verified definition without running the embedding model. During the initial scan, the first matching declaration may include a bounded preview even while the response is marked `literal_only`.

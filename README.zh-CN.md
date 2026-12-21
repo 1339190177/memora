@@ -289,6 +289,8 @@ Rust 方法会参考局部类型标注、构造调用、参数和字段推断接
 
 启用 `memora mcp --code` 后，可用 `code.context` 在字节预算内获取关联文件、签名和位置，再用 `code.read` 按需读取经校验的源码区间。详见[代码导航与检索诊断](docs/code-navigation.md)。
 
+用 `memora task-context "为什么修改 retry_payment" --budget-tokens 4096` 组合当前实现、测试、文档、近期提交和已采纳记忆。启用 `mcp --code` 后可通过 `tool.search` 找到 `code.task`。详见[任务上下文、预算与多工作区](docs/task-context.md)。
+
 `--history` 会显示未审核的本地会话和引用位置，可用 `memora session <occurrence>` 复核。默认 MCP 不开放代码工具。显式启动 `memora --project . mcp --code` 后，客户端可通过 `code.search` 读取绑定项目的源码片段，可能将它们转发给模型服务。该工具不返回会话历史。需要所有正文的向量时，可显式运行 `memora code-index --embed`。它沿用独立的全量索引路径。会话向量仍需手动运行 `memora embed --history`。
 
 查找实际实现时，`implementation_basis` 会标出首位选择所依据的命令路径、测试调用的方法或与问题动作匹配的被调用方。语义查询可以分别编码测试描述和目标行为。可用 `--no-expand` 关闭这些图排序规则。

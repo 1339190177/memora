@@ -8,7 +8,7 @@ use memora_memory::{
 use rusqlite::{Connection, params};
 use std::collections::{BTreeSet, HashMap};
 
-pub(crate) fn terms(s: &str) -> BTreeSet<String> {
+pub fn terms(s: &str) -> BTreeSet<String> {
     let mut words = BTreeSet::new();
     let mut latin = String::new();
     let mut prev = None;
@@ -126,6 +126,7 @@ impl Neighbors {
 
 #[derive(Default, Clone, serde::Serialize)]
 pub struct Signals {
+    pub strength: memora_memory::Strength,
     pub lexical_rank: Option<usize>,
     pub overlap: usize,
     pub file: bool,
@@ -295,7 +296,9 @@ pub(crate) fn blend(
         let confirmed_at = m.valid_from.unwrap_or(m.observed_at);
         let (demotion, lifecycle, vitality, drift) =
             memora_memory::lifecycle::ranking_signals(db, m.id, confirmed_at, now)?;
+        let strength = memora_memory::Strength::load(db, project, m.id)?;
         let score = dense
+            + strength.bonus()
             + i32::from(file) * 2200
             + i32::from(symbol) * 1500
             + i32::from(locus_file) * 2400
@@ -308,6 +311,7 @@ pub(crate) fn blend(
             score,
             Ranked {
                 signals: Signals {
+                    strength,
                     lexical_rank: lexical.map(|n| n + 1),
                     overlap,
                     file: file || locus_file,

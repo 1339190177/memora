@@ -172,6 +172,7 @@ fn family(namespace: &str) -> &'static str {
 fn aliases(name: &str) -> &'static str {
     match name {
         "code.search" => "搜索 查找 片段 实现",
+        "code.task" => "origin rationale policy evidence lineage 任务 溯源 原因 证据",
         "code.context" => "navigation locate signature 导航 定位 文件 签名 句柄",
         "code.read" => "handle offset bytes 读取 句柄 分页 字节",
         "code.def" => "definition symbol declaration 定义 声明",

@@ -61,8 +61,12 @@ mod handoff_ops;
 mod history;
 mod hook;
 mod lifecycle;
+#[cfg(feature = "code")]
+mod task;
 mod verify;
 mod work_ops;
+#[cfg(feature = "code")]
+pub use task::{TaskContext, TaskRequest};
 
 use anyhow::Result;
 use memora_context::{Context, ContextEngine, ContextPack, ContextRequest, PackRequest};

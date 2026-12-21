@@ -4,6 +4,11 @@ use super::*;
 use std::{collections::BTreeSet, sync::LazyLock};
 mod candidates;
 mod chains;
+mod flow;
+mod focus;
+mod task;
+mod tests_and_code;
+pub use task::{TaskPlan, token_count};
 mod graph;
 mod rank;
 pub(super) mod session;
@@ -103,6 +108,7 @@ struct Evidence {
 }
 
 struct Plan {
+    head: Option<String>,
     id: String,
     project: String,
     files: Vec<File>,
@@ -172,6 +178,7 @@ impl Plan {
                 let text = file.lines[start - 1..end].join("\n");
                 let handle = blake3::hash(&serde_json::to_vec(&(
                     &self.project,
+                    &self.head,
                     &file.path,
                     &file.hash,
                     start,
@@ -252,6 +259,7 @@ impl NavigationSession {
                 && !memora_storage::sensitive(q),
             "invalid limit or sensitive query"
         );
+        let head = crate::GitRepo::open(index.project)?.head()?;
         let allowed = visible(index.project)?;
         index.evidence_pool = true;
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
@@ -263,6 +271,7 @@ impl NavigationSession {
         };
         let nonce: i64 = index.db.query_row("SELECT random()", [], |r| r.get(0))?;
         let mut plan = Plan {
+            head,
             id: format!("{:020}", nonce as u64),
             project: index.project.into(),
             files: vec![],
@@ -286,6 +295,7 @@ mod tests {
         lines[3] = "if ready { commit(); }".into();
         lines[599] = "fn commit() {}".into();
         let mut plan = Plan {
+            head: None,
             id: "001".into(),
             project: "/tmp".into(),
             files: vec![File {

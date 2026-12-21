@@ -3,6 +3,7 @@ use super::*;
 // No source text, prompts or snippets survive an MCP call. Bind the entire
 // selectable plan to the original visible files, including unseen ranges.
 pub(in crate::navigation) struct Cursor {
+    head: Option<String>,
     id: String,
     project: String,
     files: Vec<(usize, String, String)>,
@@ -17,6 +18,7 @@ impl NavigationSession {
         let mut order = plan.order();
         order.truncate(4096);
         let mut cursor = Cursor {
+            head: plan.head.clone(),
             id: plan.id.clone(),
             project: plan.project.clone(),
             files: plan
@@ -31,6 +33,7 @@ impl NavigationSession {
             semantic: plan.semantic,
             offline: plan.offline,
         };
+        verify_head(&plan.project, plan.head.as_deref())?;
         let page = plan.page(budget, &cursor.order)?;
         self.issue(&plan, &page);
         cursor.record(&page);
@@ -54,6 +57,7 @@ impl NavigationSession {
             .context("unknown or expired context_id")?;
         let allowed = visible(index.project)?;
         let mut plan = Plan {
+            head: cursor.head.clone(),
             id: id.into(),
             project: index.project.into(),
             files: vec![],
@@ -81,17 +85,19 @@ impl NavigationSession {
                 .then_some((i, n))
             })
             .collect::<Vec<_>>();
+        verify_head(&plan.project, plan.head.as_deref())?;
         let page = plan.page(budget, &order)?;
         cursor.record(&page);
         self.issue(&plan, &page);
         Ok(page)
     }
 
-    fn issue(&mut self, plan: &Plan, page: &Compact) {
+    pub(super) fn issue(&mut self, plan: &Plan, page: &Compact) {
         for entry in &page.entries {
             let file = plan.files.iter().find(|f| f.path == entry.path).unwrap();
             for range in &entry.ranges {
                 self.issued.push_back(Locator {
+                    head: plan.head.clone(),
                     handle: range.handle.clone(),
                     project: plan.project.clone(),
                     path: entry.path.clone(),

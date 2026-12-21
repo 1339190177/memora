@@ -11,10 +11,10 @@ pub use memora_code::MaxScoreCache;
 pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
 pub use memora_code::{
     Budget, Capabilities, ChangeSet, CommitInfo, Compact, CompactSnapshotMatches,
-    CompactSnapshotQuery, DefResult, ExplainResult, FileChecks, HealthReport, Hit, ImpactReport,
-    IndexProfile, Location, Navigation, NavigationOptions, NavigationSession, NeighborResult,
-    Report, Results as CodeResults, RevisionPathRules, SymbolCard, TrackedTree, fingerprint,
-    query_compact_snapshot,
+    CompactSnapshotQuery, DefResult, ExplainResult, FileChecks, GitRepo, HealthReport, Hit,
+    ImpactReport, IndexProfile, Location, Navigation, NavigationOptions, NavigationSession,
+    NeighborResult, Report, Results as CodeResults, RevisionPathRules, SymbolCard, TrackedTree,
+    fingerprint, query_compact_snapshot, token_count,
 };
 use memora_code::{CodeIndex, Hint, Results};
 use serde::Serialize;

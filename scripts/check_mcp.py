@@ -223,6 +223,56 @@ def run(binary, root, server=None):
         subprocess.run([*args, "code-index"], check=True, stdout=subprocess.DEVNULL)
         configured(["--code-only"], code_only, args)
 
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = pathlib.Path(tmp)
+        projects = [parent / name for name in ("default", "other", "branch")]
+        def git(project, *args):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "-c", "commit.gpgSign=false", *args], cwd=project, check=True)
+        args = [binary, "--db", str(parent / "shared.db"), "--project", str(projects[0])]
+        for i, project in enumerate(projects):
+            if i == 2:
+                git(projects[0], "worktree", "add", "-q", "--detach", str(project))
+            else:
+                project.mkdir()
+                git(project, "init", "-q")
+            (project / "same.rs").write_text(f"pub fn shared_function() -> u8 {{ {i} }}\n")
+            git(project, "add", "same.rs")
+            git(project, "commit", "-qm", f"shared_function revision {i}")
+            prefix = [*args[:-1], str(project)]
+            saved = json.loads(subprocess.check_output([*prefix, "store", f"shared_function rule {i}"]))
+            subprocess.check_output([*prefix, "review", str(saved), "approve"])
+            subprocess.check_output([*prefix, "store", "shared_function unapproved"])
+        def workspaces(catalog, call, find):
+            assert "code.task" in find("code.task")
+            props = catalog()["code.task"]["properties"]
+            assert "sessions" not in props and "budget_tokens" in props
+            assert call("code.task", query="shared_function", budget_tokens=511)["isError"]
+            limited = call("code.task", query="shared_function", lexical=True, budget_tokens=512)
+            assert not limited.get("isError"), limited
+            pack = json.loads(limited["content"][0]["text"])
+            assert pack["limit_tokens"] == 512 and pack["limit_bytes"] == 65536
+            assert not pack["history_semantic"]
+            assert call("code.task", workspace=str(projects[1]), query="shared_function")["isError"]
+            previous = None
+            for i in (0, 1, 2, 0):
+                workspace = projects[i].name
+                reply = call("code.task", query="shared_function", lexical=True, workspace=workspace)
+                assert not reply.get("isError"), reply
+                text = reply["content"][0]["text"]
+                result = json.loads(text)
+                assert result["workspace"] == workspace and result["used_bytes"] == len(text.encode())
+                assert f"shared_function rule {i}" in text and "unapproved" not in text
+                assert all(f"shared_function rule {j}" not in text for j in range(3) if i != j)
+                if previous:
+                    assert call("code.read", handle=previous, workspace=workspace)["isError"]
+                handle = next(e["handle"] for e in result["evidence"] if e.get("path") == "same.rs")
+                read = call("code.read", handle=handle, workspace=workspace)
+                assert f"{{ {i} }}" in read["content"][0]["text"], read
+                previous = handle
+        configured(["--code", "--workspace", f"other={projects[1]}",
+                    "--workspace", f"branch={projects[2]}"], workspaces, args)
+
     def grouped(catalog, call, find):
         initial = catalog()
         assert {"code.history", "knowledge.expand", "session_handoff.get", "memory.verify"} <= initial.keys()

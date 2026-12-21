@@ -374,6 +374,7 @@ impl MemoryStore {
             .query_map([id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Explanation {
+            strength: crate::Strength::load(&self.db, &self.project, id)?,
             observations,
             current_topic_owner: owner(&self.db, &self.project, &m, now)?,
             memory: m,

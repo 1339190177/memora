@@ -157,6 +157,18 @@ impl GitRepo {
         &self.root
     }
 
+    /// An unborn branch is a valid snapshot distinct from every commit.
+    pub fn head(&self) -> Result<Option<String>> {
+        let out = git(&self.root)
+            .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+            .output()?;
+        if out.status.code() == Some(1) {
+            return Ok(None);
+        }
+        ensure!(out.status.success(), "cannot resolve HEAD");
+        Ok(Some(String::from_utf8(out.stdout)?.trim().to_owned()))
+    }
+
     pub fn resolve(&self, rev: &str) -> Result<String> {
         let rev = safe_ref(rev)?;
         text(
@@ -663,4 +675,50 @@ pub(crate) fn prior_changes(root: &Path) -> Result<Vec<Vec<String>>> {
         }
     }
     Ok(commits)
+}
+
+impl GitRepo {
+    /// Compare merge commits against their first parent. Keep paths relative
+    /// to the selected directory even when it is below the repository root.
+    pub(crate) fn lineage_stats(&self, commit: &CommitInfo) -> Result<Vec<(String, usize, usize)>> {
+        let mut args = vec![
+            "diff-tree",
+            "--relative",
+            "--root",
+            "--no-commit-id",
+            "--no-renames",
+            "-r",
+            "-z",
+            "--numstat",
+            "--no-ext-diff",
+            "--no-textconv",
+        ];
+        if let Some(parent) = commit.parents.first() {
+            args.push(parent);
+        }
+        args.extend([&commit.id, "--", "."]);
+        Ok(run(&self.root, &args)?
+            .split(|b| *b == 0)
+            .filter_map(|b| std::str::from_utf8(b).ok())
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let added = parts.next()?.parse().ok()?;
+                let removed = parts.next()?.parse().ok()?;
+                let path = safe_path(parts.next()?).ok()?;
+                Some((path.to_owned(), added, removed))
+            })
+            .collect())
+    }
+
+    pub(crate) fn rationale(&self, id: &str) -> Result<String> {
+        let body = text(&self.root, &["show", "-s", "--format=%b", safe_ref(id)?])?;
+        Ok(body
+            .lines()
+            .map(str::trim)
+            .find(|s| !s.is_empty() && !s.contains('@') && !memora_storage::sensitive(s))
+            .unwrap_or_default()
+            .chars()
+            .take(240)
+            .collect())
+    }
 }

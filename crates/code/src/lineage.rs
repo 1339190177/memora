@@ -1,0 +1,280 @@
+//! Bounded change summaries relative to each commit's first parent. Cache immutable Git objects only;
+//! branch membership and working-tree visibility are rechecked on every read.
+use crate::{CodeIndex, CommitInfo, GitRepo, diff_sources, navigation, read};
+use anyhow::{Result, ensure};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+const COMMITS: usize = 32;
+const FILES: usize = 16;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangeSummary {
+    pub path: String,
+    pub changes: Vec<String>,
+    pub added: usize,
+    pub removed: usize,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Lineage {
+    pub commit: String,
+    pub parent: Option<String>,
+    pub timestamp: i64,
+    pub subject: String,
+    pub rationale: String,
+    pub files: Vec<ChangeSummary>,
+    pub partial: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similarity: Option<f32>,
+}
+
+fn summarize(
+    path: &str,
+    old: &str,
+    new: &str,
+    added: usize,
+    removed: usize,
+) -> Result<ChangeSummary> {
+    let mut changes = Vec::new();
+    if crate::parse::supports(path.as_ref()) && old.len() + new.len() <= 256 * 1024 {
+        let diff = diff_sources(&[(path, old)], &[(path, new)])?;
+        for change in diff.files.into_iter().flat_map(|f| f.changes).take(8) {
+            let mut item = format!("{} {}", change.kind, change.name);
+            if let Some(new) = change.new_name.filter(|s| s != &change.name) {
+                item.push_str(&format!(" -> {new}"));
+            }
+            changes.push(item.chars().take(120).collect());
+        }
+    }
+    Ok(ChangeSummary {
+        path: path.to_owned(),
+        changes,
+        added,
+        removed,
+    })
+}
+
+impl CodeIndex<'_> {
+    fn change_summary(
+        &self,
+        repo: &GitRepo,
+        commit: &CommitInfo,
+        visible: &HashSet<String>,
+    ) -> Result<Lineage> {
+        let all = repo.lineage_stats(commit)?;
+        let selected = all
+            .iter()
+            .filter(|(p, _, _)| visible.contains(p))
+            .take(FILES)
+            .collect::<Vec<_>>();
+        let paths = selected
+            .iter()
+            .map(|(p, _, _)| p.clone())
+            .collect::<Vec<_>>();
+        let parent = commit.parents.first().cloned();
+        let before = if let Some(base) = &parent {
+            repo.blobs(base, &paths)?
+        } else {
+            Default::default()
+        };
+        let after = repo.blobs(&commit.id, &paths)?;
+        let mut files = Vec::new();
+        for (p, added, removed) in selected {
+            let Some(new) = after.get(p) else { continue };
+            let old = before.get(p).map_or("", String::as_str);
+            if navigation::admissible(p, new) && navigation::admissible(p, old) {
+                files.push(summarize(p, old, new, *added, *removed)?);
+            }
+        }
+        Ok(Lineage {
+            commit: commit.id.clone(),
+            parent,
+            timestamp: commit.timestamp,
+            subject: if memora_storage::sensitive(&commit.subject) {
+                String::new()
+            } else {
+                commit.subject.chars().take(240).collect()
+            },
+            rationale: repo.rationale(&commit.id)?,
+            similarity: None,
+            partial: files.len() != all.len(),
+            files,
+        })
+    }
+
+    /// Reuse summaries across a fast-forward, and never publish partial batches on failure.
+    pub fn lineage(&self, head: &str) -> Result<Vec<Lineage>> {
+        let repo = GitRepo::open(self.project)?;
+        let commits = repo.history(head, COMMITS)?;
+        let mut visible = navigation::visible(self.project)?
+            .into_iter()
+            .collect::<Vec<_>>();
+        visible.sort();
+        let policy = blake3::hash(&serde_json::to_vec(&("numstat-v1", &visible))?)
+            .to_hex()
+            .to_string();
+        let visible = visible.into_iter().collect::<HashSet<_>>();
+        self.db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS code_lineage(
+            project TEXT NOT NULL,oid TEXT NOT NULL,policy TEXT NOT NULL,summary TEXT NOT NULL,
+            PRIMARY KEY(project,oid));
+             CREATE TABLE IF NOT EXISTS code_lineage_vector(
+                project TEXT NOT NULL,oid TEXT NOT NULL,model TEXT NOT NULL,digest TEXT NOT NULL,vector BLOB NOT NULL,
+                PRIMARY KEY(project,oid), FOREIGN KEY(project,oid) REFERENCES code_lineage(project,oid) ON DELETE CASCADE)",
+        )?;
+        let mut output = Vec::new();
+        let mut pending = Vec::new();
+        for commit in &commits {
+            let saved: Option<String> = self
+                .db
+                .prepare_cached(
+                    "SELECT summary FROM code_lineage WHERE project=? AND oid=? AND policy=?",
+                )?
+                .query_row(params![self.project, commit.id, policy], |r| r.get(0))
+                .optional()?;
+            let mut entry: Lineage = match saved {
+                Some(data) => serde_json::from_str(&data)?,
+                None => {
+                    let entry = self.change_summary(&repo, commit, &visible)?;
+                    pending.push((commit.id.as_str(), serde_json::to_string(&entry)?));
+                    entry
+                }
+            };
+            let mut kept = vec![];
+            for file in entry.files.drain(..) {
+                if visible.contains(&file.path)
+                    && let Some(source) = read(repo.root(), &file.path)?
+                    && navigation::admissible(&file.path, &source)
+                {
+                    kept.push(file)
+                } else {
+                    entry.partial = true;
+                }
+            }
+            entry.files = kept;
+            if !entry.files.is_empty() {
+                output.push(entry);
+            }
+        }
+        ensure!(
+            repo.resolve("HEAD")? == head,
+            "HEAD changed during history indexing"
+        );
+        if !pending.is_empty() {
+            let tx = self.db.unchecked_transaction()?;
+            for (oid, data) in pending {
+                tx.execute(
+                    "INSERT OR REPLACE INTO code_lineage VALUES(?,?,?,?)",
+                    params![self.project, oid, policy, data],
+                )?;
+            }
+            tx.execute("DELETE FROM code_lineage WHERE project=? AND oid NOT IN (SELECT value FROM json_each(?))",
+                params![self.project,serde_json::to_string(&commits.iter().map(|c|&c.id).collect::<Vec<_>>())?])?;
+            tx.commit()?;
+        }
+        Ok(output)
+    }
+}
+
+impl Lineage {
+    /// A grounded description of the change. A missing motivation stays missing.
+    pub fn summary(&self) -> String {
+        let mut text = format!("{}\n{}", self.subject, self.rationale);
+        for f in &self.files {
+            text.push_str(&format!(
+                "\n{} +{} -{} {}",
+                f.path,
+                f.added,
+                f.removed,
+                f.changes.join(", ")
+            ));
+            if text.len() > 2048 {
+                text.truncate(text.floor_char_boundary(2048));
+                break;
+            }
+        }
+        text
+    }
+}
+
+#[cfg(feature = "local-model")]
+impl CodeIndex<'_> {
+    fn score_changes(&self, commits: &[Lineage], query: &str) -> Result<Vec<f32>> {
+        use memora_model::{MODEL, Settings, client, encode};
+        ensure!(!memora_storage::sensitive(query), "sensitive query");
+        let port = Settings::read(self.db)?.embedding;
+        let namespace: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT namespace FROM code_scope WHERE project=?",
+                [self.project],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let model = format!("{MODEL}/{port}/{namespace:?}");
+        let agent = client(4);
+        let batch = |texts: &[&str]| match self.encoder {
+            Some(enc) => texts
+                .iter()
+                .map(|t| enc(port, t))
+                .collect::<Result<Vec<_>>>(),
+            None => encode(&agent, port, texts),
+        };
+        let prompt = format!(
+            "Instruct: Retrieve changes that explain the purpose and behavior of a code revision.\nQuery: {query}"
+        );
+        let q = batch(&[&prompt])?.remove(0);
+        let mut scores = vec![0.; commits.len()];
+        let mut missing = vec![];
+        for (i, c) in commits.iter().enumerate() {
+            let text = c.summary();
+            if memora_storage::sensitive(&text) {
+                continue;
+            }
+            let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
+            let cached:Option<Vec<u8>>=self.db.prepare_cached("SELECT vector FROM code_lineage_vector WHERE project=? AND oid=? AND model=? AND digest=?")?
+                .query_row(params![self.project,c.commit,model,digest],|row|row.get(0)).optional()?;
+            if let Some(score) = cached.and_then(|b| q.similarity(&b)) {
+                scores[i] = score;
+            } else {
+                missing.push((i, digest, text));
+            }
+        }
+        for chunk in missing.chunks(8) {
+            let texts = chunk.iter().map(|(_, _, s)| s.as_str()).collect::<Vec<_>>();
+            let units = batch(&texts)?;
+            let tx = self.db.unchecked_transaction()?;
+            for ((i, digest, _), v) in chunk.iter().zip(units) {
+                let bytes = v.bytes();
+                scores[*i] = q.similarity(&bytes).unwrap_or_default();
+                tx.execute("INSERT OR REPLACE INTO code_lineage_vector(project,oid,model,digest,vector)
+                   SELECT ?1,?2,?3,?4,?5 WHERE EXISTS (SELECT 1 FROM code_lineage WHERE project=?1 AND oid=?2)",
+                    params![self.project,commits[*i].commit,model,digest,bytes])?;
+            }
+            tx.commit()?;
+        }
+        Ok(scores)
+    }
+}
+
+impl CodeIndex<'_> {
+    /// Semantic ranking is optional. Never lose lexical history if the local
+    /// encoder is offline, unconfigured, or incompatible with this build.
+    pub fn rank_lineage(&self, commits: &mut [Lineage], query: &str) -> bool {
+        for c in commits.iter_mut() {
+            c.similarity = None;
+        }
+        #[cfg(feature = "local-model")]
+        if !commits.is_empty()
+            && let Ok(scores) = self.score_changes(commits, query)
+        {
+            for (c, s) in commits.iter_mut().zip(scores) {
+                c.similarity = Some(s);
+            }
+            return true;
+        }
+        let _ = (commits, query);
+        false
+    }
+}

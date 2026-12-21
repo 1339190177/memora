@@ -122,6 +122,10 @@ CREATE TRIGGER IF NOT EXISTS record_vector_fill AFTER UPDATE OF vector ON code_v
  WHEN new.vector IS NOT NULL BEGIN
  INSERT OR REPLACE INTO code_filled(input) VALUES(new.id);
 END;
+CREATE TRIGGER IF NOT EXISTS clear_vector_fill AFTER UPDATE OF vector ON code_vector
+ WHEN old.vector IS NOT NULL AND new.vector IS NULL BEGIN
+ DELETE FROM code_filled WHERE input=new.id;
+END;
 CREATE TRIGGER IF NOT EXISTS reset_on_rewrite AFTER UPDATE OF vector ON code_vector
  WHEN old.vector IS NOT NULL BEGIN
  UPDATE code_revision SET token=randomblob(16)

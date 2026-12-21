@@ -24,6 +24,9 @@ struct Key {
 struct Snapshot {
     key: Key,
     through: i64,
+    // AUTOINCREMENT binding and fill IDs distinguish deleted/reused SQLite
+    // rows and in-place vector rewrites, even across linked worktrees.
+    generations: Vec<(i64, i64)>,
     rows: Vec<(i64, Option<i64>)>,
     vectors: Vec<[f32; DIM]>,
     oversized: bool,
@@ -31,6 +34,22 @@ struct Snapshot {
 }
 
 impl VectorCache {
+    /// Called by the background indexer when its queue drains. Query clients
+    /// may still synchronize their own snapshot at any point during encoding.
+    pub fn warm(&self, index: &CodeIndex<'_>) -> Result<Option<usize>> {
+        if std::env::var_os("MEMORA_INDEX_MATRIX").as_deref() == Some(std::ffi::OsStr::new("0")) {
+            return Ok(None);
+        }
+        let Ok(mut slot) = self.0.try_lock() else {
+            return Ok(None);
+        };
+        let result = Snapshot::sync(index, &mut slot);
+        if result.is_err() {
+            *slot = None;
+        }
+        result
+    }
+
     pub fn clear(&self) {
         if let Ok(mut guard) = self.0.lock() {
             *guard = None;
@@ -200,11 +219,53 @@ impl Snapshot {
             *slot = None;
             return Ok(None);
         };
-        let reload = slot.as_ref().is_none_or(|m| m.key != key);
+        let reload = slot.as_ref().is_none_or(|m| {
+            m.oversized && m.key != key
+                || m.key.project != key.project
+                || m.key.scope != key.scope
+                || m.key.database != key.database
+                || m.key.namespace != key.namespace
+        });
+        let mut delta = None;
+        if !reload
+            && let Some(previous) = slot.as_mut()
+            && previous.key.revision != key.revision
+        {
+            // Reconcile only small integer keys. Unmodified vectors stay resident.
+            let mut live = std::collections::HashSet::new();
+            let mut stmt = tx.prepare(
+                "SELECT r.id,coalesce(d.seq,0) FROM code_ref r
+                LEFT JOIN code_filled d ON d.input=r.input
+                WHERE r.scope=? AND (r.symbol IS NOT NULL OR r.chunk IS NOT NULL)
+                AND (d.seq IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM code_vector v WHERE v.id=r.input AND v.vector IS NOT NULL))",
+            )?;
+            let mut rows = stmt.query([key.scope])?;
+            while let Some(row) = rows.next()? {
+                live.insert((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
+                if live.len() > MAX_ROWS {
+                    *slot = None;
+                    return Ok(None);
+                }
+            }
+            for i in (0..previous.rows.len()).rev() {
+                if !live.remove(&previous.generations[i]) {
+                    previous.generations.swap_remove(i);
+                    let (_, chunk) = previous.rows.swap_remove(i);
+                    previous.briefs -= usize::from(chunk.is_none());
+                    previous.vectors.swap_remove(i);
+                }
+            }
+            previous.key.revision = key.revision;
+            let mut ids = live.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+            ids.sort_unstable();
+            delta = Some(serde_json::to_string(&ids)?);
+        }
         if reload {
             *slot = Some(Self {
                 key,
                 through: 0,
+                generations: Vec::new(),
                 rows: Vec::new(),
                 vectors: Vec::new(),
                 oversized: false,
@@ -215,18 +276,26 @@ impl Snapshot {
         if matrix.oversized {
             return Ok(None);
         }
-        if !reload && through <= matrix.through {
+        if !reload && delta.is_none() && through <= matrix.through {
             return Ok(Some(0));
         }
         let before = matrix.rows.len();
-        let sql = if reload {
-            "SELECT coalesce(r.symbol,c.symbol),r.chunk,v.vector
+        let sql = if delta.is_some() {
+            "SELECT coalesce(r.symbol,c.symbol),r.chunk,v.vector,r.id,coalesce(d.seq,0)
+             FROM json_each(?2) x CROSS JOIN code_ref r ON r.id=x.value
+             LEFT JOIN code_filled d ON d.input=r.input
+             CROSS JOIN code_vector v ON v.id=r.input
+             LEFT JOIN code_chunk c ON c.id=r.chunk
+             WHERE r.scope=?1 AND v.vector IS NOT NULL"
+        } else if reload {
+            "SELECT coalesce(r.symbol,c.symbol),r.chunk,v.vector,r.id,coalesce(d.seq,0)
              FROM code_ref r CROSS JOIN code_vector v ON v.id=r.input
+             LEFT JOIN code_filled d ON d.input=r.input
              LEFT JOIN code_chunk c ON c.id=r.chunk
              WHERE r.scope=?1 AND (r.symbol IS NOT NULL OR r.chunk IS NOT NULL)
                AND v.vector IS NOT NULL"
         } else {
-            "SELECT coalesce(r.symbol,c.symbol),r.chunk,v.vector
+            "SELECT coalesce(r.symbol,c.symbol),r.chunk,v.vector,r.id,d.seq
              FROM code_filled d CROSS JOIN code_ref r ON r.input=d.input
              CROSS JOIN code_vector v ON v.id=d.input
              LEFT JOIN code_chunk c ON c.id=r.chunk
@@ -234,7 +303,9 @@ impl Snapshot {
                AND v.vector IS NOT NULL"
         };
         let mut stmt = tx.prepare(sql)?;
-        let mut rows = if reload {
+        let mut rows = if let Some(ids) = delta {
+            stmt.query(params![matrix.key.scope, ids])?
+        } else if reload {
             stmt.query([matrix.key.scope])?
         } else {
             stmt.query(params![matrix.key.scope, matrix.through])?
@@ -248,6 +319,7 @@ impl Snapshot {
                 // A huge repository uses streaming until its next revision.
                 matrix.oversized = true;
                 matrix.rows = Vec::new();
+                matrix.generations = Vec::new();
                 matrix.vectors = Vec::new();
                 return Ok(None);
             }
@@ -263,6 +335,7 @@ impl Snapshot {
             let chunk = row.get::<_, Option<i64>>(1)?;
             matrix.briefs += usize::from(chunk.is_none());
             matrix.rows.push((row.get(0)?, chunk));
+            matrix.generations.push((row.get(3)?, row.get(4)?));
         }
         drop(rows);
         drop(stmt);
@@ -363,6 +436,106 @@ mod tests {
         rows[2][1] = 1.;
         assert!(multiply(&[], &q).is_empty());
         assert_eq!(multiply(&rows, &q), [0.25, -0.75, 0.]);
+    }
+
+    #[test]
+    fn warm_only_loads_changed_bindings_and_matches_a_fresh_snapshot() -> Result<()> {
+        use crate::TrackedTree;
+        use std::{fs, process::Command};
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        for name in ["first", "second", "third"] {
+            fs::write(
+                root.join(format!("{name}.rs")),
+                format!("fn {name}() {{}}\n"),
+            )?;
+        }
+        git(&["add", "."]);
+        let db = rusqlite::Connection::open(root.join("index.sqlite"))?;
+        let project = root.to_str().unwrap();
+        let index = CodeIndex::new(&db, project);
+        let cache = VectorCache::default();
+        let refresh = |namespace: u8| -> Result<()> {
+            let tree = TrackedTree::read(project)?;
+            index.refresh_tree(&tree, |_, _| Ok(()))?;
+            index.bind_worktree(&tree, &[namespace; 32], || Ok(()))?;
+            let mut queue = index.automatic_queue(&[], &[])?;
+            while let Some(batch) = queue.take(false, 32, 3000)? {
+                let vectors = batch
+                    .texts()
+                    .iter()
+                    .map(|text| {
+                        let mut values = vec![0.; DIM];
+                        values[text.len() % DIM] = 1.;
+                        Unit::new(values)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                queue.commit(batch, vectors)?;
+            }
+            Ok(())
+        };
+        let resident = |c: &VectorCache| {
+            let guard = c.0.lock().unwrap();
+            let m = guard.as_ref().unwrap();
+            assert_eq!(m.generations.len(), m.rows.len());
+            let mut rows = m
+                .rows
+                .iter()
+                .copied()
+                .zip(m.vectors.iter().copied())
+                .collect::<Vec<_>>();
+            rows.sort_by_key(|r| r.0);
+            rows
+        };
+        let check = || -> Result<usize> {
+            let loaded = cache.warm(&index)?.unwrap();
+            assert_eq!(cache.warm(&index)?, Some(0));
+            let fresh = VectorCache::default();
+            fresh.warm(&index)?;
+            assert_eq!(resident(&cache), resident(&fresh));
+            Ok(loaded)
+        };
+        refresh(7)?;
+        // Include vectors written before the fill cursor existed.
+        db.execute("DELETE FROM code_filled", [])?;
+        let full = check()?;
+        assert!(full >= 3);
+        fs::write(root.join("first.rs"), "fn replacement() { second(); }\n")?;
+        refresh(7)?;
+        let delta = check()?;
+        assert!(delta > 0 && delta < resident(&cache).len());
+        git(&["mv", "second.rs", "renamed.rs"]);
+        git(&["rm", "-qf", "third.rs"]);
+        refresh(7)?;
+        check()?;
+        let input: i64 = db.query_row(
+            "SELECT input FROM code_ref WHERE symbol IS NOT NULL AND input IS NOT NULL LIMIT 1",
+            [],
+            |r| r.get(0),
+        )?;
+        db.execute(
+            "UPDATE code_vector SET vector=zeroblob(?1) WHERE id=?2",
+            params![(DIM * 4) as i64, input],
+        )?;
+        assert!(check()? > 0);
+        db.execute("UPDATE code_vector SET vector=NULL WHERE id=?", [input])?;
+        assert_eq!(check()?, 0);
+        refresh(7)?;
+        assert!(check()? > 0);
+        refresh(9)?;
+        assert_eq!(check()?, resident(&cache).len());
+        Ok(())
     }
 
     #[test]

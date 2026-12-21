@@ -143,6 +143,7 @@ pub struct Evidence {
 }
 #[derive(Debug, Serialize)]
 pub struct Explanation {
+    pub strength: crate::Strength,
     pub memory: Memory,
     pub evidence: Vec<Evidence>,
     pub audit: Vec<(i64, String, String)>,
