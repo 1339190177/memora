@@ -134,6 +134,11 @@ fn schema_links_reject_mismatched_inputs_and_writes() {
         idx.preload("inspect ledger"),
         ["ledger.inspect", "ledger.enumerate"]
     );
+    assert_eq!(
+        idx.preload("inspect ledger."),
+        idx.preload("inspect ledger")
+    );
+    assert_eq!(idx.preload("ledger."), idx.search("ledger.").names);
     assert_eq!(idx.search("inspect ledger").names, ["ledger.inspect"]);
     assert_eq!(
         idx.plan("inspect ledger"),

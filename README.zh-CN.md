@@ -191,6 +191,8 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 - 调用出错时提示检查输入参数或搜索可用工具。部分成功结果通过 `_meta["memora.dev/nextTools"]` 提供后续只读工具名，宿主决定是否展示。推荐不会加载或调用工具。
 - 同一命名空间内，如果只有一个无需参数的只读工具声明了名称和类型匹配的输出字段，任务规划可补入该前置读取。只返回文本的工具无法通过这种方式建立关联。`--tool-task-tokens N` 配合 `--tool-task` 限制额外预载量，按每份定义的 JSON 字节数除以四向上取整。预算过低可能漏掉前置工具。
 - 可选的自动扩展使用 `--tool-expansion-cache PATH --tool-expansion-port PORT --tool-expansion-model ID`。可信本机聊天服务每次接收一个公开工具定义，生成十条检索短语。加 `--tool-expansion-only` 可预先构建缓存，生成未完成时明确报错。见[评测与复跑命令](docs/mcp-toolsearch-audit.md)。
+- 预热后只需指定 `--tool-expansion-cache PATH --tool-expansion-model ID` 即可离线运行 BM25 + Re-Invoke。已有 SQLite 缓存按只读方式打开，缺失的工具条目使用原生字段，不连接生成服务。
+- 可选的 `--tool-rerank-port PORT --tool-rerank-model ID` 会把查询或任务提示、最多十个候选的公开定义发送给可信本机聊天模型，选出零至三个工具。启动时校验模型 ID，请求失败或编号非法时退回原检索。自然语言检索会增加一次模型调用，执行权限保持独立。
 - `--tool-feedback` 根据近期调用成败和连续重复搜索调整单页内有歧义的只读候选。计数和最近一次查询摘要只保留在当前连接。
 - 可用 `--tool-profile guided` 补充字段和失败恢复提示，或用 `lean` 缩短提示。两者均配合 `--tool-task` 规划至多三项读取，压缩定义并省略部分只读结果中值为 null 的对象字段。默认 `standard` 保留原始返回结构。见[实测报告](eval/toolsearch/efficiency.md)。
 - 在 `guided` 下，向 `knowledge.query` 传入 `memory:*` 可浏览已批准的记忆来源，传入 `memory:42` 可精确查找记忆 42 对应的知识节点。查贡献者时，将整数 `memory_id` 传给 `memory.explain`。查溯源详情时，将节点 `id` 传给 `knowledge.inspect`。

@@ -1,8 +1,6 @@
 //! Task-only workflow planning. Never expand discovery results or execute tools.
 use super::super::reads;
-use super::{
-    Index, SHORTLIST, before_exclusions, destination, literal, split_steps, without_assignments,
-};
+use super::{Index, SHORTLIST, before_exclusions, literal, split_steps, without_assignments};
 use rmcp::model::Tool;
 use std::collections::{HashMap, HashSet};
 
@@ -29,14 +27,14 @@ impl Index {
         let lower = query.to_ascii_lowercase();
         let clean = without_assignments(&lower, &self.numeric);
         let task = before_exclusions(&clean);
-        let mut names = self.lookup(destination(task)).names;
+        let mut names = self.lookup(&clean).names;
         let Some(&first) = names.first() else {
             return names;
         };
         let planner = &self.planner;
         if let Some((head, _)) = split_steps(task) {
             if planner.reads.contains(first)
-                && let Some(&prior) = self.lookup(destination(head)).names.first()
+                && let Some(&prior) = self.lookup(head).names.first()
                 && prior != first
                 && planner.reads.contains(prior)
             {
@@ -46,7 +44,7 @@ impl Index {
         } else if let Some(path) = planner.paths.get(first)
             && !task.split_whitespace().any(|t| literal(t) == Some(first))
             && !path.available(before_exclusions(&lower))
-            && !task.ends_with('.')
+            && !(task.ends_with('.') && !task.contains(char::is_whitespace))
         {
             names.retain(|n| *n != path.provider);
             names.insert(1, path.provider.as_str());

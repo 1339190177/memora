@@ -31,8 +31,15 @@ impl Document {
 #[derive(Default)]
 struct Field(HashMap<String, Vec<(usize, f64)>>);
 
+enum Evidence {
+    Any,
+    Hybrid,
+    LexicalOnly,
+}
+
 pub struct Index {
     fields: Vec<Field>,
+    expansions: Field,
     size: usize,
     min_cosine: f64,
 }
@@ -111,10 +118,10 @@ impl Index {
             Field::build(docs.iter().map(|d| tokens(&d.description)), 1.),
             Field::build(docs.iter().map(|d| tokens(&d.inputs)), 0.6),
             Field::build(docs.iter().map(|d| tokens(&d.outputs)), 0.6),
-            Field::build(docs.iter().map(|d| tokens(&d.queries.join(" "))), 1.),
         ];
         Self {
             fields,
+            expansions: Field::build(docs.iter().map(|d| tokens(&d.queries.join(" "))), 1.),
             size: docs.len(),
             min_cosine: 0.70,
         }
@@ -128,23 +135,38 @@ impl Index {
 
     /// Unfiltered top ten for offline ranking evaluation.
     pub fn bm25(&self, query: &str) -> Ranking {
-        self.lexical(query, false)
+        self.lexical(query, Evidence::Any)
     }
 
-    fn lexical(&self, query: &str, filter: bool) -> Ranking {
+    fn lexical(&self, query: &str, evidence: Evidence) -> Ranking {
         let terms: BTreeSet<_> = tokens(query).into_iter().collect();
         // Require independent term evidence on short requests. Count each
         // word once even when it occurs in multiple fields of the same tool.
-        let minimum = if filter { terms.len().min(3) } else { 1 };
-        let mut scores = vec![(0., 0, None); self.size];
+        let minimum = if matches!(evidence, Evidence::Any) {
+            1
+        } else {
+            terms.len().min(3)
+        };
+        // Multiple synthetic phrases can accidentally cover unrelated requests.
+        // With no independent ranker, demand two-thirds coverage when the
+        // public definition alone would have failed the minimum.
+        let threshold = if matches!(evidence, Evidence::LexicalOnly) {
+            (terms.len() * 2).div_ceil(3)
+        } else {
+            minimum
+        };
+        let mut scores = vec![(0., 0, 0, None); self.size];
         for (i, term) in terms.into_iter().enumerate() {
-            for field in &self.fields {
+            for (idx, field) in self.fields.iter().chain([&self.expansions]).enumerate() {
                 if let Some(entries) = field.0.get(&term) {
                     for &(id, score) in entries {
-                        let (sum, hits, last) = &mut scores[id];
+                        let (sum, hits, native, last) = &mut scores[id];
                         *sum += score;
                         if *last != Some(i) {
                             *hits += 1;
+                            if idx < self.fields.len() {
+                                *native += 1;
+                            }
                             *last = Some(i);
                         }
                     }
@@ -154,8 +176,9 @@ impl Index {
         top(scores
             .into_iter()
             .enumerate()
-            .filter_map(|(id, (score, hits, _))| {
-                (score > 0. && hits >= minimum).then_some((id, score))
+            .filter_map(|(id, (score, hits, native, _))| {
+                (score > 0. && hits >= minimum && (native >= minimum || hits >= threshold))
+                    .then_some((id, score))
             })
             .collect())
     }
@@ -163,10 +186,24 @@ impl Index {
     /// Independent recall with a minimum cosine and relative lexical cutoff.
     /// RRF alone has no absolute relevance signal, including on unrelated input.
     pub fn search(&self, query: &str, dense: Option<&[f64]>) -> Ranking {
-        let mut sparse = self.lexical(query, true);
+        let evidence = if dense.is_some_and(|s| s.len() == self.size) {
+            Evidence::Hybrid
+        } else {
+            Evidence::LexicalOnly
+        };
+        let mut sparse = self.lexical(query, evidence);
         if let Some(&(_, best)) = sparse.first() {
             sparse.retain(|&(_, score)| score >= best * 0.45);
         }
+        self.fuse(sparse, dense)
+    }
+
+    /// Retain weak lexical candidates when a separate relevance judge is available.
+    pub fn candidates(&self, query: &str, dense: Option<&[f64]>) -> Ranking {
+        self.fuse(self.bm25(query), dense)
+    }
+
+    fn fuse(&self, sparse: Ranking, dense: Option<&[f64]>) -> Ranking {
         let Some(scores) = dense.filter(|s| s.len() == self.size) else {
             return sparse;
         };
@@ -223,6 +260,26 @@ mod tests {
         assert_eq!(index.search("wind", Some(&[0.99, 0.71]))[0].0, 1);
         assert_eq!(index.search("wind", Some(&[])), index.search("wind", None));
         assert!(Index::new(&[]).search("wind", Some(&[])).is_empty());
+    }
+
+    #[test]
+    fn weak_expansion_overlap_requires_an_independent_judge() {
+        let index = Index::new(&[Document {
+            name: "alpha".into(),
+            description: "collect visible items".into(),
+            queries: vec!["red green blue".into()],
+            ..Default::default()
+        }]);
+        let weak = "green blue red white gray";
+        assert!(index.search(weak, None).is_empty());
+        assert_eq!(index.search(weak, Some(&[])), index.search(weak, None));
+        assert_eq!(index.candidates(weak, None)[0].0, 0);
+        assert_eq!(index.search("red green blue white", None)[0].0, 0);
+        assert_eq!(
+            index.search("collect visible items near station", None)[0].0,
+            0
+        );
+        assert_eq!(index.search("red green blue", None)[0].0, 0);
     }
 
     #[test]
