@@ -93,14 +93,24 @@ impl Plan {
                 let name = r.get::<_, String>(4)?;
                 let is_assert = supplement::assertion(site);
                 let named = overlap(&name, &terms) > 0;
-                if depth == 0 && !is_assert && !named && !literal(site, query) {
+                let exact = literal(site, query);
+                if depth == 0 && !is_assert && !named && !exact {
+                    continue;
+                }
+                // Limit a second hop to forwarding code or a name in the question.
+                if depth != 0
+                    && !named
+                    && !site.contains("self.")
+                    && !site.contains("return ")
+                    && !site.trim_end().ends_with(')')
+                {
                     continue;
                 }
                 if !named && r.get::<_, String>(1)? == "*" && is_assert {
                     continue;
                 }
                 let target = r.get::<_, i64>(3)?;
-                if visited.contains(&target) || !emitted.insert((id, target)) {
+                if visited.contains(&target) || !emitted.insert((id, target, exact)) {
                     continue;
                 }
                 let Some(other) = self.file(
@@ -117,8 +127,9 @@ impl Plan {
                     continue;
                 }
                 let confidence = r.get::<_, f32>(2)?;
-                let score =
-                    138. - rank as f32 * 18. - depth as f32 * 28. + if named { 8. } else { 0. };
+                let score = 119. - rank as f32 * 15. - depth as f32 * 24.
+                    + if named { 11. } else { 0. }
+                    + if is_assert && exact { 68. } else { 0. };
                 let call = Seed {
                     file,
                     start: line,
@@ -168,5 +179,111 @@ impl Plan {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, process::Command};
+
+    #[test]
+    fn trace_only_verified_receivers_and_forwarding_calls() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        for (path, body) in [
+            (
+                "lib.rs",
+                "mod service; mod engine; mod other;
+use crate::service::Client;
+#[test]
+fn smoke() {
+    let client = Client {};
+    assert!(client.check(\"sample.dat\"));
+}",
+            ),
+            (
+                "service.rs",
+                "use crate::engine::accept;
+pub struct Client {}
+impl Client {
+    pub fn check(&self, path: &str) -> bool {
+        accept(path)
+    }
+}",
+            ),
+            (
+                "engine.rs",
+                "pub fn accept(path: &str) -> bool {
+    path.ends_with(\".dat\")
+}",
+            ),
+            (
+                "other.rs",
+                "struct Unrelated; impl Unrelated { fn check(&self, _: &str) -> bool { false } }",
+            ),
+        ] {
+            fs::write(root.join(path), body)?;
+        }
+        for args in [["init", "-q"], ["add", "."]] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let project = root.to_str().unwrap();
+        let index = CodeIndex::new(&db, project);
+        index.refresh()?;
+        let mut allowed = visible(project)?;
+        let trace = |allowed: &HashSet<String>| -> Result<Plan> {
+            let mut p = Plan {
+                head: None,
+                id: "test".into(),
+                project: project.into(),
+                files: vec![],
+                items: vec![],
+                limit: 4,
+                semantic: false,
+                offline: false,
+            };
+            p.file(allowed, "lib.rs", None)?;
+            p.assertion_paths(&index, allowed, "test sample.dat")?;
+            Ok(p)
+        };
+        let p = trace(&allowed)?;
+        let paths = |p: &Plan| p.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&p), ["lib.rs", "service.rs", "engine.rs"]);
+        let page = p.page(Budget::new(Some(512), Some(1536))?, &p.order())?;
+        let json = serde_json::to_string(&page)?;
+        assert!(json.len() <= 1536 && token_count(&json) <= 512);
+        assert!(
+            json.contains("client.check")
+                && json.contains("accept(path)")
+                && json.contains("ends_with")
+        );
+        allowed.remove("engine.rs");
+        assert_eq!(paths(&trace(&allowed)?), ["lib.rs", "service.rs"]);
+        allowed.insert("engine.rs".into());
+        db.execute(
+            "UPDATE code_call SET confidence=0.2 WHERE name='accept'",
+            [],
+        )?;
+        assert_eq!(paths(&trace(&allowed)?), ["lib.rs", "service.rs"]);
+        fs::write(root.join("service.rs"), "fn stale() {}")?;
+        assert!(trace(&allowed)?.items.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn distinguish_assertions_from_general_predicates() {
+        assert!(!focus::compact_tests(
+            "which predicate controls the branch?"
+        ));
+        assert!(focus::compact_tests("which predicate for a.txt?"));
+        assert!(focus::compact_tests("给出实际测试断言"));
     }
 }

@@ -163,6 +163,18 @@ fn step(q: &str) -> Option<usize> {
         .filter(|n| (1..=24).contains(n))
 }
 
+// A predicate alone may just be a branch in production code. Require
+// a test cue or an example input before enabling the heavier compact pass.
+pub(super) fn compact_tests(lower: &str) -> bool {
+    supplement::wants_tests(lower)
+        || lower.contains("assert")
+        || (lower.contains("predicate") || lower.contains("谓词"))
+            && lower.split_whitespace().any(|word| {
+                word.trim_matches(|c: char| !c.is_alphanumeric())
+                    .contains(['.', '/'])
+            })
+}
+
 pub(super) fn test_intent(lower: &str) -> bool {
     supplement::wants_tests(lower)
         || lower.contains("assert")

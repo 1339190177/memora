@@ -155,7 +155,7 @@ impl Plan {
         if supplement {
             self.pairs(&seeds, &terms, tests);
             self.chains(&seeds, &lower, tests);
-            if focus::test_intent(&lower) && result.is_some_and(|r| !r.literal_only) {
+            if focus::compact_tests(&lower) && result.is_some_and(|r| !r.literal_only) {
                 self.assertion_paths(index, allowed, &lower)?;
             }
         }

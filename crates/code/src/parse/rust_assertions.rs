@@ -4,7 +4,14 @@ use super::{Node, Parser, Symbol, called, http, text, types};
 
 #[derive(Default)]
 pub(super) struct Assertions {
-    sites: Vec<(usize, usize, usize, usize, usize)>,
+    sites: Vec<Invocation>,
+}
+
+struct Invocation {
+    range: std::ops::Range<usize>,
+    bang: usize,
+    owner: usize,
+    arity: usize,
 }
 
 impl Assertions {
@@ -30,13 +37,12 @@ impl Assertions {
         let Some(bang) = node.children(&mut cursor).find(|c| c.kind() == "!") else {
             return;
         };
-        self.sites.push((
-            node.start_byte(),
-            node.end_byte(),
-            bang.start_byte(),
+        self.sites.push(Invocation {
+            range: node.byte_range(),
+            bang: bang.start_byte(),
             owner,
             arity,
-        ));
+        });
     }
 
     pub(super) fn attach(
@@ -52,20 +58,26 @@ impl Assertions {
         // One additional parse per file. Never execute a macro or store its
         // arguments. Whitespace substitution keeps all byte offsets stable.
         let mut bytes = src.as_bytes().to_vec();
-        for &(_, _, bang, _, _) in &self.sites {
-            bytes[bang] = b' ';
+        for site in &self.sites {
+            bytes[site.bang] = b' ';
         }
         let Some(tree) = parser.parse(bytes, None) else {
             return;
         };
-        for (start, end, _, owner, arity) in self.sites {
-            let Some(call) = tree.root_node().named_descendant_for_byte_range(start, end) else {
+        for Invocation {
+            range,
+            owner,
+            arity,
+            ..
+        } in self.sites
+        {
+            let Some(call) = tree
+                .root_node()
+                .named_descendant_for_byte_range(range.start, range.end)
+            else {
                 continue;
             };
-            if call.kind() != "call_expression"
-                || call.byte_range() != (start..end)
-                || call.has_error()
-            {
+            if call.kind() != "call_expression" || call.byte_range() != range || call.has_error() {
                 continue;
             }
             let Some(args) = call.child_by_field_name("arguments") else {
