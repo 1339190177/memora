@@ -12,6 +12,8 @@ enum Request {
     Status,
     Query {
         query: String,
+        #[serde(default)]
+        additions: Vec<(String, String)>,
     },
     Read {
         handle: String,
@@ -43,18 +45,18 @@ fn dispatch(
                 nav.read(&index, &handle, offset, bytes)?,
             )?)
         }
-        Request::Query { query } => {
+        Request::Query { query, additions } => {
             let q = query.trim();
             ensure!(
                 !q.is_empty() && q.len() <= 4096 && !memora_storage::sensitive(q),
                 "invalid or sensitive query"
             );
-            let (plan, _) = nav.prepare_task(index, q, false, |_| None)?;
+            let (plan, _) = nav.prepare_task(CodeIndex::new(db, root), q, false, |_| None)?;
             // Bound candidate transfer independently from the final joint budget.
             let mut end = plan.lines().min(1024);
             let page = loop {
                 let page = plan.page(0..end)?;
-                if page.entries.iter().map(|e| e.ranges.len()).sum::<usize>() <= 256
+                if page.entries.iter().map(|e| e.ranges.len()).sum::<usize>() <= 224
                     && serde_json::to_vec(&page)?.len() <= 262144
                 {
                     break page;
@@ -62,6 +64,12 @@ fn dispatch(
                 end /= 2;
             };
             let mut hits = Vec::new();
+            if !additions.is_empty() {
+                for entry in nav.match_additions(&index, plan.head(), &additions)? {
+                    hits.push(json!({"path":entry.path, "kind":entry.category(),"addition":true,
+                      "span":{"handle":entry.handle,"start":entry.start,"end":entry.end,"text":entry.excerpt}}));
+                }
+            }
             for entry in page.entries {
                 let kind = entry.category();
                 for span in entry.ranges {
