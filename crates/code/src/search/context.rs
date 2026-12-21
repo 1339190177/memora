@@ -35,7 +35,8 @@ impl CodeIndex<'_> {
     /// Return a small evidence set, without exposing the ranking graph or history.
     pub fn context(&self, query: &str) -> Result<CodeContext> {
         anyhow::ensure!(!sensitive(query), "sensitive query");
-        let results = self.search(query, 12, true, &[])?;
+        let mut results = self.search(query, 12, true, &[])?;
+        results.prefer_source(query);
         let mut out = CodeContext {
             targets: vec![],
             related_definitions: vec![],
@@ -50,13 +51,27 @@ impl CodeIndex<'_> {
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .filter(|s| s.len() >= 3)
             .collect();
-        let mut seen = HashSet::new();
-        let mut remaining = MAX_SOURCE_BYTES;
-        if !results
+        // A weak lexical hit in a test file alone is not evidence for a named target.
+        let identifiers: HashSet<_> = results
             .hits
             .iter()
-            .any(|h| crate::navigation::test_file(&h.location.path))
-            && let Some(test) = crate::navigation::test_excerpt(self, query)?
+            .flat_map(|hit| hit.location.name.split("::"))
+            .filter(|name| names.contains(name))
+            .map(str::to_owned)
+            .collect();
+        let matches_test = |text: &str| {
+            identifiers.is_empty()
+                || text
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|word| identifiers.contains(word))
+        };
+        let mut seen = HashSet::new();
+        let mut remaining = MAX_SOURCE_BYTES;
+        if !results.hits.iter().any(|h| {
+            crate::navigation::test_file(&h.location.path)
+                && (matches_test(&h.location.name) || matches_test(&h.snippet))
+        }) && let Some(test) = crate::navigation::test_excerpt(self, query)?
+            && matches_test(&test.snippet)
         {
             if test.snippet.len() <= MAX_EXCERPT_BYTES {
                 remaining -= test.snippet.len();
@@ -69,7 +84,10 @@ impl CodeIndex<'_> {
             let loc = hit.location;
             let path = loc.path;
             let test = crate::navigation::test_file(&path);
-            if sensitive(&path) || !seen.insert(path.clone()) {
+            if (test && !matches_test(&loc.name) && !matches_test(&hit.snippet))
+                || sensitive(&path)
+                || !seen.insert(path.clone())
+            {
                 continue;
             }
             if (test && !out.relevant_tests.is_empty()) || (!test && out.targets.len() >= 4) {
@@ -100,16 +118,40 @@ impl CodeIndex<'_> {
                 end: hit.snippet_end,
                 snippet: hit.snippet,
             };
+            let limit = MAX_EXCERPT_BYTES.min(remaining);
+            let lines: Vec<_> = source.as_deref().unwrap_or_default().lines().collect();
             if !results.literal_only
-                && let Some(src) = &source
-                && src.len() <= MAX_EXCERPT_BYTES.min(remaining)
-                && src.lines().count() <= 40
+                && let Some(src) = source.as_deref()
             {
-                item.start = 1;
-                item.end = src.lines().count();
-                item.snippet = src.clone();
+                if lines.len() <= 40 && src.len() <= limit {
+                    item.start = 1;
+                    item.end = lines.len();
+                    item.snippet = src.to_owned();
+                } else {
+                    // Indexed fragments may omit indentation or start inside a function.
+                    // Return exact lines when possible, including guards before the hit.
+                    if loc.kind == "function"
+                        && loc.start > 0
+                        && loc.start <= item.start
+                        && item.end <= loc.end
+                        && loc.end <= lines.len()
+                        && lines[loc.start - 1..loc.end]
+                            .iter()
+                            .map(|line| line.len() + 1)
+                            .sum::<usize>()
+                            <= limit + 1
+                    {
+                        item.start = loc.start;
+                        item.end = loc.end;
+                    }
+                    if item.start == 0 || item.start > item.end || item.end > lines.len() {
+                        out.truncated = true;
+                        continue;
+                    }
+                    item.snippet = lines[item.start - 1..item.end].join("\n");
+                }
             }
-            if item.snippet.len() > MAX_EXCERPT_BYTES.min(remaining) || sensitive(&item.snippet) {
+            if item.snippet.len() > limit || sensitive(&item.snippet) {
                 out.truncated = true;
                 continue;
             }
@@ -120,10 +162,10 @@ impl CodeIndex<'_> {
             }
             let covered = item.start..=item.end;
             out.targets.push(item);
-            let Some(src) = source.filter(|_| !results.literal_only) else {
+            let Some(src) = source.as_deref().filter(|_| !results.literal_only) else {
                 continue;
             };
-            if covered.start() == &1 && *covered.end() >= src.lines().count() {
+            if covered.start() == &1 && *covered.end() >= lines.len() {
                 continue;
             }
             // A guard may be ranked highly while the requested concrete
@@ -133,8 +175,7 @@ impl CodeIndex<'_> {
                  JOIN code_file f ON f.id=s.file WHERE f.project=? AND f.path=? AND f.digest=?
                  ORDER BY s.first_line,s.id",
             )?;
-            let mut rows = stmt.query(params![self.project, path, digest(&src)])?;
-            let lines: Vec<_> = src.lines().collect();
+            let mut rows = stmt.query(params![self.project, path, digest(src)])?;
             while let Some(row) = rows.next()? {
                 let name: String = row.get(0)?;
                 let start = row.get::<_, u32>(1)? as usize;

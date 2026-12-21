@@ -210,13 +210,16 @@ def run(binary, root, server=None):
             assert not context("normalizeHeaders tests")["relevant_tests"]
             assert call("code.context", query="api_key=secret")["isError"]
             data = context("computeInvoice checkInvoice")
+            assert not data["relevant_tests"], data
             assert {d["name"] for d in data["related_definitions"]} == (
                 {"computeInvoice", "checkInvoice"} - {data["targets"][0]["name"]}), data
 
+        (fixture / "src/other.test.js").write_text(
+            "function unrelatedInvoice() { return true; }\n")
         (fixture / "src/invoice.js").write_text(
-            "function computeInvoice(v) { return v + 1; }\n" + "\n" * 45 +
-            "function checkInvoice(v) { return v > 0; }\n")
-        subprocess.run(["git", "add", "src/invoice.js"], cwd=fixture, check=True)
+            "    function computeInvoice(v) { return v + 1; }\n" + "\n" * 45 +
+            "    function checkInvoice(v) { return v > 0; }\n")
+        subprocess.run(["git", "add", "src/invoice.js", "src/other.test.js"], cwd=fixture, check=True)
         subprocess.run([*args, "code-index"], check=True, stdout=subprocess.DEVNULL)
         configured(["--code-only"], code_only, args)
 
