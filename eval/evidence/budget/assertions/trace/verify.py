@@ -41,7 +41,7 @@ def verify(cases, digest, manifest, count, engines):
             print(cap, engine, *(sum(r[m] for r in rows) for m in
                   ("complete","correct","ordered","exact","total","unknown")),
                   round(statistics.median(ms)), round(ms[math.ceil(.95*count)-1]))
-            if engine == "tracepy":
+            if engine in ("tracepy", "dispatch"):
                 for m in ("complete","ordered"):
                     print("miss", m, *(k for k,r in zip(gold,rows) if not r[m]))
 
@@ -50,4 +50,4 @@ engines = ("main","current162","tracepy","auggie")
 verify("tasks.tsv", "1bb7b93b8bd1c6eb8720c8662ec3625cead063636ec2c2bcd056e6451748da63",
        "arrow.jsonl", 25, engines)
 verify("chartify.tsv", "09f0668164309a6b373e8ac6ef3199523f601f2c14111ecbfd8ec41c128c656d",
-       "chartify.jsonl", 15, engines)
+       "chartify.jsonl", 15, engines + ("dispatch",))

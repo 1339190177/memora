@@ -104,14 +104,46 @@ impl Plan {
              AND s.is_test=0 AND f.path LIKE '%.py' AND (?3 IS NULL OR s.id=?3)
              ORDER BY f.path,s.first_line LIMIT 33",
         )?;
-        let mut rows = calls.query([id])?;
+        let mut sites = calls
+            .query_map([id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? as usize,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // A property access, subscription or constructor may not have an
+        // explicit method call. Require both a test name and a use in its body.
+        let body = &self.files[test.file].lines[test.start..test.end];
+        let operation = test
+            .symbol
+            .rsplit_once("::test_")
+            .map(|(_, s)| s)
+            .unwrap_or_default();
+        if operation == "init" {
+            if let Some((class, _, line, _)) = sites.iter().find(|(name, _, _, _)| {
+                name.starts_with(char::is_uppercase) && owner.ends_with(name)
+            }) {
+                sites.insert(0, ("__init__".into(), class.clone(), *line, None));
+            }
+        } else if operation == "getitem" && body.iter().any(|l| l.contains('[')) {
+            sites.insert(0, ("__getitem__".into(), String::new(), test.start, None));
+        } else if operation.len() >= 3
+            && body.iter().any(|l| {
+                l.split('.').skip(1).any(|s| {
+                    s.strip_prefix(operation).is_some_and(|rest| {
+                        !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '(')
+                    })
+                })
+            })
+        {
+            sites.push((operation.to_owned(), String::new(), test.start, None));
+        }
         let mut seen = HashSet::new();
         let mut offered = 0;
-        while let Some(call) = rows.next()? {
-            let name: String = call.get(0)?;
-            let receiver: String = call.get(1)?;
-            let line = call.get::<_, i64>(2)? as usize;
-            let resolved: Option<i64> = call.get(3)?;
+        for (name, receiver, line, resolved) in sites {
             if !(test.start..=test.end).contains(&line)
                 || !seen.insert((name.clone(), receiver.clone(), resolved))
             {
@@ -132,39 +164,65 @@ impl Plan {
                 ));
             }
             choices.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
-            let Some((rank, symbol, start, end, path, hash)) = choices.first() else {
+            let Some(best) = choices.first().map(|c| c.0) else {
                 continue;
             };
+            // A dynamic receiver sometimes leaves two plausible overloads.
+            // Show both class declarations and method heads at lower priority.
+            let tied = choices.iter().take_while(|c| c.0 == best).count();
             if choices.len() > 32
-                || choices.get(1).is_some_and(|c| c.0 == *rank)
-                || (resolved.is_none() && *rank == 0 && !test.symbol.contains(&name))
+                || tied > 2
+                || (tied == 2 && (receiver.is_empty() || name.len() < 4))
+                || (tied == 1 && resolved.is_none() && best == 0 && !test.symbol.contains(&name))
             {
                 continue;
             }
-            let Some(file) = self.file(allowed, path, Some(hash))? else {
-                continue;
-            };
-            if *start == 0 || start > end || *end > self.files[file].lines.len() {
-                continue;
-            }
-            let seed = Seed {
-                file,
-                start: *start,
-                end: *end,
-                symbol: symbol.clone(),
-                role: Role::Definition,
-                origin: if resolved.is_some() {
-                    Origin::Graph
-                } else {
-                    Origin::Companion
-                },
-                score: if resolved.is_some() { 170. } else { 145. },
-                confidence: if resolved.is_some() { 1. } else { 0.7 },
-            };
-            self.offer(&seed, *start, (*end).min(*start + 12), seed.score);
-            offered += 1;
-            if offered == 4 {
-                break;
+            for (_, symbol, start, end, path, hash) in choices.iter().take(tied) {
+                let Some(file) = self.file(allowed, path, Some(hash))? else {
+                    continue;
+                };
+                if *start == 0 || start > end || *end > self.files[file].lines.len() {
+                    continue;
+                }
+                let seed = Seed {
+                    file,
+                    start: *start,
+                    end: *end,
+                    symbol: symbol.clone(),
+                    role: Role::Definition,
+                    origin: if resolved.is_some() {
+                        Origin::Graph
+                    } else {
+                        Origin::Companion
+                    },
+                    score: if tied == 2 {
+                        123.
+                    } else if resolved.is_some() {
+                        170.
+                    } else {
+                        145.
+                    },
+                    confidence: if resolved.is_some() { 1. } else { 0.7 },
+                };
+                if tied == 2
+                    && let Some((class, _)) = symbol.split_once("::")
+                {
+                    let prefix = format!("class {class}");
+                    let lines = &self.files[file].lines;
+                    if let Some(n) = lines[..*start - 1].iter().rev().take(512).position(|s| {
+                        s.trim_start()
+                            .strip_prefix(&prefix)
+                            .is_some_and(|tail| tail.starts_with(['(', ':']))
+                    }) {
+                        let header = *start - 1 - n;
+                        self.offer(&seed, header, header, seed.score);
+                    }
+                }
+                self.offer(&seed, *start, (*end).min(*start + 12), seed.score);
+                offered += 1;
+                if offered == 4 {
+                    return Ok(());
+                }
             }
         }
         Ok(())

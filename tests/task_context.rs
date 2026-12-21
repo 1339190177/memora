@@ -563,3 +563,46 @@ fn compact_pairs_named_python_test_with_visible_method() -> Result<()> {
     assert!(!page()?.entries.iter().any(|e| e.path == "records.py"));
     Ok(())
 }
+
+#[test]
+fn compact_shows_both_owners_for_an_ambiguous_python_call() -> Result<()> {
+    use memora::code::{Budget, NavigationOptions};
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    git(path, &["init", "-q"]);
+    fs::create_dir(path.join("tests"))?;
+    fs::write(
+        path.join("tests/test_views.py"),
+        "class TestView:\n    def test_layout(self):\n        assert self.widget.layout(4) == 2\n",
+    )?;
+    for name in ["Grid", "List"] {
+        let gap = "    # unrelated\n".repeat(75);
+        fs::write(
+            path.join(format!("{name}.py")),
+            format!("class {name}:\n{gap}    def layout(self, size):\n        return size // 2\n"),
+        )?;
+    }
+    git(path, &["add", "."]);
+    let db = MemoraService::open(":memory:", path)?;
+    let engine = db.engine();
+    engine.code_index().refresh()?;
+    let result = NavigationSession::default().compact(
+        engine.code_index(),
+        "What method does test tests.test_views.TestView.test_layout assert?",
+        NavigationOptions {
+            semantic: false,
+            ..Default::default()
+        },
+        Budget::new(Some(1024), None)?,
+    )?;
+    for name in ["Grid", "List"] {
+        let entry = result
+            .entries
+            .iter()
+            .find(|f| f.path == format!("{name}.py"))
+            .unwrap();
+        assert!(entry.ranges.iter().any(|r| r.start == 1));
+        assert!(entry.ranges.iter().any(|r| r.text.contains("def layout")));
+    }
+    Ok(())
+}
