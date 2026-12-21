@@ -488,7 +488,8 @@ impl<'a> CodeIndex<'a> {
                             changes = None;
                         }
                         let mut write = IndexTimer::start();
-                        report.reused_vectors += self.replace_file(path, parsed, replace, blob)?;
+                        report.reused_vectors +=
+                            self.replace_file(path, parsed, replace, blob, changes.as_mut())?;
                         write.lap("file.insert", 1);
                         replaced_source = true;
                     }
@@ -640,6 +641,7 @@ impl<'a> CodeIndex<'a> {
         parsed: tree::ParsedFile,
         replace: bool,
         blob: i64,
+        changes: Option<&mut graph::Changes>,
     ) -> Result<usize> {
         let mut reused = 0;
         let mut docs = self.documents(blob, path, &parsed)?;
@@ -649,6 +651,9 @@ impl<'a> CodeIndex<'a> {
         } else {
             None
         };
+        if let Some(changes) = changes {
+            changes.capture_dependencies(self.db, plan.as_ref())?;
+        }
         let tree::ParsedFile {
             digest,
             symbols,

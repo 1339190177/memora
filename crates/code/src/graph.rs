@@ -116,13 +116,88 @@ fn typed_receiver(receiver: &str, inference: Option<&str>) -> bool {
 /// Restrict small edits to their new callers and possible incoming edges.
 /// A path or import change can alter module resolution anywhere, so in
 /// those cases discard the filter and link the entire project.
-#[derive(Default)]
 pub(crate) struct Changes {
     names: HashSet<String>,
     paths: Vec<String>,
+    dependencies: Option<Dependencies>,
+}
+
+impl Default for Changes {
+    fn default() -> Self {
+        Self {
+            names: HashSet::new(),
+            paths: Vec::new(),
+            dependencies: Some(Dependencies::default()),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Dependencies {
+    replaced: Vec<i64>,
+    calls: Vec<i64>,
+    relations: Vec<i64>,
+}
+
+impl Dependencies {
+    pub(crate) fn filter(
+        &self,
+        query: &mut String,
+        args: &mut Vec<String>,
+        relations: bool,
+    ) -> Result<()> {
+        let id_arg = args.len() + 1;
+        let incoming_arg = id_arg + 1;
+        let (alias, table, source, incoming) = if relations {
+            ("r", "code_rel", "src", &self.relations)
+        } else {
+            ("c", "code_call", "caller", &self.calls)
+        };
+        query.push_str(&format!(
+            " AND {alias}.rowid IN (
+                SELECT rowid FROM {table} WHERE {source} IN (SELECT value FROM json_each(?{id_arg}))
+                UNION ALL SELECT value FROM json_each(?{incoming_arg})
+             )"
+        ));
+        args.push(serde_json::to_string(&self.replaced)?);
+        args.push(serde_json::to_string(incoming)?);
+        Ok(())
+    }
 }
 
 impl Changes {
+    pub(crate) fn capture_dependencies(
+        &mut self,
+        db: &Connection,
+        plan: Option<&crate::refresh::Plan>,
+    ) -> Result<()> {
+        let Some(deps) = &mut self.dependencies else {
+            return Ok(());
+        };
+        let Some(plan) = plan.filter(|plan| plan.declarations_unchanged) else {
+            self.dependencies = None;
+            return Ok(());
+        };
+        let replaced = plan.edits.iter().filter_map(|edit| match edit {
+            crate::refresh::Edit::Replace(id) => Some(id),
+            crate::refresh::Edit::Keep => None,
+        });
+        // Foreign keys clear incoming targets when a definition is replaced.
+        // Save the affected sites before SQLite clears them.
+        let mut calls = db.prepare_cached("SELECT rowid FROM code_call WHERE target=?")?;
+        let mut relations = db.prepare_cached("SELECT rowid FROM code_rel WHERE target=?")?;
+        for id in replaced {
+            deps.replaced.push(*id);
+            for row in calls.query_map([id], |r| r.get::<_, i64>(0))? {
+                deps.calls.push(row?);
+            }
+            for row in relations.query_map([id], |r| r.get::<_, i64>(0))? {
+                deps.relations.push(row?);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn replacing(
         &mut self,
         db: &Connection,
@@ -207,9 +282,12 @@ pub(crate) fn link_scope(
     let resolver = Resolver::load(db, project, paths)?;
     let jvm = crate::lang::jvm::index::Index::load(db, project)?;
     clock.lap("graph.resolve", 0);
-    let rewritten = link_calls(db, project, &resolver, &jvm, changes)?;
+    let rewritten = link_calls(db, project, &resolver, &jvm, changes.as_ref())?;
     clock.lap("graph.calls", rewritten);
-    crate::relations::link(db, project, &resolver, &jvm)?;
+    let deps = changes
+        .as_ref()
+        .and_then(|changes| changes.dependencies.as_ref());
+    crate::relations::link(db, project, &resolver, &jvm, deps)?;
     clock.lap("graph.relations", 0);
     Ok(rewritten)
 }
@@ -219,7 +297,7 @@ fn link_calls(
     project: &str,
     resolver: &Resolver,
     jvm: &crate::lang::jvm::index::Index<i64>,
-    changes: Option<Changes>,
+    changes: Option<&Changes>,
 ) -> Result<usize> {
     let mut lexical = qualified::Index::default();
     lexical.load_imports(db, project)?;
@@ -326,7 +404,10 @@ fn link_calls(
         JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=?1",
     );
     let mut args = vec![project.to_owned()];
-    if let Some(changes) = changes {
+    let deps = changes.and_then(|changes| changes.dependencies.as_ref());
+    if let Some(deps) = deps {
+        deps.filter(&mut query, &mut args, false)?;
+    } else if let Some(changes) = changes {
         // Renamed and default imports may call a definition by a different
         // name. Include these sites even when the old target was ambiguous.
         query.push_str(
@@ -354,6 +435,9 @@ fn link_calls(
             r.kind='ASYNC_CALLS' OR (r.kind='DATA_FLOWS' AND r.resolution IS NOT 'return_flow')
          )",
     );
+    if let Some(deps) = deps {
+        deps.filter(&mut query, &mut args, true)?;
+    }
     let mut calls = db.prepare(&query)?;
     let mut updates = Vec::new();
     let mut rows = calls.query(rusqlite::params_from_iter(args))?;

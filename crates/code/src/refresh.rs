@@ -11,6 +11,7 @@ pub(super) enum Edit {
 pub(super) struct Plan {
     pub file: i64,
     pub edits: Vec<Edit>,
+    pub declarations_unchanged: bool,
 }
 
 impl Plan {
@@ -64,6 +65,7 @@ impl Plan {
             "SELECT 1 FROM code_symbol WHERE coalesce(fts,id)=?1 AND id<>?1 LIMIT 1",
         )?;
         let mut edits = Vec::with_capacity(rows.len());
+        let mut declarations_unchanged = true;
         for (((id, _), old), next) in rows.into_iter().zip(old.symbols).zip(&next.symbols) {
             if old == *next {
                 edits.push(Edit::Keep);
@@ -73,9 +75,21 @@ impl Plan {
                 if shared_doc.exists([id])? {
                     return Ok(None);
                 }
+                // These are the symbol attributes read by the relationship
+                // resolvers. The plan already proved binding and ID stability.
+                declarations_unchanged &= old.name == next.name
+                    && old.qualified == next.qualified
+                    && old.kind == next.kind
+                    && old.signature == next.signature
+                    && old.start == next.start
+                    && old.is_test == next.is_test;
                 edits.push(Edit::Replace(id));
             }
         }
-        Ok(Some(Self { file, edits }))
+        Ok(Some(Self {
+            file,
+            edits,
+            declarations_unchanged,
+        }))
     }
 }
