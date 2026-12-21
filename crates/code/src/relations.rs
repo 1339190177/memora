@@ -215,7 +215,7 @@ pub fn link(
     jvm: &crate::lang::jvm::index::Index<i64>,
     deps: Option<&crate::graph::Dependencies>,
     trusted_derived: bool,
-) -> Result<()> {
+) -> Result<Option<usize>> {
     let go = resolver.go_packages();
     let mut clock = crate::IndexTimer::start();
     // Stage derived rows in their original insertion order. A blanket
@@ -598,11 +598,11 @@ pub fn link(
         clock.record("relations.hierarchy", "reused", 0, 0);
     }
     clock.lap("relations.derived", 0);
-    let scoped_clones = if local.is_none_or(|delta| delta.clones_changed) {
+    let (scoped_clones, clone_candidates) = if local.is_none_or(|delta| delta.clones_changed) {
         clones::derive(db, project, local)?
     } else {
         clock.record("relations.clone_inputs", "reused", 0, 0);
-        false
+        (false, local.and_then(|delta| delta.lsh_candidates))
     };
     clock.lap("relations.similar", 0);
     // The call linker has already applied receiver, scope and import evidence.
@@ -670,7 +670,7 @@ pub fn link(
     )?;
     db.execute_batch("DELETE FROM temp.code_next_rel;")?;
     clock.lap("relations.reconcile", added + removed);
-    Ok(())
+    Ok(clone_candidates)
 }
 
 type ResolutionUpdate = (i64, Option<i64>, &'static str, f64);

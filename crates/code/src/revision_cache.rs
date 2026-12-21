@@ -404,6 +404,7 @@ pub(crate) fn cache_key(
             include_bytes!("relations/clones.rs"),
             include_bytes!("similarity.rs"),
             include_bytes!("similarity/incremental.rs"),
+            include_bytes!("similarity/index.rs"),
             include_bytes!("go.rs"),
             include_bytes!("provenance.rs"),
             include_bytes!("schema.sql"),
