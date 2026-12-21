@@ -1,5 +1,7 @@
 # Memora 与 Augment 的代码定位实测
 
+[Go、Python 与 TypeScript 独立复测](evidence/budget/assertions/multilang/README.md)覆盖 chi、Flask、ky。4K 证据收齐为 main 10/24、#162 6/24、真实 Auggie MCP 21/24。附 144 次单轮作答和四项检索消融。
+
 [三仓库测试断言与实现复测](evidence/budget/assertions/cross/README.md)对照真实 Auggie MCP。调优集 4K 收齐由 7/16 到 16/16，独立 walkdir 留出集保持 4/8。附 144 次模型作答和 1,296 次历史检索回归。
 
 [连续源码与引用复测](evidence/budget/assertions/CONTINUITY.md)在 #162 上保留测试设置、断言和短实现。4K 证据收齐从 20/30 到 23/30，严格通过从 4/30 到 8/30。附两档预算、逐题回退及离线复核。

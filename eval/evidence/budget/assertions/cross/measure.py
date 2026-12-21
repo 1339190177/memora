@@ -17,8 +17,18 @@ TREES = {
     "csv-1.4.0": "9972963fa3ae6bad23b45fb4ad5202b4cfd2a193",
     "semver-1.0.28": "b7461c419ca4533849becce2552a9b83127ee01c",
 }
-assert hashlib.sha256((HERE / "cases.tsv").read_bytes()).hexdigest() == "4cba2f4438adbdc4a8b16dbb08e71b544b75c34e08be8734acd22b5152eabe58"
-with (HERE / "cases.tsv").open() as f:
+CASES = HERE / "cases.tsv"
+DIGEST = "4cba2f4438adbdc4a8b16dbb08e71b544b75c34e08be8734acd22b5152eabe58"
+if "--multilang" in sys.argv:
+    CASES = HERE.parent / "multilang" / "cases.tsv"
+    DIGEST = "95f666ab59cedd1b196ced238247554efec06115dc4be73ba9f18fddb1e212c7"
+    TREES = {
+        "chi": "61dce146c261d690b4170a94a6495c59a76a0265",
+        "flask": "29bd3ef8420dce3b374185783edd3e5dcb9a8407",
+        "ky": "b7c994bfeaf54e166345d542c06889b81b3b9ef4",
+    }
+assert hashlib.sha256(CASES.read_bytes()).hexdigest() == DIGEST
+with CASES.open() as f:
     tasks = {t["id"] + lang: dict(t, key=t["id"] + lang, question=t[lang])
              for t in csv.DictReader(f, delimiter="\t") for lang in ("en", "zh")}
 
