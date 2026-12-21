@@ -232,6 +232,29 @@ impl RevisionGraph {
         Ok(graph)
     }
 
+    pub(crate) fn symbols_selected(
+        repo: &GitRepo,
+        rev: &str,
+        db: &Connection,
+        paths: &[String],
+        depth: RevisionDepth,
+    ) -> Result<Vec<RevSymbol>> {
+        let blobs = repo.tree_blobs(rev, paths)?;
+        let parse = |db| parse_many(&blobs, db, depth.extract_mode());
+        let units = parse(Some(db)).or_else(|_| parse(None))?;
+        let mut symbols = Vec::new();
+        for (path, unit) in units {
+            let ids = assign_ids(&path, &unit.symbols);
+            symbols.extend(
+                unit.symbols
+                    .iter()
+                    .zip(ids)
+                    .map(|(symbol, id)| revision_symbol(&path, symbol, id)),
+            );
+        }
+        Ok(symbols)
+    }
+
     pub(crate) fn working_light(
         tree: &crate::tree::TrackedTree,
         mode: ExtractMode,
@@ -479,19 +502,7 @@ impl RevisionGraph {
                 });
                 self.externals.insert(format!("route:{route}"));
             }
-            self.symbols.push(RevSymbol {
-                id,
-                path: path.to_owned(),
-                name: symbol.name.clone(),
-                qualified: symbol.qualified.clone(),
-                kind: symbol.kind.clone(),
-                start: symbol.start,
-                end: symbol.end,
-                signature: symbol.signature.clone(),
-                body_hash: symbol.body_hash.clone(),
-                is_test: symbol.is_test,
-                language: identity::language(path).into(),
-            });
+            self.symbols.push(revision_symbol(path, symbol, id));
         }
         Ok(())
     }
@@ -803,6 +814,22 @@ impl RevisionGraph {
             }
         }
         Ok(())
+    }
+}
+
+fn revision_symbol(path: &str, symbol: &crate::parse::Symbol, id: String) -> RevSymbol {
+    RevSymbol {
+        id,
+        path: path.to_owned(),
+        name: symbol.name.clone(),
+        qualified: symbol.qualified.clone(),
+        kind: symbol.kind.clone(),
+        start: symbol.start,
+        end: symbol.end,
+        signature: symbol.signature.clone(),
+        body_hash: symbol.body_hash.clone(),
+        is_test: symbol.is_test,
+        language: identity::language(path).into(),
     }
 }
 
