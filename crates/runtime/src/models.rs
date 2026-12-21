@@ -26,45 +26,51 @@ pub enum Role {
 }
 
 impl Role {
-    fn config(self) -> (&'static str, u16, &'static [&'static str]) {
+    fn id(self) -> &'static str {
         match self {
-            Self::Chat => ("chat", 18884, &["-c", "24576", "--reasoning", "off"]),
-            Self::Embed => (
-                "embed",
-                18885,
-                &[
-                    "--embedding",
-                    "--pooling",
-                    "last",
-                    "-c",
-                    "8192",
-                    "-b",
-                    "8192",
-                    "-ub",
-                    "8192",
-                    "--alias",
-                    memora_memory::embedding::MODEL,
-                ],
-            ),
-            Self::Rerank => (
-                "rerank",
-                18886,
-                &[
-                    "--reranking",
-                    "-c",
-                    "8192",
-                    "-b",
-                    "8192",
-                    "-ub",
-                    "8192",
-                    "--alias",
-                    memora_context::rerank::MODEL,
-                ],
-            ),
+            Self::Chat => "chat",
+            Self::Embed => "embed",
+            Self::Rerank => "rerank",
         }
     }
-    fn online(self) -> Option<String> {
-        let url = format!("http://127.0.0.1:{}/v1/models", self.config().1);
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::Chat => &["-c", "24576", "--reasoning", "off"],
+            Self::Embed => &[
+                "--embedding",
+                "--pooling",
+                "last",
+                "-c",
+                "8192",
+                "-b",
+                "8192",
+                "-ub",
+                "8192",
+                "--alias",
+                memora_memory::embedding::MODEL,
+            ],
+            Self::Rerank => &[
+                "--reranking",
+                "-c",
+                "8192",
+                "-b",
+                "8192",
+                "-ub",
+                "8192",
+                "--alias",
+                memora_context::rerank::MODEL,
+            ],
+        }
+    }
+    fn port(self, settings: &memora_model::Settings) -> u16 {
+        match self {
+            Self::Chat => settings.chat,
+            Self::Embed => settings.embedding,
+            Self::Rerank => settings.rerank,
+        }
+    }
+    fn online(self, port: u16) -> Option<String> {
+        let url = memora_model::loopback_url(port, "/v1/models");
         let response: Value = memora_memory::embedding::client(1)
             .get_json_timeout(&url, Duration::from_millis(350))
             .ok()?;
@@ -87,6 +93,7 @@ pub struct Models {
     server: Option<PathBuf>,
     preference: Option<PathBuf>,
     owned: HashMap<Role, Child>,
+    listen: HashMap<Role, u16>,
     failed: HashMap<Role, String>,
     embedding: Option<std::sync::Arc<workers::Embedding>>,
     cpu: Option<(Child, u16)>,
@@ -130,7 +137,7 @@ fn weight(path: &Path, role: Role) -> Result<PathBuf> {
 
 impl Models {
     pub(crate) fn load(home: &Path, db: &Connection) -> Result<Self> {
-        let pref = home.join(".local/share/memora/llama-server-path");
+        let pref = memora_storage::data_dir(home).join("llama-server-path");
         let mut host = Self::default();
         if let Ok(path) = std::fs::read_to_string(&pref) {
             let _ = host.select_server(Path::new(&path));
@@ -140,20 +147,22 @@ impl Models {
             let path: Option<String> = db
                 .query_row(
                     "SELECT path FROM local_weight JOIN model_autostart USING(role) WHERE role=?",
-                    [role.config().0],
+                    [role.id()],
                     |r| r.get(0),
                 )
                 .optional()?;
             if let Some(path) = path
-                && let Err(e) = host.start(role, Path::new(&path))
+                && let Err(e) = host.start(db, role, Path::new(&path))
             {
                 host.failed.insert(role, e.to_string());
             }
         }
         Ok(host)
     }
-    fn start(&mut self, role: Role, path: &Path) -> Result<()> {
-        let (_, port, args) = role.config();
+    fn start(&mut self, db: &Connection, role: Role, path: &Path) -> Result<()> {
+        let settings = memora_model::Settings::read(db)?;
+        let port = role.port(&settings);
+        let args = role.args();
         let model = weight(path, role)?;
         ensure!(
             !self.owned.contains_key(&role)
@@ -167,7 +176,7 @@ impl Models {
                 "--offline",
                 "--no-ui",
                 "--host",
-                "127.0.0.1",
+                memora_model::LOOPBACK,
                 "--port",
                 &port.to_string(),
                 "-m",
@@ -197,6 +206,7 @@ impl Models {
             self.embedding = embedding;
         }
         self.owned.insert(role, child);
+        self.listen.insert(role, port);
         self.failed.remove(&role);
 
         Ok(())
@@ -228,11 +238,14 @@ impl Models {
                     .filter(|p| p.is_absolute() && p.is_file())
             })
             .or_else(|| {
-                env::split_paths(&env::var_os("PATH").unwrap_or_default())
-                    .chain([
-                        PathBuf::from("/opt/homebrew/bin"),
-                        PathBuf::from("/usr/local/bin"),
-                    ])
+                let mut dirs: Vec<PathBuf> =
+                    env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+                #[cfg(not(windows))]
+                dirs.extend([
+                    PathBuf::from("/opt/homebrew/bin"),
+                    PathBuf::from("/usr/local/bin"),
+                ]);
+                dirs.into_iter()
                     .filter(|p| p.is_absolute())
                     .map(|p| {
                         p.join(if cfg!(windows) {
@@ -251,6 +264,7 @@ impl Models {
                     *role,
                     "服务启动失败或已退出，请检查内存、模型文件和 llama.cpp 版本".into(),
                 );
+                self.listen.remove(role);
                 false
             } else {
                 true
@@ -264,24 +278,33 @@ impl Models {
     pub fn stop_all(&mut self) {
         self.stop_helper();
         self.embedding = None;
+        self.listen.clear();
         for (_, mut child) in self.owned.drain() {
             let _ = child.kill();
             let _ = child.wait();
         }
     }
-    pub(crate) fn embedding_port() -> u16 {
-        Role::Embed.config().1
-    }
-    pub(crate) fn managed_chat(&mut self) -> bool {
+    pub(crate) fn managed_embed_port(&mut self) -> Option<u16> {
         self.reap();
-        self.owned.contains_key(&Role::Chat) && Role::Chat.online().is_some()
+        self.owned
+            .contains_key(&Role::Embed)
+            .then_some(self.listen.get(&Role::Embed).copied())
+            .flatten()
+    }
+    pub(crate) fn managed_chat_port(&mut self, db: &Connection) -> Option<u16> {
+        self.reap();
+        let port = memora_model::Settings::read(db)
+            .map(|settings| settings.chat)
+            .unwrap_or(memora_model::DEFAULT_CHAT_PORT);
+        (self.listen.get(&Role::Chat).copied() == Some(port) && Role::Chat.online(port).is_some())
+            .then_some(port)
     }
     pub(crate) fn handle(&mut self, db: &Connection, action: Action) -> Result<Value> {
         self.reap();
         let saved = |role: Role| {
             db.query_row(
                 "SELECT path FROM local_weight WHERE role=?",
-                [role.config().0],
+                [role.id()],
                 |r| r.get::<_, String>(0),
             )
             .optional()
@@ -294,17 +317,17 @@ impl Models {
                 let path = weight(&path, role)?;
                 db.execute(
                     "INSERT OR REPLACE INTO local_weight VALUES(?,?)",
-                    params![role.config().0, path.to_str().context("无效的路径")?],
+                    params![role.id(), path.to_str().context("无效的路径")?],
                 )?;
                 self.failed.remove(&role);
             }
             Action::Forget { role } => {
                 ensure!(!self.owned.contains_key(&role), "请先停止当前服务");
-                db.execute("DELETE FROM local_weight WHERE role=?", [role.config().0])?;
+                db.execute("DELETE FROM local_weight WHERE role=?", [role.id()])?;
                 self.failed.remove(&role);
             }
             Action::Start { role } => {
-                self.start(role, Path::new(&saved(role)?.context("请先选择模型")?))?
+                self.start(db, role, Path::new(&saved(role)?.context("请先选择模型")?))?
             }
             Action::Startup { role, enabled } => {
                 if enabled {
@@ -314,13 +337,10 @@ impl Models {
                     );
                     db.execute(
                         "INSERT OR IGNORE INTO model_autostart VALUES(?)",
-                        [role.config().0],
+                        [role.id()],
                     )?;
                 } else {
-                    db.execute(
-                        "DELETE FROM model_autostart WHERE role=?",
-                        [role.config().0],
-                    )?;
+                    db.execute("DELETE FROM model_autostart WHERE role=?", [role.id()])?;
                 }
             }
             Action::Stop { role } => {
@@ -328,6 +348,7 @@ impl Models {
                     .owned
                     .remove(&role)
                     .context("只能停止 Memora 启动的服务")?;
+                self.listen.remove(&role);
                 if role == Role::Embed {
                     self.stop_helper();
                     self.embedding = None;
@@ -337,14 +358,28 @@ impl Models {
             }
         }
         let mut items = Vec::new();
+        let settings = memora_model::Settings::read(db)?;
         for role in [Role::Chat, Role::Embed, Role::Rerank] {
-            let (id, port, _) = role.config();
+            let id = role.id();
+            let configured = role.port(&settings);
+            let owned = self.owned.contains_key(&role);
+            let listen = self.listen.get(&role).copied();
+            let port = if owned {
+                listen.unwrap_or(configured)
+            } else {
+                configured
+            };
             let startup: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM model_autostart WHERE role=?)",
                 [id],
                 |r| r.get(0),
             )?;
-            items.push(json!({"startup":startup,"role":id,"port":port,"path":saved(role)?,"online":role.online(),"owned":self.owned.contains_key(&role),"error":self.failed.get(&role)}));
+            let error = if owned && listen != Some(configured) {
+                Some("保存的端口已更改，请停止后重新启动服务")
+            } else {
+                self.failed.get(&role).map(String::as_str)
+            };
+            items.push(json!({"startup":startup,"role":id,"port":port,"path":saved(role)?,"online":role.online(port),"owned":owned,"error":error}));
         }
         Ok(json!({"server":server,"items":items}))
     }

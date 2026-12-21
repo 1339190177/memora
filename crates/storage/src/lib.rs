@@ -4,12 +4,14 @@
 mod connection;
 mod id;
 mod migrate;
+mod paths;
 mod sensitive;
 mod time;
 
 pub use connection::{open, open_in_memory};
 pub use id::{ProjectId, RecordId};
 pub use migrate::{add_column_if_missing, apply_sql, column_exists};
+pub use paths::{cache_dir, data_dir, expand_user_path, project_slug};
 pub use rusqlite::{self, Connection};
 pub use sensitive::sensitive;
 pub use time::{UnixSeconds, unix_now};

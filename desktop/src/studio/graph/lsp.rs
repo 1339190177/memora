@@ -81,13 +81,13 @@ impl Session {
         let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
             .filter(|p| p.is_absolute())
             .collect();
-        if let Some(home) = env::var_os("HOME") {
-            let home = PathBuf::from(home);
+        if let Some(home) = env::home_dir() {
             paths.extend([
                 home.join(".cargo/bin"),
-                home.join(".local/share/memora/lsp/node_modules/.bin"),
+                memora::storage::data_dir(&home).join("lsp/node_modules/.bin"),
             ]);
         }
+        #[cfg(not(windows))]
         paths.extend([
             "/opt/homebrew/bin".into(),
             "/usr/local/bin".into(),

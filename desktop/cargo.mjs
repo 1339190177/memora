@@ -1,10 +1,11 @@
 // Use the same isolated 0.11 patches as Pero without changing either checkout.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = dirname(fileURLToPath(import.meta.url));
-const pero = resolve(process.env.PERO_PATH || resolve(process.env.HOME, 'workspaces/pero'));
+const pero = resolve(process.env.PERO_PATH || resolve(homedir(), 'workspaces/pero'));
 const themeCandidates = [
   resolve(pero, 'clients/web/src/theme.generated.json'),
   resolve(pero, 'web/src/theme.generated.json'),

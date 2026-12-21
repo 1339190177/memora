@@ -48,7 +48,7 @@ fn checkpoint_is_atomic_and_rewrites_invalidate_only_missing_evidence() -> Resul
 fn mixed_sources_keep_independent_provenance() -> Result<()> {
     let h = tempfile::tempdir()?;
     let home = h.path().canonicalize()?;
-    let slug = home.to_str().unwrap().replace('/', "-");
+    let slug = memora::storage::project_slug(home.to_str().unwrap());
     let mut db = Center::open(":memory:", &home)?;
     let text = "Shared sample";
     let msg = json!({"type":"assistant","cwd":home,"message":{"role":"assistant","content":[{"type":"text","text":text}]}});
