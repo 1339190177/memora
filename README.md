@@ -173,7 +173,7 @@ To enable automatic selection for the project, install the [Cursor rule](plugins
 "$MEMORA_AGENT" --mode ask -p "Which callers would break if this API returned an empty list? Which assertions would catch it?"
 ```
 
-The installer creates `.cursor/rules/memora-graph.mdc` at the Git root. It preserves a different existing file. The rule remains active for Cursor sessions in this project until you remove the file. It asks the agent to skip unrelated tasks and simple lookups. For a one-off investigation without installing a project rule, explicitly request the memora-graph skill and MCP.
+The installer adds `.cursor/rules/memora-graph.mdc` and a snapshot of the skill and guides under `.cursor/memora/skills/memora-graph/` at the Git root. These paths stay valid across sessions. The installer stops on conflicting files. To upgrade, review and move aside the previous rule and snapshot, then rerun the installer. Remove the rule to disable automatic selection and delete the snapshot when no longer needed. For a one-off investigation, skip installation and explicitly request the memora-graph skill and MCP.
 
 The plugin resolves the project from the server's working directory. For hosts that start elsewhere, configure the project explicitly as below.
 

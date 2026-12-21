@@ -13,6 +13,7 @@ from unittest.mock import patch
 from paired import questions, request
 from prepare import checkout
 from report import has_records, inspect_run, isolated_pair, response_error
+from routes import compare
 from routing import prompt
 from run import HERE, check_isolation, execute, rows
 from score_pairs import summarize
@@ -38,12 +39,32 @@ class RoutingTests(unittest.TestCase):
     def test_opt_in_is_idempotent_and_preserves_edits(self):
         self.install().check_returncode()
         self.install().check_returncode()
-        self.assertEqual(
-            self.rule.read_bytes(), (PLUGIN / "rules/repository-analysis.mdc").read_bytes()
-        )
+        rule = self.rule.read_text()
+        guides = re.findall(r"`(\.cursor/[^`]+\.md)`", rule)
+        self.assertTrue(guides)
+        for guide in guides:
+            path = self.repo / guide
+            self.assertTrue(path.is_file())
+            original = PLUGIN / path.relative_to(self.repo / ".cursor/memora")
+            self.assertEqual(path.read_bytes(), original.read_bytes())
+        self.assertIn("SKILL.md", {Path(g).name for g in guides})
         self.rule.write_text("local")
         self.assertNotEqual(self.install().returncode, 0)
         self.assertEqual(self.rule.read_text(), "local")
+
+    def test_install_refuses_linked_or_edited_resources(self):
+        local = self.repo / ".cursor/memora/skills/memora-graph"
+        local.mkdir(parents=True)
+        guide = local / "SKILL.md"
+        guide.write_text("custom")
+        self.assertNotEqual(self.install().returncode, 0)
+        self.assertFalse(self.rule.exists())
+        self.assertEqual(guide.read_text(), "custom")
+        guide.unlink()
+        (local / "references").symlink_to(self.root, target_is_directory=True)
+        self.assertNotEqual(self.install().returncode, 0)
+        self.assertFalse(self.rule.exists())
+        self.assertFalse(guide.exists())
 
     def test_rule_cannot_follow_symlink(self):
         (self.repo / ".cursor").symlink_to(self.root, target_is_directory=True)
@@ -58,6 +79,7 @@ from pathlib import Path
 root = Path(sys.argv[2])
 skill = root / "skills/memora-graph/SKILL.md"
 paths = re.findall(r'\\]\\(([^)]+\\.md)\\)', skill.read_text())
+assert str(skill.resolve()) in skill.read_text().splitlines()[2]
 assert paths and set(map(Path, paths)) == set((skill.resolve().parent / "references").glob("*.md"))
 assert all(Path(p).is_file() and Path(p).parent == skill.resolve().parent / "references" for p in paths)
 print(json.dumps([str(root), sys.argv[3:]]))
@@ -179,13 +201,26 @@ time.sleep(30)
                 other["mode"] = "irrelevant"
             self.assertEqual(request(other, "memora-graph"), m)
 
+    def test_first_primary_is_separate_from_later_coverage(self):
+        expected = {"alpha": "first", "beta": "second"}
+        trial = {
+            "status": "ok",
+            "skill_read": "1",
+            "references": "helper.md,second.md,first.md",
+            "mcp_nonempty": "0",
+        }
+        trials = {"alpha-m": trial, "beta-m": {"status": "discarded"}}
+        first, second = compare(trials, expected)
+        self.assertEqual(first[2:], ["second", 0, 1, "1", 0])
+        self.assertEqual(second[2:], ["discarded", "-", "-", "-", "-"])
+
     def test_no_benchmark_answers_in_plugin(self):
         # A narrow guard for accidental copying, not a proof of independence.
         assets = [LAUNCHER, *PLUGIN.rglob("*.md"), *PLUGIN.rglob("*.mdc")]
         content = "\n".join(p.read_text() for p in assets)
         for case in questions():
             self.assertNotIn(case["question"], content)
-        for fixture in ("holdout.tsv", "blind.tsv", "complex.tsv", "criteria.tsv"):
+        for fixture in ("fresh.tsv", "holdout.tsv", "blind.tsv", "complex.tsv", "criteria.tsv", "cases.tsv", "modes.tsv"):
             names = re.findall(r"\b(?:Test[A-Z]|test_)[a-zA-Z0-9_]+", (HERE / fixture).read_text())
             for name in names:
                 self.assertNotIn(name, content)

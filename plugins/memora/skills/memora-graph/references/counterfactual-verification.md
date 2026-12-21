@@ -15,6 +15,12 @@ For difficult cases keep a short working table. Show the decisive row when usefu
 | Example, a loader returns a cached object or a new equal object | equal content | equal content | A content comparison passes both ways |
 | Same fixture, factory calls after two loads | 1 | 2 | The extra call is observable only if counted |
 
+## Match a concrete assertion
+
+Substitute the actual fixture inputs into both operands. Preserve the type, exact string or sequence, and the point in time at which each operand is evaluated. For parameterized tests, check each relevant row separately. A pattern used to select a case may look similar to the concrete value asserted.
+
+Trace observable channels separately. A return value may change while side effects continue. List any additional decision needed to change an event, cleanup time or counter. A changed branch with an unchanged assertion is a useful negative example.
+
 ## Challenge a negative conclusion
 
 Search for the observable result, public entry points, adapters and fixtures that could exercise the changed branch indirectly. Expand parameterized cases and generated inputs. Check whether two distinct values can reach the same decision through composition even when a single input forbids it. A test name need not mention the branch.

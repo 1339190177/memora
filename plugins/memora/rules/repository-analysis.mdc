@@ -4,16 +4,18 @@ alwaysApply: true
 inline: true
 ---
 
-Skip this workflow for a simple location, isolated edit or unrelated task. Respect user tool choices and existing permissions.
+Skip simple lookups, isolated edits and unrelated work. Honor explicit tool choices and permissions.
 
-For substantive repository questions, start with the memora-graph SKILL.md at the full path listed in available skills and one Memora MCP read (code.def with symbol, or code.context with query). This rule is only an entry point. Before scanning source, open the matching file under the skill's references directory.
+For a repository investigation, choose the question's main outcome before searching. Open the memora-graph SKILL.md and its matching references file together, using the installed path in the skill listing. The directory containing SKILL.md contains references/. Avoid guessing a workspace installation path.
 
-- Compare actual commits → revision-analysis.md
-- Predict who would break under a proposed change → change-impact.md
-- Map responsibilities, ownership or component boundaries → architecture-analysis.md
-- Trace calls from entry to effect → code-navigation.md
-- Resolve competing outcomes, timing or coverage → evidence-verification.md
+| Main outcome | First reference |
+| --- | --- |
+| Difference between actual commits | revision-analysis.md |
+| Consequences of a proposed edit or compatibility change | change-impact.md |
+| Ownership, lifecycle or component boundaries | architecture-analysis.md |
+| Path from an entry to an effect | code-navigation.md |
+| Which result occurs, or what a test demonstrates | evidence-verification.md |
 
-When tests support another task, keep its primary guide. If a read is unavailable, continue locally and identify the evidence gap.
+A request for supporting tests keeps the original mode. Use counterfactual-verification.md after the primary guide when testing a prediction. Start with one short Memora MCP read, code.context with query or code.def with symbol. Continue locally if unavailable. Keep searches inside the checkout and installed guides.
 
-Before concluding, verify the exact guard and earlier exits separately for each invocation or revision. For a change or coverage question, open counterfactual-verification.md. Trace an actual assertion back to when its value was captured. Replay that fixture unchanged except for the proposed decision, including inputs added by callers. State what the assertion would observe in each version. Rule out indirect witnesses before claiming a test gap. Keep predictions separate from executed checks. Stop repeating queries that yield the same evidence.
+Before answering, fill relevant holes between source excerpts. Check the concrete expected value in each assertion against the actual inputs. Change only the proposed decision. Separate certain effects from effects that require additional changes.
