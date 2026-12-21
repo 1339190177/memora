@@ -21,7 +21,19 @@ pub(super) struct CallSite {
 }
 
 impl CallSite {
-    pub(super) fn from_relation(relation: memora_code::RevRelation, from: &str, to: &str) -> Self {
+    pub(super) fn from_relation(
+        mut relation: memora_code::RevRelation,
+        from: &str,
+        to: &str,
+    ) -> Self {
+        Self::take_relation(&mut relation, from, to)
+    }
+
+    pub(super) fn take_relation(
+        relation: &mut memora_code::RevRelation,
+        from: &str,
+        to: &str,
+    ) -> Self {
         // DATA_FLOWS records can locate their evidence in the target file
         // (return propagation). Match the Code Graph export's source anchor.
         let evidence_path = if relation.kind == "DATA_FLOWS" {
@@ -34,10 +46,10 @@ impl CallSite {
             None
         };
         Self {
-            kind: relation.kind,
+            kind: std::mem::take(&mut relation.kind),
             line: (relation.line > 0).then_some(relation.line),
             evidence_path,
-            resolution: relation.resolution,
+            resolution: std::mem::take(&mut relation.resolution),
             confidence: relation
                 .confidence
                 .is_finite()

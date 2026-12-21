@@ -62,7 +62,11 @@ pub(super) fn encode(
     // Keep the metadata only on page zero. Borrow the data slices so the
     // encoder never clones the public graph or a page of owned relations.
     let empty = TreeFacts::default();
-    push(PackedFacts::pack_parts(facts, &[], &[], &[], &mut logical)?)?;
+    let mut metadata = PackedFacts::pack_parts(facts, &[], &[], &[], &mut logical)?;
+    // Groups use complete source-local site offsets. Paged fallback divides
+    // those sites into unrelated pages, so project from their ordinary facts.
+    metadata.metadata.groups = Cow::Borrowed(&[]);
+    push(metadata)?;
     for symbols in facts.symbols.chunks(4096) {
         push(PackedFacts::pack_parts(
             &empty,

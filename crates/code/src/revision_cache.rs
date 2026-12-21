@@ -4,7 +4,9 @@ use crate::{
     RevRelation, RevSymbol, RevisionGraph, RevisionPathRules, STABLE_ID_VERSION, blob,
     git::{GitRepo, repository_key},
     provenance::Provenance,
-    revision::{RevisionDepth, UnresolvedCall},
+    revision::{
+        RelationGroups, ResolvedLinks, ResolvedSiteTarget, RevisionDepth, UnresolvedCall, keep_site,
+    },
     revision_navigation::{self, Navigation},
     revision_paths::PathSelectionSummary,
 };
@@ -26,9 +28,16 @@ pub(super) const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ENTRIES: i64 = 16;
 const PACKED_MAGIC: &[u8; 8] = b"MCGFACT3";
+const SEGMENT_MAGIC: &[u8; 8] = b"MCGSEG02";
 const PACKED_PREFIX: usize = PACKED_MAGIC.len() + 8;
 const RELATION_BYTES: usize = 41;
 const CALL_BYTES: usize = 24;
+
+#[derive(Clone, Debug)]
+pub(crate) struct CacheSegment {
+    pub payload: Vec<u8>,
+    pub logical_bytes: usize,
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct TreeFacts {
@@ -39,6 +48,10 @@ struct TreeFacts {
     externals: BTreeSet<String>,
     path_selection: PathSelectionSummary,
     unreadable_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<RelationGroups>,
+    #[serde(skip)]
+    logical_bytes: usize,
 }
 
 /// Serialize the complete graph facts while interning repeated relation strings.
@@ -59,6 +72,8 @@ struct PackedMetadata<'a> {
     externals: Cow<'a, BTreeSet<String>>,
     path_selection: PathSelectionSummary,
     unreadable_sources: Cow<'a, [String]>,
+    #[serde(default)]
+    groups: Cow<'a, [RelationGroups]>,
 }
 
 // from, to, kind, line, resolution, confidence bits, provenance, call name,
@@ -141,6 +156,30 @@ impl PackedCall {
 struct RelationBudget(usize);
 
 impl RelationBudget {
+    fn account(&mut self, relations: &[RevRelation], calls: &[UnresolvedCall]) -> Result<()> {
+        self.rows(relations.len() + calls.len())?;
+        // Reject an over-budget logical graph before allocating the packed
+        // edge vector and string table. Unpack enforces the identical bounds.
+        for relation in relations {
+            for value in [
+                &relation.from_id,
+                &relation.to_id,
+                &relation.kind,
+                &relation.resolution,
+                &relation.call_name,
+                &relation.call_receiver,
+            ] {
+                self.debit(value.len())?;
+            }
+        }
+        for call in calls {
+            for value in [&call.from_id, &call.name, &call.receiver, &call.resolution] {
+                self.debit(value.len())?;
+            }
+        }
+        Ok(())
+    }
+
     fn rows(&mut self, count: usize) -> Result<()> {
         self.debit(
             count
@@ -184,26 +223,7 @@ impl<'a> PackedFacts<'a> {
         calls: &'a [UnresolvedCall],
         budget: &mut RelationBudget,
     ) -> Result<Self> {
-        budget.rows(relations.len() + calls.len())?;
-        // Reject an over-budget logical graph before allocating the packed
-        // edge vector and string table. Unpack enforces the identical bounds.
-        for relation in relations {
-            for value in [
-                &relation.from_id,
-                &relation.to_id,
-                &relation.kind,
-                &relation.resolution,
-                &relation.call_name,
-                &relation.call_receiver,
-            ] {
-                budget.debit(value.len())?;
-            }
-        }
-        for call in calls {
-            for value in [&call.from_id, &call.name, &call.receiver, &call.resolution] {
-                budget.debit(value.len())?;
-            }
-        }
+        budget.account(relations, calls)?;
         let mut strings = Vec::with_capacity(symbols.len());
         let mut ids = HashMap::with_capacity(symbols.len());
         // Sites are emitted in parser order, usually in runs belonging to
@@ -267,6 +287,7 @@ impl<'a> PackedFacts<'a> {
                 externals: Cow::Borrowed(&facts.externals),
                 path_selection: facts.path_selection,
                 unreadable_sources: Cow::Borrowed(&facts.unreadable_sources),
+                groups: Cow::Borrowed(&facts.groups),
             },
             relations: Cow::Owned(packed_relations),
             unresolved_calls: Cow::Owned(unresolved_calls),
@@ -340,11 +361,143 @@ impl<'a> PackedFacts<'a> {
         })
     }
 
+    /// Resolve directly from the source-local string table and numeric sites.
+    /// Only surviving edges are expanded into owned public relation records.
+    fn project_raw(self, links: &mut ResolvedLinks) -> Result<RevisionGraph> {
+        ensure!(
+            self.call_count() == 0
+                && self.metadata.files.is_empty()
+                && self.metadata.groups.is_empty(),
+            "invalid raw source projection"
+        );
+        let local = self
+            .metadata
+            .strings
+            .iter()
+            .map(|value| links.packed_ids(value))
+            .collect::<Vec<_>>();
+        let mut budget = RelationBudget(MAX_EXPANDED_BYTES);
+        budget.rows(self.relation_count())?;
+        let mut string = |id: u32| -> Result<&str> {
+            let value = self
+                .metadata
+                .strings
+                .get(id as usize)
+                .context("invalid raw graph string ID")?;
+            budget.debit(value.len())?;
+            Ok(value.as_ref())
+        };
+        let mut relations = Vec::new();
+        let mut unresolved_calls = Vec::new();
+        for row in self.relations.as_chunks::<RELATION_BYTES>().0 {
+            let PackedRelation(
+                from,
+                to,
+                kind,
+                line,
+                resolution,
+                confidence,
+                provenance,
+                name,
+                receiver,
+            ) = PackedRelation::from_bytes(row)?;
+            let from_text = string(from)?;
+            let to_text = string(to)?;
+            let kind_text = string(kind)?;
+            let resolution_text = string(resolution)?;
+            let name_text = string(name)?;
+            let receiver_text = string(receiver)?;
+            let provenance = match provenance {
+                0 => Provenance::Extracted,
+                1 => Provenance::Inferred,
+                2 => Provenance::Ambiguous,
+                _ => return Err(anyhow!("invalid raw graph provenance")),
+            };
+            let target = links.packed_target(
+                kind_text,
+                line,
+                [
+                    local[from as usize].0,
+                    local[kind as usize].0,
+                    local[name as usize].0,
+                    local[receiver as usize].0,
+                    local[from as usize].1,
+                ],
+            );
+            if target.is_none() && !keep_site(to_text, kind_text, resolution_text) {
+                if kind_text == "CALLS" {
+                    unresolved_calls.push(links.unresolved_site(
+                        from_text,
+                        line,
+                        name_text,
+                        receiver_text,
+                        resolution_text,
+                    ));
+                }
+                continue;
+            }
+            let (to, resolution, confidence, provenance) = match target {
+                Some(ResolvedSiteTarget::Symbol {
+                    to,
+                    resolution,
+                    confidence,
+                }) => (
+                    Cow::Borrowed(to),
+                    resolution,
+                    confidence,
+                    crate::provenance::from_resolution(Some(resolution), Some(confidence)),
+                ),
+                Some(ResolvedSiteTarget::File(path)) => (
+                    Cow::Owned(format!("file:{path}")),
+                    "import_resolved",
+                    1.0,
+                    Provenance::Extracted,
+                ),
+                None => (
+                    Cow::Borrowed(to_text),
+                    resolution_text,
+                    f64::from_bits(confidence),
+                    provenance,
+                ),
+            };
+            if keep_site(&to, kind_text, resolution) {
+                relations.push(RevRelation {
+                    from_id: from_text.to_owned(),
+                    to_id: to.into_owned(),
+                    kind: kind_text.to_owned(),
+                    line,
+                    resolution: resolution.to_owned(),
+                    confidence,
+                    provenance,
+                    call_name: name_text.to_owned(),
+                    call_receiver: receiver_text.to_owned(),
+                });
+            } else if kind_text == "CALLS" {
+                let resolution = resolution.to_owned();
+                unresolved_calls.push(links.unresolved_site(
+                    from_text,
+                    line,
+                    name_text,
+                    receiver_text,
+                    &resolution,
+                ));
+            }
+        }
+        Ok(RevisionGraph {
+            symbols: self.metadata.symbols.into_owned(),
+            relations,
+            unresolved_calls,
+            externals: self.metadata.externals.into_owned(),
+            ..Default::default()
+        })
+    }
+
     fn unpack(self) -> Result<TreeFacts> {
         self.unpack_with_budget(&mut RelationBudget(MAX_EXPANDED_BYTES))
     }
 
     fn unpack_with_budget(self, budget: &mut RelationBudget) -> Result<TreeFacts> {
+        let initial_budget = budget.0;
         budget.rows(self.relation_count() + self.call_count())?;
         let mut string = |id: u32| -> Result<String> {
             let value = self
@@ -428,11 +581,27 @@ impl<'a> PackedFacts<'a> {
             externals: self.metadata.externals.into_owned(),
             path_selection: self.metadata.path_selection,
             unreadable_sources: self.metadata.unreadable_sources.into_owned(),
+            groups: self.metadata.groups.into_owned(),
+            logical_bytes: initial_budget - budget.0,
         })
     }
 }
 
 impl TreeFacts {
+    fn from_graph(graph: RevisionGraph) -> Self {
+        Self {
+            files: graph.files,
+            symbols: graph.symbols,
+            relations: graph.relations,
+            unresolved_calls: graph.unresolved_calls,
+            externals: graph.externals,
+            path_selection: graph.path_selection,
+            unreadable_sources: graph.unreadable_sources,
+            groups: graph.groups,
+            logical_bytes: graph.cache_logical_bytes,
+        }
+    }
+
     fn graph(self, rev: String, tree: String) -> RevisionGraph {
         RevisionGraph {
             rev,
@@ -444,6 +613,8 @@ impl TreeFacts {
             externals: self.externals,
             path_selection: self.path_selection,
             unreadable_sources: self.unreadable_sources,
+            groups: self.groups,
+            cache_logical_bytes: self.logical_bytes,
             ..RevisionGraph::default()
         }
     }
@@ -456,7 +627,7 @@ pub(crate) fn load(
     rules: &RevisionPathRules,
     depth: RevisionDepth,
 ) -> Result<RevisionGraph> {
-    load_projected(db, repo, revision, rules, depth, None)
+    load_projected(db, repo, revision, rules, depth, None, false)
 }
 
 // Studio joins against files and symbols. Impact also displays external
@@ -468,7 +639,47 @@ pub(crate) fn studio_edge(r: &RevRelation) -> bool {
 fn project_page(page: &mut TreeFacts, keep: fn(&RevRelation) -> bool) {
     page.unresolved_calls = Vec::new();
     page.externals.clear();
+    page.groups.clear();
     page.relations.retain(keep);
+    page.relations.shrink_to_fit();
+}
+
+// Studio's filter only removes non-navigable endpoints. Remap cached site
+// positions into the retained relation array, keeping complete pair counts.
+// If a filtered row is part of a group, let Studio use its ordinary projection.
+fn project_studio_page(page: &mut TreeFacts) {
+    if page.groups.is_empty()
+        || page
+            .symbols
+            .iter()
+            .any(|s| s.id.starts_with("unresolved:") || s.id.starts_with("external:"))
+    {
+        project_page(page, studio_edge);
+        return;
+    }
+    page.unresolved_calls = Vec::new();
+    page.externals.clear();
+    let mut offsets = Vec::with_capacity(page.relations.len() + 1);
+    offsets.push(0usize);
+    page.relations.retain(|relation| {
+        let keep = studio_edge(relation);
+        offsets.push(offsets.last().unwrap() + usize::from(keep));
+        keep
+    });
+    let remapped = page.groups.iter_mut().all(|group| {
+        let old_offset = group.offset;
+        group.offset = offsets[old_offset];
+        group.symbols.iter_mut().all(|pair| {
+            pair.sites.iter_mut().all(|site| {
+                let old = old_offset + *site;
+                *site = offsets[old] - group.offset;
+                offsets[old + 1] != offsets[old]
+            })
+        })
+    });
+    if !remapped {
+        page.groups.clear();
+    }
     page.relations.shrink_to_fit();
 }
 
@@ -479,10 +690,13 @@ pub(crate) fn load_projected(
     rules: &RevisionPathRules,
     depth: RevisionDepth,
     keep: Option<fn(&RevRelation) -> bool>,
+    studio_groups: bool,
 ) -> Result<RevisionGraph> {
     let project = |page: &mut TreeFacts| {
-        if let Some(keep) = keep {
-            project_page(page, keep)
+        if studio_groups {
+            project_studio_page(page);
+        } else if let Some(keep) = keep {
+            project_page(page, keep);
         }
     };
     let mut timer = crate::IndexTimer::start();
@@ -510,23 +724,20 @@ pub(crate) fn load_projected(
         "revision.cache.build",
         graph.relations.len() + sites.as_ref().map_or(0, |s| s.count),
     );
-    let mut facts = TreeFacts {
-        files: graph.files,
-        symbols: graph.symbols,
-        relations: graph.relations,
-        unresolved_calls: graph.unresolved_calls,
-        externals: graph.externals,
-        path_selection: graph.path_selection,
-        unreadable_sources: graph.unreadable_sources,
-    };
+    let segments = std::mem::take(&mut graph.cache_segments);
+    let mut facts = TreeFacts::from_graph(graph);
     if let (Some(sites), Some(keep)) = (sites, keep) {
         let retained = store_projected(db, key.as_ref(), &facts, sites, keep);
         project(&mut facts);
         debug_assert!(facts.relations.is_empty());
         facts.relations = retained;
     } else {
-        // Always publish complete facts before projecting a cold build.
-        if let Some(key) = key {
+        // Publish the complete graph, including any reusable source chunks,
+        // before throwing away evidence the current consumer does not need.
+        if let Some(key) = key
+            && (segments.is_empty()
+                || !store_segments(db, &key, &facts, &segments).unwrap_or(false))
+        {
             let _ = store(db, &key, &facts);
         }
         project(&mut facts);
@@ -583,6 +794,7 @@ pub(crate) fn read_for_diff(
         side.add_relations(&page.relations);
         page.relations = Vec::new();
         page.unresolved_calls = Vec::new();
+        page.groups.clear();
     })?
     else {
         return Ok(None);
@@ -666,6 +878,8 @@ pub(crate) fn cache_key(
             include_bytes!("revision/raw_audit.rs"),
             include_bytes!("revision/batched.rs"),
             include_bytes!("revision/projection.rs"),
+            include_bytes!("revision/resolved.rs"),
+            include_bytes!("revision/groups.rs"),
             include_bytes!("revision_reuse.rs"),
             include_bytes!("fast.rs"),
             include_bytes!("revision_paths.rs"),
@@ -747,8 +961,14 @@ fn read(
         timer.lap("revision.cache.pages", facts.relations.len());
         return Ok(Some(facts));
     }
+    if payload.starts_with(SEGMENT_MAGIC) {
+        let facts = decode_segments(&payload, &mut timer, project)?;
+        validate_groups(&facts)?;
+        return Ok(Some(facts));
+    }
     let mut facts = decode_facts(&payload, Some(&mut timer))?;
     if let Some(page) = &mut facts {
+        validate_groups(page)?;
         project(page);
     }
     Ok(facts)
@@ -787,23 +1007,21 @@ fn encode_facts(
     if let Some(timer) = &mut timer {
         timer.lap("revision.cache.pack", packed.relation_count());
     }
+    encode_packed(packed, timer)
+}
+
+fn encode_packed(
+    packed: PackedFacts<'_>,
+    mut timer: Option<&mut crate::IndexTimer>,
+) -> Result<Option<Vec<u8>>> {
+    let count = packed.relation_count();
     let bytes = packed.encode()?;
     if let Some(timer) = &mut timer {
-        timer.record(
-            "revision.cache.encode",
-            "packed",
-            facts.relations.len(),
-            bytes.len(),
-        );
+        timer.record("revision.cache.encode", "packed", count, bytes.len());
     }
     let payload = zstd::bulk::compress(&bytes, 1)?;
     if let Some(timer) = &mut timer {
-        timer.record(
-            "revision.cache.compress",
-            "packed",
-            facts.relations.len(),
-            payload.len(),
-        );
+        timer.record("revision.cache.compress", "packed", count, payload.len());
     }
     Ok((payload.len() <= MAX_STORED_BYTES).then_some(payload))
 }
@@ -811,20 +1029,53 @@ fn encode_facts(
 /// A source projection uses the same bounded, ordered relation representation
 /// as a complete revision cache entry. It contains only unresolved raw facts.
 pub(super) fn encode_source(graph: RevisionGraph) -> Result<Option<Vec<u8>>> {
-    let facts = TreeFacts {
-        files: graph.files,
-        symbols: graph.symbols,
-        relations: graph.relations,
-        unresolved_calls: graph.unresolved_calls,
-        externals: graph.externals,
-        path_selection: graph.path_selection,
-        unreadable_sources: graph.unreadable_sources,
-    };
+    let facts = TreeFacts::from_graph(graph);
     encode_facts(&facts, None)
+}
+
+/// Encode one reusable resolved source without cloning its relationship graph.
+pub(super) fn encode_chunk(graph: RevisionGraph) -> (RevisionGraph, Option<CacheSegment>) {
+    let mut facts = TreeFacts::from_graph(graph);
+    let mut budget = RelationBudget(MAX_EXPANDED_BYTES);
+    let encoded = PackedFacts::pack_parts(
+        &facts,
+        &facts.symbols,
+        &facts.relations,
+        &facts.unresolved_calls,
+        &mut budget,
+    )
+    .and_then(|packed| encode_packed(packed, None))
+    .ok()
+    .flatten();
+    facts.logical_bytes = MAX_EXPANDED_BYTES - budget.0;
+    let encoded = encoded.map(|payload| CacheSegment {
+        payload,
+        logical_bytes: facts.logical_bytes,
+    });
+    (facts.graph(String::new(), String::new()), encoded)
 }
 
 pub(super) fn decode_source(payload: &[u8]) -> Result<Option<RevisionGraph>> {
     Ok(decode_facts(payload, None)?.map(|facts| facts.graph(String::new(), String::new())))
+}
+
+pub(super) fn expand_source(payload: &[u8]) -> Result<Vec<u8>> {
+    let expanded = zstd::zstd_safe::get_frame_content_size(payload)
+        .ok()
+        .flatten()
+        .context("invalid raw source frame")?;
+    ensure!(
+        expanded <= MAX_EXPANDED_BYTES as u64,
+        "raw source expansion limit"
+    );
+    Ok(zstd::bulk::decompress(payload, expanded as usize)?)
+}
+
+pub(super) fn project_raw_source(
+    expanded: &[u8],
+    links: &mut ResolvedLinks,
+) -> Result<RevisionGraph> {
+    PackedFacts::decode(expanded)?.project_raw(links)
 }
 
 fn store(db: &Connection, key: &[u8; 32], facts: &TreeFacts) -> Result<()> {
@@ -848,6 +1099,189 @@ fn store(db: &Connection, key: &[u8; 32], facts: &TreeFacts) -> Result<()> {
         size,
     );
     Ok(())
+}
+
+/// Immutable revision entries contain the already-compressed source chunks.
+/// Reusing their bytes avoids interning and compressing unchanged graph sites.
+fn store_segments(
+    db: &Connection,
+    key: &[u8; 32],
+    facts: &TreeFacts,
+    segments: &[CacheSegment],
+) -> Result<bool> {
+    let mut timer = crate::IndexTimer::start();
+    let header = TreeFacts::from_graph(RevisionGraph {
+        path_selection: facts.path_selection,
+        unreadable_sources: facts.unreadable_sources.clone(),
+        ..Default::default()
+    });
+    let Some(header) = encode_facts(&header, None)? else {
+        return Ok(false);
+    };
+    let header = CacheSegment {
+        payload: header,
+        logical_bytes: 0,
+    };
+    let mut envelope = SEGMENT_MAGIC.to_vec();
+    let mut expanded = 0u64;
+    let mut logical = 0usize;
+    for segment in std::iter::once(&header).chain(segments) {
+        let Ok(Some(size)) = zstd::zstd_safe::get_frame_content_size(&segment.payload) else {
+            return Ok(false);
+        };
+        expanded = expanded
+            .checked_add(size)
+            .context("segment expansion overflow")?;
+        logical = logical
+            .checked_add(segment.logical_bytes)
+            .context("segment logical limit")?;
+        if expanded > MAX_EXPANDED_BYTES as u64
+            || logical > MAX_EXPANDED_BYTES
+            || segment.payload.len() + 8 > MAX_STORED_BYTES - envelope.len()
+        {
+            return Ok(false);
+        }
+        envelope.extend_from_slice(&(segment.payload.len() as u32).to_le_bytes());
+        envelope.extend_from_slice(&(segment.logical_bytes as u32).to_le_bytes());
+        envelope.extend_from_slice(&segment.payload);
+    }
+    timer.lap("revision.cache.segments", segments.len());
+    store_entry(db, key, &envelope, &[])?;
+    timer.record(
+        "revision.cache.write",
+        "segmented",
+        facts.relations.len(),
+        envelope.len(),
+    );
+    Ok(true)
+}
+
+fn validate_groups(facts: &TreeFacts) -> Result<()> {
+    ensure!(
+        facts.groups.iter().all(|g| g.valid(
+            facts.relations.len(),
+            facts.symbols.len(),
+            facts.files.len()
+        )),
+        "invalid cached graph group endpoints"
+    );
+    Ok(())
+}
+
+fn decode_segments(
+    payload: &[u8],
+    timer: &mut crate::IndexTimer,
+    mut project: impl FnMut(&mut TreeFacts),
+) -> Result<TreeFacts> {
+    let mut rest = &payload[SEGMENT_MAGIC.len()..];
+    let mut segments = Vec::new();
+    let mut expanded = 0u64;
+    let mut logical = 0usize;
+    while !rest.is_empty() {
+        ensure!(rest.len() >= 8, "truncated graph segment length");
+        let size = read_u32(rest, 0) as usize;
+        let logical_bytes = read_u32(rest, 4) as usize;
+        rest = &rest[8..];
+        ensure!(size > 0 && size <= rest.len(), "truncated graph segment");
+        let (segment, remaining) = rest.split_at(size);
+        rest = remaining;
+        let size = zstd::zstd_safe::get_frame_content_size(segment)
+            .ok()
+            .flatten()
+            .context("invalid graph segment frame")?;
+        expanded = expanded
+            .checked_add(size)
+            .context("segment expansion overflow")?;
+        ensure!(
+            expanded <= MAX_EXPANDED_BYTES as u64,
+            "graph segment expansion limit"
+        );
+        logical = logical
+            .checked_add(logical_bytes)
+            .context("graph segment logical limit")?;
+        ensure!(logical <= MAX_EXPANDED_BYTES, "graph segment logical limit");
+        segments.push((segment, logical_bytes));
+    }
+    ensure!(!segments.is_empty(), "missing graph segment header");
+    // Check the entire allocation budget before launching any worker, then
+    // enforce each segment's share during unpacking.
+    let decode = |&(segment, logical_bytes): &(&[u8], usize)| -> Result<TreeFacts> {
+        let expanded = expand_source(segment)?;
+        let mut budget = RelationBudget(logical_bytes);
+        let facts = PackedFacts::decode(&expanded)?.unpack_with_budget(&mut budget)?;
+        ensure!(budget.0 == 0, "graph segment logical size mismatch");
+        Ok(facts)
+    };
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(8);
+    let mut combined = decode(&segments[0])?;
+    ensure!(
+        combined.files.is_empty()
+            && combined.symbols.is_empty()
+            && combined.relations.is_empty()
+            && combined.unresolved_calls.is_empty()
+            && combined.groups.is_empty(),
+        "invalid graph segment header"
+    );
+    project(&mut combined);
+    let mut complete_groups = true;
+    // Keep parallel decompression bounded to a batch. Project each completed
+    // batch before moving on so unused evidence never accumulates whole-tree.
+    for batch in segments[1..].chunks(64) {
+        let chunks = std::thread::scope(|scope| -> Result<Vec<TreeFacts>> {
+            let jobs = batch
+                .chunks(batch.len().div_ceil(workers))
+                .map(|part| {
+                    scope.spawn(move || part.iter().map(decode).collect::<Result<Vec<_>>>())
+                })
+                .collect::<Vec<_>>();
+            let mut parts = Vec::with_capacity(batch.len());
+            for job in jobs {
+                parts.extend(
+                    job.join()
+                        .map_err(|_| anyhow!("graph segment decode worker failed"))??,
+                );
+            }
+            Ok(parts)
+        })?;
+        for mut chunk in chunks {
+            ensure!(
+                chunk.groups.len() == 1
+                    && chunk.groups[0].offset == 0
+                    && chunk.groups[0]
+                        .symbols
+                        .iter()
+                        .all(|p| p.sites.iter().all(|i| *i < chunk.relations.len())),
+                "invalid graph segment groups"
+            );
+            project(&mut chunk);
+            if let Some(group) = chunk.groups.first_mut() {
+                group.offset = combined.relations.len();
+                combined.groups.append(&mut chunk.groups);
+            } else {
+                complete_groups = false;
+            }
+            for (path, digest) in chunk.files {
+                ensure!(
+                    combined.files.insert(path, digest).is_none(),
+                    "duplicate cached graph source"
+                );
+            }
+            combined.symbols.append(&mut chunk.symbols);
+            combined.relations.append(&mut chunk.relations);
+            combined
+                .unresolved_calls
+                .append(&mut chunk.unresolved_calls);
+            combined.externals.append(&mut chunk.externals);
+        }
+    }
+    if !complete_groups {
+        combined.groups.clear();
+    }
+    combined.logical_bytes = logical;
+    timer.lap("revision.cache.segments_decode", segments.len());
+    Ok(combined)
 }
 
 fn store_entry(db: &Connection, key: &[u8; 32], payload: &[u8], pages: &[Vec<u8>]) -> Result<()> {
@@ -1028,6 +1462,8 @@ mod tests {
                 excluded_source_files: 1,
             },
             unreadable_sources: vec!["missing.rs".into()],
+            groups: Vec::new(),
+            logical_bytes: 0,
         }
     }
 
@@ -1126,6 +1562,33 @@ mod tests {
             })?,
             0
         );
+        Ok(())
+    }
+
+    #[test]
+    fn segmented_cache_bounds_the_total_logical_allocation() -> Result<()> {
+        let header = encode_facts(&TreeFacts::default(), None)?.unwrap();
+        let (_, segment) = encode_chunk(facts().graph(String::new(), String::new()));
+        let segment = segment.unwrap();
+        let mut envelope = SEGMENT_MAGIC.to_vec();
+        envelope.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        envelope.extend_from_slice(&0u32.to_le_bytes());
+        envelope.extend_from_slice(&header);
+        let start = envelope.len();
+        envelope.extend_from_slice(&(segment.payload.len() as u32).to_le_bytes());
+        envelope.extend_from_slice(&((MAX_EXPANDED_BYTES + 1) as u32).to_le_bytes());
+        envelope.extend_from_slice(&segment.payload);
+        let mut timer = crate::IndexTimer::start();
+        assert!(
+            decode_segments(&envelope, &mut timer, |_| {})
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("logical limit")
+        );
+        envelope[start + 4..start + 8]
+            .copy_from_slice(&((segment.logical_bytes - 1) as u32).to_le_bytes());
+        assert!(decode_segments(&envelope, &mut timer, |_| {}).is_err());
         Ok(())
     }
 

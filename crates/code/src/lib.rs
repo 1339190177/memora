@@ -61,7 +61,7 @@ pub use query::{
     NeighborResult, SymbolCard,
 };
 pub use relations::external_descriptor;
-pub use revision::{RevRelation, RevSymbol, RevisionGraph};
+pub use revision::{FilePair, RelationGroups, RevRelation, RevSymbol, RevisionGraph, SymbolPair};
 pub use revision_paths::RevisionPathRules;
 pub use tree::{FileChecks, MARKDOWN_EXTENSIONS, TrackedTree, text_file as is_markdown};
 #[cfg(feature = "local-model")]

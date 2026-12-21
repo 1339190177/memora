@@ -99,7 +99,7 @@ impl Graph {
         let root = service.project().to_owned();
         let commit = memora_code::GitRepo::open(&root)?.commit("HEAD")?;
         timer.lap("studio.commit_metadata", 1);
-        let graph = service
+        let mut graph = service
             .engine()
             .code_index()
             .load_studio_revision(&commit.id)?;
@@ -107,12 +107,14 @@ impl Graph {
         let architecture = service
             .engine()
             .code_index()
-            .architecture_graph(&graph, analysis::ArchitectureOptions::default())?;
+            .architecture_graph_for_studio(&graph, analysis::ArchitectureOptions::default())?;
         let modules = architecture.modules;
         let dependencies = architecture.dependencies;
         let architecture_analysis = architecture.analysis;
         let mut symbols = Vec::with_capacity(graph.symbols.len());
         let mut ids = HashMap::with_capacity(graph.symbols.len());
+        let groups = graph.take_relation_groups();
+        let source_count = graph.files.len();
         let mut files: std::collections::BTreeSet<_> = graph.files.into_keys().collect();
         for symbol in graph.symbols {
             files.insert(symbol.path.clone());
@@ -136,36 +138,59 @@ impl Graph {
         let mut calls: Vec<_> = symbols.iter().map(|_| Links::default()).collect();
         let mut relationships: Vec<_> = symbols.iter().map(|_| Links::default()).collect();
         let mut relation_sites: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for relation in graph.relations {
-            let from = &relation.from_id;
-            let to = &relation.to_id;
-            let call = relation.kind == "CALLS";
-            let import = relation.kind == "IMPORTS";
-            if import
-                && let (Some(a), Some(b)) = (from.strip_prefix("file:"), to.strip_prefix("file:"))
-                && let (Ok(a), Ok(b)) = (
-                    import_files.binary_search_by(|p| p.as_str().cmp(a)),
-                    import_files.binary_search_by(|p| p.as_str().cmp(b)),
-                )
-            {
-                connect(&mut imports, a, b);
-            }
-            if !matches!(relation.kind.as_str(), "DEFINES" | "CONTAINS")
-                && let (Some(&a), Some(&b)) = (ids.get(from), ids.get(to))
-            {
-                if call {
-                    connect(&mut calls, a, b);
+        if !groups.is_empty() && import_files.len() == source_count {
+            for group in groups {
+                for pair in group.imports {
+                    analysis::connect_weighted(&mut imports, pair.from, pair.to, pair.count);
                 }
-                connect(&mut relationships, a, b);
-                let site = navigation::CallSite::from_relation(
-                    relation,
-                    &symbols[a].path,
-                    &symbols[b].path,
-                );
-                relation_sites
-                    .entry((a, b))
-                    .or_insert_with(|| Vec::with_capacity(1))
-                    .push(site);
+                for pair in group.symbols {
+                    let (a, b) = (pair.from, pair.to);
+                    analysis::connect_weighted(&mut calls, a, b, pair.calls);
+                    analysis::connect_weighted(&mut relationships, a, b, pair.sites.len());
+                    let sites = relation_sites.entry((a, b)).or_default();
+                    sites.reserve(pair.sites.len());
+                    for site in pair.sites {
+                        sites.push(navigation::CallSite::take_relation(
+                            &mut graph.relations[group.offset + site],
+                            &symbols[a].path,
+                            &symbols[b].path,
+                        ));
+                    }
+                }
+            }
+        } else {
+            for relation in graph.relations {
+                let from = &relation.from_id;
+                let to = &relation.to_id;
+                let call = relation.kind == "CALLS";
+                let import = relation.kind == "IMPORTS";
+                if import
+                    && let (Some(a), Some(b)) =
+                        (from.strip_prefix("file:"), to.strip_prefix("file:"))
+                    && let (Ok(a), Ok(b)) = (
+                        import_files.binary_search_by(|p| p.as_str().cmp(a)),
+                        import_files.binary_search_by(|p| p.as_str().cmp(b)),
+                    )
+                {
+                    connect(&mut imports, a, b);
+                }
+                if !matches!(relation.kind.as_str(), "DEFINES" | "CONTAINS")
+                    && let (Some(&a), Some(&b)) = (ids.get(from), ids.get(to))
+                {
+                    if call {
+                        connect(&mut calls, a, b);
+                    }
+                    connect(&mut relationships, a, b);
+                    let site = navigation::CallSite::from_relation(
+                        relation,
+                        &symbols[a].path,
+                        &symbols[b].path,
+                    );
+                    relation_sites
+                        .entry((a, b))
+                        .or_insert_with(|| Vec::with_capacity(1))
+                        .push(site);
+                }
             }
         }
         timer.lap("studio.project_relations", relation_sites.len());

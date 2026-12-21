@@ -23,8 +23,11 @@ use std::{
 
 mod batched;
 pub(crate) use batched::ResolvedSites;
+mod groups;
 pub(crate) mod projection;
 mod raw_audit;
+mod resolved;
+pub use groups::{FilePair, RelationGroups, SymbolPair};
 
 const PARSE_CACHE_LIMIT: usize = 2048;
 // A count limit alone allows a few large files to retain hundreds of MiB
@@ -321,6 +324,9 @@ pub struct RevisionGraph {
     pub externals: BTreeSet<String>,
     pub manifests: Vec<(PathBuf, String)>,
     pub(crate) parsed: BTreeMap<String, Arc<ParsedUnit>>,
+    pub(crate) groups: Vec<RelationGroups>,
+    pub(crate) cache_segments: Vec<crate::revision_cache::CacheSegment>,
+    pub(crate) cache_logical_bytes: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -330,6 +336,16 @@ enum Projection {
 }
 
 impl RevisionGraph {
+    /// Cached per-source contributions in revision relation order. Numeric
+    /// endpoints and site offsets are valid for this immutable graph snapshot.
+    pub fn relation_groups(&self) -> Option<&[RelationGroups]> {
+        (!self.groups.is_empty()).then_some(&self.groups)
+    }
+
+    pub fn take_relation_groups(&mut self) -> Vec<RelationGroups> {
+        std::mem::take(&mut self.groups)
+    }
+
     #[cfg(test)]
     pub(crate) fn load_selected(
         repo: &GitRepo,
@@ -429,7 +445,17 @@ impl RevisionGraph {
                     Some(links) => links,
                     None => graph.resolve_links_certified(db, repo, selected)?,
                 };
-                graph.project_resolved_links(links, retain_parsed);
+                let ranges = graph.project_resolved_links(
+                    links,
+                    retain_parsed,
+                    db.is_some() && !retain_parsed,
+                );
+                if let Some(db) = db
+                    && !ranges.is_empty()
+                    && graph.unreadable_sources.is_empty()
+                {
+                    let _ = resolved::seed(db, repo, &mut graph, ranges);
+                }
             }
             RevisionDepth::Fast => crate::fast::link(&mut graph),
             RevisionDepth::Syntax => {}
@@ -450,6 +476,7 @@ impl RevisionGraph {
         let Some(project) = repo.root().to_str() else {
             return Ok(None);
         };
+        let cache_active = resolved::ensure_table(db).is_ok();
         // Proof, raw projections and resolved links share one SQLite snapshot.
         let tx = db.unchecked_transaction()?;
         let files = blobs
@@ -462,24 +489,20 @@ impl RevisionGraph {
             return Ok(None);
         };
         timer.lap("revision.projection.proof", sources.len());
-        let symbols = crate::revision_reuse::read_projection_symbols(&tx, project)?;
+        let (symbols, inventory) = crate::revision_reuse::read_projection_symbols(&tx, project)?;
         timer.lap("revision.projection.symbols", symbols.len());
-        let mut links = ResolvedLinks::read(&tx, project, &symbols)?;
-        timer.lap(
-            "revision.links.reuse_read",
-            links.relations.len() + links.calls.len(),
-        );
         // Decode one bounded source batch, apply its resolved evidence and
         // drop the raw facts before reading the next batch. The same emitter
         // and compact unresolved-call evidence preserve the main path's order.
-        let Some(mut graph) = projection::load(&tx, &sources, symbols, &mut links)? else {
+        let Some(graph) =
+            projection::load(&tx, project, &sources, symbols, &inventory, cache_active)?
+        else {
             return Ok(None);
         };
         if graph.files != files {
             return Ok(None);
         }
         tx.commit()?;
-        links.append_derived(&mut graph);
         timer.lap(
             "revision.projection.project_resolved",
             graph.relations.len(),
@@ -839,7 +862,12 @@ impl RevisionGraph {
         }
     }
 
-    fn project_resolved_links(&mut self, mut links: ResolvedLinks, retain_parsed: bool) {
+    fn project_resolved_links(
+        &mut self,
+        mut links: ResolvedLinks,
+        retain_parsed: bool,
+        collect_ranges: bool,
+    ) -> Vec<resolved::SourceRange> {
         let mut timer = crate::IndexTimer::start();
         // Reserve the raw upper bound once; growing a million-row Vec can
         // otherwise briefly keep both the old and new allocations alive.
@@ -867,12 +895,17 @@ impl RevisionGraph {
         // Keep canonical file/site order. Emit only surviving resolved edges,
         // releasing the parser products file by file when the caller does not
         // need them for historical diff reuse or auditing.
+        let mut ranges = Vec::new();
+        let mut symbol_start = 0;
         for (path, unit) in std::mem::take(&mut self.parsed) {
+            let relation_start = self.relations.len();
+            let call_start = self.unresolved_calls.len();
+            let mut externals = BTreeSet::new();
             Self::raw_relations(
                 &path,
                 &unit.symbols,
                 &unit.imports,
-                &mut self.externals,
+                &mut externals,
                 |mut relation| {
                     links.apply_relation(&mut relation);
                     if keep_relation(&relation) {
@@ -882,6 +915,18 @@ impl RevisionGraph {
                     }
                 },
             );
+            let symbol_end = symbol_start + unit.symbols.len();
+            if collect_ranges {
+                ranges.push(resolved::SourceRange {
+                    path: path.clone(),
+                    symbols: symbol_start..symbol_end,
+                    relations: relation_start..self.relations.len(),
+                    calls: call_start..self.unresolved_calls.len(),
+                    externals: externals.clone(),
+                });
+            }
+            self.externals.append(&mut externals);
+            symbol_start = symbol_end;
             if retain_parsed {
                 self.parsed.insert(path, unit);
             }
@@ -889,6 +934,7 @@ impl RevisionGraph {
         links.append_derived(self);
         drop(links);
         timer.lap("revision.links.project_resolved", self.relations.len());
+        ranges
     }
 
     /// Resolve CALLS with the same import / receiver / path linker used by the
@@ -1434,7 +1480,7 @@ type CallKey = (usize, usize, usize, usize);
 type ImportKey = (usize, usize);
 
 #[derive(Default)]
-struct ResolvedLinks {
+pub(crate) struct ResolvedLinks {
     strings: LinkStrings,
     similar: Vec<RevRelation>,
     returns: Vec<RevRelation>,
@@ -1442,6 +1488,20 @@ struct ResolvedLinks {
     relations: HashMap<RelationKey, LinkTarget>,
     calls: HashMap<CallKey, Option<LinkTarget>>,
     imports: HashMap<ImportKey, Option<usize>>,
+}
+
+enum SiteTarget<'a> {
+    Symbol(&'a LinkTarget),
+    Import(usize),
+}
+
+pub(crate) enum ResolvedSiteTarget<'a> {
+    Symbol {
+        to: &'a str,
+        resolution: &'a str,
+        confidence: f64,
+    },
+    File(&'a str),
 }
 
 struct LinkTarget {
@@ -1552,39 +1612,10 @@ impl ResolvedLinks {
              JOIN code_file sf ON sf.id=s.file AND sf.project=?1
              WHERE c.caller BETWEEN ?2 AND ?3 ORDER BY c.col",
         )?;
-        let mut rows = stmt.query(params![project, symbols.0, symbols.1])?;
-        while let Some(row) = rows.next()? {
-            let strings = &mut self.strings;
-            let caller = indexed_symbols
-                .get(&row.get::<_, i64>(0)?)
-                .ok_or_else(|| anyhow::anyhow!("unknown call source"))?;
-            let key = (
-                caller.id,
-                row.get::<_, i64>(1)? as usize,
-                strings.intern(row.get_ref(2)?.as_str()?),
-                strings.intern(row.get_ref(3)?.as_str()?),
-            );
-            let target = if let Some(id) = row.get::<_, Option<i64>>(4)? {
-                let symbol = indexed_symbols
-                    .get(&id)
-                    .ok_or_else(|| anyhow::anyhow!("unknown or cross-project call target"))?;
-                Some(LinkTarget {
-                    id: symbol.id,
-                    resolution: row
-                        .get_ref(5)?
-                        .as_str_or_null()?
-                        .map(|value| strings.intern(value)),
-                    confidence: row.get(6)?,
-                })
-            } else {
-                None
-            };
-            // Raw call sites include the column, while RevRelation does not.
-            // Preserve the linker's last-site-wins semantics for same-line calls.
-            self.calls.insert(key, target);
-        }
-
-        Ok(())
+        self.read_call_rows(
+            stmt.query(params![project, symbols.0, symbols.1])?,
+            indexed_symbols,
+        )
     }
 
     fn read_range(
@@ -1597,12 +1628,79 @@ impl ResolvedLinks {
     ) -> Result<()> {
         let mut stmt = db.prepare_cached(
             "SELECT c.src,c.target,c.kind,c.line,c.name,c.receiver,c.resolution,c.confidence
-             FROM code_rel c
-             JOIN code_symbol s ON s.id=c.src
+             FROM code_rel c JOIN code_symbol s ON s.id=c.src
              JOIN code_file sf ON sf.id=s.file AND sf.project=?1
              WHERE c.src BETWEEN ?2 AND ?3 AND c.target IS NOT NULL ORDER BY c.target,c.rowid",
         )?;
-        let mut rows = stmt.query(params![project, symbols.0, symbols.1])?;
+        self.read_relation_rows(
+            stmt.query(params![project, symbols.0, symbols.1])?,
+            indexed_symbols,
+        )?;
+        self.read_calls(db, project, indexed_symbols, symbols)?;
+        let mut stmt = db.prepare_cached(
+            "SELECT f.path,i.line,t.path,t.project FROM code_import i
+             JOIN code_file f ON f.id=i.file AND f.project=?1
+             LEFT JOIN code_file t ON t.id=i.target
+             WHERE i.file BETWEEN ?2 AND ?3 ORDER BY i.rowid",
+        )?;
+        self.read_import_rows(stmt.query(params![project, files.0, files.1])?, project)
+    }
+
+    /// Reuse the already-resolved sites of unchanged sources. Only read their
+    /// globally derived relations, which are always emitted in canonical order.
+    fn read_selected(
+        db: &Connection,
+        project: &str,
+        canonical_symbols: &[RevSymbol],
+        missing: &[i64],
+    ) -> Result<Self> {
+        let mut links = Self::default();
+        let canonical_ids = canonical_symbols
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.id.as_str(), i + 1))
+            .collect::<HashMap<_, _>>();
+        let indexed_symbols = links.read_symbols(db, project, &canonical_ids)?;
+        let missing = serde_json::to_string(missing)?;
+        let mut stmt = db.prepare_cached(
+            "SELECT c.src,c.target,c.kind,c.line,c.name,c.receiver,c.resolution,c.confidence
+             FROM code_symbol s JOIN code_file sf ON sf.id=s.file AND sf.project=?1
+             JOIN code_rel c ON c.src=s.id
+             WHERE s.file IN (SELECT value FROM json_each(?2)) AND c.target IS NOT NULL
+             ORDER BY c.target,c.rowid",
+        )?;
+        links.read_relation_rows(stmt.query(params![project, missing])?, &indexed_symbols)?;
+        // Sources with cached sites still contribute global derived edges.
+        // Their relation keys are disjoint from the missing-source query.
+        let mut stmt = db.prepare_cached(
+            "SELECT c.src,c.target,c.kind,c.line,c.name,c.receiver,c.resolution,c.confidence
+             FROM code_rel c INDEXED BY code_rel_by_kind
+             JOIN code_symbol s ON s.id=c.src JOIN code_file sf ON sf.id=s.file AND sf.project=?1
+             WHERE c.kind IN ('SIMILAR_TO','OVERRIDES','DATA_FLOWS') AND c.target IS NOT NULL
+             AND s.file NOT IN (SELECT value FROM json_each(?2)) ORDER BY c.target,c.rowid",
+        )?;
+        links.read_relation_rows(stmt.query(params![project, missing])?, &indexed_symbols)?;
+        let mut stmt = db.prepare_cached(
+            "SELECT c.caller,c.line,c.name,c.receiver,c.target,c.resolution,c.confidence
+             FROM code_symbol s JOIN code_file sf ON sf.id=s.file AND sf.project=?1
+             JOIN code_call c ON c.caller=s.id WHERE s.file IN (SELECT value FROM json_each(?2)) ORDER BY c.col",
+        )?;
+        links.read_call_rows(stmt.query(params![project, missing])?, &indexed_symbols)?;
+        let mut stmt = db.prepare_cached(
+            "SELECT f.path,i.line,t.path,t.project FROM code_import i
+             JOIN code_file f ON f.id=i.file AND f.project=?1 LEFT JOIN code_file t ON t.id=i.target
+             WHERE i.file IN (SELECT value FROM json_each(?2)) ORDER BY i.rowid",
+        )?;
+        links.read_import_rows(stmt.query(params![project, missing])?, project)?;
+        links.sort_derived(&canonical_ids)?;
+        Ok(links)
+    }
+
+    fn read_relation_rows(
+        &mut self,
+        mut rows: rusqlite::Rows<'_>,
+        indexed_symbols: &HashMap<i64, LinkSymbol>,
+    ) -> Result<()> {
         while let Some(row) = rows.next()? {
             let from = indexed_symbols
                 .get(&row.get::<_, i64>(0)?)
@@ -1677,16 +1775,48 @@ impl ResolvedLinks {
             };
             self.relations.insert(key, target);
         }
+        Ok(())
+    }
 
-        self.read_calls(db, project, indexed_symbols, symbols)?;
+    fn read_call_rows(
+        &mut self,
+        mut rows: rusqlite::Rows<'_>,
+        indexed_symbols: &HashMap<i64, LinkSymbol>,
+    ) -> Result<()> {
+        while let Some(row) = rows.next()? {
+            let strings = &mut self.strings;
+            let caller = indexed_symbols
+                .get(&row.get::<_, i64>(0)?)
+                .ok_or_else(|| anyhow::anyhow!("unknown call source"))?;
+            let key = (
+                caller.id,
+                row.get::<_, i64>(1)? as usize,
+                strings.intern(row.get_ref(2)?.as_str()?),
+                strings.intern(row.get_ref(3)?.as_str()?),
+            );
+            let target = if let Some(id) = row.get::<_, Option<i64>>(4)? {
+                let symbol = indexed_symbols
+                    .get(&id)
+                    .ok_or_else(|| anyhow::anyhow!("unknown or cross-project call target"))?;
+                Some(LinkTarget {
+                    id: symbol.id,
+                    resolution: row
+                        .get_ref(5)?
+                        .as_str_or_null()?
+                        .map(|value| strings.intern(value)),
+                    confidence: row.get(6)?,
+                })
+            } else {
+                None
+            };
+            // Raw call sites include the column, while RevRelation does not.
+            // Preserve the linker's last-site-wins semantics for same-line calls.
+            self.calls.insert(key, target);
+        }
+        Ok(())
+    }
 
-        let mut stmt = db.prepare_cached(
-            "SELECT f.path,i.line,t.path,t.project FROM code_import i
-             JOIN code_file f ON f.id=i.file AND f.project=?1
-             LEFT JOIN code_file t ON t.id=i.target
-             WHERE i.file BETWEEN ?2 AND ?3 ORDER BY i.rowid",
-        )?;
-        let mut rows = stmt.query(params![project, files.0, files.1])?;
+    fn read_import_rows(&mut self, mut rows: rusqlite::Rows<'_>, project: &str) -> Result<()> {
         while let Some(row) = rows.next()? {
             let target = row.get_ref(2)?.as_str_or_null()?;
             if target.is_some() {
@@ -1771,8 +1901,14 @@ impl ResolvedLinks {
             })
     }
 
-    fn apply_relation(&self, relation: &mut RevRelation) {
-        match relation.kind.as_str() {
+    fn lookup_target(
+        &self,
+        kind: &str,
+        relation: impl FnOnce() -> Option<RelationKey>,
+        call: impl FnOnce() -> Option<CallKey>,
+        import: impl FnOnce() -> Option<ImportKey>,
+    ) -> Option<SiteTarget<'_>> {
+        match kind {
             "USES_TYPE"
             | "PARAM_TYPE"
             | "RETURNS_TYPE"
@@ -1786,41 +1922,96 @@ impl ResolvedLinks {
             | "ASYNC_CALLS"
             | "DATA_FLOWS"
             | "RESOURCE_DEPENDS_ON"
-            | "TESTS" => {
-                if let Some(key) = self.strings.relation_key(
+            | "TESTS" => self.relations.get(&relation()?).map(SiteTarget::Symbol),
+            "CALLS" => self.calls.get(&call()?)?.as_ref().map(SiteTarget::Symbol),
+            "IMPORTS" => self.imports.get(&import()?)?.map(SiteTarget::Import),
+            _ => None,
+        }
+    }
+
+    fn apply_relation(&self, relation: &mut RevRelation) {
+        let target = self.lookup_target(
+            &relation.kind,
+            || {
+                self.strings.relation_key(
                     &relation.from_id,
                     &relation.kind,
                     relation.line,
                     &relation.call_name,
                     &relation.call_receiver,
-                ) && let Some(target) = self.relations.get(&key)
-                {
-                    target.apply(&self.strings, relation);
-                }
-            }
-            "CALLS" => {
-                if let Some(key) = self.strings.call_key(
+                )
+            },
+            || {
+                self.strings.call_key(
                     &relation.from_id,
                     relation.line,
                     &relation.call_name,
                     &relation.call_receiver,
-                ) && let Some(Some(target)) = self.calls.get(&key)
-                {
-                    target.apply(&self.strings, relation);
-                }
+                )
+            },
+            || {
+                self.strings
+                    .import_key(relation.from_id.trim_start_matches("file:"), relation.line)
+            },
+        );
+        match target {
+            Some(SiteTarget::Symbol(target)) => target.apply(&self.strings, relation),
+            Some(SiteTarget::Import(id)) => {
+                relation.to_id = format!("file:{}", self.strings.text(id));
+                relation.resolution = "import_resolved".into();
+                relation.confidence = 1.0;
+                relation.provenance = Provenance::Extracted;
             }
-            "IMPORTS" => {
-                let path = relation.from_id.trim_start_matches("file:");
-                if let Some(key) = self.strings.import_key(path, relation.line)
-                    && let Some(Some(target)) = self.imports.get(&key)
-                {
-                    relation.to_id = format!("file:{}", self.strings.text(*target));
-                    relation.resolution = "import_resolved".into();
-                    relation.confidence = 1.0;
-                    relation.provenance = Provenance::Extracted;
-                }
-            }
-            _ => {}
+            None => {}
+        }
+    }
+
+    pub(crate) fn packed_ids(&self, value: &str) -> (Option<usize>, Option<usize>) {
+        (
+            self.strings.id(value),
+            self.strings.id(value.trim_start_matches("file:")),
+        )
+    }
+
+    pub(crate) fn packed_target(
+        &self,
+        kind: &str,
+        line: usize,
+        ids: [Option<usize>; 5],
+    ) -> Option<ResolvedSiteTarget<'_>> {
+        let [from, kind_id, name, receiver, import] = ids;
+        match self.lookup_target(
+            kind,
+            || Some((from?, kind_id?, line, name?, receiver?)),
+            || Some((from?, line, name?, receiver?)),
+            || Some((import?, line)),
+        )? {
+            SiteTarget::Symbol(target) => Some(ResolvedSiteTarget::Symbol {
+                to: self.strings.text(target.id),
+                resolution: target
+                    .resolution
+                    .map(|id| self.strings.text(id))
+                    .unwrap_or("resolved"),
+                confidence: target.confidence.unwrap_or(0.0),
+            }),
+            SiteTarget::Import(id) => Some(ResolvedSiteTarget::File(self.strings.text(id))),
+        }
+    }
+
+    pub(crate) fn unresolved_site(
+        &mut self,
+        from: &str,
+        line: usize,
+        name: &str,
+        receiver: &str,
+        resolution: &str,
+    ) -> UnresolvedCall {
+        UnresolvedCall {
+            from_id: self.strings.shared(from),
+            line,
+            name: self.strings.shared(name),
+            receiver: self.strings.shared(receiver),
+            resolution: self.strings.shared(resolution),
         }
     }
 
@@ -1849,8 +2040,11 @@ impl ResolvedLinks {
 }
 
 fn keep_relation(relation: &RevRelation) -> bool {
-    !relation.to_id.starts_with("unresolved:")
-        || relation.kind != "CALLS" && relation.resolution != graph::CONSTRUCTOR_CANDIDATE
+    keep_site(&relation.to_id, &relation.kind, &relation.resolution)
+}
+
+pub(crate) fn keep_site(to: &str, kind: &str, resolution: &str) -> bool {
+    !to.starts_with("unresolved:") || kind != "CALLS" && resolution != graph::CONSTRUCTOR_CANDIDATE
 }
 
 #[cfg(test)]
@@ -2292,6 +2486,154 @@ mod index_parse_tests {
             &selected,
             RevisionDepth::Resolved,
         )?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_chunks_reuse_unchanged_sources_and_group_exact_sites() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        fs::write(
+            root.join("main.py"),
+            "import os\nfrom helper import work\ndef entry():\n    return work()\n",
+        )?;
+        fs::write(root.join("helper.py"), "def work():\n    return 1\n")?;
+        fs::write(
+            root.join("unrelated.py"),
+            "def isolated(x):\n    return x\n",
+        )?;
+        init_repo(&root)?;
+        let project = root.to_str().unwrap();
+        let db = Connection::open_in_memory()?;
+        let index = crate::CodeIndex::new(&db, project);
+        let repo = GitRepo::open(project)?;
+        index.refresh()?;
+
+        let check = |graph: &RevisionGraph, studio: bool| -> Result<()> {
+            let paths = crate::RevisionPathRules::default().select(&repo, &graph.rev)?;
+            let mut expected = RevisionGraph::load_selected(
+                &repo,
+                &graph.rev,
+                None,
+                &paths,
+                RevisionDepth::Resolved,
+            )?;
+            if studio {
+                expected
+                    .relations
+                    .retain(crate::revision_cache::studio_edge);
+                expected.unresolved_calls.clear();
+                expected.externals.clear();
+            }
+            assert_eq!(graph.files, expected.files);
+            assert_eq!(graph.symbols, expected.symbols);
+            assert_eq!(graph.relations, expected.relations);
+            assert_eq!(graph.externals, expected.externals);
+            assert_eq!(
+                serde_json::to_vec(&graph.unresolved_calls)?,
+                serde_json::to_vec(&expected.unresolved_calls)?
+            );
+            let full = index
+                .architecture_graph(graph, crate::architecture::ArchitectureOptions::default())?;
+            let grouped = index.architecture_graph_for_studio(
+                graph,
+                crate::architecture::ArchitectureOptions::default(),
+            )?;
+            assert_eq!(full.topology_hash, grouped.topology_hash);
+            assert_eq!(full.dependencies, grouped.dependencies);
+            let mut sites = BTreeMap::<(usize, usize), (usize, Vec<usize>)>::new();
+            for group in graph.relation_groups().expect("resolved chunks") {
+                for pair in &group.symbols {
+                    let entry = sites.entry((pair.from, pair.to)).or_default();
+                    entry.0 += pair.calls;
+                    entry
+                        .1
+                        .extend(pair.sites.iter().map(|site| group.offset + site));
+                }
+            }
+            let ids = graph
+                .symbols
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.id.as_str(), i))
+                .collect::<HashMap<_, _>>();
+            let mut expected_sites = BTreeMap::<(usize, usize), (usize, Vec<usize>)>::new();
+            for (i, r) in expected.relations.iter().enumerate() {
+                if !matches!(r.kind.as_str(), "DEFINES" | "CONTAINS")
+                    && let (Some(&a), Some(&b)) =
+                        (ids.get(r.from_id.as_str()), ids.get(r.to_id.as_str()))
+                {
+                    let entry = expected_sites.entry((a, b)).or_default();
+                    entry.0 += usize::from(r.kind == "CALLS");
+                    entry.1.push(i);
+                }
+            }
+            assert_eq!(sites, expected_sites);
+            Ok(())
+        };
+        let checksums = || -> Result<BTreeMap<String, Vec<u8>>> {
+            Ok(db.prepare("SELECT f.path,r.checksum FROM code_graph_resolved r JOIN code_file f ON f.id=r.file WHERE f.project=?")?.query_map([project],|r| Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        };
+        let original = index.load_revision("HEAD")?;
+        check(&original, false)?;
+        assert!(
+            original
+                .relations
+                .iter()
+                .any(|r| !crate::revision_cache::studio_edge(r))
+        );
+        check(&index.load_studio_revision("HEAD")?, true)?;
+        let cached: (i64, Vec<u8>) =
+            db.query_row("SELECT rowid,payload FROM code_revision_graph", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        assert!(cached.1.starts_with(b"MCGSEG02"));
+        check(&index.load_revision("HEAD")?, false)?;
+        assert_eq!(
+            db.query_row("SELECT rowid FROM code_revision_graph", [], |r| r
+                .get::<_, i64>(0))?,
+            cached.0
+        );
+        let before = checksums()?;
+        assert_eq!(before.len(), 3);
+        // Invalidation is part of the index transaction, including rollback.
+        let tx = db.unchecked_transaction()?;
+        tx.execute("UPDATE code_call SET target=NULL WHERE caller IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=? AND f.path='main.py')",[project])?;
+        assert!(!checksums()?.contains_key("main.py"));
+        tx.rollback()?;
+        assert_eq!(checksums()?, before);
+
+        fs::write(
+            root.join("main.py"),
+            "import os\nfrom helper import work\ndef entry():\n    return work() + work()\n",
+        )?;
+        let git = |args: &[&str]| -> Result<()> {
+            anyhow::ensure!(
+                Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()?
+                    .success(),
+                "git failed"
+            );
+            Ok(())
+        };
+        git(&["add", "main.py"])?;
+        git(&["-c", "commit.gpgsign=false", "commit", "-qm", "edit"])?;
+        assert_eq!(index.refresh()?.parsed, 1);
+        let dirty = checksums()?;
+        assert!(!dirty.contains_key("main.py"));
+        assert_eq!(dirty.get("unrelated.py"), before.get("unrelated.py"));
+        check(&index.load_studio_revision("HEAD")?, true)?;
+        let after = checksums()?;
+        assert_eq!(after.len(), 3);
+        assert_eq!(after.get("unrelated.py"), before.get("unrelated.py"));
+        check(&index.load_studio_revision("HEAD")?, true)?;
+        check(&index.load_revision("HEAD")?, false)?;
+        // The optional cache is recoverable and never supplies missing sites.
+        db.execute_batch("DELETE FROM code_revision_graph; DROP TABLE code_graph_resolved;")?;
+        check(&index.load_revision("HEAD")?, false)?;
+        assert_eq!(checksums()?.len(), 3);
         Ok(())
     }
 

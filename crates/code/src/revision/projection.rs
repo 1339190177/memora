@@ -1,7 +1,7 @@
 //! File-bound raw graph facts for a certified Code Graph. The parser payload
 //! still owns the full index facts; this cache retains the exact ordered
 //! revision sites, including duplicates discarded by the live SQL linker.
-use super::{ResolvedLinks, RevisionGraph, keep_relation};
+use super::{ResolvedLinks, RevisionGraph, resolved};
 use crate::{
     IndexTimer,
     imports::Import,
@@ -173,120 +173,226 @@ pub(crate) fn store_graph(
     Ok(())
 }
 
-fn append_batch(
-    graph: &mut RevisionGraph,
-    tasks: &mut Vec<(&ProjectedSource, Vec<u8>)>,
-    links: &mut ResolvedLinks,
-    symbol_cursor: &mut usize,
-) -> Result<()> {
-    if tasks.is_empty() {
-        return Ok(());
-    }
-    let decode = |(source, payload): &(&ProjectedSource, Vec<u8>)| -> Result<RevisionGraph> {
-        let raw = revision_cache::decode_source(payload)?.context("invalid source projection")?;
-        ensure!(
-            raw.files.is_empty() && raw.symbols.iter().all(|symbol| symbol.path == source.path),
-            "source projection path mismatch"
-        );
-        Ok(raw)
-    };
-    let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(8);
-    let decoded = if workers == 1 || tasks.len() == 1 {
-        tasks.iter().map(decode).collect::<Result<Vec<_>>>()?
-    } else {
-        std::thread::scope(|scope| -> Result<Vec<_>> {
-            let chunk = tasks.len().div_ceil(workers);
-            let jobs = tasks
-                .chunks(chunk)
-                .map(|part| {
-                    scope.spawn(move || part.iter().map(decode).collect::<Result<Vec<_>>>())
-                })
-                .collect::<Vec<_>>();
-            let mut result = Vec::with_capacity(tasks.len());
-            for job in jobs {
-                result
-                    .extend(job.join().map_err(|_| {
-                        anyhow::anyhow!("source projection decode worker failed")
-                    })??);
-            }
-            Ok(result)
-        })?
-    };
-    for ((source, _), mut raw) in tasks.drain(..).zip(decoded) {
-        let digest = source
-            .digest
-            .strip_prefix("v8:")
-            .context("invalid source digest")?;
-        graph.files.insert(source.path.clone(), digest.to_owned());
-        let end = *symbol_cursor + raw.symbols.len();
-        // The symbol rows must still be in canonical parser order, as for the
-        // normal matching_revision proof. Validate the projected file's exact
-        // symbols against the live rows before resolving its raw sites.
-        ensure!(
-            graph.symbols.get(*symbol_cursor..end) == Some(raw.symbols.as_slice()),
-            "source projection symbol mismatch"
-        );
-        *symbol_cursor = end;
-        graph.externals.append(&mut raw.externals);
-        for mut relation in raw.relations {
-            links.apply_relation(&mut relation);
-            if keep_relation(&relation) {
-                graph.relations.push(relation);
-            } else if relation.kind == "CALLS" {
-                graph
-                    .unresolved_calls
-                    .push(links.unresolved_call(&relation));
-            }
-        }
-    }
-    Ok(())
+pub(super) fn read_raw(
+    db: &Connection,
+    source: &ProjectedSource,
+) -> Result<Option<(Vec<u8>, [u8; 32])>> {
+    let version = revision_reuse::version();
+    let row: Option<(Vec<u8>, [u8; 32])> = db
+        .prepare_cached(
+            "SELECT payload,checksum FROM code_graph_projection
+         WHERE file=?1 AND version=?2 AND digest=?3 AND fragment=?4 AND length(payload)<=?5",
+        )?
+        .query_row(
+            params![
+                source.file,
+                version,
+                source.digest,
+                source.fragment,
+                revision_cache::MAX_STORED_BYTES as i64
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(payload, expected)| {
+        (checksum(&version, &source.digest, &source.fragment, &payload) == expected)
+            .then_some((payload, expected))
+    }))
 }
 
-/// Read authenticated projections in certificate source order. A missing,
-/// stale or damaged entry is an ordinary cache miss; the caller can reuse
-/// its Git blobs for the normal full graph path. Decode bounded batches in
-/// parallel and preserve deterministic site order on the caller's thread.
+fn raw_binding(db: &Connection, source: &ProjectedSource) -> Result<Option<[u8; 32]>> {
+    Ok(db.prepare_cached(
+        "SELECT checksum FROM code_graph_projection WHERE file=?1 AND version=?2 AND digest=?3 AND fragment=?4 AND length(payload)<=?5",
+    )?.query_row(params![source.file,revision_reuse::version(),source.digest,source.fragment,revision_cache::MAX_STORED_BYTES as i64], |row| row.get(0)).optional()?)
+}
+
+struct Plan<'a> {
+    source: &'a ProjectedSource,
+    raw: [u8; 32],
+    reused: bool,
+}
+
+enum Decoded {
+    Resolved(Box<RevisionGraph>),
+    Raw(Vec<u8>),
+}
+
+struct Assembly<'a> {
+    db: &'a Connection,
+    graph: RevisionGraph,
+    links: ResolvedLinks,
+    symbols: &'a [crate::RevSymbol],
+    symbol_cursor: usize,
+    inventory: &'a [u8; 32],
+    endpoints: resolved::Endpoints<'a>,
+    cache_active: bool,
+    segments: Vec<revision_cache::CacheSegment>,
+}
+
+impl Assembly<'_> {
+    fn append_batch(&mut self, tasks: &mut Vec<(&Plan<'_>, Vec<u8>)>) -> Result<()> {
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        let decode = |(plan, payload): &(&Plan<'_>, Vec<u8>)| -> Result<Decoded> {
+            if plan.reused {
+                Ok(Decoded::Resolved(Box::new(
+                    revision_cache::decode_source(payload)?
+                        .context("invalid resolved source projection")?,
+                )))
+            } else {
+                Ok(Decoded::Raw(revision_cache::expand_source(payload)?))
+            }
+        };
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8);
+        let decoded = if workers == 1 || tasks.len() == 1 {
+            tasks.iter().map(decode).collect::<Result<Vec<_>>>()?
+        } else {
+            std::thread::scope(|scope| -> Result<Vec<_>> {
+                let jobs = tasks
+                    .chunks(tasks.len().div_ceil(workers))
+                    .map(|part| {
+                        scope.spawn(move || part.iter().map(decode).collect::<Result<Vec<_>>>())
+                    })
+                    .collect::<Vec<_>>();
+                let mut result = Vec::with_capacity(tasks.len());
+                for job in jobs {
+                    result.extend(job.join().map_err(|_| {
+                        anyhow::anyhow!("source projection decode worker failed")
+                    })??);
+                }
+                Ok(result)
+            })?
+        };
+        for ((plan, payload), decoded) in tasks.drain(..).zip(decoded) {
+            let mut chunk = match decoded {
+                Decoded::Resolved(graph) => *graph,
+                Decoded::Raw(bytes) => revision_cache::project_raw_source(&bytes, &mut self.links)?,
+            };
+            let source = plan.source;
+            let digest = source
+                .digest
+                .strip_prefix("v8:")
+                .context("invalid source digest")?;
+            let end = self.symbol_cursor + chunk.symbols.len();
+            ensure!(
+                self.symbols.get(self.symbol_cursor..end) == Some(chunk.symbols.as_slice())
+                    && chunk.symbols.iter().all(|s| s.path == source.path),
+                "source projection symbol mismatch"
+            );
+            self.symbol_cursor = end;
+            let (chunk, encoded) = if plan.reused {
+                ensure!(
+                    chunk.files.len() == 1
+                        && chunk
+                            .files
+                            .get(&source.path)
+                            .is_some_and(|value| value == digest)
+                        && self.endpoints.valid(&chunk),
+                    "resolved source binding mismatch"
+                );
+                let encoded = revision_cache::CacheSegment {
+                    payload,
+                    logical_bytes: chunk.cache_logical_bytes,
+                };
+                (chunk, Some(encoded))
+            } else {
+                ensure!(
+                    chunk.files.is_empty(),
+                    "raw source projection contains files"
+                );
+                chunk.files.insert(source.path.clone(), digest.to_owned());
+                let (chunk, encoded) = self.endpoints.prepare(chunk);
+                if self.cache_active
+                    && let Some(payload) = &encoded
+                {
+                    resolved::store(self.db, source, self.inventory, &plan.raw, &payload.payload)?;
+                }
+                (chunk, encoded)
+            };
+            if let Some(encoded) = encoded {
+                self.segments.push(encoded);
+            }
+            resolved::append(&mut self.graph, chunk);
+        }
+        Ok(())
+    }
+}
+
+/// All proofs and chunk reads refer to the same SQLite snapshot. Only missing
+/// sources query raw resolver evidence; derived edges are always read globally.
 pub(super) fn load(
     db: &Connection,
+    project: &str,
     sources: &[ProjectedSource],
     symbols: Vec<crate::RevSymbol>,
-    links: &mut ResolvedLinks,
+    inventory: &[u8; 32],
+    cache_active: bool,
 ) -> Result<Option<RevisionGraph>> {
     let mut timer = IndexTimer::start();
-    let mut graph = RevisionGraph {
-        symbols,
-        ..Default::default()
+    let mut plans = Vec::with_capacity(sources.len());
+    let mut missing = Vec::new();
+    for source in sources {
+        let Some(raw) = raw_binding(db, source)? else {
+            return Ok(None);
+        };
+        let reused = cache_active && resolved::has(db, source, inventory, &raw)?;
+        if !reused {
+            missing.push(source.file);
+        }
+        plans.push(Plan {
+            source,
+            raw,
+            reused,
+        });
+    }
+    timer.record(
+        "revision.resolved.lookup",
+        "hit",
+        sources.len() - missing.len(),
+        missing.len(),
+    );
+    let links = if missing.len() == sources.len() {
+        ResolvedLinks::read(db, project, &symbols)?
+    } else {
+        ResolvedLinks::read_selected(db, project, &symbols, &missing)?
     };
-    let mut symbol_cursor = 0;
-    let mut stmt = db.prepare_cached(
-        "SELECT payload,checksum FROM code_graph_projection
-         WHERE file=?1 AND version=?2 AND digest=?3 AND fragment=?4 AND length(payload)<=?5",
-    )?;
-    let version = revision_reuse::version();
+    timer.lap(
+        "revision.links.reuse_read",
+        links.relations.len() + links.calls.len(),
+    );
+    let mut assembly = Assembly {
+        db,
+        graph: RevisionGraph::default(),
+        links,
+        symbols: &symbols,
+        symbol_cursor: 0,
+        inventory,
+        endpoints: resolved::Endpoints::new(&symbols, sources)?,
+        cache_active,
+        segments: Vec::with_capacity(sources.len() + 1),
+    };
     let mut tasks = Vec::with_capacity(64);
     let mut bytes = 0;
     let mut total_bytes = 0;
-    for source in sources {
-        let row: Option<(Vec<u8>, [u8; 32])> = stmt
-            .query_row(
-                params![
-                    source.file,
-                    version,
-                    source.digest,
-                    source.fragment,
-                    revision_cache::MAX_STORED_BYTES as i64
-                ],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((payload, expected)) = row else {
+    for plan in &plans {
+        // Verify the raw projection as well as the resolved chunk; a stale or
+        // damaged raw cache must still take the established repair path.
+        let Some((raw, checksum)) = read_raw(db, plan.source)? else {
             return Ok(None);
         };
-        if checksum(&version, &source.digest, &source.fragment, &payload) != expected {
-            return Ok(None);
-        }
+        ensure!(
+            checksum == plan.raw,
+            "raw projection checksum changed in snapshot"
+        );
+        let payload = if plan.reused {
+            resolved::read(db, plan.source, inventory, &plan.raw)?
+                .context("invalid resolved source cache")?
+        } else {
+            raw
+        };
         let Ok(Some(expanded)) = zstd::zstd_safe::get_frame_content_size(&payload) else {
             return Ok(None);
         };
@@ -295,18 +401,34 @@ pub(super) fn load(
         }
         let expanded = expanded as usize;
         if !tasks.is_empty() && (tasks.len() >= 64 || bytes + expanded > 32 * 1024 * 1024) {
-            append_batch(&mut graph, &mut tasks, links, &mut symbol_cursor)?;
+            assembly.append_batch(&mut tasks)?;
             bytes = 0;
         }
         bytes += expanded;
         total_bytes += payload.len();
-        tasks.push((source, payload));
+        tasks.push((plan, payload));
     }
-    append_batch(&mut graph, &mut tasks, links, &mut symbol_cursor)?;
+    assembly.append_batch(&mut tasks)?;
     ensure!(
-        symbol_cursor == graph.symbols.len(),
+        assembly.symbol_cursor == symbols.len(),
         "source projection omitted symbols"
     );
+    let mut derived = RevisionGraph::default();
+    assembly.links.append_derived(&mut derived);
+    let (derived, encoded) = assembly.endpoints.prepare(derived);
+    if let Some(encoded) = encoded {
+        assembly.segments.push(encoded);
+    }
+    resolved::append(&mut assembly.graph, derived);
+    let Assembly {
+        mut graph,
+        segments,
+        ..
+    } = assembly;
+    graph.symbols = symbols;
+    if segments.len() == sources.len() + 1 {
+        graph.cache_segments = segments;
+    }
     timer.record(
         "revision.projection.load",
         "source_hits",

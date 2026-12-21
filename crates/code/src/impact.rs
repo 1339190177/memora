@@ -227,6 +227,7 @@ impl CodeIndex<'_> {
                             | "IMPORTS"
                     )
             }),
+            false,
         )?;
         let depth = if depth == 0 { 2 } else { depth.min(4) };
         let definitions = revision_lookup(&graph, name, file)?;

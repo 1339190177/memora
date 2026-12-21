@@ -38,6 +38,8 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("revision/raw_audit.rs"),
             include_str!("revision/batched.rs"),
             include_str!("revision/projection.rs"),
+            include_str!("revision/resolved.rs"),
+            include_str!("revision/groups.rs"),
             include_str!("revision_cache.rs"),
             include_str!("revision_reuse.rs"),
             include_str!("schema.sql"),
@@ -684,22 +686,45 @@ fn matching_inventory(
 
 const PROJECTION_SYMBOLS_SQL: &str =
     "SELECT s.stable_id,f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,
-            s.signature,s.body_hash,s.is_test
+            s.signature,s.body_hash,s.is_test,s.id
      FROM code_symbol s JOIN code_file f ON f.id=s.file
      WHERE f.project=? ORDER BY s.id";
 
 pub(crate) fn read_projection_symbols(
     db: &Connection,
     project: &str,
-) -> Result<Vec<crate::RevSymbol>> {
+) -> Result<(Vec<crate::RevSymbol>, [u8; 32])> {
+    // File/row IDs, paths and stable-symbol order determine numeric endpoint
+    // translation and derived return-flow receivers. A structural change
+    // invalidates the resolved-source chunks, even if link rows did not change.
+    let mut inventory = blake3::Hasher::new();
+    inventory.update(b"memora-resolved-inventory-v1");
+    let mut files =
+        db.prepare_cached("SELECT id,path FROM code_file WHERE project=? ORDER BY id")?;
+    let mut rows = files.query([project])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let path = row.get_ref(1)?.as_str()?;
+        inventory.update(&id.to_le_bytes());
+        inventory.update(&(path.len() as u64).to_le_bytes());
+        inventory.update(path.as_bytes());
+    }
+    inventory.update(b"symbols");
     let mut stmt = db.prepare_cached(PROJECTION_SYMBOLS_SQL)?;
     let mut rows = stmt.query([project])?;
     let mut symbols = Vec::new();
     while let Some(row) = rows.next()? {
         let path: String = row.get(1)?;
+        let stable: String = row.get(0)?;
+        let row_id: i64 = row.get(10)?;
+        inventory.update(&row_id.to_le_bytes());
+        inventory.update(&(stable.len() as u64).to_le_bytes());
+        inventory.update(stable.as_bytes());
+        inventory.update(&(path.len() as u64).to_le_bytes());
+        inventory.update(path.as_bytes());
         let language = crate::identity::language(&path).into();
         symbols.push(crate::RevSymbol {
-            id: row.get(0)?,
+            id: stable,
             path,
             name: row.get(2)?,
             qualified: row.get(3)?,
@@ -712,7 +737,7 @@ pub(crate) fn read_projection_symbols(
             language,
         });
     }
-    Ok(symbols)
+    Ok((symbols, *inventory.finalize().as_bytes()))
 }
 
 pub(crate) fn matching_symbols(

@@ -316,6 +316,7 @@ impl CodeIndex<'_> {
             &self.revision_paths,
             RevisionDepth::Resolved,
             Some(revision_cache::studio_edge),
+            true,
         )
     }
 

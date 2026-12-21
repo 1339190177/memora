@@ -1,5 +1,5 @@
 //! Project the resolved revision graph into directories and preserve community identity.
-use super::{Adjacency, Architecture, Links, communities, connect};
+use super::{Adjacency, Architecture, Links, communities, connect_weighted};
 use crate::{CodeIndex, GitRepo, Provenance, RevisionGraph};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -69,7 +69,7 @@ struct Projection {
 }
 
 impl Projection {
-    fn new(graph: &RevisionGraph, options: ArchitectureOptions) -> Self {
+    fn new(graph: &RevisionGraph, options: ArchitectureOptions, grouped: bool) -> Self {
         let modules: Vec<String> = graph
             .files
             .keys()
@@ -84,33 +84,59 @@ impl Projection {
             .enumerate()
             .map(|(i, p)| (p, i))
             .collect();
-        let symbols: HashMap<&str, usize> = graph
-            .symbols
-            .iter()
-            .map(|s| (s.id.as_str(), positions[directory(&s.path)]))
-            .collect();
-        let endpoint = |id: &str| {
-            if let Some(path) = id.strip_prefix("file:")
-                && graph.files.contains_key(path)
-            {
-                return positions.get(directory(path)).copied();
-            }
-            symbols.get(id).copied()
-        };
         let mut links = vec![Links::default(); modules.len()];
         let mut ambiguous = BTreeMap::<(usize, usize), usize>::new();
         let mut ambiguous_relations = 0;
-        for relation in &graph.relations {
-            if !matches!(relation.kind.as_str(), "CALLS" | "IMPORTS") {
-                continue;
+        let mut add = |from, to, count, uncertain| {
+            if from != to && count != 0 {
+                connect_weighted(&mut links, from, to, count);
+                if uncertain != 0 {
+                    ambiguous_relations += uncertain;
+                    *ambiguous.entry((from, to)).or_default() += uncertain;
+                }
             }
-            if let (Some(from), Some(to)) = (endpoint(&relation.from_id), endpoint(&relation.to_id))
-                && from != to
-            {
-                connect(&mut links, from, to);
-                if relation.provenance == Provenance::Ambiguous {
-                    ambiguous_relations += 1;
-                    *ambiguous.entry((from, to)).or_default() += 1;
+        };
+        if grouped && let Some(chunks) = graph.relation_groups() {
+            let file_modules = graph
+                .files
+                .keys()
+                .map(|path| positions[directory(path)])
+                .collect::<Vec<_>>();
+            for chunk in chunks {
+                for pair in &chunk.architecture {
+                    add(
+                        file_modules[pair.from],
+                        file_modules[pair.to],
+                        pair.count,
+                        pair.ambiguous,
+                    );
+                }
+            }
+        } else {
+            let symbols: HashMap<&str, usize> = graph
+                .symbols
+                .iter()
+                .map(|s| (s.id.as_str(), positions[directory(&s.path)]))
+                .collect();
+            let endpoint = |id: &str| {
+                if let Some(path) = id.strip_prefix("file:")
+                    && graph.files.contains_key(path)
+                {
+                    return positions.get(directory(path)).copied();
+                }
+                symbols.get(id).copied()
+            };
+            for relation in &graph.relations {
+                if matches!(relation.kind.as_str(), "CALLS" | "IMPORTS")
+                    && let (Some(from), Some(to)) =
+                        (endpoint(&relation.from_id), endpoint(&relation.to_id))
+                {
+                    add(
+                        from,
+                        to,
+                        1,
+                        usize::from(relation.provenance == Provenance::Ambiguous),
+                    );
                 }
             }
         }
@@ -464,9 +490,28 @@ impl CodeIndex<'_> {
         graph: &RevisionGraph,
         options: ArchitectureOptions,
     ) -> Result<ArchitectureReport> {
+        self.architecture_graph_inner(graph, options, false)
+    }
+
+    /// Graph Studio supplies a loaded, immutable revision snapshot. Its
+    /// authenticated per-source counts can be merged directly into modules.
+    pub fn architecture_graph_for_studio(
+        &self,
+        graph: &RevisionGraph,
+        options: ArchitectureOptions,
+    ) -> Result<ArchitectureReport> {
+        self.architecture_graph_inner(graph, options, true)
+    }
+
+    fn architecture_graph_inner(
+        &self,
+        graph: &RevisionGraph,
+        options: ArchitectureOptions,
+        grouped: bool,
+    ) -> Result<ArchitectureReport> {
         options.validate()?;
         let mut timer = crate::IndexTimer::start();
-        let projection = Projection::new(graph, options);
+        let projection = Projection::new(graph, options, grouped);
         let topology_hash = projection.topology_hash(options)?;
         timer.lap("architecture.projection", projection.modules.len());
         let key = option_key(options, &self.revision_paths)?;
