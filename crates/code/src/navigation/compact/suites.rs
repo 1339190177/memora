@@ -20,7 +20,10 @@ fn end(lines: &[String], start: usize) -> Option<usize> {
     let indent = header.len() - header.trim_start().len();
     let python = header.trim_start().starts_with("def ");
     for (i, line) in lines.iter().enumerate().skip(start + 1).take(96) {
-        if line.trim().is_empty() || line.len() - line.trim_start().len() > indent {
+        if line.trim().is_empty()
+            || line.len() - line.trim_start().len() > indent
+            || (python && line.trim_start().starts_with('#'))
+        {
             continue;
         }
         if python {
@@ -349,5 +352,20 @@ mod tests {
             plan.order().len() < 4096,
             "ranking dropped remaining budget evidence"
         );
+    }
+
+    #[test]
+    fn python_suite_range_keeps_assertions_after_column_zero_comments() {
+        let lines = [
+            "def test_value():",
+            "    setup()",
+            "# note",
+            "    assert value() == 1",
+            "def test_other():",
+            "    assert False",
+        ]
+        .map(str::to_owned);
+        assert_eq!(end(&lines, 0), Some(4));
+        assert_eq!(title(&lines[4]), Some("other"));
     }
 }

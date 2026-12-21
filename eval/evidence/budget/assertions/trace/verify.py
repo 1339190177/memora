@@ -15,11 +15,11 @@ from audit import score
 def verify(cases, digest, manifest, count, engines):
     path = HERE / cases
     assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         gold = {row["key"]: row for row in csv.DictReader(f, delimiter="\t")}
     assert len(gold) == count
     scores = {}
-    for line in (HERE / manifest).read_text().splitlines():
+    for line in (HERE / manifest).read_text(encoding="utf-8").splitlines():
         r = json.loads(line)
         key, cap, engine = r["key"], r["cap"], r["engine"]
         assert 0 < r["tokens"] <= cap and r["ms"] > 0

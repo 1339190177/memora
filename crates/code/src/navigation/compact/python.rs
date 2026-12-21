@@ -44,17 +44,22 @@ impl Plan {
             };
             let owner = prefix.rsplit('.').next().unwrap_or_default();
             let qualified = format!("{owner}::{name}");
+            let module = prefix
+                .rsplit_once('.')
+                .map(|(m, _)| m.replace('.', "/"))
+                .unwrap_or_default();
             let mut tests = index.db.prepare_cached(
                 "SELECT s.id,s.first_line,s.last_line,f.path,f.digest FROM code_symbol s
-                 JOIN code_file f ON f.id=s.file WHERE f.project=? AND s.qualified=?
+                 JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND s.qualified=?2
                  AND s.kind='function' AND s.is_test=1 AND f.path LIKE '%.py'
+                 AND (?3 = '' OR f.path = ?3 || '.py' OR f.path LIKE '%/' || ?3 || '.py')
                  ORDER BY f.path,s.first_line LIMIT 3",
             )?;
-            let mut rows = tests.query(params![self.project, qualified])?;
+            let mut rows = tests.query(params![self.project, qualified, module])?;
             while let Some(row) = rows.next()? {
                 let path: String = row.get(3)?;
-                let module = prefix.rsplit_once('.').map(|(m, _)| m.replace('.', "/"));
-                if module.is_some_and(|m| !Path::new(path.trim_end_matches(".py")).ends_with(&m)) {
+                if !module.is_empty() && !Path::new(path.trim_end_matches(".py")).ends_with(&module)
+                {
                     continue;
                 }
                 let Some(file) = self.file(allowed, &path, Some(&row.get::<_, String>(4)?))? else {
@@ -163,6 +168,7 @@ impl Plan {
                     r.get::<_, String>(4)?,
                 ));
             }
+            choices.retain(|c| allowed.contains(&c.4));
             choices.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
             let Some(best) = choices.first().map(|c| c.0) else {
                 continue;
@@ -419,6 +425,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, process::Command};
 
     #[test]
     fn distinguish_receivers_and_test_class_hints() {
@@ -446,5 +453,109 @@ class Other:
         return self.mode
 "#;
         assert_eq!(defaults(src), [("mode".into(), 2, 6)]);
+    }
+
+    fn indexed(
+        files: &[(&str, &str)],
+    ) -> Result<(tempfile::TempDir, rusqlite::Connection, String)> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        for (path, body) in files {
+            if let Some(parent) = root.join(path).parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(root.join(path), body)?;
+        }
+        for args in [["init", "-q"], ["add", "."]] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let project = root.to_str().unwrap().to_owned();
+        CodeIndex::new(&db, &project).refresh()?;
+        Ok((tmp, db, project))
+    }
+
+    fn plan(project: &str) -> Plan {
+        Plan {
+            head: None,
+            id: "python".into(),
+            project: project.into(),
+            files: vec![],
+            items: vec![],
+            limit: 8,
+            semantic: false,
+            offline: false,
+        }
+    }
+
+    #[test]
+    fn named_python_test_survives_earlier_same_name_modules() -> Result<()> {
+        let body =
+            "class TestReader:\n    def test_value(self):\n        assert Reader().value() == 1\n";
+        let (_tmp, db, project) = indexed(&[
+            ("tests/test_a.py", body),
+            ("tests/test_b.py", body),
+            ("tests/test_c.py", body),
+            ("tests/test_z.py", body),
+            (
+                "reader.py",
+                "class Reader:\n    def value(self):\n        return 1\n",
+            ),
+        ])?;
+        let index = CodeIndex::new(&db, &project);
+        let allowed = visible(&project)?;
+        let mut p = plan(&project);
+        p.python_pairs(&index, &allowed, "tests.test_z.TestReader.test_value")?;
+        assert!(
+            p.files.iter().any(|f| f.path == "tests/test_z.py"),
+            "{:?}",
+            p.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_same_name_methods_do_not_create_a_false_tie() -> Result<()> {
+        let (_tmp, db, project) = indexed(&[
+            (
+                "tests/test_reader.py",
+                "class TestReader:\n    def test_value(self):\n        assert Reader().value() == 1\n",
+            ),
+            (
+                "reader.py",
+                "class Reader:\n    def value(self):\n        return 1\n",
+            ),
+            (
+                "other.py",
+                "class Other:\n    def value(self):\n        return 2\n",
+            ),
+            (
+                "extra.py",
+                "class Extra:\n    def value(self):\n        return 3\n",
+            ),
+        ])?;
+        let index = CodeIndex::new(&db, &project);
+        let mut allowed = visible(&project)?;
+        allowed.remove("other.py");
+        allowed.remove("extra.py");
+        let mut p = plan(&project);
+        p.python_pairs(&index, &allowed, "tests.test_reader.TestReader.test_value")?;
+        assert!(
+            p.files.iter().any(|f| f.path == "reader.py"),
+            "{:?}",
+            p.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+        );
+        assert!(
+            !p.files
+                .iter()
+                .any(|f| f.path == "other.py" || f.path == "extra.py")
+        );
+        Ok(())
     }
 }

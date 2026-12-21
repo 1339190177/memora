@@ -16,7 +16,7 @@ root = Path("sources", repo)
 methods = {}
 for path in sorted(root.rglob("*.py")):
     rel = path.relative_to(root)
-    for cls in ast.parse(path.read_text()).body:
+    for cls in ast.parse(path.read_text(encoding="utf-8")).body:
         if not isinstance(cls, ast.ClassDef):
             continue
         for fn in cls.body:

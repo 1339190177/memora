@@ -19,7 +19,7 @@ if "--chartify" in sys.argv:
     path = here / "chartify.tsv"
     digest = "09f0668164309a6b373e8ac6ef3199523f601f2c14111ecbfd8ec41c128c656d"
 assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
-with path.open() as f:
+with path.open(encoding="utf-8") as f:
     measure.tasks = {t["key"]: dict(t, repo=repo, question=(
         f"In test {t['test']}, what is the last identifier on the left of the first assert comparison "
         "(for a call give the method, not its arguments), and which production method is under test? "
