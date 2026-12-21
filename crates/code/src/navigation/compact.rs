@@ -297,7 +297,14 @@ impl NavigationSession {
             semantic: result.as_ref().is_some_and(|r| r.semantic),
             offline: result.as_ref().is_some_and(|r| r.offline),
         };
-        plan.collect(&index, &expanded, &allowed, result.as_ref(), o.supplement)?;
+        plan.collect(
+            &index,
+            &expanded,
+            q,
+            &allowed,
+            result.as_ref(),
+            o.supplement,
+        )?;
         let order = if test_query && result.as_ref().is_some_and(|r| !r.literal_only) {
             plan.focus(&expanded);
             plan.continuous_order(&index, &expanded.to_ascii_lowercase())?
