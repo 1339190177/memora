@@ -598,11 +598,12 @@ pub fn link(
         clock.record("relations.hierarchy", "reused", 0, 0);
     }
     clock.lap("relations.derived", 0);
-    if local.is_none_or(|delta| delta.clones_changed) {
-        derive_similar(db, project)?;
+    let scoped_clones = if local.is_none_or(|delta| delta.clones_changed) {
+        clones::derive(db, project, local)?
     } else {
         clock.record("relations.clone_inputs", "reused", 0, 0);
-    }
+        false
+    };
     clock.lap("relations.similar", 0);
     // The call linker has already applied receiver, scope and import evidence.
     // A return flows from the resolved callee into the caller's return value.
@@ -636,7 +637,10 @@ pub fn link(
     // rowids captured before FK nulling still identify obsolete return flows.
     let mut query = String::from("DELETE FROM code_rel AS r WHERE (");
     let mut args = vec![project.to_owned()];
-    if local.is_none_or(|delta| delta.clones_changed) {
+    if scoped_clones {
+        query.push_str("r.rowid IN (SELECT edge.rowid FROM temp.code_clone_scope scope JOIN code_rel edge
+             ON edge.src=scope.src AND edge.kind='SIMILAR_TO' AND edge.receiver=scope.receiver) OR ");
+    } else if local.is_none_or(|delta| delta.clones_changed) {
         query.push_str("r.kind='SIMILAR_TO' OR ");
     }
     query.push_str("((r.kind='TESTS' AND r.receiver='call') OR (r.kind='DATA_FLOWS' AND r.resolution='return_flow'))");
@@ -742,108 +746,6 @@ fn resource_target(
     ))
 }
 
-fn derive_similar(db: &Connection, project: &str) -> Result<()> {
-    derive_exact_clones(db, project)?;
-    derive_near_clones(db, project)
-}
-
-fn derive_exact_clones(db: &Connection, project: &str) -> Result<()> {
-    let mut stmt = db.prepare(
-        "SELECT s.id,s.name,s.kind,s.body_hash
-         FROM code_symbol s JOIN code_file f ON f.id=s.file
-         WHERE f.project=? AND length(s.body_hash) >= 16
-           AND s.kind IN ('function','type','class','interface','enum','macro')
-         ORDER BY s.body_hash,s.stable_id",
-    )?;
-    let rows = stmt
-        .query_map([project], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut insert = db.prepare(
-        "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
-         VALUES(?,'SIMILAR_TO',?,'body_hash',0,?,'body_hash',0.95)",
-    )?;
-    let mut start = 0;
-    while start < rows.len() {
-        let hash = &rows[start].3;
-        let mut end = start + 1;
-        while end < rows.len() && rows[end].3 == *hash {
-            end += 1;
-        }
-        // Avoid a quadratic explosion from generated or boilerplate-heavy
-        // repositories while retaining the first stable 32 candidates.
-        let group = &rows[start..end.min(start + 32)];
-        for (index, source) in group.iter().enumerate() {
-            for target in group.iter().skip(index + 1) {
-                if source.0 == target.0 || source.2 != target.2 {
-                    continue;
-                }
-                insert.execute(params![source.0, target.1, target.0])?;
-                insert.execute(params![target.0, source.1, source.0])?;
-            }
-        }
-        start = end;
-    }
-    Ok(())
-}
-
-fn derive_near_clones(db: &Connection, project: &str) -> Result<()> {
-    struct Candidate {
-        id: i64,
-        name: String,
-        stable_id: String,
-        body_hash: String,
-    }
-    let mut stmt = db.prepare(
-        "SELECT s.id,s.name,s.stable_id,s.body_hash,s.similarity_sketch
-         FROM code_symbol s JOIN code_file f ON f.id=s.file
-         WHERE f.project=? AND s.similarity_sketch IS NOT NULL
-         ORDER BY s.stable_id",
-    )?;
-    let mut rows = stmt.query([project])?;
-    let mut candidates = Vec::new();
-    let mut sketches = Vec::new();
-    while let Some(row) = rows.next()? {
-        let Some(sketch) = crate::similarity::Sketch::decode(row.get_ref(4)?.as_blob()?) else {
-            continue;
-        };
-        candidates.push(Candidate {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            stable_id: row.get(2)?,
-            body_hash: row.get(3)?,
-        });
-        sketches.push(sketch);
-    }
-    let mut insert = db.prepare(
-        "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
-         VALUES(?,'SIMILAR_TO',?,?,0,?,'body_similarity',?)",
-    )?;
-    for (left, right, score) in crate::similarity::pairs(&sketches) {
-        let left = &candidates[left];
-        let right = &candidates[right];
-        if left.body_hash == right.body_hash {
-            continue;
-        }
-        for (source, target) in [(left, right), (right, left)] {
-            insert.execute(params![
-                source.id,
-                target.name,
-                target.stable_id,
-                target.id,
-                score
-            ])?;
-        }
-    }
-    Ok(())
-}
-
 fn derive_overrides(db: &Connection, project: &str) -> Result<()> {
     db.execute(
         "DELETE FROM code_rel WHERE kind='OVERRIDES'
@@ -923,3 +825,5 @@ fn go_dir(path: &str) -> String {
         .to_string_lossy()
         .into_owned()
 }
+
+mod clones;
