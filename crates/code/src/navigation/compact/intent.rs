@@ -97,7 +97,8 @@ mod tests {
                 continue;
             }
             for q in &fields[3..=4] {
-                let expanded = format!("{} {}", q.to_ascii_lowercase(), rewrite::rewrite(q));
+                // Train before the separate action expansion stage.
+                let expanded = format!("{} {}", q.to_ascii_lowercase(), rewrite::expand(q, false));
                 let terms = focus::query_terms(&expanded);
                 for target in [fields[5], fields[7]] {
                     let (path, n) = target.rsplit_once(':').unwrap();
@@ -132,6 +133,7 @@ mod tests {
                 weights[j] += grad[j] / pairs.len() as f32 - 0.04 * weights[j];
             }
         }
+        assert_eq!(pairs.len(), 8500, "check the frozen repository versions");
         println!("{} pairs, weights {weights:.3?}", pairs.len());
     }
 }

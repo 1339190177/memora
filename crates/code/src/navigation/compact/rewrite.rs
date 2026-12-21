@@ -349,7 +349,29 @@ const ALIASES: &[(&str, &str)] = &[
     ("wrapped", "future"),
 ];
 
+// API verbs and common abstractions often differ from the words in a
+// question. Restrict these wider matches to descriptive requests.
+const ACTIONS: &[(&str, &str)] = &[
+    ("configuration", "config"),
+    ("constructing", "build new"),
+    ("deferred", "defer"),
+    ("encryption", "encrypt"),
+    ("initialized", "init default"),
+    ("instantiated", "new"),
+    ("numeric", "number"),
+    ("page", "paginator pagination"),
+    ("persisting", "save store"),
+    ("serialization", "serialize"),
+    ("spawned", "spawn"),
+    ("transactional", "transaction atomic"),
+    ("validation", "validate"),
+];
+
 pub(super) fn rewrite(q: &str) -> String {
+    expand(q, super::intent::descriptive(q))
+}
+
+pub(super) fn expand(q: &str, descriptive: bool) -> String {
     let mut extra = Vec::new();
     let mut rest = q;
     while let Some(c) = rest.chars().next() {
@@ -361,6 +383,7 @@ pub(super) fn rewrite(q: &str) -> String {
             rest = tail;
             ALIASES
                 .iter()
+                .chain(if descriptive { ACTIONS } else { &[] })
                 .find(|(key, _)| key.eq_ignore_ascii_case(word))
                 .map(|(_, v)| *v)
         } else if !c.is_ascii()
@@ -391,6 +414,13 @@ pub(super) fn rewrite(q: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::rewrite;
+
+    #[test]
+    fn widen_descriptions_without_rewriting_identifiers() {
+        assert!(rewrite("How is the connection initialized by default?").contains("init"));
+        assert!(!rewrite("How is StreamReader initialized by default?").contains("init"));
+        assert!(!rewrite("How does prefetching a webpage work?").contains("paginator"));
+    }
 
     #[test]
     fn chinese_compounds_longest_first() {
