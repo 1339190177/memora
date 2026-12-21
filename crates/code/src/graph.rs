@@ -142,6 +142,7 @@ pub(crate) struct Dependencies {
     pub(crate) hierarchy_changed: bool,
     pub(crate) clones_changed: bool,
     pub(crate) clone_before: HashMap<i64, CloneBefore>,
+    pub(crate) lsh_candidates: Option<usize>,
 }
 
 /// The clone inputs for a symbol before its stable numeric ID is rebound.
@@ -178,8 +179,11 @@ impl Dependencies {
 }
 
 impl Changes {
-    pub(crate) fn trust_derived(&mut self, trusted: bool) {
+    pub(crate) fn trust_derived(&mut self, trusted: bool, lsh_candidates: Option<usize>) {
         self.trusted_derived = trusted;
+        if let Some(deps) = &mut self.dependencies {
+            deps.lsh_candidates = lsh_candidates;
+        }
     }
     pub(crate) fn capture_dependencies(
         &mut self,
@@ -309,15 +313,16 @@ impl Changes {
     }
 }
 
-pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) -> Result<()> {
-    link_scope(db, project, paths, None).map(|_| ())
+pub fn link(db: &Connection, project: &str, paths: &crate::resolve::PathDeps) -> Result<usize> {
+    let (_, candidates) = link_scope(db, project, paths, None)?;
+    candidates.ok_or_else(|| anyhow::anyhow!("full linker did not count clone candidates"))
 }
 pub(crate) fn link_scope(
     db: &Connection,
     project: &str,
     paths: &crate::resolve::PathDeps,
     changes: Option<Changes>,
-) -> Result<usize> {
+) -> Result<(usize, Option<usize>)> {
     let mut clock = crate::IndexTimer::start();
     let resolver = Resolver::load(db, project, paths)?;
     let jvm = crate::lang::jvm::index::Index::load(db, project)?;
@@ -327,7 +332,7 @@ pub(crate) fn link_scope(
     let deps = changes
         .as_ref()
         .and_then(|changes| changes.dependencies.as_ref());
-    crate::relations::link(
+    let candidates = crate::relations::link(
         db,
         project,
         &resolver,
@@ -336,7 +341,7 @@ pub(crate) fn link_scope(
         changes.as_ref().is_some_and(|c| c.trusted_derived),
     )?;
     clock.lap("graph.relations", 0);
-    Ok(rewritten)
+    Ok((rewritten, candidates))
 }
 
 fn link_calls(
