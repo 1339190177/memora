@@ -456,6 +456,35 @@ pub(crate) fn load(
     rules: &RevisionPathRules,
     depth: RevisionDepth,
 ) -> Result<RevisionGraph> {
+    load_projected(db, repo, revision, rules, depth, None)
+}
+
+// Studio joins against files and symbols. Impact also displays external
+// endpoints (including routes), but cannot navigate unresolved placeholders.
+pub(crate) fn studio_edge(r: &RevRelation) -> bool {
+    !r.to_id.starts_with("unresolved:") && !r.to_id.starts_with("external:")
+}
+
+fn project_page(page: &mut TreeFacts, keep: fn(&RevRelation) -> bool) {
+    page.unresolved_calls = Vec::new();
+    page.externals.clear();
+    page.relations.retain(keep);
+    page.relations.shrink_to_fit();
+}
+
+pub(crate) fn load_projected(
+    db: &Connection,
+    repo: &GitRepo,
+    revision: &str,
+    rules: &RevisionPathRules,
+    depth: RevisionDepth,
+    keep: Option<fn(&RevRelation) -> bool>,
+) -> Result<RevisionGraph> {
+    let project = |page: &mut TreeFacts| {
+        if let Some(keep) = keep {
+            project_page(page, keep)
+        }
+    };
     let mut timer = crate::IndexTimer::start();
     let commit = repo.resolve(revision)?;
     let tree = repo.tree_id(&commit)?;
@@ -464,16 +493,24 @@ pub(crate) fn load(
     let key = cache_key(repo, &tree, rules, depth).ok();
     timer.lap("revision.cache.key", 1);
     if let Some(key) = key
-        && let Ok(Some(facts)) = read(db, &key)
+        && let Ok(Some(facts)) = read(db, &key, project)
     {
         timer.record("revision.cache.lookup", "hit", facts.relations.len(), 0);
         return Ok(facts.graph(commit, tree));
     }
 
     timer.record("revision.cache.lookup", "miss", 0, 0);
-    let graph = build(db, repo, &commit, rules, depth)?;
-    timer.lap("revision.cache.build", graph.relations.len());
-    let facts = TreeFacts {
+    let (mut graph, mut sites) = build(db, repo, &commit, rules, depth)?;
+    if keep.is_none()
+        && let Some(rows) = sites.take()
+    {
+        rows.materialize(&mut graph);
+    }
+    timer.lap(
+        "revision.cache.build",
+        graph.relations.len() + sites.as_ref().map_or(0, |s| s.count),
+    );
+    let mut facts = TreeFacts {
         files: graph.files,
         symbols: graph.symbols,
         relations: graph.relations,
@@ -482,10 +519,50 @@ pub(crate) fn load(
         path_selection: graph.path_selection,
         unreadable_sources: graph.unreadable_sources,
     };
-    if let Some(key) = key {
-        let _ = store(db, &key, &facts);
+    if let (Some(sites), Some(keep)) = (sites, keep) {
+        let retained = store_projected(db, key.as_ref(), &facts, sites, keep);
+        project(&mut facts);
+        debug_assert!(facts.relations.is_empty());
+        facts.relations = retained;
+    } else {
+        // Always publish complete facts before projecting a cold build.
+        if let Some(key) = key {
+            let _ = store(db, &key, &facts);
+        }
+        project(&mut facts);
     }
     Ok(facts.graph(commit, tree))
+}
+
+fn store_projected(
+    db: &Connection,
+    key: Option<&[u8; 32]>,
+    facts: &TreeFacts,
+    mut sites: crate::revision::ResolvedSites,
+    keep: fn(&RevRelation) -> bool,
+) -> Vec<RevRelation> {
+    let mut timer = crate::IndexTimer::start();
+    let mut retained = Vec::new();
+    if let Some(key) = key {
+        let stream = pages::Stream {
+            sites: &mut sites,
+            keep,
+            retained: &mut retained,
+        };
+        if let Ok((header, parts)) = pages::encode(facts, Some(stream))
+            && store_entry(db, key, &header, &parts).is_ok()
+        {
+            timer.record(
+                "revision.cache.write",
+                "paged",
+                sites.count,
+                header.len() + parts.iter().map(Vec::len).sum::<usize>(),
+            );
+        }
+    }
+    // No key or an early page failure leaves the rest of the iterator live.
+    retained.extend(sites.rows.filter(keep));
+    retained
 }
 
 /// Semantic diff historically indexes every non-vendored committed source and
@@ -496,12 +573,18 @@ pub(crate) fn read_for_diff(
     db: &Connection,
     repo: &GitRepo,
     revision: &str,
-) -> Result<Option<RevisionGraph>> {
+) -> Result<Option<crate::diff::DiffFacts>> {
     let commit = repo.resolve(revision)?;
     let tree = repo.tree_id(&commit)?;
     let rules = RevisionPathRules::default();
     let key = cache_key(repo, &tree, &rules, RevisionDepth::Resolved)?;
-    let Some(facts) = read(db, &key)? else {
+    let mut side = crate::diff::DiffFacts::default();
+    let Some(facts) = read(db, &key, |page| {
+        side.add_relations(&page.relations);
+        page.relations = Vec::new();
+        page.unresolved_calls = Vec::new();
+    })?
+    else {
         return Ok(None);
     };
     let selected = rules.select(repo, &commit)?;
@@ -513,7 +596,8 @@ pub(crate) fn read_for_diff(
     if selected.source != source || selected.manifests != manifests {
         return Ok(None);
     }
-    Ok(Some(facts.graph(commit, tree)))
+    side.symbols = facts.symbols;
+    Ok(Some(side))
 }
 
 /// Read the focused index when present. A cache miss, busy connection or read
@@ -558,10 +642,10 @@ fn build(
     commit: &str,
     rules: &RevisionPathRules,
     depth: RevisionDepth,
-) -> Result<RevisionGraph> {
+) -> Result<(RevisionGraph, Option<crate::revision::ResolvedSites>)> {
     let selected = rules.select(repo, commit)?;
-    RevisionGraph::load_selected_for_cache(repo, commit, Some(db), &selected, depth)
-        .or_else(|_| RevisionGraph::load_selected_for_cache(repo, commit, None, &selected, depth))
+    RevisionGraph::prepare_selected(repo, commit, Some(db), &selected, depth)
+        .or_else(|_| RevisionGraph::prepare_selected(repo, commit, None, &selected, depth))
 }
 
 pub(crate) fn cache_key(
@@ -648,18 +732,26 @@ fn payload(db: &Connection, key: &[u8; 32]) -> Result<Option<Vec<u8>>> {
     Ok(Some(payload))
 }
 
-fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
+fn read(
+    db: &Connection,
+    key: &[u8; 32],
+    mut project: impl FnMut(&mut TreeFacts),
+) -> Result<Option<TreeFacts>> {
     let mut timer = crate::IndexTimer::start();
     let Some(payload) = payload(db, key)? else {
         return Ok(None);
     };
     timer.record("revision.cache.read", "compressed", 1, payload.len());
     if let Some(header) = payload.strip_prefix(pages::MAGIC) {
-        let facts = pages::read(db, key, header)?;
+        let facts = pages::read(db, key, header, project)?;
         timer.lap("revision.cache.pages", facts.relations.len());
         return Ok(Some(facts));
     }
-    decode_facts(&payload, Some(&mut timer))
+    let mut facts = decode_facts(&payload, Some(&mut timer))?;
+    if let Some(page) = &mut facts {
+        project(page);
+    }
+    Ok(facts)
 }
 
 fn decode_facts(
@@ -740,7 +832,7 @@ fn store(db: &Connection, key: &[u8; 32], facts: &TreeFacts) -> Result<()> {
     let (payload, pages) = if facts.relations.len() + facts.unresolved_calls.len() > 100_000
         || facts.symbols.len() > 32_768
     {
-        pages::encode(facts)?
+        pages::encode(facts, None)?
     } else {
         let Some(bytes) = encode_facts(facts, Some(&mut timer))? else {
             return Ok(());
@@ -831,13 +923,36 @@ pub(crate) fn store_diff(
     key: &[u8; 32],
     side: &crate::diff::DiffFacts,
 ) -> Result<()> {
-    let mut json = BoundedJson::<MAX_EXPANDED_BYTES>(Vec::new());
-    serde_json::to_writer(&mut json, side)?;
-    let bytes = zstd::bulk::compress(&json.0, 1)?;
-    if bytes.len() <= MAX_STORED_BYTES {
-        store_entry(db, key, &bytes, &[])?;
+    use std::io::{BufWriter, Write};
+    // The reader bounds expansion from the zstd frame header. Measure JSON
+    // without retaining it, then pledge the same length for streaming output.
+    let mut size = JsonSize(0);
+    serde_json::to_writer(&mut size, side)?;
+    let mut encoder = zstd::Encoder::new(BoundedJson::<MAX_STORED_BYTES>(Vec::new()), 1)?;
+    encoder.set_pledged_src_size(Some(size.0 as u64))?;
+    {
+        let mut writer = BufWriter::with_capacity(64 * 1024, &mut encoder);
+        serde_json::to_writer(&mut writer, side)?;
+        writer.flush()?;
     }
-    Ok(())
+    let bytes = encoder.finish()?.0;
+    store_entry(db, key, &bytes, &[])
+}
+
+struct JsonSize(usize);
+
+impl std::io::Write for JsonSize {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > MAX_EXPANDED_BYTES - self.0 {
+            return Err(std::io::Error::other("diff exceeds cache limit"));
+        }
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 struct BoundedJson<const LIMIT: usize>(Vec<u8>);
@@ -922,7 +1037,7 @@ mod tests {
         let key = [42; 32];
         let original = facts();
         store(&db, &key, &original)?;
-        let decoded = read(&db, &key)?.expect("packed cache hit");
+        let decoded = read(&db, &key, |_| {})?.expect("packed cache hit");
         assert_eq!(
             serde_json::to_value(&original)?,
             serde_json::to_value(&decoded)?
@@ -931,7 +1046,36 @@ mod tests {
             assert_eq!(before.confidence.to_bits(), after.confidence.to_bits());
         }
         db.execute("UPDATE code_revision_graph SET checksum=randomblob(32)", [])?;
-        assert!(read(&db, &key)?.is_none());
+        assert!(read(&db, &key, |_| {})?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn stream_keeps_internal_rows_even_if_a_page_exceeds_the_limit() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let key = [43; 32];
+        for oversized in [false, true] {
+            let mut original = facts();
+            let mut edge = original.relations[0].clone();
+            edge.to_id = "lib.rs#甲".into();
+            let mut rows = vec![original.relations.remove(0); 17000];
+            rows[0] = edge.clone();
+            rows[16999] = edge;
+            // Escaped JSON metadata exceeds 16 MiB in the first page.
+            if oversized {
+                rows[1].call_name = "\0".repeat(3 * 1024 * 1024);
+            }
+            original.relations.clear();
+            let sites = crate::revision::ResolvedSites {
+                count: rows.len(),
+                rows: Box::new(rows.into_iter()),
+            };
+            let retained = store_projected(&db, Some(&key), &original, sites, studio_edge);
+            assert_eq!(retained.len(), 2);
+            let stored = read(&db, &key, |_| {})?.unwrap();
+            assert_eq!(stored.relations.len(), 17000);
+            assert!(stored.relations[1].call_name.len() < 100);
+        }
         Ok(())
     }
 
@@ -947,10 +1091,17 @@ mod tests {
             .take(17000)
             .cloned()
             .collect();
-        let (header, parts) = pages::encode(&original)?;
+        original.relations[16383].to_id = "unresolved:x".into();
+        original.relations[16384].to_id = "lib.rs#甲".into();
+        original.relations[16384].kind = "USES_TYPE".into();
+        let (header, parts) = pages::encode(&original, None)?;
         assert!(parts.len() >= 5);
         store_entry(&db, &key, &header, &parts)?;
-        let loaded = read(&db, &key)?.unwrap();
+        let studio = read(&db, &key, |page| project_page(page, studio_edge))?.unwrap();
+        assert_eq!(studio.relations.len(), 1);
+        assert_eq!(studio.relations[0].kind, "USES_TYPE");
+        assert!(studio.unresolved_calls.is_empty() && studio.externals.is_empty());
+        let loaded = read(&db, &key, |_| {})?.unwrap();
         assert_eq!(serde_json::to_vec(&original)?, serde_json::to_vec(&loaded)?);
         assert_eq!(
             loaded.relations[16384].confidence.to_bits(),
@@ -958,16 +1109,17 @@ mod tests {
         );
         db.execute_batch("CREATE TRIGGER fail_page BEFORE INSERT ON code_revision_graph_page WHEN NEW.part=2 BEGIN SELECT RAISE(ABORT,'test'); END;")?;
         assert!(store_entry(&db, &key, &header, &parts).is_err());
-        assert!(read(&db, &key)?.is_some());
+        assert!(read(&db, &key, |_| {})?.is_some());
         db.execute_batch("DROP TRIGGER fail_page; UPDATE code_revision_graph_page SET payload=zeroblob(12) WHERE part=2;")?;
-        assert!(read(&db, &key).is_err());
+        assert!(read(&db, &key, |page| project_page(page, studio_edge)).is_err());
+        assert!(read(&db, &key, |_| {}).is_err());
         store_entry(&db, &key, &header, &parts)?;
         db.execute("DELETE FROM code_revision_graph_page WHERE part=3", [])?;
-        assert!(read(&db, &key).is_err());
+        assert!(read(&db, &key, |_| {}).is_err());
         for i in 0..MAX_ENTRIES {
             store(&db, &[i as u8; 32], &facts())?;
         }
-        assert!(read(&db, &key)?.is_none());
+        assert!(read(&db, &key, |_| {})?.is_none());
         assert_eq!(
             db.query_row("SELECT count(*) FROM code_revision_graph_page", [], |row| {
                 row.get::<_, i64>(0)

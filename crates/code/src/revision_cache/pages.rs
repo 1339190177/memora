@@ -19,10 +19,19 @@ struct Manifest {
     sums: Vec<[u8; 32]>,
 }
 
-pub(super) fn encode(facts: &TreeFacts) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
+pub(super) struct Stream<'a> {
+    pub sites: &'a mut crate::revision::ResolvedSites,
+    pub keep: fn(&RevRelation) -> bool,
+    pub retained: &'a mut Vec<RevRelation>,
+}
+
+pub(super) fn encode(
+    facts: &TreeFacts,
+    stream: Option<Stream<'_>>,
+) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
     let mut manifest = Manifest {
         symbols: facts.symbols.len(),
-        relations: facts.relations.len(),
+        relations: facts.relations.len() + stream.as_ref().map_or(0, |s| s.sites.count),
         calls: facts.unresolved_calls.len(),
         sums: Vec::new(),
     };
@@ -72,6 +81,20 @@ pub(super) fn encode(facts: &TreeFacts) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
             &mut logical,
         )?)?;
     }
+    if let Some(stream) = stream {
+        let mut chunk = Vec::with_capacity(ROWS);
+        loop {
+            chunk.extend(stream.sites.rows.by_ref().take(ROWS));
+            if chunk.is_empty() {
+                break;
+            }
+            let result =
+                PackedFacts::pack_parts(&empty, &[], &chunk, &[], &mut logical).and_then(&mut push);
+            // Even if encoding fails, the consumer must receive this page.
+            stream.retained.extend(chunk.drain(..).filter(stream.keep));
+            result?;
+        }
+    }
     for calls in facts.unresolved_calls.chunks(ROWS) {
         push(PackedFacts::pack_parts(
             &empty,
@@ -86,7 +109,12 @@ pub(super) fn encode(facts: &TreeFacts) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
     Ok((header, pages))
 }
 
-pub(super) fn read(db: &Connection, key: &[u8; 32], header: &[u8]) -> Result<TreeFacts> {
+pub(super) fn read(
+    db: &Connection,
+    key: &[u8; 32],
+    header: &[u8],
+    mut project: impl FnMut(&mut TreeFacts),
+) -> Result<TreeFacts> {
     ensure!(header.len() <= 64 * 1024, "graph manifest limit");
     let m: Manifest = serde_json::from_slice(header)?;
     ensure!(
@@ -102,6 +130,7 @@ pub(super) fn read(db: &Connection, key: &[u8; 32], header: &[u8]) -> Result<Tre
     let mut logical = RelationBudget(MAX_LOGICAL);
     let mut disk = MAX_COMPRESSED;
     let mut expanded = MAX_EXPANDED_BYTES;
+    let mut counts = (0, 0, 0);
     for (i, sum) in m.sums.iter().enumerate() {
         let row = rows.next()?.context("missing graph page")?;
         let bytes = row.get_ref(1)?.as_blob()?;
@@ -121,7 +150,12 @@ pub(super) fn read(db: &Connection, key: &[u8; 32], header: &[u8]) -> Result<Tre
         let block = zstd::bulk::decompress(bytes, size as usize)?;
         expanded -= block.len();
         let packed = PackedFacts::decode(&block)?;
-        let page = packed.unpack_with_budget(&mut logical)?;
+        let mut page = packed.unpack_with_budget(&mut logical)?;
+        // Validate the complete stream, including rows the consumer discards.
+        counts.0 += page.symbols.len();
+        counts.1 += page.relations.len();
+        counts.2 += page.unresolved_calls.len();
+        project(&mut page);
         if i == 0 {
             facts = page;
         } else {
@@ -131,10 +165,7 @@ pub(super) fn read(db: &Connection, key: &[u8; 32], header: &[u8]) -> Result<Tre
         }
     }
     ensure!(
-        rows.next()?.is_none()
-            && facts.symbols.len() == m.symbols
-            && facts.relations.len() == m.relations
-            && facts.unresolved_calls.len() == m.calls,
+        rows.next()?.is_none() && counts == (m.symbols, m.relations, m.calls),
         "incomplete graph"
     );
     Ok(facts)

@@ -282,6 +282,19 @@ impl CodeIndex<'_> {
         self.load_revision_at_depth(revision, RevisionDepth::Resolved)
     }
 
+    /// Internal graph endpoints for Studio. Omits external targets and
+    /// unresolved evidence. Use load_revision for complete exports.
+    pub fn load_studio_revision(&self, revision: &str) -> Result<RevisionGraph> {
+        revision_cache::load_projected(
+            self.db,
+            &GitRepo::open(self.project)?,
+            revision,
+            &self.revision_paths,
+            RevisionDepth::Resolved,
+            Some(revision_cache::studio_edge),
+        )
+    }
+
     fn load_revision_at_depth(
         &self,
         revision: &str,

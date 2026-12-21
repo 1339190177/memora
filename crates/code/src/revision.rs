@@ -22,6 +22,7 @@ use std::{
 };
 
 mod batched;
+pub(crate) use batched::ResolvedSites;
 pub(crate) mod projection;
 mod raw_audit;
 
@@ -337,11 +338,12 @@ impl RevisionGraph {
         selected: &RevisionPaths,
         depth: RevisionDepth,
     ) -> Result<Self> {
-        Self::load_selected_inner(repo, rev, db, selected, depth, true)
+        Self::load_selected_inner(repo, rev, db, selected, depth, true).map(|(graph, _)| graph)
     }
 
     // Committed exports and navigation retain the final graph facts only.
     // Parser products are needed to prove/link the revision, not to serve it.
+    #[cfg(test)]
     pub(crate) fn load_selected_for_cache(
         repo: &GitRepo,
         rev: &str,
@@ -349,6 +351,20 @@ impl RevisionGraph {
         selected: &RevisionPaths,
         depth: RevisionDepth,
     ) -> Result<Self> {
+        let (mut graph, sites) = Self::prepare_selected(repo, rev, db, selected, depth)?;
+        if let Some(sites) = sites {
+            sites.materialize(&mut graph);
+        }
+        Ok(graph)
+    }
+
+    pub(crate) fn prepare_selected(
+        repo: &GitRepo,
+        rev: &str,
+        db: Option<&Connection>,
+        selected: &RevisionPaths,
+        depth: RevisionDepth,
+    ) -> Result<(Self, Option<ResolvedSites>)> {
         Self::load_selected_inner(repo, rev, db, selected, depth, false)
     }
 
@@ -359,7 +375,7 @@ impl RevisionGraph {
         selected: &RevisionPaths,
         depth: RevisionDepth,
         retain_parsed: bool,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Option<ResolvedSites>)> {
         let mut graph = Self {
             rev: rev.to_owned(),
             path_selection: selected.summary,
@@ -392,14 +408,14 @@ impl RevisionGraph {
             projected.rev = graph.rev;
             projected.path_selection = graph.path_selection;
             projected.manifests = graph.manifests;
-            return Ok(projected);
+            return Ok((projected, None));
         }
         if !retain_parsed
             && matches!(depth, RevisionDepth::Resolved)
             && batched::eligible(&blobs, db, repo)
         {
-            graph.build_batched(blobs, db, repo, Projection::Complete)?;
-            return Ok(graph);
+            let sites = graph.build_batched(blobs, db, repo, Projection::Complete)?;
+            return Ok((graph, Some(sites)));
         }
         // Use the existing deferred raw relation path on a projection miss.
         let defer_relations = matches!(depth, RevisionDepth::Resolved);
@@ -421,7 +437,7 @@ impl RevisionGraph {
         if !retain_parsed {
             graph.parsed.clear();
         }
-        Ok(graph)
+        Ok((graph, None))
     }
 
     pub(super) fn try_project(
@@ -521,7 +537,9 @@ impl RevisionGraph {
             ..Self::default()
         };
         if batched::eligible(&blobs, None, repo) {
-            graph.build_batched(blobs, db, repo, Projection::DiffCalls)?;
+            graph
+                .build_batched(blobs, db, repo, Projection::DiffCalls)?
+                .materialize(&mut graph);
         } else {
             graph.add_blobs(blobs, db, repo, ExtractMode::Graph)?;
             graph.resolve_links()?;
