@@ -81,11 +81,24 @@ impl RelationBudget {
 
 impl<'a> PackedFacts<'a> {
     fn pack(facts: &'a TreeFacts) -> Result<Self> {
+        let mut budget = RelationBudget::new(facts.relations.len())?;
+        // Reject an over-budget logical graph before allocating the packed
+        // edge vector and string table. Unpack enforces the identical bounds.
+        for relation in &facts.relations {
+            for value in [
+                &relation.from_id,
+                &relation.to_id,
+                &relation.kind,
+                &relation.resolution,
+                &relation.call_name,
+                &relation.call_receiver,
+            ] {
+                budget.debit(value.len())?;
+            }
+        }
         let mut strings = Vec::new();
         let mut ids = HashMap::new();
-        let mut budget = RelationBudget::new(facts.relations.len())?;
         let mut intern = |value: &'a str| -> Result<u32> {
-            budget.debit(value.len())?;
             let next = u32::try_from(strings.len()).context("committed graph string limit")?;
             Ok(*ids.entry(value).or_insert_with(|| {
                 strings.push(Cow::Borrowed(value));
@@ -306,8 +319,8 @@ fn build(
     depth: RevisionDepth,
 ) -> Result<RevisionGraph> {
     let selected = rules.select(repo, commit)?;
-    RevisionGraph::load_selected(repo, commit, Some(db), &selected, depth)
-        .or_else(|_| RevisionGraph::load_selected(repo, commit, None, &selected, depth))
+    RevisionGraph::load_selected_for_cache(repo, commit, Some(db), &selected, depth)
+        .or_else(|_| RevisionGraph::load_selected_for_cache(repo, commit, None, &selected, depth))
 }
 
 pub(crate) fn cache_key(

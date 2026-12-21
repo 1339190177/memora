@@ -24,12 +24,23 @@ use std::{
 mod raw_audit;
 
 const PARSE_CACHE_LIMIT: usize = 2048;
+// A count limit alone allows a few large files to retain hundreds of MiB
+// of parser products after their revision has been exported. Bound the
+// approximate heap footprint independently of the number of cached files.
+const PARSE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) type ParsedUnit = parse::Extracted;
 
+struct CachedUnit {
+    unit: Arc<ParsedUnit>,
+    bytes: usize,
+}
+
+#[derive(Default)]
 struct ParseCache {
-    entries: HashMap<(String, String), Arc<ParsedUnit>>,
+    entries: HashMap<(String, String), CachedUnit>,
     order: VecDeque<(String, String)>,
+    bytes: usize,
 }
 
 impl From<CachedParse> for ParsedUnit {
@@ -39,17 +50,6 @@ impl From<CachedParse> for ParsedUnit {
             imports: value.imports,
             impls: value.impls,
             package: value.package,
-        }
-    }
-}
-
-impl From<&ParsedUnit> for CachedParse {
-    fn from(value: &ParsedUnit) -> Self {
-        Self {
-            symbols: value.symbols.clone(),
-            imports: value.imports.clone(),
-            impls: value.impls.clone(),
-            package: value.package.clone(),
         }
     }
 }
@@ -77,12 +77,7 @@ impl From<crate::tree::ParsedFile> for ParsedUnit {
 
 fn parse_cache() -> &'static Mutex<ParseCache> {
     static CACHE: OnceLock<Mutex<ParseCache>> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        Mutex::new(ParseCache {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-        })
-    })
+    CACHE.get_or_init(|| Mutex::new(ParseCache::default()))
 }
 
 fn cache_grammar(path: &str) -> String {
@@ -108,17 +103,94 @@ fn cache_grammar(path: &str) -> String {
     }
 }
 
+/// A conservative estimate of parser heap storage. Each nonempty BTreeSet
+/// has node storage even for a single site; count that capacity as well as
+/// the site strings. The transient graph's Arc references are independent of
+/// this process-wide retention budget.
+fn estimated_unit_bytes(unit: &ParsedUnit) -> usize {
+    use std::mem::size_of;
+    fn vec_bytes<T>(values: &Vec<T>) -> usize {
+        values.capacity() * size_of::<T>()
+    }
+    let mut bytes = unit.symbols.capacity() * size_of::<parse::Symbol>()
+        + unit.imports.capacity() * size_of::<crate::imports::Import>()
+        + unit.impls.capacity() * size_of::<parse::TraitImpl>()
+        + unit.package.as_ref().map_or(0, String::capacity);
+    for binding in &unit.imports {
+        bytes += binding.local.capacity() + binding.module.capacity() + binding.original.capacity();
+    }
+    for implementation in &unit.impls {
+        bytes += implementation.trait_name.capacity() + implementation.type_name.capacity();
+    }
+    for symbol in &unit.symbols {
+        bytes += symbol.name.capacity()
+            + symbol.qualified.capacity()
+            + symbol.kind.capacity()
+            + symbol.signature.capacity()
+            + symbol.body_hash.capacity()
+            + symbol.behavior.capacity();
+        for sites in std::iter::once(&symbol.calls).chain(
+            parse::relation_sites(symbol)
+                .into_iter()
+                .map(|(_, sites)| sites),
+        ) {
+            // Conservative occupancy allowance for sparse tree nodes.
+            bytes += sites.len().div_ceil(6) * (12 * size_of::<graph::Site>() + 64);
+            for site in sites {
+                bytes += site.name.capacity()
+                    + site.receiver.capacity()
+                    + site.inference.as_ref().map_or(0, String::capacity)
+                    + site.inferred_type.as_ref().map_or(0, String::capacity);
+            }
+        }
+        bytes += symbol.http.requests.capacity() * size_of::<(String, usize, String)>()
+            + symbol.http.endpoints.capacity() * size_of::<(String, String)>()
+            + vec_bytes(&symbol.http.branches);
+        for (route, _, payload) in &symbol.http.requests {
+            bytes += route.capacity() + payload.capacity();
+        }
+        for (route, tag) in &symbol.http.endpoints {
+            bytes += route.capacity() + tag.capacity();
+        }
+        for branch in &symbol.http.branches {
+            bytes += branch.route.capacity() + branch.tag.capacity() + branch.operation.capacity();
+        }
+    }
+    bytes
+}
+
+impl ParseCache {
+    fn insert(
+        &mut self,
+        key: (String, String),
+        unit: Arc<ParsedUnit>,
+        bytes: usize,
+        budget: usize,
+    ) {
+        if bytes > budget {
+            return;
+        }
+        if !self.entries.contains_key(&key) {
+            self.order.push_back(key.clone());
+        }
+        if let Some(old) = self.entries.insert(key, CachedUnit { unit, bytes }) {
+            self.bytes -= old.bytes;
+        }
+        self.bytes += bytes;
+        while self.bytes > budget || self.entries.len() > PARSE_CACHE_LIMIT {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.entries.remove(&oldest) {
+                self.bytes -= old.bytes;
+            }
+        }
+    }
+}
+
 fn remember(cache: &mut ParseCache, key: (String, String), unit: Arc<ParsedUnit>) {
-    if !cache.entries.contains_key(&key) {
-        cache.order.push_back(key.clone());
-    }
-    cache.entries.insert(key, unit);
-    while cache.entries.len() > PARSE_CACHE_LIMIT {
-        let Some(oldest) = cache.order.pop_front() else {
-            break;
-        };
-        cache.entries.remove(&oldest);
-    }
+    let bytes = estimated_unit_bytes(&unit) + 2 * (key.0.capacity() + key.1.capacity()) + 128;
+    cache.insert(key, unit, bytes, PARSE_CACHE_BYTES);
 }
 
 fn parse_one(path: &str, src: &str, mode: ExtractMode) -> Result<ParsedUnit> {
@@ -220,12 +292,36 @@ pub struct RevisionGraph {
 }
 
 impl RevisionGraph {
+    #[cfg(test)]
     pub(crate) fn load_selected(
         repo: &GitRepo,
         rev: &str,
         db: Option<&Connection>,
         selected: &RevisionPaths,
         depth: RevisionDepth,
+    ) -> Result<Self> {
+        Self::load_selected_inner(repo, rev, db, selected, depth, true)
+    }
+
+    // Committed exports and navigation retain the final graph facts only.
+    // Parser products are needed to prove/link the revision, not to serve it.
+    pub(crate) fn load_selected_for_cache(
+        repo: &GitRepo,
+        rev: &str,
+        db: Option<&Connection>,
+        selected: &RevisionPaths,
+        depth: RevisionDepth,
+    ) -> Result<Self> {
+        Self::load_selected_inner(repo, rev, db, selected, depth, false)
+    }
+
+    fn load_selected_inner(
+        repo: &GitRepo,
+        rev: &str,
+        db: Option<&Connection>,
+        selected: &RevisionPaths,
+        depth: RevisionDepth,
+        retain_parsed: bool,
     ) -> Result<Self> {
         let mut graph = Self {
             rev: rev.to_owned(),
@@ -241,7 +337,11 @@ impl RevisionGraph {
             .filter(|path| !blobs.contains_key(*path))
             .cloned()
             .collect();
-        graph.add_blobs(blobs, db, repo, depth.extract_mode())?;
+        // Resolved graphs need parser facts and symbols to run the linker.
+        // Defer materializing the much larger raw edge vector until the
+        // resolved evidence is available.
+        let defer_relations = matches!(depth, RevisionDepth::Resolved);
+        graph.add_blobs_with_projection(blobs, db, repo, depth.extract_mode(), !defer_relations)?;
         timer.lap("revision.raw_graph", graph.symbols.len());
         if !matches!(depth, RevisionDepth::Syntax) {
             graph.manifests = repo
@@ -253,12 +353,17 @@ impl RevisionGraph {
         }
         match depth {
             RevisionDepth::Resolved => {
-                if !db.is_some_and(|db| graph.try_reuse_links(db, repo, selected)) {
-                    graph.resolve_links_certified(db, repo, selected)?;
-                }
+                let links = match db.and_then(|db| graph.try_reuse_links(db, repo, selected)) {
+                    Some(links) => links,
+                    None => graph.resolve_links_certified(db, repo, selected)?,
+                };
+                graph.project_resolved_links(links, retain_parsed);
             }
             RevisionDepth::Fast => crate::fast::link(&mut graph),
             RevisionDepth::Syntax => {}
+        }
+        if !retain_parsed {
+            graph.parsed.clear();
         }
         Ok(graph)
     }
@@ -417,6 +522,17 @@ impl RevisionGraph {
         repo: &GitRepo,
         mode: ExtractMode,
     ) -> Result<()> {
+        self.add_blobs_with_projection(blobs, db, repo, mode, true)
+    }
+
+    fn add_blobs_with_projection(
+        &mut self,
+        blobs: BTreeMap<String, String>,
+        db: Option<&Connection>,
+        repo: &GitRepo,
+        mode: ExtractMode,
+        project_raw_relations: bool,
+    ) -> Result<()> {
         let repository = if mode == ExtractMode::Graph && db.is_some() {
             git::repository_key(repo.root()).ok()
         } else {
@@ -425,7 +541,12 @@ impl RevisionGraph {
         let parsed = parse_many(&blobs, db, repository.as_ref(), mode)?;
         for (path, src) in blobs {
             if let Some(unit) = parsed.get(&path) {
-                self.add_parsed(&path, &src, unit)?;
+                self.record_parsed(&path, &revcache::digest(&src), unit);
+                if project_raw_relations {
+                    Self::raw_relations(&path, unit, &mut self.externals, |relation| {
+                        self.relations.push(relation)
+                    });
+                }
             }
         }
         Ok(())
@@ -437,11 +558,43 @@ impl RevisionGraph {
         digest: &str,
         unit: &Arc<ParsedUnit>,
     ) -> Result<()> {
+        self.record_parsed(path, digest, unit);
+        Self::raw_relations(path, unit, &mut self.externals, |relation| {
+            self.relations.push(relation)
+        });
+        Ok(())
+    }
+
+    fn record_parsed(&mut self, path: &str, digest: &str, unit: &Arc<ParsedUnit>) {
         self.parsed.insert(path.to_owned(), unit.clone());
         self.files.insert(path.to_owned(), digest.to_owned());
+        let ids = assign_ids(path, &unit.symbols);
+        for (symbol, id) in unit.symbols.iter().zip(ids) {
+            self.symbols.push(RevSymbol {
+                id,
+                path: path.to_owned(),
+                name: symbol.name.clone(),
+                qualified: symbol.qualified.clone(),
+                kind: symbol.kind.clone(),
+                start: symbol.start,
+                end: symbol.end,
+                signature: symbol.signature.clone(),
+                body_hash: symbol.body_hash.clone(),
+                is_test: symbol.is_test,
+                language: identity::language(path).into(),
+            });
+        }
+    }
+
+    fn raw_relations(
+        path: &str,
+        unit: &ParsedUnit,
+        externals: &mut BTreeSet<String>,
+        mut emit: impl FnMut(RevRelation),
+    ) {
         for import in &unit.imports {
-            self.externals.insert(import.module.clone());
-            self.relations.push(RevRelation {
+            externals.insert(import.module.clone());
+            emit(RevRelation {
                 from_id: format!("file:{path}"),
                 to_id: format!("external:import:{}", import.module),
                 kind: "IMPORTS".into(),
@@ -456,7 +609,7 @@ impl RevisionGraph {
         let ids = assign_ids(path, &unit.symbols);
         for (symbol, id) in unit.symbols.iter().zip(ids) {
             for call in &symbol.calls {
-                self.relations.push(RevRelation {
+                emit(RevRelation {
                     from_id: id.clone(),
                     to_id: format!("unresolved:{}:{}", call.receiver, call.name),
                     kind: "CALLS".into(),
@@ -489,7 +642,7 @@ impl RevisionGraph {
                             Provenance::Ambiguous,
                         )
                     };
-                    self.relations.push(RevRelation {
+                    emit(RevRelation {
                         from_id: id.clone(),
                         to_id,
                         kind: kind.into(),
@@ -503,12 +656,12 @@ impl RevisionGraph {
                     if let Some((_, external_kind, value)) =
                         relations::external_descriptor(kind, &site.name)
                     {
-                        self.externals.insert(format!("{external_kind}:{value}"));
+                        externals.insert(format!("{external_kind}:{value}"));
                     }
                 }
             }
             if let [(route, _)] = symbol.http.endpoints.as_slice() {
-                self.relations.push(RevRelation {
+                emit(RevRelation {
                     from_id: id.clone(),
                     to_id: format!("external:route:{route}"),
                     kind: "HANDLES_ROUTE".into(),
@@ -519,63 +672,114 @@ impl RevisionGraph {
                     call_name: String::new(),
                     call_receiver: String::new(),
                 });
-                self.externals.insert(format!("route:{route}"));
+                externals.insert(format!("route:{route}"));
             }
-            self.symbols.push(RevSymbol {
-                id,
-                path: path.to_owned(),
-                name: symbol.name.clone(),
-                qualified: symbol.qualified.clone(),
-                kind: symbol.kind.clone(),
-                start: symbol.start,
-                end: symbol.end,
-                signature: symbol.signature.clone(),
-                body_hash: symbol.body_hash.clone(),
-                is_test: symbol.is_test,
-                language: identity::language(path).into(),
-            });
         }
-        Ok(())
+    }
+
+    fn project_resolved_links(&mut self, mut links: ResolvedLinks, retain_parsed: bool) {
+        let mut timer = crate::IndexTimer::start();
+        // Reserve the raw upper bound once; growing a million-row Vec can
+        // otherwise briefly keep both the old and new allocations alive.
+        let raw_count = self
+            .parsed
+            .values()
+            .map(|unit| {
+                unit.imports.len()
+                    + unit
+                        .symbols
+                        .iter()
+                        .map(|symbol| {
+                            symbol.calls.len()
+                                + parse::relation_sites(symbol)
+                                    .iter()
+                                    .map(|(_, sites)| sites.len())
+                                    .sum::<usize>()
+                                + usize::from(symbol.http.endpoints.len() == 1)
+                        })
+                        .sum::<usize>()
+            })
+            .sum::<usize>();
+        self.relations
+            .reserve(raw_count + links.similar.len() + links.returns.len() + links.overrides.len());
+        // Keep canonical file/site order. Emit only surviving resolved edges,
+        // releasing the parser products file by file when the caller does not
+        // need them for historical diff reuse or auditing.
+        for (path, unit) in std::mem::take(&mut self.parsed) {
+            Self::raw_relations(&path, &unit, &mut self.externals, |mut relation| {
+                links.apply_relation(&mut relation);
+                if keep_relation(&relation) {
+                    self.relations.push(relation);
+                }
+            });
+            if retain_parsed {
+                self.parsed.insert(path, unit);
+            }
+        }
+        links.append_derived(self);
+        drop(links);
+        timer.lap("revision.links.project_resolved", self.relations.len());
     }
 
     /// Resolve CALLS with the same import / receiver / path linker used by the
     /// working-tree index.
     pub fn resolve_links(&mut self) -> Result<()> {
-        let mut db = Connection::open_in_memory()?;
-        memora_storage::apply_sql(&db, &transient_schema())?;
+        let mut db = self.scratch_connection()?;
         let tx = db.transaction()?;
         let links = self.resolve_links_in(&tx)?;
         tx.commit()?;
+        drop(db);
         self.apply_links(links);
         Ok(())
     }
 
     fn resolve_links_certified(
-        &mut self,
+        &self,
         db: Option<&Connection>,
         repo: &GitRepo,
         selected: &RevisionPaths,
-    ) -> Result<()> {
+    ) -> Result<ResolvedLinks> {
         if let Some(db) = db
             && let Some(links) = self.try_certify_existing(db, repo, selected)
         {
-            self.apply_links(links);
-            return Ok(());
+            return Ok(links);
         }
         // Legacy databases and invalidated certificates have no evidence that
         // every working-index relation matches the immutable graph. The
         // reference build supplies that evidence once without rebuilding or
         // modifying the working index's symbol/link/search rows.
-        let mut scratch = Connection::open_in_memory()?;
-        memora_storage::apply_sql(&scratch, &transient_schema())?;
+        let mut scratch = self.scratch_connection()?;
         let tx = scratch.transaction()?;
         let links = self.resolve_links_in(&tx)?;
         if let Some(db) = db {
             self.try_certify_links(db, repo, selected, &tx, &links);
         }
         tx.commit()?;
-        self.apply_links(links);
-        Ok(())
+        Ok(links)
+    }
+
+    fn scratch_connection(&self) -> Result<Connection> {
+        // A full repository can produce millions of call/relation rows.
+        // A private temporary SQLite database spills clean pages to disk;
+        // small graphs retain the cheap in-memory path.
+        let large = self.symbols.len() >= 20_000
+            || self.relations.len() >= 200_000
+            || self
+                .parsed
+                .values()
+                .flat_map(|unit| &unit.symbols)
+                .map(|symbol| symbol.calls.len())
+                .sum::<usize>()
+                >= 100_000;
+        let db = if large {
+            let db = Connection::open("")?;
+            db.execute_batch("PRAGMA cache_size=-32768; PRAGMA temp_store=FILE; PRAGMA cache_spill=ON; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;")?;
+            db
+        } else {
+            Connection::open_in_memory()?
+        };
+        memora_storage::apply_sql(&db, &transient_schema())?;
+        Ok(db)
     }
 
     fn try_certify_existing(
@@ -679,11 +883,11 @@ impl RevisionGraph {
     }
 
     fn try_reuse_links(
-        &mut self,
+        &self,
         db: &Connection,
         repo: &GitRepo,
         selected: &RevisionPaths,
-    ) -> bool {
+    ) -> Option<ResolvedLinks> {
         let mut clock = crate::IndexTimer::start();
         // The proof and the relation reads must see the same SQLite snapshot.
         // Collect the projection before changing the raw revision graph, so a
@@ -703,15 +907,13 @@ impl RevisionGraph {
         })();
         let Ok(Some(links)) = reused else {
             clock.lap("revision.links.reuse_miss", 0);
-            return false;
+            return None;
         };
         clock.lap(
             "revision.links.reuse_read",
             links.relations.len() + links.calls.len(),
         );
-        links.apply(self);
-        clock.lap("revision.links.reuse_apply", self.relations.len());
-        true
+        Some(links)
     }
 
     fn resolve_links_in(&self, db: &Connection) -> Result<ResolvedLinks> {
@@ -936,34 +1138,97 @@ fn same_link_inputs(scratch: &Connection, live: &Connection, project: &str) -> R
     Ok(true)
 }
 
+/// Link rows repeat stable IDs, relation kinds and site names many times.
+/// Keep one copy of each distinct string while this temporary projection is
+/// alive, and use compact keys for all lookup maps.
 #[derive(Default)]
-struct ResolvedLinks {
-    similar: Vec<RevRelation>,
-    returns: Vec<RevRelation>,
-    overrides: Vec<RevRelation>,
-    relations: HashMap<(String, String, usize, String, String), LinkTarget>,
-    calls: HashMap<(String, usize, String, String), Option<LinkTarget>>,
-    imports: HashMap<(String, usize), Option<String>>,
+struct LinkStrings {
+    ids: HashMap<Arc<str>, usize>,
+    values: Vec<Arc<str>>,
 }
 
-struct LinkTarget {
-    id: String,
-    resolution: Option<String>,
-    confidence: Option<f64>,
-}
+impl LinkStrings {
+    fn intern(&mut self, text: &str) -> usize {
+        if let Some(&id) = self.ids.get(text) {
+            return id;
+        }
+        let id = self.values.len();
+        let value: Arc<str> = Arc::from(text);
+        self.values.push(value.clone());
+        self.ids.insert(value, id);
+        id
+    }
 
-impl PartialEq for LinkTarget {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.resolution == other.resolution
-            && self.confidence.map(f64::to_bits) == other.confidence.map(f64::to_bits)
+    fn id(&self, text: &str) -> Option<usize> {
+        self.ids.get(text).copied()
+    }
+
+    fn text(&self, id: usize) -> &str {
+        &self.values[id]
+    }
+
+    fn relation_key(
+        &self,
+        from: &str,
+        kind: &str,
+        line: usize,
+        name: &str,
+        receiver: &str,
+    ) -> Option<RelationKey> {
+        Some((
+            self.id(from)?,
+            self.id(kind)?,
+            line,
+            self.id(name)?,
+            self.id(receiver)?,
+        ))
+    }
+
+    fn call_key(&self, from: &str, line: usize, name: &str, receiver: &str) -> Option<CallKey> {
+        Some((self.id(from)?, line, self.id(name)?, self.id(receiver)?))
+    }
+
+    fn import_key(&self, path: &str, line: usize) -> Option<ImportKey> {
+        Some((self.id(path)?, line))
     }
 }
 
+type RelationKey = (usize, usize, usize, usize, usize);
+type CallKey = (usize, usize, usize, usize);
+type ImportKey = (usize, usize);
+
+#[derive(Default)]
+struct ResolvedLinks {
+    strings: LinkStrings,
+    similar: Vec<RevRelation>,
+    returns: Vec<RevRelation>,
+    overrides: Vec<RevRelation>,
+    relations: HashMap<RelationKey, LinkTarget>,
+    calls: HashMap<CallKey, Option<LinkTarget>>,
+    imports: HashMap<ImportKey, Option<usize>>,
+}
+
+struct LinkTarget {
+    id: usize,
+    resolution: Option<usize>,
+    confidence: Option<f64>,
+}
+
 impl LinkTarget {
-    fn apply(&self, relation: &mut RevRelation) {
-        relation.to_id = self.id.clone();
-        relation.resolution = self.resolution.clone().unwrap_or_else(|| "resolved".into());
+    fn exact_eq(&self, other: &Self, strings: &LinkStrings, other_strings: &LinkStrings) -> bool {
+        strings.text(self.id) == other_strings.text(other.id)
+            && self.resolution.map(|id| strings.text(id))
+                == other.resolution.map(|id| other_strings.text(id))
+            && self.confidence.map(f64::to_bits) == other.confidence.map(f64::to_bits)
+    }
+
+    fn apply(&self, strings: &LinkStrings, relation: &mut RevRelation) {
+        relation.to_id = strings.text(self.id).to_owned();
+        relation.resolution = self
+            .resolution
+            .map(|id| strings.text(id))
+            .unwrap_or("resolved")
+            .to_owned();
         relation.confidence = self.confidence.unwrap_or(0.0);
         relation.provenance = provenance::from_resolution(
             Some(relation.resolution.as_str()),
@@ -998,63 +1263,68 @@ impl ResolvedLinks {
                 row.get_ref(9)?.as_str()? == project,
                 "cross-project relation"
             );
-            let from: String = row.get(0)?;
-            let kind: String = row.get(2)?;
+            let from = row.get_ref(0)?.as_str()?;
+            let kind = row.get_ref(2)?.as_str()?;
             let line = row.get::<_, i64>(3)? as usize;
-            let name: String = row.get(4)?;
-            let mut receiver: String = row.get(5)?;
-            let target = LinkTarget {
-                id: row.get(6)?,
-                resolution: row.get(7)?,
-                confidence: row.get(8)?,
-            };
-            if target.resolution.as_deref() == Some("return_flow") {
+            let name = row.get_ref(4)?.as_str()?;
+            let mut receiver = std::borrow::Cow::Borrowed(row.get_ref(5)?.as_str()?);
+            let target_id = row.get_ref(6)?.as_str()?;
+            let resolution = row.get_ref(7)?.as_str_or_null()?;
+            let confidence: Option<f64> = row.get(8)?;
+            if resolution == Some("return_flow") {
                 let id = canonical_ids
-                    .get(target.id.as_str())
+                    .get(target_id)
                     .ok_or_else(|| anyhow::anyhow!("unknown return-flow target"))?;
                 if let Some((_, col)) = receiver
                     .strip_prefix("return:")
                     .and_then(|site| site.split_once(':'))
                 {
-                    receiver = format!("return:{id}:{col}");
+                    receiver = format!("return:{id}:{col}").into();
                 } else if receiver.starts_with("await:") {
-                    receiver = format!("await:{id}");
+                    receiver = format!("await:{id}").into();
                 } else {
                     anyhow::bail!("unknown return-flow receiver");
                 }
             }
-            let derived = match (kind.as_str(), target.resolution.as_deref()) {
+            let derived = match (kind, resolution) {
                 ("SIMILAR_TO", _) => Some((&mut links.similar, "body_hash", 0.95, row.get(1)?)),
                 ("DATA_FLOWS", Some("return_flow")) => {
                     Some((&mut links.returns, "body_hash", 0.95, row.get(1)?))
                 }
-                ("OVERRIDES", _) => Some((&mut links.overrides, "derived", 0.85, name.clone())),
+                ("OVERRIDES", _) => Some((&mut links.overrides, "derived", 0.85, name.to_owned())),
                 _ => None,
             };
             if let Some((relations, default_resolution, default_confidence, call_name)) = derived {
-                let resolution = target
-                    .resolution
-                    .clone()
-                    .unwrap_or_else(|| default_resolution.into());
-                let confidence = target.confidence.unwrap_or(default_confidence);
+                let resolution = resolution.unwrap_or(default_resolution);
+                let confidence = confidence.unwrap_or(default_confidence);
                 relations.push(RevRelation {
-                    from_id: from.clone(),
-                    to_id: target.id.clone(),
-                    kind: kind.clone(),
+                    from_id: from.to_owned(),
+                    to_id: target_id.to_owned(),
+                    kind: kind.to_owned(),
                     line,
-                    provenance: provenance::from_resolution(Some(&resolution), Some(confidence)),
-                    resolution,
+                    provenance: provenance::from_resolution(Some(resolution), Some(confidence)),
+                    resolution: resolution.to_owned(),
                     confidence,
                     call_name,
-                    call_receiver: receiver.clone(),
+                    call_receiver: receiver.to_string(),
                 });
             }
-            // The original revision projection updates only raw parser sites.
-            // Generated relations other than the explicit derived families
-            // above must not create new sites in the immutable graph.
-            links
-                .relations
-                .insert((from, kind, line, name, receiver), target);
+            // Preserve every original key, including generated rows used by
+            // exact certificate comparison, without copying stable IDs per edge.
+            let strings = &mut links.strings;
+            let key = (
+                strings.intern(from),
+                strings.intern(kind),
+                line,
+                strings.intern(name),
+                strings.intern(&receiver),
+            );
+            let target = LinkTarget {
+                id: strings.intern(target_id),
+                resolution: resolution.map(|value| strings.intern(value)),
+                confidence,
+            };
+            links.relations.insert(key, target);
         }
 
         let mut stmt = db.prepare(
@@ -1068,17 +1338,21 @@ impl ResolvedLinks {
         )?;
         let mut rows = stmt.query([project])?;
         while let Some(row) = rows.next()? {
+            let strings = &mut links.strings;
             let key = (
-                row.get(0)?,
+                strings.intern(row.get_ref(0)?.as_str()?),
                 row.get::<_, i64>(1)? as usize,
-                row.get(2)?,
-                row.get(3)?,
+                strings.intern(row.get_ref(2)?.as_str()?),
+                strings.intern(row.get_ref(3)?.as_str()?),
             );
-            let target = if let Some(id) = row.get::<_, Option<String>>(4)? {
+            let target = if let Some(id) = row.get_ref(4)?.as_str_or_null()? {
                 anyhow::ensure!(row.get_ref(7)?.as_str()? == project, "cross-project call");
                 Some(LinkTarget {
-                    id,
-                    resolution: row.get(5)?,
+                    id: strings.intern(id),
+                    resolution: row
+                        .get_ref(5)?
+                        .as_str_or_null()?
+                        .map(|value| strings.intern(value)),
                     confidence: row.get(6)?,
                 })
             } else {
@@ -1097,13 +1371,18 @@ impl ResolvedLinks {
         )?;
         let mut rows = stmt.query([project])?;
         while let Some(row) = rows.next()? {
-            let target: Option<String> = row.get(2)?;
+            let target = row.get_ref(2)?.as_str_or_null()?;
             if target.is_some() {
                 anyhow::ensure!(row.get_ref(3)?.as_str()? == project, "cross-project import");
             }
+            let strings = &mut links.strings;
+            let key = (
+                strings.intern(row.get_ref(0)?.as_str()?),
+                row.get::<_, i64>(1)? as usize,
+            );
             links
                 .imports
-                .insert((row.get(0)?, row.get::<_, i64>(1)? as usize), target);
+                .insert(key, target.map(|value| strings.intern(value)));
         }
         // Generated rows may retain their original SQLite rowids through
         // incremental reconciliation. Make their order independent of those
@@ -1145,81 +1424,136 @@ impl ResolvedLinks {
         same_derived(&self.similar, &other.similar)
             && same_derived(&self.returns, &other.returns)
             && same_derived(&self.overrides, &other.overrides)
-            && self.relations == other.relations
-            && self.calls == other.calls
-            && self.imports == other.imports
+            && self.relations.len() == other.relations.len()
+            && self.calls.len() == other.calls.len()
+            && self.imports.len() == other.imports.len()
+            // Interned numbers are local to each read. Match by content;
+            // persistent row order and transient row order may differ.
+            && self.relations.iter().all(|(&(from, kind, line, name, receiver), target)| {
+                let strings = &self.strings;
+                other.strings.relation_key(strings.text(from), strings.text(kind), line, strings.text(name), strings.text(receiver))
+                    .and_then(|key| other.relations.get(&key))
+                    .is_some_and(|value| target.exact_eq(value, strings, &other.strings))
+            })
+            && self.calls.iter().all(|(&(from, line, name, receiver), target)| {
+                let strings = &self.strings;
+                other.strings.call_key(strings.text(from), line, strings.text(name), strings.text(receiver))
+                    .and_then(|key| other.calls.get(&key))
+                    .is_some_and(|value| match (target, value) {
+                        (Some(a), Some(b)) => a.exact_eq(b, strings, &other.strings),
+                        (None, None) => true,
+                        _ => false,
+                    })
+            })
+            && self.imports.iter().all(|(&(path, line), target)| {
+                other.strings.import_key(self.strings.text(path), line).and_then(|key| other.imports.get(&key))
+                    .is_some_and(|value| target.map(|id| self.strings.text(id)) == value.map(|id| other.strings.text(id)))
+            })
+    }
+
+    fn apply_relation(&self, relation: &mut RevRelation) {
+        match relation.kind.as_str() {
+            "USES_TYPE"
+            | "PARAM_TYPE"
+            | "RETURNS_TYPE"
+            | "IMPLEMENTS"
+            | "EXTENDS"
+            | "INHERITS"
+            | "READS_FIELD"
+            | "WRITES_FIELD"
+            | "ACCESSES"
+            | "CONSTRUCTS"
+            | "ASYNC_CALLS"
+            | "DATA_FLOWS"
+            | "RESOURCE_DEPENDS_ON"
+            | "TESTS" => {
+                if let Some(key) = self.strings.relation_key(
+                    &relation.from_id,
+                    &relation.kind,
+                    relation.line,
+                    &relation.call_name,
+                    &relation.call_receiver,
+                ) && let Some(target) = self.relations.get(&key)
+                {
+                    target.apply(&self.strings, relation);
+                }
+            }
+            "CALLS" => {
+                if let Some(key) = self.strings.call_key(
+                    &relation.from_id,
+                    relation.line,
+                    &relation.call_name,
+                    &relation.call_receiver,
+                ) && let Some(Some(target)) = self.calls.get(&key)
+                {
+                    target.apply(&self.strings, relation);
+                }
+            }
+            "IMPORTS" => {
+                let path = relation.from_id.trim_start_matches("file:");
+                if let Some(key) = self.strings.import_key(path, relation.line)
+                    && let Some(Some(target)) = self.imports.get(&key)
+                {
+                    relation.to_id = format!("file:{}", self.strings.text(*target));
+                    relation.resolution = "import_resolved".into();
+                    relation.confidence = 1.0;
+                    relation.provenance = Provenance::Extracted;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn append_derived(&mut self, graph: &mut RevisionGraph) {
+        for mut relation in std::mem::take(&mut self.similar)
+            .into_iter()
+            .chain(std::mem::take(&mut self.returns))
+        {
+            self.apply_relation(&mut relation);
+            if keep_relation(&relation) {
+                graph.relations.push(relation);
+            }
+        }
+        graph
+            .relations
+            .extend(self.overrides.drain(..).filter(keep_relation));
     }
 
     fn apply(mut self, graph: &mut RevisionGraph) {
-        graph.relations.append(&mut self.similar);
-        graph.relations.append(&mut self.returns);
         for relation in &mut graph.relations {
-            if !matches!(
-                relation.kind.as_str(),
-                "USES_TYPE"
-                    | "PARAM_TYPE"
-                    | "RETURNS_TYPE"
-                    | "IMPLEMENTS"
-                    | "EXTENDS"
-                    | "INHERITS"
-                    | "READS_FIELD"
-                    | "WRITES_FIELD"
-                    | "ACCESSES"
-                    | "CONSTRUCTS"
-                    | "ASYNC_CALLS"
-                    | "DATA_FLOWS"
-                    | "RESOURCE_DEPENDS_ON"
-                    | "TESTS"
-            ) {
-                continue;
-            }
-            if let Some(target) = self.relations.get(&(
-                relation.from_id.clone(),
-                relation.kind.clone(),
-                relation.line,
-                relation.call_name.clone(),
-                relation.call_receiver.clone(),
-            )) {
-                target.apply(relation);
-            }
+            self.apply_relation(relation);
         }
-        graph.relations.append(&mut self.overrides);
-        for relation in &mut graph.relations {
-            match relation.kind.as_str() {
-                "CALLS" => {
-                    if let Some(Some(target)) = self.calls.get(&(
-                        relation.from_id.clone(),
-                        relation.line,
-                        relation.call_name.clone(),
-                        relation.call_receiver.clone(),
-                    )) {
-                        target.apply(relation);
-                    }
-                }
-                "IMPORTS" => {
-                    let path = relation.from_id.trim_start_matches("file:");
-                    if let Some(Some(target)) = self.imports.get(&(path.to_owned(), relation.line))
-                    {
-                        relation.to_id = format!("file:{target}");
-                        relation.resolution = "import_resolved".into();
-                        relation.confidence = 1.0;
-                        relation.provenance = Provenance::Extracted;
-                    }
-                }
-                _ => {}
-            }
-        }
-        graph.relations.retain(|relation| {
-            !relation.to_id.starts_with("unresolved:")
-                || relation.kind != "CALLS" && relation.resolution != graph::CONSTRUCTOR_CANDIDATE
-        });
+        graph.relations.retain(keep_relation);
+        self.append_derived(graph);
     }
+}
+
+fn keep_relation(relation: &RevRelation) -> bool {
+    !relation.to_id.starts_with("unresolved:")
+        || relation.kind != "CALLS" && relation.resolution != graph::CONSTRUCTOR_CANDIDATE
 }
 
 #[cfg(test)]
 mod index_parse_tests {
     use super::*;
     use std::{fs, process::Command};
+
+    #[test]
+    fn parse_cache_evicts_by_bytes_without_invalidating_active_units() {
+        let mut cache = ParseCache::default();
+        let first = Arc::new(ParsedUnit::default());
+        let second = Arc::new(ParsedUnit::default());
+        let key = |name: &str| ("rs".to_owned(), name.to_owned());
+        cache.insert(key("first"), first.clone(), 40, 64);
+        cache.insert(key("second"), second.clone(), 40, 64);
+        assert!(!cache.entries.contains_key(&key("first")));
+        assert_eq!(cache.bytes, 40);
+        assert!(Arc::ptr_eq(&cache.entries[&key("second")].unit, &second));
+        assert_eq!(Arc::strong_count(&first), 1);
+        cache.insert(key("oversize"), first.clone(), 80, 64);
+        assert!(!cache.entries.contains_key(&key("oversize")));
+        assert_eq!(cache.bytes, 40);
+    }
 
     #[test]
     fn transient_schema_defaults_only_raw_relation_evidence() -> Result<()> {
@@ -1494,7 +1828,10 @@ mod index_parse_tests {
         let old_links = old_schema.resolve_links_in(&tx)?;
         tx.commit()?;
         old_schema.apply_links(old_links);
-        assert!(raw.try_reuse_links(&db, &repo, &selected));
+        let reused = raw
+            .try_reuse_links(&db, &repo, &selected)
+            .expect("certified links");
+        raw.apply_links(reused);
         let compare = |actual: &RevisionGraph| -> Result<()> {
             assert_eq!(actual.files, expected.files);
             assert_eq!(actual.externals, expected.externals);
@@ -1536,7 +1873,7 @@ mod index_parse_tests {
             &repo,
             ExtractMode::Graph,
         )?;
-        assert!(!dirty.try_reuse_links(&db, &repo, &selected));
+        assert!(dirty.try_reuse_links(&db, &repo, &selected).is_none());
         compare(&RevisionGraph::load_selected(
             &repo,
             &rev,
@@ -1799,7 +2136,13 @@ fn parse_many(
             // path can still use the in-process cache before SQLite.
             blob_hits += indexed.flush(&mut parsed, &mut misses);
         }
-        if let Some(hit) = parse_cache().lock().unwrap().entries.get(&key).cloned() {
+        if let Some(hit) = parse_cache()
+            .lock()
+            .unwrap()
+            .entries
+            .get(&key)
+            .map(|entry| entry.unit.clone())
+        {
             parsed.insert(path.clone(), hit);
             continue;
         }
@@ -1863,7 +2206,7 @@ fn parse_many(
         if let Some(db) = db {
             let tx = db.unchecked_transaction()?;
             for (_, key, unit) in &fresh {
-                revcache::store(&tx, &key.0, &key.1, &CachedParse::from(unit))?;
+                revcache::store(&tx, &key.0, &key.1, unit)?;
             }
             revcache::prune(&tx)?;
             tx.commit()?;
