@@ -286,6 +286,8 @@ pub struct RevisionGraph {
     pub files: BTreeMap<String, String>,
     pub symbols: Vec<RevSymbol>,
     pub relations: Vec<RevRelation>,
+    /// Parser call sites without a resolved target, retained for caller coverage.
+    pub(crate) unresolved_calls: Vec<RevRelation>,
     pub externals: BTreeSet<String>,
     pub manifests: Vec<(PathBuf, String)>,
     pub(crate) parsed: BTreeMap<String, Arc<ParsedUnit>>,
@@ -710,6 +712,8 @@ impl RevisionGraph {
                 links.apply_relation(&mut relation);
                 if keep_relation(&relation) {
                     self.relations.push(relation);
+                } else if relation.kind == "CALLS" {
+                    self.unresolved_calls.push(relation);
                 }
             });
             if retain_parsed {
@@ -1523,7 +1527,12 @@ impl ResolvedLinks {
         for relation in &mut graph.relations {
             self.apply_relation(relation);
         }
-        graph.relations.retain(keep_relation);
+        graph.unresolved_calls.extend(
+            graph
+                .relations
+                .extract_if(.., |relation| !keep_relation(relation))
+                .filter(|relation| relation.kind == "CALLS"),
+        );
         self.append_derived(graph);
     }
 }

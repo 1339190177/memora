@@ -70,13 +70,13 @@ CREATE TABLE IF NOT EXISTS code_revision_nav_file (
     entry INTEGER NOT NULL, path TEXT NOT NULL,
     PRIMARY KEY(entry, path)
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS code_revision_nav_call (
+CREATE TABLE IF NOT EXISTS code_revision_nav_site (
     entry INTEGER NOT NULL, ord INTEGER NOT NULL, name TEXT NOT NULL,
     receiver TEXT NOT NULL, unresolved INTEGER NOT NULL,
     PRIMARY KEY(entry, ord)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS code_revision_nav_unresolved_name
-    ON code_revision_nav_call(entry, name, ord) WHERE unresolved=1;";
+CREATE INDEX IF NOT EXISTS code_revision_nav_site_unresolved_name
+    ON code_revision_nav_site(entry, name, ord) WHERE unresolved=1;";
 
 pub(crate) enum Navigation<'a> {
     Graph(&'a RevisionGraph),
@@ -133,7 +133,7 @@ impl Navigation<'_> {
     pub(crate) fn unresolved_calls(&self, name: &str) -> Result<Vec<RevRelation>> {
         match self {
             Self::Graph(graph) => Ok(graph
-                .relations
+                .unresolved_calls
                 .iter()
                 .filter(|edge| {
                     edge.kind == "CALLS"
@@ -145,7 +145,7 @@ impl Navigation<'_> {
             Self::Indexed { db, entry } => {
                 let mut stmt = db.prepare_cached(
                     "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance,call.name,call.receiver,source.id
-                     FROM code_revision_nav_call AS call
+                     FROM code_revision_nav_site AS call
                      JOIN code_revision_nav_edge AS edge ON edge.entry=call.entry AND edge.ord=call.ord
                      JOIN code_revision_nav_node AS source ON source.entry=edge.entry AND source.node=edge.from_node
                      JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.to_node
@@ -226,15 +226,15 @@ impl Navigation<'_> {
                     "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance,coalesce(call.name,''),coalesce(call.receiver,'')
                      FROM code_revision_nav_edge AS edge INDEXED BY code_revision_nav_edge_out
                      JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.to_node
-                     LEFT JOIN code_revision_nav_call AS call ON call.entry=edge.entry AND call.ord=edge.ord
-                     WHERE edge.entry=?1 AND edge.from_node=?2 AND (?3='ALL' OR edge.kind=?3)
+                     LEFT JOIN code_revision_nav_site AS call ON call.entry=edge.entry AND call.ord=edge.ord
+                     WHERE edge.entry=?1 AND edge.from_node=?2 AND (?3='ALL' OR edge.kind=?3) AND coalesce(call.unresolved,0)=0
                      ORDER BY edge.ord"
                 } else {
                     "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance,coalesce(call.name,''),coalesce(call.receiver,'')
                      FROM code_revision_nav_edge AS edge INDEXED BY code_revision_nav_edge_in
                      JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.from_node
-                     LEFT JOIN code_revision_nav_call AS call ON call.entry=edge.entry AND call.ord=edge.ord
-                     WHERE edge.entry=?1 AND edge.to_node=?2 AND (?3='ALL' OR edge.kind=?3)
+                     LEFT JOIN code_revision_nav_site AS call ON call.entry=edge.entry AND call.ord=edge.ord
+                     WHERE edge.entry=?1 AND edge.to_node=?2 AND (?3='ALL' OR edge.kind=?3) AND coalesce(call.unresolved,0)=0
                      ORDER BY edge.ord"
                 };
                 let mut stmt = db.prepare_cached(sql)?;
@@ -319,6 +319,7 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
     let edges = graph
         .relations
         .iter()
+        .chain(&graph.unresolved_calls)
         .filter(|edge| crate::relations::RELATION_TYPES.contains(&edge.kind.as_str()));
     // Stable IDs can contain full paths and signatures. Store each endpoint
     // once so the adjacency indexes only carry integer keys.
@@ -341,7 +342,7 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
         .sum::<usize>();
     for edge in edges.clone() {
         size += 96 + edge.kind.len() + edge.resolution.len() + edge.provenance.as_str().len();
-        if edge.kind == "CALLS" {
+        if edge.kind == "CALLS" || !edge.call_name.is_empty() || !edge.call_receiver.is_empty() {
             size += 48 + edge.call_name.len() + edge.call_receiver.len();
         }
         for id in [&edge.from_id, &edge.to_id] {
@@ -430,7 +431,7 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
              (entry,ord,from_node,to_node,kind,line,resolution,confidence,provenance)
              VALUES(?,?,?,?,?,?,?,?,?)",
         )?;
-        let mut call = tx.prepare_cached("INSERT INTO code_revision_nav_call(entry,ord,name,receiver,unresolved) VALUES(?,?,?,?,?)")?;
+        let mut site = tx.prepare_cached("INSERT INTO code_revision_nav_site(entry,ord,name,receiver,unresolved) VALUES(?,?,?,?,?)")?;
         for (ord, edge) in edges.enumerate() {
             insert.execute(params![
                 entry,
@@ -443,13 +444,14 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
                 edge.confidence,
                 edge.provenance.as_str(),
             ])?;
-            if edge.kind == "CALLS" {
-                call.execute(params![
+            if edge.kind == "CALLS" || !edge.call_name.is_empty() || !edge.call_receiver.is_empty()
+            {
+                site.execute(params![
                     entry,
                     ord as i64,
                     edge.call_name,
                     edge.call_receiver,
-                    edge.to_id.starts_with("unresolved:")
+                    edge.kind == "CALLS" && edge.to_id.starts_with("unresolved:")
                 ])?;
             }
         }
@@ -479,7 +481,7 @@ fn evict(db: &Connection) -> Result<()> {
 }
 
 fn delete(db: &Connection, entry: i64) -> Result<()> {
-    db.execute("DELETE FROM code_revision_nav_call WHERE entry=?", [entry])?;
+    db.execute("DELETE FROM code_revision_nav_site WHERE entry=?", [entry])?;
     db.execute("DELETE FROM code_revision_nav_file WHERE entry=?", [entry])?;
     db.execute(
         "DELETE FROM code_revision_nav_inventory WHERE entry=?",

@@ -29,6 +29,7 @@ struct TreeFacts {
     files: BTreeMap<String, String>,
     symbols: Vec<RevSymbol>,
     relations: Vec<RevRelation>,
+    unresolved_calls: Vec<RevRelation>,
     externals: BTreeSet<String>,
     path_selection: PathSelectionSummary,
     unreadable_sources: Vec<String>,
@@ -43,6 +44,7 @@ struct PackedFacts<'a> {
     files: Cow<'a, BTreeMap<String, String>>,
     symbols: Cow<'a, [RevSymbol]>,
     relations: Vec<PackedRelation>,
+    resolved_count: usize,
     strings: Vec<Cow<'a, str>>,
     externals: Cow<'a, BTreeSet<String>>,
     path_selection: PathSelectionSummary,
@@ -81,10 +83,10 @@ impl RelationBudget {
 
 impl<'a> PackedFacts<'a> {
     fn pack(facts: &'a TreeFacts) -> Result<Self> {
-        let mut budget = RelationBudget::new(facts.relations.len())?;
+        let mut budget = RelationBudget::new(facts.relations.len() + facts.unresolved_calls.len())?;
         // Reject an over-budget logical graph before allocating the packed
         // edge vector and string table. Unpack enforces the identical bounds.
-        for relation in &facts.relations {
+        for relation in facts.relations.iter().chain(&facts.unresolved_calls) {
             for value in [
                 &relation.from_id,
                 &relation.to_id,
@@ -108,6 +110,7 @@ impl<'a> PackedFacts<'a> {
         let relations = facts
             .relations
             .iter()
+            .chain(&facts.unresolved_calls)
             .map(|relation| {
                 Ok(PackedRelation(
                     intern(&relation.from_id)?,
@@ -130,6 +133,7 @@ impl<'a> PackedFacts<'a> {
             files: Cow::Borrowed(&facts.files),
             symbols: Cow::Borrowed(&facts.symbols),
             relations,
+            resolved_count: facts.relations.len(),
             strings,
             externals: Cow::Borrowed(&facts.externals),
             path_selection: facts.path_selection,
@@ -147,7 +151,7 @@ impl<'a> PackedFacts<'a> {
             budget.debit(value.len())?;
             Ok(value.to_string())
         };
-        let relations = self
+        let mut relations = self
             .relations
             .into_iter()
             .map(
@@ -181,10 +185,16 @@ impl<'a> PackedFacts<'a> {
                 },
             )
             .collect::<Result<Vec<_>>>()?;
+        anyhow::ensure!(
+            self.resolved_count <= relations.len(),
+            "invalid resolved relation count"
+        );
+        let unresolved_calls = relations.split_off(self.resolved_count);
         Ok(TreeFacts {
             files: self.files.into_owned(),
             symbols: self.symbols.into_owned(),
             relations,
+            unresolved_calls,
             externals: self.externals.into_owned(),
             path_selection: self.path_selection,
             unreadable_sources: self.unreadable_sources.into_owned(),
@@ -200,6 +210,7 @@ impl TreeFacts {
             files: self.files,
             symbols: self.symbols,
             relations: self.relations,
+            unresolved_calls: self.unresolved_calls,
             externals: self.externals,
             path_selection: self.path_selection,
             unreadable_sources: self.unreadable_sources,
@@ -236,6 +247,7 @@ pub(crate) fn load(
         files: graph.files,
         symbols: graph.symbols,
         relations: graph.relations,
+        unresolved_calls: graph.unresolved_calls,
         externals: graph.externals,
         path_selection: graph.path_selection,
         unreadable_sources: graph.unreadable_sources,
@@ -525,6 +537,17 @@ mod tests {
                 language: "rust".into(),
             }],
             relations,
+            unresolved_calls: vec![RevRelation {
+                from_id: "lib.rs#甲".into(),
+                to_id: "unresolved:x:β".into(),
+                kind: "CALLS".into(),
+                line: 5,
+                resolution: "unresolved".into(),
+                confidence: 0.0,
+                provenance: Provenance::Ambiguous,
+                call_name: "β".into(),
+                call_receiver: "x".into(),
+            }],
             externals: BTreeSet::from(["external:β".into()]),
             path_selection: PathSelectionSummary {
                 selected_source_files: 2,

@@ -156,6 +156,20 @@ fn committed_architecture_reuses_topology_and_stabilizes_communities() -> Result
     );
     let coverage = index.callers_revision(&base, "target", Some("core/api.py"), 50)?;
     assert!(coverage.resolved_count >= 1);
+    assert!(coverage.unresolved_name_count >= 1);
+    assert!(
+        coverage
+            .possible
+            .iter()
+            .any(|site| site.caller.name == "possible")
+    );
+    let cold_db = Connection::open_in_memory()?;
+    let cold_index = CodeIndex::new(&cold_db, root.to_str().unwrap());
+    let cold_coverage = cold_index.callers_revision(&base, "target", Some("core/api.py"), 50)?;
+    assert_eq!(
+        serde_json::to_value(&coverage)?,
+        serde_json::to_value(&cold_coverage)?
+    );
     assert!(
         coverage
             .possible
@@ -224,5 +238,35 @@ fn committed_architecture_reuses_topology_and_stabilizes_communities() -> Result
     let repaired = index.architecture_revision(&base, options)?;
     assert_eq!(repaired.cache_status, "computed");
     assert_eq!(repaired.analysis, first.analysis);
+    Ok(())
+}
+
+#[test]
+fn cached_type_path_preserves_relation_site_evidence() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    git(&root, &["init", "-q"])?;
+    write(
+        &root,
+        "lib.rs",
+        "struct Model;\nfn consume(model: Model) {}\n",
+    )?;
+    let revision = commit(&root, "types")?;
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let query = || PathQuery {
+        from: "consume",
+        from_file: None,
+        to: "Model",
+        to_file: None,
+        relation: "PARAM_TYPE",
+        directed: true,
+        max_hops: 1,
+    };
+    let cold = index.path_revision(&revision, query())?;
+    assert_eq!(cold.status, "found");
+    assert_eq!(cold.edges[0].call_name, "Model");
+    let warm = index.path_revision(&revision, query())?;
+    assert_eq!(serde_json::to_value(&cold)?, serde_json::to_value(&warm)?);
     Ok(())
 }
