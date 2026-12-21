@@ -60,7 +60,7 @@ async function verified(pkg) {
 
 if (publish && !process.env.NODE_AUTH_TOKEN) throw new Error("NPM_TOKEN is missing")
 for (const pkg of packages) {
-  if (publish && await verified(pkg)) {
+  if (await verified(pkg)) {
     console.log("Already verified", pkg.name, version)
     continue
   }
