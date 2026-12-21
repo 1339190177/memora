@@ -91,25 +91,48 @@ impl Request {
             })
             .map(String::from)
             .collect();
-        // Small cross-language vocabulary for common operations. Require
-        // another independent signal before any match can change a ranking.
-        for (word, translation) in [
-            ("digest", "摘要"),
-            ("manifest", "清单"),
-            ("source", "源文件"),
-            ("version", "版本"),
-            ("revision", "修订"),
-            ("archive", "归档"),
-            ("backup", "备份"),
-            ("hash", "哈希"),
-            ("request", "请求"),
-            ("response", "响应"),
-            ("read", "读取"),
-            ("send", "发送"),
-            ("cancel", "取消"),
+        // Normalize common operation words across English and Chinese. The
+        // behavior index stores parser vocabulary, so one query term may map
+        // to several structural events. This is deliberately bounded and
+        // only affects the opt-in behavior reranker.
+        for (triggers, aliases) in [
+            (&["digest", "摘要"][..], &["digest", "summary", "hash"][..]),
+            (&["manifest", "清单"][..], &["manifest", "list"][..]),
+            (&["source", "源文件"][..], &["source", "read"][..]),
+            (&["version", "版本"][..], &["version", "revision"][..]),
+            (&["revision", "修订"][..], &["revision", "version"][..]),
+            (
+                &["archive", "归档"][..],
+                &["archive", "backup", "store"][..],
+            ),
+            (&["backup", "备份"][..], &["backup", "archive", "store"][..]),
+            (&["hash", "哈希"][..], &["hash", "digest"][..]),
+            (&["request", "请求"][..], &["request", "response"][..]),
+            (&["response", "响应"][..], &["response", "return"][..]),
+            (&["read", "读取"][..], &["read", "load", "get"][..]),
+            (&["decode", "解码"][..], &["decode", "parse"][..]),
+            (
+                &["validate", "validation", "校验", "验证", "检查"][..],
+                &["validate", "guard", "check", "reject"][..],
+            ),
+            (
+                &["throw", "raises", "异常", "抛出"][..],
+                &["throw", "error", "fail"][..],
+            ),
+            (
+                &["write", "写入"][..],
+                &["write", "save", "store", "persist"][..],
+            ),
+            (
+                &["persist", "持久化", "保存"][..],
+                &["persist", "save", "store", "write"][..],
+            ),
+            (&["send", "发送"][..], &["send", "dispatch", "emit"][..]),
+            (&["cancel", "取消"][..], &["cancel", "abort", "stop"][..]),
+            (&["wake", "唤醒"][..], &["wake", "notify", "schedule"][..]),
         ] {
-            if task.contains(translation) {
-                words.insert(word.to_owned());
+            if triggers.iter().any(|trigger| lower.contains(trigger)) {
+                words.extend(aliases.iter().map(|alias| (*alias).to_owned()));
             }
         }
         let identifiers = task
@@ -156,16 +179,23 @@ impl Request {
         let mut calls = HashSet::new();
         let mut matched_calls = 0;
         let mut written = false;
+        let mut identifier_evidence = 0;
+        let mut max_identifier_match = 0;
 
         for (line, _, kind, names) in events {
+            let name_words = names.split_whitespace().collect::<HashSet<_>>();
+            let matched_ids = self
+                .identifiers
+                .iter()
+                .filter(|id| name_words.iter().any(|name| name.eq_ignore_ascii_case(id)))
+                .count();
+            identifier_evidence += matched_ids;
+            max_identifier_match = max_identifier_match.max(matched_ids);
             // A list of variables in separate conditions is not a joint guard.
             if self.validation
                 && !self.identifiers.is_empty()
                 && matches!(kind, "guard" | "throw")
-                && self
-                    .identifiers
-                    .iter()
-                    .all(|id| names.split_whitespace().any(|n| n.eq_ignore_ascii_case(id)))
+                && matched_ids == self.identifiers.len()
             {
                 return 6;
             }
@@ -201,7 +231,15 @@ impl Request {
                 _ => {}
             }
         }
-        if !self.identifiers.is_empty() && self.validation {
+        // Keep identifier-bearing behavior evidence when one identifier is
+        // traced through a guard and its failure or effect. Multiple
+        // identifiers still need a joint guard to avoid mixing unrelated
+        // conditions.
+        if self.validation
+            && !self.identifiers.is_empty()
+            && (identifier_evidence == 0
+                || (self.identifiers.len() > 1 && max_identifier_match < self.identifiers.len()))
+        {
             return 0;
         }
         if self.validation && failure >= 2 {
@@ -373,6 +411,16 @@ mod tests {
         );
         assert_eq!(
             multiple.strength("1:1 guard userId tenantId\n2:1 throw Invalid\n"),
+            6
+        );
+        let single = Request::parse("Where is accountId validated and rejected?").unwrap();
+        assert_eq!(
+            single.strength("4:1 guard accountId\n5:1 throw InvalidAccount\n"),
+            6
+        );
+        let chinese = Request::parse("在哪里校验 accountId 并抛出异常？").unwrap();
+        assert_eq!(
+            chinese.strength("4:1 guard accountId\n5:1 throw InvalidAccount\n"),
             6
         );
         let write =
