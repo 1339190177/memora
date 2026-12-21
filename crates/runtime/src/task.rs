@@ -128,12 +128,18 @@ impl TaskContext {
             self.used_bytes = size;
         }
     }
+    fn remaining(&mut self) -> Result<Option<usize>> {
+        if self.measure()? > self.limit_bytes {
+            return Ok(None);
+        }
+        Ok(match self.limit_tokens {
+            Some(max) => max.checked_sub(token_count(&serde_json::to_string(self)?)),
+            None => Some(usize::MAX),
+        })
+    }
+
     fn fits(&mut self) -> Result<bool> {
-        Ok(self.measure()? <= self.limit_bytes
-            && match self.limit_tokens {
-                Some(max) => token_count(&serde_json::to_string(self)?) <= max,
-                None => true,
-            })
+        Ok(self.remaining()?.is_some())
     }
 
     // Charge whole records first. Lend all unused space to verified source
@@ -191,14 +197,16 @@ impl TaskContext {
         // A long first line can consume the entire budget. Skip only leading
         // lines that cannot fit individually, and issue exactly the measured slice.
         let mut start = 0;
-        while start < plan.lines().min(64) && !self.try_source(plan, start..start + 1, reserved)? {
+        while start < plan.lines().min(64)
+            && self.try_source(plan, start..start + 1, reserved)?.is_none()
+        {
             start += 1;
         }
         let mut low = start;
         let mut high = plan.lines();
         while low < high {
             let mid = (low + high).div_ceil(2);
-            if self.try_source(plan, start..mid, reserved)? {
+            if self.try_source(plan, start..mid, reserved)?.is_some() {
                 low = mid;
             } else {
                 high = mid - 1;
@@ -207,20 +215,15 @@ impl TaskContext {
         // Removing a bridging line may split a range and increase its cost.
         // Recheck both limits after snapping to a complete evidence block.
         let end = plan.complete_end(start..low);
-        let selection = if end < low && self.try_source(plan, start..end, reserved)? {
+        let selection = if end < low && self.try_source(plan, start..end, reserved)?.is_some() {
             start..end
         } else {
             start..low
         };
-        ensure!(
-            self.try_source(plan, selection.clone(), reserved)?,
-            "task context exceeds budget"
-        );
-        let tokens = if let Some(max) = self.limit_tokens {
-            Some(max.saturating_sub(token_count(&serde_json::to_string(self)?)))
-        } else {
-            None
-        };
+        let remaining = self
+            .try_source(plan, selection.clone(), reserved)?
+            .ok_or_else(|| anyhow::anyhow!("task context exceeds budget"))?;
+        let tokens = self.limit_tokens.map(|_| remaining);
         let packed = plan.pack_tail(
             selection.clone(),
             self.limit_bytes - self.used_bytes,
@@ -228,11 +231,12 @@ impl TaskContext {
         )?;
         let selection = if packed == selection {
             selection
-        } else if self.try_source(plan, packed.clone(), reserved)? {
+        } else if self.try_source(plan, packed.clone(), reserved)?.is_some() {
             packed
         } else {
             ensure!(
-                self.try_source(plan, selection.clone(), reserved)?,
+                self.try_source(plan, selection.clone(), reserved)?
+                    .is_some(),
                 "task context exceeds budget"
             );
             selection
@@ -256,7 +260,7 @@ impl TaskContext {
         plan: &TaskPlan,
         selection: Range<usize>,
         reserved: usize,
-    ) -> Result<bool> {
+    ) -> Result<Option<usize>> {
         // Measure in final wire order. BPE cost can change at JSON boundaries.
         if self.intent == "what" {
             self.evidence.rotate_right(reserved);
@@ -275,7 +279,10 @@ impl TaskContext {
         if self.intent == "what" {
             self.evidence.rotate_left(reserved);
         }
-        Ok(self.evidence.len() - reserved <= 256 && self.fits()?)
+        if self.evidence.len() - reserved > 256 {
+            return Ok(None);
+        }
+        self.remaining()
     }
 }
 

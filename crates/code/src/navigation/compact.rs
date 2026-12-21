@@ -10,6 +10,8 @@ mod focus;
 mod related;
 mod repair;
 mod rewrite;
+mod routes;
+mod slice;
 mod task;
 mod tests_and_code;
 pub use task::{TaskPlan, token_count};

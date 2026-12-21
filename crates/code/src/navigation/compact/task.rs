@@ -210,15 +210,18 @@ impl NavigationSession {
             semantic: result.as_ref().is_some_and(|r| r.semantic),
             offline: result.as_ref().is_some_and(|r| r.offline),
         };
-        let mut prompt = expanded;
+        let mut prompt = expanded.clone();
         if let Some(path) =
             history_path.filter(|p| allowed.contains(*p) && !memora_storage::sensitive(p))
         {
             prompt.push(' ');
             prompt.push_str(path);
         }
-        plan.collect(&index, &prompt, allowed, result.as_ref(), true)?;
+        let seeds = plan.collect(&index, &prompt, allowed, result.as_ref(), true)?;
         plan.focus(&prompt);
+        if result.as_ref().is_some_and(|r| !r.literal_only) {
+            plan.routes(&index, allowed, &seeds, &expanded)?;
+        }
         plan.blocks(&prompt);
         let mut boundaries = vec![];
         let order = plan.order_blocks(&mut boundaries);
@@ -237,5 +240,53 @@ impl NavigationSession {
             files,
             symbols,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packing_skips_expensive_blocks_without_changing_the_kept_page() -> Result<()> {
+        let file = File {
+            path: "main.rs".into(),
+            hash: "test".into(),
+            lines: vec![
+                "first".into(),
+                "tiny".into(),
+                "last".into(),
+                "x".repeat(256),
+            ],
+        };
+        let mut task = TaskPlan {
+            snapshot: None,
+            plan: Plan {
+                head: None,
+                id: String::new(),
+                project: ".".into(),
+                files: vec![file],
+                items: vec![],
+                limit: 1,
+                semantic: false,
+                offline: false,
+            },
+            files: vec![],
+            symbols: vec![],
+            order: vec![(0, 1), (0, 4), (0, 2), (0, 3)],
+            boundaries: vec![1, 2, 4],
+        };
+        let handle = task.page(0..1)?.entries[0].ranges[0].handle.clone();
+        assert_eq!(task.pack_tail(0..1, 8, None)?, 0..1);
+        assert_eq!(task.pack_tail(0..1, 32, Some(1))?, 0..1);
+        let kept = task.pack_tail(0..1, 32, Some(16))?;
+        assert_eq!(kept, 0..3);
+        assert_eq!(
+            task.page(kept)?.entries[0].ranges[0].text,
+            "first\ntiny\nlast"
+        );
+        assert_eq!(task.page(0..1)?.entries[0].ranges[0].handle, handle);
+        assert_eq!(task.order[3], (0, 4));
+        Ok(())
     }
 }
