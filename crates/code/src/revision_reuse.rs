@@ -36,6 +36,7 @@ fn version() -> [u8; 32] {
             include_str!("similarity/index.rs"),
             include_str!("revision.rs"),
             include_str!("revision/raw_audit.rs"),
+            include_str!("revision/batched.rs"),
             include_str!("revision_reuse.rs"),
             include_str!("schema.sql"),
             include_str!("tree.rs"),
