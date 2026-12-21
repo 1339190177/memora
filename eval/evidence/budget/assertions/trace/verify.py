@@ -19,6 +19,7 @@ def verify(cases, digest, manifest, count, engines):
         gold = {row["key"]: row for row in csv.DictReader(f, delimiter="\t")}
     assert len(gold) == count
     scores = {}
+    rounds = {}
     for line in (HERE / manifest).read_text(encoding="utf-8").splitlines():
         r = json.loads(line)
         key, cap, engine = r["key"], r["cap"], r["engine"]
@@ -32,6 +33,10 @@ def verify(cases, digest, manifest, count, engines):
             assert len(coords) == len(set(coords))
         assert (key, cap, engine) not in scores
         scores[key, cap, engine] = dict(score(gold[key], coords, False, r["answer"]), ms=r["ms"])
+        if cases == "kedro.tsv" and engine in ("module", "auggie"):
+            assert len(r["repeats"]) == 2
+            rounds[key, cap, engine] = [score(gold[key], coords, False, a)["ordered"]
+                                        for a in [r["answer"], *r["repeats"]]]
     assert set(scores) == {(k, c, e) for k in gold for c in (4096,8192) for e in engines}
     print(manifest, "cap engine complete correct ordered exact total unknown p50 p95")
     for cap in (4096,8192):
@@ -41,6 +46,10 @@ def verify(cases, digest, manifest, count, engines):
             print(cap, engine, *(sum(r[m] for r in rows) for m in
                   ("complete","correct","ordered","exact","total","unknown")),
                   round(statistics.median(ms)), round(ms[math.ceil(.95*count)-1]))
+            if rounds and engine in ("module", "auggie"):
+                groups = [rounds[k,cap,engine] for k in gold]
+                print("three runs", [sum(g) for g in zip(*groups)], "by question",
+                      {k: sum(g) for k,g in zip(gold,groups)})
             if engine in ("tracepy", "dispatch"):
                 for m in ("complete","ordered"):
                     print("miss", m, *(k for k,r in zip(gold,rows) if not r[m]))
@@ -51,3 +60,6 @@ verify("tasks.tsv", "1bb7b93b8bd1c6eb8720c8662ec3625cead063636ec2c2bcd056e645174
        "arrow.jsonl", 25, engines)
 verify("chartify.tsv", "09f0668164309a6b373e8ac6ef3199523f601f2c14111ecbfd8ec41c128c656d",
        "chartify.jsonl", 15, engines + ("dispatch",))
+
+verify("kedro.tsv", "4a371be2386ff84ad3c80d6c11ffff2cf1515a2b956dbdcf0af4d258658fda7a",
+       "kedro.jsonl", 6, ("d72", "auggie", "paired", "module"))

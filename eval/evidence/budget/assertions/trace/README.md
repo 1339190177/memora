@@ -1,5 +1,7 @@
 # 从 Python 断言追到生产方法
 
+[新增 Kedro 迁移与双语复测](kedro.md)保留首次成绩、调整中的回退和三轮严格作答。
+
 在 [PyTCTracer 函数级标注](https://github.com/jasonho2582001/comp0138-pytctracer/tree/9d8819156dca27c337aaba9572cb1a184f287887/experiment-data/ground-truths/function-level) 上派生 40 道英文题。每题给出完整测试名，要求返回第一条断言中被比较的标识符和被测方法名，依次引用断言行和生产方法的 def 行。**两组题均已参与调优**。这项实验衡量已知测试入口时的定位与引用能力，无法说明开放式代码问答或自动修复的整体胜负。
 
 ## 首查及单轮严格作答

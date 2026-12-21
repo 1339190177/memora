@@ -54,3 +54,28 @@ report("cases.tsv", "95f666ab59cedd1b196ced238247554efec06115dc4be73ba9f18fddb1e
        "current162.jsonl", ("current162",), 1, 24)
 report("holdout.tsv", "f6dd82e0a3f7baaafa5795e282aed4d658953f66e1b4a8a5773c16bfb0518c78",
        "tracepy-strict.jsonl", ("tracepy",), 3, 12)
+report("holdout.tsv", "f6dd82e0a3f7baaafa5795e282aed4d658953f66e1b4a8a5773c16bfb0518c78",
+       "d72-strict.jsonl", ("d72",), 3, 12)
+report("holdout.tsv", "f6dd82e0a3f7baaafa5795e282aed4d658953f66e1b4a8a5773c16bfb0518c78",
+       "paired-strict.jsonl", ("paired",), 3, 12)
+
+
+def coverage():
+    with (HERE / "cases.tsv").open(encoding="utf-8") as f:
+        widths = {t["id"] + lang: len(t["refs"].split()) for t in csv.DictReader(f, delimiter="\t")
+                  for lang in ("en", "zh")}
+    hits = {}
+    with (HERE / "coverage.tsv").open(encoding="utf-8") as f:
+        for r in csv.DictReader(f, delimiter="\t"):
+            engine, key, cap = r["engine"], r["key"], int(r["budget"])
+            assert 0 < int(r["tokens"]) <= cap and int(r["spans"]) > 0
+            assert len(r["hits"]) == widths[key] and set(r["hits"]) <= {"0", "1"}
+            assert (engine, key, cap) not in hits
+            hits[engine, key, cap] = r["hits"]
+    assert len(hits) == len(widths) * 4
+    for engine in ("d72", "module"):
+        for cap in (4096, 8192):
+            print("coverage", engine, cap, sum("0" not in hits[engine, k, cap] for k in widths))
+
+
+coverage()

@@ -1,5 +1,7 @@
 # Memora 与 Augment 的代码定位实测
 
+[Kedro 迁移和相似断言消歧](evidence/budget/assertions/trace/kedro.md)对比真实 Auggie MCP，记录三轮严格引用、双语回归和剩余失分。
+
 [PyTCTracer 测试到生产方法复测](evidence/budget/assertions/trace/README.md)覆盖 Arrow 和 Chartify 共 40 题，保留首次迁移成绩及后续调优结果。附真实 Auggie MCP、350 次单轮作答和旧双语题三轮回归。
 
 [跨语言严格引用复测](evidence/budget/assertions/multilang/holdout-README.md)覆盖 6 道双语新题。三轮严格通过共计 4K Memora 23/36、Auggie 29/36，8K 分别为 20/36 和 29/36。
