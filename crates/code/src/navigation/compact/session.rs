@@ -14,8 +14,12 @@ pub(in crate::navigation) struct Cursor {
 }
 
 impl NavigationSession {
-    pub(super) fn start(&mut self, plan: Plan, budget: Budget) -> Result<Compact> {
-        let mut order = plan.order();
+    pub(super) fn start(
+        &mut self,
+        plan: Plan,
+        budget: Budget,
+        mut order: Vec<(usize, usize)>,
+    ) -> Result<Compact> {
         order.truncate(4096);
         let mut cursor = Cursor {
             head: plan.head.clone(),

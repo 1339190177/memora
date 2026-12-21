@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, sync::LazyLock};
 mod assertion_paths;
 mod candidates;
 mod chains;
+mod continuity;
 mod flow;
 mod focus;
 mod task;
@@ -293,10 +294,13 @@ impl NavigationSession {
             offline: result.as_ref().is_some_and(|r| r.offline),
         };
         plan.collect(&index, &expanded, &allowed, result.as_ref(), o.supplement)?;
-        if test_query && result.as_ref().is_some_and(|r| !r.literal_only) {
+        let order = if test_query && result.as_ref().is_some_and(|r| !r.literal_only) {
             plan.focus(&expanded);
-        }
-        self.start(plan, budget)
+            plan.continuous_order(&index, &expanded.to_ascii_lowercase())?
+        } else {
+            plan.order()
+        };
+        self.start(plan, budget, order)
     }
 }
 
