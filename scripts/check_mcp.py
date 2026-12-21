@@ -224,6 +224,22 @@ def run(binary, root, server=None):
                     assert item["snippet"].splitlines() == lines[item["start"]-1:item["end"]]
                 return data
 
+            # A long symbol should expose exactly the holes around the returned
+            # lines, including the gap following a separately shown opening.
+            data = context("applyLedgerStep")
+            item = next(t for t in data["targets"] if t["path"] == "src/ledger.js")
+            assert data["truncated"] and item.get("omitted_ranges"), data
+            page = call("code.search", query="applyLedgerStep", full=True)
+            hits = json.loads(page["content"][0]["text"])["hits"]
+            hit = next(t for t in hits if t["path"] == "src/ledger.js")
+            for block in (item, hit):
+                start = block.get("snippet_start", block["start"])
+                end = block.get("snippet_end", block["end"])
+                shown = set(range(start, end + 1))
+                shown.update(range(1, 1 + len(block.get("opening_lines", []))))
+                gaps = {n for a, b in block["omitted_ranges"] for n in range(a, b + 1)}
+                assert gaps == set(range(1, len(ledger.splitlines()) + 1)) - shown, block
+
             data = context("normalizeHeaders")
             assert any(x["path"] == "src/header.js" and x["start"] == 1 and x["end"] == 27
                        for x in data["targets"]), data
@@ -237,12 +253,16 @@ def run(binary, root, server=None):
             assert {d["name"] for d in data["related_definitions"]} == (
                 {"computeInvoice", "checkInvoice"} - {data["targets"][0]["name"]}), data
 
+        ledger = ("function applyLedgerStep(value) {\n" +
+                  "".join(f"  value = value + {i}; // adjust balance\n" for i in range(170)) +
+                  "  return value;\n}\n")
+        (fixture / "src/ledger.js").write_text(ledger)
         (fixture / "src/other.test.js").write_text(
             "function unrelatedInvoice() { return true; }\n")
         (fixture / "src/invoice.js").write_text(
             "    function computeInvoice(v) { return v + 1; }\n" + "\n" * 45 +
             "    function checkInvoice(v) { return v > 0; }\n")
-        subprocess.run(["git", "add", "src/invoice.js", "src/other.test.js"], cwd=fixture, check=True)
+        subprocess.run(["git", "add", "src/invoice.js", "src/other.test.js", "src/ledger.js"], cwd=fixture, check=True)
         subprocess.run([*args, "code-index"], check=True, stdout=subprocess.DEVNULL)
         configured(["--code-only"], code_only, args)
 

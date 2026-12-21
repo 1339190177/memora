@@ -207,7 +207,7 @@ codex plugin add memora@memora-local
 "$MEMORA_AGENT" --mode ask -p "如果这个接口改成返回空列表，哪些调用方会受影响？哪些断言能发现变化？"
 ```
 
-安装命令会在 Git 根目录创建 `.cursor/rules/memora-graph.mdc`，保留内容不同的已有文件。这条规则在本项目的 Cursor 会话中持续生效，要求跳过简单定位和无关任务。删除该文件即可停用项目规则。单次调查可以跳过安装，在问题里明确指定 memora-graph Skill 和 MCP。
+安装命令会在 Git 根目录写入 `.cursor/rules/memora-graph.mdc`，并把 Skill 和指南快照放在 `.cursor/memora/skills/memora-graph/`，供后续会话按固定路径读取。遇到内容冲突时会停止安装。升级时先检查并移走旧规则和快照，再运行安装命令。删除规则即可停用自动选择，快照可以按需删除。单次调查可以跳过安装，在问题里明确指定 memora-graph Skill 和 MCP。
 
 插件以服务启动目录作为项目根。若客户端从其他目录启动服务，请单独配置绝对路径 `--project`。
 

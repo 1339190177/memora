@@ -19,17 +19,22 @@ def table(path, key):
     return result
 
 
-def summarize(trials, grades):
+def summarize(trials, grades, *, previous=False):
     suites = {}
     expected = set()
+    prompted = set()
     criteria = {r["id"] for r in rows("criteria.tsv")}
     for case in questions():
         name = case["id"]
         suite, label = name.split("-", 1)
+        if previous and suite == "fresh":
+            continue
+        if not case["mode"]:
+            prompted.add(suite)
         control = case["mode"] in ("skip", "simple")
-        if case["mode"] and not control and label not in criteria:
+        if suite == "modes" and not control and label not in criteria:
             raise ValueError(f"No rubric for {name}")
-        width = 1 if control else 2 if case["mode"] else 3
+        width = 1 if control else 2 if suite == "modes" else 3
         expected.add(name)
         record = grades[name]
         group = "controls" if control else suite
@@ -55,12 +60,7 @@ def summarize(trials, grades):
     suites["all_questions"] = [
         p for group, cases in suites.items() if group != "controls" for p in cases
     ]
-    suites["prompted"] = [
-        p
-        for group, cases in suites.items()
-        if group not in ("controls", "modes", "all_questions")
-        for p in cases
-    ]
+    suites["prompted"] = [p for group, cases in suites.items() if group in prompted for p in cases]
     for group, cases in suites.items():
         completed = [(width, pair) for width, pair in cases if pair and all(pair)]
         for i, arm in enumerate("mg"):
@@ -97,6 +97,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
     parser.add_argument("grades", type=Path)
+    parser.add_argument(
+        "--previous", action="store_true", help="Regrade the 0.4.0 suites without fresh.tsv"
+    )
     args = parser.parse_args()
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     out.writerow(
@@ -124,7 +127,11 @@ def main():
             "discarded_pairs",
         ]
     )
-    out.writerows(summarize(table(args.results, "case-arm"), table(args.grades, "case")))
+    out.writerows(
+        summarize(
+            table(args.results, "case-arm"), table(args.grades, "case"), previous=args.previous
+        )
+    )
 
 
 if __name__ == "__main__":

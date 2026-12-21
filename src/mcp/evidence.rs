@@ -101,6 +101,10 @@ impl PreviousSearch {
                 }
                 shown.extend(keys().take(2048usize.saturating_sub(shown.len())));
             }
+            let omitted_ranges = hit.omitted_ranges();
+            if !omitted_ranges.is_empty() {
+                page["hits"][i]["omitted_ranges"] = json!(omitted_ranges);
+            }
             // Cite individual statements in a covered short function without
             // altering snippet text or making the client count from an annotation.
             if i < 3

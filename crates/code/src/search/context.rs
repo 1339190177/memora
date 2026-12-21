@@ -29,6 +29,39 @@ pub struct ContextExcerpt {
     pub start: usize,
     pub end: usize,
     pub snippet: String,
+    /// Gaps within this symbol, not a claim about other excerpts or files.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub omitted_ranges: Vec<[usize; 2]>,
+}
+
+/// One-based inclusive lines of the enclosing symbol absent from this excerpt.
+/// A contiguous opening and a later match can leave a gap on either side.
+fn gaps(start: usize, end: usize, opening: usize, first: usize, last: usize) -> Vec<[usize; 2]> {
+    let mut gaps = Vec::new();
+    if start == 0 || start > end || first == 0 || first > last || last < start || first > end {
+        return gaps;
+    }
+    let next = start.saturating_add(opening);
+    if next < first {
+        gaps.push([next, first - 1]);
+    }
+    if last < end && next <= end {
+        gaps.push([next.max(last + 1), end]);
+    }
+    gaps
+}
+
+impl super::Hit {
+    /// Ranges to inspect locally before reasoning across an excerpt boundary.
+    pub fn omitted_ranges(&self) -> Vec<[usize; 2]> {
+        gaps(
+            self.location.start,
+            self.location.end,
+            self.opening_lines.len(),
+            self.snippet_start,
+            self.snippet_end,
+        )
+    }
 }
 
 impl CodeIndex<'_> {
@@ -117,6 +150,7 @@ impl CodeIndex<'_> {
                 start: hit.snippet_start,
                 end: hit.snippet_end,
                 snippet: hit.snippet,
+                omitted_ranges: Vec::new(),
             };
             let limit = MAX_EXCERPT_BYTES.min(remaining);
             let lines: Vec<_> = source.as_deref().unwrap_or_default().lines().collect();
@@ -149,6 +183,10 @@ impl CodeIndex<'_> {
                         continue;
                     }
                     item.snippet = lines[item.start - 1..item.end].join("\n");
+                }
+                if loc.end <= lines.len() {
+                    item.omitted_ranges = gaps(loc.start, loc.end, 0, item.start, item.end);
+                    out.truncated |= !item.omitted_ranges.is_empty();
                 }
             }
             if item.snippet.len() > limit || sensitive(&item.snippet) {
@@ -204,9 +242,27 @@ impl CodeIndex<'_> {
                     start,
                     end,
                     snippet,
+                    omitted_ranges: gaps(start, last, 0, start, end),
                 });
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gaps;
+
+    #[test]
+    fn complements_only_lines_inside_the_symbol() {
+        assert_eq!(gaps(5, 30, 3, 14, 18), [[8, 13], [19, 30]]);
+        assert_eq!(gaps(5, 30, 0, 6, 29), [[5, 5], [30, 30]]);
+        assert_eq!(gaps(5, 30, 0, 2, 12), [[13, 30]]);
+        assert_eq!(gaps(5, 30, 0, 18, 34), [[5, 17]]);
+        assert!(gaps(5, 30, 3, 8, 30).is_empty());
+        assert!(gaps(5, 30, 0, 1, 31).is_empty());
+        assert!(gaps(5, 30, 0, 50, 52).is_empty());
+        assert!(gaps(0, 20, 0, 5, 11).is_empty());
     }
 }

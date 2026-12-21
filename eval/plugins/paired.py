@@ -13,14 +13,14 @@ from run import HERE, MODEL, PROJECTS, execute, rows
 
 
 def questions():
-    for suite in ("holdout", "cases", "blind", "complex", "modes"):
+    for suite in ("fresh", "modes", "holdout", "cases", "blind", "complex"):
         for row in rows(suite + ".tsv"):
             # Keep criteria outside the model's working tree and the command.
             yield {
                 "id": suite + "-" + row["id"],
                 "project": row.get("project", "memora"),
                 "question": row["question"],
-                "mode": row.get("mode"),
+                "mode": "autonomous" if suite == "fresh" else row.get("mode"),
             }
 
 

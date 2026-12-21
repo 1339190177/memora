@@ -63,13 +63,13 @@ pub(super) fn configure(tool: &mut Tool, compact: bool, delegated: bool) {
 fn code_only_usage(name: &str) -> Option<&'static str> {
     match name {
         "code.context" => Some(
-            r#"Start here for behavior and tests. Send only {"query":"short search terms"}. The checkout is already bound."#,
+            r#"Start here for behavior and tests. Send only {"query":"short search terms"}. The checkout is already bound. Read relevant omitted_ranges locally before inferring control flow."#,
         ),
         "code.search" => Some(
-            r#"Find more matches with {"query":"search terms"}. Optional limit (integer) and full (boolean)."#,
+            r#"Find more matches with {"query":"search terms"}. Optional limit (integer) and full (boolean). omitted_ranges lists inclusive lines missing from this excerpt."#,
         ),
         "code.def" => Some(
-            r#"Look up one exact identifier with {"symbol":"identifier"}. For a phrase use code.context with {"query":"search terms"}."#,
+            r#"Look up one exact identifier with {"symbol":"identifier"}. Working-tree snippets are previews. Only code.def accepts revision and file. For a phrase use code.context with {"query":"search terms"}."#,
         ),
         _ => None,
     }
