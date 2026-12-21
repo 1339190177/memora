@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub const MAX_CHARS: usize = 1600;
 const OVERLAP_CHARS: usize = 160;
 const MAX_BYTES: usize = 3072;
+const MAX_HEADER_BYTES: usize = 200;
 
 /// UTF-8 byte offsets into the original memory content (end is exclusive).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -69,7 +70,7 @@ pub fn split(content: &str) -> Vec<Passage> {
 /// it with later passages, without inventing metadata or copying an entire prefix.
 pub fn header(content: &str) -> Option<Passage> {
     let end = content.find('\n')?;
-    (end > 0 && end <= 200).then_some(Passage { start: 0, end })
+    (end > 0 && end <= MAX_HEADER_BYTES).then_some(Passage { start: 0, end })
 }
 
 pub fn render(content: &str, passages: &[Passage]) -> Option<String> {

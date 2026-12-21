@@ -48,7 +48,7 @@ impl Role {
             ),
             Self::Rerank => (
                 "rerank",
-                18886,
+                memora_model::RERANK_PORT,
                 &[
                     "--reranking",
                     "-c",

@@ -73,6 +73,10 @@ pub(crate) const MIN_SIMILARITY: f32 = 0.44;
 // Protect both semantic routes before the bounded cross-encoder pass.
 const SUMMARY_FLOOR: f32 = 0.40;
 const PER_ROUTE: usize = 4;
+// Preserve the established leading order before promoting protected semantic candidates.
+// This is a first-stage ordering boundary, independent of the returned memory count.
+#[cfg(feature = "local-model")]
+const PRESERVED_LEADERS: usize = 3;
 pub struct Neighbors {
     pub ids: Vec<i64>,
     protected: BTreeSet<i64>,
@@ -338,7 +342,7 @@ pub(crate) fn blend(
     hits.sort_by_key(|(score, m)| std::cmp::Reverse((*score, m.memory.id)));
     // Preserve offline fallback order. Promote each semantic hit only once.
     #[cfg(feature = "local-model")]
-    if let Some(tail) = hits.get_mut(3..)
+    if let Some(tail) = hits.get_mut(PRESERVED_LEADERS..)
         && !top.protected.is_empty()
     {
         tail.sort_by_key(|(_, m)| !top.protected.contains(&m.memory.id));

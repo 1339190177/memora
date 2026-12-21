@@ -9,6 +9,9 @@ use std::collections::HashMap;
 
 pub(crate) type Selections = HashMap<i64, Vec<Passage>>;
 
+const MAX_PASSAGES_PER_RECORD: usize = 2;
+const MIN_FITTED_BYTES: usize = 128;
+
 pub(crate) fn rank(memory: &Memory, query: &str, dense: &[Passage]) -> Vec<Passage> {
     let passages = passage::split(&memory.content);
     if passages.len() <= 1 {
@@ -41,7 +44,7 @@ pub(crate) fn rank(memory: &Memory, query: &str, dense: &[Passage]) -> Vec<Passa
     ranked.sort_by(|(a, x), (b, y)| y.total_cmp(x).then(a.start.cmp(&b.start)));
     let mut result = Vec::new();
     for (span, score) in ranked {
-        if !result.is_empty() && (score == 0. || result.len() == 2) {
+        if !result.is_empty() && (score == 0. || result.len() == MAX_PASSAGES_PER_RECORD) {
             break;
         }
         // Near-duplicate windows should not consume a second evidence slot.
@@ -78,7 +81,7 @@ pub(crate) fn fit(content: &str, span: Passage, query: &str, budget: usize) -> O
     if text.len() <= budget {
         return Some(span);
     }
-    if budget < 128 {
+    if budget < MIN_FITTED_BYTES {
         return None;
     }
     let keys = terms(query);

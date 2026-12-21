@@ -1,43 +1,15 @@
 //! BGE cross-encoder logits from the offline llama.cpp server.
 use crate::passages::Selections;
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use memora_memory::{Memory, domain::sensitive, passage};
-use serde::Deserialize;
+use memora_model::{LlamaRerank, RERANK_PORT, Rerank as ModelRerank};
 use std::collections::HashMap;
 
-pub const MODEL: &str = "bge-reranker-v2-m3";
+pub use memora_model::RERANK_MODEL as MODEL;
+/// Bound the number of documents sent to the cross-encoder, independently of the output budget.
 pub const POOL: usize = 16;
-#[derive(Deserialize)]
-struct Response {
-    model: String,
-    results: Vec<Row>,
-}
-#[derive(Deserialize)]
-struct Row {
-    index: usize,
-    relevance_score: f32,
-}
+const RRF_K: f32 = 60.;
 
-impl Response {
-    fn ordered(self, n: usize) -> Result<Vec<f32>> {
-        ensure!(
-            self.model == MODEL && self.results.len() == n,
-            "invalid rerank response"
-        );
-        let mut rows = self.results;
-        rows.sort_by_key(|r| r.index);
-        rows.into_iter()
-            .enumerate()
-            .map(|(i, r)| {
-                ensure!(
-                    i == r.index && r.relevance_score.is_finite(),
-                    "invalid rerank score"
-                );
-                Ok(r.relevance_score)
-            })
-            .collect()
-    }
-}
 fn infer(
     db: &rusqlite::Connection,
     task: &str,
@@ -76,9 +48,9 @@ fn infer(
             }
         }
     }
-    let agent = memora_memory::embedding::client(3);
+    let ranker = LlamaRerank::new(memora_memory::embedding::client(3), RERANK_PORT);
     let query = task.chars().take(256).collect::<String>();
-    let mut scores = score(&agent, &query, &documents)?;
+    let mut scores = ranker.rerank(&query, &documents)?;
     if task
         .split_whitespace()
         .filter(|word| word.bytes().any(|b| b.is_ascii_alphabetic()))
@@ -87,7 +59,7 @@ fn infer(
     {
         let (indices, translated) = english_documents(db, hits)?;
         if !translated.is_empty()
-            && let Ok(extra) = score(&agent, &query, &translated)
+            && let Ok(extra) = ranker.rerank(&query, &translated)
         {
             for (i, english) in indices.into_iter().zip(extra) {
                 scores[i] = scores[i].max(english);
@@ -117,22 +89,6 @@ fn english_documents(
     Ok((indices, translated))
 }
 
-fn score(
-    agent: &memora_memory::embedding::Client,
-    query: &str,
-    documents: &[String],
-) -> Result<Vec<f32>> {
-    let mut scores = Vec::with_capacity(documents.len());
-    for batch in documents.chunks(8) {
-        let response: Response = agent.post_json(
-            "http://127.0.0.1:18886/v1/rerank",
-            serde_json::json!({"model":MODEL,"query":query,"documents":batch}),
-        )?;
-        scores.extend(response.ordered(batch.len())?);
-    }
-    Ok(scores)
-}
-
 // Cross-encoder logits are not calibrated probabilities. Fuse the two rank
 // orders, retaining eligible first-stage evidence for the context budget.
 fn fused_order(scores: &[f32]) -> Vec<usize> {
@@ -142,7 +98,7 @@ fn fused_order(scores: &[f32]) -> Vec<usize> {
     for (i, &index) in rank.iter().enumerate() {
         positions[index] = i;
     }
-    let rrf = |index: usize| 1. / (60. + index as f32) + 1. / (60. + positions[index] as f32);
+    let rrf = |index: usize| 1. / (RRF_K + index as f32) + 1. / (RRF_K + positions[index] as f32);
     rank.sort_by(|&a, &b| {
         rrf(b)
             .total_cmp(&rrf(a))
@@ -250,21 +206,5 @@ mod tests {
         assert_eq!(order[0], 1);
         assert_eq!(fused_order(&[0., 0., 0.]), [0, 1, 2]);
         assert!(fused_order(&[]).is_empty());
-    }
-    #[test]
-    fn response_must_cover_each_candidate_once() {
-        for (ids, expected) in [([1, 0], true), ([0, 0], false), ([0, 2], false)] {
-            let response = Response {
-                model: MODEL.into(),
-                results: ids
-                    .into_iter()
-                    .map(|index| Row {
-                        index,
-                        relevance_score: index as f32,
-                    })
-                    .collect(),
-            };
-            assert_eq!(response.ordered(2).ok(), expected.then_some(vec![0., 1.]));
-        }
     }
 }

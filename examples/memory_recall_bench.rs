@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use memora_context::ContextRequest;
 use memora_memory::{Kind, MemoryStore, Proposal, Review, State};
 use serde::Deserialize;
@@ -28,13 +28,22 @@ struct Group {
     questions: Vec<Question>,
 }
 
+// Frozen evaluation controls. Keep these identical across benchmark arms.
+const EVALUATION_TIME: i64 = 2_000_000_000;
+const RECALL_LIMIT: usize = 10;
+const RECALL_BUDGET: usize = 2_000_000;
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let input = args.next().unwrap();
+    let input = args.next().context("expected a frozen JSONL input path")?;
     let mode = args.next().unwrap_or_else(|| "lexical".into());
     let dataset = args.next().unwrap_or_default();
+    ensure!(
+        matches!(mode.as_str(), "lexical" | "hybrid"),
+        "expected lexical or hybrid mode"
+    );
     let project = std::env::current_dir()?;
-    let now = 2_000_000_000;
+    let now = EVALUATION_TIME;
     for line in BufReader::new(File::open(input)?).lines() {
         let group: Group = serde_json::from_str(&line?)?;
         if !dataset.is_empty() && group.dataset != dataset {
@@ -75,7 +84,11 @@ fn main() -> Result<()> {
         );
         if mode == "hybrid" {
             let mut settings = memora_memory::models::Settings::default();
-            settings.embedding = 19385;
+            if let Ok(port) = std::env::var("MEMORA_BENCH_EMBEDDING_PORT") {
+                settings.embedding = port
+                    .parse()
+                    .context("invalid MEMORA_BENCH_EMBEDDING_PORT")?;
+            }
             settings.save(store.connection())?;
             let t = Instant::now();
             let coverage = store.embed(false, now, |done, total| {
@@ -94,20 +107,20 @@ fn main() -> Result<()> {
         for q in group.questions {
             let request = ContextRequest {
                 task: q.question.clone(),
-                limit: Some(10),
-                budget: 2_000_000,
+                limit: Some(RECALL_LIMIT),
+                budget: RECALL_BUDGET,
                 ..Default::default()
             };
             let t = Instant::now();
             let trace = engine.inspect(&request, now)?;
             let recall_ms = t.elapsed().as_secs_f64() * 1000.;
             let t = Instant::now();
-            let bm25 = store.search(Some(&q.question), Some(State::Active), 10, now)?;
+            let bm25 = store.search(Some(&q.question), Some(State::Active), RECALL_LIMIT, now)?;
             let bm25_ms = t.elapsed().as_secs_f64() * 1000.;
             let mapped = |values: &[i64]| values.iter().map(|id| &ids[id]).collect::<Vec<_>>();
             println!(
                 "{}",
-                json!({"dataset":group.dataset,"group":group.group,"id":q.id,"mode":trace.mode,"recall":mapped(&trace.context.selected),"recall_text":trace.context.text,"candidates10":mapped(&trace.candidates.iter().take(10).map(|c| c.id).collect::<Vec<_>>()),"recall_ms":recall_ms,"bm25":mapped(&bm25.iter().map(|m|m.id).collect::<Vec<_>>()),"bm25_ms":bm25_ms,"returned":trace.context.selected.len(),"documents":group.documents.len(),"skipped":skipped})
+                json!({"dataset":group.dataset,"group":group.group,"id":q.id,"mode":trace.mode,"recall":mapped(&trace.context.selected),"recall_text":trace.context.text,"candidates10":mapped(&trace.candidates.iter().take(RECALL_LIMIT).map(|c| c.id).collect::<Vec<_>>()),"recall_ms":recall_ms,"bm25":mapped(&bm25.iter().map(|m|m.id).collect::<Vec<_>>()),"bm25_ms":bm25_ms,"returned":trace.context.selected.len(),"documents":group.documents.len(),"skipped":skipped})
             );
         }
     }

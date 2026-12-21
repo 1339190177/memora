@@ -11,7 +11,8 @@ python3 eval/memory-recall/prepare.py --locomo /path/to/locomo10.json \
   --longmemeval /path/to/longmemeval_s_cleaned.json --output /tmp/recall-eval
 cargo build --release --locked --no-default-features --features local-model --example memory_recall_bench
 # Start the same local Qwen3-Embedding-0.6B-Q8_0 on 19385 and BGE-reranker-v2-m3 on 18886.
-target/release/examples/memory_recall_bench /tmp/recall-eval/candidate-all.jsonl hybrid > /tmp/recall-eval/candidate.jsonl
+MEMORA_BENCH_EMBEDDING_PORT=19385 target/release/examples/memory_recall_bench \
+  /tmp/recall-eval/candidate-all.jsonl hybrid > /tmp/recall-eval/candidate.jsonl
 ```
 
 The benchmark requests 10 parent records with a generous byte budget to measure Recall@10. The production MCP default remains 4,096 UTF-8 bytes. Each record is retained as an approved parent, and returned partial content includes UTF-8 source ranges. Use `qa.py answer` with retrieval JSONL input and `qa.py judge` with answer JSONL input, passing the same `--cases regression.jsonl blind.jsonl`, public `--longmemeval` file and local reader URL for both arms. `score.py` independently checks question ID coverage and joins paired outcomes. It reports parent evidence recall, local QA accuracy, exact match, token F1, response size and retrieval latency. This local QA judge is a proxy and has no independent validation.

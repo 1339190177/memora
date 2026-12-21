@@ -12,6 +12,10 @@ use std::collections::HashMap;
 
 pub use memora_model::{Client, DIM, MODEL, Unit, client, client_with_timeout, encode};
 
+const LEGACY_PREFIX_CHARS: usize = 640;
+const EMBED_BATCH_SIZE: usize = 8;
+const MAX_DENSE_PASSAGE_MATCHES: usize = 4;
+
 #[derive(Serialize, Default)]
 pub struct Coverage {
     pub indexed: usize,
@@ -34,7 +38,7 @@ pub struct Matches {
 fn digest(content: &str) -> String {
     let hash = blake3::hash(content.as_bytes()).to_hex().to_string();
     // Existing short-record vectors were already computed over the full text.
-    if content.chars().take(641).count() <= 640 {
+    if content.chars().take(LEGACY_PREFIX_CHARS + 1).count() <= LEGACY_PREFIX_CHARS {
         hash
     } else {
         format!("passage-v1:{hash}")
@@ -82,7 +86,7 @@ impl MemoryStore {
         let port = crate::models::Settings::read(&self.db)?.embedding;
         let agent = client(90);
         progress(0, pending.len());
-        for records in pending.chunks(8) {
+        for records in pending.chunks(EMBED_BATCH_SIZE) {
             let texts = records
                 .iter()
                 .flat_map(|r| {
@@ -92,7 +96,7 @@ impl MemoryStore {
                 })
                 .collect::<Vec<_>>();
             let mut vectors = Vec::with_capacity(texts.len());
-            for batch in texts.chunks(8) {
+            for batch in texts.chunks(EMBED_BATCH_SIZE) {
                 let texts = batch.iter().map(String::as_str).collect::<Vec<_>>();
                 vectors.extend(encode(&agent, port, &texts)?);
             }
@@ -206,7 +210,7 @@ fn score_rows(mut rows: rusqlite::Rows<'_>, q: &Unit) -> Result<Matches> {
                     .total_cmp(&a.similarity)
                     .then(a.passage.start.cmp(&b.passage.start))
             });
-            passages.truncate(4);
+            passages.truncate(MAX_DENSE_PASSAGE_MATCHES);
         }
     }
     Ok(result)

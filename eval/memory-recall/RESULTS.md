@@ -68,3 +68,7 @@ QA 采用与前一轮一致的本地 Llama 3.1 8B 阅读器和语义 YES/NO 判�
 - 最终源码 release 回放了 LOCOMO 和 LongMemEval 各 1 题，返回证据 ID 和文本与基准采集逐字一致。实际旧版 CLI 向量迁移为 5 个分块，二次 Embed 复用 1/1 条父记录，700-byte 混合召回保留精确范围。
 
 逐题结果见 `scores.tsv`，完整汇总见 `summary.json`。公开数据和本地模型路径配置见 [README](README.md)。完整检索和 QA 原始轨迹保留在本机结果目录。
+
+## PR 审查复核
+
+合并 `5538e85` 后检查生产检索路径，数据集名称和题目 ID 均只出现在评测材料中。通用分块、候选池、排序融合及旧向量兼容边界使用具名常量。评测向量端口可通过 `MEMORA_BENCH_EMBEDDING_PORT` 配置，模型重排复用共享的模型客户端。上述整理保持评测参数及排序行为一致。原题 LOCOMO 与 LongMemEval 各一题真实 release 回放，选中证据 ID 与实际返回文本均与前轮逐字一致。重新执行 workspace 全目标 Clippy、相关单元/集成测试和 `scripts/check_mcp.py` 均通过。
