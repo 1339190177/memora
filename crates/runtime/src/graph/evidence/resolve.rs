@@ -99,7 +99,7 @@ impl Registry {
                     let name = node
                         .aliases
                         .first()
-                        .filter(|a| !a.starts_with("kn_"))
+                        .filter(|a| !a.starts_with("kn_") && !a.starts_with("table:"))
                         .unwrap_or(&node.label);
                     result.names.entry(name.clone()).or_default().push(id);
                     result
@@ -183,7 +183,7 @@ impl Registry {
             self.files(graph, doc, &target, wiki)
         };
         if files.is_empty() && wiki && !target.contains('.') {
-            for ext in ["md", "mdx", "markdown"] {
+            for ext in memora_code::MARKDOWN_EXTENSIONS {
                 files.extend(self.files(graph, doc, &format!("{target}.{ext}"), true));
             }
             if files.is_empty() && fragment.is_empty() && !target.contains('/') {
@@ -421,6 +421,7 @@ impl Graph {
         let registry = Registry::new(self);
         let mut hits = vec![];
         let mut terms = BTreeMap::<String, Vec<(Id, usize, String)>>::new();
+        let mut declarations = Vec::new();
         for (path, doc) in &self.documents {
             let mut cited = vec![HashSet::new(); doc.sections.len()];
             let resolved: Vec<_> = doc
@@ -440,7 +441,10 @@ impl Graph {
                     matched
                 })
                 .collect();
-            for (mention, matched) in doc.mentions.iter().zip(resolved) {
+            // Keep only what is needed to remap explicit statements after
+            // spelling variants have been merged across all documents.
+            let mut endpoints = HashMap::new();
+            for (index, (mention, matched)) in doc.mentions.iter().zip(resolved).enumerate() {
                 let Mention {
                     value, line, owner, ..
                 } = mention;
@@ -467,6 +471,17 @@ impl Graph {
                 } else {
                     matched
                 };
+                if !doc.declarations.is_empty() {
+                    match &matched {
+                        Match::Hit(id, _, score) => {
+                            endpoints.insert(index, (self.nodes[*id].id.clone(), *score));
+                        }
+                        Match::Term => {
+                            endpoints.insert(index, (format!("term:{}", term_key(value)), 1.));
+                        }
+                        _ => {}
+                    }
+                }
                 match matched {
                     Match::Hit(dst, resolution, score) if dst != src => {
                         let provenance = if score == 1.0 {
@@ -515,22 +530,62 @@ impl Graph {
                     _ => {}
                 }
             }
+            for d in &doc.declarations {
+                if let (Some((left, a)), Some((right, b))) =
+                    (endpoints.get(&d.left), endpoints.get(&(d.left + 1)))
+                {
+                    let site = Evidence::new(
+                        &d.relation,
+                        path,
+                        doc.mentions[d.left].line,
+                        "markdown_declaration",
+                    );
+                    declarations.push((left.clone(), right.clone(), site, a.min(*b)));
+                }
+            }
         }
         for (src, dst, evidence) in hits {
             self.connect(src, dst, evidence);
         }
         self.add_terms(terms);
+        for (left, right, evidence, mut score) in declarations {
+            let (Some(&src), Some(&dst)) = (self.ids.get(&left), self.ids.get(&right)) else {
+                continue;
+            };
+            if src == dst {
+                continue;
+            }
+            if self.nodes[src].id != left || self.nodes[dst].id != right {
+                score = score.min(0.8);
+            }
+            let p = if score == 1.0 {
+                Provenance::Extracted
+            } else {
+                Provenance::Inferred
+            };
+            self.connect(src, dst, evidence.scored(p, score));
+        }
         self.group_workflows();
     }
 
     fn group_workflows(&mut self) {
         let mut groups = BTreeMap::<Id, BTreeSet<Id>>::new();
+        let mut step_owner = HashMap::new();
         for edge in &self.edges {
-            if edge.evidence.relation == "HAS_STEP"
-                || (self.nodes[edge.src].kind == "workflow"
-                    && edge.evidence.relation == "REFERENCES")
-            {
+            if edge.evidence.relation == "HAS_STEP" {
                 groups.entry(edge.src).or_default().insert(edge.dst);
+                step_owner.insert(edge.dst, edge.src);
+            }
+        }
+        for edge in &self.edges {
+            if !matches!(edge.evidence.relation.as_str(), "REFERENCES" | "MENTIONS") {
+                continue;
+            }
+            let owner = step_owner.get(&edge.src).copied().unwrap_or(edge.src);
+            if owner != edge.dst
+                && (groups.contains_key(&owner) || self.nodes[owner].kind == "workflow")
+            {
+                groups.entry(owner).or_default().insert(edge.dst);
             }
         }
         for (owner, members) in groups {
@@ -633,6 +688,9 @@ impl Graph {
                 &self.nodes[*origin].source_file,
                 *line,
             ));
+            if canonical != key {
+                self.ids.insert(format!("term:{key}"), term);
+            }
             for (src, line, value) in sites {
                 if !self.nodes[term].matches(value) {
                     self.nodes[term].aliases.push(value.clone());

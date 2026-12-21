@@ -4,6 +4,22 @@ use anyhow::Result;
 use memora::{MemoraService, knowledge::ReviewAction, runtime::evidence::*};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, clap::ValueEnum, Default)]
+pub(super) enum Format {
+    #[default]
+    Memora,
+    Graphify,
+}
+
+impl Format {
+    fn write(self, graph: &Graph, path: Option<&std::path::Path>) -> Result<()> {
+        write_graph_artifact(path, |writer| match self {
+            Self::Memora => graph.export(writer),
+            Self::Graphify => graph.export_graphify(writer),
+        })
+    }
+}
+
 #[derive(clap::Args)]
 pub(super) struct FilterArgs {
     /// Only traverse these edge types, e.g. REFERENCES,CALLS,WRITES.
@@ -28,6 +44,44 @@ impl FilterArgs {
     }
 }
 
+#[derive(clap::Args)]
+pub(super) struct View {
+    /// Save an interactive, self-contained HTML view of this result.
+    #[arg(long, value_name = "FILE")]
+    html: Option<PathBuf>,
+    /// Embed bounded, verified source lines in the local HTML file.
+    #[arg(long, requires = "html")]
+    with_source: bool,
+}
+
+impl View {
+    fn save<'a>(
+        self,
+        graph: &'a Graph,
+        report: &impl serde::Serialize,
+        sites: impl Iterator<Item = &'a Evidence>,
+    ) -> Result<()> {
+        let Some(path) = self.html.as_deref() else {
+            return Ok(());
+        };
+        let lines = if self.with_source {
+            Some(graph.source_lines(sites)?)
+        } else {
+            None
+        };
+        // Data is never executable, even if a label contains a closing script
+        // tag. Insert it last so template markers in source stay literal.
+        let data = serde_json::to_string(&serde_json::json!({"report":report,"lines":lines}))?
+            .replace('<', "\\u003c");
+        let page = include_str!("../web/evidence.html")
+            .replace("<!--LOGO-->", include_str!("../web/memora.svg"))
+            .replace("/*CSS*/", include_str!("../web/evidence.css"))
+            .replace("/*JS*/", include_str!("../web/evidence.js"))
+            .replace("<!--DATA-->", &data);
+        write_graph_artifact(Some(path), |writer| Ok(writer.write_all(page.as_bytes())?))
+    }
+}
+
 #[derive(clap::Subcommand)]
 pub(super) enum Command {
     /// Refresh tracked Tree-sitter and Markdown evidence. No model is used by default.
@@ -35,6 +89,9 @@ pub(super) enum Command {
         /// Write a directed node-link JSON snapshot to this file.
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Choose the snapshot schema (default memora).
+        #[arg(long, value_enum, requires = "output")]
+        format: Option<Format>,
         /// Propose semantic relations using a trusted loopback chat server.
         #[arg(long)]
         llm_port: Option<u16>,
@@ -64,6 +121,9 @@ pub(super) enum Command {
         /// Traverse depth-first instead of breadth-first.
         #[arg(long)]
         dfs: bool,
+        /// Also expand high-degree intermediate nodes within the budget.
+        #[arg(long)]
+        expand_hubs: bool,
         #[arg(long, default_value_t = 32)]
         limit: usize,
         /// Compact JSON byte budget.
@@ -71,6 +131,8 @@ pub(super) enum Command {
         budget: usize,
         #[command(flatten)]
         filters: FilterArgs,
+        #[command(flatten)]
+        view: View,
     },
     /// Find a shortest evidence path between two exact IDs, labels or path::symbol endpoints.
     Path {
@@ -87,6 +149,8 @@ pub(super) enum Command {
         weighted: bool,
         #[command(flatten)]
         filters: FilterArgs,
+        #[command(flatten)]
+        view: View,
     },
     /// Follow only directed, resolved CALLS and ASYNC_CALLS between symbols.
     Chain {
@@ -96,6 +160,8 @@ pub(super) enum Command {
         depth: usize,
         #[arg(long, default_value_t = 0.0)]
         min_confidence: f64,
+        #[command(flatten)]
+        view: View,
     },
     /// Discover communities, local hubs and cross-community links.
     Communities {
@@ -115,6 +181,8 @@ pub(super) enum Command {
     Export {
         #[arg(long)]
         output: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t)]
+        format: Format,
         #[arg(long)]
         candidates: bool,
     },
@@ -128,6 +196,7 @@ pub(super) fn run(service: &MemoraService, cmd: Command, now: i64) -> Result<()>
     match cmd {
         Command::Build {
             output: dest,
+            format,
             llm_port,
             model,
             scope,
@@ -150,7 +219,7 @@ pub(super) fn run(service: &MemoraService, cmd: Command, now: i64) -> Result<()>
                 .transpose()?;
             let graph = service.evidence_graph(false, now)?;
             if let Some(path) = dest.as_deref() {
-                write_graph_artifact(Some(path), |writer| graph.export(writer))?;
+                format.unwrap_or_default().write(&graph, Some(path))?;
             }
             let mut report = serde_json::to_value(graph.report())?;
             if let Some(summary) = model_report {
@@ -160,10 +229,11 @@ pub(super) fn run(service: &MemoraService, cmd: Command, now: i64) -> Result<()>
         }
         Command::Export {
             output: dest,
+            format,
             candidates,
         } => {
             let graph = service.evidence_graph(candidates, now)?;
-            write_graph_artifact(dest.as_deref(), |writer| graph.export(writer))
+            format.write(&graph, dest.as_deref())
         }
         Command::Query {
             query,
@@ -171,19 +241,27 @@ pub(super) fn run(service: &MemoraService, cmd: Command, now: i64) -> Result<()>
             depth,
             direction,
             dfs,
+            expand_hubs,
             limit,
             budget,
             filters,
+            view,
         } => {
             let graph = service.evidence_graph(filters.candidates, now)?;
             let report = graph.query(&QueryRequest {
                 query: query.unwrap_or_default(),
                 seeds,
                 strategy: if dfs { Strategy::Dfs } else { Strategy::Bfs },
+                expand_hubs,
                 limit,
                 budget,
                 filters: filters.filters(&direction, depth)?,
             })?;
+            view.save(
+                &graph,
+                &report,
+                report.edges.iter().map(|edge| edge.evidence),
+            )?;
             println!("{}", serde_json::to_string(&report)?);
             Ok(())
         }
@@ -195,26 +273,38 @@ pub(super) fn run(service: &MemoraService, cmd: Command, now: i64) -> Result<()>
             undirected,
             weighted,
             filters,
+            view,
         } => {
             let graph = service.evidence_graph(filters.candidates, now)?;
-            output(graph.path(&PathRequest {
+            let report = graph.path(&PathRequest {
                 source,
                 target,
                 weighted,
                 filters: filters.filters(if undirected { "both" } else { &direction }, depth)?,
-            })?)
+            })?;
+            view.save(
+                &graph,
+                &report,
+                report.edges.iter().map(|s| s.edge.evidence),
+            )?;
+            output(report)
         }
         Command::Chain {
             source,
             target,
             depth,
             min_confidence,
-        } => output(service.evidence_graph(false, now)?.chain(
-            &source,
-            &target,
-            depth,
-            min_confidence,
-        )?),
+            view,
+        } => {
+            let graph = service.evidence_graph(false, now)?;
+            let report = graph.chain(&source, &target, depth, min_confidence)?;
+            view.save(
+                &graph,
+                &report,
+                report.edges.iter().map(|s| s.edge.evidence),
+            )?;
+            output(report)
+        }
         Command::Communities {
             algorithm,
             resolution,

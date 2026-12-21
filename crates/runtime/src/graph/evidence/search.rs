@@ -99,6 +99,7 @@ pub struct QueryRequest {
     pub query: String,
     pub seeds: Vec<String>,
     pub strategy: Strategy,
+    pub expand_hubs: bool,
     pub filters: Filters,
     pub limit: usize,
     pub budget: usize,
@@ -113,6 +114,11 @@ pub struct Step<'a> {
 
 #[derive(Debug, Serialize)]
 pub struct PathReport<'a> {
+    pub source: &'a str,
+    pub target: &'a str,
+    pub calls_only: bool,
+    pub direction: Direction,
+    pub max_depth: usize,
     pub found: bool,
     pub status: &'static str,
     pub weighted: bool,
@@ -252,6 +258,23 @@ impl Graph {
         filters.validate(32)?;
         let source = self.resolve(&request.source, calls_only)?;
         let target = self.resolve(&request.target, calls_only)?;
+        let mut report = PathReport {
+            source: &self.nodes[source].id,
+            target: &self.nodes[target].id,
+            calls_only,
+            direction: filters.direction,
+            max_depth: filters.depth,
+            found: false,
+            status: "not_found",
+            weighted: request.weighted,
+            visited: 0,
+            hops: 0,
+            confidence: None,
+            provenance: None,
+            cost: None,
+            nodes: vec![],
+            edges: vec![],
+        };
         let mut queue = BinaryHeap::from([Reverse((0, 0, 0, source))]);
         let mut visits = HashMap::from([(
             (source, 0),
@@ -261,15 +284,13 @@ impl Graph {
                 via: None,
             },
         )]);
-        let mut status = "not_found";
-        let mut visited = 0;
         while let Some(Reverse((cost, weakness, depth, at))) = queue.pop() {
             let position = (at, depth);
             let saved = visits[&position];
             if (cost, weakness) != (saved.cost, saved.weakness) {
                 continue;
             }
-            visited += 1;
+            report.visited += 1;
             if at == target {
                 let mut nodes = vec![&self.nodes[at]];
                 let mut edges = vec![];
@@ -300,14 +321,13 @@ impl Graph {
                 return Ok(PathReport {
                     found: true,
                     status: "found",
-                    weighted: request.weighted,
-                    visited,
                     hops: depth,
                     confidence: Some(confidence),
                     provenance: Some(provenance),
                     cost: Some(cost as f64 / UNIT as f64),
                     nodes,
                     edges,
+                    ..report
                 });
             }
             for &index in &self.adjacent[at] {
@@ -326,11 +346,11 @@ impl Graph {
                     continue;
                 }
                 if depth == filters.depth {
-                    status = "depth_limit";
+                    report.status = "depth_limit";
                     continue;
                 }
                 if visits.len() >= MAX_STATES {
-                    status = "search_limit";
+                    report.status = "search_limit";
                     break;
                 }
                 visits.insert(
@@ -343,22 +363,11 @@ impl Graph {
                 );
                 queue.push(Reverse((next_cost, next_weakness, depth + 1, next)));
             }
-            if status == "search_limit" {
+            if report.status == "search_limit" {
                 break;
             }
         }
-        Ok(PathReport {
-            found: false,
-            status,
-            weighted: request.weighted,
-            visited,
-            hops: 0,
-            confidence: None,
-            provenance: None,
-            cost: None,
-            nodes: vec![],
-            edges: vec![],
-        })
+        Ok(report)
     }
 }
 
@@ -423,7 +432,7 @@ impl Graph {
                 let boost = if label.contains(term) {
                     4.0
                 } else if body.contains(term) {
-                    1.5
+                    2.5
                 } else if path.contains(term) {
                     0.5
                 } else {
@@ -441,23 +450,28 @@ impl Graph {
                 0.0
             };
             if !hits.is_empty() || bonus > 0.0 {
-                matches.push((id, hits, bonus));
+                matches.push((id, hits, bonus, label.len()));
             }
         }
         let want_tests = phrase.contains("test") || phrase.contains("测试");
+        // Prefer an entity that explains the whole question over a verbose
+        // qualified name that happens to contain a few unrelated words.
+        let reachable = frequency.iter().filter(|&&n| n > 0).count().max(1);
         let mut ranked = matches
             .into_iter()
-            .map(|(id, hits, bonus)| {
+            .map(|(id, hits, bonus, words)| {
                 let score = hits.iter().fold(bonus, |s, &(i, weight)| {
                     s + weight
                         * (1.0 + ((self.nodes.len() + 1) as f64 / (frequency[i] + 1) as f64).ln())
                 });
+                let coverage = hits.len() as f64 / reachable as f64;
+                let specificity = (6.0 / words.max(6) as f64).sqrt();
                 let weight = if !want_tests && self.nodes[id].is_test {
                     0.65
                 } else {
                     1.0
                 };
-                (id, score * weight)
+                (id, score * weight * (0.25 + 0.75 * coverage) * specificity)
             })
             .collect::<Vec<_>>();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -505,12 +519,10 @@ impl Graph {
             report.nodes.push(reached);
             queue.push_back((id, 0, None));
         }
-        let mut degrees = self.adjacent.iter().map(Vec::len).collect::<Vec<_>>();
-        let p99 = degrees.len().saturating_sub(1) * 99 / 100;
-        let hub = if degrees.is_empty() {
-            50
+        let hubs = if request.expand_hubs {
+            HashSet::new()
         } else {
-            (*degrees.select_nth_unstable(p99).1).max(50)
+            self.hubs(&request.filters)
         };
         let mut expansions = 0;
         while let Some((at, depth, via)) = queue.pop_front() {
@@ -552,7 +564,7 @@ impl Graph {
             if depth == request.filters.depth {
                 continue;
             }
-            if depth > 0 && self.adjacent[at].len() >= hub {
+            if depth > 0 && hubs.contains(&at) {
                 report.skipped_hubs += 1;
                 report.truncated = true;
                 continue;
@@ -618,5 +630,37 @@ impl Graph {
             }
         }
         Ok(report)
+    }
+
+    // Count distinct reachable neighbors. Repeated field reads at separate
+    // sites should not suppress a function with only a few callees.
+    fn hubs(&self, filters: &Filters) -> HashSet<Id> {
+        let mut degrees = vec![0usize; self.nodes.len()];
+        let mut last_source = vec![usize::MAX; self.nodes.len()];
+        let mut candidates = vec![];
+        for (at, edges) in self.adjacent.iter().enumerate() {
+            for &i in edges {
+                if let Some(next) = filters.step(&self.edges[i], at)
+                    && at != next
+                    && last_source[next] != at
+                {
+                    last_source[next] = at;
+                    degrees[at] += 1;
+                }
+            }
+            if degrees[at] >= 50 {
+                candidates.push((at, degrees[at]));
+            }
+        }
+        if candidates.is_empty() {
+            return HashSet::new();
+        }
+        let p99 = (degrees.len() - 1) * 99 / 100;
+        let threshold = *degrees.select_nth_unstable(p99).1;
+        candidates
+            .into_iter()
+            .filter(|(_, d)| *d >= threshold)
+            .map(|(i, _)| i)
+            .collect()
     }
 }

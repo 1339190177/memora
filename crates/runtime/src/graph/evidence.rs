@@ -3,6 +3,7 @@
 //! semantic proposals need additional storage. Resolve references *after*
 //! loading the entire visible index, including on a Markdown cache hit.
 mod analysis;
+mod export;
 mod load;
 mod markdown;
 mod resolve;
@@ -75,6 +76,9 @@ pub struct Evidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column: Option<usize>,
     pub resolution: String,
+    /// Exact source wording for a semantic relation. Never synthesized.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<Box<str>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub conditional: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,6 +97,7 @@ impl Evidence {
             line,
             column: None,
             resolution: resolution.into(),
+            rationale: None,
             conditional: false,
             review_id: None,
             review_state: None,
@@ -162,6 +167,7 @@ pub struct BuildReport<'a> {
 
 #[derive(Default)]
 pub struct Graph {
+    root: std::path::PathBuf,
     nodes: Vec<Entity>,
     edges: Vec<Edge>,
     ids: HashMap<String, Id>,
@@ -174,6 +180,20 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// Resolve selected evidence sites for an explicit, local CLI export.
+    pub fn source_lines<'a>(
+        &'a self,
+        evidence: impl Iterator<Item = &'a Evidence>,
+    ) -> Result<BTreeMap<String, BTreeMap<usize, String>>> {
+        memora_code::indexed_source_lines(
+            &self.root,
+            evidence.filter_map(|e| {
+                let digest = self.digests.get(&e.source_file)?;
+                Some((e.source_file.as_str(), digest.as_str(), e.line))
+            }),
+        )
+    }
+
     fn insert(&mut self, node: Entity) -> Id {
         if let Some(&i) = self.ids.get(&node.id) {
             return i;
@@ -268,32 +288,6 @@ impl Graph {
             coverage: &self.coverage,
         }
     }
-
-    /// Directed node-link JSON. Hyperedges describe groups only. They are
-    /// never projected to pairwise facts or used as path shortcuts.
-    pub fn export(&self, writer: &mut dyn std::io::Write) -> Result<()> {
-        #[derive(Serialize)]
-        struct Snapshot<'a> {
-            schema_version: &'static str,
-            directed: bool,
-            multigraph: bool,
-            nodes: &'a [Entity],
-            links: Vec<Link<'a>>,
-            hyperedges: &'a [Hyperedge],
-        }
-        serde_json::to_writer(
-            writer,
-            &Snapshot {
-                schema_version: "memora.evidence-graph/v1",
-                directed: true,
-                multigraph: true,
-                nodes: &self.nodes,
-                links: (0..self.edges.len()).map(|i| self.link(i)).collect(),
-                hyperedges: &self.hyperedges,
-            },
-        )?;
-        Ok(())
-    }
 }
 
 impl MemoraService {
@@ -302,14 +296,18 @@ impl MemoraService {
         self.engine().code_index().refresh()?;
         let store = self.knowledge()?;
         let db = self.connection();
-        let tx = db.unchecked_transaction()?;
-        let mut graph = Graph::default();
+        let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Deferred)?;
+        let mut graph = Graph {
+            root: self.project().into(),
+            ..Graph::default()
+        };
         graph.load_index(&tx, self.project())?;
-        graph.load_documents(&tx, self.project())?;
+        let cache = graph.load_documents(&tx, self.project())?;
         graph.resolve_mentions();
         graph.add_knowledge(&store, now)?;
         graph.add_proposals(&tx, self.project(), include_candidates)?;
         tx.commit()?;
+        graph.cache_documents(db, self.project(), cache)?;
         graph.finish();
         Ok(graph)
     }

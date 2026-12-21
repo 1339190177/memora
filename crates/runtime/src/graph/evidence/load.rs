@@ -8,6 +8,16 @@ use memora_storage::sensitive;
 use rusqlite::Connection;
 use std::collections::HashMap;
 
+fn is_table(signature: &str) -> bool {
+    let mut tokens = signature.split_whitespace();
+    tokens
+        .next()
+        .is_some_and(|s| s.eq_ignore_ascii_case("CREATE"))
+        && tokens
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("TABLE"))
+}
+
 impl Graph {
     pub(super) fn load_index(&mut self, db: &Connection, project: &str) -> Result<()> {
         let mut files = HashMap::new();
@@ -28,9 +38,11 @@ impl Graph {
         }
 
         let mut symbols = HashMap::new();
+        let mut schemas = HashMap::new();
+        let mut accesses = Vec::new();
         let mut stmt = db.prepare(
             "SELECT s.id,s.file,s.stable_id,s.qualified,s.name,s.kind,s.first_line,s.last_line,
-                    s.is_test,s.facts
+                    s.is_test,s.facts,CASE WHEN f.path LIKE '%.sql' THEN s.signature ELSE '' END
              FROM code_symbol s JOIN code_file f ON s.file=f.id
              WHERE f.project=? ORDER BY f.path,s.first_line,s.stable_id,s.last_line",
         )?;
@@ -67,6 +79,14 @@ impl Graph {
                 symbol,
                 Evidence::new("CONTAINS", &path, line, "definition"),
             );
+            if self.nodes[symbol].symbol_kind.as_deref() == Some("type")
+                && is_table(row.get_ref(10)?.as_str()?)
+            {
+                schemas
+                    .entry(row.get_ref(4)?.as_str()?.to_ascii_lowercase())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(symbol));
+            }
             if row.get_ref(9)?.as_str()? != "[]" {
                 for fact in serde_json::from_str::<Vec<Fact>>(row.get_ref(9)?.as_str()?)? {
                     let Some((_, tables)) = table_accesses(&fact) else {
@@ -76,13 +96,6 @@ impl Graph {
                         if sensitive(&name) {
                             continue;
                         }
-                        let table = self.insert(Entity::new(
-                            format!("table:{name}"),
-                            "table",
-                            &name,
-                            &path,
-                            fact.line,
-                        ));
                         let mut evidence = Evidence::new(
                             if write { "WRITES" } else { "READS" },
                             &path,
@@ -91,10 +104,34 @@ impl Graph {
                         );
                         evidence.column = (fact.col > 0).then_some(fact.col);
                         evidence.conditional = fact.nested || !fact.conditions.is_empty();
-                        self.connect(symbol, table, evidence);
+                        accesses.push((symbol, name, evidence));
                     }
                 }
             }
+        }
+        // Retain an abstract resource when no unique DDL is available.
+        // Only a reviewed runtime trace could establish which physical DB
+        // was used. A lexical match to one schema is strictly inferred.
+        for (symbol, name, mut evidence) in accesses {
+            let key = format!("table:{name}");
+            let target = if let Some(&Some(ddl)) = schemas.get(&name) {
+                self.ids.insert(key.clone(), ddl);
+                if !self.nodes[ddl].aliases.contains(&key) {
+                    self.nodes[ddl].aliases.push(key);
+                }
+                evidence.resolution = "static_sql_schema".into();
+                evidence = evidence.scored(Provenance::Inferred, 0.95);
+                ddl
+            } else {
+                self.insert(Entity::new(
+                    key,
+                    "table",
+                    &name,
+                    &evidence.source_file,
+                    evidence.line,
+                ))
+            };
+            self.connect(symbol, target, evidence);
         }
         self.add_type_members();
         self.load_relations(db, project, &symbols)?;
@@ -255,6 +292,28 @@ impl Graph {
                     continue;
                 }
                 id
+            } else if let Some(manifest) = source.strip_prefix("crate:") {
+                let Some(digest) = self.digests.get(manifest) else {
+                    continue;
+                };
+                if digest.split_once(':').map(|p| p.1) != Some(node.source_digest.as_str()) {
+                    continue;
+                }
+                let id = self.insert(Entity::new(
+                    node.id.clone(),
+                    "component",
+                    &node.name,
+                    manifest,
+                    1,
+                ));
+                if let Some(&file) = self.ids.get(&format!("file:{manifest}")) {
+                    self.connect(
+                        file,
+                        id,
+                        Evidence::new("DECLARES", manifest, 1, "package_manifest"),
+                    );
+                }
+                id
             } else if source.starts_with("doc:") {
                 let Some(doc) = self.documents.get(path) else {
                     continue;
@@ -285,8 +344,8 @@ impl Graph {
                     );
                     id
                 }
-            } else if node.is_code_claim()
-                && (node.path.is_none() || self.digests.contains_key(path))
+            } else if (node.is_code_claim()
+                && (node.path.is_none() || self.digests.contains_key(path)))
                 || node.memory_id.is_some()
             {
                 self.insert(Entity::new(
@@ -312,8 +371,12 @@ impl Graph {
             if from == to {
                 continue;
             }
-            let node = &self.nodes[from];
             let p = &rel.provenance;
+            let node = if p.source.starts_with("code:") || p.source.starts_with("test:") {
+                &self.nodes[to]
+            } else {
+                &self.nodes[from]
+            };
             let source = match p.modality {
                 Modality::Observed | Modality::Declared | Modality::Approved => {
                     Provenance::Extracted

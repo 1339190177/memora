@@ -84,6 +84,7 @@ fn route(a: &str, b: &str) -> PathRequest {
 
 fn context(seed: &str) -> QueryRequest {
     QueryRequest {
+        expand_hubs: false,
         seeds: vec![seed.into()],
         query: String::new(),
         strategy: Strategy::Bfs,
@@ -185,7 +186,7 @@ fn document_to_code_to_sql_with_auditable_paths_and_call_chains() {
     assert_eq!(snap["hyperedges"].as_array().unwrap().len(), 1);
     assert_eq!(
         snap["hyperedges"][0]["members"].as_array().unwrap().len(),
-        3
+        5
     );
     assert!(
         snap["links"]
@@ -712,7 +713,24 @@ fn grounded_claims_require_review_and_a_live_unambiguous_version() {
     review(Reopen).unwrap();
     review(Approve).unwrap();
     assert!(review(Approve).is_err());
-    assert_eq!(repo.graph().path(&req).unwrap().confidence, Some(0.75));
+    let approved = repo.graph();
+    let path = approved.path(&req).unwrap();
+    assert_eq!(path.confidence, Some(0.75));
+    assert_eq!(
+        path.edges[0].edge.evidence.rationale.as_deref(),
+        Some("for compliance")
+    );
+    let mut json = vec![];
+    approved.export_graphify(&mut json).unwrap();
+    let graphify = serde_json::from_slice::<Value>(&json).unwrap();
+    let implemented = graphify["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["relation"] == "implements" && e["review_id"] == p.id)
+        .unwrap();
+    assert_eq!(implemented["rationale"], "for compliance");
+    assert_eq!(implemented["confidence"], "INFERRED");
     review(Revoke).unwrap();
     assert!(!inspect());
     review(Reopen).unwrap();
@@ -760,5 +778,209 @@ fn grounded_claims_require_review_and_a_live_unambiguous_version() {
         repo.service
             .graph_review(&second, Approve, "owner", 4)
             .is_err()
+    );
+}
+
+#[test]
+fn literal_statements_link_entities_after_normalization_without_implying_calls() {
+    let repo = Repo::new(&[
+        (
+            "design.md",
+            r#"# 退款设计
+
+[[退款政策]] 依赖 [[身份核验]]。
+- [[身份核验]] requires `src/auth.py::verify`.
+`RefundService` implements [[退款政策]].
+`RefundService` does not implement [[排除规则]].
+If enabled, [[退款政策]] requires [[可选能力]].
+[[退款政策]] 依赖 [[风险检查]]？
+[[退款政策]] requires `missing()`.
+[[退款政策]] requires `ambiguous()`.
+[[退款政策]] calls `src/auth.py::verify`.
+[[退款政策]] requires [[退款政策]].
+[[退款政策]] requires [[Refund authoriztaion policy]].
+[[Refund authorization policy]] is part of [[Refund module]].
+"#,
+        ),
+        (
+            "src/auth.py",
+            "def verify():\n    pass\ndef ambiguous():\n    pass\n",
+        ),
+        (
+            "src/refund.py",
+            "class RefundService:\n    pass\ndef ambiguous():\n    pass\n",
+        ),
+        ("concepts.md", "[[Refund authorization policy]]\n"),
+    ]);
+    let graph = repo.graph();
+    let path = graph.path(&route("RefundService", "verify")).unwrap();
+    assert_eq!(
+        path.edges
+            .iter()
+            .map(|s| (s.edge.evidence.relation.as_str(), s.edge.evidence.line))
+            .collect::<Vec<_>>(),
+        [("IMPLEMENTS", 5), ("DEPENDS_ON", 3), ("REQUIRES", 4)]
+    );
+    assert_eq!(path.confidence, Some(0.95));
+    for forbidden in ["排除规则", "可选能力", "风险检查", "src/auth.py::ambiguous"] {
+        // Identical function bodies may be linked by SIMILAR_TO. Only test
+        // the explicitly declared relations, independent of code similarity.
+        let mut req = route("RefundService", forbidden);
+        req.filters.relations = vec!["IMPLEMENTS".into(), "DEPENDS_ON".into(), "REQUIRES".into()];
+        let path = graph.path(&req).unwrap();
+        assert!(!path.found, "{forbidden}: {:?}", path.edges);
+    }
+    assert!(!graph.chain("RefundService", "verify", 8, 0.).unwrap().found);
+    let merged = graph.path(&route("退款政策", "Refund module")).unwrap();
+    assert_eq!((merged.hops, merged.confidence), (2, Some(0.8)));
+    assert_eq!(graph.report().relation_counts["REQUIRES"], 2);
+    assert_eq!(graph.report().coverage.ambiguous_mentions, 1);
+}
+
+#[test]
+fn a_unique_sql_table_shares_its_symbol_across_declarations_reads_and_writes() {
+    let repo = Repo::new(&[
+        ("a.rs", RUST),
+        (
+            "schema.sql",
+            "CREATE TABLE IF NOT EXISTS refund_log(id INTEGER PRIMARY KEY);\n",
+        ),
+        (
+            "guide.md",
+            "# Ledger reference\n\n`schema.sql::refund_log`\n",
+        ),
+        (
+            "reader.rs",
+            "fn list_all() {\n    db.query_row(\"SELECT id FROM refund_log\", [], |row| row.get(0))?;\n}\nfn prepare_only() { db.prepare(\"SELECT id FROM refund_log\")?; }\n",
+        ),
+    ]);
+    let graph = repo.graph();
+    let write_path = graph.path(&route("save", "table:refund_log")).unwrap();
+    assert_eq!(write_path.hops, 1);
+    assert_eq!(write_path.nodes[1].source_file, "schema.sql");
+    assert_eq!(
+        write_path.edges[0].edge.evidence.resolution,
+        "static_sql_schema"
+    );
+    let schema = graph
+        .path(&route("Ledger reference", "refund_log"))
+        .unwrap();
+    assert_eq!(schema.nodes[1].id, write_path.nodes[1].id);
+    let mut unexecuted = route("prepare_only", "refund_log");
+    unexecuted.filters.relations = vec!["READS".into()];
+    assert!(!graph.path(&unexecuted).unwrap().found);
+    assert_eq!(
+        graph.path(&route("list_all", "refund_log")).unwrap().edges[0]
+            .edge
+            .evidence
+            .relation,
+        "READS"
+    );
+    write(
+        repo.path(),
+        "additional.sql",
+        "CREATE TABLE refund_log(id INTEGER);\n",
+    );
+    git(repo.path(), &["add", "additional.sql"]);
+    let ambiguous = repo.graph();
+    let writes = ambiguous.path(&route("save", "table:refund_log")).unwrap();
+    assert_eq!(writes.nodes[1].kind, "table");
+    for file in ["schema.sql", "additional.sql"] {
+        let mut req = route("save", &format!("{file}::refund_log"));
+        req.filters.relations = vec!["WRITES".into()];
+        assert!(!ambiguous.path(&req).unwrap().found);
+    }
+}
+
+#[test]
+fn a_component_uses_only_a_matching_live_manifest_and_the_original_symbol_alias() {
+    let repo = Repo::new(&[
+        ("Cargo.toml", "[workspace]\nmembers=[\"billing\"]\n"),
+        (
+            "billing/Cargo.toml",
+            "[package]\nname=\"billing-domain\"\nversion=\"0.1.0\"\n",
+        ),
+        ("billing/src/lib.rs", "pub fn charge() {}\n"),
+    ]);
+    repo.service.knowledge_build(1).unwrap();
+    let graph = repo.graph();
+    let req = route("billing-domain", "charge");
+    let path = graph.path(&req).unwrap();
+    assert_eq!(path.hops, 1);
+    assert_eq!(path.edges[0].edge.evidence.relation, "REALIZED_BY");
+    assert_eq!(
+        path.edges[0].edge.evidence.source_file,
+        "billing/src/lib.rs"
+    );
+    write(
+        repo.path(),
+        "billing/Cargo.toml",
+        "[package]\nname=\"renamed\"\nversion=\"0.1.0\"\n",
+    );
+    assert!(repo.graph().path(&req).is_err());
+}
+
+#[test]
+fn explicit_previews_require_the_original_visible_non_sensitive_bytes() {
+    let source = "fn leaf() {}\nfn start() { leaf(); }\n// Not part of this path.\n";
+    let repo = Repo::new(&[("lib.rs", source)]);
+    let graph = repo.graph();
+    let report = graph.chain("start", "leaf", 3, 0.).unwrap();
+    let preview = || {
+        graph
+            .source_lines(report.edges.iter().map(|s| s.edge.evidence))
+            .unwrap()
+    };
+    let first = preview();
+    assert_eq!(first["lib.rs"].len(), 1);
+    assert_eq!(first["lib.rs"][&2], "fn start() { leaf(); }");
+    write(
+        repo.path(),
+        "lib.rs",
+        "fn leaf() {}\nfn start() { leaf(); } // edited\n",
+    );
+    assert!(preview().is_empty());
+    write(repo.path(), "lib.rs", source);
+    write(repo.path(), ".gitignore", "lib.rs\n");
+    git(repo.path(), &["add", ".gitignore"]);
+    assert!(preview().is_empty());
+    write(repo.path(), ".gitignore", "");
+    for text in [
+        format!("{source}// api_key=sample\n"),
+        format!(
+            "fn leaf() {{}}\nfn start() {{ leaf(); }} // {}\n",
+            "x".repeat(1024)
+        ),
+    ] {
+        write(repo.path(), "lib.rs", &text);
+        let snapshot = repo.graph();
+        let call = snapshot.chain("start", "leaf", 3, 0.).unwrap();
+        assert_eq!(call.edges.len(), 1);
+        let lines = snapshot
+            .source_lines(call.edges.iter().map(|s| s.edge.evidence))
+            .unwrap();
+        assert!(lines.values().all(|m| m.is_empty()));
+    }
+}
+
+#[test]
+fn markdown_variants_share_the_tracked_text_index_and_wiki_resolution() {
+    let repo = Repo::new(&[
+        ("notes.qmd", "# Quarto\n\n`issueInvoice()`\n"),
+        ("summary.skill", "# Skill\n\n[[notes#quarto]]\n"),
+        ("docs/start.MD", "# Start\n\n[go](../summary.skill#skill)\n"),
+        ("lib.py", "def issueInvoice(): pass\n"),
+        ("ignored.pdf", "# Never read PDF\n"),
+    ]);
+    fs::write(repo.path().join("archive.skill"), b"\x00fake").unwrap();
+    git(repo.path(), &["add", "archive.skill"]);
+    let graph = repo.graph();
+    assert_eq!(graph.report().coverage.markdown_parsed, 3);
+    let path = graph.path(&route("Start", "issueInvoice")).unwrap();
+    assert_eq!(path.hops, 3);
+    assert!(
+        path.edges
+            .iter()
+            .all(|s| s.edge.evidence.relation == "REFERENCES")
     );
 }

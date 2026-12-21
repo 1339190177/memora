@@ -226,7 +226,11 @@ impl Graph {
                 if owner != src {
                     self.connect(owner, src, evidence("MENTIONS"));
                 }
-                self.connect(src, dst, evidence(&p.claim.relation));
+                let mut relation = evidence(&p.claim.relation);
+                if !p.claim.rationale.trim().is_empty() {
+                    relation.rationale = Some(p.claim.rationale.as_str().into());
+                }
+                self.connect(src, dst, relation);
             }
             self.proposals.push(p);
         }

@@ -27,6 +27,9 @@ struct Query {
     seeds: Vec<String>,
     /// bfs (default) or dfs.
     strategy: Option<String>,
+    /// Expand highly connected intermediate nodes as well as explicit seeds.
+    #[serde(default)]
+    expand_hubs: bool,
     /// both (default), out or in.
     direction: Option<String>,
     /// Default 3, maximum 12.
@@ -98,13 +101,14 @@ impl Server {
     #[tool(
         name = "graph.query",
         annotations(read_only_hint = true),
-        description = "Explore a multi-hop subgraph from a question or seeds across Markdown, symbols, tests and data. Returns entity IDs and source lines. 多跳查询文档与代码关系。"
+        description = "Explore multi-hop evidence across Markdown, implementations, tests and data. Start BFS or DFS from a question or seed IDs. Returns a subgraph with source locations. 多跳查询文档与代码。"
     )]
     fn graph_query(&self, Parameters(p): Parameters<Query>) -> Reply {
         self.call(|db| {
             let request = QueryRequest {
                 query: p.query.unwrap_or_default(),
                 seeds: p.seeds,
+                expand_hubs: p.expand_hubs,
                 strategy: match p.strategy.as_deref().unwrap_or("bfs") {
                     "bfs" => Strategy::Bfs,
                     "dfs" => Strategy::Dfs,
@@ -126,7 +130,7 @@ impl Server {
     #[tool(
         name = "graph.path",
         annotations(read_only_hint = true),
-        description = "Find a shortest or confidence-weighted evidence path between two entities, preserving direction, relations and source lines. 文档到代码的最短路径。"
+        description = "Find a shortest or confidence-weighted evidence path between two entities in the working tree. Trace Markdown to implementations and data with direction and line numbers. 文档到代码的最短路径。"
     )]
     fn graph_path(&self, Parameters(p): Parameters<Path>) -> Reply {
         self.call(|db| {

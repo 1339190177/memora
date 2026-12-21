@@ -1307,7 +1307,7 @@ impl Server {
     #[tool(
         name = "code.neighbors",
         annotations(read_only_hint = true),
-        description = "List resolved neighbors of one symbol for CALLS, IMPORTS, typed, field, event, service, configuration, resource, TESTS, or ALL relations."
+        description = "List inbound or outbound neighbors of a code symbol, one hop by default and up to four. Supports CALLS, IMPORTS, typed, field, event, service, configuration, resource, TESTS, or ALL relations. 查看符号的入向和出向关系。"
     )]
     fn code_neighbors(&self, Parameters(p): Parameters<NeighborQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;

@@ -63,7 +63,7 @@ pub use query::{
 pub use relations::external_descriptor;
 pub use revision::{RevRelation, RevSymbol, RevisionGraph};
 pub use revision_paths::RevisionPathRules;
-pub use tree::{FileChecks, TrackedTree};
+pub use tree::{FileChecks, MARKDOWN_EXTENSIONS, TrackedTree, text_file as is_markdown};
 #[cfg(feature = "local-model")]
 mod vectors;
 use anyhow::{Result, ensure};
@@ -194,6 +194,46 @@ fn digest(src: &str) -> String {
 pub fn indexed_markdown(project: &Path, path: &str, expected: &str) -> Result<Option<String>> {
     ensure!(tree::text_file(Path::new(path)), "expected a Markdown file");
     Ok(read(project, path)?.filter(|src| digest(src) == expected))
+}
+
+/// Explicit offline previews only. Check visibility again and require the
+/// exact indexed bytes. Do not return a whole file or a sensitive source.
+pub fn indexed_source_lines<'a>(
+    project: &Path,
+    sites: impl Iterator<Item = (&'a str, &'a str, usize)>,
+) -> Result<BTreeMap<String, BTreeMap<usize, String>>> {
+    use std::collections::BTreeSet;
+    let mut files = BTreeMap::new();
+    for (path, digest, line) in sites.take(2048) {
+        files
+            .entry((path, digest))
+            .or_insert_with(BTreeSet::new)
+            .insert(line);
+    }
+    let mut result = BTreeMap::new();
+    let Some((tracked, _)) = tree::visible(project, true)? else {
+        return Ok(result);
+    };
+    let visible = tracked.into_iter().collect::<BTreeSet<_>>();
+    for ((path, expected), lines) in files {
+        if !visible.contains(path) {
+            continue;
+        }
+        let Some(src) = read(project, path)? else {
+            continue;
+        };
+        if digest(&src) != expected || memora_storage::sensitive(&src) {
+            continue;
+        }
+        let preview = src
+            .lines()
+            .enumerate()
+            .filter(|(i, s)| lines.contains(&(i + 1)) && s.len() <= 1024)
+            .map(|(i, s)| (i + 1, s.trim().to_owned()))
+            .collect();
+        result.insert(path.to_owned(), preview);
+    }
+    Ok(result)
 }
 
 fn migrate(db: &Connection) -> Result<()> {

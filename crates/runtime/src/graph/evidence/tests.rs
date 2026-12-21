@@ -195,6 +195,7 @@ fn reopening_a_shorter_dfs_path_keeps_cycles_and_complete_budgeted_evidence() {
         ],
     );
     let mut q = QueryRequest {
+        expand_hubs: false,
         query: String::new(),
         seeds: vec!["n0".into()],
         strategy: Strategy::Dfs,
@@ -245,6 +246,7 @@ fn skip_incidental_hubs_but_allow_explicit_hub_seeds() {
     edges.extend((2..86).map(|i| (1, i, "CALLS", 1.)));
     let graph = make_graph(86, &edges);
     let mut q = QueryRequest {
+        expand_hubs: false,
         query: "n0".into(),
         seeds: vec![],
         strategy: Strategy::Bfs,
@@ -257,9 +259,38 @@ fn skip_incidental_hubs_but_allow_explicit_hub_seeds() {
         (capped.nodes.len(), capped.skipped_hubs, capped.truncated),
         (2, 1, true)
     );
+    q.expand_hubs = true;
+    assert_eq!(graph.query(&q).unwrap().nodes.len(), 6);
+    q.expand_hubs = false;
     q.query = "n1".into();
     assert_eq!(graph.query(&q).unwrap().nodes.len(), 6);
     assert_eq!(graph.path(&request(0, 85, 2, false)).unwrap().hops, 2);
+}
+
+#[test]
+fn repeated_sites_and_filtered_edges_do_not_turn_a_single_callee_into_a_hub() {
+    let mut graph = make_graph(86, &[(0, 1, "CALLS", 1.)]);
+    for i in 2..86 {
+        graph.connect(1, 2, Evidence::new("CALLS", "src.rs", i, "site"));
+        graph.connect(1, i, Evidence::new("USES_TYPE", "src.rs", i, "other"));
+    }
+    graph.finish();
+    let mut q = QueryRequest {
+        expand_hubs: false,
+        query: "n0".into(),
+        seeds: vec![],
+        strategy: Strategy::Bfs,
+        limit: 6,
+        budget: 32768,
+        filters: request(0, 3, 3, false).filters,
+    };
+    assert_eq!(graph.query(&q).unwrap().skipped_hubs, 1);
+    q.filters.relations = vec!["CALLS".into()];
+    let calls = graph.query(&q).unwrap();
+    assert_eq!(
+        (calls.nodes.len(), calls.edges.len(), calls.skipped_hubs),
+        (3, 85, 0)
+    );
 }
 
 #[test]

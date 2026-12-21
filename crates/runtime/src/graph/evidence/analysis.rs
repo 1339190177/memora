@@ -70,28 +70,12 @@ impl Graph {
             return Ok(report);
         }
         let mut degree = vec![0; self.nodes.len()];
-        let mut edges = vec![];
-        let mut indices = vec![];
-        for (i, edge) in self.edges.iter().enumerate() {
-            let w = edge.evidence.confidence;
-            if edge.src == edge.dst || w < min_confidence || w == 0.0 {
-                continue;
-            }
-            degree[edge.src] += 1;
-            degree[edge.dst] += 1;
-            edges.push((edge.src, edge.dst, w));
+        let mut indices = Vec::new();
+        let result = self.partition(algorithm, resolution, min_confidence, |i, src, dst| {
+            degree[src] += 1;
+            degree[dst] += 1;
             indices.push(i);
-        }
-        let result = match algorithm {
-            Algorithm::Leiden => Leiden::new()
-                .resolution(resolution)
-                .random_seed(42)
-                .try_fit(self.nodes.len(), &edges)?,
-            Algorithm::Louvain => Louvain::new()
-                .resolution(resolution)
-                .random_seed(42)
-                .try_fit(self.nodes.len(), &edges)?,
-        };
+        })?;
         report.modularity = result.modularity;
         report.total = result.n_communities;
         let mut groups: Vec<_> = result.communities().into_iter().enumerate().collect();
@@ -134,5 +118,32 @@ impl Graph {
             })
             .collect();
         Ok(report)
+    }
+
+    pub(super) fn partition(
+        &self,
+        algorithm: Algorithm,
+        resolution: f64,
+        min_confidence: f64,
+        mut observe: impl FnMut(usize, usize, usize),
+    ) -> Result<rune_leiden::CommunityResult> {
+        let mut edges = Vec::new();
+        for (i, edge) in self.edges.iter().enumerate() {
+            let weight = edge.evidence.confidence;
+            if edge.src != edge.dst && weight > 0. && weight >= min_confidence {
+                edges.push((edge.src, edge.dst, weight));
+                observe(i, edge.src, edge.dst);
+            }
+        }
+        Ok(match algorithm {
+            Algorithm::Leiden => Leiden::new()
+                .resolution(resolution)
+                .random_seed(42)
+                .try_fit(self.nodes.len(), &edges)?,
+            Algorithm::Louvain => Louvain::new()
+                .resolution(resolution)
+                .random_seed(42)
+                .try_fit(self.nodes.len(), &edges)?,
+        })
     }
 }

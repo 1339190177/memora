@@ -7,13 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-const PARSER_VERSION: i64 = 1;
+const PARSER_VERSION: i64 = 3;
 
 pub(super) fn is_markdown(path: &str) -> bool {
-    matches!(
-        path.rsplit_once('.').map(|p| p.1),
-        Some("md" | "mdx" | "markdown")
-    )
+    memora_code::is_markdown(Path::new(path))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -47,6 +44,42 @@ pub(super) struct Section {
 pub(super) struct Document {
     pub sections: Vec<Section>,
     pub mentions: Vec<Mention>,
+    pub declarations: Vec<Declaration>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct Declaration {
+    /// Two consecutive mentions on one line, at left and left + 1.
+    pub left: usize,
+    pub relation: String,
+}
+
+// Only the entire literal statement qualifies. A negation, condition,
+// question, example fence or additional clause cannot match this grammar.
+fn declaration(line: &str, left: &Mention, right: &Mention) -> Option<&'static str> {
+    let token = |m: &Mention| match m.form {
+        Form::Code => Some(format!("`{}`", m.value)),
+        Form::Wiki => Some(format!("[[{}]]", m.value)),
+        _ => None,
+    };
+    let line = line.trim().trim_end_matches(['.', '。']);
+    let line = line
+        .strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .unwrap_or(line);
+    let connector = line
+        .strip_prefix(&token(left)?)?
+        .strip_suffix(&token(right)?)?
+        .trim();
+    match connector.to_ascii_lowercase().as_str() {
+        "requires" | "需要" => Some("REQUIRES"),
+        "depends on" | "依赖" | "依赖于" => Some("DEPENDS_ON"),
+        "implements" | "实现" | "实现了" => Some("IMPLEMENTS"),
+        "is part of" | "属于" => Some("PART_OF"),
+        "is the rationale for" | "是以下决策的依据" => Some("RATIONALE_FOR"),
+        "shares data with" => Some("SHARES_DATA_WITH"),
+        _ => None,
+    }
 }
 
 pub(super) fn slug(title: &str) -> String {
@@ -162,6 +195,7 @@ impl Document {
                 ..Section::default()
             }],
             mentions: vec![],
+            declarations: vec![],
         };
         let mut headings = vec![(0, 0)];
         let mut items = Vec::new();
@@ -288,20 +322,49 @@ impl Document {
                     let section = &mut doc.sections[current];
                     if in_heading {
                         section.label.push_str(value);
-                    } else if section.text.len() < 2048 {
+                    } else if section.text.len() < 8192 {
                         section.text.push(' ');
-                        section.text.extend(value.chars().take(512));
+                        section.text.extend(value.chars().take(4096));
                     }
                 }
                 _ => {}
+            }
+        }
+        for (left, pair) in doc.mentions.windows(2).enumerate() {
+            let [a, b] = pair else { continue };
+            if a.line != b.line || a.owner != b.owner {
+                continue;
+            }
+            let start = a.line.checked_sub(2).map_or(0, |i| lines[i] + 1);
+            let end = lines.get(a.line - 1).copied().unwrap_or(src.len());
+            if end - start <= 2048
+                && let Some(relation) = declaration(&src[start..end], a, b)
+            {
+                doc.declarations.push(Declaration {
+                    left,
+                    relation: relation.into(),
+                });
             }
         }
         doc
     }
 }
 
+pub(super) struct CacheChanges {
+    stale: bool,
+    parsed: Vec<String>,
+}
+
+const STALE: &str = "FROM graph_markdown WHERE project=?1 AND (parser<>?2 OR NOT EXISTS
+    (SELECT 1 FROM code_file f WHERE f.project=?1 AND f.path=graph_markdown.path
+     AND f.digest=graph_markdown.digest))";
+
 impl Graph {
-    pub(super) fn load_documents(&mut self, db: &Connection, project: &str) -> Result<()> {
+    pub(super) fn load_documents(
+        &mut self,
+        db: &Connection,
+        project: &str,
+    ) -> Result<CacheChanges> {
         let mut paths: Vec<_> = self
             .digests
             .keys()
@@ -309,13 +372,16 @@ impl Graph {
             .cloned()
             .collect();
         paths.sort();
-        db.execute(
-            "DELETE FROM graph_markdown WHERE project=?1 AND NOT EXISTS
-             (SELECT 1 FROM code_file f WHERE f.project=?1 AND f.path=graph_markdown.path AND f.digest=graph_markdown.digest)", [project])?;
+        let mut changes = CacheChanges {
+            stale: db.query_row(
+                &format!("SELECT EXISTS(SELECT 1 {STALE})"),
+                params![project, PARSER_VERSION],
+                |r| r.get(0),
+            )?,
+            parsed: Vec::new(),
+        };
         let mut read = db.prepare(
             "SELECT document FROM graph_markdown WHERE project=? AND path=? AND digest=? AND parser=?")?;
-        let mut write = db.prepare(
-            "INSERT OR REPLACE INTO graph_markdown(project,path,digest,parser,document) VALUES(?,?,?,?,?)")?;
         for path in paths {
             let digest = &self.digests[&path];
             let doc: Document = if let Some(json) = read
@@ -335,13 +401,7 @@ impl Graph {
                 }
                 let doc = Document::parse(&src, &path);
                 self.coverage.markdown_parsed += 1;
-                write.execute(params![
-                    project,
-                    path,
-                    digest,
-                    PARSER_VERSION,
-                    serde_json::to_string(&doc)?
-                ])?;
+                changes.parsed.push(path.clone());
                 doc
             };
             for (index, section) in doc.sections.iter().enumerate() {
@@ -374,6 +434,41 @@ impl Graph {
             }
             self.documents.insert(path, doc);
         }
+        Ok(changes)
+    }
+
+    // Never upgrade the projection's read transaction to a write. Concurrent
+    // readers can share a snapshot. A late writer must not overwrite a newer
+    // version, resurrect a removed file or cascade-delete another model batch.
+    pub(super) fn cache_documents(
+        &self,
+        db: &Connection,
+        project: &str,
+        changes: CacheChanges,
+    ) -> Result<()> {
+        if !changes.stale && changes.parsed.is_empty() {
+            return Ok(());
+        }
+        let tx =
+            rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(&format!("DELETE {STALE}"), params![project, PARSER_VERSION])?;
+        {
+            let mut write = tx.prepare(
+                "INSERT OR IGNORE INTO graph_markdown(project,path,digest,parser,document)
+                 SELECT ?1,?2,?3,?4,?5 WHERE EXISTS
+                 (SELECT 1 FROM code_file WHERE project=?1 AND path=?2 AND digest=?3)",
+            )?;
+            for path in changes.parsed {
+                write.execute(params![
+                    project,
+                    path,
+                    self.digests[&path],
+                    PARSER_VERSION,
+                    serde_json::to_string(&self.documents[&path])?
+                ])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 }
