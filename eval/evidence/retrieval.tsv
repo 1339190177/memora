@@ -1,0 +1,241 @@
+id	lang	repo	kind	engine	ms	tokens	source_tokens	files	rank_a	rank_b	raw2048	src2048	raw4096	src4096	raw8192	src8192	full
+1	zh	requests	S	memora	155.1	3190	1667	7	1	1	11	11	11	11	11	11	11
+1	zh	requests	S	auggie	2354.1	6529	5558	7	1	1	11	11	11	11	11	11	11
+1	en	requests	S	memora	33.82	3988	1729	6	1	1	11	11	11	11	11	11	11
+1	en	requests	S	auggie	1800.28	6911	5890	13	1	1	11	11	11	11	11	11	11
+2	en	requests	S	memora	35.4	4412	1690	6	1	1	11	11	11	11	11	11	11
+2	en	requests	S	auggie	1341.14	6866	5909	9	1	1	11	11	11	11	11	11	11
+2	zh	requests	S	memora	25.59	2597	1453	6	1	1	11	11	11	11	11	11	11
+2	zh	requests	S	auggie	1633.38	6999	6012	13	1	1	11	11	11	11	11	11	11
+3	zh	requests	S	memora	30.95	3129	1310	5	1	1	11	11	11	11	11	11	11
+3	zh	requests	S	auggie	1626.18	6499	5510	7	3	3	00	00	11	11	11	11	11
+3	en	requests	S	memora	27.39	3960	1720	6	1	1	11	11	11	11	11	11	11
+3	en	requests	S	auggie	1888.65	6526	5533	8	4	4	00	00	00	11	11	11	11
+4	en	requests	S	memora	25.02	3268	1927	6	1	1	00	11	11	11	11	11	11
+4	en	requests	S	auggie	1598.17	7103	6180	6	3	3	00	00	11	11	11	11	11
+4	zh	requests	S	memora	22.21	3003	1651	6	1	1	11	11	11	11	11	11	11
+4	zh	requests	S	auggie	1785.9	7121	6155	6	1	1	11	11	11	11	11	11	11
+5	zh	requests	S	memora	21.9	2255	980	8	1	1	00	00	00	00	00	00	00
+5	zh	requests	S	auggie	1620.76	6589	5579	7	1	1	11	11	11	11	11	11	11
+5	en	requests	S	memora	25.71	3766	1983	8	1	1	11	11	11	11	11	11	11
+5	en	requests	S	auggie	1521.5	6427	5427	8	1	1	11	11	11	11	11	11	11
+6	en	requests	S	memora	28.3	3654	1854	5	1	1	00	11	11	11	11	11	11
+6	en	requests	S	auggie	1547.81	6364	5398	6	1	1	11	11	11	11	11	11	11
+6	zh	requests	S	memora	30.43	3446	2120	4	1	1	11	11	11	11	11	11	11
+6	zh	requests	S	auggie	1573.42	6280	5337	6	1	1	11	11	11	11	11	11	11
+7	zh	requests	S	memora	29.57	3510	2018	8	2	2	00	00	00	00	00	00	00
+7	zh	requests	S	auggie	1595.07	6459	5523	3	1	1	00	00	11	11	11	11	11
+7	en	requests	S	memora	38.73	4662	2238	6	2	2	00	00	10	11	11	11	11
+7	en	requests	S	auggie	1359.03	6971	6001	9	1	1	11	11	11	11	11	11	11
+8	en	requests	X	memora	26.9	2915	1606	5	1	2	11	11	11	11	11	11	11
+8	en	requests	X	auggie	1542.34	6725	5672	8	1	2	10	10	11	11	11	11	11
+8	zh	requests	X	memora	38.31	3411	1395	8	1	2	11	11	11	11	11	11	11
+8	zh	requests	X	auggie	1814.54	6694	5664	5	2	1	00	01	01	11	11	11	11
+9	zh	requests	X	memora	24.18	3269	1516	6	2	1	11	11	11	11	11	11	11
+9	zh	requests	X	auggie	1439.7	6737	5682	9	5	1	01	01	01	11	11	11	11
+9	en	requests	X	memora	25.2	4297	1764	5	1	2	11	11	11	11	11	11	11
+9	en	requests	X	auggie	1986.23	6624	5604	9	3	1	11	11	11	11	11	11	11
+10	en	requests	X	memora	29.24	3520	1235	7	3	1	11	11	11	11	11	11	11
+10	en	requests	X	auggie	1634.35	6383	5460	5	3	1	01	01	11	11	11	11	11
+10	zh	requests	X	memora	25.66	1950	1058	7	4	1	11	11	11	11	11	11	11
+10	zh	requests	X	auggie	1342.54	6570	5658	6	2	1	11	11	11	11	11	11	11
+11	zh	requests	X	memora	26.77	3170	1226	8	1	2	10	10	10	10	10	10	10
+11	zh	requests	X	auggie	1346.88	6830	5822	6	3	2	00	00	01	11	11	11	11
+11	en	requests	X	memora	28.22	3242	1350	8	2	1	11	11	11	11	11	11	11
+11	en	requests	X	auggie	1711.15	6986	5911	8	3	1	00	00	11	11	11	11	11
+12	en	requests	X	memora	27.07	3967	2240	8	2	1	11	11	11	11	11	11	11
+12	en	requests	X	auggie	1619.1	6669	5686	4	2	1	00	00	01	01	11	11	11
+12	zh	requests	X	memora	25.61	4144	2649	7	2	1	11	11	11	11	11	11	11
+12	zh	requests	X	auggie	1540.62	6637	5632	7	2	1	00	01	01	01	11	11	11
+13	zh	requests	X	memora	23.32	2826	1340	7	2	1	11	11	11	11	11	11	11
+13	zh	requests	X	auggie	1810.83	6396	5473	5	5	1	00	00	00	00	10	10	10
+13	en	requests	X	memora	22.29	3947	1420	5	1	2	01	11	11	11	11	11	11
+13	en	requests	X	auggie	1732.79	6280	5426	5	5	1	00	00	01	01	11	11	11
+14	en	requests	X	memora	22.29	2723	1738	6	1	5	10	10	10	10	10	10	10
+14	en	requests	X	auggie	1483.48	6751	5693	8	1	2	10	11	11	11	11	11	11
+14	zh	requests	X	memora	25.43	2177	919	8	1	0	10	10	10	10	10	10	10
+14	zh	requests	X	auggie	1496.7	6888	5789	8	2	3	00	10	11	11	11	11	11
+15	zh	requests	T	memora	23.89	3963	1437	7	2	1	01	01	01	01	01	01	01
+15	zh	requests	T	auggie	1876.79	6631	5758	4	4	1	00	00	01	01	11	11	11
+15	en	requests	T	memora	26.01	3546	1749	6	2	1	01	11	11	11	11	11	11
+15	en	requests	T	auggie	2326.42	6460	5561	7	4	1	00	01	01	11	11	11	11
+16	en	requests	T	memora	29.22	2698	1726	5	4	1	10	11	11	11	11	11	11
+16	en	requests	T	auggie	1623.82	6881	5990	1	0	1	00	00	01	01	01	01	01
+16	zh	requests	T	memora	21.75	3015	1664	5	4	1	11	11	11	11	11	11	11
+16	zh	requests	T	auggie	1370.24	6190	5354	5	2	1	01	01	01	11	11	11	11
+17	zh	requests	T	memora	26.15	2414	1509	6	4	1	11	11	11	11	11	11	11
+17	zh	requests	T	auggie	1550.65	6323	5347	9	3	1	01	01	11	11	11	11	11
+17	en	requests	T	memora	27.42	2771	1842	4	2	1	11	11	11	11	11	11	11
+17	en	requests	T	auggie	1934.6	6664	5663	9	2	1	01	01	11	11	11	11	11
+18	en	requests	N	memora	22.39	3601	1909	8			-	-	-	-	-	-	-
+18	en	requests	N	auggie	2232.79	6540	5468	14			-	-	-	-	-	-	-
+18	zh	requests	N	memora	21.95	3327	1471	7			-	-	-	-	-	-	-
+18	zh	requests	N	auggie	1912.9	6540	5532	7			-	-	-	-	-	-	-
+19	zh	requests	N	memora	22.52	3632	1501	8			-	-	-	-	-	-	-
+19	zh	requests	N	auggie	1730.95	6551	5504	14			-	-	-	-	-	-	-
+19	en	requests	N	memora	23.39	2929	1711	8			-	-	-	-	-	-	-
+19	en	requests	N	auggie	1794.63	6932	5872	15			-	-	-	-	-	-	-
+20	en	requests	N	memora	31.01	3057	2328	8			-	-	-	-	-	-	-
+20	en	requests	N	auggie	2315.58	6775	5749	14			-	-	-	-	-	-	-
+20	zh	requests	N	memora	23.69	1894	1122	8			-	-	-	-	-	-	-
+20	zh	requests	N	auggie	1744.65	6656	5651	10			-	-	-	-	-	-	-
+21	zh	cobra	S	memora	82.02	3364	1925	7	2	2	00	00	00	00	00	00	00
+21	zh	cobra	S	auggie	2177.95	7481	6471	6	1	1	11	11	11	11	11	11	11
+21	en	cobra	S	memora	28.36	3887	2013	8	1	1	00	00	00	00	00	00	00
+21	en	cobra	S	auggie	2035.85	7588	6567	6	1	1	11	11	11	11	11	11	11
+22	en	cobra	S	memora	26.79	2025	876	6	1	1	11	11	11	11	11	11	11
+22	en	cobra	S	auggie	1751.61	6430	5621	8	2	2	00	11	11	11	11	11	11
+22	zh	cobra	S	memora	21.0	1543	704	8	2	2	11	11	11	11	11	11	11
+22	zh	cobra	S	auggie	1918.96	6645	5786	8	1	1	00	11	11	11	11	11	11
+23	zh	cobra	S	memora	21.28	2430	1002	7	1	1	00	00	00	00	00	00	00
+23	zh	cobra	S	auggie	1480.91	8058	6989	6	1	1	00	11	11	11	11	11	11
+23	en	cobra	S	memora	22.8	2795	1210	7	1	1	11	11	11	11	11	11	11
+23	en	cobra	S	auggie	1594.33	8148	7074	6	1	1	11	11	11	11	11	11	11
+24	en	cobra	S	memora	21.85	3306	2150	5	1	1	00	00	00	00	00	00	00
+24	en	cobra	S	auggie	1692.05	7918	6927	5	2	2	00	00	11	11	11	11	11
+24	zh	cobra	S	memora	22.99	1800	1103	6	1	1	00	00	00	00	00	00	00
+24	zh	cobra	S	auggie	1621.71	8211	7077	3	1	1	00	00	00	00	11	11	11
+25	zh	cobra	S	memora	22.13	2831	1369	8	1	1	00	00	00	00	00	00	00
+25	zh	cobra	S	auggie	2004.63	6911	6040	6	1	1	11	11	11	11	11	11	11
+25	en	cobra	S	memora	25.16	2822	1459	7	1	1	00	00	00	00	00	00	00
+25	en	cobra	S	auggie	1744.1	7048	6165	5	1	1	11	11	11	11	11	11	11
+26	en	cobra	S	memora	26.49	4421	2661	7	1	1	11	11	11	11	11	11	11
+26	en	cobra	S	auggie	1489.94	7018	6097	3	1	1	11	11	11	11	11	11	11
+26	zh	cobra	S	memora	29.31	4588	2699	7	1	1	11	11	11	11	11	11	11
+26	zh	cobra	S	auggie	2918.88	6907	6000	3	1	1	11	11	11	11	11	11	11
+27	zh	cobra	S	memora	21.44	3295	1531	6	1	1	00	00	00	00	00	00	00
+27	zh	cobra	S	auggie	1552.64	7012	6219	7	5	5	00	00	11	11	11	11	11
+27	en	cobra	S	memora	23.39	3728	1792	6	1	1	00	11	11	11	11	11	11
+27	en	cobra	S	auggie	1427.95	6793	6057	7	1	1	11	11	11	11	11	11	11
+28	en	cobra	X	memora	25.3	4595	1743	8	2	1	00	00	00	00	00	00	00
+28	en	cobra	X	auggie	1835.36	7995	6898	6	5	2	00	00	00	00	11	11	11
+28	zh	cobra	X	memora	27.42	1943	507	5	1	2	00	00	00	00	00	00	00
+28	zh	cobra	X	auggie	1608.84	8030	6903	5	2	1	01	01	11	11	11	11	11
+29	zh	cobra	X	memora	24.38	3211	1885	8	2	1	01	01	01	01	01	01	01
+29	zh	cobra	X	auggie	1762.82	7545	6425	7	1	2	10	10	11	11	11	11	11
+29	en	cobra	X	memora	28.21	3802	2392	8	2	1	11	11	11	11	11	11	11
+29	en	cobra	X	auggie	1579.12	7829	6675	10	1	2	10	10	11	11	11	11	11
+30	en	cobra	X	memora	29.91	3208	1782	6	2	1	11	11	11	11	11	11	11
+30	en	cobra	X	auggie	1452.67	7233	6173	13	3	2	01	01	11	11	11	11	11
+30	zh	cobra	X	memora	28.01	1266	471	6	2	1	01	01	01	01	01	01	01
+30	zh	cobra	X	auggie	1568.56	7343	6324	10	2	3	10	10	11	11	11	11	11
+31	zh	cobra	X	memora	23.69	1986	449	6	1	4	10	10	10	10	10	10	10
+31	zh	cobra	X	auggie	1600.32	7083	6164	9	5	1	01	01	11	11	11	11	11
+31	en	cobra	X	memora	32.12	3938	2070	7	1	3	11	11	11	11	11	11	11
+31	en	cobra	X	auggie	1428.03	7115	6182	9	7	2	00	01	01	01	11	11	11
+32	en	cobra	X	memora	26.7	4438	2349	8	1	2	10	10	10	10	10	10	10
+32	en	cobra	X	auggie	1459.51	6700	5919	10	6	2	00	00	01	01	11	11	11
+32	zh	cobra	X	memora	41.25	3042	1447	8	1	2	10	10	10	10	10	10	10
+32	zh	cobra	X	auggie	1571.98	6976	6140	8	6	1	01	01	01	01	11	11	11
+33	zh	cobra	X	memora	24.15	3157	1206	8	1	2	00	00	00	00	00	00	00
+33	zh	cobra	X	auggie	1570.12	7757	6704	9	2	3	10	11	11	11	11	11	11
+33	en	cobra	X	memora	26.37	2508	1282	8	3	1	01	01	01	01	01	01	01
+33	en	cobra	X	auggie	1451.82	7792	6765	8	2	3	11	11	11	11	11	11	11
+34	en	cobra	X	memora	25.6	4323	2424	7	2	1	11	11	11	11	11	11	11
+34	en	cobra	X	auggie	1569.53	7439	6493	9	2	1	11	11	11	11	11	11	11
+34	zh	cobra	X	memora	23.36	3960	2337	8	2	1	01	01	01	01	01	01	01
+34	zh	cobra	X	auggie	1799.87	7816	6768	7	1	3	10	10	10	10	11	11	11
+35	zh	cobra	T	memora	28.35	4206	692	3	2	1	11	11	11	11	11	11	11
+35	zh	cobra	T	auggie	1514.01	7737	6667	4	2	1	01	01	01	01	11	11	11
+35	en	cobra	T	memora	31.01	5201	919	4	2	1	10	11	11	11	11	11	11
+35	en	cobra	T	auggie	1694.99	8104	6988	3	2	1	01	01	01	01	11	11	11
+36	en	cobra	T	memora	25.4	4409	792	2	2	1	10	11	11	11	11	11	11
+36	en	cobra	T	auggie	1525.8	7873	6796	6	2	1	01	01	01	01	11	11	11
+36	zh	cobra	T	memora	23.06	3819	744	3	2	1	11	11	11	11	11	11	11
+36	zh	cobra	T	auggie	1628.72	7947	6857	4	2	1	01	01	01	01	11	11	11
+37	zh	cobra	T	memora	23.16	3524	1025	8	0	1	01	01	01	01	01	01	01
+37	zh	cobra	T	auggie	1631.19	7363	6492	8	5	2	00	00	01	01	11	11	11
+37	en	cobra	T	memora	28.26	4810	1992	8	4	1	01	11	11	11	11	11	11
+37	en	cobra	T	auggie	1585.52	7188	6263	7	4	2	00	00	01	01	11	11	11
+38	en	cobra	N	memora	28.11	4522	1490	8			-	-	-	-	-	-	-
+38	en	cobra	N	auggie	1638.84	7218	6205	8			-	-	-	-	-	-	-
+38	zh	cobra	N	memora	22.93	2973	1570	8			-	-	-	-	-	-	-
+38	zh	cobra	N	auggie	1606.0	7311	6329	6			-	-	-	-	-	-	-
+39	zh	cobra	N	memora	24.61	935	273	8			-	-	-	-	-	-	-
+39	zh	cobra	N	auggie	1923.88	7080	5958	16			-	-	-	-	-	-	-
+39	en	cobra	N	memora	26.87	939	261	8			-	-	-	-	-	-	-
+39	en	cobra	N	auggie	1620.96	6976	6010	14			-	-	-	-	-	-	-
+40	en	cobra	N	memora	34.61	926	241	8			-	-	-	-	-	-	-
+40	en	cobra	N	auggie	1531.06	6898	5847	13			-	-	-	-	-	-	-
+40	zh	cobra	N	memora	25.46	851	146	8			-	-	-	-	-	-	-
+40	zh	cobra	N	auggie	1710.46	6950	5877	13			-	-	-	-	-	-	-
+41	zh	express	S	memora	60.55	2070	1474	8	1	1	11	11	11	11	11	11	11
+41	zh	express	S	auggie	1755.73	7805	6544	7	1	1	11	11	11	11	11	11	11
+41	en	express	S	memora	32.88	2140	1520	8	1	1	11	11	11	11	11	11	11
+41	en	express	S	auggie	2068.33	7686	6427	3	1	1	00	00	00	11	11	11	11
+42	en	express	S	memora	22.67	2104	1198	8	1	1	00	00	00	00	00	00	00
+42	en	express	S	auggie	2197.59	7364	6140	11	1	1	11	11	11	11	11	11	11
+42	zh	express	S	memora	18.83	2107	1154	8	1	1	00	00	00	00	00	00	00
+42	zh	express	S	auggie	1858.62	7371	6161	13	1	1	11	11	11	11	11	11	11
+43	zh	express	S	memora	21.08	1340	563	8	1	1	00	00	00	00	00	00	00
+43	zh	express	S	auggie	1633.86	7729	6495	6	1	1	00	00	00	11	11	11	11
+43	en	express	S	memora	22.24	1714	953	8	1	1	00	00	00	00	00	00	00
+43	en	express	S	auggie	1919.54	7810	6612	10	1	1	11	11	11	11	11	11	11
+44	en	express	S	memora	26.7	1976	1134	8	1	1	00	00	00	00	00	00	00
+44	en	express	S	auggie	1692.13	7641	6458	7	3	3	00	00	11	11	11	11	11
+44	zh	express	S	memora	28.24	2155	1232	8	1	1	00	00	00	00	00	00	00
+44	zh	express	S	auggie	1827.63	7489	6319	11	1	1	11	11	11	11	11	11	11
+45	zh	express	S	memora	22.67	2088	1542	8	1	1	01	01	01	01	01	01	01
+45	zh	express	S	auggie	1918.8	7462	6193	9	1	1	11	11	11	11	11	11	11
+45	en	express	S	memora	21.68	2178	1462	8	1	1	00	00	00	00	00	00	00
+45	en	express	S	auggie	2020.67	7798	6444	7	1	1	11	11	11	11	11	11	11
+46	en	express	S	memora	22.49	1911	1336	8	1	1	11	11	11	11	11	11	11
+46	en	express	S	auggie	1997.4	7646	6403	9	1	1	11	11	11	11	11	11	11
+46	zh	express	S	memora	21.69	1894	1319	8	1	1	11	11	11	11	11	11	11
+46	zh	express	S	auggie	1547.28	7373	6086	9	1	1	11	11	11	11	11	11	11
+47	zh	express	X	memora	23.52	1990	1156	8	3	1	00	00	00	00	00	00	00
+47	zh	express	X	auggie	1642.75	8002	6654	8	1	2	10	10	11	11	11	11	11
+47	en	express	X	memora	33.23	2308	1531	8	2	1	10	10	10	10	10	10	10
+47	en	express	X	auggie	1684.27	7825	6425	6	1	2	10	10	10	11	11	11	11
+48	en	express	X	memora	21.19	2338	1415	8	2	1	01	01	01	01	01	01	01
+48	en	express	X	auggie	1515.17	7263	6001	11	2	1	11	11	11	11	11	11	11
+48	zh	express	X	memora	25.57	2004	1056	8	3	1	01	01	01	01	01	01	01
+48	zh	express	X	auggie	1637.22	7378	6111	11	2	1	11	11	11	11	11	11	11
+49	zh	express	X	memora	23.41	1806	1278	7	3	1	01	01	01	01	01	01	01
+49	zh	express	X	auggie	1651.84	7884	6738	5	2	1	11	11	11	11	11	11	11
+49	en	express	X	memora	20.86	2619	1666	5	2	1	11	11	11	11	11	11	11
+49	en	express	X	auggie	1537.35	8026	6805	6	3	1	01	01	11	11	11	11	11
+50	en	express	X	memora	20.92	3118	2215	6	4	1	11	11	11	11	11	11	11
+50	en	express	X	auggie	1386.03	7456	6260	10	3	2	00	00	11	11	11	11	11
+50	zh	express	X	memora	20.32	2281	1472	8	4	1	11	11	11	11	11	11	11
+50	zh	express	X	auggie	1530.18	7168	6041	7	3	2	00	00	00	00	11	11	11
+51	zh	express	X	memora	21.68	2199	1703	7	2	1	11	11	11	11	11	11	11
+51	zh	express	X	auggie	1764.3	7438	6080	8	1	2	10	10	11	11	11	11	11
+51	en	express	X	memora	20.5	2548	2025	8	2	1	11	11	11	11	11	11	11
+51	en	express	X	auggie	1704.61	7557	6208	14	2	1	11	11	11	11	11	11	11
+52	en	express	X	memora	21.44	1845	1048	7	2	6	00	00	00	00	00	00	00
+52	en	express	X	auggie	1586.94	7622	6333	10	3	1	01	01	01	11	11	11	11
+52	zh	express	X	memora	21.84	1797	959	6	3	0	00	00	00	00	00	00	00
+52	zh	express	X	auggie	1768.83	7535	6212	5	3	2	00	00	00	01	11	11	11
+53	zh	express	T	memora	19.4	2112	1278	8	1	0	10	10	10	10	10	10	10
+53	zh	express	T	auggie	1628.64	7338	6146	5	3	1	01	01	01	11	11	11	11
+53	en	express	T	memora	20.03	2252	1553	8	1	0	10	10	10	10	10	10	10
+53	en	express	T	auggie	2021.83	7465	6246	5	3	1	01	01	01	11	11	11	11
+54	en	express	T	memora	28.25	2517	1708	8	1	0	10	10	10	10	10	10	10
+54	en	express	T	auggie	1787.47	7464	6290	4	4	1	01	01	01	01	11	11	11
+54	zh	express	T	memora	18.27	2318	1397	8	2	0	10	10	10	10	10	10	10
+54	zh	express	T	auggie	1594.63	7559	6365	3	3	1	01	01	01	01	11	11	11
+55	zh	express	T	memora	20.47	1752	1106	8	1	0	10	10	10	10	10	10	10
+55	zh	express	T	auggie	1424.14	7618	6282	11	11	1	01	01	01	01	11	11	11
+55	en	express	T	memora	23.84	1881	1194	8	1	0	10	10	10	10	10	10	10
+55	en	express	T	auggie	1850.69	7023	5792	14	11	2	01	01	01	01	11	11	11
+56	en	express	T	memora	20.99	1878	1132	8	1	0	10	10	10	10	10	10	10
+56	en	express	T	auggie	1507.95	7722	6520	4	4	1	01	01	01	01	11	11	11
+56	zh	express	T	memora	30.33	1917	1179	8	1	0	00	00	00	00	00	00	00
+56	zh	express	T	auggie	1514.18	7402	6265	4	4	1	01	01	01	01	11	11	11
+57	zh	express	N	memora	18.64	2339	1048	8			-	-	-	-	-	-	-
+57	zh	express	N	auggie	1642.9	7118	5904	15			-	-	-	-	-	-	-
+57	en	express	N	memora	24.72	2866	1754	8			-	-	-	-	-	-	-
+57	en	express	N	auggie	1792.15	7211	5984	16			-	-	-	-	-	-	-
+58	en	express	N	memora	19.63	1694	941	8			-	-	-	-	-	-	-
+58	en	express	N	auggie	1797.87	7428	6198	16			-	-	-	-	-	-	-
+58	zh	express	N	memora	22.28	2034	1546	8			-	-	-	-	-	-	-
+58	zh	express	N	auggie	1864.08	7297	6050	15			-	-	-	-	-	-	-
+59	zh	express	N	memora	26.1	1533	739	8			-	-	-	-	-	-	-
+59	zh	express	N	auggie	2102.15	7319	6064	21			-	-	-	-	-	-	-
+59	en	express	N	memora	19.06	1788	1185	8			-	-	-	-	-	-	-
+59	en	express	N	auggie	1713.15	7277	5980	23			-	-	-	-	-	-	-
+60	en	express	N	memora	22.67	2108	1406	8			-	-	-	-	-	-	-
+60	en	express	N	auggie	1950.83	6804	5740	11			-	-	-	-	-	-	-
+60	zh	express	N	memora	27.55	1590	785	8			-	-	-	-	-	-	-
+60	zh	express	N	auggie	1935.63	6826	5705	16			-	-	-	-	-	-	-

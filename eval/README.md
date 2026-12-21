@@ -1,5 +1,11 @@
 # Memora 与 Augment 的代码定位实测
 
+[第二轮优化与新盲测](evidence/optimized/round2/README.md)在主线 `7c77816` 上复测。新题 4K 首查收齐 12/24，严格通过 12/24。跨文件仅通过 3/12，附逐题失分原因。
+
+[索引与片段优化复测](evidence/optimized/README.md)包含原题回归和 12 道新增双语题。新题 4K 原生证据收齐次数为主线 10/24、优化版 18/24、Auggie 15/24。
+
+[Memora 与 Auggie Context Engine 对比方案](../docs/auggie-context-engine-comparison.md)整理五层评测和四批历史数据。[首轮源码证据与 Agent 盲测](evidence/README.md)用三个公开仓库的 60 道新题，比较 2K、4K、8K 预算下的关键行覆盖、回答与引用。[本轮问题清单](evidence/issues.md)按索引、检索和 Agent 行为列出受影响题号与验收建议，附[逐题对照](evidence/issues.tsv)。
+
 [Pero 默认索引实测](indexing/README.md)记录冷启动、CPU 与 GPU 对照、跨工作树复用、忽略规则和按需正文的召回率。另保留[旧工作台的全量结果](indexing/legacy.md)。
 
 [模块召回与第三轮跨仓库盲测](modules/README.md)复查 Pero 的 11 道漏题，对比默认检索、模块检索、关闭查询反馈及 Augment。

@@ -1,0 +1,13 @@
+id	repo	kind	zh	en	a	x	b	y
+61	requests	S	适配器模块中，连接池阻塞开关和默认重试次数这两个常量的值分别是什么？	What are the values of the pool blocking and retry count defaults defined in the adapter module?	src/requests/adapters.py:70	False	src/requests/adapters.py:72	0
+62	requests	X	构造多部分上传时用哪个助手推断上传文件名，助手调用哪个路径方法去掉目录？	Which helper infers a multipart upload filename and which path function does it use to strip directories?	src/requests/models.py:185	guess_filename	src/requests/utils.py:255	basename
+63	requests	X	适配器验证证书时将哪个默认路径常量传给压缩路径提取器，该常量由证书模块的哪个函数赋值？	Which default path constant is passed to the zip path extractor during adapter certificate verification, and which certificate module function initializes it?	src/requests/adapters.py:300	DEFAULT_CA_BUNDLE_PATH	src/requests/utils.py:64	where
+64	requests	T	文件名推断函数读取对象的哪个属性，无效输入测试断言返回什么？	Which object attribute does filename inference read and what return value does its invalid-input test assert?	src/requests/utils.py:253	name	tests/test_utils.py:316	None
+65	cobra	S	非空错误交给 CheckErr 后输出的前缀和进程退出码分别是什么？	What prefix and process exit code does CheckErr use for a non-nil error?	cobra.go:237	Error:	cobra.go:238	1
+66	cobra	X	查找子命令时允许按别名前缀匹配的全局开关叫什么，它的默认布尔常量值是多少？	Which global switch permits alias prefix matching during subcommand lookup and what is its default boolean value?	command.go:805	EnablePrefixMatching	cobra.go:46	false
+67	cobra	S	命令执行出错后，依次用哪两个字段决定是否静默错误消息和用法说明？	After command execution fails, which two fields suppress the error message and usage output respectively?	command.go:1159	SilenceErrors	command.go:1165	SilenceUsage
+68	cobra	T	最少参数校验报错中 requires 后面两个英文单词是什么，最少要两个参数的失败测试实际收到几个？	In the minimum argument error which two words follow requires, and how many arguments did the failing test requiring two actually receive?	args.go:77	at least	args_test.go:71	1
+69	express	S	请求解析字节范围时读取哪个请求头，并把大小和选项交给哪个函数？	Which header does the request byte range helper read and which function receives size and options?	lib/request.js:213	Range	lib/request.js:215	parseRange
+70	express	T	发送未知状态码时将数字变成响应体的转换函数是什么，599 的测试断言响应体是什么？	Which conversion function produces the body for an unknown status code in sendStatus and what body does its test expect for 599?	lib/response.js:370	String	test/res.sendStatus.js:29	599
+71	express	T	设置附件时实现写入哪个响应头，不传文件名时测试要求该头的值是什么？	Which header does the attachment helper set and what value does the no-filename test expect for that header?	lib/response.js:724	Content-Disposition	test/res.attachment.js:18	attachment
+72	express	S	扩展查询字符串解析器调用 qs 的哪个方法，它把 allowPrototypes 设置为哪个布尔值？	Which qs method does the extended query string parser invoke, and what boolean does it pass as allowPrototypes?	lib/utils.js:289	parse	lib/utils.js:290	true

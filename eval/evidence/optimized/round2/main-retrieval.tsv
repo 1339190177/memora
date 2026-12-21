@@ -1,0 +1,121 @@
+id	lang	repo	kind	engine	ms	tokens	source_tokens	files	rank_a	rank_b	raw2048	src2048	raw4096	src4096	raw8192	src8192	full
+1	zh	requests	S	memora	44.76	3190	1667	7	1	1	11	11	11	11	11	11	11
+1	en	requests	S	memora	37.81	3988	1729	6	1	1	11	11	11	11	11	11	11
+2	en	requests	S	memora	33.81	4412	1690	6	1	1	11	11	11	11	11	11	11
+2	zh	requests	S	memora	43.94	2597	1453	6	1	1	11	11	11	11	11	11	11
+3	zh	requests	S	memora	78.64	3129	1310	5	1	1	11	11	11	11	11	11	11
+3	en	requests	S	memora	43.18	3960	1720	6	1	1	11	11	11	11	11	11	11
+4	en	requests	S	memora	43.63	3268	1927	6	1	1	00	11	11	11	11	11	11
+4	zh	requests	S	memora	43.48	3003	1651	6	1	1	11	11	11	11	11	11	11
+5	zh	requests	S	memora	43.6	2255	980	8	1	1	00	00	00	00	00	00	00
+5	en	requests	S	memora	56.02	3766	1983	8	1	1	11	11	11	11	11	11	11
+6	en	requests	S	memora	29.89	3654	1854	5	1	1	00	11	11	11	11	11	11
+6	zh	requests	S	memora	50.89	3446	2120	4	1	1	11	11	11	11	11	11	11
+7	zh	requests	S	memora	28.41	3510	2018	8	2	2	00	00	00	00	00	00	00
+7	en	requests	S	memora	47.2	4662	2238	6	2	2	00	00	10	11	11	11	11
+8	en	requests	X	memora	32.37	2915	1606	5	1	2	11	11	11	11	11	11	11
+8	zh	requests	X	memora	51.02	3411	1395	8	1	2	11	11	11	11	11	11	11
+9	zh	requests	X	memora	70.94	3269	1516	6	2	1	11	11	11	11	11	11	11
+9	en	requests	X	memora	54.23	4297	1764	5	1	2	11	11	11	11	11	11	11
+10	en	requests	X	memora	39.93	3520	1235	7	3	1	11	11	11	11	11	11	11
+10	zh	requests	X	memora	46.52	1950	1058	7	4	1	11	11	11	11	11	11	11
+11	zh	requests	X	memora	30.47	3170	1226	8	1	2	10	10	10	10	10	10	10
+11	en	requests	X	memora	38.8	3242	1350	8	2	1	11	11	11	11	11	11	11
+12	en	requests	X	memora	36.86	3967	2240	8	2	1	11	11	11	11	11	11	11
+12	zh	requests	X	memora	34.24	4144	2649	7	2	1	11	11	11	11	11	11	11
+13	zh	requests	X	memora	112.92	2826	1340	7	2	1	11	11	11	11	11	11	11
+13	en	requests	X	memora	66.53	3947	1420	5	1	2	01	11	11	11	11	11	11
+14	en	requests	X	memora	50.5	2723	1738	6	1	5	10	10	10	10	10	10	10
+14	zh	requests	X	memora	32.94	2177	919	8	1	0	10	10	10	10	10	10	10
+15	zh	requests	T	memora	49.03	3963	1437	7	2	1	01	01	01	01	01	01	01
+15	en	requests	T	memora	61.52	3546	1749	6	2	1	01	11	11	11	11	11	11
+16	en	requests	T	memora	46.5	2698	1726	5	4	1	10	11	11	11	11	11	11
+16	zh	requests	T	memora	28.36	3015	1664	5	4	1	11	11	11	11	11	11	11
+17	zh	requests	T	memora	48.33	2414	1509	6	4	1	11	11	11	11	11	11	11
+17	en	requests	T	memora	31.72	2771	1842	4	2	1	11	11	11	11	11	11	11
+18	en	requests	N	memora	45.06	3601	1909	8			-	-	-	-	-	-	-
+18	zh	requests	N	memora	44.39	3327	1471	7			-	-	-	-	-	-	-
+19	zh	requests	N	memora	41.99	3632	1501	8			-	-	-	-	-	-	-
+19	en	requests	N	memora	75.49	2929	1711	8			-	-	-	-	-	-	-
+20	en	requests	N	memora	35.93	3057	2328	8			-	-	-	-	-	-	-
+20	zh	requests	N	memora	46.18	1894	1122	8			-	-	-	-	-	-	-
+21	zh	cobra	S	memora	75.46	3364	1925	7	2	2	00	00	00	00	00	00	00
+21	en	cobra	S	memora	47.05	3887	2013	8	1	1	00	00	00	00	00	00	00
+22	en	cobra	S	memora	40.57	2025	876	6	1	1	11	11	11	11	11	11	11
+22	zh	cobra	S	memora	26.72	1543	704	8	2	2	11	11	11	11	11	11	11
+23	zh	cobra	S	memora	25.25	2430	1002	7	1	1	00	00	00	00	00	00	00
+23	en	cobra	S	memora	31.33	2795	1210	7	1	1	11	11	11	11	11	11	11
+24	en	cobra	S	memora	41.25	3306	2150	5	1	1	00	00	00	00	00	00	00
+24	zh	cobra	S	memora	37.12	1800	1103	6	1	1	00	00	00	00	00	00	00
+25	zh	cobra	S	memora	38.84	2831	1369	8	1	1	00	00	00	00	00	00	00
+25	en	cobra	S	memora	35.93	2822	1459	7	1	1	00	00	00	00	00	00	00
+26	en	cobra	S	memora	31.39	4421	2661	7	1	1	11	11	11	11	11	11	11
+26	zh	cobra	S	memora	26.63	4588	2699	7	1	1	11	11	11	11	11	11	11
+27	zh	cobra	S	memora	46.46	3295	1531	6	1	1	00	00	00	00	00	00	00
+27	en	cobra	S	memora	69.89	3728	1792	6	1	1	00	11	11	11	11	11	11
+28	en	cobra	X	memora	149.2	4595	1743	8	2	1	00	00	00	00	00	00	00
+28	zh	cobra	X	memora	51.97	1943	507	5	1	2	00	00	00	00	00	00	00
+29	zh	cobra	X	memora	49.45	3211	1885	8	2	1	01	01	01	01	01	01	01
+29	en	cobra	X	memora	27.72	3802	2392	8	2	1	11	11	11	11	11	11	11
+30	en	cobra	X	memora	31.43	3208	1782	6	2	1	11	11	11	11	11	11	11
+30	zh	cobra	X	memora	31.92	1266	471	6	2	1	01	01	01	01	01	01	01
+31	zh	cobra	X	memora	30.25	1986	449	6	1	4	10	10	10	10	10	10	10
+31	en	cobra	X	memora	51.25	3938	2070	7	1	3	11	11	11	11	11	11	11
+32	en	cobra	X	memora	48.68	4438	2349	8	1	2	10	10	10	10	10	10	10
+32	zh	cobra	X	memora	63.98	3042	1447	8	1	2	10	10	10	10	10	10	10
+33	zh	cobra	X	memora	26.46	3157	1206	8	1	2	00	00	00	00	00	00	00
+33	en	cobra	X	memora	45.82	2508	1282	8	3	1	01	01	01	01	01	01	01
+34	en	cobra	X	memora	53.03	4323	2424	7	2	1	11	11	11	11	11	11	11
+34	zh	cobra	X	memora	47.8	3960	2337	8	2	1	01	01	01	01	01	01	01
+35	zh	cobra	T	memora	45.65	4206	692	3	2	1	11	11	11	11	11	11	11
+35	en	cobra	T	memora	36.85	5201	919	4	2	1	10	11	11	11	11	11	11
+36	en	cobra	T	memora	32.72	4409	792	2	2	1	10	11	11	11	11	11	11
+36	zh	cobra	T	memora	29.58	3819	744	3	2	1	11	11	11	11	11	11	11
+37	zh	cobra	T	memora	29.1	3524	1025	8	0	1	01	01	01	01	01	01	01
+37	en	cobra	T	memora	52.25	4810	1992	8	4	1	01	11	11	11	11	11	11
+38	en	cobra	N	memora	33.46	4522	1490	8			-	-	-	-	-	-	-
+38	zh	cobra	N	memora	38.33	2973	1570	8			-	-	-	-	-	-	-
+39	zh	cobra	N	memora	40.36	935	273	8			-	-	-	-	-	-	-
+39	en	cobra	N	memora	38.61	939	261	8			-	-	-	-	-	-	-
+40	en	cobra	N	memora	40.83	926	241	8			-	-	-	-	-	-	-
+40	zh	cobra	N	memora	31.43	851	146	8			-	-	-	-	-	-	-
+41	zh	express	S	memora	21.37	2070	1474	8	1	1	11	11	11	11	11	11	11
+41	en	express	S	memora	45.03	2140	1520	8	1	1	11	11	11	11	11	11	11
+42	en	express	S	memora	25.19	2104	1198	8	1	1	00	00	00	00	00	00	00
+42	zh	express	S	memora	30.25	2107	1154	8	1	1	00	00	00	00	00	00	00
+43	zh	express	S	memora	40.45	1340	563	8	1	1	00	00	00	00	00	00	00
+43	en	express	S	memora	30.95	1714	953	8	1	1	00	00	00	00	00	00	00
+44	en	express	S	memora	50.82	1976	1134	8	1	1	00	00	00	00	00	00	00
+44	zh	express	S	memora	33.75	2155	1232	8	1	1	00	00	00	00	00	00	00
+45	zh	express	S	memora	23.94	2088	1542	8	1	1	01	01	01	01	01	01	01
+45	en	express	S	memora	27.06	2178	1462	8	1	1	00	00	00	00	00	00	00
+46	en	express	S	memora	31.46	1911	1336	8	1	1	11	11	11	11	11	11	11
+46	zh	express	S	memora	41.45	1894	1319	8	1	1	11	11	11	11	11	11	11
+47	zh	express	X	memora	32.04	1990	1156	8	3	1	00	00	00	00	00	00	00
+47	en	express	X	memora	22.99	2308	1531	8	2	1	10	10	10	10	10	10	10
+48	en	express	X	memora	22.62	2338	1415	8	2	1	01	01	01	01	01	01	01
+48	zh	express	X	memora	27.93	2004	1056	8	3	1	01	01	01	01	01	01	01
+49	zh	express	X	memora	24.24	1806	1278	7	3	1	01	01	01	01	01	01	01
+49	en	express	X	memora	25.63	2619	1666	5	2	1	11	11	11	11	11	11	11
+50	en	express	X	memora	40.19	3118	2215	6	4	1	11	11	11	11	11	11	11
+50	zh	express	X	memora	27.21	2281	1472	8	4	1	11	11	11	11	11	11	11
+51	zh	express	X	memora	25.69	2199	1703	7	2	1	11	11	11	11	11	11	11
+51	en	express	X	memora	22.7	2548	2025	8	2	1	11	11	11	11	11	11	11
+52	en	express	X	memora	22.28	1845	1048	7	2	6	00	00	00	00	00	00	00
+52	zh	express	X	memora	23.11	1797	959	6	3	0	00	00	00	00	00	00	00
+53	zh	express	T	memora	23.49	2112	1278	8	1	0	10	10	10	10	10	10	10
+53	en	express	T	memora	24.11	2252	1553	8	1	0	10	10	10	10	10	10	10
+54	en	express	T	memora	25.1	2517	1708	8	1	0	10	10	10	10	10	10	10
+54	zh	express	T	memora	21.96	2318	1397	8	2	0	10	10	10	10	10	10	10
+55	zh	express	T	memora	21.61	1752	1106	8	1	0	10	10	10	10	10	10	10
+55	en	express	T	memora	22.88	1881	1194	8	1	0	10	10	10	10	10	10	10
+56	en	express	T	memora	25.17	1878	1132	8	1	0	10	10	10	10	10	10	10
+56	zh	express	T	memora	22.79	1917	1179	8	1	0	00	00	00	00	00	00	00
+57	zh	express	N	memora	27.11	2339	1048	8			-	-	-	-	-	-	-
+57	en	express	N	memora	38.6	2866	1754	8			-	-	-	-	-	-	-
+58	en	express	N	memora	86.62	1694	941	8			-	-	-	-	-	-	-
+58	zh	express	N	memora	24.16	2034	1546	8			-	-	-	-	-	-	-
+59	zh	express	N	memora	40.84	1533	739	8			-	-	-	-	-	-	-
+59	en	express	N	memora	36.33	1788	1185	8			-	-	-	-	-	-	-
+60	en	express	N	memora	34.48	2108	1406	8			-	-	-	-	-	-	-
+60	zh	express	N	memora	25.9	1590	785	8			-	-	-	-	-	-	-

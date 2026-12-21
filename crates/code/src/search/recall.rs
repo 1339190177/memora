@@ -364,6 +364,7 @@ impl CodeIndex<'_> {
         let mut files = HashMap::<i64, [f32; 4]>::new();
         let mut members = Vec::new();
         let language = super::language::Language::request(task);
+        let wants_tests = source.requests_tests() || describes_test(task);
         let testing = describes_test(task)
             && !scores
                 .values()
@@ -378,8 +379,21 @@ impl CodeIndex<'_> {
             {
                 scores.get_mut(&id).unwrap().score *= 1.5;
             }
-            if testing && row.get::<_, bool>(4)? {
-                scores.get_mut(&id).unwrap().score *= 1.75;
+            let is_test = row.get::<_, bool>(4)?;
+            let candidate = scores.get_mut(&id).unwrap();
+            candidate.test = is_test || super::source::test_path(path);
+            if testing && is_test {
+                candidate.score *= 1.75;
+            }
+            // Test titles are strong semantic matches for behavior questions.
+            // Do not demote a requested test, named file, or explicit hint.
+            if !wants_tests
+                && candidate.test
+                && !candidate.exact
+                && !candidate.named
+                && candidate.references.is_empty()
+            {
+                candidate.score *= 0.65;
             }
             let evidence = shortlist[&id];
             let pool = files.entry(file).or_default();
@@ -429,11 +443,33 @@ impl CodeIndex<'_> {
     }
 }
 
+// A test-heavy shortlist can crowd out the behavior under test.
+// Keep the winner, drawing a few implementations from the same bounded pool.
+pub(super) fn balance_tests(ranked: &mut [(f32, i64)], scores: &Scores, limit: usize) {
+    let width = ranked.len().min(limit * 4);
+    let pool = &mut ranked[..width];
+    let mut sources = 0;
+    let implementation = |id: i64| scores[&id].file.is_some() && !scores[&id].test;
+    for i in 0..pool.len().min(limit).min(6) {
+        if implementation(pool[i].1) {
+            sources += 1;
+        } else if sources < (i + 1) / 2 {
+            let Some(offset) = pool[i..].iter().position(|&(_, id)| implementation(id)) else {
+                break;
+            };
+            pool[i..=i + offset].rotate_right(1);
+            sources += 1;
+        }
+    }
+}
+
 // Move the best representative of each file ahead of repeat definitions.
 // Use the file IDs already fetched by fusion. Only the ordinary result path
 // can materialize a hit, after checking its visibility and digest.
 pub(super) fn reserve_files(ranked: &mut [(f32, i64)], scores: &Scores, limit: usize) {
-    let slots = limit.min(10);
+    // Reserve room for high-scoring repeat definitions in longer pages.
+    // Two related declarations often live in the same source file.
+    let slots = limit.div_ceil(2).clamp(3, 10).min(limit);
     if slots < 2 || ranked.len() < 3 {
         return;
     }
@@ -477,6 +513,38 @@ mod tests {
         assert!(!describes_test(
             "Validate user input. Handle an AssertionError."
         ));
+    }
+
+    #[test]
+    fn test_heavy_pages_keep_the_first_hit_and_pair_implementation() {
+        let mut scores = Scores::new();
+        let mut ranked = Vec::new();
+        for id in 0..9 {
+            let c = scores.entry(id).or_default();
+            c.file = Some(id);
+            c.test = id < 6;
+            ranked.push((1., id));
+        }
+        balance_tests(&mut ranked, &scores, 8);
+        assert_eq!(
+            ranked.iter().map(|p| p.1).collect::<Vec<_>>(),
+            [0, 6, 1, 7, 2, 8, 3, 4, 5]
+        );
+    }
+
+    #[test]
+    fn page_keeps_related_symbols_after_diverse_prefix() {
+        let mut scores = Scores::new();
+        let mut ranked = Vec::new();
+        for (id, file) in [1, 1, 1, 2, 3, 4, 5, 6, 7, 8].into_iter().enumerate() {
+            scores.entry(id as i64).or_default().file = Some(file);
+            ranked.push((1., id as i64));
+        }
+        reserve_files(&mut ranked, &scores, 8);
+        assert_eq!(
+            ranked.iter().map(|p| p.1).collect::<Vec<_>>(),
+            [0, 3, 4, 5, 1, 2, 6, 7, 8, 9]
+        );
     }
 
     #[test]
