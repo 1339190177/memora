@@ -369,6 +369,79 @@ fn rust_modules_aliases_and_qualified_calls_respect_crate_roots() -> Result<()> 
 }
 
 #[test]
+fn rust_module_names_do_not_shadow_bare_calls() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::create_dir(root.join("src"))?;
+    fs::write(
+        root.join("src/main.rs"),
+        "mod search;\nmod remote;\nuse remote::find as run_remote;\nmod run_remote;\nmod unrelated;\n\nfn entry() {\n    search();\n    search::helper();\n    run_remote();\n    run_remote::helper();\n}\nfn search() {}\nfn missing() { unrelated(); }\n",
+    )?;
+    fs::write(root.join("src/search.rs"), "pub fn helper() {}")?;
+    fs::write(
+        root.join("src/remote.rs"),
+        "pub fn find() {} pub fn unrelated() {}",
+    )?;
+    fs::write(root.join("src/run_remote.rs"), "pub fn helper() {}")?;
+    fs::write(root.join("src/unrelated.rs"), "")?;
+    git(&root, &["add", "."]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    );
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    let expected = [
+        (8, "compound-v1:src/main.rs:function:search"),
+        (9, "compound-v1:src/search.rs:function:helper"),
+        (10, "compound-v1:src/remote.rs:function:find"),
+        (11, "compound-v1:src/run_remote.rs:function:helper"),
+    ];
+    let mut fast = Vec::new();
+    index.write_ndjson_snapshot(Some("HEAD"), memora::code::IndexProfile::Fast, &mut fast)?;
+    for snapshot in [
+        index.snapshot_ndjson()?,
+        index.snapshot_revision_ndjson("HEAD")?,
+        String::from_utf8(fast)?,
+    ] {
+        let records = snapshot
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<serde_json::Result<Vec<serde_json::Value>>>()?;
+        let mut edges = records
+            .iter()
+            .filter(|record| {
+                record["type"] == "CALLS"
+                    && record["from_id"] == "compound-v1:src/main.rs:function:entry"
+            })
+            .map(|record| {
+                (
+                    record["line"].as_u64().unwrap(),
+                    record["to_id"].as_str().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        edges.sort_unstable();
+        assert_eq!(edges, expected);
+        assert!(!records.iter().any(|record| record["type"] == "CALLS"
+            && record["from_id"] == "compound-v1:src/main.rs:function:missing"));
+    }
+    Ok(())
+}
+
+#[test]
 fn js_imports_relink_without_falling_back_to_namesakes() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;

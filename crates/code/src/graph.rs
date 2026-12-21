@@ -529,7 +529,9 @@ fn link_calls(
         let candidates = match &lookup {
             Lookup::Missing => None,
             Lookup::Bound(target) => definitions.get(&(language(path), target.name.clone())),
-            Lookup::Unbound => definitions.get(&(language(path), name.to_string())),
+            Lookup::Unbound | Lookup::SameFile => {
+                definitions.get(&(language(path), name.to_string()))
+            }
         };
         let receiver_norm = if let Some(ty) = inferred_type {
             ty
@@ -581,6 +583,7 @@ fn link_calls(
                     Some((7, "imported_impl", 0.9))
                 }
                 _ if matches!(lookup, Lookup::Bound(_)) && !typed => continue,
+                _ if matches!(lookup, Lookup::SameFile) && d.file != file => continue,
                 _ if path.ends_with(".rs")
                     && !typed
                     && crate::resolve::rust_root(Path::new(path)) != d.root =>

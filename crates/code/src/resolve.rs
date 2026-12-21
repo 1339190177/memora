@@ -93,12 +93,20 @@ pub(super) fn parse_go_module(src: &str) -> Option<String> {
     None
 }
 
+type Bindings = HashMap<i64, HashMap<String, Option<Binding>>>;
+
+/// External Rust module declarations are recorded as synthetic imports.
+pub(crate) fn rust_module_slot(path: &str, module: &str, original: &str, local: &str) -> bool {
+    path.ends_with(".rs") && original == "*" && module.strip_prefix("self::") == Some(local)
+}
+
 pub struct Resolver {
     go: crate::go::Packages,
     modules: HashMap<(i64, String), Option<(i64, i64)>>,
     files: Files,
     parents: HashMap<i64, i64>,
-    bindings: HashMap<i64, HashMap<String, Option<Binding>>>,
+    bindings: Bindings,
+    rust_module_bindings: Bindings,
     shell_sources: HashMap<i64, BTreeSet<i64>>,
     crates: PathDeps,
 }
@@ -602,7 +610,8 @@ impl Resolver {
         let mut go = crate::go::Packages::load(db, project)?;
         let go_files = go_dirs(&files);
         let mut shell_sources: HashMap<i64, BTreeSet<i64>> = HashMap::new();
-        let mut bindings: HashMap<i64, HashMap<String, Option<Binding>>> = HashMap::new();
+        let mut bindings = Bindings::new();
+        let mut rust_module_bindings = Bindings::new();
         let mut stmt = db.prepare(
             "SELECT i.rowid,i.file,f.path,i.local,i.module,i.original,i.target
             FROM code_import i JOIN code_file f ON f.id=i.file WHERE f.project=?",
@@ -678,10 +687,16 @@ impl Resolver {
                     .and_modify(|v| *v = None)
                     .or_insert(binding);
             }
-            bindings
+            let local = row.get_ref(3)?.as_str()?;
+            let slots = if rust_module_slot(row.get_ref(2)?.as_str()?, module, original, local) {
+                &mut rust_module_bindings
+            } else {
+                &mut bindings
+            };
+            slots
                 .entry(file)
                 .or_default()
-                .entry(row.get(3)?)
+                .entry(local.to_owned())
                 .and_modify(|old| {
                     if old != &value {
                         *old = None
@@ -699,6 +714,7 @@ impl Resolver {
             modules,
             files,
             bindings,
+            rust_module_bindings,
             shell_sources,
             parents,
             crates: paths.clone(),
@@ -746,7 +762,22 @@ impl Resolver {
             return self.go.lookup(file, Path::new(path), receiver, name);
         }
         let local = if receiver.is_empty() { name } else { receiver };
-        if let Some(slot) = self.bindings.get(&file).and_then(|m| m.get(local)) {
+        let namespace = self
+            .rust_module_bindings
+            .get(&file)
+            .and_then(|m| m.get(local));
+        let ordinary = self.bindings.get(&file).and_then(|m| m.get(local));
+        let slot = if receiver.is_empty() {
+            // A module lives in the type namespace. A bare call uses the
+            // value namespace, where a function can have the same name.
+            if ordinary.is_none() && namespace.is_some() {
+                return Lookup::SameFile;
+            }
+            ordinary
+        } else {
+            namespace.or(ordinary)
+        };
+        if let Some(slot) = slot {
             let Some(b) = slot else {
                 return Lookup::Missing;
             };
@@ -786,7 +817,11 @@ impl Resolver {
             && (receiver.contains("::") || matches!(receiver, "super" | "crate"))
         {
             if let Some((alias, owner)) = receiver.split_once("::")
-                && let Some(binding) = self.imported(file, alias)
+                && let Some(binding) = self
+                    .rust_module_bindings
+                    .get(&file)
+                    .and_then(|m| m.get(alias))
+                    .map_or_else(|| self.imported(file, alias), Option::as_ref)
                 && binding.original == "*"
                 && !owner.contains("::")
             {
@@ -845,6 +880,7 @@ impl Resolver {
 
 pub enum Lookup {
     Unbound,
+    SameFile,
     Missing,
     Bound(Target),
 }
