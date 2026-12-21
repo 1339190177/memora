@@ -135,7 +135,7 @@ impl Render for Desktop {
         }
         let url = self.url.clone();
         let global = self.scope == 0;
-        let tabs = ["项目记忆", "资料库", "上下文"]
+        let tabs = ["项目记忆", "资料库", "上下文", "代码图谱"]
             .into_iter()
             .enumerate()
             .map(|(index, label)| {
@@ -144,10 +144,11 @@ impl Render for Desktop {
                     .rounded(px(studio::Radius::CAPSULE))
                     .selected(index == self.tab)
                     .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.studio.update(cx, |studio, cx| match index {
                             1 => studio.show_inbox(cx),
                             2 => studio.show_lab(cx),
+                            3 => studio.show_graph(window, cx),
                             _ => studio.show_brief(cx),
                         });
                     }))
@@ -339,6 +340,7 @@ fn main() -> Result<()> {
         .with_assets(pero_chat_ui::assets::UiAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            gpui_graph::init(cx);
             let system_dark = matches!(
                 cx.window_appearance(),
                 WindowAppearance::Dark | WindowAppearance::VibrantDark

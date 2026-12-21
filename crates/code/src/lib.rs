@@ -16,6 +16,7 @@ mod identity;
 mod impact;
 mod imports;
 mod lang;
+pub use lang::highlight_rules;
 mod lineage;
 pub use lineage::{ChangeSummary, Lineage};
 mod modules;
