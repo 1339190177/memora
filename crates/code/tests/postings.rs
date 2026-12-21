@@ -57,6 +57,18 @@ fn linked_documents_survive_donor_changes_until_last_projection_is_deleted() -> 
     a.refresh()?;
     assert_eq!(b.refresh()?.blob_hits, 1);
     check(1)?;
+    let indexed_text = |project: &std::path::Path| -> Result<(String, String)> {
+        Ok(db.query_row(
+            "SELECT t.body,p.body FROM code_file f JOIN code_symbol s ON s.file=f.id
+             JOIN code_terms t ON t.rowid=coalesce(s.fts,s.id)
+             JOIN code_chunk c ON c.symbol=s.id
+             JOIN code_passages p ON p.rowid=coalesce(c.fts,c.id)
+             WHERE f.project=? AND f.path='a.rs'",
+            [project.to_str().unwrap()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    };
+    let shared_text = indexed_text(&linked)?;
     // A body edit must leave the donor's old text document available
     // to the linked checkout.
     fs::write(
@@ -71,11 +83,8 @@ fn linked_documents_survive_donor_changes_until_last_projection_is_deleted() -> 
             .is_empty()
     );
     assert!(!b.search("rareNeedleTerm", 8, false, &[])?.hits.is_empty());
-    assert!(
-        b.search("revisedPayloadTerm", 8, false, &[])?
-            .hits
-            .is_empty()
-    );
+    assert_eq!(indexed_text(&linked)?, shared_text);
+    assert_ne!(indexed_text(&root)?, shared_text);
     fs::write(root.join("a.rs"), "fn unrelated() {}")?;
     a.refresh()?;
     check(2)?;
