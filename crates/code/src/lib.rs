@@ -33,6 +33,7 @@ mod resources;
 mod revcache;
 mod revision;
 mod revision_cache;
+mod revision_navigation;
 mod revision_paths;
 mod search;
 mod similarity;

@@ -5,6 +5,7 @@ use crate::{
     git::GitRepo,
     provenance::{self, Provenance},
     query::{Neighbor, SymbolCard, revision_lookup, revision_neighbors},
+    revision_navigation::Navigation,
 };
 use anyhow::Result;
 use rusqlite::params;
@@ -236,20 +237,23 @@ impl CodeIndex<'_> {
             return Ok(report);
         }
         let symbol = &definitions[0];
-        report.callers = revision_neighbors(&graph, &symbol.id, "in", "CALLS", depth);
-        report.callees = revision_neighbors(&graph, &symbol.id, "out", "CALLS", depth);
-        report.type_uses = revision_neighbors(&graph, &symbol.id, "out", "USES_TYPE", 1);
-        report.type_consumers = revision_neighbors(&graph, &symbol.id, "in", "USES_TYPE", depth);
-        report.implementors = revision_neighbors(&graph, &symbol.id, "in", "IMPLEMENTS", 1);
-        report.field_readers = revision_neighbors(&graph, &symbol.id, "in", "READS_FIELD", 1);
-        report.field_writers = revision_neighbors(&graph, &symbol.id, "in", "WRITES_FIELD", 1);
+        let navigation = Navigation::Graph(&graph);
+        report.callers = revision_neighbors(&navigation, &symbol.id, "in", "CALLS", depth)?;
+        report.callees = revision_neighbors(&navigation, &symbol.id, "out", "CALLS", depth)?;
+        report.type_uses = revision_neighbors(&navigation, &symbol.id, "out", "USES_TYPE", 1)?;
+        report.type_consumers =
+            revision_neighbors(&navigation, &symbol.id, "in", "USES_TYPE", depth)?;
+        report.implementors = revision_neighbors(&navigation, &symbol.id, "in", "IMPLEMENTS", 1)?;
+        report.field_readers = revision_neighbors(&navigation, &symbol.id, "in", "READS_FIELD", 1)?;
+        report.field_writers =
+            revision_neighbors(&navigation, &symbol.id, "in", "WRITES_FIELD", 1)?;
         report.tests = report
             .callers
             .iter()
             .filter(|neighbor| neighbor.symbol.is_test)
             .map(|neighbor| neighbor.symbol.clone())
             .collect();
-        for neighbor in revision_neighbors(&graph, &symbol.id, "in", "TESTS", 1) {
+        for neighbor in revision_neighbors(&navigation, &symbol.id, "in", "TESTS", 1)? {
             if !report
                 .tests
                 .iter()

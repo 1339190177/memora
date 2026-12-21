@@ -4,6 +4,7 @@ use crate::{
     RevRelation, RevSymbol, RevisionGraph, RevisionPathRules, STABLE_ID_VERSION, blob,
     git::{GitRepo, repository_key},
     revision::RevisionDepth,
+    revision_navigation::{self, Navigation},
     revision_paths::PathSelectionSummary,
 };
 use anyhow::Result;
@@ -62,9 +63,7 @@ pub(crate) fn load(
         return Ok(facts.graph(commit, tree));
     }
 
-    let selected = rules.select(repo, &commit)?;
-    let graph = RevisionGraph::load_selected(repo, &commit, Some(db), &selected, depth)
-        .or_else(|_| RevisionGraph::load_selected(repo, &commit, None, &selected, depth))?;
+    let graph = build(db, repo, &commit, rules, depth)?;
     let facts = TreeFacts {
         files: graph.files,
         symbols: graph.symbols,
@@ -77,6 +76,55 @@ pub(crate) fn load(
         let _ = store(db, &key, &facts);
     }
     Ok(facts.graph(commit, tree))
+}
+
+/// Read the focused index when present. A cache miss, busy connection or read
+/// error falls back to the same graph builder used by committed exports.
+pub(crate) fn navigate<T>(
+    db: &Connection,
+    repo: &GitRepo,
+    revision: &str,
+    rules: &RevisionPathRules,
+    query: impl Fn(&str, &Navigation<'_>) -> Result<T>,
+) -> Result<T> {
+    let commit = repo.resolve(revision)?;
+    let tree = repo.tree_id(&commit)?;
+    let depth = RevisionDepth::Resolved;
+    let bulk_key = cache_key(repo, &tree, rules, depth).ok();
+    let key = bulk_key.as_ref().map(|key| {
+        address(&[
+            b"memora-revision-navigation-v1",
+            include_bytes!("revision_navigation.rs"),
+            key,
+        ])
+    });
+    if let Some(key) = &key
+        && let Ok(Some(result)) = revision_navigation::read(db, key, |index| query(&commit, index))
+    {
+        return Ok(result);
+    }
+
+    let graph = match bulk_key.and_then(|key| read(db, &key).ok().flatten()) {
+        Some(facts) => facts.graph(commit.clone(), tree),
+        None => build(db, repo, &commit, rules, depth)?,
+    };
+    let result = query(&commit, &Navigation::Graph(&graph))?;
+    if let Some(key) = &key {
+        let _ = revision_navigation::store(db, key, &graph);
+    }
+    Ok(result)
+}
+
+fn build(
+    db: &Connection,
+    repo: &GitRepo,
+    commit: &str,
+    rules: &RevisionPathRules,
+    depth: RevisionDepth,
+) -> Result<RevisionGraph> {
+    let selected = rules.select(repo, commit)?;
+    RevisionGraph::load_selected(repo, commit, Some(db), &selected, depth)
+        .or_else(|_| RevisionGraph::load_selected(repo, commit, None, &selected, depth))
 }
 
 fn cache_key(
