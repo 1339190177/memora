@@ -253,6 +253,63 @@ pub fn grammar(path: &Path) -> Option<Language> {
     })
 }
 
+/// Pair the indexer's grammar with its bundled syntax query. Derived languages
+/// extend the base query so ordinary JS in a TS file is highlighted too.
+pub fn highlight_rules(path: &Path) -> Option<(Language, String)> {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+    {
+        return Some((
+            tree_sitter_yaml::LANGUAGE.into(),
+            tree_sitter_yaml::HIGHLIGHTS_QUERY.into(),
+        ));
+    }
+    let language = grammar(path)?;
+    let query = match Family::of(path)? {
+        Family::Rust => tree_sitter_rust::HIGHLIGHTS_QUERY,
+        Family::Python => tree_sitter_python::HIGHLIGHTS_QUERY,
+        Family::Go => tree_sitter_go::HIGHLIGHTS_QUERY,
+        Family::Java => tree_sitter_java::HIGHLIGHTS_QUERY,
+        Family::C => tree_sitter_c::HIGHLIGHT_QUERY,
+        Family::Cpp => {
+            return Some((
+                language,
+                [
+                    tree_sitter_c::HIGHLIGHT_QUERY,
+                    tree_sitter_cpp::HIGHLIGHT_QUERY,
+                ]
+                .join("\n"),
+            ));
+        }
+        Family::CSharp => tree_sitter_c_sharp::HIGHLIGHTS_QUERY,
+        Family::JavaScript | Family::TypeScript => {
+            let mut parts = vec![tree_sitter_javascript::HIGHLIGHT_QUERY];
+            if matches!(Family::of(path), Some(Family::TypeScript)) {
+                parts.push(tree_sitter_typescript::HIGHLIGHTS_QUERY);
+            }
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("jsx") || e.eq_ignore_ascii_case("tsx"))
+            {
+                parts.push(tree_sitter_javascript::JSX_HIGHLIGHT_QUERY);
+            }
+            return Some((language, parts.join("\n")));
+        }
+        Family::Bash => tree_sitter_bash::HIGHLIGHT_QUERY,
+        Family::Ruby => tree_sitter_ruby::HIGHLIGHTS_QUERY,
+        Family::Lua => tree_sitter_lua::HIGHLIGHTS_QUERY,
+        Family::Swift => tree_sitter_swift::HIGHLIGHTS_QUERY,
+        Family::Php => tree_sitter_php::HIGHLIGHTS_QUERY,
+        Family::Sql => tree_sitter_sequel::HIGHLIGHTS_QUERY,
+        Family::Scala => tree_sitter_scala::HIGHLIGHTS_QUERY,
+        Family::Zig => tree_sitter_zig::HIGHLIGHTS_QUERY,
+        Family::Proto => tree_sitter_proto::HIGHLIGHTS_QUERY,
+        _ => return None,
+    };
+    Some((language, query.into()))
+}
+
 pub fn text<'a>(node: Node, src: &'a str) -> &'a str {
     &src[node.byte_range()]
 }

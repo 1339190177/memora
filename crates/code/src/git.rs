@@ -410,6 +410,28 @@ impl GitRepo {
             .collect())
     }
 
+    /// Regular source and project files for an isolated language server workspace.
+    pub fn analysis_files(&self, rev: &str) -> Result<Vec<String>> {
+        let rev = self.resolve(rev)?;
+        self.regular_tree_paths(&rev, |path| {
+            let file = Path::new(path);
+            !skip_revision_path(path)
+                && (crate::parse::supports(file)
+                    || matches!(
+                        file.file_name().and_then(|s| s.to_str()),
+                        Some(
+                            "Cargo.toml"
+                                | "Cargo.lock"
+                                | "go.mod"
+                                | "go.sum"
+                                | "package.json"
+                                | "tsconfig.json"
+                                | "jsconfig.json"
+                        )
+                    ))
+        })
+    }
+
     pub fn source_files(&self, rev: &str) -> Result<Vec<String>> {
         let rev = self.resolve(rev)?;
         self.regular_tree_paths(&rev, |path| {
