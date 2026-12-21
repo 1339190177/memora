@@ -1,4 +1,5 @@
 //! Opt-in, working-tree-only navigation. Keep source bytes out of the session.
+mod anchor;
 mod compact;
 pub use compact::{Budget, Compact, TaskPlan, fingerprint, token_count};
 mod supplement;

@@ -36,6 +36,17 @@ jobs:
           cat web/app.js web/models.js web/brief.js web/connect.js web/settings.js web/library.js web/chat.js | node --check
       - run: cargo +stable clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo +stable test --workspace --locked
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Test TypeScript context SDK with the native engine
+        run: |
+          cargo +stable build --locked -p memora-code --bin memora-context
+          cp target/debug/memora-context sdk/native/linux-x64/
+          cd sdk
+          npm ci --ignore-scripts
+          npm test
+          npm run test:install
       - name: Test optional Jev routing without credentials
         run: cargo +stable test --locked --features jev --lib --test jev
       - name: Check optional iroh P2P handoff

@@ -1,4 +1,4 @@
-//! Task-only augmentation. Search verified lines for rare query identifiers,
+//! Query-aware augmentation for tasks and test queries. Search verified lines for rare query identifiers,
 //! paired field reads/writes and tests near concrete literals.
 use super::{candidates::Seed, *};
 
@@ -43,6 +43,25 @@ fn step(q: &str) -> Option<usize> {
                 .ok()
         })
         .filter(|n| (1..=24).contains(n))
+}
+
+// A predicate alone may just be a branch in production code. Require
+// a test cue or an example input before enabling the heavier compact pass.
+pub(super) fn compact_tests(lower: &str) -> bool {
+    supplement::wants_tests(lower)
+        || lower.contains("assert")
+        || (lower.contains("predicate") || lower.contains("谓词"))
+            && lower.split_whitespace().any(|word| {
+                word.trim_matches(|c: char| !c.is_alphanumeric())
+                    .contains(['.', '/'])
+            })
+}
+
+pub(super) fn test_intent(lower: &str) -> bool {
+    supplement::wants_tests(lower)
+        || lower.contains("assert")
+        || lower.contains("predicate")
+        || lower.contains("谓词")
 }
 
 pub(super) fn query_terms(lower: &str) -> HashSet<&str> {
@@ -95,12 +114,9 @@ impl Plan {
     pub(super) fn focus(&mut self, q: &str, descriptive: bool) {
         let lower = q.to_ascii_lowercase();
         let terms = query_terms(&lower);
-        let tests = supplement::wants_tests(&lower)
-            || lower.contains("assert")
-            || lower.contains("predicate")
-            || lower.contains("谓词");
+        let tests = test_intent(&lower);
         let literals = lower
-            .split(|c: char| !(c.is_ascii_alphanumeric() || "_./-".contains(c)))
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "_./-*".contains(c)))
             .filter(|t| t.len() >= 4 && t.contains('.') && !t.ends_with('.'))
             .take(6)
             .collect::<Vec<_>>();
@@ -274,7 +290,7 @@ impl Plan {
                 }
             }
             let comment = line.starts_with("//") || line.starts_with('#') || line.starts_with('*');
-            let role = if test || supplement::assertion(line) {
+            let role = if test || supplement::assertion_covers(&f.lines, i + 1) {
                 Role::Test
             } else if line.contains("fn ") || line.starts_with("def ") || line.contains("function ")
             {

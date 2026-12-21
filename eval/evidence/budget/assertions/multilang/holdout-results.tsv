@@ -1,0 +1,5 @@
+engine	budget	complete	prompts	correct	ordered	attempts	stable
+current162	4096	10	12	29	23	36	3
+current162	8192	10	12	29	20	36	3
+auggie	4096	10	12	33	29	36	9
+auggie	8192	12	12	33	29	36	7
