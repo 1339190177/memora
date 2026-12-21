@@ -3,6 +3,7 @@ use crate::{
     RevRelation, RevisionGraph,
     provenance::Provenance,
     query::{SymbolCard, revision_card, revision_lookup},
+    revision::UnresolvedCall,
 };
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -70,13 +71,18 @@ CREATE TABLE IF NOT EXISTS code_revision_nav_file (
     entry INTEGER NOT NULL, path TEXT NOT NULL,
     PRIMARY KEY(entry, path)
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS code_revision_nav_site (
+CREATE TABLE IF NOT EXISTS code_revision_nav_relation_site (
     entry INTEGER NOT NULL, ord INTEGER NOT NULL, name TEXT NOT NULL,
-    receiver TEXT NOT NULL, unresolved INTEGER NOT NULL,
+    receiver TEXT NOT NULL,
     PRIMARY KEY(entry, ord)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS code_revision_nav_site_unresolved_name
-    ON code_revision_nav_site(entry, name, ord) WHERE unresolved=1;";
+CREATE TABLE IF NOT EXISTS code_revision_nav_unresolved_call (
+    entry INTEGER NOT NULL, ord INTEGER NOT NULL, source INTEGER NOT NULL,
+    line INTEGER NOT NULL, name TEXT NOT NULL, receiver TEXT NOT NULL, resolution TEXT NOT NULL,
+    PRIMARY KEY(entry, ord)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS code_revision_nav_unresolved_call_name
+    ON code_revision_nav_unresolved_call(entry, name, ord);";
 
 pub(crate) enum Navigation<'a> {
     Graph(&'a RevisionGraph),
@@ -135,26 +141,26 @@ impl Navigation<'_> {
             Self::Graph(graph) => Ok(graph
                 .unresolved_calls
                 .iter()
-                .filter(|edge| {
-                    edge.kind == "CALLS"
-                        && edge.to_id.starts_with("unresolved:")
-                        && edge.call_name == name
-                })
-                .cloned()
+                .filter(|call| call.name.as_ref() == name)
+                .map(UnresolvedCall::relation)
                 .collect()),
             Self::Indexed { db, entry } => {
                 let mut stmt = db.prepare_cached(
-                    "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance,call.name,call.receiver,source.id
-                     FROM code_revision_nav_site AS call
-                     JOIN code_revision_nav_edge AS edge ON edge.entry=call.entry AND edge.ord=call.ord
-                     JOIN code_revision_nav_node AS source ON source.entry=edge.entry AND source.node=edge.from_node
-                     JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.to_node
-                     WHERE call.entry=? AND call.name=? AND call.unresolved=1 ORDER BY call.ord",
+                    "SELECT node.id,call.line,call.name,call.receiver,call.resolution
+                     FROM code_revision_nav_unresolved_call AS call
+                     JOIN code_revision_nav_node AS node ON node.entry=call.entry AND node.node=call.source
+                     WHERE call.entry=? AND call.name=? ORDER BY call.ord",
                 )?;
                 Ok(stmt
                     .query_map(params![entry, name], |row| {
-                        let source: String = row.get(8)?;
-                        edge(row, &source, true)
+                        Ok(UnresolvedCall {
+                            from_id: row.get::<_, String>(0)?.into(),
+                            line: position(row, 1)?,
+                            name: row.get::<_, String>(2)?.into(),
+                            receiver: row.get::<_, String>(3)?.into(),
+                            resolution: row.get::<_, String>(4)?.into(),
+                        }
+                        .relation())
                     })?
                     .collect::<rusqlite::Result<_>>()?)
             }
@@ -226,15 +232,15 @@ impl Navigation<'_> {
                     "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance,coalesce(call.name,''),coalesce(call.receiver,'')
                      FROM code_revision_nav_edge AS edge INDEXED BY code_revision_nav_edge_out
                      JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.to_node
-                     LEFT JOIN code_revision_nav_site AS call ON call.entry=edge.entry AND call.ord=edge.ord
-                     WHERE edge.entry=?1 AND edge.from_node=?2 AND (?3='ALL' OR edge.kind=?3) AND coalesce(call.unresolved,0)=0
+                     LEFT JOIN code_revision_nav_relation_site AS call ON call.entry=edge.entry AND call.ord=edge.ord
+                     WHERE edge.entry=?1 AND edge.from_node=?2 AND (?3='ALL' OR edge.kind=?3)
                      ORDER BY edge.ord"
                 } else {
                     "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance,coalesce(call.name,''),coalesce(call.receiver,'')
                      FROM code_revision_nav_edge AS edge INDEXED BY code_revision_nav_edge_in
                      JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.from_node
-                     LEFT JOIN code_revision_nav_site AS call ON call.entry=edge.entry AND call.ord=edge.ord
-                     WHERE edge.entry=?1 AND edge.to_node=?2 AND (?3='ALL' OR edge.kind=?3) AND coalesce(call.unresolved,0)=0
+                     LEFT JOIN code_revision_nav_relation_site AS call ON call.entry=edge.entry AND call.ord=edge.ord
+                     WHERE edge.entry=?1 AND edge.to_node=?2 AND (?3='ALL' OR edge.kind=?3)
                      ORDER BY edge.ord"
                 };
                 let mut stmt = db.prepare_cached(sql)?;
@@ -319,12 +325,11 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
     let edges = graph
         .relations
         .iter()
-        .chain(&graph.unresolved_calls)
         .filter(|edge| crate::relations::RELATION_TYPES.contains(&edge.kind.as_str()));
     // Stable IDs can contain full paths and signatures. Store each endpoint
     // once so the adjacency indexes only carry integer keys.
     let mut nodes = HashMap::<&str, i64>::new();
-    let mut node_ids = Vec::new();
+    let mut node_ids = Vec::<&str>::new();
     let mut size = graph
         .symbols
         .iter()
@@ -340,6 +345,15 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
         .keys()
         .map(|path| 32 + path.len())
         .sum::<usize>();
+    for call in &graph.unresolved_calls {
+        size += 64 + 2 * call.name.len() + call.receiver.len() + call.resolution.len();
+        nodes.entry(call.from_id.as_ref()).or_insert_with(|| {
+            let node = node_ids.len() as i64;
+            node_ids.push(&call.from_id);
+            size += 56 + 2 * call.from_id.len();
+            node
+        });
+    }
     for edge in edges.clone() {
         size += 96 + edge.kind.len() + edge.resolution.len() + edge.provenance.as_str().len();
         if edge.kind == "CALLS" || !edge.call_name.is_empty() || !edge.call_receiver.is_empty() {
@@ -431,7 +445,9 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
              (entry,ord,from_node,to_node,kind,line,resolution,confidence,provenance)
              VALUES(?,?,?,?,?,?,?,?,?)",
         )?;
-        let mut site = tx.prepare_cached("INSERT INTO code_revision_nav_site(entry,ord,name,receiver,unresolved) VALUES(?,?,?,?,?)")?;
+        let mut site = tx.prepare_cached(
+            "INSERT INTO code_revision_nav_relation_site(entry,ord,name,receiver) VALUES(?,?,?,?)",
+        )?;
         for (ord, edge) in edges.enumerate() {
             insert.execute(params![
                 entry,
@@ -450,10 +466,23 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
                     entry,
                     ord as i64,
                     edge.call_name,
-                    edge.call_receiver,
-                    edge.kind == "CALLS" && edge.to_id.starts_with("unresolved:")
+                    edge.call_receiver
                 ])?;
             }
+        }
+    }
+    {
+        let mut insert = tx.prepare_cached("INSERT INTO code_revision_nav_unresolved_call(entry,ord,source,line,name,receiver,resolution) VALUES(?,?,?,?,?,?,?)")?;
+        for (ord, call) in graph.unresolved_calls.iter().enumerate() {
+            insert.execute(params![
+                entry,
+                ord as i64,
+                nodes[call.from_id.as_ref()],
+                call.line as i64,
+                call.name.as_ref(),
+                call.receiver.as_ref(),
+                call.resolution.as_ref()
+            ])?;
         }
     }
     tx.commit()?;
@@ -481,7 +510,14 @@ fn evict(db: &Connection) -> Result<()> {
 }
 
 fn delete(db: &Connection, entry: i64) -> Result<()> {
-    db.execute("DELETE FROM code_revision_nav_site WHERE entry=?", [entry])?;
+    db.execute(
+        "DELETE FROM code_revision_nav_unresolved_call WHERE entry=?",
+        [entry],
+    )?;
+    db.execute(
+        "DELETE FROM code_revision_nav_relation_site WHERE entry=?",
+        [entry],
+    )?;
     db.execute("DELETE FROM code_revision_nav_file WHERE entry=?", [entry])?;
     db.execute(
         "DELETE FROM code_revision_nav_inventory WHERE entry=?",

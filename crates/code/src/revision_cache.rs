@@ -4,7 +4,7 @@ use crate::{
     RevRelation, RevSymbol, RevisionGraph, RevisionPathRules, STABLE_ID_VERSION, blob,
     git::{GitRepo, repository_key},
     provenance::Provenance,
-    revision::RevisionDepth,
+    revision::{RevisionDepth, UnresolvedCall},
     revision_navigation::{self, Navigation},
     revision_paths::PathSelectionSummary,
 };
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
@@ -29,7 +29,7 @@ struct TreeFacts {
     files: BTreeMap<String, String>,
     symbols: Vec<RevSymbol>,
     relations: Vec<RevRelation>,
-    unresolved_calls: Vec<RevRelation>,
+    unresolved_calls: Vec<UnresolvedCall>,
     externals: BTreeSet<String>,
     path_selection: PathSelectionSummary,
     unreadable_sources: Vec<String>,
@@ -44,7 +44,7 @@ struct PackedFacts<'a> {
     files: Cow<'a, BTreeMap<String, String>>,
     symbols: Cow<'a, [RevSymbol]>,
     relations: Vec<PackedRelation>,
-    resolved_count: usize,
+    unresolved_calls: Vec<PackedCall>,
     strings: Vec<Cow<'a, str>>,
     externals: Cow<'a, BTreeSet<String>>,
     path_selection: PathSelectionSummary,
@@ -55,6 +55,10 @@ struct PackedFacts<'a> {
 // call receiver. The versioned cache key guards changes to this layout.
 #[derive(Serialize, Deserialize)]
 struct PackedRelation(u32, u32, u32, usize, u32, u64, u8, u32, u32);
+
+// from, line, call name, receiver, resolution
+#[derive(Serialize, Deserialize)]
+struct PackedCall(u32, usize, u32, u32, u32);
 
 // A small string table can refer to the same long string many times. Bound the
 // relation allocation as well as the compressed and expanded payloads.
@@ -86,7 +90,7 @@ impl<'a> PackedFacts<'a> {
         let mut budget = RelationBudget::new(facts.relations.len() + facts.unresolved_calls.len())?;
         // Reject an over-budget logical graph before allocating the packed
         // edge vector and string table. Unpack enforces the identical bounds.
-        for relation in facts.relations.iter().chain(&facts.unresolved_calls) {
+        for relation in &facts.relations {
             for value in [
                 &relation.from_id,
                 &relation.to_id,
@@ -95,6 +99,11 @@ impl<'a> PackedFacts<'a> {
                 &relation.call_name,
                 &relation.call_receiver,
             ] {
+                budget.debit(value.len())?;
+            }
+        }
+        for call in &facts.unresolved_calls {
+            for value in [&call.from_id, &call.name, &call.receiver, &call.resolution] {
                 budget.debit(value.len())?;
             }
         }
@@ -110,7 +119,6 @@ impl<'a> PackedFacts<'a> {
         let relations = facts
             .relations
             .iter()
-            .chain(&facts.unresolved_calls)
             .map(|relation| {
                 Ok(PackedRelation(
                     intern(&relation.from_id)?,
@@ -129,11 +137,24 @@ impl<'a> PackedFacts<'a> {
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
+        let unresolved_calls = facts
+            .unresolved_calls
+            .iter()
+            .map(|call| {
+                Ok(PackedCall(
+                    intern(&call.from_id)?,
+                    call.line,
+                    intern(&call.name)?,
+                    intern(&call.receiver)?,
+                    intern(&call.resolution)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             files: Cow::Borrowed(&facts.files),
             symbols: Cow::Borrowed(&facts.symbols),
             relations,
-            resolved_count: facts.relations.len(),
+            unresolved_calls,
             strings,
             externals: Cow::Borrowed(&facts.externals),
             path_selection: facts.path_selection,
@@ -142,7 +163,7 @@ impl<'a> PackedFacts<'a> {
     }
 
     fn unpack(self) -> Result<TreeFacts> {
-        let mut budget = RelationBudget::new(self.relations.len())?;
+        let mut budget = RelationBudget::new(self.relations.len() + self.unresolved_calls.len())?;
         let mut string = |id: u32| -> Result<String> {
             let value = self
                 .strings
@@ -151,7 +172,7 @@ impl<'a> PackedFacts<'a> {
             budget.debit(value.len())?;
             Ok(value.to_string())
         };
-        let mut relations = self
+        let relations = self
             .relations
             .into_iter()
             .map(
@@ -185,11 +206,31 @@ impl<'a> PackedFacts<'a> {
                 },
             )
             .collect::<Result<Vec<_>>>()?;
-        anyhow::ensure!(
-            self.resolved_count <= relations.len(),
-            "invalid resolved relation count"
-        );
-        let unresolved_calls = relations.split_off(self.resolved_count);
+        let mut shared_strings = HashMap::<u32, Arc<str>>::new();
+        let mut shared = |id: u32| -> Result<Arc<str>> {
+            let value = self
+                .strings
+                .get(id as usize)
+                .context("invalid committed call string ID")?;
+            budget.debit(value.len())?;
+            Ok(shared_strings
+                .entry(id)
+                .or_insert_with(|| Arc::from(value.as_ref()))
+                .clone())
+        };
+        let unresolved_calls = self
+            .unresolved_calls
+            .into_iter()
+            .map(|PackedCall(from, line, name, receiver, resolution)| {
+                Ok(UnresolvedCall {
+                    from_id: shared(from)?,
+                    line,
+                    name: shared(name)?,
+                    receiver: shared(receiver)?,
+                    resolution: shared(resolution)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(TreeFacts {
             files: self.files.into_owned(),
             symbols: self.symbols.into_owned(),
@@ -537,16 +578,12 @@ mod tests {
                 language: "rust".into(),
             }],
             relations,
-            unresolved_calls: vec![RevRelation {
+            unresolved_calls: vec![UnresolvedCall {
                 from_id: "lib.rs#甲".into(),
-                to_id: "unresolved:x:β".into(),
-                kind: "CALLS".into(),
                 line: 5,
                 resolution: "unresolved".into(),
-                confidence: 0.0,
-                provenance: Provenance::Ambiguous,
-                call_name: "β".into(),
-                call_receiver: "x".into(),
+                name: "β".into(),
+                receiver: "x".into(),
             }],
             externals: BTreeSet::from(["external:β".into()]),
             path_selection: PathSelectionSummary {

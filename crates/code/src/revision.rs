@@ -277,6 +277,33 @@ pub struct RevRelation {
     pub call_receiver: String,
 }
 
+/// A parser call site without a graph target. Reuse the linker's interned
+/// strings instead of keeping a second raw relation graph in memory.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct UnresolvedCall {
+    pub from_id: Arc<str>,
+    pub line: usize,
+    pub name: Arc<str>,
+    pub receiver: Arc<str>,
+    pub resolution: Arc<str>,
+}
+
+impl UnresolvedCall {
+    pub(crate) fn relation(&self) -> RevRelation {
+        RevRelation {
+            from_id: self.from_id.to_string(),
+            to_id: format!("unresolved:{}:{}", self.receiver, self.name),
+            kind: "CALLS".into(),
+            line: self.line,
+            resolution: self.resolution.to_string(),
+            confidence: 0.0,
+            provenance: Provenance::Ambiguous,
+            call_name: self.name.to_string(),
+            call_receiver: self.receiver.to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RevisionGraph {
     pub rev: String,
@@ -287,7 +314,7 @@ pub struct RevisionGraph {
     pub symbols: Vec<RevSymbol>,
     pub relations: Vec<RevRelation>,
     /// Parser call sites without a resolved target, retained for caller coverage.
-    pub(crate) unresolved_calls: Vec<RevRelation>,
+    pub(crate) unresolved_calls: Vec<UnresolvedCall>,
     pub externals: BTreeSet<String>,
     pub manifests: Vec<(PathBuf, String)>,
     pub(crate) parsed: BTreeMap<String, Arc<ParsedUnit>>,
@@ -713,7 +740,7 @@ impl RevisionGraph {
                 if keep_relation(&relation) {
                     self.relations.push(relation);
                 } else if relation.kind == "CALLS" {
-                    self.unresolved_calls.push(relation);
+                    self.unresolved_calls.push(links.unresolved_call(&relation));
                 }
             });
             if retain_parsed {
@@ -1171,6 +1198,11 @@ impl LinkStrings {
         &self.values[id]
     }
 
+    fn shared(&mut self, text: &str) -> Arc<str> {
+        let id = self.intern(text);
+        self.values[id].clone()
+    }
+
     fn relation_key(
         &self,
         from: &str,
@@ -1242,6 +1274,15 @@ impl LinkTarget {
 }
 
 impl ResolvedLinks {
+    fn unresolved_call(&mut self, relation: &RevRelation) -> UnresolvedCall {
+        UnresolvedCall {
+            from_id: self.strings.shared(&relation.from_id),
+            line: relation.line,
+            name: self.strings.shared(&relation.call_name),
+            receiver: self.strings.shared(&relation.call_receiver),
+            resolution: self.strings.shared(&relation.resolution),
+        }
+    }
     fn read(db: &Connection, project: &str, canonical_symbols: &[RevSymbol]) -> Result<Self> {
         let mut links = Self::default();
         // The transient linker assigns symbol ids starting at 1. Generated
@@ -1527,12 +1568,7 @@ impl ResolvedLinks {
         for relation in &mut graph.relations {
             self.apply_relation(relation);
         }
-        graph.unresolved_calls.extend(
-            graph
-                .relations
-                .extract_if(.., |relation| !keep_relation(relation))
-                .filter(|relation| relation.kind == "CALLS"),
-        );
+        graph.relations.retain(keep_relation);
         self.append_derived(graph);
     }
 }
