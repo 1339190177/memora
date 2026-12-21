@@ -142,6 +142,7 @@ impl Plan {
         &mut self,
         index: &CodeIndex<'_>,
         q: &str,
+        report: &str,
         seeds: &[Seed],
         allowed: &HashSet<String>,
     ) -> Result<()> {
@@ -261,6 +262,24 @@ impl Plan {
                     .heading_words
                     .contains(&seed.symbol.to_ascii_lowercase())
         });
+        // Keep case-sensitive type names from the entire bounded report.
+        // In particular a diagnosis can follow a long reproduction.
+        let names: HashSet<_> = report
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|s| s.len() >= 4 && s.starts_with(char::is_uppercase))
+            .collect();
+        // Give one of the three cross-file slots to a type named in the
+        // report and reached by a resolved call from a top repair site.
+        let mut seen = HashSet::new();
+        if self.limit >= 2 && !names.is_empty() {
+            let names = serde_json::to_string(&names)?;
+            for (_, id, seed) in ranked.iter().take(3) {
+                if let Some(target) = self.named_dependency(index, &names, *id, seed, allowed)? {
+                    seen.insert(target);
+                    break;
+                }
+            }
+        }
         // A named entry point may delegate to a helper in a different module.
         // Only follow resolved edges, and recheck the destination digest.
         let mut callees = index.db.prepare_cached(
@@ -270,7 +289,6 @@ impl Plan {
              WHERE c.caller=?1 AND f.project=?2 AND f.path!=?3 AND s.is_test=0
              ORDER BY c.line,c.col,s.id LIMIT 8",
         )?;
-        let mut seen = HashSet::new();
         for (_, id, seed) in ranked.iter().take(3) {
             let mut rows = callees.query(params![id, self.project, self.files[seed.file].path])?;
             while let Some(row) = rows.next()? {
@@ -339,6 +357,129 @@ impl Plan {
             }
         }
         Ok(())
+    }
+
+    fn named_dependency(
+        &mut self,
+        index: &CodeIndex<'_>,
+        names: &str,
+        id: i64,
+        seed: &Seed,
+        allowed: &HashSet<String>,
+    ) -> Result<Option<(String, usize)>> {
+        // Filter by the enclosing type and keep one call per method before
+        // limiting candidates. Repeated calls must not crowd out a later match.
+        // Start with the small set of callers. An unconstrained join can
+        // make SQLite walk every symbol in the project via incoming edges.
+        let mut edges = index.db.prepare_cached(
+            "WITH entry AS (
+                SELECT s.id,s.file,s.first_line,s.last_line FROM code_symbol s
+                JOIN code_file f ON f.id=s.file
+                WHERE s.id=?1 AND f.project=?2 AND f.path=?3 AND f.digest=?4
+             ), local AS (
+                SELECT s.id,max(coalesce(c.confidence,0.55)) AS confidence FROM entry e
+                JOIN code_call c ON c.caller=e.id JOIN code_symbol s ON s.id=c.target
+                WHERE s.file=e.file AND s.id!=e.id AND s.is_test=0
+                  AND c.line BETWEEN e.first_line AND e.last_line
+                GROUP BY s.id ORDER BY min(c.line),s.id LIMIT 8
+             ), roots(id,confidence) AS (SELECT id,1.0 FROM entry UNION ALL SELECT * FROM local),
+             matches AS (
+                SELECT f.path,f.digest,s.first_line,s.last_line,t.name,c.line,
+                       min(r.confidence,coalesce(c.confidence,0.55)) AS confidence,
+                       t.first_line AS start,t.last_line AS end,r.id!=?1 AS indirect,c.col,s.id,
+                       row_number() OVER (PARTITION BY s.id ORDER BY r.id!=?1,c.line,c.col,
+                           t.last_line-t.first_line,t.id) AS occurrence
+                FROM roots r CROSS JOIN code_symbol src ON src.id=r.id
+                CROSS JOIN code_call c ON c.caller=r.id CROSS JOIN code_symbol s ON s.id=c.target
+                CROSS JOIN code_file f ON f.id=s.file
+                CROSS JOIN code_symbol t INDEXED BY code_by_qualified ON t.file=s.file
+                  AND t.qualified=substr(s.qualified,1,length(s.qualified)-length(s.name)-2)
+                WHERE f.project=?2 AND f.path!=?3 AND s.is_test=0
+                  AND c.line BETWEEN src.first_line AND src.last_line
+                  AND t.kind='type' AND t.is_test=0 AND t.name IN (SELECT value FROM json_each(?5))
+                  AND s.qualified=t.qualified||'::'||s.name
+                  AND s.kind IN ('function','method')
+                  AND ((t.first_line<=s.first_line AND t.last_line>=s.last_line)
+                       OR (f.path GLOB '*.rs' AND (s.last_line<t.first_line OR s.first_line>t.last_line)))
+             )
+             SELECT path,digest,first_line,last_line,name,line,confidence,start,end
+             FROM matches WHERE occurrence=1 ORDER BY indirect,line,col,id LIMIT 32",
+        )?;
+        let source = &self.files[seed.file];
+        let mut rows = edges.query(params![id, self.project, source.path, source.hash, names])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(4)?;
+            let path: String = row.get(0)?;
+            if super::super::category(&path) != "code" {
+                continue;
+            }
+            let line = row.get::<_, u32>(5)? as usize;
+            if line == 0 || line > self.files[seed.file].lines.len() {
+                continue;
+            }
+            let hash: String = row.get(1)?;
+            let first = row.get::<_, u32>(2)? as usize;
+            let last = row.get::<_, u32>(3)? as usize;
+            let start = row.get::<_, u32>(7)? as usize;
+            let end = row.get::<_, u32>(8)? as usize;
+            let Some(file) = self.file(allowed, &path, Some(&hash))? else {
+                continue;
+            };
+            // Rust impl methods and their struct have separate spans.
+            let lines = self.files[file].lines.len();
+            if start == 0
+                || start > end
+                || end > lines
+                || first == 0
+                || first > last
+                || last > lines
+            {
+                continue;
+            }
+            let target = Seed {
+                file,
+                start,
+                end,
+                symbol: name.clone(),
+                origin: Origin::Graph,
+                role: Role::Definition,
+                confidence: row.get::<_, f32>(6)?.clamp(0., 1.),
+                score: 202.,
+            };
+            let call = Seed {
+                file: seed.file,
+                role: Role::Call,
+                start: line,
+                end: line,
+                symbol: name,
+                ..target
+            };
+            let before = self.items.len();
+            self.offer(&call, line, line, target.score);
+            let after_call = self.items.len();
+            self.offer(&target, start, start, target.score);
+            self.offer(&target, first, last.min(first + 14), target.score);
+            if end - start < 192
+                && self.files[file].lines[start - 1..end]
+                    .iter()
+                    .map(String::len)
+                    .sum::<usize>()
+                    <= 8192
+            {
+                // Short blocks let tight task pages retain useful source
+                // without having to fit a whole class at once.
+                for (i, line) in (start..=end).step_by(24).enumerate() {
+                    self.offer(&target, line, (line + 23).min(end), 194. - i as f32 * 2.);
+                }
+            }
+            if self.items.len() == after_call {
+                // No deliverable definition (e.g. oversized lines).
+                self.items.truncate(before);
+                continue;
+            }
+            return Ok(Some((path, first)));
+        }
+        Ok(None)
     }
 }
 

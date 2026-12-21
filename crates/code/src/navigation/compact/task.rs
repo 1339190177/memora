@@ -217,7 +217,7 @@ impl NavigationSession {
             prompt.push(' ');
             prompt.push_str(path);
         }
-        let seeds = plan.collect(&index, &prompt, allowed, result.as_ref(), true)?;
+        let seeds = plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
         plan.focus(&prompt);
         if result.as_ref().is_some_and(|r| !r.literal_only) {
             plan.routes(&index, allowed, &seeds, &expanded)?;
@@ -287,6 +287,52 @@ mod tests {
         );
         assert_eq!(task.page(0..1)?.entries[0].ranges[0].handle, handle);
         assert_eq!(task.order[3], (0, 4));
+        Ok(())
+    }
+
+    #[test]
+    fn history_path_does_not_name_a_repair_dependency() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let policy = format!(
+            "class QuotaPolicy:\n    def authorize_charge(self, order):\n{}        return order.balance > 0\n",
+            "        audit(order)\n".repeat(32)
+        );
+        for (path, text) in [
+            (
+                "app.py",
+                "from policy import QuotaPolicy\n\ndef submit_payment(order):\n    return QuotaPolicy().authorize_charge(order)\n",
+            ),
+            ("QuotaPolicy.md", "notes\n"),
+            ("policy.py", policy.as_str()),
+        ] {
+            std::fs::write(root.join(path), text)?;
+        }
+        for args in [&["init", "-q"][..], &["add", "-f", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = || CodeIndex::new(&db, root.to_str().unwrap());
+        index().refresh()?;
+        let session = NavigationSession::default();
+        for (suffix, expected) in [("", false), (" in QuotaPolicy", true)] {
+            let query = format!("Fix submit_payment(order) failure{suffix}");
+            let task = session.task_plan(index(), &query, false, Some("QuotaPolicy.md"))?;
+            // Ordinary search can still include the policy in either case.
+            let named = task.plan.items.iter().any(|e| {
+                e.origin == Origin::Graph
+                    && e.role == Role::Definition
+                    && e.symbol == "QuotaPolicy"
+                    && e.end == policy.lines().count()
+            });
+            assert_eq!(named, expected, "{query}");
+        }
         Ok(())
     }
 }

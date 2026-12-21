@@ -21,6 +21,7 @@ impl Plan {
         &mut self,
         index: &CodeIndex<'_>,
         q: &str,
+        report: &str,
         allowed: &HashSet<String>,
         result: Option<&Results>,
         supplement: bool,
@@ -159,7 +160,7 @@ impl Plan {
             self.pairs(&seeds, &terms, tests);
             self.chains(&seeds, &lower, tests);
             if result.is_some_and(|r| !r.literal_only) {
-                self.repair(index, q, &seeds, allowed)?;
+                self.repair(index, q, report, &seeds, allowed)?;
             }
         }
         for seed in &seeds {
