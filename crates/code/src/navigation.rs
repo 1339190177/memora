@@ -322,6 +322,9 @@ impl NavigationSession {
         }
         if o.supplement {
             supplement::extend(&index, q, result.as_ref(), &allowed, &mut pool, &mut nav)?;
+            if !nav.literal_only {
+                supplement::expand(&index, q, &allowed, &mut pool, o.limit)?;
+            }
         }
         let mut bodies = vec![];
         let mut pending = vec![];

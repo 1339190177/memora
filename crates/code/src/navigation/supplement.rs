@@ -1,5 +1,8 @@
 //! One bounded pass over resolved edges and tracked text. No recursive expansion.
+mod clues;
+mod routes;
 use super::*;
+pub(super) use routes::expand;
 
 pub(super) fn text_path(p: &Path) -> bool {
     let name = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
@@ -272,6 +275,7 @@ pub(super) fn extend(
     let mut extra = vec![];
     if let Some(r) = r.filter(|r| !r.literal_only) {
         graph(index, r, &terms, &mut extra)?;
+        clues::identifiers(index, q, &mut extra)?;
     }
     let lower = q.to_ascii_lowercase();
     let tests = wants_tests(q);
@@ -358,6 +362,13 @@ pub(super) fn extend(
             }
         }
     }
+    let members = clues::Members::new(index, q, pool)?;
+    for path in allowed {
+        let p = Path::new(path);
+        if let Some(role) = members.role(p) {
+            partners.entry(p.to_owned()).or_insert(role);
+        }
+    }
     let mut paths = allowed
         .iter()
         .filter(|p| {
@@ -384,7 +395,9 @@ pub(super) fn extend(
                                 && (terms.contains(&name)
                                     || stem.split('-').all(|part| lower.contains(part)))
                         })));
-            let score = if partners.contains_key(Path::new(p)) {
+            let score = if paired && tree::text_file(Path::new(p)) {
+                125
+            } else if partners.contains_key(Path::new(p)) {
                 120
             } else if tests
                 && test_file(p)
@@ -402,6 +415,9 @@ pub(super) fn extend(
         })
         .collect::<Vec<_>>();
     paths.sort_unstable();
+    // A doc linking the actual module disambiguates declarations with
+    // the same filename in different packages.
+    let mut linked_types = HashSet::new();
     let mut bytes = 0;
     for (std::cmp::Reverse((explicit, named, path_score)), path) in paths {
         if nav.scanned_text_files >= 32 || bytes >= 1024 * 1024 {
@@ -431,6 +447,21 @@ pub(super) fn extend(
             continue;
         }
         let partner = partners.get(Path::new(path));
+        if let Some(&role @ ("sibling_method" | "member_source")) = partner {
+            if let Some((n, score)) = members.locate(role, Path::new(path), &src) {
+                extra.push((
+                    score,
+                    Candidate {
+                        path: path.clone(),
+                        start: n.saturating_sub(2) + 1,
+                        end: (n + 4).min(src.lines().count()),
+                        hash: Some(digest(&src)),
+                        via: role.into(),
+                    },
+                ));
+            }
+            continue;
+        }
         let test = (tests || partner.is_some()) && test_file(path);
         let mut best = (0, 1);
         let mut previous = 0;
@@ -449,14 +480,23 @@ pub(super) fn extend(
                 best = (line_score, n + 1)
             }
         }
-        if !named && partner.is_none() && (best.0 == 0 || (path_score == 0 && terms.len() > 1)) {
+        let linked_doc = tree::text_file(Path::new(path))
+            && path_score == 125
+            && modules.iter().any(|(p, _)| {
+                if src.contains(p.to_string_lossy().as_ref()) {
+                    linked_types.insert(p.with_extension("d.ts"));
+                    true
+                } else {
+                    false
+                }
+            });
+        if !linked_doc
+            && !named
+            && partner.is_none()
+            && (best.0 == 0 || (path_score == 0 && terms.len() > 1))
+        {
             continue;
         }
-        let linked_doc = tree::text_file(Path::new(path))
-            && path_score == 100
-            && modules
-                .iter()
-                .any(|(p, _)| src.contains(p.to_string_lossy().as_ref()));
         let score = if test && focused_test && (named || path_score == 110) && best.0 > 0 {
             15
         } else if linked_doc {
@@ -469,7 +509,7 @@ pub(super) fn extend(
             13
         } else if named {
             12
-        } else if path_score == 100 {
+        } else if matches!(path_score, 100 | 125) {
             10
         } else {
             (best.0 + path_score).min(5)
@@ -488,6 +528,12 @@ pub(super) fn extend(
                     .into(),
             },
         ));
+    }
+    for (score, candidate) in &mut extra {
+        if candidate.via == "type_declaration" && linked_types.contains(Path::new(&candidate.path))
+        {
+            *score = 12;
+        }
     }
     extra.sort_by(|a, b| {
         b.0.cmp(&a.0)
