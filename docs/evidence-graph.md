@@ -83,7 +83,7 @@ flowchart TD
 
 | 目标 | 命令和约束 |
 |---|---|
-| 探索问题 | `memora graph query "退款资格在哪里校验"`。先试精确匹配，再用中英文词项、逆文档频率、覆盖率和标签长度选最多 3 个起点。正文按独立词项数做 BM25 长度校正，标题与路径分别加权。默认 BFS、双向、3 跳 |
+| 探索问题 | `memora graph query "退款资格在哪里校验"`。先试精确匹配，再用中英文词项、逆文档频率、覆盖率和标签长度选最多 3 个起点。在索引文件大小限制内检索完整章节正文，按独立词项数做 BM25 长度校正，标题与路径分别加权。默认 BFS、双向、3 跳 |
 | 使用已有检索结果 | 重复 `--seed ID`，最多 12 个。显式起点优先，可接外部检索器。`--dfs` 切换深度优先，`--depth` 最大 12 |
 | 解释关联 | `memora graph path 退款政策 table:refund_log --relation REFERENCES,CALLS,WRITES`。默认沿原方向找最少跳数，最多 8 跳，可设到 32 |
 | 追溯影响 | `memora graph path table:refund_log 退款政策 --direction in`。`--undirected` 等价于 `--direction both`。原始边方向保留，逆向的步骤带 `reversed: true` |
@@ -112,7 +112,11 @@ memora graph path RefundService 'Refund Policy' --relation IMPLEMENTS
 memora graph review "$PROPOSAL_ID" revoke
 ```
 
-`PROPOSAL_ID` 取自 `graph proposals` 输出。`--scope` 限制发给模型的项目相对目录或单个文件，结构图仍覆盖当前项目。每批最多 48 个非空行，按约 6000 字节分块，最多接收 16 条关系。`--limit` 限制本次新请求次数，范围 1 至 256。查看 `model.errors`、`rejected` 和 `truncated` 判断完成程度，重复运行可以复用已完成批次，`--refresh-model` 可重新请求。
+`PROPOSAL_ID` 取自 `graph proposals` 输出。`--scope` 限制发给模型的项目相对目录或单个文件，结构图仍覆盖当前项目。每批最多 48 个非空文本片段，正文合计最多 6000 字节，最多接收 16 条关系。行内代码保留原文件行号。超长行按 UTF-8 字符边界拆分，`model.split_lines` 记录拆分的原文行数。跨片段的关系可能漏掉，不能把两段引文拼成一条证据。
+
+`--limit` 限制本次新请求次数，范围 1 至 256。`model.truncated` 表示仍有批次待处理，普通重跑会复用已完成批次。`errors` 记录请求和解析失败，`rejected` 统计未通过原文校验或超出数量限制的关系。`unbound` 统计已有原文依据、暂时无法绑定到两个不同实体的关系。消除重名后再次运行带模型参数的建图命令，即可使用缓存重新绑定并提交待审，无需再次生成。
+
+`--refresh-model` 重新请求指定范围内的批次。每个成功批次只替换同一模型、同一输入的候选集合。若模型成功返回空数组，原批次独有的待审关系会从 `graph proposals` 和 `--candidates` 中消失。失败或尚未处理的批次保留原候选。历史审核决定保留，已审核的关系仍需通过当前文件和实体版本校验。
 
 主语、宾语和非空理由必须来自同一行可见文本，行号有效且关系在允许列表中。模型不能写入调用、字段访问或 SQL 访问。可匹配的实体复用真实 ID，未绑定的普通术语可以成为概念。理由单独保留为 `rationale`。语义关系置信度 0.75，概念关联与语义相似为 0.4。即便获批也保留推断来源。
 
@@ -120,7 +124,7 @@ memora graph review "$PROPOSAL_ID" revoke
 
 ## 持久化、导出与权限
 
-- 文件、符号和关系仍由原索引管理。`graph_markdown` 以项目、路径、摘要与解析器版本复用语法树摘要，命中缓存也要重新解析引用目标。读图结束后才用当前摘要写回缓存。`graph_model_batch` 缓存已校验的关系，`graph_proposal` 和 `knowledge_review` 保留版本化候选与审核记录。
+- 文件、符号和关系仍由原索引管理。`graph_markdown` 以项目、路径、摘要与解析器版本复用语法树摘要，命中缓存也要重新解析引用目标。读图结束后才用当前摘要写回缓存。`graph_model_batch` 缓存通过原文校验的关系，`graph_model_binding` 记录每批对应的候选，`graph_proposal` 和 `knowledge_review` 保留版本化候选与审核记录。
 - `graph build` 输出规模、分类计数、解析与复用数、歧义、未解析引用和调用。`coverage.diagnostics` 最多返回 64 处，各带最多 8 个候选。未命中可能来自文档示例、外部名称或不支持的语法，不能直接折算为错误率。
 - `graph export --output graph.json` 输出 `memora.evidence-graph/v1` 有向多重图，包含 `nodes`、`links` 和 `hyperedges`。`--format graphify` 输出 Graphify v8 可加载的节点链接格式，包括社区 ID、并行边键、小写关系名和 `confidence_score`。原有 `provenance` 保留。只有直接提取且置信度为 1 的边映射为 `EXTRACTED`，歧义边为 `AMBIGUOUS`，其余为 `INFERRED`。
 - `query`、`path`、`chain` 可额外传 `--html FILE`。页面不加载网络资源，包含当前结果的标签、路径和证据元数据。`--with-source` 另嵌入最多 2048 个证据位置的当前行，每行最多 1024 字节。输出前重新检查文件可见性、摘要和敏感标记。敏感标记检测有局限，导出文件和本机数据库仍需按项目资料管理。

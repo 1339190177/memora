@@ -40,11 +40,13 @@ pub struct ModelReport {
     pub reused: usize,
     pub staged: usize,
     pub rejected: usize,
+    pub unbound: usize,
+    pub split_lines: usize,
     pub errors: Vec<String>,
     pub truncated: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Claim {
     line: usize,
@@ -97,6 +99,20 @@ fn valid_label(value: &str) -> bool {
         && value.chars().any(char::is_alphanumeric)
 }
 
+impl Claim {
+    fn grounded(&self, line: &str) -> bool {
+        RELATIONS.contains(&self.relation.as_str())
+            && valid_label(&self.subject)
+            && valid_label(&self.object)
+            && self.subject != self.object
+            && line.contains(&self.subject)
+            && line.contains(&self.object)
+            && self.rationale.len() <= 400
+            && line.contains(&self.rationale)
+            && !memora_storage::sensitive(line)
+    }
+}
+
 impl Graph {
     fn proposal(
         &self,
@@ -106,15 +122,7 @@ impl Graph {
         claim: Claim,
         line: &str,
     ) -> Option<Proposal> {
-        if !RELATIONS.contains(&claim.relation.as_str())
-            || !valid_label(&claim.subject)
-            || !valid_label(&claim.object)
-            || !line.contains(&claim.subject)
-            || !line.contains(&claim.object)
-            || claim.rationale.len() > 400
-            || !line.contains(&claim.rationale)
-            || memora_storage::sensitive(line)
-        {
+        if !claim.grounded(line) {
             return None;
         }
         let source = registry.binding(self, path, claim.line, &claim.subject)?;
@@ -167,7 +175,9 @@ impl Graph {
         let mut query = db.prepare(
             "SELECT p.id,p.path,p.proposal,p.state FROM graph_proposal p
              JOIN code_file f ON f.project=p.project AND f.path=p.path AND f.digest=p.digest
-             WHERE p.project=? ORDER BY p.path,p.id",
+             WHERE p.project=? AND (p.state <> 'pending' OR EXISTS
+               (SELECT 1 FROM graph_model_binding b WHERE b.project=p.project AND b.id=p.id))
+             ORDER BY p.path,p.id",
         )?;
         let mut rows = query.query([project])?;
         let mut registry = None;
@@ -278,7 +288,8 @@ impl MemoraService {
                 &graph.digests[path],
             )?
             .context("Markdown changed before model extraction")?;
-            let lines = markdown::prose(&src);
+            let (lines, split_lines) = markdown::prose(&src);
+            report.split_lines += split_lines;
             let mut rest = lines.as_slice();
             while !rest.is_empty() {
                 let mut bytes = 0;
@@ -287,7 +298,7 @@ impl MemoraService {
                     .take(48)
                     .take_while(|(_, s)| {
                         bytes += s.len();
-                        bytes <= 6000
+                        bytes <= markdown::MAX_PROSE_BYTES
                     })
                     .count()
                     .max(1);
@@ -304,10 +315,9 @@ impl MemoraService {
                         |row| row.get(0),
                     ).optional()?
                 };
-                let fresh = cached.is_none();
-                let claims = if let Some(cached) = cached {
+                let claims = if let Some(cached) = &cached {
                     report.reused += 1;
-                    serde_json::from_str::<Vec<Claim>>(&cached)?
+                    serde_json::from_str::<Vec<Claim>>(cached)?
                 } else {
                     if report.calls == options.limit {
                         report.truncated = true;
@@ -337,44 +347,71 @@ impl MemoraService {
                         }
                     }
                 };
+                // Grounding depends on the quoted text. Binding also depends
+                // on the current code index. Only the former belongs in cache.
+                let mut grounded = vec![];
                 let mut proposals = vec![];
                 report.rejected += claims.len().saturating_sub(16);
                 for claim in claims.into_iter().take(16) {
-                    let proposal =
-                        chunk
-                            .iter()
-                            .find(|(line, _)| *line == claim.line)
-                            .and_then(|(_, text)| {
-                                graph.proposal(&registry, path, chat.model(), claim, text)
-                            });
-                    match proposal {
+                    let Some((_, text)) = chunk
+                        .iter()
+                        .find(|(number, text)| *number == claim.line && claim.grounded(text))
+                    else {
+                        report.rejected += 1;
+                        continue;
+                    };
+                    grounded.push(claim.clone());
+                    match graph.proposal(&registry, path, chat.model(), claim, text) {
                         Some(p) => proposals.push(p),
-                        None => report.rejected += 1,
+                        None => report.unbound += 1,
                     }
                 }
-                // Each completed batch is independently resumable. Re-bind
-                // cached quotes against current symbols before staging them.
-                let tx = self.connection().unchecked_transaction()?;
-                if fresh {
-                    let claims = proposals.iter().map(|p| &p.claim).collect::<Vec<_>>();
+                // Do not resurrect a removed claim if the document or batch
+                // was refreshed by another connection during this request.
+                let tx = rusqlite::Transaction::new_unchecked(
+                    self.connection(),
+                    rusqlite::TransactionBehavior::Immediate,
+                )?;
+                let live: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM graph_markdown m JOIN code_file f
+                     ON f.project=m.project AND f.path=m.path AND f.digest=m.digest
+                     WHERE m.project=? AND m.path=? AND m.digest=?)",
+                    params![self.project(), path, graph.digests[path]],
+                    |row| row.get(0),
+                )?;
+                ensure!(
+                    live,
+                    "Markdown changed during model extraction, retry the build"
+                );
+                if let Some(cached) = cached {
+                    let current: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM graph_model_batch
+                         WHERE project=? AND path=? AND input=? AND claims=?)",
+                        params![self.project(), path, input, cached],
+                        |row| row.get(0),
+                    )?;
+                    ensure!(
+                        current,
+                        "model batch changed during extraction, retry the build"
+                    );
+                } else {
+                    // REPLACE cascades to this batch's bindings, including
+                    // when a successful response contains no relations.
                     tx.execute(
                         "INSERT OR REPLACE INTO graph_model_batch(project,path,input,claims)
-                         SELECT ?1,?2,?3,?4 WHERE EXISTS
-                         (SELECT 1 FROM graph_markdown WHERE project=?1 AND path=?2 AND digest=?5)",
+                         VALUES(?,?,?,?)",
                         params![
                             self.project(),
                             path,
                             input,
-                            serde_json::to_string(&claims)?,
-                            graph.digests[path]
+                            serde_json::to_string(&grounded)?
                         ],
                     )?;
                 }
                 for p in proposals {
                     report.staged += tx.execute(
                         "INSERT OR IGNORE INTO graph_proposal(project,id,path,digest,proposal)
-                         SELECT ?1,?2,?3,?4,?5 WHERE EXISTS
-                         (SELECT 1 FROM code_file WHERE project=?1 AND path=?3 AND digest=?4)",
+                         VALUES(?,?,?,?,?)",
                         params![
                             self.project(),
                             p.id,
@@ -382,6 +419,11 @@ impl MemoraService {
                             graph.digests[path],
                             serde_json::to_string(&p)?
                         ],
+                    )?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO graph_model_binding(project,path,input,id)
+                         VALUES(?,?,?,?)",
+                        params![self.project(), path, input, p.id],
                     )?;
                 }
                 tx.commit()?;
@@ -408,7 +450,11 @@ impl MemoraService {
         let next = action.apply(proposal.review_state)?;
         let tx = self.connection().unchecked_transaction()?;
         let changed = tx.execute(
-            "UPDATE graph_proposal SET state=? WHERE project=? AND id=? AND state=?",
+            "UPDATE graph_proposal SET state=?1 WHERE project=?2 AND id=?3 AND state=?4
+             AND EXISTS(SELECT 1 FROM code_file f WHERE f.project=?2
+               AND f.path=graph_proposal.path AND f.digest=graph_proposal.digest)
+             AND ((?1 <> 'pending' AND ?4 <> 'pending') OR EXISTS
+               (SELECT 1 FROM graph_model_binding WHERE project=?2 AND id=?3))",
             params![
                 next.as_str(),
                 self.project(),
@@ -416,7 +462,10 @@ impl MemoraService {
                 proposal.review_state.as_str()
             ],
         )?;
-        ensure!(changed == 1, "proposal changed during review");
+        ensure!(
+            changed == 1,
+            "proposal changed or model evidence expired during review"
+        );
         tx.execute("INSERT INTO knowledge_review(project,target_kind,target_id,action,actor,at,target_digest)
                     VALUES(?1,'graph_relation',?2,?3,?4,?5,?2)",
             params![self.project(),id,action.as_str(),actor,now])?;

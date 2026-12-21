@@ -79,3 +79,13 @@ CREATE TABLE IF NOT EXISTS graph_proposal(
   PRIMARY KEY(project,id)
 );
 CREATE INDEX IF NOT EXISTS graph_proposal_source ON graph_proposal(project,path,digest);
+
+-- An unreviewed proposal needs a live model batch. Refreshing a batch
+-- replaces only its bindings. Decisions and their audit trail outlive it.
+CREATE TABLE IF NOT EXISTS graph_model_binding(
+  project TEXT NOT NULL, path TEXT NOT NULL, input TEXT NOT NULL, id TEXT NOT NULL,
+  PRIMARY KEY(project,path,input,id),
+  FOREIGN KEY(project,path,input) REFERENCES graph_model_batch(project,path,input) ON DELETE CASCADE,
+  FOREIGN KEY(project,id) REFERENCES graph_proposal(project,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS graph_model_binding_proposal ON graph_model_binding(project,id);

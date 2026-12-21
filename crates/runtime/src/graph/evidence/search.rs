@@ -372,7 +372,7 @@ impl Graph {
 }
 
 fn tokens(text: &str) -> BTreeSet<String> {
-    let mut result = memora_context::retrieval::terms(text);
+    let mut result = memora_context::retrieval::terms_from_chars(text.chars());
     if text
         .as_bytes()
         .windows(2)
@@ -387,7 +387,7 @@ fn tokens(text: &str) -> BTreeSet<String> {
             words.push(c);
             lower = c.is_ascii_lowercase();
         }
-        result.extend(memora_context::retrieval::terms(&words));
+        result.extend(memora_context::retrieval::terms_from_chars(words.chars()));
     }
     result
 }
@@ -547,15 +547,20 @@ impl Graph {
                     }
                     // Keep a shorter DFS discovery edge with its depth, even
                     // if the budget cannot fit every induced edge.
-                    let link = self.link(edge);
-                    let size = bytes(&link)?;
-                    if used + size > request.budget {
-                        report.truncated = true;
-                        continue;
+                    // Descendants of a reopened node may follow the same
+                    // edge again. Its original evidence already paid the
+                    // byte cost. A parallel edge has its own index.
+                    if !kept.contains(&edge) {
+                        let link = self.link(edge);
+                        let size = bytes(&link)?;
+                        if used + size > request.budget {
+                            report.truncated = true;
+                            continue;
+                        }
+                        used += size;
+                        kept.insert(edge);
+                        report.edges.push(link);
                     }
-                    used += size;
-                    kept.insert(edge);
-                    report.edges.push(link);
                     report.nodes[i].depth = depth;
                 } else {
                     let reached = Reached {

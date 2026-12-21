@@ -598,6 +598,15 @@ fn approved_domain_edges_join_stable_symbols_and_expire_with_their_sources() {
 // A local HTTP stub deliberately violates the advertised schema and source
 // contract. Validation must be enforced independently of the provider.
 fn infer(repo: &Repo, response: Option<Value>, refresh: bool) -> ModelReport {
+    infer_model(repo, response, refresh, "mock-model")
+}
+
+fn infer_model(
+    repo: &Repo,
+    response: Option<Value>,
+    refresh: bool,
+    model: &'static str,
+) -> ModelReport {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
@@ -607,7 +616,7 @@ fn infer(repo: &Repo, response: Option<Value>, refresh: bool) -> ModelReport {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
-        let mut replies = vec![json!({"data":[{"id":"mock-model"}]})];
+        let mut replies = vec![json!({"data":[{"id":model}]})];
         if let Some(value) = response {
             replies.push(json!({"choices":[{"message":{"content":value.to_string()},"finish_reason":"stop"}]}));
         }
@@ -656,7 +665,7 @@ fn infer(repo: &Repo, response: Option<Value>, refresh: bool) -> ModelReport {
         .graph_infer(
             &ModelOptions {
                 port,
-                model: "mock-model".into(),
+                model: model.into(),
                 scope: "docs/claim.md".into(),
                 limit: 1,
                 refresh,
@@ -982,5 +991,229 @@ fn markdown_variants_share_the_tracked_text_index_and_wiki_resolution() {
         path.edges
             .iter()
             .all(|s| s.edge.evidence.relation == "REFERENCES")
+    );
+}
+
+fn claim_response() -> Value {
+    json!({"relations":[
+        {"line":3, "subject":"RefundService", "relation":"IMPLEMENTS",
+         "object":"Refund Policy", "rationale":""}
+    ]})
+}
+
+const CLAIM: &str = "# Authorization\n\nRefundService implements Refund Policy.\n";
+
+#[test]
+fn cached_grounded_claim_can_bind_after_a_collision_disappears() {
+    let repo = Repo::new(&[
+        ("docs/claim.md", CLAIM),
+        ("docs/policy.md", "# Refund Policy\n"),
+        ("a.py", PYTHON),
+        ("b.py", PYTHON),
+    ]);
+    let first = infer(&repo, Some(claim_response()), false);
+    assert_eq!((first.calls, first.staged), (1, 0));
+    assert_eq!((first.unbound, first.rejected), (1, 0));
+    assert!(repo.graph().proposals().is_empty());
+    fs::remove_file(repo.path().join("b.py")).unwrap();
+    let cached = infer(&repo, None, false);
+    assert_eq!((cached.calls, cached.reused, cached.staged), (0, 1, 1));
+    assert_eq!((cached.unbound, cached.rejected), (0, 0));
+    let current = repo.graph();
+    assert_eq!(current.report().coverage.model_pending, 1);
+    let mut req = route("RefundService", "Refund Policy");
+    req.filters.relations = vec!["IMPLEMENTS".into()];
+    assert!(!current.path(&req).unwrap().found);
+    assert!(
+        repo.service
+            .evidence_graph(true, 3)
+            .unwrap()
+            .path(&req)
+            .unwrap()
+            .found
+    );
+}
+
+#[test]
+fn successful_refresh_expires_only_pending_claims_from_the_refreshed_batch() {
+    use memora_knowledge::ReviewAction::*;
+    let repo = Repo::new(&[
+        ("docs/claim.md", CLAIM),
+        ("docs/policy.md", "# Refund Policy\n"),
+        ("a.py", PYTHON),
+    ]);
+    let first = infer(&repo, Some(claim_response()), false);
+    assert_eq!(first.staged, 1);
+    let old = repo.graph().proposals()[0].id.clone();
+    let mut req = route("RefundService", "Refund Policy");
+    req.filters.relations = vec!["IMPLEMENTS".into()];
+    let inspect = || {
+        repo.service
+            .evidence_graph(true, 3)
+            .unwrap()
+            .path(&req)
+            .unwrap()
+            .found
+    };
+    assert!(inspect());
+    assert_eq!(
+        infer(&repo, Some(json!({"unexpected": []})), true)
+            .errors
+            .len(),
+        1
+    );
+    assert!(
+        inspect(),
+        "an unsuccessful request must not retire a candidate"
+    );
+    let empty = json!({"relations":[]});
+    let refreshed = infer(&repo, Some(empty.clone()), true);
+    assert!(refreshed.errors.is_empty());
+    assert!(repo.graph().proposals().is_empty());
+    assert!(!inspect());
+    assert!(
+        repo.service
+            .graph_review(&old, Approve, "owner", 3)
+            .is_err()
+    );
+    assert_eq!(infer(&repo, None, false).staged, 0);
+    assert!(!inspect());
+
+    infer(&repo, Some(claim_response()), true);
+    assert!(inspect());
+    repo.service
+        .graph_review(&old, Approve, "owner", 4)
+        .unwrap();
+    infer_model(&repo, Some(claim_response()), false, "another-model");
+    infer(&repo, Some(empty), true);
+    let current = repo.graph();
+    assert_eq!(current.proposals().len(), 2);
+    assert_eq!(current.report().coverage.model_pending, 1);
+    assert!(
+        current.path(&req).unwrap().found,
+        "the reviewed fact is retained"
+    );
+    repo.service.graph_review(&old, Revoke, "owner", 5).unwrap();
+    assert!(!repo.graph().path(&req).unwrap().found);
+    assert!(inspect(), "the other model's candidate is retained");
+}
+
+#[test]
+fn refresh_preserves_pending_evidence_in_unprocessed_batches_of_the_same_file() {
+    let text = format!(
+        "{CLAIM}{}RefundService implements Refund Policy.\n",
+        "Another line.\n".repeat(46)
+    );
+    let repo = Repo::new(&[
+        ("docs/claim.md", &text),
+        ("docs/policy.md", "# Refund Policy\n"),
+        ("src/refund.py", PYTHON),
+    ]);
+    let first = infer(&repo, Some(claim_response()), false);
+    assert!(first.truncated);
+    let mut response = claim_response();
+    response["relations"][0]["line"] = json!(50);
+    let second = infer(&repo, Some(response), false);
+    assert_eq!((second.calls, second.reused, second.staged), (1, 1, 1));
+    assert_eq!(repo.graph().report().coverage.model_pending, 2);
+    let refresh = infer(&repo, Some(json!({"relations":[]})), true);
+    assert!(refresh.truncated);
+    let data = serde_json::to_value(repo.graph().proposals()).unwrap();
+    assert_eq!(data.as_array().unwrap().len(), 1);
+    assert_eq!(data[0]["line"], 50);
+}
+
+#[test]
+fn long_section_tail_remains_searchable_across_text_events_and_cache_hits() {
+    let large = format!(
+        "# Catalogue\n\n{} tailsignal\n\n{} endmarker\n",
+        "filler ".repeat(1800),
+        "注释".repeat(3500)
+    );
+    let repo = Repo::new(&[("guide.md", &large)]);
+    for query in ["tailsignal", "endmarker"] {
+        let mut req = context("");
+        req.seeds.clear();
+        req.query = query.into();
+        assert_eq!(
+            repo.graph().query(&req).unwrap().seeds,
+            ["section:guide.md#catalogue"]
+        );
+    }
+}
+
+#[test]
+fn model_can_see_end_of_long_markdown_line_but_cannot_fuse_physical_lines() {
+    let text = format!(
+        "# Authorization\n\n{} RefundService implements Refund Policy.\n\n`RefundService\nimplements Refund Policy`.\n",
+        "evidence ".repeat(225)
+    );
+    let repo = Repo::new(&[
+        ("docs/claim.md", &text),
+        ("docs/policy.md", "# Refund Policy\n"),
+        ("a.py", PYTHON),
+    ]);
+    let mut response = claim_response();
+    let mut multiline = response["relations"][0].clone();
+    multiline["line"] = json!(5);
+    response["relations"]
+        .as_array_mut()
+        .unwrap()
+        .push(multiline);
+    let summary = infer(&repo, Some(response), false);
+    assert_eq!((summary.staged, summary.rejected), (1, 1));
+    let data = serde_json::to_value(repo.graph().proposals()).unwrap();
+    assert_eq!(data[0]["line"], 3);
+    assert!(
+        data[0]["evidence"]
+            .as_str()
+            .unwrap()
+            .ends_with("implements Refund Policy.")
+    );
+}
+
+#[test]
+fn inline_code_line_is_the_actual_symbol_site() {
+    let repo = Repo::new(&[
+        (
+            "guide.md",
+            "# Launcher\n\nCall `\nissueInvoice()\n` here.\n",
+        ),
+        ("invoice.py", "def issueInvoice(): pass\n"),
+    ]);
+    let g = repo.graph();
+    let p = g.path(&route("Launcher", "issueInvoice")).unwrap();
+    assert!(p.found);
+    assert_eq!(p.edges[0].edge.evidence.line, 4);
+}
+
+#[test]
+fn an_oversized_unicode_line_can_resume_without_losing_its_original_line_number() {
+    let text = format!(
+        "RefundService {} RefundService implements Refund Policy.\n",
+        "文".repeat(2150)
+    );
+    let repo = Repo::new(&[
+        ("docs/claim.md", &text),
+        ("docs/policy.md", "# Refund Policy\n"),
+        ("a.py", PYTHON),
+    ]);
+    let first = infer(&repo, Some(json!({"relations": []})), false);
+    assert_eq!(
+        (first.calls, first.split_lines, first.truncated),
+        (1, 1, true)
+    );
+    let mut response = claim_response();
+    response["relations"][0]["line"] = json!(1);
+    let next = infer(&repo, Some(response), false);
+    assert_eq!((next.reused, next.calls, next.staged), (1, 1, 1));
+    assert!(!next.truncated);
+    let evidence = serde_json::to_value(repo.graph().proposals()).unwrap();
+    assert_eq!(evidence[0]["line"], 1);
+    assert!(
+        evidence[0]["evidence"]
+            .as_str()
+            .unwrap()
+            .ends_with("implements Refund Policy.")
     );
 }

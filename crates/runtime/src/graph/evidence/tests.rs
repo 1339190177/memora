@@ -203,7 +203,10 @@ fn reopening_a_shorter_dfs_path_keeps_cycles_and_complete_budgeted_evidence() {
         budget: 16384,
         filters: request(0, 3, 3, false).filters,
     };
-    for strategy in [Strategy::Dfs, Strategy::Bfs] {
+    // Depth 5 discovers the tail twice through the very same evidence
+    // sites when the shorter route reopens n3.
+    for (strategy, depth) in [(Strategy::Dfs, 5), (Strategy::Dfs, 3), (Strategy::Bfs, 3)] {
+        q.filters.depth = depth;
         q.strategy = strategy;
         q.budget = 16384;
         let all = graph.query(&q).unwrap();

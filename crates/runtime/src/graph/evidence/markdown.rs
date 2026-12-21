@@ -7,7 +7,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-const PARSER_VERSION: i64 = 3;
+const PARSER_VERSION: i64 = 4;
+pub(super) const MAX_PROSE_BYTES: usize = 6000;
+
+// CommonMark folds newlines inside an inline code span into spaces. For
+// source locations and evidence validation, keep the physical lines.
+fn inline_code<'a>(raw: &'a str, normalized: &'a str) -> &'a str {
+    if raw.contains('\n') {
+        raw.trim_matches('`')
+    } else {
+        normalized
+    }
+}
 
 pub(super) fn is_markdown(path: &str) -> bool {
     memora_code::is_markdown(Path::new(path))
@@ -317,14 +328,17 @@ impl Document {
                 }
                 Event::Code(ref value) | Event::Text(ref value) => {
                     if matches!(event, Event::Code(_)) && !in_link {
-                        doc.mention(Form::Code, value, line, current);
+                        let code = inline_code(&src[range.clone()], value);
+                        let prefix = &code[..code.len() - code.trim_start().len()];
+                        let site = line + prefix.matches('\n').count();
+                        doc.mention(Form::Code, code, site, current);
                     }
                     let section = &mut doc.sections[current];
                     if in_heading {
                         section.label.push_str(value);
-                    } else if section.text.len() < 8192 {
+                    } else {
                         section.text.push(' ');
-                        section.text.extend(value.chars().take(4096));
+                        section.text.push_str(value);
                     }
                 }
                 _ => {}
@@ -475,7 +489,7 @@ impl Graph {
 
 /// Give the opt-in local model only visible prose and inline code. Preserve
 /// line numbers so every proposed relationship can be checked independently.
-pub(super) fn prose(src: &str) -> Vec<(usize, String)> {
+pub(super) fn prose(src: &str) -> (Vec<(usize, String)>, usize) {
     let offsets: Vec<_> = src.match_indices('\n').map(|p| p.0).collect();
     let mut out = std::collections::BTreeMap::<usize, String>::new();
     let mut skip = 0usize;
@@ -487,17 +501,41 @@ pub(super) fn prose(src: &str) -> Vec<(usize, String)> {
             Event::End(
                 TagEnd::CodeBlock | TagEnd::MetadataBlock(_) | TagEnd::Image | TagEnd::HtmlBlock,
             ) => skip = skip.saturating_sub(1),
-            Event::Text(value) | Event::Code(value) if skip == 0 => {
+            Event::Text(ref value) | Event::Code(ref value) if skip == 0 => {
                 let line = offsets.partition_point(|&offset| offset < range.start) + 1;
-                let content = out.entry(line).or_default();
-                if content.len() < 2048 {
-                    content.extend(value.chars().take(512));
+                let text = if matches!(event, Event::Code(_)) {
+                    inline_code(&src[range], value)
+                } else {
+                    value.as_ref()
+                };
+                for (delta, part) in text.split('\n').enumerate() {
+                    out.entry(line + delta)
+                        .or_default()
+                        .push_str(part.trim_end_matches('\r'));
                 }
             }
             _ => {}
         }
     }
-    out.into_iter()
-        .filter(|(_, s)| !s.trim().is_empty() && !memora_storage::sensitive(s))
-        .collect()
+    let mut lines = Vec::new();
+    let mut split_lines = 0;
+    for (line, text) in out {
+        if text.trim().is_empty() || memora_storage::sensitive(&text) {
+            continue;
+        }
+        if text.len() <= MAX_PROSE_BYTES {
+            lines.push((line, text));
+            continue;
+        }
+        split_lines += 1;
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            let (part, next) = rest.split_at(rest.floor_char_boundary(MAX_PROSE_BYTES));
+            if !part.trim().is_empty() {
+                lines.push((line, part.to_owned()));
+            }
+            rest = next;
+        }
+    }
+    (lines, split_lines)
 }
