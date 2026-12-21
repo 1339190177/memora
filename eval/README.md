@@ -1,5 +1,7 @@
 # Memora 与 Augment 的代码定位实测
 
+[三仓库测试断言与实现复测](evidence/budget/assertions/cross/README.md)对照真实 Auggie MCP。调优集 4K 收齐由 7/16 到 16/16，独立 walkdir 留出集保持 4/8。附 144 次模型作答和 1,296 次历史检索回归。
+
 [连续源码与引用复测](evidence/budget/assertions/CONTINUITY.md)在 #162 上保留测试设置、断言和短实现。4K 证据收齐从 20/30 到 23/30，严格通过从 4/30 到 8/30。附两档预算、逐题回退及离线复核。
 
 [Rust 断言与生产实现配对](evidence/budget/assertions/README.md)对照 #161 和真实 Auggie MCP。8K 收齐从 16/30 提升到 26/30，严格通过从 8/30 降到 7/30。附 360 次作答、消融和 globset 新题。

@@ -16,9 +16,9 @@ CASES = [t for t in capture.tasks() if t["group"] == "rust" and t["kind"] == "T"
 CAPS = (4096, 8192)
 
 
-def collect(name, binary):
-    root = Path("sources/ignore").resolve()
-    capture.check("ignore", root)
+def collect(name, binary, repo="ignore", cases=CASES):
+    root = Path("sources", repo).resolve()
+    capture.check(repo, root)
     with tempfile.TemporaryDirectory() as tmp:
         cmd = [
             Path(binary).resolve(),
@@ -62,7 +62,7 @@ def collect(name, binary):
             rpc(None, "notifications/initialized")
             rpc(2, "tools/list")
             i = 2
-            for t in CASES:
+            for t in cases:
                 for cap in CAPS:
                     if capture.dest(name, t, cap).exists():
                         continue
@@ -84,7 +84,7 @@ def collect(name, binary):
             p.stdin.close()
 
 
-def prepare(name, t, cap):
+def prepare(name, t, cap, files=None):
     fixed = name == "auggie"
     data = json.loads(capture.dest(name, t, 0 if fixed else cap).read_text())
     if fixed:
@@ -98,9 +98,10 @@ def prepare(name, t, cap):
         ]
     page = replay.context.clip(replay.render(rows, "plain"), cap)
     rows = list(replay.context.lines(page))
-    files = replay.corpus(t["repo"])
-    for fixture in Path("sources/ignore/tests").glob("*.gitignore"):
-        files["tests/" + fixture.name] = fixture.read_text().splitlines()
+    if files is None:
+        files = replay.corpus(t["repo"])
+        for fixture in Path("sources/ignore/tests").glob("*.gitignore"):
+            files["tests/" + fixture.name] = fixture.read_text().splitlines()
     spans = []
     for path, n, line in rows:
         assert (
