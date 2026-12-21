@@ -67,7 +67,12 @@ struct CodeSearch {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = guidance::optional_inputs)]
 struct Navigate {
-    query: String,
+    /// Required for a new context. Omit when continuing a context_id.
+    query: Option<String>,
+    /// Same-session compact context to expand.
+    context_id: Option<String>,
+    /// New page token cap for context_id, 128..32768.
+    additional_tokens: Option<usize>,
     /// Opt in to compact source ranges. Default navigation is unchanged.
     compact: Option<bool>,
     /// Entire compact JSON in cl100k_base tokens (128..32768). Implies compact.
@@ -1035,18 +1040,30 @@ impl Server {
                 supplement: p.supplement.unwrap_or(true),
                 inspect: p.inspect.unwrap_or_default(),
             };
-            let mut session=self.navigation.lock().map_err(|_|anyhow::anyhow!("navigation unavailable"))?;
-            if p.compact.unwrap_or(false) || p.budget_tokens.is_some() {
-                anyhow::ensure!(p.compact != Some(false) && p.excerpt_bytes.is_none() && options.inspect.is_empty(),
+            let mut session = self.navigation.lock().map_err(|_| anyhow::anyhow!("navigation unavailable"))?;
+            if p.compact.unwrap_or(false) || p.budget_tokens.is_some()
+                || p.context_id.is_some() || p.additional_tokens.is_some() {
+                ensure!(p.compact != Some(false) && p.excerpt_bytes.is_none() && options.inspect.is_empty(),
                     "compact source uses budget_tokens and/or budget_bytes, omit inspect and excerpt_bytes");
-                let budget=crate::code::Budget::new(p.budget_tokens,p.budget_bytes)?;
-                let result=session.compact(index,&p.query,options,budget)?;
-                if let Ok(mut evidence)=self.evidence.lock(){
-                    evidence.remember(result.entries.iter().flat_map(|e|e.ranges.iter().map(|r|(e.path.as_str(),r.start,r.text.as_str()))));
+                let result = if let Some(id) = p.context_id {
+                    ensure!(p.query.is_none() && p.budget_tokens.is_none() && p.limit.is_none()
+                        && p.supplement.is_none() && p.lexical.is_none(),
+                        "context_id only accepts additional_tokens and optional budget_bytes");
+                    let tokens = p.additional_tokens.ok_or_else(|| anyhow::anyhow!("context_id requires additional_tokens"))?;
+                    session.additional(&index, &id, crate::code::Budget::new(Some(tokens), p.budget_bytes)?)?
+                } else {
+                    ensure!(p.additional_tokens.is_none(), "additional_tokens requires context_id");
+                    let budget = crate::code::Budget::new(p.budget_tokens, p.budget_bytes)?;
+                    session.compact(index, p.query.as_deref().unwrap_or_default(), options, budget)?
+                };
+                if let Ok(mut evidence) = self.evidence.lock() {
+                    evidence.remember(result.entries.iter().flat_map(|e| {
+                        e.ranges.iter().map(|r| (e.path.as_str(), r.start, r.text.as_str()))
+                    }));
                 }
                 return Ok(ContextReply::Compact(result))
             }
-            let result=session.navigate(index,&p.query,options)?;
+            let result = session.navigate(index, p.query.as_deref().unwrap_or_default(), options)?;
             if let Ok(mut evidence) = self.evidence.lock() {
                 evidence.remember(
                     result

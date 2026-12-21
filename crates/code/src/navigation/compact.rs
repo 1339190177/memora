@@ -4,6 +4,8 @@ use super::*;
 use std::{collections::BTreeSet, sync::LazyLock};
 mod candidates;
 mod graph;
+mod rank;
+pub(super) mod session;
 
 static BPE: LazyLock<Option<tiktoken_rs::CoreBPE>> =
     LazyLock::new(|| tiktoken_rs::cl100k_base().ok());
@@ -45,6 +47,7 @@ impl Budget {
 
 #[derive(Serialize)]
 pub struct Compact {
+    pub context_id: String,
     pub entries: Vec<FileRanges>,
     semantic: bool,
     offline: bool,
@@ -99,6 +102,7 @@ struct Evidence {
 }
 
 struct Plan {
+    id: String,
     project: String,
     files: Vec<File>,
     items: Vec<Evidence>,
@@ -187,6 +191,7 @@ impl Plan {
             });
         }
         Ok(Compact {
+            context_id: self.id.clone(),
             entries,
             semantic: self.semantic,
             offline: self.offline,
@@ -198,28 +203,16 @@ impl Plan {
         })
     }
 
-    fn order(&self) -> Vec<(usize, usize)> {
-        let mut ranked = self.items.iter().collect::<Vec<_>>();
-        ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
-        let mut lines = HashSet::new();
-        let mut files = HashSet::new();
-        let mut order = vec![];
-        for item in ranked {
-            if files.len() == self.limit && !files.contains(&item.file) {
-                continue;
-            }
-            files.insert(item.file);
-            for n in item.start..=item.end {
-                if lines.insert((item.file, n)) {
-                    order.push((item.file, n))
-                }
-            }
+    fn page(&self, budget: Budget, order: &[(usize, usize)]) -> Result<Compact> {
+        // A single oversize source line must not hide every later candidate.
+        let mut start = 0;
+        while start < order.len()
+            && start < 64
+            && !budget.fits(&self.render(&order[start..=start])?)?
+        {
+            start += 1
         }
-        order
-    }
-
-    fn page(&self, budget: Budget) -> Result<Compact> {
-        let order = self.order();
+        let order = &order[start..];
         let mut low = 0;
         let mut high = order.len().min(4096);
         // Adjacent spans sometimes merge and decrease cost. Never return an
@@ -267,7 +260,9 @@ impl NavigationSession {
         } else {
             None
         };
+        let nonce: i64 = index.db.query_row("SELECT random()", [], |r| r.get(0))?;
         let mut plan = Plan {
+            id: format!("{:020}", nonce as u64),
             project: index.project.into(),
             files: vec![],
             items: vec![],
@@ -276,23 +271,6 @@ impl NavigationSession {
             offline: result.as_ref().is_some_and(|r| r.offline),
         };
         plan.collect(&index, q, &allowed, result.as_ref(), o.supplement)?;
-        let page = plan.page(budget)?;
-        for entry in &page.entries {
-            let file = plan.files.iter().find(|f| f.path == entry.path).unwrap();
-            for range in &entry.ranges {
-                self.issued.push_back(Locator {
-                    handle: range.handle.clone(),
-                    project: plan.project.clone(),
-                    path: entry.path.clone(),
-                    hash: file.hash.clone(),
-                    start: range.start,
-                    end: range.end,
-                });
-            }
-        }
-        while self.issued.len() > 256 {
-            self.issued.pop_front();
-        }
-        Ok(page)
+        self.start(plan, budget)
     }
 }

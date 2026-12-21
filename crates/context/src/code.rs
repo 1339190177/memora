@@ -12,8 +12,8 @@ pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, Vecto
 pub use memora_code::{
     Budget, Capabilities, ChangeSet, CommitInfo, Compact, CompactSnapshotMatches,
     CompactSnapshotQuery, DefResult, ExplainResult, FileChecks, HealthReport, Hit, ImpactReport,
-    IndexProfile, Location, Navigation, NavigationOptions, NavigationSession, NeighborResult, Report,
-    Results as CodeResults, RevisionPathRules, SymbolCard, TrackedTree, fingerprint,
+    IndexProfile, Location, Navigation, NavigationOptions, NavigationSession, NeighborResult,
+    Report, Results as CodeResults, RevisionPathRules, SymbolCard, TrackedTree, fingerprint,
     query_compact_snapshot,
 };
 use memora_code::{CodeIndex, Hint, Results};

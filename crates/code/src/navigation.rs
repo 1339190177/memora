@@ -96,6 +96,7 @@ pub struct SourceSlice {
 #[derive(Default)]
 pub struct NavigationSession {
     issued: VecDeque<Locator>,
+    contexts: VecDeque<compact::session::Cursor>,
 }
 
 struct Locator {
