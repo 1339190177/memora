@@ -372,6 +372,32 @@ mod tests {
     }
 
     #[test]
+    fn matching_numeric_input_breaks_title_ties_even_with_a_tight_file_limit() {
+        for q in ["limit zero", "limit 为零", "limit 0"] {
+            let files = vec![
+                file(
+                    "test/large.ts",
+                    &["test('limit', t => {", "  t.is(limit(10), 10);", "});"],
+                ),
+                file(
+                    "test/small.ts",
+                    &["test('limit', t => {", "  t.is(limit(1), 1);", "});"],
+                ),
+                file(
+                    "test/empty.ts",
+                    &["test('limit', t => {", "  t.is(limit(0), 0);", "});"],
+                ),
+                file("src/unrelated.ts", &["const limit = 0;"]),
+            ];
+            let mut p = plan(files, vec![item(3, 1, 1, 91., Role::Definition)]);
+            p.limit = 2;
+            p.focus_tests(q);
+            assert!(p.order().contains(&(2, 2)), "{q}");
+            assert_eq!(p.items[0].score, 91.);
+        }
+    }
+
+    #[test]
     fn python_suite_range_keeps_assertions_after_column_zero_comments() {
         let lines = [
             "def test_value():",

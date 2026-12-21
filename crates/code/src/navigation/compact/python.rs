@@ -42,12 +42,15 @@ impl Plan {
             let Some((prefix, name)) = word.rsplit_once('.') else {
                 continue;
             };
-            let owner = prefix.rsplit('.').next().unwrap_or_default();
-            let qualified = format!("{owner}::{name}");
-            let module = prefix
-                .rsplit_once('.')
-                .map(|(m, _)| m.replace('.', "/"))
-                .unwrap_or_default();
+            // A dotted prefix can be a module by itself, or module.Class.
+            // Treat it as a module only for an exact, visible project path.
+            let path = prefix.replace('.', "/");
+            let (owner, qualified, module) = if allowed.contains(&format!("{path}.py")) {
+                ("", name.to_owned(), path)
+            } else {
+                let (module, owner) = prefix.rsplit_once('.').unwrap_or(("", prefix));
+                (owner, format!("{owner}::{name}"), module.replace('.', "/"))
+            };
             let mut tests = index.db.prepare_cached(
                 "SELECT s.id,s.first_line,s.last_line,f.path,f.digest FROM code_symbol s
                  JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND s.qualified=?2
@@ -124,8 +127,9 @@ impl Plan {
         let body = &self.files[test.file].lines[test.start..test.end];
         let operation = test
             .symbol
-            .rsplit_once("::test_")
-            .map(|(_, s)| s)
+            .rsplit("::")
+            .next()
+            .and_then(|name| name.strip_prefix("test_"))
             .unwrap_or_default();
         if operation == "init" {
             if let Some((class, _, line, _)) = sites.iter().find(|(name, _, _, _)| {
@@ -535,6 +539,44 @@ class Other:
             semantic: false,
             offline: false,
         }
+    }
+
+    #[test]
+    fn module_function_is_not_a_test_class() -> Result<()> {
+        let (_tmp, db, project) = indexed(&[
+            (
+                "tests/test_reader.py",
+                "from reader import read_data\ndef test_read_data_ok():\n    assert read_data()\n",
+            ),
+            ("reader.py", "def read_data():\n    return True\n"),
+        ])?;
+        let index = CodeIndex::new(&db, &project);
+        let allowed = visible(&project)?;
+        let mut p = plan(&project);
+        p.python_pairs(&index, &allowed, "tests.test_reader.test_read_data_ok")?;
+        let order = p.order();
+        for (path, n) in [("tests/test_reader.py", 3), ("reader.py", 1)] {
+            assert!(
+                order
+                    .iter()
+                    .any(|&(f, line)| p.files[f].path == path && line == n),
+                "{path}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn override_must_match_the_last_assignment_and_attribute() {
+        let body =
+            |change: &str| ["cfg.kind = 10", change, "assert result.kind == 10"].map(str::to_owned);
+        assert!(asserts_override(&body("cfg.other = 5"), "kind"));
+        assert!(!asserts_override(&body("cfg.kind = 11"), "kind"));
+        assert!(!asserts_override(&body("# cfg.other = 10"), "other"));
+        assert!(!asserts_override(
+            &["cfg.kind == 10", "assert obj.kind == 10"].map(str::to_owned),
+            "kind"
+        ));
     }
 
     #[test]
