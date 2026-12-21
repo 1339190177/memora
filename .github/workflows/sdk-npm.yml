@@ -66,7 +66,7 @@ jobs:
     needs: verify
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -95,6 +95,9 @@ jobs:
           cd "$RUNNER_TEMP/consumer"
           npm install --registry=https://registry.npmjs.org/ --cache "$RUNNER_TEMP/consumer-cache" \
             --ignore-scripts --include=optional --no-audit --no-fund \
-            "@phodal/memora-sdk@$VERSION" "@phodal/memora-connectors@$VERSION"
+            @phodal/memora-sdk @phodal/memora-connectors
+          for package in memora-sdk memora-connectors memora-sdk-linux-x64; do
+            test "$(node -p "require('./node_modules/@phodal/$package/package.json').version")" = "$VERSION"
+          done
           test "$(ls -d node_modules/@phodal/memora-sdk-*)" = node_modules/@phodal/memora-sdk-linux-x64
           node --test workspace.test.mjs

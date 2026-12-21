@@ -43,7 +43,7 @@ npm run pack:release
 npm run test:install -- --release
 ```
 
-The first command creates eight tarballs and `SHA256SUMS` under `../artifacts/sdk-v<version>/`. The second serves those exact archives locally, checks six OS/CPU selections using npm and runs the workspace tests on the host. Publish the platform packages first, verify their registry integrity, then publish the connector and the SDK.
+The first command creates eight tarballs and `SHA256SUMS` under `../artifacts/sdk-v<version>/`. The second serves those exact archives locally, checks six OS/CPU selections using npm and runs the workspace tests on the host. Publish the platform packages and the independent connector first. Check their registry integrity before publishing the SDK.
 
 ## Publish the prepared GitHub release to npm
 
@@ -56,6 +56,9 @@ compares package metadata with the checkout, and tests npm's selection of native
 Run the workflow on main with **Publish** enabled for a public release. The
 `NPM_TOKEN` repository secret is available only in the publish step. The release
 job checks the verified files again and compares each public package's SHA-512
-integrity with the archive before continuing. A fresh run skips matching versions
-and stops on conflicts. The final step installs both public packages into an
-empty directory on Linux and runs the workspace tests.
+integrity with the archive. It allows up to 15 minutes per batch for npm to make
+new packages visible. If a run fails, wait for accepted uploads to become visible
+and rerun the failed job on the same commit. Matching versions are skipped and
+conflicting versions block publication. The final step installs both public
+packages without pins in an empty directory on Linux, checks their versions
+and runs the workspace tests.
