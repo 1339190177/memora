@@ -141,6 +141,14 @@ pub(crate) struct Dependencies {
     pub(crate) relations: Vec<i64>,
     pub(crate) hierarchy_changed: bool,
     pub(crate) clones_changed: bool,
+    pub(crate) clone_before: HashMap<i64, CloneBefore>,
+}
+
+/// The clone inputs for a symbol before its stable numeric ID is rebound.
+pub(crate) struct CloneBefore {
+    pub(crate) stable_id: String,
+    pub(crate) body_hash: String,
+    pub(crate) sketch: Option<crate::similarity::Sketch>,
 }
 
 impl Dependencies {
@@ -197,7 +205,21 @@ impl Changes {
         // Save the affected sites before SQLite clears them.
         let mut calls = db.prepare_cached("SELECT rowid FROM code_call WHERE target=?")?;
         let mut relations = db.prepare_cached("SELECT rowid FROM code_rel WHERE target=?")?;
+        let mut clone_input = db.prepare_cached(
+            "SELECT stable_id,body_hash,similarity_sketch FROM code_symbol WHERE id=?",
+        )?;
         for id in replaced {
+            let before = clone_input.query_row([id], |row| {
+                Ok(CloneBefore {
+                    stable_id: row.get(0)?,
+                    body_hash: row.get(1)?,
+                    sketch: row
+                        .get_ref(2)?
+                        .as_blob_or_null()?
+                        .and_then(crate::similarity::Sketch::decode),
+                })
+            })?;
+            deps.clone_before.insert(*id, before);
             deps.replaced.push(*id);
             let mut rows = derived.query([id])?;
             while let Some(row) = rows.next()? {

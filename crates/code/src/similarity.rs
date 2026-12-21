@@ -172,14 +172,21 @@ pub(crate) fn pairs(sketches: &[Sketch]) -> impl Iterator<Item = (usize, usize, 
         }
     }
     candidates.into_iter().filter_map(move |(left, right)| {
-        let equal = sketches[left]
-            .0
-            .iter()
-            .flatten()
-            .zip(sketches[right].0.iter().flatten())
-            .filter(|(left, right)| left == right)
-            .count();
-        let score = equal as f64 / (BANDS * ROWS) as f64;
-        (score >= SIMILARITY_THRESHOLD).then_some((left, right, (score * 100.0).round() / 100.0))
+        score(&sketches[left], &sketches[right]).map(|score| (left, right, score))
     })
 }
+
+fn score(left: &Sketch, right: &Sketch) -> Option<f64> {
+    let equal = left
+        .0
+        .iter()
+        .flatten()
+        .zip(right.0.iter().flatten())
+        .filter(|(left, right)| left == right)
+        .count();
+    let score = equal as f64 / (BANDS * ROWS) as f64;
+    (score >= SIMILARITY_THRESHOLD).then_some((score * 100.0).round() / 100.0)
+}
+
+mod incremental;
+pub(crate) use incremental::near_delta;
