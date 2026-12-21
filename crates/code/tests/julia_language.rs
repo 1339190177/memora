@@ -2,7 +2,46 @@ use anyhow::Result;
 use memora_code::{CodeIndex, CompactSnapshotQuery, IndexProfile, query_compact_snapshot};
 use rusqlite::Connection;
 use serde_json::Value;
-use std::{collections::BTreeSet, fs, process::Command};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
+
+const ARITIES: &str = r#"
+module Arities
+
+overload(x) = x
+overload(x, y) = x + y
+function call_one()
+    return overload(1)
+end
+call_two() = Arities.overload(1, 2)
+call_splat(args) = overload(args...)
+shadowed(overload) = overload(1)
+
+defaults(x::Int) = x
+defaults(x, y=0) = x + y
+default_overlap() = defaults(1)
+default_unique() = defaults(1, 2)
+
+variadic(x) = x
+variadic(x::Int, rest...) = x
+vararg_overlap() = variadic(1)
+vararg_unique() = variadic(1, 2)
+
+explicit(x) = x
+explicit(args::Vararg{Int,2}) = args
+explicit_one() = explicit(1)
+explicit_two() = explicit(1, 2)
+
+unknown(x) = x
+unknown(args::Vararg{Int,N}) where N = args
+unknown_overlap() = unknown(1)
+
+duplicate(x; style=0) = x + style
+duplicate(x, y) = x + y
+duplicate_one() = duplicate(1)
+duplicate_two() = duplicate(1, 2)
+
+end
+"#;
 
 const LEDGERS: &str = r#"
 module Ledgers
@@ -85,11 +124,7 @@ end
 end
 "#;
 
-#[test]
-fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
-    fs::write(root.join("Ledger.jl"), LEDGERS)?;
+fn commit_fixture(root: &Path) -> Result<()> {
     for args in [
         &["init", "-q"][..],
         &["add", "."][..],
@@ -105,12 +140,22 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
     ] {
         assert!(
             Command::new("git")
-                .current_dir(&root)
+                .current_dir(root)
                 .args(args)
                 .status()?
                 .success()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::write(root.join("Ledger.jl"), LEDGERS)?;
+    fs::write(root.join("Arities.jl"), ARITIES)?;
+    commit_fixture(&root)?;
     let db = Connection::open_in_memory()?;
     let index = CodeIndex::new(&db, root.to_str().unwrap());
     index.refresh()?;
@@ -142,6 +187,18 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
     let build_qualified = id("function", "Examples::build_nested_constructor()");
     let choose_entry = id("function", "Examples::choose(Entry)");
     let choose_int = id("function", "Examples::choose(Int)");
+
+    let worktree = index.snapshot_ndjson_profile(IndexProfile::Full)?;
+    let unresolved_calls = worktree
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    assert!(unresolved_calls.iter().any(|row| {
+        row["record_type"] == "unresolved_call"
+            && row["from_id"] == "compound-v1:Arities.jl:function:Arities::default_overlap()"
+            && row["name"] == "defaults"
+            && row["receiver"] == "Arities"
+    }));
 
     for profile in [
         IndexProfile::Full,
@@ -242,6 +299,49 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
                     "{profile:?} {caller} {relation} {target}",
                 );
             }
+            let arity_id = |method| format!("compound-v1:Arities.jl:function:Arities::{method}");
+            for (caller, callee) in [
+                ("call_one()", "overload(Any)"),
+                ("call_two()", "overload(Any,Any)"),
+                ("default_unique()", "defaults(Any,Any)"),
+                ("vararg_unique()", "variadic(Int,Any...)"),
+                ("explicit_one()", "explicit(Any)"),
+                ("explicit_two()", "explicit(Vararg{Int,2})"),
+            ] {
+                let caller = arity_id(caller);
+                let callee = arity_id(callee);
+                let expected = if profile == IndexProfile::SyntaxOnly {
+                    BTreeSet::new()
+                } else {
+                    BTreeSet::from([callee.as_str()])
+                };
+                assert_eq!(targets("CALLS", &caller), expected, "{profile:?} {caller}");
+            }
+            let from = arity_id("overload(Any)");
+            let to = arity_id("call_one()");
+            let expected_flow = if profile == IndexProfile::Full {
+                BTreeSet::from([to.as_str()])
+            } else {
+                BTreeSet::new()
+            };
+            assert_eq!(targets("DATA_FLOWS", &from), expected_flow, "{profile:?}");
+
+            for caller in [
+                "default_overlap()",
+                "vararg_overlap()",
+                "unknown_overlap()",
+                "duplicate_one()",
+                "duplicate_two()",
+                "call_splat(Any)",
+                "shadowed(Any)",
+            ] {
+                let caller = arity_id(caller);
+                assert!(
+                    rows.iter().any(|row| row["id"] == caller),
+                    "{profile:?} {caller}"
+                );
+                assert!(targets("CALLS", &caller).is_empty(), "{profile:?} {caller}",);
+            }
             for (relation, caller) in [
                 ("CALLS", "Mutations::shadow_add(Any,Counter)"),
                 ("CALLS", "Examples::uncertain(Any)"),
@@ -286,6 +386,55 @@ fn julia_structures_calls_constructors_and_types_have_exact_endpoints() -> Resul
                 BTreeSet::from([add_mut.as_str()])
             };
             assert_eq!(targets, expected, "{profile:?} {revision:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn julia_arity_resolution_updates_when_a_method_is_added_and_removed() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let file = root.join("Refresh.jl");
+    let initial = "overload(x) = x\noverload(x, y) = y\ncaller() = overload(1)\n";
+    fs::write(&file, initial)?;
+    commit_fixture(&root)?;
+
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let overlaps = format!("{initial}overload(x::Int) = x\n");
+    let source = "compound-v1:Refresh.jl:function:caller()";
+    let target = "compound-v1:Refresh.jl:function:overload(Any)";
+    let call_targets = |snapshot: String| -> Result<BTreeSet<String>> {
+        let rows = snapshot
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| row["type"] == "CALLS" && row["from_id"] == source)
+            .filter_map(|row| row["to_id"].as_str().map(str::to_owned))
+            .collect())
+    };
+    let resolved = BTreeSet::from([target.to_owned()]);
+    for (contents, expected) in [
+        (initial, resolved.clone()),
+        (overlaps.as_str(), BTreeSet::new()),
+        (initial, resolved.clone()),
+    ] {
+        fs::write(&file, contents)?;
+        index.refresh()?;
+        for profile in [IndexProfile::Full, IndexProfile::Fast] {
+            assert_eq!(
+                call_targets(index.snapshot_ndjson_profile(profile)?)?,
+                expected,
+                "worktree {profile:?} {contents}",
+            );
+            assert_eq!(
+                call_targets(index.snapshot_revision_ndjson_profile("HEAD", profile)?)?,
+                resolved,
+                "HEAD {profile:?} {contents}",
+            );
         }
     }
     Ok(())

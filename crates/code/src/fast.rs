@@ -330,7 +330,7 @@ impl<'a> Index<'a> {
             return Some((target, if imported { "import_resolved" } else { "exact" }));
         }
         if let Some(family) = Family::of(path).filter(|family| qualified::supports(*family)) {
-            let target = self.lexical.resolve(
+            let target = self.lexical.resolve_call(
                 qualified::Scope {
                     family,
                     file: file as i64,
@@ -340,6 +340,7 @@ impl<'a> Index<'a> {
                 receiver,
                 name,
                 construct,
+                inference,
             )?;
             return Some((target, "exact"));
         }

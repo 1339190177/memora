@@ -1,5 +1,5 @@
 //! Qualified symbol lookup shared by the working and revision graphs.
-use super::{Family, beam, csharp, dart, julia, perl, scala, swift, zig};
+use super::{Family, beam, csharp, dart, haskell, julia, perl, scala, swift, zig};
 use crate::imports::Import;
 use std::{
     collections::HashMap,
@@ -58,6 +58,7 @@ pub(crate) struct Index<T> {
     symbols: HashMap<Key, Option<T>>,
     dart_imports: dart::Imports,
     beam: beam::Index<T>,
+    haskell_modules: haskell::Modules,
 }
 
 impl<T> Default for Index<T> {
@@ -66,14 +67,17 @@ impl<T> Default for Index<T> {
             symbols: HashMap::new(),
             dart_imports: dart::Imports::default(),
             beam: beam::Index::default(),
+            haskell_modules: haskell::Modules::default(),
         }
     }
 }
 
 impl<T: Copy> Index<T> {
     pub(crate) fn add_import(&mut self, source: &Path, import: &Import) {
-        if Family::of(source) == Some(Family::Dart) {
-            self.dart_imports.add(source, import);
+        match Family::of(source) {
+            Some(Family::Dart) => self.dart_imports.add(source, import),
+            Some(Family::Haskell) => self.haskell_modules.add_import(source, import),
+            _ => {}
         }
     }
 
@@ -84,7 +88,8 @@ impl<T: Copy> Index<T> {
     ) -> rusqlite::Result<()> {
         let mut statement = db.prepare(
             "SELECT f.path,i.module,i.original,i.local,i.line FROM code_import i
-             JOIN code_file f ON f.id=i.file WHERE f.project=? AND f.path LIKE '%.dart'",
+             JOIN code_file f ON f.id=i.file
+             WHERE f.project=? AND (f.path LIKE '%.dart' OR f.path LIKE '%.hs')",
         )?;
         let mut rows = statement.query([project])?;
         while let Some(row) = rows.next()? {
@@ -114,10 +119,9 @@ impl<T: Copy> Index<T> {
                 .add(scope.family, scope.file, kind, qualified, signature, target);
             return;
         }
-        if scope.family == Family::Julia && kind == "function" {
-            if let Some(qualified) = julia::method_key(qualified) {
-                self.insert(key(scope, false, qualified), Some(target));
-            }
+        if scope.family == Family::Haskell && kind == "module" {
+            self.haskell_modules
+                .add_module(scope.file, qualified, signature);
             return;
         }
         let constructor;
@@ -155,6 +159,38 @@ impl<T: Copy> Index<T> {
             .entry(key)
             .and_modify(|slot| *slot = None)
             .or_insert(target);
+    }
+
+    pub(crate) fn resolve_call(
+        &self,
+        scope: Scope<'_>,
+        caller: &str,
+        receiver: &str,
+        name: &str,
+        construct: bool,
+        inference: Option<&str>,
+    ) -> Option<T> {
+        if scope.family == Family::Haskell
+            && !construct
+            && inference == Some(haskell::QUALIFIED_IMPORT)
+        {
+            let file = self
+                .haskell_modules
+                .imported_file(scope.path, scope.file, receiver, name)?;
+            return self
+                .symbols
+                .get(&key(Scope { file, ..scope }, false, name))
+                .copied()
+                .flatten();
+        }
+        // Julia's lexical analysis supplies a method signature when arity
+        // selects one candidate. The site still carries its source name.
+        let name = if scope.family == Family::Julia && !construct {
+            julia::method_key(inference?)?
+        } else {
+            name
+        };
+        self.resolve(scope, caller, receiver, name, construct)
     }
 
     pub(crate) fn resolve(
