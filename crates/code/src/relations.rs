@@ -214,6 +214,7 @@ pub fn link(
     resolver: &Resolver,
     jvm: &crate::lang::jvm::index::Index<i64>,
     deps: Option<&crate::graph::Dependencies>,
+    trusted_derived: bool,
 ) -> Result<()> {
     let go = resolver.go_packages();
     let mut clock = crate::IndexTimer::start();
@@ -532,89 +533,127 @@ pub fn link(
     write_resolutions(db, updates)?;
     clock.lap("relations.write", updated);
 
-    db.execute(
-        "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
+    let local = deps.filter(|_| trusted_derived);
+    if let Some(delta) = local {
+        db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS code_derived_callers(id INTEGER PRIMARY KEY); DELETE FROM temp.code_derived_callers;")?;
+        db.execute("INSERT OR IGNORE INTO temp.code_derived_callers SELECT value FROM json_each(?1) UNION SELECT caller FROM code_call WHERE rowid IN (SELECT value FROM json_each(?2)) UNION SELECT src FROM code_rel WHERE rowid IN (SELECT value FROM json_each(?3))",params![serde_json::to_string(&delta.replaced)?,serde_json::to_string(&delta.calls)?,serde_json::to_string(&delta.relations)?])?;
+    }
+    let mut tests = String::from("INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
          SELECT c.caller,'TESTS',t.name,'call',c.line,c.target,'call',COALESCE(c.confidence,0.8)
          FROM code_call c
          JOIN code_symbol s ON s.id=c.caller
          JOIN code_file f ON f.id=s.file
          JOIN code_symbol t ON t.id=c.target
-         WHERE f.project=? AND s.is_test=1 AND c.target IS NOT NULL",
-        [project],
-    )?;
+         WHERE f.project=?1 AND s.is_test=1 AND c.target IS NOT NULL");
+    if local.is_some() {
+        tests.push_str(" AND c.caller IN (SELECT id FROM temp.code_derived_callers)");
+    }
+    db.execute(&tests, [project])?;
 
-    db.execute(
+    if local.is_none_or(|delta| delta.hierarchy_changed) {
+        db.execute(
         "DELETE FROM code_rel WHERE kind='IMPLEMENTS' AND receiver='implicit'
          AND src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)",
         [project],
     )?;
-    // Only nonempty method sets can implement a nonempty interface.
-    // Read candidate types once and borrow their method sets across interfaces.
-    let mut types = db.prepare(
-        "SELECT s.id,f.path,s.name FROM code_symbol s
+        // Only nonempty method sets can implement a nonempty interface.
+        // Read candidate types once and borrow their method sets across interfaces.
+        let mut types = db.prepare(
+            "SELECT s.id,f.path,s.name FROM code_symbol s
             JOIN code_file f ON f.id=s.file
             WHERE f.project=? AND s.kind='type' AND f.path LIKE '%.go'",
-    )?;
-    let mut candidates = Vec::new();
-    let mut rows = types.query([project])?;
-    while let Some(row) = rows.next()? {
-        let key = (go_dir(row.get_ref(1)?.as_str()?), row.get(2)?);
-        if let Some(owned) = go_methods.get(&key) {
-            candidates.push((row.get::<_, i64>(0)?, owned));
+        )?;
+        let mut candidates = Vec::new();
+        let mut rows = types.query([project])?;
+        while let Some(row) = rows.next()? {
+            let key = (go_dir(row.get_ref(1)?.as_str()?), row.get(2)?);
+            if let Some(owned) = go_methods.get(&key) {
+                candidates.push((row.get::<_, i64>(0)?, owned));
+            }
         }
-    }
-    for iface in &go_interfaces {
-        let Some(iface_methods) = go_methods.get(&(iface.dir.clone(), iface.name.clone())) else {
-            continue;
-        };
-        if iface_methods.is_empty() {
-            continue;
-        }
-        for &(type_id, owned) in &candidates {
-            if type_id == iface.id {
+        for iface in &go_interfaces {
+            let Some(iface_methods) = go_methods.get(&(iface.dir.clone(), iface.name.clone()))
+            else {
+                continue;
+            };
+            if iface_methods.is_empty() {
                 continue;
             }
-            if iface_methods.iter().all(|m| owned.contains(m)) {
-                db.execute(
+            for &(type_id, owned) in &candidates {
+                if type_id == iface.id {
+                    continue;
+                }
+                if iface_methods.iter().all(|m| owned.contains(m)) {
+                    db.execute(
                     "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
                      VALUES(?,'IMPLEMENTS',?,'implicit',1,?,'implicit_interface',0.75)",
                     params![type_id, iface.name, iface.id],
                 )?;
+                }
             }
         }
+        derive_overrides(db, project)?;
+    } else {
+        clock.record("relations.hierarchy", "reused", 0, 0);
     }
-    derive_overrides(db, project)?;
     clock.lap("relations.derived", 0);
-    derive_similar(db, project)?;
+    if local.is_none_or(|delta| delta.clones_changed) {
+        derive_similar(db, project)?;
+    } else {
+        clock.record("relations.clone_inputs", "reused", 0, 0);
+    }
     clock.lap("relations.similar", 0);
     // The call linker has already applied receiver, scope and import evidence.
     // A return flows from the resolved callee into the caller's return value.
-    db.execute(
-        "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
+    let mut calls=String::from("INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
          SELECT c.target,'DATA_FLOWS',s.name,'return:' || c.caller || ':' || c.col,
                 c.line,c.caller,'return_flow',c.confidence
          FROM code_call c JOIN code_symbol s ON s.id=c.caller
          JOIN code_file f ON f.id=s.file
-         WHERE f.project=?1 AND c.returned=1 AND c.target IS NOT NULL
-         UNION ALL
-         SELECT r.target,'DATA_FLOWS',s.name,'await:' || r.src,
+         WHERE f.project=?1 AND c.returned=1 AND c.target IS NOT NULL");
+    if local.is_some() {
+        calls.push_str(" AND c.caller IN (SELECT id FROM temp.code_derived_callers)");
+    }
+    calls.push_str(
+        " UNION ALL SELECT r.target,'DATA_FLOWS',s.name,'await:' || r.src,
                 r.line,r.src,'return_flow',r.confidence
          FROM code_rel r JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
          WHERE f.project=?1 AND r.kind='ASYNC_CALLS' AND r.returned=1 AND r.target IS NOT NULL",
-        [project],
-    )?;
-    // Only replace generated edges owned by this project. Keep the original
-    // conflict policy when a parser site already owns the same primary key.
-    let removed = db.execute(
-        "DELETE FROM code_rel AS r
-         WHERE (r.kind='SIMILAR_TO' OR (r.kind='TESTS' AND r.receiver='call')
-                 OR (r.kind='DATA_FLOWS' AND r.resolution='return_flow'))
-         AND r.src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?)
+    );
+    if local.is_some() {
+        calls.push_str(" AND r.src IN (SELECT id FROM temp.code_derived_callers)");
+    }
+    db.execute(&calls, [project])?;
+    // Only replace generated edges owned by this project. For a certified
+    // local update, test and return-flow edges are staged for affected callers
+    // (including every competing call on the same line). Incoming derived
+    // rowids captured before FK nulling still identify obsolete return flows.
+    let mut query = String::from("DELETE FROM code_rel AS r WHERE (");
+    let mut args = vec![project.to_owned()];
+    if local.is_none_or(|delta| delta.clones_changed) {
+        query.push_str("r.kind='SIMILAR_TO' OR ");
+    }
+    query.push_str("((r.kind='TESTS' AND r.receiver='call') OR (r.kind='DATA_FLOWS' AND r.resolution='return_flow'))");
+    if let Some(delta) = local {
+        query.push_str(" AND ((r.kind='TESTS' AND r.src IN (SELECT id FROM temp.code_derived_callers)) OR (r.kind='DATA_FLOWS' AND r.target IN (SELECT id FROM temp.code_derived_callers)) OR r.rowid IN (SELECT value FROM json_each(?2)))");
+        args.push(serde_json::to_string(&delta.relations)?);
+    }
+    query.push_str(") AND r.src IN (SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?1)
          AND NOT EXISTS(SELECT 1 FROM temp.code_next_rel n
              WHERE (n.src,n.kind,n.name,n.receiver,n.line)=(r.src,r.kind,r.name,r.receiver,r.line)
-             AND n.target IS r.target AND n.resolution IS r.resolution AND n.confidence IS r.confidence)",
-        [project])?;
+             AND n.target IS r.target AND n.resolution IS r.resolution AND n.confidence IS r.confidence)");
+    let removed = db.execute(&query, rusqlite::params_from_iter(args))?;
+    if local.is_some() {
+        clock.record(
+            "relations.derived_scope",
+            "affected_callers",
+            db.query_row("SELECT count(*) FROM temp.code_derived_callers", [], |r| {
+                r.get::<_, i64>(0)
+            })? as usize,
+            0,
+        );
+    }
     let added = db.execute(
         "INSERT OR IGNORE INTO code_rel(src,kind,name,receiver,line,target,resolution,confidence)
          SELECT src,kind,name,receiver,line,target,resolution,confidence FROM temp.code_next_rel",

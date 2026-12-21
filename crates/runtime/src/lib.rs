@@ -526,6 +526,13 @@ impl MemoraService {
         self.engine().code_snapshot_head(revision)
     }
     #[cfg(feature = "code")]
+    pub fn code_revision_graph(
+        &self,
+        revision: &str,
+    ) -> Result<memora_context::code::RevisionGraph> {
+        self.engine().code_revision_graph(revision)
+    }
+    #[cfg(feature = "code")]
     pub fn code_snapshot_head_profile(
         &self,
         revision: &str,

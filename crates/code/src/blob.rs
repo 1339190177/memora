@@ -9,7 +9,7 @@ pub(crate) fn version() -> [u8; 32] {
     static VERSION: OnceLock<[u8; 32]> = OnceLock::new();
     *VERSION.get_or_init(|| {
         let mut h = blake3::Hasher::new();
-        h.update(b"memora-git-blob-v2");
+        h.update(b"memora-git-blob-v3");
         for src in [
             include_str!("parse.rs"),
             include_str!("parse/behavior.rs"),
@@ -21,7 +21,10 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("parse/rust_assertions.rs"),
             include_str!("parse/shadow.rs"),
             include_str!("parse/facts.rs"),
-            include_str!("graph.rs"),
+            include_str!("graph.rs")
+                .split_once("\nstruct Definition {")
+                .unwrap()
+                .0,
             include_str!("trigram.rs"),
             include_str!("chunk.rs"),
             include_str!("imports.rs"),
@@ -67,7 +70,10 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("lang/graphql.rs"),
             include_str!("lang/groovy.rs"),
             include_str!("lang/proto.rs"),
-            include_str!("relations.rs"),
+            include_str!("relations.rs")
+                .split_once("\nfn declared_field(")
+                .unwrap()
+                .0,
             include_str!("similarity.rs"),
             include_str!("resources.rs"),
             include_str!("resources/hcl.rs"),
@@ -89,7 +95,26 @@ pub(crate) fn version() -> [u8; 32] {
         {
             h.update(package.as_bytes());
         }
-        *h.finalize().as_bytes()
+        let fingerprint = *h.finalize().as_bytes();
+        // The v2 hash also covered link-only code. These are the exact parser
+        // inputs used by the last v2 format, so its immutable blobs remain
+        // eligible without a needless re-extraction. Further parser changes
+        // produce a distinct fingerprint. Link caches have their own version.
+        const V2_PARSER_INPUTS: [u8; 32] = [
+            0xd6, 0x11, 0x30, 0xff, 0xb5, 0xc7, 0x5c, 0x67, 0x37, 0xb7, 0x2e, 0x20, 0x72, 0xde,
+            0x40, 0x5d, 0xc9, 0x33, 0x1d, 0x8f, 0xa3, 0x14, 0x8d, 0x02, 0x50, 0x2b, 0x2f, 0x3c,
+            0xea, 0x24, 0x9d, 0xea,
+        ];
+        const V2_PARSE_VERSION: [u8; 32] = [
+            0x99, 0xbe, 0x7c, 0x1d, 0xda, 0x79, 0x9b, 0x73, 0x24, 0x68, 0xd5, 0x9d, 0xdd, 0xfb,
+            0x87, 0x74, 0xe0, 0x3f, 0x59, 0xc2, 0xb6, 0x39, 0x35, 0xde, 0xcc, 0xd6, 0x7e, 0xa3,
+            0x24, 0x8e, 0x59, 0x4a,
+        ];
+        if fingerprint == V2_PARSER_INPUTS {
+            V2_PARSE_VERSION
+        } else {
+            fingerprint
+        }
     })
 }
 
@@ -135,6 +160,63 @@ impl Key {
     }
 }
 pub(crate) struct Cache(HashMap<Key, i64>);
+
+/// Look up a parse product without relying on a file binding or a previously
+/// observed row ID. Revision readers can race with a live index refresh, so
+/// match every immutable cache-key field in a single query.
+pub(crate) fn load_exact_payload(
+    db: &Connection,
+    repository: &[u8; 32],
+    path: &str,
+    source: &str,
+) -> Result<Option<ExactPayload>> {
+    let key = Key::new(path, source, crate::digest(source));
+    let payload: Option<Vec<u8>> = db
+        .prepare_cached(
+            "SELECT payload FROM code_blob
+             WHERE repository=? AND version=? AND oid=? AND grammar=? AND digest=?",
+        )?
+        .query_row(
+            params![repository, version(), key.oid, key.grammar, key.digest],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(payload.map(|bytes| ExactPayload {
+        bytes,
+        digest: key.digest,
+    }))
+}
+
+/// Immutable matching bytes can be decoded off the SQLite thread. Keep the
+/// expected digest with them so a damaged payload can never become a hit.
+pub(crate) struct ExactPayload {
+    bytes: Vec<u8>,
+    digest: String,
+}
+
+impl ExactPayload {
+    pub(crate) fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub(crate) fn decode(&self) -> Result<ParsedFile> {
+        let parsed: ParsedFile = serde_json::from_slice(&self.bytes)?;
+        ensure!(parsed.digest == self.digest, "invalid parse cache");
+        Ok(parsed)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn load_exact(
+    db: &Connection,
+    repository: &[u8; 32],
+    path: &str,
+    source: &str,
+) -> Result<Option<ParsedFile>> {
+    load_exact_payload(db, repository, path, source)?
+        .map(|payload| payload.decode())
+        .transpose()
+}
 
 impl Cache {
     // Only keys cross worker threads. The single transaction owner loads
