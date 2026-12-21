@@ -64,52 +64,56 @@ pub(super) fn test_intent(lower: &str) -> bool {
         || lower.contains("谓词")
 }
 
+pub(super) fn query_terms(lower: &str) -> HashSet<&str> {
+    words(lower)
+        .map(stem)
+        .filter(|s| {
+            !matches!(
+                *s,
+                "the"
+                    | "for"
+                    | "give"
+                    | "then"
+                    | "and"
+                    | "what"
+                    | "are"
+                    | "why"
+                    | "with"
+                    | "where"
+                    | "which"
+                    | "does"
+                    | "when"
+                    | "how"
+                    | "from"
+                    | "each"
+                    | "field"
+                    | "method"
+                    | "value"
+                    | "call"
+                    | "option"
+                    | "name"
+                    | "argument"
+                    | "builder"
+                    | "test"
+                    | "assert"
+                    | "used"
+                    | "step"
+                    | "its"
+                    | "return"
+                    | "this"
+                    | "type_of"
+                    | "that"
+                    | "repeat"
+            )
+        })
+        .take(48)
+        .collect::<HashSet<_>>()
+}
+
 impl Plan {
-    pub(super) fn focus(&mut self, q: &str) {
+    pub(super) fn focus(&mut self, q: &str, descriptive: bool) {
         let lower = q.to_ascii_lowercase();
-        let terms = words(&lower)
-            .map(stem)
-            .filter(|s| {
-                !matches!(
-                    *s,
-                    "the"
-                        | "for"
-                        | "give"
-                        | "then"
-                        | "and"
-                        | "what"
-                        | "are"
-                        | "why"
-                        | "with"
-                        | "where"
-                        | "which"
-                        | "does"
-                        | "when"
-                        | "how"
-                        | "from"
-                        | "each"
-                        | "field"
-                        | "method"
-                        | "value"
-                        | "call"
-                        | "option"
-                        | "name"
-                        | "argument"
-                        | "builder"
-                        | "test"
-                        | "assert"
-                        | "used"
-                        | "step"
-                        | "its"
-                        | "return"
-                        | "this"
-                        | "type_of"
-                        | "that"
-                        | "repeat"
-                )
-            })
-            .take(48)
-            .collect::<HashSet<_>>();
+        let terms = query_terms(&lower);
         let tests = test_intent(&lower);
         let literals = lower
             .split(|c: char| !(c.is_ascii_alphanumeric() || "_./-*".contains(c)))
@@ -326,7 +330,12 @@ impl Plan {
             } else {
                 0.
             };
-            let score = 57. + (score * 41.).min(94.) + hint + operation;
+            let learned = if descriptive && !literal {
+                intent::adjustment(line, &terms)
+            } else {
+                0.
+            };
+            let score = 57. + (score * 41.).min(94.) + hint + operation + learned;
             ranked.push(Seed {
                 file,
                 start: i + 1,

@@ -370,7 +370,7 @@ const ALIASES: &[(&str, &str)] = &[
 ];
 
 pub(super) fn expanded(q: &str) -> String {
-    let extra = rewrite(q);
+    let extra = expand(q, false);
     if extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
         q.to_owned()
     } else {
@@ -378,7 +378,29 @@ pub(super) fn expanded(q: &str) -> String {
     }
 }
 
-fn rewrite(q: &str) -> String {
+// API verbs and common abstractions often differ from the words in a
+// question. Restrict these wider matches to descriptive requests.
+const ACTIONS: &[(&str, &str)] = &[
+    ("configuration", "config"),
+    ("constructing", "build new"),
+    ("deferred", "defer"),
+    ("encryption", "encrypt"),
+    ("initialized", "init default"),
+    ("instantiated", "new"),
+    ("numeric", "number"),
+    ("page", "paginator pagination"),
+    ("persisting", "save store"),
+    ("serialization", "serialize"),
+    ("spawned", "spawn"),
+    ("transactional", "transaction atomic"),
+    ("validation", "validate"),
+];
+
+pub(super) fn rewrite(q: &str) -> String {
+    expand(q, super::intent::descriptive(q))
+}
+
+pub(super) fn expand(q: &str, descriptive: bool) -> String {
     let mut extra = Vec::new();
     let mut rest = q;
     while let Some(c) = rest.chars().next() {
@@ -390,6 +412,7 @@ fn rewrite(q: &str) -> String {
             rest = tail;
             ALIASES
                 .iter()
+                .chain(if descriptive { ACTIONS } else { &[] })
                 .find(|(key, _)| key.eq_ignore_ascii_case(word))
                 .map(|(_, v)| *v)
         } else if !c.is_ascii()
@@ -420,6 +443,13 @@ fn rewrite(q: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::rewrite;
+
+    #[test]
+    fn widen_descriptions_without_rewriting_identifiers() {
+        assert!(rewrite("How is the connection initialized by default?").contains("init"));
+        assert!(!rewrite("How is StreamReader initialized by default?").contains("init"));
+        assert!(!rewrite("How does prefetching a webpage work?").contains("paginator"));
+    }
 
     #[test]
     fn chinese_compounds_longest_first() {

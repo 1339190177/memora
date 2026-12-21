@@ -25,7 +25,7 @@ impl Plan {
         allowed: &HashSet<String>,
         result: Option<&Results>,
         supplement: bool,
-    ) -> Result<()> {
+    ) -> Result<Vec<Seed>> {
         let lower = q.to_ascii_lowercase();
         let tests = ["test", "assert", "测试", "断言"]
             .iter()
@@ -167,10 +167,10 @@ impl Plan {
                 }
             }
         }
-        for seed in seeds {
-            self.granular(&seed, &terms, tests);
+        for seed in &seeds {
+            self.granular(seed, &terms, tests);
         }
-        Ok(())
+        Ok(seeds)
     }
 
     // Look for concrete uses of distinctive seed identifiers in already
