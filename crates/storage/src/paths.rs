@@ -1,43 +1,64 @@
 //! Cross-platform locations for Memora data, caches, and user-supplied paths.
 use std::path::{Path, PathBuf};
 
-/// Private application data. Unix keeps `~/.local/share/memora` unless
-/// `XDG_DATA_HOME` is set. Windows uses `%LOCALAPPDATA%\memora`, and keeps an
-/// existing legacy Unix-style directory so older installs stay readable.
+fn user_home(home: &Path) -> bool {
+    std::env::home_dir().as_deref() == Some(home)
+}
+
+fn prefer_existing(current: PathBuf, legacy: PathBuf) -> PathBuf {
+    if current == legacy || current.exists() || !legacy.exists() {
+        current
+    } else {
+        legacy
+    }
+}
+
+/// Private application data. An explicit `--home` stays under that directory.
+/// The real Unix profile keeps `~/.local/share/memora` unless `XDG_DATA_HOME`
+/// is set and the legacy directory is absent. Windows uses
+/// `%LOCALAPPDATA%\memora`, and keeps an existing legacy directory so older
+/// installs stay readable.
 pub fn data_dir(home: &Path) -> PathBuf {
+    let legacy = home.join(".local/share/memora");
+    if !user_home(home) {
+        return legacy;
+    }
     #[cfg(windows)]
     {
-        let legacy = home.join(".local").join("share").join("memora");
         if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
-            let current = PathBuf::from(local).join("memora");
-            if current.exists() || !legacy.exists() {
-                return current;
-            }
+            return prefer_existing(PathBuf::from(local).join("memora"), legacy);
         }
         legacy
     }
     #[cfg(not(windows))]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
-            return PathBuf::from(xdg).join("memora");
+            return prefer_existing(PathBuf::from(xdg).join("memora"), legacy);
         }
-        home.join(".local/share/memora")
+        legacy
     }
 }
 
-/// Download and helper caches. Unix keeps `~/.cache/memora` unless
-/// `XDG_CACHE_HOME` is set. Windows stores caches under the data directory.
+/// Download and helper caches. An explicit `--home` stays under that directory.
+/// The real Unix profile keeps `~/.cache/memora` unless `XDG_CACHE_HOME` is set
+/// and the legacy cache is absent. Windows stores caches under the data
+/// directory, and keeps an existing legacy cache so translation installs stay
+/// readable.
 pub fn cache_dir(home: &Path) -> PathBuf {
+    let legacy = home.join(".cache/memora");
+    if !user_home(home) {
+        return legacy;
+    }
     #[cfg(windows)]
     {
-        data_dir(home).join("cache")
+        prefer_existing(data_dir(home).join("cache"), legacy)
     }
     #[cfg(not(windows))]
     {
         if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
-            return PathBuf::from(xdg).join("memora");
+            return prefer_existing(PathBuf::from(xdg).join("memora"), legacy);
         }
-        home.join(".cache/memora")
+        legacy
     }
 }
 
@@ -86,5 +107,24 @@ mod tests {
     fn slugs_replace_separators_and_drive_colons() {
         assert_eq!(project_slug("/Users/dev/Atlas"), "-Users-dev-Atlas");
         assert_eq!(project_slug(r"C:\Users\dev\Atlas"), "C--Users-dev-Atlas");
+    }
+
+    #[test]
+    fn custom_home_keeps_data_and_cache_under_that_directory() {
+        let home = Path::new("/tmp/memora-custom-home");
+        assert_ne!(std::env::home_dir().as_deref(), Some(home));
+        assert_eq!(data_dir(home), home.join(".local/share/memora"));
+        assert_eq!(cache_dir(home), home.join(".cache/memora"));
+    }
+
+    #[test]
+    fn existing_legacy_directory_wins_over_an_unused_platform_path() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("legacy");
+        let current = root.path().join("current");
+        std::fs::create_dir(&legacy).unwrap();
+        assert_eq!(prefer_existing(current.clone(), legacy.clone()), legacy);
+        std::fs::create_dir(&current).unwrap();
+        assert_eq!(prefer_existing(current.clone(), legacy), current);
     }
 }
