@@ -21,6 +21,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+mod batched;
 mod raw_audit;
 
 const PARSE_CACHE_LIMIT: usize = 2048;
@@ -366,6 +367,18 @@ impl RevisionGraph {
             .filter(|path| !blobs.contains_key(*path))
             .cloned()
             .collect();
+        if !retain_parsed
+            && matches!(depth, RevisionDepth::Resolved)
+            && batched::eligible(&blobs, db, repo)
+        {
+            graph.manifests = repo
+                .tree_blobs(rev, &selected.manifests)?
+                .into_iter()
+                .map(|(path, text)| (PathBuf::from(path), text))
+                .collect();
+            graph.build_batched(blobs, db, repo)?;
+            return Ok(graph);
+        }
         // Resolved graphs need parser facts and symbols to run the linker.
         // Defer materializing the much larger raw edge vector until the
         // resolved evidence is available.
@@ -596,6 +609,10 @@ impl RevisionGraph {
 
     fn record_parsed(&mut self, path: &str, digest: &str, unit: &Arc<ParsedUnit>) {
         self.parsed.insert(path.to_owned(), unit.clone());
+        self.record_symbols(path, digest, unit);
+    }
+
+    fn record_symbols(&mut self, path: &str, digest: &str, unit: &ParsedUnit) {
         self.files.insert(path.to_owned(), digest.to_owned());
         let ids = assign_ids(path, &unit.symbols);
         for (symbol, id) in unit.symbols.iter().zip(ids) {
@@ -802,6 +819,10 @@ impl RevisionGraph {
                 .map(|symbol| symbol.calls.len())
                 .sum::<usize>()
                 >= 100_000;
+        Self::open_scratch(large)
+    }
+
+    fn open_scratch(large: bool) -> Result<Connection> {
         let db = if large {
             let db = Connection::open("")?;
             db.execute_batch("PRAGMA cache_size=-32768; PRAGMA temp_store=FILE; PRAGMA cache_spill=ON; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;")?;
@@ -956,6 +977,27 @@ impl RevisionGraph {
                 .execute(params![project, path, digest])?;
             file_ids.insert(path.clone(), db.last_insert_rowid());
         }
+        self.index_manifests(db, &mut file_ids)?;
+        for path in self.files.keys() {
+            let Some(unit) = self.parsed.get(path) else {
+                continue;
+            };
+            let file = file_ids[path];
+            Self::index_unit(db, file, path, unit)?;
+        }
+        timer.lap("revision.links.transient_index", self.symbols.len());
+        self.link_scratch(db)?;
+        timer.lap("revision.links.transient_link", self.symbols.len());
+        let links = ResolvedLinks::read(db, project, &self.symbols)?;
+        timer.lap(
+            "revision.links.read",
+            links.relations.len() + links.calls.len(),
+        );
+        Ok(links)
+    }
+
+    fn index_manifests(&self, db: &Connection, file_ids: &mut BTreeMap<String, i64>) -> Result<()> {
+        let project = "revision";
         for (manifest, src) in &self.manifests {
             let Some(path) = manifest.to_str() else {
                 continue;
@@ -969,31 +1011,30 @@ impl RevisionGraph {
             file_ids.insert(path.to_owned(), file);
             crate::go::record_module(db, file, manifest, src)?;
         }
-        for path in self.files.keys() {
-            let Some(unit) = self.parsed.get(path) else {
-                continue;
-            };
-            let file = file_ids[path];
-            crate::tree::record_package(db, file, unit.package.as_deref())?;
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS code_impl(
+        Ok(())
+    }
+
+    fn index_unit(db: &Connection, file: i64, path: &str, unit: &ParsedUnit) -> Result<()> {
+        crate::tree::record_package(db, file, unit.package.as_deref())?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS code_impl(
                     file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
                     trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,
                     PRIMARY KEY(file,trait_name,type_name,line));",
-            )?;
-            for item in &unit.impls {
-                db.prepare_cached(
-                    "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
-                )?
-                .execute(params![
-                    file,
-                    item.trait_name,
-                    item.type_name,
-                    item.line as i64
-                ])?;
-            }
-            for binding in &unit.imports {
-                db.prepare_cached(
+        )?;
+        for item in &unit.impls {
+            db.prepare_cached(
+                "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
+            )?
+            .execute(params![
+                file,
+                item.trait_name,
+                item.type_name,
+                item.line as i64
+            ])?;
+        }
+        for binding in &unit.imports {
+            db.prepare_cached(
                     "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
                 )?
                 .execute(params![
@@ -1003,10 +1044,10 @@ impl RevisionGraph {
                     binding.original,
                     binding.line as i64
                 ])?;
-            }
-            let ids = assign_ids(path, &unit.symbols);
-            for (symbol, stable) in unit.symbols.iter().zip(ids) {
-                db.prepare_cached(
+        }
+        let ids = assign_ids(path, &unit.symbols);
+        for (symbol, stable) in unit.symbols.iter().zip(ids) {
+            db.prepare_cached(
                     "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,similarity_sketch)
                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 )?
@@ -1026,9 +1067,9 @@ impl RevisionGraph {
                         symbol.similarity_sketch.as_ref().map(crate::similarity::Sketch::encode)
                     ],
                 )?;
-                let id = db.last_insert_rowid();
-                for site in &symbol.calls {
-                    db.prepare_cached(
+            let id = db.last_insert_rowid();
+            for site in &symbol.calls {
+                db.prepare_cached(
                         "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type,returned) VALUES(?,?,?,?,?,?,?,?)
                          ON CONFLICT(caller,name,receiver,line,col) DO NOTHING",
                     )?
@@ -1042,23 +1083,19 @@ impl RevisionGraph {
                         site.inferred_type,
                         site.returned
                     ])?;
-                }
-                crate::relations::insert_sites(db, id, symbol)?;
             }
+            crate::relations::insert_sites(db, id, symbol)?;
         }
+        Ok(())
+    }
+
+    fn link_scratch(&self, db: &Connection) -> Result<()> {
         let mut paths = PathDeps::default();
         for (manifest, src) in &self.manifests {
             paths.collect(manifest, src);
         }
-        timer.lap("revision.links.transient_index", self.symbols.len());
-        graph::link(db, project, &paths)?;
-        timer.lap("revision.links.transient_link", self.symbols.len());
-        let links = ResolvedLinks::read(db, project, &self.symbols)?;
-        timer.lap(
-            "revision.links.read",
-            links.relations.len() + links.calls.len(),
-        );
-        Ok(links)
+        graph::link(db, "revision", &paths)?;
+        Ok(())
     }
 
     fn apply_links(&mut self, links: ResolvedLinks) {
@@ -1293,16 +1330,30 @@ impl ResolvedLinks {
             .enumerate()
             .map(|(i, symbol)| (symbol.id.as_str(), i + 1))
             .collect::<HashMap<_, _>>();
-        let mut stmt = db.prepare(
+        let all = (i64::MIN, i64::MAX);
+        links.read_range(db, project, &canonical_ids, all, all)?;
+        links.sort_derived(&canonical_ids)?;
+        Ok(links)
+    }
+
+    fn read_range(
+        &mut self,
+        db: &Connection,
+        project: &str,
+        canonical_ids: &HashMap<&str, usize>,
+        symbols: (i64, i64),
+        files: (i64, i64),
+    ) -> Result<()> {
+        let mut stmt = db.prepare_cached(
             "SELECT s.stable_id,s.name,c.kind,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence,tf.project
              FROM code_rel c
              JOIN code_symbol s ON s.id=c.src
              JOIN code_file sf ON sf.id=s.file AND sf.project=?1
              JOIN code_symbol t ON t.id=c.target
              JOIN code_file tf ON tf.id=t.file
-             ORDER BY c.target,c.rowid",
+             WHERE c.src BETWEEN ?2 AND ?3 ORDER BY c.target,c.rowid",
         )?;
-        let mut rows = stmt.query([project])?;
+        let mut rows = stmt.query(params![project, symbols.0, symbols.1])?;
         while let Some(row) = rows.next()? {
             anyhow::ensure!(
                 row.get_ref(9)?.as_str()? == project,
@@ -1332,11 +1383,11 @@ impl ResolvedLinks {
                 }
             }
             let derived = match (kind, resolution) {
-                ("SIMILAR_TO", _) => Some((&mut links.similar, "body_hash", 0.95, row.get(1)?)),
+                ("SIMILAR_TO", _) => Some((&mut self.similar, "body_hash", 0.95, row.get(1)?)),
                 ("DATA_FLOWS", Some("return_flow")) => {
-                    Some((&mut links.returns, "body_hash", 0.95, row.get(1)?))
+                    Some((&mut self.returns, "body_hash", 0.95, row.get(1)?))
                 }
-                ("OVERRIDES", _) => Some((&mut links.overrides, "derived", 0.85, name.to_owned())),
+                ("OVERRIDES", _) => Some((&mut self.overrides, "derived", 0.85, name.to_owned())),
                 _ => None,
             };
             if let Some((relations, default_resolution, default_confidence, call_name)) = derived {
@@ -1356,7 +1407,7 @@ impl ResolvedLinks {
             }
             // Preserve every original key, including generated rows used by
             // exact certificate comparison, without copying stable IDs per edge.
-            let strings = &mut links.strings;
+            let strings = &mut self.strings;
             let key = (
                 strings.intern(from),
                 strings.intern(kind),
@@ -1369,21 +1420,21 @@ impl ResolvedLinks {
                 resolution: resolution.map(|value| strings.intern(value)),
                 confidence,
             };
-            links.relations.insert(key, target);
+            self.relations.insert(key, target);
         }
 
-        let mut stmt = db.prepare(
+        let mut stmt = db.prepare_cached(
             "SELECT s.stable_id,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence,tf.project
              FROM code_call c
              JOIN code_symbol s ON s.id=c.caller
              JOIN code_file sf ON sf.id=s.file AND sf.project=?1
              LEFT JOIN code_symbol t ON t.id=c.target
              LEFT JOIN code_file tf ON tf.id=t.file
-             ORDER BY c.col",
+             WHERE c.caller BETWEEN ?2 AND ?3 ORDER BY c.col",
         )?;
-        let mut rows = stmt.query([project])?;
+        let mut rows = stmt.query(params![project, symbols.0, symbols.1])?;
         while let Some(row) = rows.next()? {
-            let strings = &mut links.strings;
+            let strings = &mut self.strings;
             let key = (
                 strings.intern(row.get_ref(0)?.as_str()?),
                 row.get::<_, i64>(1)? as usize,
@@ -1405,34 +1456,37 @@ impl ResolvedLinks {
             };
             // Raw call sites include the column, while RevRelation does not.
             // Preserve the linker's last-site-wins semantics for same-line calls.
-            links.calls.insert(key, target);
+            self.calls.insert(key, target);
         }
 
-        let mut stmt = db.prepare(
+        let mut stmt = db.prepare_cached(
             "SELECT f.path,i.line,t.path,t.project FROM code_import i
              JOIN code_file f ON f.id=i.file AND f.project=?1
              LEFT JOIN code_file t ON t.id=i.target
-             ORDER BY i.rowid",
+             WHERE i.file BETWEEN ?2 AND ?3 ORDER BY i.rowid",
         )?;
-        let mut rows = stmt.query([project])?;
+        let mut rows = stmt.query(params![project, files.0, files.1])?;
         while let Some(row) = rows.next()? {
             let target = row.get_ref(2)?.as_str_or_null()?;
             if target.is_some() {
                 anyhow::ensure!(row.get_ref(3)?.as_str()? == project, "cross-project import");
             }
-            let strings = &mut links.strings;
+            let strings = &mut self.strings;
             let key = (
                 strings.intern(row.get_ref(0)?.as_str()?),
                 row.get::<_, i64>(1)? as usize,
             );
-            links
-                .imports
+            self.imports
                 .insert(key, target.map(|value| strings.intern(value)));
         }
+        Ok(())
+    }
+
+    fn sort_derived(&mut self, canonical_ids: &HashMap<&str, usize>) -> Result<()> {
         // Generated rows may retain their original SQLite rowids through
         // incremental reconciliation. Make their order independent of those
         // mutable ids, retaining the raw AST site order in the graph.
-        for derived in [&mut links.similar, &mut links.returns, &mut links.overrides] {
+        for derived in [&mut self.similar, &mut self.returns, &mut self.overrides] {
             if derived.iter().any(|relation| {
                 !canonical_ids.contains_key(relation.from_id.as_str())
                     || !canonical_ids.contains_key(relation.to_id.as_str())
@@ -1455,7 +1509,7 @@ impl ResolvedLinks {
                     .then_with(|| a.confidence.total_cmp(&b.confidence))
             });
         }
-        Ok(links)
+        Ok(())
     }
 
     fn exact_eq(&self, other: &Self) -> bool {
@@ -1807,6 +1861,50 @@ mod index_parse_tests {
         Ok(())
     }
 
+    #[test]
+    fn batched_revision_matches_full_projection_across_file_boundaries() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        fs::write(root.join("api.py"), "def target():\n    return 7\n")?;
+        for i in 0..512 {
+            fs::write(
+                root.join(format!("m{i:03}.py")),
+                format!(
+                    "from api import target\ndef call_{i}(x):\n    target(); target()\n    x.unknown()\n    return target()\n"
+                ),
+            )?;
+        }
+        init_repo(&root)?;
+        let repo = GitRepo::open(root.to_str().unwrap())?;
+        let rev = repo.resolve("HEAD")?;
+        let paths = crate::RevisionPathRules::default().select(&repo, &rev)?;
+        let expected =
+            RevisionGraph::load_selected(&repo, &rev, None, &paths, RevisionDepth::Resolved)?;
+        let db = Connection::open_in_memory()?;
+        for cache in [None, Some(&db), Some(&db)] {
+            let actual = RevisionGraph::load_selected_for_cache(
+                &repo,
+                &rev,
+                cache,
+                &paths,
+                RevisionDepth::Resolved,
+            )?;
+            assert_eq!(actual.files, expected.files);
+            assert_eq!(actual.externals, expected.externals);
+            assert_eq!(actual.relations, expected.relations);
+            assert_eq!(
+                serde_json::to_value(&actual.symbols)?,
+                serde_json::to_value(&expected.symbols)?
+            );
+            assert!(!actual.unresolved_calls.is_empty());
+            assert_eq!(
+                serde_json::to_value(&actual.unresolved_calls)?,
+                serde_json::to_value(&expected.unresolved_calls)?
+            );
+        }
+        Ok(())
+    }
+
     fn init_repo(root: &Path) -> Result<()> {
         let git = |args: &[&str]| -> Result<()> {
             anyhow::ensure!(
@@ -2103,6 +2201,7 @@ impl<'a> IndexedParseBatch<'a> {
         &mut self,
         parsed: &mut BTreeMap<String, Arc<ParsedUnit>>,
         misses: &mut Vec<ParseInput<'a>>,
+        retain: bool,
     ) -> usize {
         if self.tasks.is_empty() {
             return 0;
@@ -2142,7 +2241,9 @@ impl<'a> IndexedParseBatch<'a> {
             let (path, src, key) = input;
             if let Some(unit) = decoded {
                 let unit = Arc::new(unit);
-                remember(&mut parse_cache().lock().unwrap(), key, unit.clone());
+                if retain {
+                    remember(&mut parse_cache().lock().unwrap(), key, unit.clone());
+                }
                 parsed.insert(path.clone(), unit);
                 hits += 1;
             } else {
@@ -2163,6 +2264,16 @@ fn parse_many(
     repository: Option<&[u8; 32]>,
     mode: ExtractMode,
 ) -> Result<BTreeMap<String, Arc<ParsedUnit>>> {
+    parse_batch(blobs, db, repository, mode, true)
+}
+
+fn parse_batch(
+    blobs: &BTreeMap<String, String>,
+    db: Option<&Connection>,
+    repository: Option<&[u8; 32]>,
+    mode: ExtractMode,
+    retain: bool,
+) -> Result<BTreeMap<String, Arc<ParsedUnit>>> {
     if let Some(db) = db {
         revcache::ensure(db)?;
     }
@@ -2179,7 +2290,7 @@ fn parse_many(
         if indexed.keys.contains(&key) {
             // Same grammar and content: finish the earlier lookup so this
             // path can still use the in-process cache before SQLite.
-            blob_hits += indexed.flush(&mut parsed, &mut misses);
+            blob_hits += indexed.flush(&mut parsed, &mut misses, retain);
         }
         if let Some(hit) = parse_cache()
             .lock()
@@ -2195,7 +2306,9 @@ fn parse_many(
             && let Some(cached) = revcache::load(db, &key.0, &key.1)?
         {
             let unit = Arc::new(ParsedUnit::from(cached));
-            remember(&mut parse_cache().lock().unwrap(), key, unit.clone());
+            if retain {
+                remember(&mut parse_cache().lock().unwrap(), key, unit.clone());
+            }
             parsed.insert(path.clone(), unit);
             continue;
         }
@@ -2209,13 +2322,13 @@ fn parse_many(
         {
             indexed.push((path, src, key), payload);
             if indexed.is_full() {
-                blob_hits += indexed.flush(&mut parsed, &mut misses);
+                blob_hits += indexed.flush(&mut parsed, &mut misses, retain);
             }
             continue;
         }
         misses.push((path, src, key));
     }
-    blob_hits += indexed.flush(&mut parsed, &mut misses);
+    blob_hits += indexed.flush(&mut parsed, &mut misses, retain);
     timer.record(
         "revision.parse.cache_lookup",
         "worktree_blob_hits",
@@ -2258,7 +2371,9 @@ fn parse_many(
         }
         for (path, key, unit) in fresh {
             let unit = Arc::new(unit);
-            remember(&mut parse_cache().lock().unwrap(), key, unit.clone());
+            if retain {
+                remember(&mut parse_cache().lock().unwrap(), key, unit.clone());
+            }
             parsed.insert(path, unit);
         }
     }
