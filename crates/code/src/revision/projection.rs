@@ -85,9 +85,9 @@ impl PreparedSource {
         }))
     }
 
-    /// Called only after the new source binding has been written, in the
-    /// same transaction as the graph rows and certificate.
-    pub(crate) fn store(self, db: &Connection, project: &str, path: &str) -> Result<()> {
+    /// Recheck the current source binding in the cache transaction. If an
+    /// index writer has replaced it since preparation, this is a no-op.
+    fn store(self, db: &Connection, project: &str, path: &str) -> Result<()> {
         let version = revision_reuse::version();
         let checksum = checksum(&version, &self.digest, &self.fragment, &self.payload);
         db.prepare_cached(
@@ -107,8 +107,39 @@ impl PreparedSource {
     }
 }
 
+/// Retain compressed updates until the index commits. Bound the optional
+/// write buffer for large refreshes; missing entries are repaired on demand.
+#[derive(Default)]
+pub(crate) struct Updates {
+    sources: Vec<(String, PreparedSource)>,
+    bytes: usize,
+}
+
+impl Updates {
+    pub(crate) fn push(&mut self, path: &str, source: PreparedSource) {
+        let bytes = self.bytes + source.payload.len();
+        if bytes <= 32 * 1024 * 1024 {
+            self.bytes = bytes;
+            self.sources.push((path.to_owned(), source));
+        }
+    }
+
+    pub(crate) fn store(self, db: &Connection, project: &str) -> Result<()> {
+        if self.sources.is_empty() {
+            return Ok(());
+        }
+        let tx = db.unchecked_transaction()?;
+        for (path, source) in self.sources {
+            source.store(&tx, project, &path)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
 /// Legacy certification and repair have already extracted the actual Git
-/// sources. Bootstrap the projection without parsing the sources again.
+/// sources. Bootstrap the projection in a separate cache transaction without
+/// parsing the sources again or risking the committed certificate.
 pub(crate) fn store_graph(
     db: &Connection,
     project: &str,
@@ -116,7 +147,8 @@ pub(crate) fn store_graph(
     fragments: &BTreeMap<String, [u8; 32]>,
 ) -> Result<()> {
     let mut timer = IndexTimer::start();
-    ensure_table(db)?;
+    let tx = db.unchecked_transaction()?;
+    ensure_table(&tx)?;
     let mut stored = 0;
     for (path, unit) in &graph.parsed {
         let Some(&fragment) = fragments.get(path) else {
@@ -132,10 +164,11 @@ pub(crate) fn store_graph(
             &unit.symbols,
             &unit.imports,
         ) {
-            prepared.store(db, project, path)?;
+            prepared.store(&tx, project, path)?;
             stored += 1;
         }
     }
+    tx.commit()?;
     timer.lap("revision.projection.bootstrap", stored);
     Ok(())
 }

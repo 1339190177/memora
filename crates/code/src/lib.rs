@@ -380,6 +380,8 @@ impl<'a> CodeIndex<'a> {
         let total = tree.file_count();
         progress(0, total)?;
         memora_storage::apply_sql(self.db, include_str!("schema.sql"))?;
+        let projection_active =
+            revision::projection::is_active(self.db, self.project).unwrap_or(false);
         let tx = rusqlite::Transaction::new_unchecked(
             self.db,
             rusqlite::TransactionBehavior::Immediate,
@@ -426,8 +428,8 @@ impl<'a> CodeIndex<'a> {
         };
         let trusted_relation_inputs =
             !incremental || certificate.as_ref().is_some_and(|proof| proof.trusted);
-        let maintain_projection = trusted_relation_inputs
-            && revision::projection::is_active(&tx, self.project).unwrap_or(false);
+        let maintain_projection = trusted_relation_inputs && projection_active;
+        let mut projections = revision::projection::Updates::default();
         let mut lsh_candidates = certificate.as_ref().and_then(|proof| proof.lsh_candidates);
         let mut relation_inputs = if incremental {
             certificate.map(|proof| proof.inputs)
@@ -553,7 +555,7 @@ impl<'a> CodeIndex<'a> {
                         replaced_source = true;
                     }
                     if let Some(projection) = projection {
-                        let _ = projection.store(&tx, self.project, path);
+                        projections.push(path, projection);
                     }
                     if incremental {
                         report.changed_paths.push(path.to_owned());
@@ -727,6 +729,9 @@ impl<'a> CodeIndex<'a> {
             timer.lap("refresh.maxscore_shards", built.shards);
         }
         tx.commit()?;
+        // A cache write may implicitly roll back a SQLite transaction. Keep
+        // optional projections out of the authoritative index commit.
+        let _ = projections.store(self.db, self.project);
         if let Some(checks) = checks {
             *checks = FileChecks::record(tree, &hashes);
         }
@@ -1136,7 +1141,7 @@ mod incremental_certificate_tests {
             if done == total {
                 completed += 1;
             }
-            // Cancel after both the new projection and the certificate write.
+            // Cancel after the new projection is prepared and the certificate written.
             ensure!(completed < 2, "cancelled");
             Ok(())
         });
@@ -1161,6 +1166,31 @@ mod incremental_certificate_tests {
             |r| r.get(0),
         )?;
         assert_eq!(helper, old_helper);
+
+        // SQLite can end an entire transaction on a cache write failure.
+        // An optional projection must never roll back or partly apply the
+        // authoritative index update, including its new trusted certificate.
+        db.execute_batch(
+            "CREATE TRIGGER fail_projection BEFORE INSERT ON code_graph_projection
+             BEGIN SELECT RAISE(ROLLBACK,'projection write failed'); END;",
+        )?;
+        fs::write(root.join("main.py"), source)?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.updated, 1);
+        assert_certified_snapshot(&db, &repo)?;
+        check(false)?;
+        assert!(db.query_row(
+            "SELECT trusted FROM code_relation_certificate WHERE project=?",
+            [project],
+            |r| r.get::<_, bool>(0),
+        )?);
+        db.execute_batch("DROP TRIGGER fail_projection")?;
+        check(false)?;
+        check(true)?;
+        fs::write(root.join("main.py"), updated)?;
+        commit(&root)?;
+        CodeIndex::new(&db, project).refresh()?;
+        check(true)?;
 
         // A damaged or missing optional projection cannot silently omit
         // parser sites. The full certified path repairs it for future reads.

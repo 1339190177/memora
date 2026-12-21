@@ -932,8 +932,9 @@ impl RevisionGraph {
                 return Ok(None);
             }
             let links = ResolvedLinks::read(&tx, project, &self.symbols)?;
-            crate::revision_reuse::certify_revision(&tx, &proof, self, true, Some(candidates))?;
+            crate::revision_reuse::certify_revision(&tx, &proof, true, Some(candidates))?;
             tx.commit()?;
+            proof.cache_projection(db, self);
             timer.lap(
                 "revision.links.certify_existing_write",
                 links.relations.len() + links.calls.len(),
@@ -983,8 +984,11 @@ impl RevisionGraph {
                 self.symbols.len(),
                 0,
             );
-            crate::revision_reuse::certify_revision(&tx, &proof, self, trusted, None)?;
+            crate::revision_reuse::certify_revision(&tx, &proof, trusted, None)?;
             tx.commit()?;
+            if trusted {
+                proof.cache_projection(db, self);
+            }
             clock.lap("revision.links.certify_write", 1);
             Ok(true)
         })();
@@ -1024,16 +1028,20 @@ impl RevisionGraph {
             }
             clock.lap("revision.links.reuse_proof", self.files.len());
             let links = ResolvedLinks::read(&tx, project, &self.symbols)?;
-            if repair_projection
+            let repair = if repair_projection
                 && let Ok(repository) = git::repository_key(repo.root())
                 && let Ok(Some(proof)) =
                     crate::revision_reuse::index_certificate(&tx, project, &repository)
                 && proof.trusted
             {
-                let _ =
-                    projection::store_graph(&tx, project, self, proof.inputs.source_fragments());
-            }
+                Some(proof)
+            } else {
+                None
+            };
             tx.commit()?;
+            if let Some(proof) = repair {
+                let _ = projection::store_graph(db, project, self, proof.inputs.source_fragments());
+            }
             Ok(Some(links))
         })();
         let Ok(Some(links)) = reused else {

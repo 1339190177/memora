@@ -553,6 +553,17 @@ pub(crate) struct RevisionProof {
     inputs: Inputs,
 }
 
+impl RevisionProof {
+    pub(crate) fn cache_projection(&self, db: &Connection, graph: &RevisionGraph) {
+        let _ = crate::revision::projection::store_graph(
+            db,
+            &self.project,
+            graph,
+            self.inputs.source_fragments(),
+        );
+    }
+}
+
 pub(crate) fn revision_proof(
     db: &Connection,
     repo: &git::GitRepo,
@@ -565,7 +576,6 @@ pub(crate) fn revision_proof(
 pub(crate) fn certify_revision(
     db: &Connection,
     proof: &RevisionProof,
-    graph: &RevisionGraph,
     trusted: bool,
     lsh_candidates: Option<usize>,
 ) -> Result<()> {
@@ -576,16 +586,7 @@ pub(crate) fn certify_revision(
         &proof.inputs,
         trusted,
         lsh_candidates,
-    )?;
-    if trusted {
-        let _ = crate::revision::projection::store_graph(
-            db,
-            &proof.project,
-            graph,
-            proof.inputs.source_fragments(),
-        );
-    }
-    Ok(())
+    )
 }
 
 struct SourceBinding {
