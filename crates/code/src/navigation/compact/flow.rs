@@ -11,7 +11,7 @@ struct Field {
 }
 
 impl Plan {
-    pub(super) fn flows(&mut self, focus: impl Fn(&str) -> usize, chain: &HashSet<String>) {
+    pub(super) fn flows(&mut self, focus: impl Fn(&str) -> usize) {
         let mut fields = HashMap::<String, Field>::new();
         let mut bytes = 1024 * 1024usize;
         for (file, f) in self.files.iter().enumerate().take(16) {
@@ -32,7 +32,7 @@ impl Plan {
                         return;
                     }
                     let name = name.to_ascii_lowercase();
-                    if focus(&name) == 0 && !chain.contains(&name) {
+                    if focus(&name) == 0 {
                         return;
                     }
                     let field = fields.entry(name).or_default();
@@ -73,19 +73,11 @@ impl Plan {
         }
         let mut fields = fields
             .into_iter()
-            .filter(|(name, f)| {
-                chain.contains(name) || f.roles.contains(&Role::Write) && f.roles.len() >= 2
-            })
+            .filter(|(_, f)| f.roles.contains(&Role::Write) && f.roles.len() >= 2)
             .collect::<Vec<_>>();
         fields.sort_by_cached_key(|(name, f)| {
             (
-                std::cmp::Reverse((
-                    chain.contains(name),
-                    focus(name),
-                    f.roles.len(),
-                    f.default,
-                    f.files.len(),
-                )),
+                std::cmp::Reverse((focus(name), f.roles.len(), f.default, f.files.len())),
                 name.clone(),
             )
         });

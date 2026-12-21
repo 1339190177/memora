@@ -334,6 +334,7 @@ impl CodeIndex<'_> {
         for (&id, c) in scores.iter_mut() {
             let evidence = [
                 c.lexical.map_or(0., rr) * 0.8,
+                c.gloss.map_or(0., rr),
                 c.passage.map_or(0., rr) * 0.20,
                 weight
                     * (c.anchor_rank.map_or(0., rr) * 0.55
@@ -361,7 +362,7 @@ impl CodeIndex<'_> {
              CROSS JOIN code_symbol s ON s.id=a.value
              CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2",
         )?;
-        let mut files = HashMap::<i64, [f32; 4]>::new();
+        let mut files = HashMap::<i64, [f32; 5]>::new();
         let mut members = Vec::new();
         let language = super::language::Language::request(task);
         let wants_tests = source.requests_tests() || describes_test(task);

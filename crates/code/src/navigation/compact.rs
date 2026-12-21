@@ -10,10 +10,8 @@ mod continuity;
 mod edit;
 mod flow;
 mod focus;
-mod intent;
 mod related;
 mod repair;
-mod rewrite;
 mod routes;
 mod slice;
 mod suites;
@@ -279,16 +277,10 @@ impl NavigationSession {
         let allowed = visible(index.project)?;
         index.evidence_pool = true;
         let test_query = o.supplement && focus::compact_tests(&q.to_ascii_lowercase());
-        let expanded = if test_query {
-            rewrite::expanded(q)
-        } else {
-            q.to_owned()
-        };
+        let mut expanded = q.to_owned();
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
-            let mut result = index.search(q, 32, o.semantic, &[])?;
-            if expanded != q && !result.literal_only {
-                result = index.expand_bilingual(result, &expanded, 32)?;
-            }
+            let (mut result, prompt) = index.evidence_search(q, 32, o.semantic)?;
+            expanded = prompt;
             result.prefer_source(q);
             Some(result)
         } else {

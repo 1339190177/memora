@@ -5,6 +5,7 @@ mod automatic;
 mod blob;
 mod chunk;
 mod compact;
+mod dictionary;
 pub use compact::{CompactSnapshotMatches, CompactSnapshotQuery, query_compact_snapshot};
 mod diff;
 mod drift;
@@ -705,6 +706,10 @@ impl<'a> CodeIndex<'a> {
             let built = memora_maxscore::refresh(&tx)?;
             timer.lap("refresh.maxscore", built.documents);
             timer.lap("refresh.maxscore_shards", built.shards);
+        }
+        if search::offline::enabled() {
+            let added = search::offline::refresh(&tx, self.project)?;
+            timer.lap("refresh.gloss", added);
         }
         tx.commit()?;
         if let Some(checks) = checks {

@@ -1,0 +1,9 @@
+id	kind	en	zh	refs
+01	S	How are bytes left by a longer previous JSON write removed after syncing to disk?	JSON 同步到磁盘之后如何清除上一次较长写入残留的字节？	tinydb/storages.py:153 tinydb/storages.py:157
+02	S	How does the middleware decide to flush pending writes and reset the counter?	中间件如何判断何时把待写数据刷到磁盘并重置计数器？	tinydb/middlewares.py:110 tinydb/middlewares.py:119 tinydb/middlewares.py:120
+03	S	Where does a failed update for a missing document fall back to an insertion?	指定文档不存在导致更新失败时，哪里会改为插入新文档？	tinydb/table.py:542 tinydb/table.py:552
+04	S	How is a new document number calculated after reopening a nonempty table?	重新打开非空表时，新文档编号是怎么计算的？	tinydb/table.py:689 tinydb/table.py:690 tinydb/table.py:694
+05	S	Where is the query cache invalidated after persisting changes to a table?	表的变更持久化之后在哪里让查询缓存失效？	tinydb/table.py:770 tinydb/table.py:773
+06	S	How is the hash of a conjunction kept independent of the order of its operands?	逻辑与表达式的哈希如何保证与操作数的顺序无关？	tinydb/queries.py:109 tinydb/queries.py:110
+07	X	Trace how closing the database drains pending writes before closing the underlying storage.	关闭数据库时如何先写回尚未落盘的修改，再关闭底层存储？	tinydb/database.py:230 tinydb/middlewares.py:124 tinydb/middlewares.py:127
+08	X	How does clearing a table affect the document number used on the next insert?	清空表会怎样影响下一次插入所用的文档编号？	tinydb/table.py:626 tinydb/table.py:163 tinydb/table.py:683

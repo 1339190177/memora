@@ -1257,7 +1257,7 @@ impl Server {
             let index = engine.code_index().with_cache(cache);
             #[cfg(feature = "maxscore")]
             let index = index.with_maxscore(self.maxscore.as_ref());
-            let results = index.search(&p.query, p.limit.unwrap_or(8), true, &[])?;
+            let results = index.search_bilingual(&p.query, p.limit.unwrap_or(8), true)?;
             self.evidence
                 .lock()
                 .map_err(|_| anyhow::anyhow!("search evidence unavailable"))?

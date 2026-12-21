@@ -19,6 +19,7 @@ mod literal;
 mod matrix;
 #[cfg(feature = "local-model")]
 pub use matrix::VectorCache;
+pub(crate) mod offline;
 mod recall;
 #[cfg(feature = "local-model")]
 mod refine;
@@ -350,6 +351,7 @@ struct Candidate {
     anchor: Option<f32>,
     via: Option<Expansion>,
     lexical: Option<usize>,
+    gloss: Option<usize>,
     passage: Option<usize>,
     purpose: f32,
     /// Passage rank of a more specific phrase inside the query.
@@ -868,6 +870,9 @@ impl CodeIndex<'_> {
                 for (i, id) in self.definition_ids(lookup, &q)?.into_iter().enumerate() {
                     scores.entry(id).or_default().lexical = Some(i + 1);
                 }
+            }
+            if original.is_none() && offline::enabled() {
+                offline::recall(self.db, self.project, task, &mut scores)?;
             }
             timer.lap("search.definitions", scores.len());
             let precise = self.passages(task, &q, &mut scores)?;
