@@ -180,7 +180,7 @@ impl Graph {
         let mut result = Detail::default();
         let output = std::process::Command::new("git")
             .current_dir(&self.root)
-            .args(["cat-file", "blob", &format!("{}:{}", self.rev, s.path)])
+            .args(["cat-file", "blob", &format!("{}:./{}", self.rev, s.path)])
             .output()?;
         result.source = if output.status.success() {
             source::Preview::new(
@@ -889,11 +889,25 @@ mod tests {
             root.join("tests/test_check.py"),
             "from src.lib import target\ndef caller():\n    target()\ndef test_check():\n    caller()\n",
         )?;
+        std::fs::write(root.join("lib.py"), "# unrelated file\n")?;
         git(&["add", "."]);
         git(&["commit", "-qm", "first"]);
         std::fs::write(root.join("src/lib.py"), "def target():\n    return 2\n")?;
         git(&["commit", "-qam", "second"]);
         std::fs::write(root.join("src/lib.py"), "uncommitted")?;
+        let nested = Graph::load(root.join("src").display().to_string())?;
+        let symbol = nested
+            .symbols
+            .iter()
+            .position(|s| s.name == "target")
+            .unwrap();
+        assert!(
+            nested
+                .detail(symbol, false)?
+                .source
+                .text
+                .contains("return 2")
+        );
         let d = Graph::load(root.display().to_string())?;
         assert_eq!(d.modules, ["src", "tests"]);
         assert!(d.dependencies[1].outgoing.contains_key(&0));
