@@ -265,18 +265,23 @@ impl MemoryStore {
         out.add("opencode", opencode.clone(), Format::OpenCode);
         if std::env::home_dir().as_deref() == Some(home) {
             #[cfg(not(windows))]
-            if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
-                let path = PathBuf::from(xdg).join("opencode").join("opencode.db");
+            if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+            {
+                let path = xdg.join("opencode").join("opencode.db");
                 if path != opencode {
                     out.add("opencode", path, Format::OpenCode);
                 }
             }
             #[cfg(windows)]
-            if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty())
+            if let Some(local) = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
             {
                 out.add(
                     "opencode",
-                    PathBuf::from(local).join("opencode").join("opencode.db"),
+                    local.join("opencode").join("opencode.db"),
                     Format::OpenCode,
                 );
             }

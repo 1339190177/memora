@@ -334,10 +334,7 @@ fn watch(
         let listen = models
             .upgrade()
             .and_then(|host| host.lock().unwrap().managed_embed_port());
-        Ok(match listen {
-            Some(port) => port != settings.embedding,
-            None => settings.embedding != memora_model::DEFAULT_EMBEDDING_PORT,
-        })
+        Ok(listen.is_none() && settings.embedding != memora_model::DEFAULT_EMBEDDING_PORT)
     };
     // An initial GGUF digest reads hundreds of MiB. Overlap it with
     // parsing, even on a warm database. The model loop still checks the

@@ -13,6 +13,11 @@ fn prefer_existing(current: PathBuf, legacy: PathBuf) -> PathBuf {
     }
 }
 
+fn absolute_env(name: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os(name).filter(|value| !value.is_empty())?);
+    path.is_absolute().then_some(path)
+}
+
 /// Private application data. An explicit `--home` stays under that directory.
 /// The real Unix profile keeps `~/.local/share/memora` unless `XDG_DATA_HOME`
 /// is set and the legacy directory is absent. Windows uses
@@ -25,15 +30,15 @@ pub fn data_dir(home: &Path) -> PathBuf {
     }
     #[cfg(windows)]
     {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
-            return prefer_existing(PathBuf::from(local).join("memora"), legacy);
+        if let Some(local) = absolute_env("LOCALAPPDATA") {
+            return prefer_existing(local.join("memora"), legacy);
         }
         legacy
     }
     #[cfg(not(windows))]
     {
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
-            return prefer_existing(PathBuf::from(xdg).join("memora"), legacy);
+        if let Some(xdg) = absolute_env("XDG_DATA_HOME") {
+            return prefer_existing(xdg.join("memora"), legacy);
         }
         legacy
     }
@@ -55,8 +60,8 @@ pub fn cache_dir(home: &Path) -> PathBuf {
     }
     #[cfg(not(windows))]
     {
-        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
-            return prefer_existing(PathBuf::from(xdg).join("memora"), legacy);
+        if let Some(xdg) = absolute_env("XDG_CACHE_HOME") {
+            return prefer_existing(xdg.join("memora"), legacy);
         }
         legacy
     }

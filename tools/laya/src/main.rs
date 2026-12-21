@@ -56,8 +56,12 @@ fn predict(model: &LayaModel, req: &mut Request) -> Result<String> {
 }
 
 fn listen_port() -> Result<u16> {
-    let port = match std::env::args().nth(2) {
-        Some(value) => value.parse().context("invalid Laya port")?,
+    let port = match std::env::args_os().nth(2) {
+        Some(value) => value
+            .to_str()
+            .context("invalid Laya port")?
+            .parse()
+            .context("invalid Laya port")?,
         None => match std::env::var("MEMORA_LAYA_PORT") {
             Ok(value) => value.parse().context("invalid MEMORA_LAYA_PORT")?,
             Err(_) => 18887,

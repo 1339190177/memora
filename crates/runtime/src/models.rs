@@ -291,12 +291,13 @@ impl Models {
             .then_some(self.listen.get(&Role::Embed).copied())
             .flatten()
     }
-    pub(crate) fn managed_chat(&mut self, db: &Connection) -> bool {
+    pub(crate) fn managed_chat_port(&mut self, db: &Connection) -> Option<u16> {
         self.reap();
         let port = memora_model::Settings::read(db)
             .map(|settings| settings.chat)
             .unwrap_or(memora_model::DEFAULT_CHAT_PORT);
-        self.listen.get(&Role::Chat).copied() == Some(port) && Role::Chat.online(port).is_some()
+        (self.listen.get(&Role::Chat).copied() == Some(port) && Role::Chat.online(port).is_some())
+            .then_some(port)
     }
     pub(crate) fn handle(&mut self, db: &Connection, action: Action) -> Result<Value> {
         self.reap();
@@ -360,13 +361,25 @@ impl Models {
         let settings = memora_model::Settings::read(db)?;
         for role in [Role::Chat, Role::Embed, Role::Rerank] {
             let id = role.id();
-            let port = role.port(&settings);
+            let configured = role.port(&settings);
+            let owned = self.owned.contains_key(&role);
+            let listen = self.listen.get(&role).copied();
+            let port = if owned {
+                listen.unwrap_or(configured)
+            } else {
+                configured
+            };
             let startup: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM model_autostart WHERE role=?)",
                 [id],
                 |r| r.get(0),
             )?;
-            items.push(json!({"startup":startup,"role":id,"port":port,"path":saved(role)?,"online":role.online(port),"owned":self.owned.contains_key(&role),"error":self.failed.get(&role)}));
+            let error = if owned && listen != Some(configured) {
+                Some("保存的端口已更改，请停止后重新启动服务")
+            } else {
+                self.failed.get(&role).map(String::as_str)
+            };
+            items.push(json!({"startup":startup,"role":id,"port":port,"path":saved(role)?,"online":role.online(port),"owned":owned,"error":error}));
         }
         Ok(json!({"server":server,"items":items}))
     }

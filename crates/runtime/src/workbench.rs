@@ -838,6 +838,7 @@ impl Workbench {
                     };
                     let progress = progress.clone();
                     let writes = self.indexing.writes.clone();
+                    let models = self.models.clone();
                     let inference = (!matches!(cmd, Command::Scan)).then(indexing::foreground);
                     std::thread::spawn(move || {
                         let _foreground = inference;
@@ -890,8 +891,19 @@ impl Workbench {
                                     }
                                     progress.lock().unwrap().scanning = false;
                                 }
-                                // Automatic and manual jobs both use the saved chat port.
-                                let organized = c.consolidate_with_port(None, |done, total| {
+                                // Automatic jobs stay on the managed listener that passed the gate.
+                                let port = if automatic {
+                                    Some(
+                                        models
+                                            .lock()
+                                            .unwrap()
+                                            .managed_chat_port(c.connection())
+                                            .context("自动整理需要 Memora 启动的对话服务")?,
+                                    )
+                                } else {
+                                    None
+                                };
+                                let organized = c.consolidate_with_port(port, |done, total| {
                                     let mut state = progress.lock().unwrap();
                                     state.done = done;
                                     state.total = total;
