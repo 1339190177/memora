@@ -1394,6 +1394,70 @@ fn vendor_directories_are_skipped_during_indexing() -> Result<()> {
 }
 
 #[test]
+fn equivalent_extraction_keeps_graph_rows_and_advances_the_worktree_digest() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("lib.rs", "mod util;\nfn entry() { util::target(); }\n"),
+        ("util.rs", "pub fn target() {}\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.to_str().unwrap();
+    let index = CodeIndex::new(&db, project);
+    assert_eq!(index.refresh()?.linked_calls, 1);
+    let indexed_file = || {
+        db.query_row(
+            "SELECT f.id,s.id,f.digest,b.digest FROM code_file f
+             JOIN code_symbol s ON s.file=f.id JOIN code_blob_ref r ON r.file=f.id
+             JOIN code_blob b ON b.id=r.blob WHERE f.path='util.rs' AND s.name='target'",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+    };
+    let (file, symbol, digest, _) = indexed_file()?;
+    fs::write(
+        root.join("util.rs"),
+        "pub fn target() {}\n// Trailing note.\n",
+    )?;
+    let report = index.refresh()?;
+    assert_eq!(
+        (report.parsed, report.updated, report.relinked_calls),
+        (1, 1, 0)
+    );
+    assert_eq!(report.changed_paths, ["util.rs"]);
+    assert_eq!(report.linked_calls, 1);
+    let (current_file, current_symbol, current_digest, blob_digest) = indexed_file()?;
+    assert_eq!((current_file, current_symbol), (file, symbol));
+    assert_ne!(current_digest, digest);
+    assert_eq!(current_digest, blob_digest);
+    assert_eq!(index.refresh()?.updated, 0);
+    let clean = Connection::open_in_memory()?;
+    let rebuilt = CodeIndex::new(&clean, project);
+    assert_eq!(index.snapshot_ndjson()?, rebuilt.snapshot_ndjson()?);
+
+    // A change to source locations requires rewriting the symbol evidence.
+    fs::write(
+        root.join("util.rs"),
+        "\npub fn target() {}\n// Trailing note.\n",
+    )?;
+    let report = index.refresh()?;
+    assert!(report.relinked_calls > 0, "{report:?}");
+    let target = index.def("target", Some("util.rs"))?;
+    assert_eq!(target.definitions[0].start, 2);
+    let clean = Connection::open_in_memory()?;
+    assert_eq!(
+        index.snapshot_ndjson()?,
+        CodeIndex::new(&clean, project).snapshot_ndjson()?
+    );
+    Ok(())
+}
+
+#[test]
 fn duplicate_symbol_body_edit_stays_on_the_incremental_relink_path() -> Result<()> {
     let (tmp, db) = project(&[(
         "dup.rs",
