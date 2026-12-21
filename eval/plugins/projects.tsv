@@ -1,0 +1,8 @@
+project	repository	revision
+memora	phodal/memora	4710cbe8514816c1e4a574dde2820096aa47cac8
+click	pallets/click	656c391b60c93f2cb052967f7e9c66a8d678900d
+chi	go-chi/chi	7a71d40988a63728d8a700c0667325ed29fd3933
+p-queue	sindresorhus/p-queue	7f272ab5ff2254c0dc2537b7977e88ede1cd55e8
+flask	pallets/flask	49943b5a94413a530761350f04e896f76e8d620e
+sync	golang/sync	1f920df1e8fcf601d1aaf0f2ea500e1d2ccce105
+redux	reduxjs/redux	82edd722b27385c2a42713d4ce4b30c8cf512b5b

@@ -391,6 +391,7 @@ pub(crate) fn cache_key(
             include_bytes!("revision_cache.rs"),
             include_bytes!("revision.rs"),
             include_bytes!("revision/raw_audit.rs"),
+            include_bytes!("revision/batched.rs"),
             include_bytes!("revision/projection.rs"),
             include_bytes!("revision_reuse.rs"),
             include_bytes!("fast.rs"),

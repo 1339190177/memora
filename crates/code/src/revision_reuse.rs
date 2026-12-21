@@ -36,6 +36,7 @@ pub(crate) fn version() -> [u8; 32] {
             include_str!("similarity/index.rs"),
             include_str!("revision.rs"),
             include_str!("revision/raw_audit.rs"),
+            include_str!("revision/batched.rs"),
             include_str!("revision/projection.rs"),
             include_str!("revision_cache.rs"),
             include_str!("revision_reuse.rs"),
