@@ -131,14 +131,14 @@ Before returning, verify that each cited line contains its value, each path belo
 """
 
 
-def answer(checked=False):
+def answer(checked=False, variant=None):
     if checked:
         replay.SYSTEM += CHECK
     replay.agent.SYSTEM = replay.SYSTEM
     root = Path("checked" if checked else "answers")
     root.mkdir(exist_ok=True)
     jobs, records = [], {}
-    for name in ("base", "ready", "auggie"):
+    for name in (variant,) if variant else ("base", "ready", "auggie"):
         for t in CASES:
             for cap in CAPS:
                 key = f"{name}-{t['key']}-{cap}"
@@ -158,7 +158,12 @@ def answer(checked=False):
             records[key] = {
                 k: records[key][k] for k in ("engine", "key", "cap", "answer", "digest")
             }
-    Path("checked.jsonl" if checked else "runs.jsonl").write_text(
+    output = (
+        variant + ".jsonl"
+        if variant
+        else ("checked.jsonl" if checked else "runs.jsonl")
+    )
+    Path(output).write_text(
         "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in records.values())
     )
 
@@ -169,6 +174,8 @@ if __name__ == "__main__":
         pending = [t for t in CASES if not capture.dest("auggie", t, 0).exists()]
         if pending:
             capture.capture("auggie", "ignore", pending)
+    elif sys.argv[1] == "replay" and sys.argv[2] in ("connected", "joined"):
+        answer(variant=sys.argv[2])
     elif sys.argv[1] in ("answer", "checked"):
         answer(sys.argv[1] == "checked")
     else:

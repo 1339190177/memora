@@ -1,5 +1,7 @@
 # Memora 与 Augment 的代码定位实测
 
+[连续源码与引用复测](evidence/budget/assertions/CONTINUITY.md)在 #162 上保留测试设置、断言和短实现。4K 证据收齐从 20/30 到 23/30，严格通过从 4/30 到 8/30。附两档预算、逐题回退及离线复核。
+
 [Rust 断言与生产实现配对](evidence/budget/assertions/README.md)对照 #161 和真实 Auggie MCP。8K 收齐从 16/30 提升到 26/30，严格通过从 8/30 降到 7/30。附 360 次作答、消融和 globset 新题。
 
 [Rust 语法标注与局部变量来源](evidence/budget/presentation/AST.md)复测 384 次。两者一起使用时，4K 严格通过从 12/60 到 15/60，8K 从 14/60 到 13/60。
