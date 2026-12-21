@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use std::collections::HashMap;
 
 const MAX_ENTRIES: usize = 16;
 // Budget both row contents and index keys. SQLite may retain freed pages for reuse.
@@ -37,11 +38,18 @@ CREATE INDEX IF NOT EXISTS code_revision_nav_symbol_qualified
     ON code_revision_nav_symbol(entry, qualified);
 CREATE INDEX IF NOT EXISTS code_revision_nav_symbol_id
     ON code_revision_nav_symbol(entry, id);
+CREATE TABLE IF NOT EXISTS code_revision_nav_node (
+    entry INTEGER NOT NULL,
+    node INTEGER NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (entry, node),
+    UNIQUE (entry, id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS code_revision_nav_edge (
     entry INTEGER NOT NULL,
     ord INTEGER NOT NULL,
-    from_id TEXT NOT NULL,
-    to_id TEXT NOT NULL,
+    from_node INTEGER NOT NULL,
+    to_node INTEGER NOT NULL,
     kind TEXT NOT NULL,
     line INTEGER NOT NULL,
     resolution TEXT NOT NULL,
@@ -50,9 +58,9 @@ CREATE TABLE IF NOT EXISTS code_revision_nav_edge (
     PRIMARY KEY (entry, ord)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS code_revision_nav_edge_out
-    ON code_revision_nav_edge(entry, from_id, ord);
+    ON code_revision_nav_edge(entry, from_node, ord);
 CREATE INDEX IF NOT EXISTS code_revision_nav_edge_in
-    ON code_revision_nav_edge(entry, to_id, ord);";
+    ON code_revision_nav_edge(entry, to_node, ord);";
 
 pub(crate) enum Navigation<'a> {
     Graph(&'a RevisionGraph),
@@ -112,18 +120,31 @@ impl Navigation<'_> {
                 .cloned()
                 .collect()),
             Self::Indexed { db, entry } => {
+                let node: Option<i64> = db
+                    .prepare_cached(
+                        "SELECT node FROM code_revision_nav_node WHERE entry=? AND id=?",
+                    )?
+                    .query_row(params![entry, id], |row| row.get(0))
+                    .optional()?;
+                let Some(node) = node else {
+                    return Ok(Vec::new());
+                };
                 let sql = if outgoing {
-                    "SELECT from_id,to_id,kind,line,resolution,confidence,provenance
-                     FROM code_revision_nav_edge INDEXED BY code_revision_nav_edge_out
-                     WHERE entry=?1 AND from_id=?2 AND (?3='ALL' OR kind=?3) ORDER BY ord"
+                    "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance
+                     FROM code_revision_nav_edge AS edge INDEXED BY code_revision_nav_edge_out
+                     JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.to_node
+                     WHERE edge.entry=?1 AND edge.from_node=?2 AND (?3='ALL' OR edge.kind=?3)
+                     ORDER BY edge.ord"
                 } else {
-                    "SELECT from_id,to_id,kind,line,resolution,confidence,provenance
-                     FROM code_revision_nav_edge INDEXED BY code_revision_nav_edge_in
-                     WHERE entry=?1 AND to_id=?2 AND (?3='ALL' OR kind=?3) ORDER BY ord"
+                    "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance
+                     FROM code_revision_nav_edge AS edge INDEXED BY code_revision_nav_edge_in
+                     JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.from_node
+                     WHERE edge.entry=?1 AND edge.to_node=?2 AND (?3='ALL' OR edge.kind=?3)
+                     ORDER BY edge.ord"
                 };
                 let mut stmt = db.prepare_cached(sql)?;
                 Ok(stmt
-                    .query_map(params![entry, id, kind], edge)?
+                    .query_map(params![entry, node, kind], |row| edge(row, id, outgoing))?
                     .collect::<rusqlite::Result<_>>()?)
             }
         }
@@ -150,20 +171,26 @@ fn card(row: &Row<'_>) -> rusqlite::Result<SymbolCard> {
     })
 }
 
-fn edge(row: &Row<'_>) -> rusqlite::Result<RevRelation> {
-    let provenance = match row.get_ref(6)?.as_str()? {
+fn edge(row: &Row<'_>, focus: &str, outgoing: bool) -> rusqlite::Result<RevRelation> {
+    let provenance = match row.get_ref(5)?.as_str()? {
         "extracted" => Provenance::Extracted,
         "inferred" => Provenance::Inferred,
         "ambiguous" => Provenance::Ambiguous,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
+    let target: String = row.get(0)?;
+    let (from_id, to_id) = if outgoing {
+        (focus.into(), target)
+    } else {
+        (target, focus.into())
+    };
     Ok(RevRelation {
-        from_id: row.get(0)?,
-        to_id: row.get(1)?,
-        kind: row.get(2)?,
-        line: position(row, 3)?,
-        resolution: row.get(4)?,
-        confidence: row.get(5)?,
+        from_id,
+        to_id,
+        kind: row.get(1)?,
+        line: position(row, 2)?,
+        resolution: row.get(3)?,
+        confidence: row.get(4)?,
         provenance,
         call_name: String::new(),
         call_receiver: String::new(),
@@ -197,7 +224,11 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
         .relations
         .iter()
         .filter(|edge| crate::relations::RELATION_TYPES.contains(&edge.kind.as_str()));
-    let size = graph
+    // Stable IDs can contain full paths and signatures. Store each endpoint
+    // once so the adjacency indexes only carry integer keys.
+    let mut nodes = HashMap::<&str, i64>::new();
+    let mut node_ids = Vec::new();
+    let mut size = graph
         .symbols
         .iter()
         .map(|symbol| {
@@ -206,16 +237,21 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
                 + symbol.kind.len()
                 + symbol.signature.len()
         })
-        .sum::<usize>()
-        + edges
-            .clone()
-            .map(|edge| {
-                112 + 2 * (edge.from_id.len() + edge.to_id.len())
-                    + edge.kind.len()
-                    + edge.resolution.len()
-                    + edge.provenance.as_str().len()
-            })
-            .sum::<usize>();
+        .sum::<usize>();
+    for edge in edges.clone() {
+        size += 96 + edge.kind.len() + edge.resolution.len() + edge.provenance.as_str().len();
+        for id in [&edge.from_id, &edge.to_id] {
+            nodes.entry(id).or_insert_with(|| {
+                let node = node_ids.len() as i64;
+                node_ids.push(id);
+                size += 56 + 2 * id.len();
+                node
+            });
+        }
+        if size > MAX_ESTIMATED_BYTES {
+            return Ok(());
+        }
+    }
     if size > MAX_ESTIMATED_BYTES {
         return Ok(());
     }
@@ -261,17 +297,24 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
         }
     }
     {
+        let mut insert =
+            tx.prepare_cached("INSERT INTO code_revision_nav_node(entry,node,id) VALUES(?,?,?)")?;
+        for (node, id) in node_ids.into_iter().enumerate() {
+            insert.execute(params![entry, node as i64, id])?;
+        }
+    }
+    {
         let mut insert = tx.prepare_cached(
             "INSERT INTO code_revision_nav_edge
-             (entry,ord,from_id,to_id,kind,line,resolution,confidence,provenance)
+             (entry,ord,from_node,to_node,kind,line,resolution,confidence,provenance)
              VALUES(?,?,?,?,?,?,?,?,?)",
         )?;
         for (ord, edge) in edges.enumerate() {
             insert.execute(params![
                 entry,
                 ord as i64,
-                edge.from_id,
-                edge.to_id,
+                nodes[edge.from_id.as_str()],
+                nodes[edge.to_id.as_str()],
                 edge.kind,
                 edge.line as i64,
                 edge.resolution,
@@ -305,6 +348,7 @@ fn evict(db: &Connection) -> Result<()> {
 
 fn delete(db: &Connection, entry: i64) -> Result<()> {
     db.execute("DELETE FROM code_revision_nav_edge WHERE entry=?", [entry])?;
+    db.execute("DELETE FROM code_revision_nav_node WHERE entry=?", [entry])?;
     db.execute(
         "DELETE FROM code_revision_nav_symbol WHERE entry=?",
         [entry],
