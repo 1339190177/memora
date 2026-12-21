@@ -59,10 +59,10 @@ async function verified(pkg) {
 }
 
 if (publish && !process.env.NODE_AUTH_TOKEN) throw new Error("NPM_TOKEN is missing")
-for (const pkg of packages) {
+async function submit(pkg) {
   if (await verified(pkg)) {
     console.log("Already verified", pkg.name, version)
-    continue
+    return
   }
   const args = [
     "publish",
@@ -73,10 +73,30 @@ for (const pkg of packages) {
   ]
   if (!publish) args.push("--dry-run")
   execFileSync("npm", args, { stdio: "inherit" })
-  if (!publish) continue
-  for (let attempt = 0; !await verified(pkg); attempt++) {
-    if (attempt === 15) throw new Error("Registry verification timed out for " + pkg.name)
-    await wait(5000)
-  }
-  console.log("Published and verified", pkg.name, version)
 }
+
+// npm can accept a new name minutes before its public metadata becomes visible.
+// Never repeat a PUT while it is processing. Poll only the outstanding versions.
+async function publishBatch(batch) {
+  for (const pkg of batch) await submit(pkg)
+  if (!publish) return
+  const deadline = Date.now() + 15 * 60_000
+  const pending = new Set(batch)
+  while (pending.size) {
+    for (const pkg of pending) {
+      if (await verified(pkg)) {
+        pending.delete(pkg)
+        console.log("Verified", pkg.name, version)
+      }
+    }
+    if (!pending.size) return
+    const names = [...pending].map((pkg) => pkg.name).join(", ")
+    if (Date.now() >= deadline) throw new Error("Registry verification timed out for " + names)
+    console.log("Waiting for npm to process", names)
+    await wait(15000)
+  }
+}
+
+// The connector is independent. The SDK must not become visible before its engines.
+await publishBatch(packages.slice(0, -1))
+await publishBatch(packages.slice(-1))
