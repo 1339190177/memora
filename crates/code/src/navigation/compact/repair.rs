@@ -3,6 +3,7 @@
 use super::{candidates::Seed, *};
 
 struct Issue {
+    heading_words: HashSet<String>,
     title: HashSet<String>,
     terms: HashSet<String>,
     called: HashSet<String>,
@@ -18,20 +19,22 @@ impl Issue {
         let heading = q.lines().next()?.trim();
         let lower = heading.to_ascii_lowercase();
         if !(q.contains('\n') && q.len() >= 160)
-            && !lower.split_whitespace().any(|s| {
-                matches!(
-                    s,
-                    "fix"
-                        | "bug"
-                        | "fails"
-                        | "broken"
-                        | "regression"
-                        | "incorrect"
-                        | "wrong"
-                        | "crash"
-                        | "panic"
-                )
-            })
+            && !lower
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|s| {
+                    matches!(
+                        s,
+                        "fix"
+                            | "bug"
+                            | "fails"
+                            | "broken"
+                            | "regression"
+                            | "incorrect"
+                            | "wrong"
+                            | "crash"
+                            | "panic"
+                    )
+                })
             && !["修复", "报错", "崩溃", "异常"]
                 .iter()
                 .any(|s| heading.contains(s))
@@ -44,7 +47,8 @@ impl Issue {
             .take(4)
             .map(str::to_owned)
             .collect();
-        let mut title = supplement::words(heading);
+        let heading_words = supplement::words(heading);
+        let mut title = heading_words.clone();
         title.extend(supplement::words(&crate::search::terms(heading)));
         let called = q
             .match_indices('(')
@@ -56,6 +60,7 @@ impl Issue {
             })
             .collect();
         Some(Self {
+            heading_words,
             title,
             operators,
             terms: supplement::words(q),
@@ -76,7 +81,8 @@ impl Issue {
             "__hash__" if self.title.contains("hashing") || self.title.contains("hash") => 16,
             _ => 0,
         };
-        if self.title.contains(&raw) || self.title.contains(&compact) {
+        // Splitting write_usage should not promote every unrelated write method.
+        if self.heading_words.contains(&raw) || self.heading_words.contains(&compact) {
             score += 12;
         }
         if self.called.contains(&compact) {
@@ -103,8 +109,15 @@ impl Issue {
                 * 3
     }
 
+    fn has_operator(&self, line: &str) -> bool {
+        !self.operators.is_empty()
+            && line
+                .split(|c: char| !"=<>!&|+-*/%".contains(c))
+                .any(|token| self.operators.iter().any(|op| op == token))
+    }
+
     fn relevance(&self, line: &str) -> usize {
-        let operator = self.operators.iter().any(|op| line.contains(op));
+        let operator = self.has_operator(line);
         usize::from(operator) * 18
             + line
                 .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -193,7 +206,7 @@ impl Plan {
                         ["if ", "if(", "elif ", "while ", "return "]
                             .iter()
                             .any(|s| code.starts_with(s))
-                            && issue.operators.iter().any(|op| code.contains(op))
+                            && issue.has_operator(code)
                     })
                 {
                     predicates_in_file += 1;
@@ -243,16 +256,19 @@ impl Plan {
         ranked.retain(|(_, _, seed)| {
             let count = counts.entry(seed.file).or_insert(0);
             *count += 1;
-            *count <= 3 || issue.title.contains(&seed.symbol.to_ascii_lowercase())
+            *count <= 3
+                || issue
+                    .heading_words
+                    .contains(&seed.symbol.to_ascii_lowercase())
         });
         // A named entry point may delegate to a helper in a different module.
         // Only follow resolved edges, and recheck the destination digest.
         let mut callees = index.db.prepare_cached(
-            "SELECT f.path,f.digest,s.name,s.first_line,s.last_line,c.line
+            "SELECT f.path,f.digest,s.name,s.first_line,s.last_line,c.line,coalesce(c.confidence,0.55)
              FROM code_call c JOIN code_symbol s ON s.id=c.target
              JOIN code_file f ON f.id=s.file
              WHERE c.caller=?1 AND f.project=?2 AND f.path!=?3 AND s.is_test=0
-             ORDER BY c.line,c.col LIMIT 8",
+             ORDER BY c.line,c.col,s.id LIMIT 8",
         )?;
         let mut seen = HashSet::new();
         for (_, id, seed) in ranked.iter().take(3) {
@@ -272,7 +288,7 @@ impl Plan {
                         .take(6)
                         .any(|(_, _, s)| self.files[s.file].path == path && s.start == start)
                     || seen.len() >= 3
-                    || !seen.insert((path.clone(), start))
+                    || seen.contains(&(path.clone(), start))
                 {
                     continue;
                 }
@@ -282,6 +298,7 @@ impl Plan {
                 if end > self.files[file].lines.len() {
                     continue;
                 }
+                seen.insert((path, start));
                 let target = Seed {
                     file,
                     start,
@@ -289,7 +306,7 @@ impl Plan {
                     symbol: name,
                     origin: Origin::Graph,
                     role: Role::Definition,
-                    confidence: 0.8,
+                    confidence: row.get::<_, f32>(6)?.clamp(0., 1.),
                     score: 142.,
                 };
                 self.offer(seed, line, line, 142.);
@@ -303,7 +320,9 @@ impl Plan {
             if lines.len() <= 28
                 || (lines.len() <= 60
                     && weight >= 20
-                    && issue.title.contains(&seed.symbol.to_ascii_lowercase()))
+                    && issue
+                        .heading_words
+                        .contains(&seed.symbol.to_ascii_lowercase()))
             {
                 self.offer(&seed, seed.start, seed.end, score);
                 continue;
@@ -352,13 +371,40 @@ fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
                 continue;
             }
             "comment" | "string" | "string_literal" | "line_comment" | "block_comment"
-            | "lambda" | "arrow_function" => continue,
+            | "lambda" | "closure_expression" => continue,
+            "arrow_function" | "function_expression" => continue,
+            // Script symbols include the outer declaration or assignment.
+            // Visit its body directly so nested callbacks stay excluded.
+            "variable_declarator" | "assignment_expression"
+                if node
+                    .child_by_field_name("value")
+                    .or_else(|| node.child_by_field_name("right"))
+                    .is_some_and(|rhs| {
+                        matches!(rhs.kind(), "arrow_function" | "function_expression")
+                    }) =>
+            {
+                if a == 0
+                    && node
+                        .parent()
+                        .and_then(|p| p.parent())
+                        .is_some_and(|p| matches!(p.kind(), "program" | "export_statement"))
+                    && let Some(body) = node
+                        .child_by_field_name("value")
+                        .or_else(|| node.child_by_field_name("right"))
+                        .and_then(|rhs| rhs.child_by_field_name("body"))
+                {
+                    work.push(body);
+                }
+                continue;
+            }
             "if_statement" | "if_expression" | "elif_clause" | "while_statement"
             | "while_expression" => {
                 let end = node
                     .child_by_field_name("condition")
                     .map_or(a, |c| c.end_position().row);
-                statements.push((a, end, 3, node));
+                if end - a < 10 {
+                    statements.push((a, end, 3, node));
+                }
             }
             "return_statement"
             | "return_expression"
@@ -395,14 +441,11 @@ fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
         let mut cursor = node.walk();
         work.extend(node.named_children(&mut cursor));
     }
+    let relevance: Vec<_> = lines.iter().map(|line| issue.relevance(line)).collect();
     let mut ranked = statements
         .into_iter()
         .map(|(a, b, bonus, node)| {
-            let weight = lines[a..=b]
-                .iter()
-                .map(|s| issue.relevance(s))
-                .max()
-                .unwrap_or_default();
+            let weight = relevance[a..=b].iter().copied().max().unwrap_or_default();
             (weight * 3 + bonus, a, b, node)
         })
         .collect::<Vec<_>>();
@@ -410,13 +453,16 @@ fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
     let mut anchors = HashSet::new();
     let mut selected = BTreeSet::new();
     for (_, a, b, node) in ranked.into_iter().filter(|s| anchors.insert(s.1)).take(5) {
+        if selected.len() >= 14 {
+            break;
+        }
         selected.insert((a, b));
         let mut parent = node.parent();
         while let Some(p) = parent {
             if let Some(guard) = p.child_by_field_name("condition") {
                 let start = p.start_position().row;
                 let end = guard.end_position().row;
-                if end <= a && end >= start && end - start < 8 {
+                if selected.len() < 14 && end <= a && end >= start && end - start < 8 {
                     selected.insert((start, end));
                 }
             }
@@ -467,9 +513,18 @@ mod tests {
     }
 
     #[test]
+    fn heading_parts_do_not_count_as_exact_method_names() {
+        let issue = Issue::new("Fix Formatter.write_usage output").unwrap();
+        assert!(issue.score("write_usage", "Formatter.write_usage") >= 12);
+        assert!(issue.score("write", "Stream.write") < 6);
+    }
+
+    #[test]
     fn operators_are_matched_as_literals() {
         let q = Issue::new("fix x !== y in comparisons").unwrap();
         assert!(q.relevance("if left !== right") > q.relevance("if left == right"));
+        let eq = Issue::new("bug: compare with ==").unwrap();
+        assert!(!eq.has_operator("return left === right"));
         assert!(
             Issue::new("fix --offline flag")
                 .unwrap()
@@ -495,6 +550,30 @@ mod tests {
         let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
         assert!(has(1) && has(12) && has(21) && has(32), "{ranges:?}");
         assert!(!has(16));
+    }
+
+    #[test]
+    fn script_declarators_include_the_outer_arrow_but_skip_nested_callbacks() {
+        let issue = Issue::new("fix emit_receipt failure").unwrap();
+        for (path, declaration) in [
+            ("bill.ts", "export const bill ="),
+            ("bill.js", "module.exports.bill ="),
+        ] {
+            let mut lines = vec![
+                declaration.to_owned(),
+                "    (order) => {".into(),
+                "    const cost = price(order);".into(),
+            ];
+            lines.extend((0..32).map(|_| "    tick();".to_owned()));
+            lines.push("    const callback = () => { emit_receipt(0); };".into());
+            lines.extend((0..32).map(|_| "    tick();".to_owned()));
+            lines.push("    if (ready()) return emit_receipt(cost);".into());
+            lines.push("};".into());
+            let ranges = slice(&issue, &lines, Path::new(path));
+            let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+            assert!(has(2) && has(68), "{path}: {ranges:?}");
+            assert!(!has(35), "{path}: {ranges:?}");
+        }
     }
 
     #[test]

@@ -577,3 +577,38 @@ fn mixed_language_guard_rechecks_source_before_read() -> Result<()> {
     assert!(session.navigate(index(), query, opts())?.entries.is_empty());
     Ok(())
 }
+
+#[test]
+fn compact_repair_finds_a_distant_predicate_and_rechecks_the_source() -> Result<()> {
+    let src = format!(
+        "def apply_quota(request):\n{}    if request.used >= request.limit:\n        return False\n    return True\n",
+        "    audit(request)\n".repeat(96)
+    );
+    let tmp = repo(&[("quota.py", &src)])?;
+    let root = tmp.path().canonicalize()?;
+    let db = Connection::open_in_memory()?;
+    let index = || CodeIndex::new(&db, root.to_str().unwrap());
+    index().refresh()?;
+    let mut session = NavigationSession::default();
+    let query = "Fix apply_quota >= comparison";
+    let page = session.compact(index(), query, opts(), Budget::new(Some(256), None)?)?;
+    let guard = page
+        .entries
+        .iter()
+        .flat_map(|entry| &entry.ranges)
+        .find(|r| r.text.contains("if request.used >= request.limit:"))
+        .expect("the comparison should survive a small token budget");
+    assert!(guard.start <= 98 && guard.end >= 98);
+    assert_eq!(
+        session.read(&index(), &guard.handle, 0, 4096)?.text,
+        guard.text
+    );
+    fs::write(
+        root.join("quota.py"),
+        "def replacement():\n    return True\n",
+    )?;
+    assert!(session.read(&index(), &guard.handle, 0, 4096).is_err());
+    let fresh = session.compact(index(), query, opts(), Budget::new(Some(256), None)?)?;
+    assert!(!serde_json::to_string(&fresh)?.contains("request.used"));
+    Ok(())
+}
