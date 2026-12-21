@@ -1,0 +1,17 @@
+{
+  "name": "memora-sdk-build",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "context",
+    "connectors"
+  ],
+  "scripts": {
+    "build": "tsc && node prepare.mjs",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}
