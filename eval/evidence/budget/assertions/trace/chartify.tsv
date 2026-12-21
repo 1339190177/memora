@@ -1,0 +1,16 @@
+key	test	refs	values
+c4	tests.test_axes.TestBaseAxes.test_numeric_set_xaxis_range	tests/test_axes.py:40 chartify/_core/axes.py:210	end set_xaxis_range
+c5	tests.test_plots.TestHistogram.test_histogram	tests/test_plots.py:639 chartify/_core/plot.py:674	array_equal histogram
+c7	tests.test_colors.TestColorPalettes.test_getitem	tests/test_colors.py:33 chartify/_core/colors.py:228	isinstance __getitem__
+c8	tests.test_plots.TestBoxplot.test_default	tests/test_plots.py:507 chartify/_core/plot.py:2069	equals boxplot
+c10	tests.test_chart.TestChart.test_data	tests/test_chart.py:120 chartify/_core/chart.py:220	array_equal data
+c14	tests.test_plots.TestHexbin.test_hexbin	tests/test_plots.py:616 chartify/_core/plot.py:844	tolist hexbin
+c16	tests.test_plots.TestHistogram.test_grouped_histogram	tests/test_plots.py:647 chartify/_core/plot.py:674	array_equal histogram
+c17	tests.test_plots.TestCategoricalOrderBy.test_order_by_count	tests/test_plots.py:699 chartify/_core/plot.py:1962	array_equal scatter
+c18	tests.test_chart.TestLegend.test_set_legend_location	tests/test_chart.py:31 chartify/_core/chart.py:291	location set_legend_location
+c19	tests.test_axes.TestBaseAxes.test_datetime_set_xaxis_range	tests/test_axes.py:46 chartify/_core/axes.py:457	end set_xaxis_range
+c20	tests.test_plots.TestScatter.test_multi_numeric_scatter	tests/test_plots.py:124 chartify/_core/plot.py:384	array_equal scatter
+c26	tests.test_plots.TestHeatmap.test_heatmap	tests/test_plots.py:54 chartify/_core/plot.py:201	array_equal heatmap
+c28	tests.test_chart.TestSecondYChart.test_init	tests/test_chart.py:152 chartify/_core/chart.py:56	_second_y_axis_type __init__
+c29	tests.test_plots.TestAxisFormatPrecision.test_axis_format_precision	tests/test_plots.py:597 chartify/_core/plot.py:38	_axis_format_precision _axis_format_precision
+c30	tests.test_colors.TestColorPalettes.test_shift_palette	tests/test_colors.py:43 chartify/_core/colors.py:175	array_equal shift_palette

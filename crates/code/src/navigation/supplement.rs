@@ -232,11 +232,85 @@ pub(crate) fn test_file(path: &str) -> bool {
             .is_some_and(|file| file.starts_with("test_") || file.contains("_test."))
 }
 
+fn rust_assertion_name(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let line = line
+        .strip_prefix("std::")
+        .or_else(|| line.strip_prefix("core::"))
+        .unwrap_or(line);
+    [
+        "debug_assert_eq!",
+        "debug_assert_ne!",
+        "debug_assert!",
+        "assert_eq!",
+        "assert_ne!",
+        "assert!",
+    ]
+    .into_iter()
+    .find(|name| {
+        line.strip_prefix(name)
+            .is_some_and(|rest| rest.trim_start().starts_with(['(', '[', '{']))
+    })
+}
+
 pub(super) fn assertion(line: &str) -> bool {
     let line = line.trim_start();
     ["expect(", "assert", "require.", "t.expect(", "should("]
         .iter()
         .any(|s| line.starts_with(s))
+        || rust_assertion_name(line).is_some()
+}
+
+fn delimiter_delta(line: &str) -> i32 {
+    let mut depth = 0;
+    let mut quote = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' {
+                chars.next();
+                continue;
+            }
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
+// A later operand line still belongs to the assertion that opened above it.
+pub(super) fn assertion_covers(lines: &[String], line: usize) -> bool {
+    if line == 0 || line > lines.len() {
+        return false;
+    }
+    if assertion(&lines[line - 1]) {
+        return true;
+    }
+    let start = line.saturating_sub(16).max(1);
+    for open in (start..line).rev() {
+        if !assertion(&lines[open - 1]) {
+            continue;
+        }
+        let mut depth = 0;
+        for current in open..=line {
+            depth += delimiter_delta(&lines[current - 1]);
+            if current < line && depth <= 0 {
+                break;
+            }
+            if current == line && depth > 0 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(super) fn wants_tests(q: &str) -> bool {

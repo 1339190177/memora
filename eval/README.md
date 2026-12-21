@@ -1,5 +1,19 @@
 # Memora 与 Augment 的代码定位实测
 
+[Kedro 迁移和相似断言消歧](evidence/budget/assertions/trace/kedro.md)对比真实 Auggie MCP，记录三轮严格引用、双语回归和剩余失分。
+
+[PyTCTracer 测试到生产方法复测](evidence/budget/assertions/trace/README.md)覆盖 Arrow 和 Chartify 共 40 题，保留首次迁移成绩及后续调优结果。附真实 Auggie MCP、350 次单轮作答和旧双语题三轮回归。
+
+[跨语言严格引用复测](evidence/budget/assertions/multilang/holdout-README.md)覆盖 6 道双语新题。三轮严格通过共计 4K Memora 23/36、Auggie 29/36，8K 分别为 20/36 和 29/36。
+
+[Go、Python 与 TypeScript 独立复测](evidence/budget/assertions/multilang/README.md)覆盖 chi、Flask、ky。4K 证据收齐为 main 10/24、#162 早期版本 6/24、真实 Auggie MCP 21/24。附 144 次单轮作答和四项检索消融。
+
+[三仓库测试断言与实现复测](evidence/budget/assertions/cross/README.md)对照真实 Auggie MCP。调优集 4K 收齐由 7/16 到 16/16，独立 walkdir 留出集保持 4/8。附 144 次模型作答和 1,296 次历史检索回归。
+
+[连续源码与引用复测](evidence/budget/assertions/CONTINUITY.md)在 #162 上保留测试设置、断言和短实现。4K 证据收齐从 20/30 到 23/30，严格通过从 4/30 到 8/30。附两档预算、逐题回退及离线复核。
+
+[Rust 断言与生产实现配对](evidence/budget/assertions/README.md)对照 #161 和真实 Auggie MCP。8K 收齐从 16/30 提升到 26/30，严格通过从 8/30 降到 7/30。附 360 次作答、消融和 globset 新题。
+
 [Rust 语法标注与局部变量来源](evidence/budget/presentation/AST.md)复测 384 次。两者一起使用时，4K 严格通过从 12/60 到 15/60，8K 从 14/60 到 13/60。
 
 [固定源码后的引用实验](evidence/budget/presentation/README.md)对比路径行号、角色、证据 ID 和同名分组。448 次作答显示，角色加 ID 减少了无效坐标，严格通过率未稳定提升。
