@@ -14,6 +14,8 @@ use std::path::Path;
 use std::process::Command;
 
 mod cochange;
+#[cfg(feature = "code")]
+pub mod evidence;
 
 const DEFAULT_DEPTH: usize = 2;
 const MAX_DEPTH: usize = 3;

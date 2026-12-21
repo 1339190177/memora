@@ -18,7 +18,7 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode != 0 and "unsupported --allow-tool-call" in refused.stderr, refused
 
-    for name in ("code.def", "missing", "memory.*"):
+    for name in ("code.def", "graph.path", "missing", "memory.*"):
         refused = subprocess.run([server or binary, *base[1:], "mcp", "--pin-tool", name],
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode and "unknown --pin-tool" in refused.stderr, refused
@@ -191,7 +191,7 @@ def run(binary, root, server=None):
             tools = catalog()
             assert set(tools) == {"code.context", "code.def", "code.search"}
             assert set(tools["code.context"]["properties"]) == {"query"}
-            for disabled in ("memory.list", "tool.search", "code.read", "handoff.list"):
+            for disabled in ("memory.list", "tool.search", "code.read", "handoff.list", "graph.path"):
                 denied = call(disabled)
                 assert "code" in denied or denied.get("isError"), denied
             def context(query):
@@ -227,6 +227,43 @@ def run(binary, root, server=None):
         subprocess.run(["git", "add", "src/invoice.js", "src/other.test.js"], cwd=fixture, check=True)
         subprocess.run([*args, "code-index"], check=True, stdout=subprocess.DEVNULL)
         configured(["--code-only"], code_only, args)
+
+        (fixture / "guide.md").write_text("# Invoice policy\n\nSee `src/ledger.rs::issue`.\n")
+        (fixture / "src/ledger.rs").write_text("fn issue() { record(); }\nfn record() {}\n")
+        subprocess.run(["git", "add", "guide.md", "src/ledger.rs"], cwd=fixture, check=True)
+
+        def evidence_graph(catalog, call, find):
+            assert set(catalog()) == {"code.search", "code.context", "code.read", "tool.search"}
+            for hint, tool in (("多跳查询", "graph.query"), ("文档到代码的最短路径", "graph.path"),
+                               ("directed call chain", "graph.chain"), ("community detection", "graph.communities"),
+                               ("graph.build", "graph.build")):
+                assert tool in find(hint) and tool in catalog(), (hint, tool)
+
+            def read(tool, **arguments):
+                result = call(tool, **arguments)
+                assert not result.get("isError"), result
+                return json.loads(result["content"][0]["text"])
+
+            assert read("graph.build")["relation_counts"]["REFERENCES"] >= 1
+            context = read("graph.query", seeds=["Invoice policy"], direction="out", depth=2)
+            assert {n["label"] for n in context["nodes"]} == {"Invoice policy", "issue", "record"}
+            route = read("graph.path", source="Invoice policy", target="record", weighted=True)
+            assert [(e["relation"], e["source_file"], e["line"]) for e in route["edges"]] == [
+                ("REFERENCES", "guide.md", 3), ("CALLS", "src/ledger.rs", 1)]
+            assert read("graph.chain", source="issue", target="record")["hops"] == 1
+            assert not read("graph.chain", source="record", target="issue")["found"]
+            assert read("graph.communities", limit=3)["communities"]
+            assert call("graph.query", query="invoice", include_candidates=True)["isError"]
+            (fixture / "guide.md").write_text("# Invoice policy\n\nNo implementation link.\n")
+            assert not read("graph.path", source="Invoice policy", target="record")["found"]
+
+        def without_code(catalog, call, find):
+            assert "graph.path" not in find("graph.path")
+            denied = call("graph.path", source="Invoice policy", target="record")
+            assert "code" in denied or denied.get("isError"), denied
+
+        configured([], without_code, args)
+        configured(["--code"], evidence_graph, args)
 
     with tempfile.TemporaryDirectory() as tmp:
         parent = pathlib.Path(tmp)
@@ -280,7 +317,8 @@ def run(binary, root, server=None):
 
     def grouped(catalog, call, find):
         initial = catalog()
-        assert {"code.history", "knowledge.expand", "session_handoff.get", "memory.verify"} <= initial.keys()
+        assert {"code.history", "knowledge.expand", "session_handoff.get", "memory.verify",
+                "graph.query", "graph.path", "graph.chain", "graph.communities"} <= initial.keys()
         assert set(initial["tool.search"]["properties"]) == {"query", "offset"}
         assert call("tool.search", call="memory.list", arguments={})["isError"]
         assert "code.read" in str(call("code.read", handle="unknown"))
@@ -866,6 +904,9 @@ def run(binary, root, server=None):
                              "record", "export")}
         session_tools = {"session.convert", "session.continue"}
         graph_tools = {"graph." + s for s in ("backfill", "traverse", "anchored")}
+        if code:
+            graph_tools.update("graph." + s for s in ("build", "query", "path", "chain", "communities"))
+        assert {name for name in names if name.startswith("graph.")} == graph_tools
         pattern_tools = {"patterns." + s for s in ("distill", "list")}
         names -= graph_tools
         names -= pattern_tools

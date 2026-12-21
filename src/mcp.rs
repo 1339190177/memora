@@ -20,6 +20,7 @@ use std::time::UNIX_EPOCH;
 mod evidence;
 mod expansion;
 mod feedback;
+mod graph;
 mod guidance;
 mod hybrid;
 mod profile;
@@ -2922,6 +2923,8 @@ async fn serve_async(
         tool_router += Server::compact_router();
     } else if !enable_code {
         tool_router.map.retain(|name, _| !name.starts_with("code."));
+    } else {
+        tool_router += Server::graph_router();
     }
     let mut grants = std::collections::HashMap::new();
     for name in allowed {
@@ -2964,6 +2967,11 @@ async fn serve_async(
         .map(|&name| (name.to_owned(), false))
         .collect::<std::collections::BTreeMap<_, _>>();
     for group in groups {
+        if enable_code && matches!(group, ToolGroup::Graph) {
+            for &name in graph::READ_TOOLS {
+                permanent.insert(name.to_owned(), false);
+            }
+        }
         for &name in group.names() {
             ensure!(
                 tool_router.get(name).is_some(),

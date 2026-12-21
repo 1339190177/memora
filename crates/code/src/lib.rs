@@ -55,11 +55,12 @@ pub use history::{HistoryEvent, HistoryReport};
 pub use identity::STABLE_ID_VERSION;
 pub use impact::{CochangeHit, ImpactReport, RouteHit};
 pub use profile::{IndexProfile, IndexTimer};
-pub use provenance::Provenance;
+pub use provenance::{Provenance, from_resolution as relation_provenance};
 pub use query::{
     Capabilities, DefResult, ExplainResult, HealthDiagnostic, HealthReport, Neighbor,
     NeighborResult, SymbolCard,
 };
+pub use relations::external_descriptor;
 pub use revision::{RevRelation, RevSymbol, RevisionGraph};
 pub use revision_paths::RevisionPathRules;
 pub use tree::{FileChecks, TrackedTree};
@@ -186,6 +187,13 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
 fn digest(src: &str) -> String {
     // v8 indexes Rust operation facts alongside the call graph.
     format!("v8:{}", blake3::hash(src.as_bytes()).to_hex())
+}
+
+/// Read an indexed document only if it still matches the selected tree snapshot.
+/// Callers obtain the relative path and digest from this project's code_file rows.
+pub fn indexed_markdown(project: &Path, path: &str, expected: &str) -> Result<Option<String>> {
+    ensure!(tree::text_file(Path::new(path)), "expected a Markdown file");
+    Ok(read(project, path)?.filter(|src| digest(src) == expected))
 }
 
 fn migrate(db: &Connection) -> Result<()> {

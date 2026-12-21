@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use memora::mcp;
 use memora::{Kind, MemoraService, Proposal, Review, State};
 mod agent_guide;
+mod graph_cli;
 #[cfg(feature = "p2p")]
 mod p2p_cli;
 
@@ -590,7 +591,7 @@ enum Command {
     },
     /// Verify evidence hashes, code loci, and store integrity.
     Verify,
-    /// Project domain tables into the cross-domain graph and walk it.
+    /// Build and query the Markdown and code graph, or traverse project history.
     Graph {
         #[command(subcommand)]
         action: GraphCmd,
@@ -716,6 +717,8 @@ enum PatternsCmd {
 
 #[derive(Subcommand)]
 enum GraphCmd {
+    #[command(flatten)]
+    Evidence(graph_cli::Command),
     /// Rebuild cross-domain nodes and edges from current domain tables.
     Backfill,
     /// Walk the cross-domain graph from a typed node.
@@ -2285,6 +2288,7 @@ fn main() -> Result<()> {
             PatternsCmd::List { id } => output(service.distill_candidates(id, t)?),
         },
         Command::Graph { action } => match action {
+            GraphCmd::Evidence(command) => graph_cli::run(&service, command, t),
             GraphCmd::Backfill => output(service.graph_sync(t)?),
             GraphCmd::Traverse {
                 kind,
