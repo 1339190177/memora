@@ -51,6 +51,7 @@ fn graph_outputs_write_stdout_bytes_to_a_file() -> Result<()> {
     fixture(root)?;
     let artifact = Path::new("saved.graph");
     for args in [
+        &["snapshot", "--format", "ndjson"][..],
         &["snapshot", "--head", "HEAD", "--format", "ndjson"][..],
         &["snapshot", "--head", "HEAD", "--format", "compact-ndjson"],
         &["snapshot", "--head", "HEAD", "--format", "scip"],
