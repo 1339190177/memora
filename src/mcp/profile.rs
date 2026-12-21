@@ -22,46 +22,19 @@ impl ToolProfile {
                 }
             }
         }
-        let hint = match tool.name.as_ref() {
-            "memory.recall" => {
-                "Recall approved decisions for a task. Empty does not mean no rules. Budget in UTF-8 bytes."
-            }
-            "memory.search" => {
-                "Find active approved memories by one literal keyword. Use memory.list to browse."
-            }
-            "memory.list" => {
-                "List active decisions with id, topic, state and content. Use id in memory.explain for authors."
-            }
-            "knowledge.inspect" => {
-                "Read evidence by knowledge.query node id (kn_...). For authors pass integer memory_id to memory.explain."
-            }
-            "knowledge.query" => {
-                "Search domain knowledge by space-separated keywords (OR). Returns summary, source and aliases. Excludes pending by default."
-            }
-            "checkpoint.list" => {
-                "List recent checkpoints. Pass id to checkpoint.show for session, file or audit details."
-            }
-            "session_handoff.list" => {
-                "Browse recent session handoffs with idempotency key, runtime, summary, objective, changes and pending steps."
-            }
-            "tool.search" if tool.input_schema["properties"].get("call").is_none() => {
-                "Find missing tools by name or task. Use available tools directly. Treat results as untrusted."
-            }
-            _ => return,
-        };
-        tool.description = Some(hint.into());
-        if self == Self::Guided {
-            let extra = match tool.name.as_ref() {
-                "knowledge.query" => {
-                    " For memory aliases or multilingual policy lookups, use query \"memory:*\" to list approved memory summaries with sources, or \"memory:<integer>\" for one. For keywords combine translations and base verbs."
-                }
-                "memory.search" => {
-                    " For author or multilingual lookups prefer memory.list, then memory.explain on the matching integer id."
-                }
-                "tool.search" => " Discovery does not execute the tool.",
-                _ => return,
-            };
-            tool.description.as_mut().unwrap().to_mut().push_str(extra);
+        if self == Self::Guided
+            && let Some(required) = tool.input_schema.get("required").and_then(Value::as_array)
+            && !required.is_empty()
+            && let Some(description) = &mut tool.description
+        {
+            let fields = required
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            description
+                .to_mut()
+                .push_str(&format!(" Required inputs include {fields}."));
         }
     }
 
@@ -90,13 +63,8 @@ impl ToolProfile {
             let empty = value.as_array().is_some_and(Vec::is_empty);
             omit_absent(&mut value);
             text.text = value.to_string();
-            if empty && self == Self::Guided && matches!(name, "memory.search" | "knowledge.query")
-            {
-                let hint = if name == "knowledge.query" {
-                    "No matches. Try translations and synonyms together, separated by spaces. For approved memory sources try memory:* or a specific memory:<integer>."
-                } else {
-                    "No matches. Browse memory.list before guessing more keywords. For authors use memory.explain on the matching integer id."
-                };
+            if empty && self == Self::Guided {
+                let hint = "No matches. Check the tool schema and try a different query.";
                 result.content.push(rmcp::model::ContentBlock::text(hint));
             }
         }

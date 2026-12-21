@@ -180,23 +180,23 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 每次连接首轮默认列出三个常用工具和 `tool.search`。默认是 `memory.search`、`memory.recall`、`memory.store`，启用 `--code` 后换成 `code.search`、`code.context`、`code.read`。
 
-向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或中英文关键词。命名空间前缀每页最多返回八份定义。自然语言每页最多返回三份定义，例如“给工作项交接续租”。可按 `more_names` 提示的全名再次检索，加载对应定义。用 `next_offset` 作为下次的 `offset` 翻页。默认情况下，发现过的工具在当前连接内保持可见。可见工具集合变化时，服务端发送 `notifications/tools/list_changed`。
+向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或目录中的关键词。命名空间前缀每页最多返回八份定义。自然语言每页最多返回三份定义，例如 `list memories`。可按 `more_names` 提示的全名再次检索，加载对应定义。用 `next_offset` 作为下次的 `offset` 翻页。默认情况下，发现过的工具在当前连接内保持可见。可见工具集合变化时，服务端发送 `notifications/tools/list_changed`。
 
 客户端如果缓存首轮列表，可以用 `memora mcp --code --pin-tool code.def --pin-tool code.impact` 直接展示 6 个工具。固定工具不占发现窗口。重复名称只计一次，未知或未启用的工具会导致启动失败。固定展示只改变可见性。通过 `tool.search` 调用仍需显式授权并在当前连接搜索过该工具。
 
-按任务启动连接时，可以用 `memora mcp --code --tool-task "解释函数 parse_index" --compact-tools`。宿主提供 1–256 个 UTF-8 字节的简短提示，避免把敏感信息放进命令行。首轮最多预加载三项，占用发现窗口。委托读取仍需显式搜索。
+按任务启动连接时，可以用 `memora mcp --code --tool-task "code.explain" --compact-tools`。宿主提供 1–256 个 UTF-8 字节的简短提示，避免把敏感信息放进命令行。首轮最多预加载三项，占用发现窗口。委托读取仍需显式搜索。
 
 - 可多次传入 `--tool-group` 固定工具组。支持 `code`（需要 `--code`）、`memory`、`session`（可移交会话）、`graph`（领域知识图谱）。同名单项和组内工具自动去重。
 - `--compact-tools` 去掉重复的 Schema 版本声明，缩短发现说明。没有授权时，两种模式都要求提供 `query`，并隐藏委托参数 `call` 和 `arguments`。服务端仍会校验输入和授权。
-- 调用出错时提示可查询的相关工具。部分成功结果通过 `_meta["memora.dev/nextTools"]` 提供后续只读工具名，宿主决定是否展示。推荐不会加载或调用工具。
-- 任务缺少 ID 或句柄时，工具发现可以补入前置读取工具。`--tool-task-tokens N` 配合 `--tool-task` 限制额外预载量，按每份定义的 JSON 字节数除以四向上取整。预算过低可能漏掉前置工具。
+- 调用出错时提示检查输入参数或搜索可用工具。部分成功结果通过 `_meta["memora.dev/nextTools"]` 提供后续只读工具名，宿主决定是否展示。推荐不会加载或调用工具。
+- 同一命名空间内，如果只有一个无需参数的只读工具声明了名称和类型匹配的输出字段，检索可补入该前置读取。只返回文本的工具无法通过这种方式建立关联。`--tool-task-tokens N` 配合 `--tool-task` 限制额外预载量，按每份定义的 JSON 字节数除以四向上取整。预算过低可能漏掉前置工具。
 - 配置 `--tool-embedding-port` 后可加 `--tool-rrf` 对比倒数排名融合与默认加权评分。见[完整性与开销实测](eval/toolsearch/completeness.md)。
 - `--tool-feedback` 根据近期调用成败和连续重复搜索调整单页内有歧义的只读候选。计数和最近一次查询摘要只保留在当前连接。
 - 可用 `--tool-profile guided` 补充字段和失败恢复提示，或用 `lean` 缩短提示。两者均配合 `--tool-task` 规划至多三项读取，压缩定义并省略部分只读结果中值为 null 的对象字段。默认 `standard` 保留原始返回结构。见[实测报告](eval/toolsearch/efficiency.md)。
 - 在 `guided` 下，向 `knowledge.query` 传入 `memory:*` 可浏览已批准的记忆来源，传入 `memory:42` 可精确查找记忆 42 对应的知识节点。查贡献者时，将整数 `memory_id` 传给 `memory.explain`。查溯源详情时，将节点 `id` 传给 `knowledge.inspect`。
 - `--tool-history PATH` 启用反馈并将成功的读取工具转移次数存入独立 SQLite 文件。按项目和客户端隔离时请使用不同路径。该文件不保存查询、参数和结果文本。
-- `tool.search` 返回的完整定义附带中英文任务示例。普通和紧凑模式都会用示例在识别出的领域内排序。首轮列表保持不变。
-- 可选的 `--tool-embedding-port PORT` 将已启用的只读工具说明、示例和低置信度查询（含任务提示）发给可信的本机 Memora 嵌入服务（Qwen3-Embedding-0.6B-Q8_0，1024 维）。精确查询、目录浏览、动作明确或首屏包含写操作时跳过向量检索。服务出错时保留词项排序。需自行启动嵌入服务。
+- `tool.search` 依据已启用工具的名称、公开标题、描述和输入参数信息排序。只读标记限制自适应排序范围。内置目录以英文为主，中文查询经常无法命中，已知工具名时建议直接使用全名。当前局限见[目录检索评测](docs/mcp-toolsearch-audit.md)。
+- 可选的 `--tool-embedding-port PORT` 将已启用的只读工具名称、标题、说明和低置信度查询（含任务提示）发给可信的本机 Memora 嵌入服务（Qwen3-Embedding-0.6B-Q8_0，1024 维）。精确查询、目录浏览、动作明确或首屏包含写操作时跳过向量检索。服务出错时保留词项排序。需自行启动嵌入服务。
 
 宿主如果能在模型首轮请求前获取任务，可以在同一连接上先用简短任务描述调用 `tool.search`，再读取 `tools/list`。这样首轮就能看到相关工具，无需长期固定整个工具组。
 

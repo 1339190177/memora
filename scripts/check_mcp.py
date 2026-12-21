@@ -74,22 +74,23 @@ def run(binary, root, server=None):
         denied = call("tool.search", call="memory.list", arguments={})
         assert denied["isError"] and "discover" in denied["content"][0]["text"]
         assert find("memory.list") == ["memory.list"]
-        assert call("tool.search", call="memory.list", arguments={})["_meta"]["memora.dev/nextTools"] == ["memory.recall"]
+        result = call("tool.search", call="memory.list", arguments={})
+        assert not result.get("isError") and "memora.dev/nextTools" not in result.get("_meta", {})
         assert catalog() == initial
         find("handoff.")
         assert "memory.list" not in catalog()
         assert call("tool.search", call="memory.list", arguments={})["isError"]
 
-    configured(["--tool-task", "列出已采纳的记忆", "--compact-tools", "--tool-window", "8",
+    configured(["--tool-task", "list memories", "--compact-tools", "--tool-window", "8",
                 "--allow-tool-call", "memory.list"], preloaded)
 
     def budgeted(catalog, call, find):
         initial = catalog()
         assert len(initial) == 5 and "checkpoint.list" in initial
-        assert find("Which files did the latest checkpoint touch?") == ["checkpoint.show", "checkpoint.list"]
+        assert find("show checkpoint changes") == ["checkpoint.show"]
         assert "checkpoint.show" in catalog()
 
-    configured(["--tool-task", "Which files did the latest checkpoint touch?",
+    configured(["--tool-task", "checkpoint.show",
                 "--tool-task-tokens", "0", "--pin-tool", "checkpoint.list"], budgeted)
 
     def evidence(catalog, call, find):
@@ -278,9 +279,9 @@ def run(binary, root, server=None):
         assert {"code.history", "knowledge.expand", "session_handoff.get", "memory.verify"} <= initial.keys()
         assert set(initial["tool.search"]["properties"]) == {"query", "offset"}
         assert call("tool.search", call="memory.list", arguments={})["isError"]
-        assert "code.context" in str(call("code.read", handle="unknown"))
-        assert "memory.list" in str(call("memory.lsit"))
-        assert "memory.search" in str(call("memory.list", limit="bad"))
+        assert "code.read" in str(call("code.read", handle="unknown"))
+        assert "tool.search" in str(call("memory.lsit"))
+        assert "memory.list" in str(call("memory.list", limit="bad"))
         assert catalog() == initial
         find("handoff.")
         assert initial.keys() <= catalog().keys()
@@ -333,20 +334,19 @@ def run(binary, root, server=None):
         lexical["find"] = find("find")
         lexical["show memory"] = find("show memory")
         definition = json.loads(call("tool.search", query="memory.explain")["content"][0]["text"])
-        assert "参与" in definition["tools"][0]["description"]
+        assert definition["tools"][0]["annotations"]["readOnlyHint"]
+        lexical["description"] = definition["tools"][0]["description"]
+        assert "参与" not in lexical["description"]
     configured([], reference)
 
     def hybrid(catalog, call, find):
         assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
         assert not find("code.") and not find("delete all memory") and not requests
         # Clear or mutating requests should not even encode the catalog.
-        assert find("Fix a typo in the text of an existing memory.")[0] == "memory.update"
-        assert find("Which agents contributed to memory 31?")[0] == "memory.explain"
-        assert find("记忆证据有没有被篡改？")[0] == "memory.verify"
+        assert find("update memory") == ["memory.update"]
+        assert find("verify memory") == ["memory.verify"]
         assert "checkpoint.show" in find("checkpoint.")
-        assert find("按expected_version=12取消工作项交接")[0] == "handoff.cancel"
-        assert find("会话交接记录")[0] == "session_handoff.get"
-        assert find("list checkpoints then display its source conversation") == ["checkpoint.show"]
+        assert find("checkpoint.list then checkpoint.show") == ["checkpoint.show"]
         assert not find("list checkpoints then delete the first one")
         assert not requests
         assert find("find")[0] == lexical["find"][1]
@@ -358,7 +358,7 @@ def run(binary, root, server=None):
         assert {"checkpoint.for_symbol", "graph.traverse", "memory.anchored"} <= set(embedded)
         assert not {"tool.search", "memory.store", "memory.update", "graph.backfill"} & set(embedded)
         assert all(not name.startswith("code.") for name in embedded)
-        assert any(t.startswith("memory.explain ") and "参与" in t for t in requests[0])
+        assert any(t.startswith("memory.explain ") and t.endswith(lexical["description"]) for t in requests[0])
 
     with HTTPServer(("127.0.0.1", 0), Embeddings) as api:
         worker = Thread(target=api.serve_forever, daemon=True)
@@ -369,7 +369,7 @@ def run(binary, root, server=None):
 
             def reciprocal(catalog, call, find):
                 assert find("checkpoint.show") == ["checkpoint.show"]
-                assert find("Which files did the latest checkpoint touch?") == ["checkpoint.show", "checkpoint.list"]
+                assert find("show checkpoint changes") == ["checkpoint.show"]
                 assert not requests
                 assert set(find("find")) == set(lexical["find"])
                 assert requests[-1] == ["find"]
@@ -565,9 +565,9 @@ def run(binary, root, server=None):
                  203, expect_unknown=True)
         # Only full definitions expand the connection. A hint alone stays unlisted.
         page = json.loads(send("tools/call", {"name": "tool.search", "arguments": {
-            "query": "交接"}}, 205)["content"][0]["text"])
+            "query": "handoff"}}, 205)["content"][0]["text"])
         shown = {t["name"] for t in page["tools"]}
-        assert len(shown) <= 3 and {"handoff.get", "session_handoff.get"} <= shown
+        assert len(shown) == 3 and all("handoff." in name for name in shown)
         visible = {t["name"] for t in send("tools/list", {}, 206)["tools"]}
         assert shown <= visible and not visible.intersection(page["more_names"])
         hint = page["more_names"][0]
