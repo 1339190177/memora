@@ -1432,6 +1432,15 @@ struct LinkTarget {
     confidence: Option<f64>,
 }
 
+/// A symbol's SQLite row ID can be translated once per graph read. Relation
+/// and call rows then reuse interned IDs instead of joining and hashing stable
+/// ID strings for every endpoint.
+struct LinkSymbol {
+    id: usize,
+    canonical: usize,
+    name: usize,
+}
+
 impl LinkTarget {
     fn exact_eq(&self, other: &Self, strings: &LinkStrings, other_strings: &LinkStrings) -> bool {
         strings.text(self.id) == other_strings.text(other.id)
@@ -1475,35 +1484,74 @@ impl ResolvedLinks {
             .enumerate()
             .map(|(i, symbol)| (symbol.id.as_str(), i + 1))
             .collect::<HashMap<_, _>>();
+        let indexed_symbols = links.read_symbols(db, project, &canonical_ids)?;
         let all = (i64::MIN, i64::MAX);
-        links.read_range(db, project, &canonical_ids, all, all)?;
+        links.read_range(db, project, &indexed_symbols, all, all)?;
         links.sort_derived(&canonical_ids)?;
         Ok(links)
     }
 
-    fn read_calls(&mut self, db: &Connection, project: &str, symbols: (i64, i64)) -> Result<()> {
+    fn read_symbols(
+        &mut self,
+        db: &Connection,
+        project: &str,
+        canonical_ids: &HashMap<&str, usize>,
+    ) -> Result<HashMap<i64, LinkSymbol>> {
         let mut stmt = db.prepare_cached(
-            "SELECT s.stable_id,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence,tf.project
+            "SELECT s.id,s.stable_id,s.name FROM code_symbol s
+             JOIN code_file f ON f.id=s.file WHERE f.project=?1",
+        )?;
+        let mut rows = stmt.query([project])?;
+        let mut indexed = HashMap::with_capacity(canonical_ids.len());
+        while let Some(row) = rows.next()? {
+            let stable = row.get_ref(1)?.as_str()?;
+            let canonical = *canonical_ids
+                .get(stable)
+                .ok_or_else(|| anyhow::anyhow!("unknown canonical symbol"))?;
+            indexed.insert(
+                row.get(0)?,
+                LinkSymbol {
+                    id: self.strings.intern(stable),
+                    canonical,
+                    name: self.strings.intern(row.get_ref(2)?.as_str()?),
+                },
+            );
+        }
+        Ok(indexed)
+    }
+
+    fn read_calls(
+        &mut self,
+        db: &Connection,
+        project: &str,
+        indexed_symbols: &HashMap<i64, LinkSymbol>,
+        symbols: (i64, i64),
+    ) -> Result<()> {
+        let mut stmt = db.prepare_cached(
+            "SELECT c.caller,c.line,c.name,c.receiver,c.target,c.resolution,c.confidence
              FROM code_call c
              JOIN code_symbol s ON s.id=c.caller
              JOIN code_file sf ON sf.id=s.file AND sf.project=?1
-             LEFT JOIN code_symbol t ON t.id=c.target
-             LEFT JOIN code_file tf ON tf.id=t.file
              WHERE c.caller BETWEEN ?2 AND ?3 ORDER BY c.col",
         )?;
         let mut rows = stmt.query(params![project, symbols.0, symbols.1])?;
         while let Some(row) = rows.next()? {
             let strings = &mut self.strings;
+            let caller = indexed_symbols
+                .get(&row.get::<_, i64>(0)?)
+                .ok_or_else(|| anyhow::anyhow!("unknown call source"))?;
             let key = (
-                strings.intern(row.get_ref(0)?.as_str()?),
+                caller.id,
                 row.get::<_, i64>(1)? as usize,
                 strings.intern(row.get_ref(2)?.as_str()?),
                 strings.intern(row.get_ref(3)?.as_str()?),
             );
-            let target = if let Some(id) = row.get_ref(4)?.as_str_or_null()? {
-                anyhow::ensure!(row.get_ref(7)?.as_str()? == project, "cross-project call");
+            let target = if let Some(id) = row.get::<_, Option<i64>>(4)? {
+                let symbol = indexed_symbols
+                    .get(&id)
+                    .ok_or_else(|| anyhow::anyhow!("unknown or cross-project call target"))?;
                 Some(LinkTarget {
-                    id: strings.intern(id),
+                    id: symbol.id,
                     resolution: row
                         .get_ref(5)?
                         .as_str_or_null()?
@@ -1525,37 +1573,33 @@ impl ResolvedLinks {
         &mut self,
         db: &Connection,
         project: &str,
-        canonical_ids: &HashMap<&str, usize>,
+        indexed_symbols: &HashMap<i64, LinkSymbol>,
         symbols: (i64, i64),
         files: (i64, i64),
     ) -> Result<()> {
         let mut stmt = db.prepare_cached(
-            "SELECT s.stable_id,s.name,c.kind,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence,tf.project
+            "SELECT c.src,c.target,c.kind,c.line,c.name,c.receiver,c.resolution,c.confidence
              FROM code_rel c
              JOIN code_symbol s ON s.id=c.src
              JOIN code_file sf ON sf.id=s.file AND sf.project=?1
-             JOIN code_symbol t ON t.id=c.target
-             JOIN code_file tf ON tf.id=t.file
-             WHERE c.src BETWEEN ?2 AND ?3 ORDER BY c.target,c.rowid",
+             WHERE c.src BETWEEN ?2 AND ?3 AND c.target IS NOT NULL ORDER BY c.target,c.rowid",
         )?;
         let mut rows = stmt.query(params![project, symbols.0, symbols.1])?;
         while let Some(row) = rows.next()? {
-            anyhow::ensure!(
-                row.get_ref(9)?.as_str()? == project,
-                "cross-project relation"
-            );
-            let from = row.get_ref(0)?.as_str()?;
+            let from = indexed_symbols
+                .get(&row.get::<_, i64>(0)?)
+                .ok_or_else(|| anyhow::anyhow!("unknown relation source"))?;
+            let target = indexed_symbols
+                .get(&row.get::<_, i64>(1)?)
+                .ok_or_else(|| anyhow::anyhow!("unknown or cross-project relation target"))?;
             let kind = row.get_ref(2)?.as_str()?;
             let line = row.get::<_, i64>(3)? as usize;
             let name = row.get_ref(4)?.as_str()?;
             let mut receiver = std::borrow::Cow::Borrowed(row.get_ref(5)?.as_str()?);
-            let target_id = row.get_ref(6)?.as_str()?;
-            let resolution = row.get_ref(7)?.as_str_or_null()?;
-            let confidence: Option<f64> = row.get(8)?;
+            let resolution = row.get_ref(6)?.as_str_or_null()?;
+            let confidence: Option<f64> = row.get(7)?;
             if resolution == Some("return_flow") {
-                let id = canonical_ids
-                    .get(target_id)
-                    .ok_or_else(|| anyhow::anyhow!("unknown return-flow target"))?;
+                let id = target.canonical;
                 if let Some((_, col)) = receiver
                     .strip_prefix("return:")
                     .and_then(|site| site.split_once(':'))
@@ -1568,10 +1612,18 @@ impl ResolvedLinks {
                 }
             }
             let derived = match (kind, resolution) {
-                ("SIMILAR_TO", _) => Some((&mut self.similar, "body_hash", 0.95, row.get(1)?)),
-                ("DATA_FLOWS", Some("return_flow")) => {
-                    Some((&mut self.returns, "body_hash", 0.95, row.get(1)?))
-                }
+                ("SIMILAR_TO", _) => Some((
+                    &mut self.similar,
+                    "body_hash",
+                    0.95,
+                    self.strings.text(from.name).to_owned(),
+                )),
+                ("DATA_FLOWS", Some("return_flow")) => Some((
+                    &mut self.returns,
+                    "body_hash",
+                    0.95,
+                    self.strings.text(from.name).to_owned(),
+                )),
                 ("OVERRIDES", _) => Some((&mut self.overrides, "derived", 0.85, name.to_owned())),
                 _ => None,
             };
@@ -1579,8 +1631,8 @@ impl ResolvedLinks {
                 let resolution = resolution.unwrap_or(default_resolution);
                 let confidence = confidence.unwrap_or(default_confidence);
                 relations.push(RevRelation {
-                    from_id: from.to_owned(),
-                    to_id: target_id.to_owned(),
+                    from_id: self.strings.text(from.id).to_owned(),
+                    to_id: self.strings.text(target.id).to_owned(),
                     kind: kind.to_owned(),
                     line,
                     provenance: provenance::from_resolution(Some(resolution), Some(confidence)),
@@ -1594,21 +1646,21 @@ impl ResolvedLinks {
             // exact certificate comparison, without copying stable IDs per edge.
             let strings = &mut self.strings;
             let key = (
-                strings.intern(from),
+                from.id,
                 strings.intern(kind),
                 line,
                 strings.intern(name),
                 strings.intern(&receiver),
             );
             let target = LinkTarget {
-                id: strings.intern(target_id),
+                id: target.id,
                 resolution: resolution.map(|value| strings.intern(value)),
                 confidence,
             };
             self.relations.insert(key, target);
         }
 
-        self.read_calls(db, project, symbols)?;
+        self.read_calls(db, project, indexed_symbols, symbols)?;
 
         let mut stmt = db.prepare_cached(
             "SELECT f.path,i.line,t.path,t.project FROM code_import i
@@ -2182,6 +2234,28 @@ mod index_parse_tests {
         );
         assert!(expected.relations.iter().any(|r| r.kind == "CALLS"));
         assert!(expected.relations.iter().any(|r| r.kind == "IMPORTS"));
+
+        // A numeric target from another project must never be accepted even
+        // when it points to an existing symbol in the same database.
+        let foreign: i64 = db.query_row(
+            "SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?",
+            [other_root.to_str().unwrap()],
+            |row| row.get(0),
+        )?;
+        let project = root.to_str().unwrap();
+        for sql in [
+            "UPDATE code_rel SET target=?1 WHERE rowid=(SELECT c.rowid FROM code_rel c
+             JOIN code_symbol s ON s.id=c.src JOIN code_file f ON f.id=s.file
+             WHERE f.project=?2 AND c.target IS NOT NULL LIMIT 1)",
+            "UPDATE code_call SET target=?1 WHERE rowid=(SELECT c.rowid FROM code_call c
+             JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file
+             WHERE f.project=?2 AND c.target IS NOT NULL LIMIT 1)",
+        ] {
+            let tx = db.unchecked_transaction()?;
+            assert_eq!(tx.execute(sql, params![foreign, project])?, 1);
+            assert!(ResolvedLinks::read(&tx, project, &expected.symbols).is_err());
+            tx.rollback()?;
+        }
 
         fs::write(root.join("worker.rs"), "pub fn changed() {}\n")?;
         crate::CodeIndex::new(&db, root.to_str().unwrap()).refresh()?;

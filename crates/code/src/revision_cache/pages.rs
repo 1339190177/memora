@@ -7,7 +7,7 @@ use anyhow::ensure;
 pub(super) const MAGIC: &[u8] = b"pages-v1\0";
 const MAX_PAGES: usize = 256;
 const MAX_COMPRESSED: usize = 4 * MAX_STORED_BYTES;
-const MAX_PAGE_JSON: usize = 16 * 1024 * 1024;
+const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LOGICAL: usize = 3 * MAX_EXPANDED_BYTES;
 const ROWS: usize = 16384;
 
@@ -33,18 +33,17 @@ pub(super) fn encode(facts: &TreeFacts) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
     // Reuse compression scratch. Retain only the actual compressed bytes,
     // not zstd's worst-case output capacity for each page.
     let mut compressor = zstd::bulk::Compressor::new(1)?;
-    let mut json = BoundedJson::<MAX_PAGE_JSON>(Vec::new());
+    let mut block = BoundedJson::<MAX_PAGE_BYTES>(Vec::new());
     let mut bytes = Vec::<u8>::new();
     let mut push = |packed: PackedFacts<'_>| -> Result<()> {
         ensure!(pages.len() < MAX_PAGES, "too many graph pages");
-        json.0.clear();
-        serde_json::to_writer(&mut json, &packed)?;
+        packed.encode_into(&mut block)?;
         expanded = expanded
-            .checked_sub(json.0.len())
+            .checked_sub(block.0.len())
             .context("graph expansion limit")?;
         bytes.clear();
-        bytes.reserve(zstd::zstd_safe::compress_bound(json.0.len()));
-        compressor.compress_to_buffer(&json.0, &mut bytes)?;
+        bytes.reserve(zstd::zstd_safe::compress_bound(block.0.len()));
+        compressor.compress_to_buffer(&block.0, &mut bytes)?;
         ensure!(bytes.len() <= MAX_STORED_BYTES, "graph page too large");
         disk = disk.checked_sub(bytes.len()).context("graph disk limit")?;
         manifest.sums.push(address(&[&bytes]));
@@ -116,12 +115,12 @@ pub(super) fn read(db: &Connection, key: &[u8; 32], header: &[u8]) -> Result<Tre
             .flatten()
             .context("unknown graph page size")?;
         ensure!(
-            size <= MAX_PAGE_JSON.min(expanded) as u64,
+            size <= MAX_PAGE_BYTES.min(expanded) as u64,
             "graph expansion limit"
         );
-        let json = zstd::bulk::decompress(bytes, size as usize)?;
-        expanded -= json.len();
-        let packed: PackedFacts<'_> = serde_json::from_slice(&json)?;
+        let block = zstd::bulk::decompress(bytes, size as usize)?;
+        expanded -= block.len();
+        let packed = PackedFacts::decode(&block)?;
         let page = packed.unpack_with_budget(&mut logical)?;
         if i == 0 {
             facts = page;
