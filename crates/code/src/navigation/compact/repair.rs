@@ -261,6 +261,21 @@ impl Plan {
                     .heading_words
                     .contains(&seed.symbol.to_ascii_lowercase())
         });
+        // Keep case-sensitive type names from the entire bounded report.
+        // In particular a diagnosis can follow a long reproduction.
+        let names: HashSet<_> = q
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|s| s.len() >= 4 && s.starts_with(char::is_uppercase))
+            .collect();
+        // Give one of the three cross-file slots to a type named in the
+        // report and reached by a resolved call from a top repair site.
+        let mut seen = HashSet::new();
+        for (_, id, seed) in ranked.iter().take(3) {
+            if let Some(target) = self.named_dependency(index, &names, *id, seed, allowed)? {
+                seen.insert(target);
+                break;
+            }
+        }
         // A named entry point may delegate to a helper in a different module.
         // Only follow resolved edges, and recheck the destination digest.
         let mut callees = index.db.prepare_cached(
@@ -270,7 +285,6 @@ impl Plan {
              WHERE c.caller=?1 AND f.project=?2 AND f.path!=?3 AND s.is_test=0
              ORDER BY c.line,c.col,s.id LIMIT 8",
         )?;
-        let mut seen = HashSet::new();
         for (_, id, seed) in ranked.iter().take(3) {
             let mut rows = callees.query(params![id, self.project, self.files[seed.file].path])?;
             while let Some(row) = rows.next()? {
@@ -339,6 +353,122 @@ impl Plan {
             }
         }
         Ok(())
+    }
+
+    fn named_dependency(
+        &mut self,
+        index: &CodeIndex<'_>,
+        names: &HashSet<&str>,
+        id: i64,
+        seed: &Seed,
+        allowed: &HashSet<String>,
+    ) -> Result<Option<(String, usize)>> {
+        if self.limit < 2 || names.is_empty() {
+            return Ok(None);
+        }
+        // A helper in the same verified file may be the one that actually
+        // invokes the dependency. Cap both hops before looking up its owner.
+        let mut edges = index.db.prepare_cached(
+            "WITH entry AS (
+                SELECT s.id,s.file,s.first_line,s.last_line FROM code_symbol s
+                JOIN code_file f ON f.id=s.file
+                WHERE s.id=?1 AND f.project=?2 AND f.path=?3 AND f.digest=?4
+             ), local AS (
+                SELECT s.id,max(coalesce(c.confidence,0.55)) AS confidence FROM entry e
+                JOIN code_call c ON c.caller=e.id JOIN code_symbol s ON s.id=c.target
+                WHERE s.file=e.file AND s.id!=e.id AND s.is_test=0
+                  AND c.line BETWEEN e.first_line AND e.last_line
+                GROUP BY s.id ORDER BY min(c.line),s.id LIMIT 8
+             ), roots(id,confidence) AS (SELECT id,1.0 FROM entry UNION ALL SELECT * FROM local)
+             SELECT f.path,f.digest,s.first_line,s.last_line,s.qualified,c.line,
+                    min(r.confidence,coalesce(c.confidence,0.55)) AS confidence
+             FROM roots r JOIN code_symbol src ON src.id=r.id
+             JOIN code_call c ON c.caller=r.id JOIN code_symbol s ON s.id=c.target
+             JOIN code_file f ON f.id=s.file
+             WHERE f.project=?2 AND f.path!=?3 AND s.is_test=0
+               AND c.line BETWEEN src.first_line AND src.last_line
+             ORDER BY r.id!=?1,c.line,c.col,s.id LIMIT 32",
+        )?;
+        let mut owner = index.db.prepare_cached(
+            "SELECT t.first_line,t.last_line FROM code_symbol t JOIN code_file f ON f.id=t.file
+             WHERE f.project=?1 AND f.path=?2 AND f.digest=?3 AND t.qualified=?4
+               AND t.kind='type' AND t.is_test=0 AND t.first_line<=?5 AND t.last_line>=?6
+             ORDER BY t.last_line-t.first_line,t.id LIMIT 1",
+        )?;
+        let source = &self.files[seed.file];
+        let mut rows = edges.query(params![id, self.project, source.path, source.hash])?;
+        while let Some(row) = rows.next()? {
+            let qualified: String = row.get(4)?;
+            let Some((parent, _)) = qualified.rsplit_once("::") else {
+                continue;
+            };
+            let name = parent.rsplit("::").next().unwrap_or_default();
+            if !names.contains(name) {
+                continue;
+            }
+            let path: String = row.get(0)?;
+            if super::super::category(&path) != "code" {
+                continue;
+            }
+            let line = row.get::<_, u32>(5)? as usize;
+            if line == 0 || line > self.files[seed.file].lines.len() {
+                continue;
+            }
+            let hash: String = row.get(1)?;
+            let first = row.get::<_, u32>(2)? as usize;
+            let last = row.get::<_, u32>(3)? as usize;
+            let Some((start, end)) = owner
+                .query_row(
+                    params![self.project, path, hash, parent, first as i64, last as i64],
+                    |r| Ok((r.get::<_, u32>(0)? as usize, r.get::<_, u32>(1)? as usize)),
+                )
+                .optional()?
+            else {
+                continue;
+            };
+            let Some(file) = self.file(allowed, &path, Some(&hash))? else {
+                continue;
+            };
+            if start == 0 || first > last || end > self.files[file].lines.len() {
+                continue;
+            }
+            let target = Seed {
+                file,
+                start,
+                end,
+                symbol: name.into(),
+                origin: Origin::Graph,
+                role: Role::Definition,
+                confidence: row.get::<_, f32>(6)?.clamp(0., 1.),
+                score: 202.,
+            };
+            let call = Seed {
+                file: seed.file,
+                role: Role::Call,
+                start: line,
+                end: line,
+                symbol: name.into(),
+                ..target
+            };
+            self.offer(&call, line, line, target.score);
+            self.offer(&target, start, start, target.score);
+            self.offer(&target, first, last.min(first + 14), target.score);
+            if end - start < 192
+                && self.files[file].lines[start - 1..end]
+                    .iter()
+                    .map(String::len)
+                    .sum::<usize>()
+                    <= 8192
+            {
+                // Short blocks let tight task pages retain useful source
+                // without having to fit a whole class at once.
+                for (i, line) in (start..=end).step_by(24).enumerate() {
+                    self.offer(&target, line, (line + 23).min(end), 194. - i as f32 * 2.);
+                }
+            }
+            return Ok(Some((path, first)));
+        }
+        Ok(None)
     }
 }
 
