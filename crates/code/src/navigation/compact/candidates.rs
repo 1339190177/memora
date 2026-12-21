@@ -155,6 +155,9 @@ impl Plan {
         if supplement {
             self.pairs(&seeds, &terms, tests);
             self.chains(&seeds, &lower, tests);
+            if result.is_some_and(|r| !r.literal_only) {
+                self.repair(index, q, &seeds, allowed)?;
+            }
         }
         for seed in seeds {
             self.granular(&seed, &terms, tests);

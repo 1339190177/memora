@@ -6,6 +6,7 @@ mod candidates;
 mod chains;
 mod flow;
 mod focus;
+mod repair;
 mod task;
 mod tests_and_code;
 pub use task::{TaskPlan, token_count};

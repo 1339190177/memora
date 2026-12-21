@@ -1,0 +1,514 @@
+//! Rank likely edit sites in verified files for issue-style requests.
+//! These are navigation hints, never persisted as graph facts.
+use super::{candidates::Seed, *};
+
+struct Issue {
+    title: HashSet<String>,
+    terms: HashSet<String>,
+    called: HashSet<String>,
+    operators: Vec<String>,
+}
+
+fn key(s: &str) -> String {
+    s.replace('_', "").to_ascii_lowercase()
+}
+
+impl Issue {
+    fn new(q: &str) -> Option<Self> {
+        let heading = q.lines().next()?.trim();
+        let lower = heading.to_ascii_lowercase();
+        if !(q.contains('\n') && q.len() >= 160)
+            && !lower.split_whitespace().any(|s| {
+                matches!(
+                    s,
+                    "fix"
+                        | "bug"
+                        | "fails"
+                        | "broken"
+                        | "regression"
+                        | "incorrect"
+                        | "wrong"
+                        | "crash"
+                        | "panic"
+                )
+            })
+            && !["修复", "报错", "崩溃", "异常"]
+                .iter()
+                .any(|s| heading.contains(s))
+        {
+            return None;
+        }
+        let operators = heading
+            .split(|c: char| !"=<>!&|+-*/%".contains(c))
+            .filter(|s| (2..=4).contains(&s.len()) && !matches!(*s, "--" | "//" | "**"))
+            .take(4)
+            .map(str::to_owned)
+            .collect();
+        let mut title = supplement::words(heading);
+        title.extend(supplement::words(&crate::search::terms(heading)));
+        let called = q
+            .match_indices('(')
+            .filter_map(|(i, _)| {
+                let name = q[..i]
+                    .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()?;
+                (name.len() >= 4).then(|| key(name))
+            })
+            .collect();
+        Some(Self {
+            title,
+            operators,
+            terms: supplement::words(q),
+            called,
+        })
+    }
+
+    fn score(&self, name: &str, qualified: &str) -> usize {
+        let raw = name.trim_matches('_').to_ascii_lowercase();
+        let compact = key(&raw);
+        let parts = crate::search::terms(qualified);
+        let mut score = match name {
+            "__eq__" | "__ne__"
+                if self.title.contains("equality") || self.title.contains("equal") =>
+            {
+                16
+            }
+            "__hash__" if self.title.contains("hashing") || self.title.contains("hash") => 16,
+            _ => 0,
+        };
+        if self.title.contains(&raw) || self.title.contains(&compact) {
+            score += 12;
+        }
+        if self.called.contains(&compact) {
+            score += 8;
+        }
+        if raw.contains('_') && self.terms.contains(&raw) {
+            score += 5;
+        }
+        // Match compound identifiers even when the heading only names a type
+        // and the implementation is a predicate or an accessor.
+        let words: Vec<_> = parts.split_whitespace().collect();
+        if words
+            .windows(2)
+            .any(|pair| self.title.contains(&pair.concat()))
+        {
+            score += 14;
+        }
+        score
+            + words
+                .iter()
+                .filter(|w| self.title.contains(**w))
+                .count()
+                .min(3)
+                * 3
+    }
+
+    fn relevance(&self, line: &str) -> usize {
+        let operator = self.operators.iter().any(|op| line.contains(op));
+        usize::from(operator) * 18
+            + line
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|s| s.len() >= 4)
+                .map(|s| {
+                    let token = s.to_ascii_lowercase();
+                    if self.title.contains(&token) {
+                        3
+                    } else if self.terms.contains(&token) {
+                        1
+                    } else {
+                        0
+                    }
+                })
+                .sum::<usize>()
+                .min(8)
+    }
+}
+
+impl Plan {
+    pub(super) fn repair(
+        &mut self,
+        index: &CodeIndex<'_>,
+        q: &str,
+        seeds: &[Seed],
+        allowed: &HashSet<String>,
+    ) -> Result<()> {
+        if std::env::var("MEMORA_REPAIR_SLICES").as_deref() == Ok("0") {
+            return Ok(());
+        }
+        let Some(issue) = Issue::new(q) else {
+            return Ok(());
+        };
+        let mut stmt = index.db.prepare_cached(
+            "SELECT s.name, s.qualified, s.first_line, s.last_line,s.id FROM code_file f
+             JOIN code_symbol s ON s.file=f.id
+             WHERE f.project=?1 AND f.path=?2 AND f.digest=?3 AND s.is_test=0
+             AND s.kind IN ('function','method') ORDER BY s.id LIMIT 512",
+        )?;
+        let mut ranked = Vec::new();
+        let mut predicates = Vec::new();
+        let mut budget = 768 * 1024usize;
+        for (file, f) in self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| super::super::category(&f.path) == "code")
+            .take(12)
+        {
+            let mut predicates_in_file = 0;
+            let mut rows = stmt.query(params![self.project, f.path, f.hash])?;
+            while let Some(row) = rows.next()? {
+                let start = row.get::<_, u32>(2)? as usize;
+                let end = row.get::<_, u32>(3)? as usize;
+                if start == 0 || end <= start || end > f.lines.len() || end - start > 300 {
+                    continue;
+                }
+                let name: String = row.get(0)?;
+                let mut weight = issue.score(&name, &row.get::<_, String>(1)?);
+                let rank = seeds
+                    .iter()
+                    .take(12)
+                    .position(|s| s.file == file && (start..=end).contains(&s.start));
+                if weight == 0 && rank.is_none() && issue.operators.is_empty() {
+                    continue;
+                }
+                let lines = &f.lines[start - 1..end];
+                let bytes = lines.iter().map(|l| l.len() + 1).sum::<usize>();
+                if bytes > 24 * 1024 || bytes > budget {
+                    continue;
+                }
+                budget -= bytes;
+                // Include the head of the search ranking even for a behavioural
+                // report that never mentions a specific implementation symbol.
+                if let Some(i) = rank {
+                    weight += 8usize.saturating_sub(i);
+                }
+                // Operators disappear from the lexical index. Keep a bounded
+                // window around the actual comparison, even in a helper whose
+                // name was absent from the report.
+                if !issue.operators.is_empty()
+                    && predicates.len() < 6
+                    && predicates_in_file < 2
+                    && let Some(offset) = lines.iter().position(|l| {
+                        let code = l.trim_start();
+                        ["if ", "if(", "elif ", "while ", "return "]
+                            .iter()
+                            .any(|s| code.starts_with(s))
+                            && issue.operators.iter().any(|op| code.contains(op))
+                    })
+                {
+                    predicates_in_file += 1;
+                    predicates.push(Seed {
+                        file,
+                        start: (start + offset).saturating_sub(2).max(start),
+                        end: (start + offset + 3).min(end),
+                        symbol: name.clone(),
+                        origin: Origin::Companion,
+                        role: Role::Read,
+                        confidence: 1.,
+                        score: 201.,
+                    });
+                }
+                let relevance = lines
+                    .iter()
+                    .filter(|l| !l.trim_start().starts_with(['#', '/']))
+                    .map(|l| issue.relevance(l))
+                    .max()
+                    .unwrap_or_default();
+                weight += relevance;
+                if weight >= 6 {
+                    ranked.push((
+                        weight,
+                        row.get::<_, i64>(4)?,
+                        Seed {
+                            file,
+                            start,
+                            end,
+                            symbol: name,
+                            origin: Origin::Companion,
+                            role: Role::Definition,
+                            confidence: 1.,
+                            score: 0.,
+                        },
+                    ));
+                }
+            }
+        }
+        for seed in predicates {
+            self.offer(&seed, seed.start, seed.end, seed.score);
+        }
+        ranked.sort_by_key(|(weight, ..)| std::cmp::Reverse(*weight));
+        // A class name can match every method. Reserve room for delegated
+        // work in other files when no method is explicitly requested.
+        let mut counts = HashMap::new();
+        ranked.retain(|(_, _, seed)| {
+            let count = counts.entry(seed.file).or_insert(0);
+            *count += 1;
+            *count <= 3 || issue.title.contains(&seed.symbol.to_ascii_lowercase())
+        });
+        // A named entry point may delegate to a helper in a different module.
+        // Only follow resolved edges, and recheck the destination digest.
+        let mut callees = index.db.prepare_cached(
+            "SELECT f.path,f.digest,s.name,s.first_line,s.last_line,c.line
+             FROM code_call c JOIN code_symbol s ON s.id=c.target
+             JOIN code_file f ON f.id=s.file
+             WHERE c.caller=?1 AND f.project=?2 AND f.path!=?3 AND s.is_test=0
+             ORDER BY c.line,c.col LIMIT 8",
+        )?;
+        let mut seen = HashSet::new();
+        for (_, id, seed) in ranked.iter().take(3) {
+            let mut rows = callees.query(params![id, self.project, self.files[seed.file].path])?;
+            while let Some(row) = rows.next()? {
+                let path: String = row.get(0)?;
+                let name: String = row.get(2)?;
+                let start = row.get::<_, u32>(3)? as usize;
+                let end = row.get::<_, u32>(4)? as usize;
+                let line = row.get::<_, u32>(5)? as usize;
+                if !(seed.start..=seed.end).contains(&line)
+                    || start == 0
+                    || end < start
+                    || super::super::category(&path) != "code"
+                    || ranked
+                        .iter()
+                        .take(6)
+                        .any(|(_, _, s)| self.files[s.file].path == path && s.start == start)
+                    || seen.len() >= 3
+                    || !seen.insert((path.clone(), start))
+                {
+                    continue;
+                }
+                let Some(file) = self.file(allowed, &path, Some(&row.get::<_, String>(1)?))? else {
+                    continue;
+                };
+                if end > self.files[file].lines.len() {
+                    continue;
+                }
+                let target = Seed {
+                    file,
+                    start,
+                    end,
+                    symbol: name,
+                    origin: Origin::Graph,
+                    role: Role::Definition,
+                    confidence: 0.8,
+                    score: 142.,
+                };
+                self.offer(seed, line, line, 142.);
+                self.offer(&target, start, end.min(start + 14), target.score);
+            }
+        }
+        for (i, (weight, _, mut seed)) in ranked.into_iter().take(6).enumerate() {
+            let score = 155. + weight.min(32) as f32 * 2. - i as f32 * 7.;
+            seed.score = score;
+            let lines = &self.files[seed.file].lines[seed.start - 1..seed.end];
+            if lines.len() <= 28
+                || (lines.len() <= 60
+                    && weight >= 20
+                    && issue.title.contains(&seed.symbol.to_ascii_lowercase()))
+            {
+                self.offer(&seed, seed.start, seed.end, score);
+                continue;
+            }
+            let ranges = slice(&issue, lines, Path::new(&self.files[seed.file].path));
+            self.offer(&seed, seed.start, seed.start, score - 2.);
+            for (start, end) in ranges {
+                self.offer(&seed, seed.start + start, seed.start + end, score);
+            }
+        }
+        Ok(())
+    }
+}
+
+// Parse only the selected symbol. Track simple assignments and enclosing
+// guards. This is a local approximation, not control-flow analysis.
+fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
+    let mut parser = tree_sitter::Parser::new();
+    let Some(language) = crate::parse::grammar(path) else {
+        return vec![];
+    };
+    if parser.set_language(&language).is_err() {
+        return vec![];
+    }
+    let source = lines.join("\n");
+    let Some(tree) = parser.parse(source.as_bytes(), None) else {
+        return vec![];
+    };
+    let mut work = vec![tree.root_node()];
+    let mut statements = Vec::new();
+    let mut definitions = Vec::new();
+    while let Some(node) = work.pop() {
+        let a = node.start_position().row;
+        let b = node.end_position().row;
+        if b >= lines.len() {
+            continue;
+        }
+        match node.kind() {
+            "function_definition"
+            | "function_item"
+            | "function_declaration"
+            | "method_definition"
+            | "method_declaration"
+                if a > 0 =>
+            {
+                continue;
+            }
+            "comment" | "string" | "string_literal" | "line_comment" | "block_comment"
+            | "lambda" | "arrow_function" => continue,
+            "if_statement" | "if_expression" | "elif_clause" | "while_statement"
+            | "while_expression" => {
+                let end = node
+                    .child_by_field_name("condition")
+                    .map_or(a, |c| c.end_position().row);
+                statements.push((a, end, 3, node));
+            }
+            "return_statement"
+            | "return_expression"
+            | "yield"
+            | "raise_statement"
+            | "throw_statement"
+            | "assignment"
+            | "assignment_expression"
+            | "let_declaration"
+            | "variable_declarator"
+            | "call"
+            | "call_expression" => {
+                if let Some(left) = node
+                    .child_by_field_name("left")
+                    .or_else(|| node.child_by_field_name("pattern"))
+                    .or_else(|| node.child_by_field_name("name"))
+                    && left.kind() == "identifier"
+                    && let Ok(id) = left.utf8_text(source.as_bytes())
+                {
+                    definitions.push((id, a, b));
+                }
+                if b - a < 10 {
+                    let bonus = match node.kind() {
+                        "raise_statement" | "throw_statement" => 4,
+                        "return_statement" | "return_expression" | "yield" => 3,
+                        "call" | "call_expression" => 0,
+                        _ => 1,
+                    };
+                    statements.push((a, b, bonus, node));
+                }
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        work.extend(node.named_children(&mut cursor));
+    }
+    let mut ranked = statements
+        .into_iter()
+        .map(|(a, b, bonus, node)| {
+            let weight = lines[a..=b]
+                .iter()
+                .map(|s| issue.relevance(s))
+                .max()
+                .unwrap_or_default();
+            (weight * 3 + bonus, a, b, node)
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|&(value, a, _, _)| (std::cmp::Reverse(value), a));
+    let mut anchors = HashSet::new();
+    let mut selected = BTreeSet::new();
+    for (_, a, b, node) in ranked.into_iter().filter(|s| anchors.insert(s.1)).take(5) {
+        selected.insert((a, b));
+        let mut parent = node.parent();
+        while let Some(p) = parent {
+            if let Some(guard) = p.child_by_field_name("condition") {
+                let start = p.start_position().row;
+                let end = guard.end_position().row;
+                if end <= a && end >= start && end - start < 8 {
+                    selected.insert((start, end));
+                }
+            }
+            parent = p.parent();
+        }
+    }
+    let mut queue: VecDeque<_> = selected.iter().copied().collect();
+    while let Some((a, b)) = queue.pop_front() {
+        if selected.len() >= 14 {
+            break;
+        }
+        for name in lines[a..=b]
+            .iter()
+            .flat_map(|line| line.split(|c: char| !c.is_alphanumeric() && c != '_'))
+            .filter(|w| !w.is_empty())
+            .take(32)
+        {
+            if let Some(&(_, first, last)) = definitions
+                .iter()
+                .filter(|&&(id, _, end)| id == name && end < a)
+                .max_by_key(|d| d.1)
+                && last - first < 10
+                && selected.insert((first, last))
+            {
+                queue.push_back((first, last));
+                if selected.len() >= 14 {
+                    break;
+                }
+            }
+        }
+    }
+    selected
+        .into_iter()
+        .map(|(a, b)| (a.saturating_sub(1), (b + 2).min(lines.len() - 1)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_lookups_do_not_expand_repair_candidates() {
+        assert!(Issue::new("where is foo() defined?").is_none());
+        assert!(Issue::new("修复登录时的报错").is_some());
+        let q = Issue::new("Fix stale PriceLimit when reading quota").unwrap();
+        assert!(q.score("_is_price_limit", "_is_price_limit") > q.score("check", "check"));
+    }
+
+    #[test]
+    fn operators_are_matched_as_literals() {
+        let q = Issue::new("fix x !== y in comparisons").unwrap();
+        assert!(q.relevance("if left !== right") > q.relevance("if left == right"));
+        assert!(
+            Issue::new("fix --offline flag")
+                .unwrap()
+                .operators
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn traces_prior_definitions_and_guards_across_distant_lines() {
+        let issue = Issue::new("fix invoice_total calculation").unwrap();
+        let mut lines = vec![
+            "def bill(order):".to_owned(),
+            "    amount = order.price".to_owned(),
+        ];
+        lines.extend((0..10).map(|_| "    audit()".to_owned()));
+        lines.push("    adjusted = amount".into());
+        lines.extend((0..8).map(|_| "    audit()".to_owned()));
+        lines.push("    if order.ready:".into());
+        lines.extend((0..10).map(|_| "        audit()".to_owned()));
+        lines.push("        return invoice_total(adjusted)".into());
+        let ranges = slice(&issue, &lines, Path::new("billing.py"));
+        let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+        assert!(has(1) && has(12) && has(21) && has(32), "{ranges:?}");
+        assert!(!has(16));
+    }
+
+    #[test]
+    fn rust_nested_function_is_not_a_slice_anchor() {
+        let issue = Issue::new("fix emit_receipt failure").unwrap();
+        let mut lines = vec!["fn bill() {".to_owned(), "    let cost = price();".into()];
+        lines.extend((0..14).map(|_| "    tick();".to_owned()));
+        lines.push("    fn nested() { emit_receipt(0); }".into());
+        lines.extend((0..8).map(|_| "    tick();".to_owned()));
+        lines.push("    if ready() { emit_receipt(cost); }".into());
+        lines.push("}".into());
+        let ranges = slice(&issue, &lines, Path::new("billing.rs"));
+        let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+        assert!(has(1) && has(25), "{ranges:?}");
+        assert!(!has(16), "{ranges:?}");
+    }
+}
