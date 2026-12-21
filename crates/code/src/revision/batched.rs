@@ -150,10 +150,17 @@ impl RevisionGraph {
             .enumerate()
             .map(|(i, s)| (s.id.as_str(), i + 1))
             .collect();
+        let indexed_symbols = links.read_symbols(&tx, "revision", &canonical_ids)?;
         let mut return_targets = HashMap::new();
         for batch in &mut batches {
             let first_return = links.returns.len();
-            links.read_range(&tx, "revision", &canonical_ids, batch.symbols, batch.files)?;
+            links.read_range(
+                &tx,
+                "revision",
+                &indexed_symbols,
+                batch.symbols,
+                batch.files,
+            )?;
             batch.sites.retain_mut(|site| {
                 let mut edge = site.unpack(&links.strings);
                 links.apply_relation(&mut edge);
@@ -186,6 +193,7 @@ impl RevisionGraph {
             links.imports.clear();
         }
         links.sort_derived(&canonical_ids)?;
+        drop(indexed_symbols);
         drop(canonical_ids);
         tx.commit()?;
         drop(scratch);

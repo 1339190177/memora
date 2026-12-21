@@ -8,7 +8,7 @@ use crate::{
     revision_navigation::{self, Navigation},
     revision_paths::PathSelectionSummary,
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,6 +23,10 @@ pub(super) const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
 // over 64 MiB. Keep the existing disk budget and independently bound expansion.
 pub(super) const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ENTRIES: i64 = 16;
+const PACKED_MAGIC: &[u8; 8] = b"MCGFACT3";
+const PACKED_PREFIX: usize = PACKED_MAGIC.len() + 8;
+const RELATION_BYTES: usize = 41;
+const CALL_BYTES: usize = 24;
 
 #[derive(Serialize, Deserialize)]
 struct TreeFacts {
@@ -39,12 +43,16 @@ struct TreeFacts {
 /// Large graphs often repeat the same stable IDs and resolver labels hundreds
 /// of thousands of times. Keep their order and all fields, including exact
 /// confidence bits, instead of serializing a JSON object for every relation.
-#[derive(Serialize, Deserialize)]
 struct PackedFacts<'a> {
+    metadata: PackedMetadata<'a>,
+    relations: Cow<'a, [u8]>,
+    unresolved_calls: Cow<'a, [u8]>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PackedMetadata<'a> {
     files: Cow<'a, BTreeMap<String, String>>,
     symbols: Cow<'a, [RevSymbol]>,
-    relations: Vec<PackedRelation>,
-    unresolved_calls: Vec<PackedCall>,
     strings: Vec<Cow<'a, str>>,
     externals: Cow<'a, BTreeSet<String>>,
     path_selection: PathSelectionSummary,
@@ -53,12 +61,78 @@ struct PackedFacts<'a> {
 
 // from, to, kind, line, resolution, confidence bits, provenance, call name,
 // call receiver. The versioned cache key guards changes to this layout.
-#[derive(Serialize, Deserialize)]
 struct PackedRelation(u32, u32, u32, usize, u32, u64, u8, u32, u32);
 
 // from, line, call name, receiver, resolution
-#[derive(Serialize, Deserialize)]
 struct PackedCall(u32, usize, u32, u32, u32);
+
+// Fields are fixed-width little-endian integers. In particular line numbers
+// and confidence bits have eight bytes regardless of the host architecture.
+fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+}
+
+impl PackedRelation {
+    fn bytes(&self) -> [u8; RELATION_BYTES] {
+        let mut row = [0; RELATION_BYTES];
+        for (slot, value) in row[..24]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip([self.0, self.1, self.2, self.4, self.7, self.8])
+        {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
+        row[24..32].copy_from_slice(&(self.3 as u64).to_le_bytes());
+        row[32..40].copy_from_slice(&self.5.to_le_bytes());
+        row[40] = self.6;
+        row
+    }
+
+    fn from_bytes(row: &[u8; RELATION_BYTES]) -> Result<Self> {
+        Ok(Self(
+            read_u32(row, 0),
+            read_u32(row, 4),
+            read_u32(row, 8),
+            usize::try_from(read_u64(row, 24))?,
+            read_u32(row, 12),
+            read_u64(row, 32),
+            row[40],
+            read_u32(row, 16),
+            read_u32(row, 20),
+        ))
+    }
+}
+
+impl PackedCall {
+    fn bytes(&self) -> [u8; CALL_BYTES] {
+        let mut row = [0; CALL_BYTES];
+        for (slot, value) in row[..16]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip([self.0, self.2, self.3, self.4])
+        {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
+        row[16..24].copy_from_slice(&(self.1 as u64).to_le_bytes());
+        row
+    }
+
+    fn from_bytes(row: &[u8; CALL_BYTES]) -> Result<Self> {
+        Ok(Self(
+            read_u32(row, 0),
+            usize::try_from(read_u64(row, 16))?,
+            read_u32(row, 4),
+            read_u32(row, 8),
+            read_u32(row, 12),
+        ))
+    }
+}
 
 // A small string table can refer to the same long string many times. Bound the
 // relation allocation as well as the compressed and expanded payloads.
@@ -86,6 +160,14 @@ impl RelationBudget {
 }
 
 impl<'a> PackedFacts<'a> {
+    fn relation_count(&self) -> usize {
+        self.relations.len() / RELATION_BYTES
+    }
+
+    fn call_count(&self) -> usize {
+        self.unresolved_calls.len() / CALL_BYTES
+    }
+
     fn pack(facts: &'a TreeFacts) -> Result<Self> {
         let mut budget = RelationBudget::new(facts.relations.len() + facts.unresolved_calls.len())?;
         // Reject an over-budget logical graph before allocating the packed
@@ -107,65 +189,141 @@ impl<'a> PackedFacts<'a> {
                 budget.debit(value.len())?;
             }
         }
-        let mut strings = Vec::new();
-        let mut ids = HashMap::new();
-        let mut intern = |value: &'a str| -> Result<u32> {
+        let mut strings = Vec::with_capacity(facts.symbols.len());
+        let mut ids = HashMap::with_capacity(facts.symbols.len());
+        // Sites are emitted in parser order, usually in runs belonging to
+        // one symbol with the same relation kind or resolution. Reuse each
+        // field's last interned value without hashing the string again.
+        let mut intern = |value: &'a str, last: &mut Option<(&'a str, u32)>| -> Result<u32> {
+            if let Some((previous, id)) = *last
+                && previous == value
+            {
+                return Ok(id);
+            }
             let next = u32::try_from(strings.len()).context("committed graph string limit")?;
-            Ok(*ids.entry(value).or_insert_with(|| {
+            let id = *ids.entry(value).or_insert_with(|| {
                 strings.push(Cow::Borrowed(value));
                 next
-            }))
+            });
+            *last = Some((value, id));
+            Ok(id)
         };
-        let relations = facts
-            .relations
-            .iter()
-            .map(|relation| {
-                Ok(PackedRelation(
-                    intern(&relation.from_id)?,
-                    intern(&relation.to_id)?,
-                    intern(&relation.kind)?,
+        let (mut from, mut to, mut kind, mut resolution, mut name, mut receiver) =
+            (None, None, None, None, None, None);
+        let mut relations = Vec::with_capacity(facts.relations.len() * RELATION_BYTES);
+        for relation in &facts.relations {
+            relations.extend_from_slice(
+                &PackedRelation(
+                    intern(&relation.from_id, &mut from)?,
+                    intern(&relation.to_id, &mut to)?,
+                    intern(&relation.kind, &mut kind)?,
                     relation.line,
-                    intern(&relation.resolution)?,
+                    intern(&relation.resolution, &mut resolution)?,
                     relation.confidence.to_bits(),
                     match relation.provenance {
                         Provenance::Extracted => 0,
                         Provenance::Inferred => 1,
                         Provenance::Ambiguous => 2,
                     },
-                    intern(&relation.call_name)?,
-                    intern(&relation.call_receiver)?,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let unresolved_calls = facts
-            .unresolved_calls
-            .iter()
-            .map(|call| {
-                Ok(PackedCall(
-                    intern(&call.from_id)?,
+                    intern(&relation.call_name, &mut name)?,
+                    intern(&relation.call_receiver, &mut receiver)?,
+                )
+                .bytes(),
+            );
+        }
+        let mut unresolved_calls = Vec::with_capacity(facts.unresolved_calls.len() * CALL_BYTES);
+        for call in &facts.unresolved_calls {
+            unresolved_calls.extend_from_slice(
+                &PackedCall(
+                    intern(&call.from_id, &mut from)?,
                     call.line,
-                    intern(&call.name)?,
-                    intern(&call.receiver)?,
-                    intern(&call.resolution)?,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
+                    intern(&call.name, &mut name)?,
+                    intern(&call.receiver, &mut receiver)?,
+                    intern(&call.resolution, &mut resolution)?,
+                )
+                .bytes(),
+            );
+        }
         Ok(Self {
-            files: Cow::Borrowed(&facts.files),
-            symbols: Cow::Borrowed(&facts.symbols),
-            relations,
-            unresolved_calls,
-            strings,
-            externals: Cow::Borrowed(&facts.externals),
-            path_selection: facts.path_selection,
-            unreadable_sources: Cow::Borrowed(&facts.unreadable_sources),
+            metadata: PackedMetadata {
+                files: Cow::Borrowed(&facts.files),
+                symbols: Cow::Borrowed(&facts.symbols),
+                strings,
+                externals: Cow::Borrowed(&facts.externals),
+                path_selection: facts.path_selection,
+                unreadable_sources: Cow::Borrowed(&facts.unreadable_sources),
+            },
+            relations: Cow::Owned(relations),
+            unresolved_calls: Cow::Owned(unresolved_calls),
+        })
+    }
+
+    /// Only metadata still needs variable-width JSON. Write the millions of
+    /// already-interned numeric fields directly, avoiding decimal formatting
+    /// and a second text parser during cache reads.
+    fn encode(&self) -> Result<Vec<u8>> {
+        let relations = u32::try_from(self.relation_count())?;
+        let calls = u32::try_from(self.call_count())?;
+        let (_, records) = Self::record_bytes(relations, calls)?;
+        let mut bytes = BoundedJson::<MAX_EXPANDED_BYTES>(Vec::new());
+        bytes.0.extend_from_slice(PACKED_MAGIC);
+        bytes.0.extend_from_slice(&relations.to_le_bytes());
+        bytes.0.extend_from_slice(&calls.to_le_bytes());
+        serde_json::to_writer(&mut bytes, &self.metadata)?;
+        ensure!(
+            records <= MAX_EXPANDED_BYTES - bytes.0.len(),
+            "committed graph exceeds cache limit"
+        );
+        bytes.0.reserve_exact(records);
+        bytes.0.extend_from_slice(&self.relations);
+        bytes.0.extend_from_slice(&self.unresolved_calls);
+        Ok(bytes.0)
+    }
+
+    fn record_bytes(relations: u32, calls: u32) -> Result<(usize, usize)> {
+        let relation_bytes = (relations as usize)
+            .checked_mul(RELATION_BYTES)
+            .context("committed graph relation limit")?;
+        let call_bytes = (calls as usize)
+            .checked_mul(CALL_BYTES)
+            .context("committed graph call limit")?;
+        let records = relation_bytes
+            .checked_add(call_bytes)
+            .context("committed graph record limit")?;
+        Ok((relation_bytes, records))
+    }
+
+    fn decode(bytes: &'a [u8]) -> Result<Self> {
+        ensure!(
+            bytes.len() >= PACKED_PREFIX && bytes.starts_with(PACKED_MAGIC),
+            "invalid committed graph format"
+        );
+        let relations = read_u32(bytes, PACKED_MAGIC.len());
+        let calls = read_u32(bytes, PACKED_MAGIC.len() + 4);
+        let count = (relations as usize)
+            .checked_add(calls as usize)
+            .context("committed graph record limit")?;
+        RelationBudget::new(count)?;
+        let (relation_bytes, records) = Self::record_bytes(relations, calls)?;
+        let metadata_end = bytes
+            .len()
+            .checked_sub(records)
+            .filter(|end| *end >= PACKED_PREFIX)
+            .context("invalid committed graph record length")?;
+        let metadata = serde_json::from_slice(&bytes[PACKED_PREFIX..metadata_end])?;
+        let (relations, calls) = bytes[metadata_end..].split_at(relation_bytes);
+        Ok(Self {
+            metadata,
+            relations: Cow::Borrowed(relations),
+            unresolved_calls: Cow::Borrowed(calls),
         })
     }
 
     fn unpack(self) -> Result<TreeFacts> {
-        let mut budget = RelationBudget::new(self.relations.len() + self.unresolved_calls.len())?;
+        let mut budget = RelationBudget::new(self.relation_count() + self.call_count())?;
         let mut string = |id: u32| -> Result<String> {
             let value = self
+                .metadata
                 .strings
                 .get(id as usize)
                 .context("invalid committed graph string ID")?;
@@ -174,9 +332,11 @@ impl<'a> PackedFacts<'a> {
         };
         let relations = self
             .relations
-            .into_iter()
-            .map(
-                |PackedRelation(
+            .as_chunks::<RELATION_BYTES>()
+            .0
+            .iter()
+            .map(|row| {
+                let PackedRelation(
                     from,
                     to,
                     kind,
@@ -186,29 +346,29 @@ impl<'a> PackedFacts<'a> {
                     provenance,
                     name,
                     receiver,
-                )| {
-                    Ok(RevRelation {
-                        from_id: string(from)?,
-                        to_id: string(to)?,
-                        kind: string(kind)?,
-                        line,
-                        resolution: string(resolution)?,
-                        confidence: f64::from_bits(confidence),
-                        provenance: match provenance {
-                            0 => Provenance::Extracted,
-                            1 => Provenance::Inferred,
-                            2 => Provenance::Ambiguous,
-                            _ => return Err(anyhow!("invalid committed graph provenance")),
-                        },
-                        call_name: string(name)?,
-                        call_receiver: string(receiver)?,
-                    })
-                },
-            )
+                ) = PackedRelation::from_bytes(row)?;
+                Ok(RevRelation {
+                    from_id: string(from)?,
+                    to_id: string(to)?,
+                    kind: string(kind)?,
+                    line,
+                    resolution: string(resolution)?,
+                    confidence: f64::from_bits(confidence),
+                    provenance: match provenance {
+                        0 => Provenance::Extracted,
+                        1 => Provenance::Inferred,
+                        2 => Provenance::Ambiguous,
+                        _ => return Err(anyhow!("invalid committed graph provenance")),
+                    },
+                    call_name: string(name)?,
+                    call_receiver: string(receiver)?,
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
         let mut shared_strings = HashMap::<u32, Arc<str>>::new();
         let mut shared = |id: u32| -> Result<Arc<str>> {
             let value = self
+                .metadata
                 .strings
                 .get(id as usize)
                 .context("invalid committed call string ID")?;
@@ -220,8 +380,12 @@ impl<'a> PackedFacts<'a> {
         };
         let unresolved_calls = self
             .unresolved_calls
-            .into_iter()
-            .map(|PackedCall(from, line, name, receiver, resolution)| {
+            .as_chunks::<CALL_BYTES>()
+            .0
+            .iter()
+            .map(|row| {
+                let PackedCall(from, line, name, receiver, resolution) =
+                    PackedCall::from_bytes(row)?;
                 Ok(UnresolvedCall {
                     from_id: shared(from)?,
                     line,
@@ -232,13 +396,13 @@ impl<'a> PackedFacts<'a> {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(TreeFacts {
-            files: self.files.into_owned(),
-            symbols: self.symbols.into_owned(),
+            files: self.metadata.files.into_owned(),
+            symbols: self.metadata.symbols.into_owned(),
             relations,
             unresolved_calls,
-            externals: self.externals.into_owned(),
-            path_selection: self.path_selection,
-            unreadable_sources: self.unreadable_sources.into_owned(),
+            externals: self.metadata.externals.into_owned(),
+            path_selection: self.metadata.path_selection,
+            unreadable_sources: self.metadata.unreadable_sources.into_owned(),
         })
     }
 }
@@ -385,7 +549,7 @@ pub(crate) fn cache_key(
     static VERSION: OnceLock<[u8; 32]> = OnceLock::new();
     let version = VERSION.get_or_init(|| {
         let base = address(&[
-            b"memora-committed-graph-zstd-v2",
+            b"memora-committed-graph-zstd-v3",
             &blob::version(),
             STABLE_ID_VERSION.as_bytes(),
             include_bytes!("revision_cache.rs"),
@@ -474,9 +638,9 @@ fn decode_facts(
     if let Some(timer) = &mut timer {
         timer.record("revision.cache.decompress", "packed", 1, decoded.len());
     }
-    let packed: PackedFacts<'_> = serde_json::from_slice(&decoded)?;
+    let packed = PackedFacts::decode(&decoded)?;
     if let Some(timer) = &mut timer {
-        timer.lap("revision.cache.decode", packed.relations.len());
+        timer.lap("revision.cache.decode", packed.relation_count());
     }
     let facts = packed.unpack()?;
     if let Some(timer) = &mut timer {
@@ -491,19 +655,18 @@ fn encode_facts(
 ) -> Result<Option<Vec<u8>>> {
     let packed = PackedFacts::pack(facts)?;
     if let Some(timer) = &mut timer {
-        timer.lap("revision.cache.pack", packed.relations.len());
+        timer.lap("revision.cache.pack", packed.relation_count());
     }
-    let mut json = BoundedJson::<MAX_EXPANDED_BYTES>(Vec::new());
-    serde_json::to_writer(&mut json, &packed)?;
+    let bytes = packed.encode()?;
     if let Some(timer) = &mut timer {
         timer.record(
             "revision.cache.encode",
             "packed",
             facts.relations.len(),
-            json.0.len(),
+            bytes.len(),
         );
     }
-    let payload = zstd::bulk::compress(&json.0, 1)?;
+    let payload = zstd::bulk::compress(&bytes, 1)?;
     if let Some(timer) = &mut timer {
         timer.record(
             "revision.cache.compress",
@@ -665,14 +828,19 @@ mod tests {
     fn malformed_packed_records_and_legacy_payloads_are_rejected() -> Result<()> {
         let original = facts();
         let mut bad_string = PackedFacts::pack(&original)?;
-        bad_string.relations[0].0 = u32::MAX;
+        bad_string.relations.to_mut()[..4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(bad_string.unpack().is_err());
         let mut bad_provenance = PackedFacts::pack(&original)?;
-        bad_provenance.relations[0].6 = 255;
+        bad_provenance.relations.to_mut()[40] = 255;
         assert!(bad_provenance.unpack().is_err());
-        // Old cache payloads have field-named relations and lack a string table.
+        // Old cache payloads are JSON rather than a versioned binary envelope.
         let legacy = serde_json::to_vec(&original)?;
-        assert!(serde_json::from_slice::<PackedFacts<'_>>(&legacy).is_err());
+        assert!(PackedFacts::decode(&legacy).is_err());
+        let valid = PackedFacts::pack(&original)?.encode()?;
+        assert!(PackedFacts::decode(&valid[..valid.len() - 1]).is_err());
+        let mut bad_count = valid;
+        bad_count[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(PackedFacts::decode(&bad_count).is_err());
         Ok(())
     }
 

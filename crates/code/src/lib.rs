@@ -1123,6 +1123,19 @@ mod incremental_certificate_tests {
         };
         check(false)?;
         check(true)?;
+        // A prior writer's projection and relation certificate versions must
+        // be treated as misses, then renewed from the same Code Graph index.
+        db.execute(
+            "UPDATE code_graph_projection SET version=zeroblob(32) WHERE file IN
+             (SELECT id FROM code_file WHERE project=?)",
+            [project],
+        )?;
+        db.execute(
+            "UPDATE code_relation_certificate SET version=zeroblob(32) WHERE project=?",
+            [project],
+        )?;
+        check(false)?;
+        check(true)?;
         let projection_checksums = || -> Result<BTreeMap<String, Vec<u8>>> {
             Ok(db
                 .prepare(
