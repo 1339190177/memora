@@ -548,3 +548,32 @@ fn explicit_compact_files_recheck_visibility_and_cursor_eviction() -> Result<()>
     assert!(Budget::new(Some(8192), Some(511)).is_err());
     Ok(())
 }
+
+#[test]
+fn mixed_language_guard_rechecks_source_before_read() -> Result<()> {
+    let tmp = repo(&[(
+        "worker.py",
+        "def apply(record):\n    if record.verify_code:\n        raise ValueError()\n",
+    )])?;
+    let db = Connection::open_in_memory()?;
+    let path = tmp.path().canonicalize()?;
+    let index = || CodeIndex::new(&db, path.to_str().unwrap());
+    index().refresh()?;
+    let mut session = NavigationSession::default();
+    let query = "何时启用 verify_code 标志？";
+    let nav = session.navigate(index(), query, opts())?;
+    let entry = &nav.entries[0];
+    assert!(
+        session
+            .read(&index(), &entry.handle, 0, 8192)?
+            .text
+            .contains("if record.verify_code")
+    );
+    fs::write(
+        path.join("worker.py"),
+        "def apply(record):\n    if record.verify_code:\n        password='hidden'\n",
+    )?;
+    assert!(session.read(&index(), &entry.handle, 0, 8192).is_err());
+    assert!(session.navigate(index(), query, opts())?.entries.is_empty());
+    Ok(())
+}
