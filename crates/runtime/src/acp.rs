@@ -908,8 +908,8 @@ mod tests {
         let service = MemoraService::open(":memory:", dir.path())?;
         memora_model::Settings {
             chat: port,
-            embedding: 18885,
             model: "fixture".into(),
+            ..memora_model::Settings::default()
         }
         .save(service.connection())?;
         let host = AcpHost::new(service);
@@ -953,8 +953,8 @@ mod tests {
         let service = MemoraService::open(":memory:", dir.path())?;
         memora_model::Settings {
             chat: port,
-            embedding: 18885,
             model: "fixture".into(),
+            ..memora_model::Settings::default()
         }
         .save(service.connection())?;
         let host = Arc::new(AcpHost::new(service));

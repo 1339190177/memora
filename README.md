@@ -304,11 +304,14 @@ The [Pero indexing retrospective](docs/pero-indexing-retrospective.md) compares 
 
 Manual review, full-text search and keyword recall work without inference. Optional loopback services add consolidation, embeddings and reranking.
 
-| Port | Service | Used for |
+| Default port | Service | Used for |
 | --- | --- | --- |
 | `18884` | Chat | Suggestions, consolidation and project chat |
 | `18885` | Qwen3 embeddings | Vector indexing and semantic retrieval |
 | `18886` | BGE reranking | Selecting the best results from a candidate pool |
+| `18887` | Laya Code R2 | Optional local code reranking |
+
+These defaults can be changed in the workbench model settings and are stored with the shared database. Memora-started `llama-server` processes bind the saved chat, embedding and rerank ports. Automatic consolidation and code indexing use those Memora-started services. A custom embedding port with no Memora-started embedding process remains available for manual tasks.
 
 Memora does not download model weights. Configure trusted local `llama-server` instances in the workbench or with environment variables. For an authenticated local server such as oMLX, set `MEMORA_CHAT_KEY_FILE` and `MEMORA_CHAT_KEY_PORT` before launching Memora.
 

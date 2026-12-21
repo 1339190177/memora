@@ -71,7 +71,7 @@ pub enum Command {
         minutes: Option<i64>,
     },
     ModelStatus {
-        settings: Option<memora_memory::models::Settings>,
+        settings: Option<Value>,
     },
     ScanAndOrganize,
     AutoSettings {
@@ -688,7 +688,15 @@ impl Workbench {
                 return Ok(json!({"folders":library::recent_projects(&self.library.home)}));
             }
             Command::ModelStatus { settings } => {
-                if let Some(settings) = settings {
+                if let Some(patch) = settings {
+                    let mut merged = serde_json::to_value(memora_memory::models::Settings::read(
+                        &self.library.db,
+                    )?)?;
+                    let fields = patch.as_object().context("请检查模型设置")?;
+                    for (key, value) in fields {
+                        merged[key] = value.clone();
+                    }
+                    let settings: memora_memory::models::Settings = serde_json::from_value(merged)?;
                     settings.save(&self.library.db)?;
                 }
                 let settings = memora_memory::models::Settings::read(&self.library.db)?;
@@ -882,9 +890,8 @@ impl Workbench {
                                     }
                                     progress.lock().unwrap().scanning = false;
                                 }
-                                // Automatic jobs only use the server managed by the workbench.
-                                let port = automatic.then_some(18884);
-                                let organized = c.consolidate_with_port(port, |done, total| {
+                                // Automatic and manual jobs both use the saved chat port.
+                                let organized = c.consolidate_with_port(None, |done, total| {
                                     let mut state = progress.lock().unwrap();
                                     state.done = done;
                                     state.total = total;

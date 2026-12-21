@@ -104,7 +104,7 @@ impl Workbench {
             }) {
                 continue;
             }
-            if !self.models.lock().unwrap().managed_chat() {
+            if !self.models.lock().unwrap().managed_chat(&self.library.db) {
                 break;
             }
             self.dispatch(Command::AutoOrganize, Some(id), now)?;

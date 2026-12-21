@@ -220,7 +220,7 @@ impl Inventory {
 impl MemoryStore {
     pub fn discover(&self, home: &Path, archives: bool) -> Inventory {
         let project = &self.project;
-        let slug = project.replace('/', "-");
+        let slug = memora_storage::project_slug(project);
         let mut out = Inventory::default();
         for (agent, root, depth) in [
             ("codex", ".codex/sessions".to_owned(), 5),
@@ -261,11 +261,23 @@ impl MemoryStore {
             home.join(".codex/memories/MEMORY.md"),
             Format::CodexIndex,
         );
-        out.add(
-            "opencode",
-            home.join(".local/share/opencode/opencode.db"),
-            Format::OpenCode,
-        );
+        let opencode = home.join(".local/share/opencode/opencode.db");
+        out.add("opencode", opencode.clone(), Format::OpenCode);
+        #[cfg(not(windows))]
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+            let path = PathBuf::from(xdg).join("opencode").join("opencode.db");
+            if path != opencode {
+                out.add("opencode", path, Format::OpenCode);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            out.add(
+                "opencode",
+                PathBuf::from(local).join("opencode").join("opencode.db"),
+                Format::OpenCode,
+            );
+        }
         for agent in ["claude", "qoder"] {
             out.tree(
                 agent,

@@ -55,12 +55,25 @@ fn predict(model: &LayaModel, req: &mut Request) -> Result<String> {
     )
 }
 
+fn listen_port() -> Result<u16> {
+    let port = match std::env::args().nth(2) {
+        Some(value) => value.parse().context("invalid Laya port")?,
+        None => match std::env::var("MEMORA_LAYA_PORT") {
+            Ok(value) => value.parse().context("invalid MEMORA_LAYA_PORT")?,
+            Err(_) => 18887,
+        },
+    };
+    anyhow::ensure!(port != 0, "Laya port must be between 1 and 65535");
+    Ok(port)
+}
+
 fn main() -> Result<()> {
     let dir = PathBuf::from(
         std::env::args_os()
             .nth(1)
-            .context("usage: memora-laya MODEL_DIR")?,
+            .context("usage: memora-laya MODEL_DIR [PORT]")?,
     );
+    let port = listen_port()?;
     let config: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("rl_agent_config.json"))?)?;
     ensure!(
@@ -72,9 +85,9 @@ fn main() -> Result<()> {
         "Is this code relevant to sorting?",
         &["fn sort() {}".into()],
     )?;
-    let server = Server::http("127.0.0.1:18887").map_err(|e| anyhow::anyhow!("{e}"))?;
+    let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow::anyhow!("{e}"))?;
     eprintln!(
-        "laya-code-r2 ready on 127.0.0.1:18887 ({:?})",
+        "laya-code-r2 ready on 127.0.0.1:{port} ({:?})",
         model.device_kind()
     );
     for mut req in server.incoming_requests() {

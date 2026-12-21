@@ -330,7 +330,14 @@ fn watch(
             .and_then(|m| m.lock().unwrap().managed_embedding())
     };
     let custom = || -> Result<bool> {
-        Ok(models::Settings::read(center.connection())?.embedding != Models::embedding_port())
+        let settings = models::Settings::read(center.connection())?;
+        let listen = models
+            .upgrade()
+            .and_then(|host| host.lock().unwrap().managed_embed_port());
+        Ok(match listen {
+            Some(port) => port != settings.embedding,
+            None => settings.embedding != memora_model::DEFAULT_EMBEDDING_PORT,
+        })
     };
     // An initial GGUF digest reads hundreds of MiB. Overlap it with
     // parsing, even on a warm database. The model loop still checks the
@@ -401,6 +408,11 @@ fn watch(
             let external = custom()?;
             let managed = if external { None } else { service() };
             let pid = managed.as_ref().map(|(id, _)| *id);
+            let embed_port = pid.and_then(|_| {
+                models
+                    .upgrade()
+                    .and_then(|host| host.lock().unwrap().managed_embed_port())
+            });
             let mut parallel = false;
             let mut threads = 0;
             if let Some((_, model)) = &managed {
@@ -463,18 +475,16 @@ fn watch(
                     Phase::Yielding
                 } else if external {
                     Phase::CustomPort
-                } else if let Some(pid) = pid {
+                } else if let (Some(pid), Some(port)) = (pid, embed_port) {
                     if pool.retrying() {
                         verified = false;
                         Phase::Retry
-                    } else if verified
-                        || models::catalog(Models::embedding_port(), None, embedding::MODEL).is_ok()
-                    {
+                    } else if verified || models::catalog(port, None, embedding::MODEL).is_ok() {
                         verified = true;
                         if !job.active() || FOREGROUND.load(Ordering::Acquire) > 0 {
                             continue;
                         }
-                        pool.dispatch(pid, &mut queue)?;
+                        pool.dispatch(pid, port, &mut queue)?;
                         Phase::Embedding
                     } else {
                         Phase::LoadingModel
