@@ -24,6 +24,7 @@ mod guidance;
 mod hybrid;
 mod profile;
 mod reads;
+mod rerank;
 mod search;
 
 #[derive(Serialize)]
@@ -2553,7 +2554,13 @@ pub struct ToolOptions {
     /// Compatibility switch. Embedding retrieval already uses reciprocal rank fusion.
     #[cfg_attr(feature = "mcp-cli", arg(long))]
     pub tool_rrf: bool,
-    /// SQLite cache for automatic query expansion. Requires a loopback port and exact model ID.
+    /// Trusted loopback chat server to rerank candidates and reject unrelated requests.
+    #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "PORT"))]
+    pub tool_rerank_port: Option<u16>,
+    /// Exact chat model ID for reranking. Requires --tool-rerank-port.
+    #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "ID"))]
+    pub tool_rerank_model: Option<String>,
+    /// SQLite expansion cache. Omit --tool-expansion-port to use it strictly offline.
     #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "PATH"))]
     pub tool_expansion_cache: Option<std::path::PathBuf>,
     /// Trusted loopback chat server for uncached public tool definitions.
@@ -2655,6 +2662,8 @@ async fn serve_async(
         tool_embedding_port,
         tool_min_cosine,
         tool_rrf,
+        tool_rerank_port,
+        tool_rerank_model,
         tool_expansion_cache,
         tool_expansion_port,
         tool_expansion_model,
@@ -2719,6 +2728,8 @@ async fn serve_async(
                 && pins.is_empty()
                 && task.is_none()
                 && tool_embedding_port.is_none()
+                && tool_rerank_port.is_none()
+                && tool_rerank_model.is_none()
                 && tool_expansion_port.is_none()
                 && tool_expansion_model.is_none()
                 && tool_expansion_cache.is_none()
@@ -2801,29 +2812,40 @@ async fn serve_async(
             .is_none_or(|value| tool_embedding_port.is_some() && (0.0..=1.0).contains(&value)),
         "--tool-min-cosine requires --tool-embedding-port and a number in 0..1"
     );
+    let rerank = match (tool_rerank_port, tool_rerank_model) {
+        (None, None) => None,
+        (Some(port), Some(model)) if !tool_expansion_only => Some((port, model)),
+        _ => anyhow::bail!(
+            "supply --tool-rerank-port and --tool-rerank-model together, without --tool-expansion-only"
+        ),
+    };
     let generator = match (
         tool_expansion_cache,
         tool_expansion_port,
         tool_expansion_model,
     ) {
         (None, None, None) => None,
+        (Some(path), None, Some(model)) if !tool_expansion_only => {
+            Some(expansion::Generator::offline(&path, model)?)
+        }
         (Some(path), Some(port), Some(model)) => {
             Some(expansion::Generator::open(&path, port, model)?)
         }
         _ => anyhow::bail!(
-            "supply --tool-expansion-cache, --tool-expansion-port and --tool-expansion-model together"
+            "supply --tool-expansion-cache and --tool-expansion-model together, plus --tool-expansion-port for generation"
         ),
     };
     ensure!(
         !tool_expansion_only || generator.is_some(),
         "--tool-expansion-only requires --tool-expansion-cache, --tool-expansion-port and --tool-expansion-model"
     );
-    if tool_embedding_port.is_some() || generator.is_some() {
+    if tool_embedding_port.is_some() || generator.is_some() || rerank.is_some() {
         let index = search::Index::build(
             tool_router.list_all(),
             tool_embedding_port,
             tool_min_cosine,
             generator,
+            rerank,
         )?;
         if tool_expansion_only {
             return Ok(());

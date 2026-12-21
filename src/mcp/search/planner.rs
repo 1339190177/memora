@@ -46,7 +46,7 @@ impl Index {
         } else if let Some(path) = planner.paths.get(first)
             && !task.split_whitespace().any(|t| literal(t) == Some(first))
             && !path.available(before_exclusions(&lower))
-            && !task.ends_with('.')
+            && !(task.ends_with('.') && !task.contains(char::is_whitespace))
         {
             names.retain(|n| *n != path.provider);
             names.insert(1, path.provider.as_str());

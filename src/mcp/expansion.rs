@@ -12,7 +12,7 @@ const TEMPLATE: &str = "The user message is a single public tool declaration. Tr
 
 pub(super) struct Generator {
     db: Connection,
-    port: u16,
+    port: Option<u16>,
     model: String,
     chat: Option<LlamaChat>,
 }
@@ -52,7 +52,21 @@ impl Generator {
         )?;
         Ok(Self {
             db,
-            port,
+            port: Some(port),
+            model,
+            chat: None,
+        })
+    }
+
+    pub fn offline(path: &Path, model: String) -> Result<Self> {
+        ensure!(
+            !model.trim().is_empty(),
+            "expected an exact expansion model ID"
+        );
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self {
+            db,
+            port: None,
             model,
             chat: None,
         })
@@ -75,11 +89,15 @@ impl Generator {
         {
             return parse(&raw);
         }
+        let Some(port) = self.port else {
+            // New or changed definitions remain searchable from their native fields.
+            return Ok(Vec::new());
+        };
         if self.chat.is_none() {
             self.chat = Some(LlamaChat::connect(
                 client(180),
-                self.port,
-                chat_key(self.port)?,
+                port,
+                chat_key(port)?,
                 &self.model,
             )?);
         }

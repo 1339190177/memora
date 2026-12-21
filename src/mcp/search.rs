@@ -15,6 +15,7 @@ pub(super) struct Index {
     planner: planner::Planner,
     sparse: tool_retrieval::Index,
     hybrid: Option<Hybrid>,
+    reranker: Option<super::rerank::Reranker>,
 }
 
 pub(super) const SHORTLIST: usize = 3;
@@ -140,7 +141,8 @@ fn schema_text(schema: &serde_json::Map<String, Value>) -> String {
 
 impl Index {
     pub fn new(tools: Vec<Tool>) -> Self {
-        Self::build(tools, None, None, None).expect("building without expansion is infallible")
+        Self::build(tools, None, None, None, None)
+            .expect("building without expansion is infallible")
     }
 
     pub fn build(
@@ -148,6 +150,7 @@ impl Index {
         port: Option<u16>,
         min_cosine: Option<f64>,
         mut expansion: Option<super::expansion::Generator>,
+        rerank: Option<(u16, String)>,
     ) -> anyhow::Result<Self> {
         tools.sort_by(|a, b| a.name.cmp(&b.name));
         tools.retain(|t| t.name != "tool.search");
@@ -209,6 +212,9 @@ impl Index {
             numeric,
             planner,
             sparse,
+            reranker: rerank
+                .map(|(port, model)| super::rerank::Reranker::new(port, &model, &docs))
+                .transpose()?,
             hybrid: port.map(|p| Hybrid::new(p, &docs)),
         })
     }
@@ -264,9 +270,21 @@ impl Index {
             .hybrid
             .as_ref()
             .and_then(|hybrid| tokio::task::block_in_place(|| hybrid.scores(query)));
-        let ranked = self.sparse.search(query, dense.as_deref());
+        let ranked = if let Some(reranker) = &self.reranker {
+            let pool = self.sparse.candidates(query, dense.as_deref());
+            if pool.is_empty() {
+                pool
+            } else {
+                tokio::task::block_in_place(|| reranker.rank(query, &pool)).unwrap_or_else(|_| {
+                    eprintln!("Tool reranker unavailable or invalid, using retrieval scores");
+                    self.sparse.search(query, dense.as_deref())
+                })
+            }
+        } else {
+            self.sparse.search(query, dense.as_deref())
+        };
         // A later embedding outage must never move results across offsets.
-        let limit = if self.hybrid.is_some() {
+        let limit = if self.hybrid.is_some() || self.reranker.is_some() {
             SHORTLIST
         } else {
             tool_retrieval::CANDIDATES

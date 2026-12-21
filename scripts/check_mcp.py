@@ -24,6 +24,9 @@ def run(binary, root, server=None):
         assert refused.returncode and "unknown --pin-tool" in refused.stderr, refused
 
     for flags in (["--tool-min-cosine", "0.7"], ["--tool-min-cosine", "1.1", "--tool-embedding-port", "42"],
+                  ["--tool-rerank-port", "42"], ["--tool-rerank-model", "fixture"],
+                  ["--tool-rerank-port", "0", "--tool-rerank-model", "fixture"],
+                  ["--tool-rerank-port", "42", "--tool-rerank-model", "fixture", "--tool-expansion-only"],
                   ["--tool-expansion-only"], ["--tool-expansion-model", "unknown"], ["--tool-rrf"], ["--tool-task-tokens", "30"], ["--tool-group", "code"], ["--tool-task", " "],
                   ["--tool-task", "测" * 86], ["--tool-embedding-port", "0"]):
         refused = subprocess.run([server or binary, *base[1:], "mcp", *flags],
@@ -440,6 +443,56 @@ def run(binary, root, server=None):
         assert find("synthetic2") == [names[0]]
         assert not find("synthetic1")
     configured(flags, expanded)
+    offline = flags[:-2]
+    before = (root / "expansion.sqlite").read_bytes()
+    configured(offline, expanded)
+    # New definitions have no generated phrases and must remain discoverable.
+    def partial(catalog, call, find):
+        expanded(catalog, call, find)
+        assert "code.search" in find("code search")
+    configured([*offline, "--code"], partial)
+    def miss(catalog, call, find):
+        assert not find("synthetic2")
+    configured([*offline[:-1], "another-model"], miss)
+    assert (root / "expansion.sqlite").read_bytes() == before
+
+    # The judge can only reorder the supplied pool. A valid empty response
+    # suppresses retrieval, while malformed output preserves ordinary ranking.
+    requests = []
+    class Judge(Generator):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            request = json.loads(body["messages"][1]["content"])
+            assert set(request) == {"request", "candidates"}
+            assert request["request"] == "memory"
+            pool = request["candidates"]
+            assert 2 <= len(pool) <= 10
+            assert [c["id"] for c in pool] == list(range(1, len(pool) + 1))
+            assert all(set(c["tool"]) == {"name", "description", "inputs", "outputs"} for c in pool)
+            requests.append([c["tool"]["name"] for c in pool])
+            if len(requests) == 4:
+                self.send_error(503)
+                return
+            ids = [[2, 1], [], [999]][len(requests) - 1]
+            raw = json.dumps({"ids": ids})
+            self.reply({"choices": [{"finish_reason": "stop", "message": {"content": raw}}]})
+
+    def ranked(catalog, call, find):
+        assert find("memory.list") == ["memory.list"]
+        assert find("memory.") and not requests
+        assert find("memory secret=private") == requests[0][:2][::-1]
+        assert not find("memory")
+        assert find("memory") == requests[0][:3]
+        assert find("memory") == requests[0][:3]
+        assert len(requests) == 4
+    with HTTPServer(("127.0.0.1", 0), Judge) as api:
+        worker = Thread(target=api.serve_forever, daemon=True)
+        worker.start()
+        try:
+            configured(["--tool-rerank-model", "fixture", "--tool-rerank-port", str(api.server_port)], ranked)
+        finally:
+            api.shutdown()
+            worker.join()
 
     def client(agent, code=False, grants=(), window=None, pins=()):
         flags = [arg for name in grants for arg in ("--allow-tool-call", name)]
