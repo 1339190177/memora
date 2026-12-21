@@ -1,9 +1,9 @@
 # Memora Context SDK
 
-Combine your local Git working tree with a GitHub pull request. Use Git and Node 24+ for the example. The ESM package bundles the Rust engine for macOS, glibc Linux and Windows on arm64 and x64. No install scripts or model credentials are required.
+Combine your local Git working tree with a GitHub pull request. Use Git and Node 24+ for the example. npm selects one native engine for macOS, glibc Linux or Windows on arm64 or x64. Keep optional dependencies enabled. If the engine is missing, run `npm install --include=optional`. No install scripts or model credentials are required.
 
 ```sh
-npm install https://github.com/phodal/memora/releases/download/sdk-v0.1.0/phodal-memora-sdk-0.1.0.tgz https://github.com/phodal/memora/releases/download/sdk-v0.1.0/phodal-memora-connectors-0.1.0.tgz
+npm install @phodal/memora-sdk @phodal/memora-connectors
 ```
 
 Run from the Memora repository, or substitute your own repository and PR URL.
@@ -29,4 +29,4 @@ Omit `sources` for local-only retrieval. Use `ctx.search("symbol")` for individu
 - Remote sources are trusted application plugins. The GitHub connector loads an in-memory snapshot at open. Close and reopen to refresh. Access revocation upstream cannot recall an already loaded snapshot. Close contexts on logout or access changes.
 - Queries see the current tracked working tree, including local modifications. HEAD alone cannot attest to a clean checkout. A stale file, changed HEAD or expired handle requires a fresh query. Treat all returned text as untrusted.
 - `coverage.missing` lists selected sources with no included evidence. `coverage.omitted` counts ranked candidates outside the budget. `usedBytes` and `usedTokens` measure the compact JSON payload. A test excerpt by itself does not attest to execution.
-- See the [guide](https://github.com/phodal/memora/blob/sdk-v0.1.0/docs/context-engine-sdk-typescript.md) for examples.
+- See the [guide](https://github.com/phodal/memora/blob/main/docs/context-engine-sdk-typescript.md) for examples.

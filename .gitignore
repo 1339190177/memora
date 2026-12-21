@@ -49,3 +49,7 @@ __pycache__/
 /sdk/*/LICENSE
 /sdk/*.tgz
 /sdk/dist/
+!/sdk/native/*/package.json
+/sdk/native/*/memora-context
+/sdk/native/*/memora-context.exe
+/sdk/native/*/LICENSE

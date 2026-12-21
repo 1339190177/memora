@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process"
 import { createInterface } from "node:readline"
-import { fileURLToPath } from "node:url"
+import { createRequire } from "node:module"
+import { dirname, join } from "node:path"
 import { promisify } from "node:util"
 
 export class ContextError extends Error {
@@ -45,6 +46,29 @@ export interface LocalResult {
   }[]
 }
 
+const require = createRequire(import.meta.url)
+
+function enginePath(platform: string) {
+  const name = "@phodal/memora-sdk-" + platform
+  const version = require("../package.json").optionalDependencies[name]
+  if (!version) throw new ContextError("UNSUPPORTED_PLATFORM", "Unsupported platform " + platform)
+  const manifest = name + "/package.json"
+  let path: string
+  try {
+    path = require.resolve(manifest)
+  } catch {
+    throw new ContextError(
+      "ENGINE_MISSING",
+      `Missing ${name}@${version}. Run npm install --include=optional. Linux requires glibc.`,
+    )
+  }
+  const installed = require(path)
+  if (installed.name !== name || installed.version !== version) {
+    throw new ContextError("ENGINE_VERSION", `Expected ${name}@${version}. Reinstall the SDK.`)
+  }
+  return join(dirname(path), process.platform === "win32" ? "memora-context.exe" : "memora-context")
+}
+
 export class Engine {
   private readonly child
   private readonly pending: { resolve: (v: any) => void; reject: (e: Error) => void }[] = []
@@ -53,8 +77,7 @@ export class Engine {
 
   constructor(root: string) {
     const platform = process.platform + "-" + process.arch
-    const exe = "memora-context" + (process.platform === "win32" ? ".exe" : "")
-    const path = fileURLToPath(new URL(`../vendor/${platform}/${exe}`, import.meta.url))
+    const path = enginePath(platform)
     const child = this.child = spawn(path, [], {
       cwd: root,
       windowsHide: true,

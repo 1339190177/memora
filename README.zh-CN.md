@@ -14,7 +14,7 @@
 
 [上下文引擎](#上下文引擎) · [快速开始](#快速开始) · [工作台](#本地工作台) · [本机模型](#用本机模型整理) · [MCP](#mcp-与库接入) · [命令行](#命令行) · [隐私](#隐私)
 
-**TypeScript** · [用几行代码联合检索本地工作树和 GitHub PR](docs/context-engine-sdk-typescript.md)。[独立 SDK 发布包](https://github.com/phodal/memora/releases/tag/sdk-v0.1.0) 已包含原生引擎。
+**TypeScript** · [用几行代码联合检索本地工作树和 GitHub PR](docs/context-engine-sdk-typescript.md)。[按平台安装](sdk/README.md) 只需一个原生引擎。
 
 ## 上下文引擎
 

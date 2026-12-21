@@ -42,11 +42,11 @@ jobs:
       - name: Test TypeScript context SDK with the native engine
         run: |
           cargo +stable build --locked -p memora-code --bin memora-context
-          mkdir -p sdk/context/vendor/linux-x64
-          cp target/debug/memora-context sdk/context/vendor/linux-x64/
+          cp target/debug/memora-context sdk/native/linux-x64/
           cd sdk
           npm ci --ignore-scripts
           npm test
+          npm run test:install
       - name: Test optional Jev routing without credentials
         run: cargo +stable test --locked --features jev --lib --test jev
       - name: Check optional iroh P2P handoff
