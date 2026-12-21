@@ -398,7 +398,9 @@ impl Plan {
                   AND c.line BETWEEN src.first_line AND src.last_line
                   AND t.kind='type' AND t.is_test=0 AND t.name IN (SELECT value FROM json_each(?5))
                   AND s.qualified=t.qualified||'::'||s.name
-                  AND t.first_line<=s.first_line AND t.last_line>=s.last_line
+                  AND s.kind IN ('function','method')
+                  AND ((t.first_line<=s.first_line AND t.last_line>=s.last_line)
+                       OR (f.path GLOB '*.rs' AND (s.last_line<t.first_line OR s.first_line>t.last_line)))
              )
              SELECT path,digest,first_line,last_line,name,line,confidence,start,end
              FROM matches WHERE occurrence=1 ORDER BY indirect,line,col,id LIMIT 32",
@@ -423,7 +425,15 @@ impl Plan {
             let Some(file) = self.file(allowed, &path, Some(&hash))? else {
                 continue;
             };
-            if start == 0 || first > last || end > self.files[file].lines.len() {
+            // Rust impl methods and their struct have separate spans.
+            let lines = self.files[file].lines.len();
+            if start == 0
+                || start > end
+                || end > lines
+                || first == 0
+                || first > last
+                || last > lines
+            {
                 continue;
             }
             let target = Seed {

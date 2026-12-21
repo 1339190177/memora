@@ -694,3 +694,42 @@ fn issue_tail_names_a_type_reached_through_a_local_helper() -> Result<()> {
     assert!(!stale.entries.iter().any(|e| e.path == "policy.py"));
     Ok(())
 }
+
+#[test]
+fn named_rust_dependency_can_have_a_separate_impl() -> Result<()> {
+    let tmp = repo(&[
+        (
+            "lib.rs",
+            "mod policy;\nmod trace;\nuse policy::QuotaPolicy;\nuse trace::trace_payload;\nfn submit_payment(n: i32) -> bool {\n    trace_payload(n);\n    QuotaPolicy::authorize_charge(n)\n}\n",
+        ),
+        (
+            "trace.rs",
+            "pub fn trace_payload(n: i32) { println!(\"{n}\"); }\n",
+        ),
+        (
+            "policy.rs",
+            "pub struct QuotaPolicy;\n\nimpl QuotaPolicy {\n    pub fn authorize_charge(n: i32) -> bool {\n        n > 0\n    }\n}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let db = Connection::open_in_memory()?;
+    let index = || CodeIndex::new(&db, root.to_str().unwrap());
+    index().refresh()?;
+    assert!(db.query_row("SELECT EXISTS(SELECT 1 FROM code_call c JOIN code_symbol s ON c.target=s.id WHERE s.qualified='QuotaPolicy::authorize_charge')", [], |r| r.get::<_, bool>(0))?);
+    let query = format!(
+        "Fix submit_payment(n) failure\n{}\nSuspect QuotaPolicy.",
+        "verbose reproduction ".repeat(40)
+    );
+    let page = NavigationSession::default().compact(
+        index(),
+        &query,
+        NavigationOptions { limit: 2, ..opts() },
+        Budget::new(Some(1024), None)?,
+    )?;
+    let text = serde_json::to_string(&page)?;
+    assert!(
+        text.contains("struct QuotaPolicy") && text.contains("n > 0"),
+        "{text}"
+    );
+    Ok(())
+}
