@@ -33,6 +33,7 @@ fn version() -> [u8; 32] {
             include_str!("relations/clones.rs"),
             include_str!("similarity.rs"),
             include_str!("similarity/incremental.rs"),
+            include_str!("similarity/index.rs"),
             include_str!("revision.rs"),
             include_str!("revision/raw_audit.rs"),
             include_str!("revision_reuse.rs"),
@@ -207,6 +208,20 @@ impl Inputs {
 struct CertificateFragments {
     sources: BTreeMap<String, [u8; 32]>,
     context: [u8; 32],
+    // Number of distinct LSH candidates before score/body-hash filtering.
+    // The candidate limit itself represents a saturated count.
+    #[serde(default)]
+    lsh_candidates: Option<usize>,
+    #[serde(default)]
+    lsh_candidates_digest: Option<[u8; 32]>,
+}
+
+fn lsh_candidates_digest(inputs: &[u8], count: usize) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"memora-lsh-candidate-count-v1");
+    hash.update(inputs);
+    hash.update(&(count as u64).to_le_bytes());
+    *hash.finalize().as_bytes()
 }
 
 pub(crate) struct IndexCertificate {
@@ -215,6 +230,7 @@ pub(crate) struct IndexCertificate {
     /// A snapshot-only proof can serve the same input but cannot justify
     /// incremental relinking after the underlying parser rows change.
     pub(crate) trusted: bool,
+    pub(crate) lsh_candidates: Option<usize>,
 }
 
 pub(crate) fn certify_index(
@@ -224,6 +240,7 @@ pub(crate) fn certify_index(
     mut inputs: Inputs,
     manifests: &[(PathBuf, String)],
     trusted: bool,
+    lsh_candidates: Option<usize>,
 ) -> Result<()> {
     let mut timer = crate::IndexTimer::start();
     // After a structural edit the working index may have a different file
@@ -261,7 +278,7 @@ pub(crate) fn certify_index(
     };
     inputs.add_documents(&documents)?;
     timer.lap("refresh.relation_certificate.documents", documents.len());
-    write_certificate(db, project, repository, &inputs, trusted)
+    write_certificate(db, project, repository, &inputs, trusted, lsh_candidates)
 }
 
 fn write_certificate(
@@ -270,7 +287,17 @@ fn write_certificate(
     repository: &[u8; 32],
     inputs: &Inputs,
     trusted: bool,
+    lsh_candidates: Option<usize>,
 ) -> Result<()> {
+    let lsh_candidates = if trusted {
+        crate::similarity::index::ensure_indexes(db)?;
+        Some(match lsh_candidates {
+            Some(count) => count,
+            None => crate::similarity::index::count_project(db, project)?,
+        })
+    } else {
+        None
+    };
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS code_relation_certificate(
         project TEXT PRIMARY KEY, version BLOB NOT NULL, repository BLOB NOT NULL,
@@ -296,6 +323,7 @@ fn write_certificate(
         "INTEGER NOT NULL DEFAULT 0",
     )?;
     install_relation_triggers(db)?;
+    let digest = inputs.digest();
     db.execute(
         "INSERT OR REPLACE INTO code_relation_certificate(project,version,repository,inputs,fragments,trusted)
         VALUES(?,?,?,?,?,?)",
@@ -303,10 +331,12 @@ fn write_certificate(
             project,
             version(),
             repository,
-            inputs.digest(),
+            digest,
             serde_json::to_vec(&CertificateFragments {
                 sources: inputs.sources.clone(),
                 context: *inputs.hash.finalize().as_bytes(),
+                lsh_candidates,
+                lsh_candidates_digest: lsh_candidates.map(|count| lsh_candidates_digest(&digest, count)),
             })?,
             trusted
         ],
@@ -398,6 +428,9 @@ pub(crate) fn index_certificate(
             ..Default::default()
         },
         trusted,
+        lsh_candidates: proof.lsh_candidates.filter(|count| {
+            proof.lsh_candidates_digest == Some(lsh_candidates_digest(&digest, *count))
+        }),
     }))
 }
 
@@ -527,6 +560,7 @@ pub(crate) fn certify_revision(
     db: &Connection,
     proof: &RevisionProof,
     trusted: bool,
+    lsh_candidates: Option<usize>,
 ) -> Result<()> {
     write_certificate(
         db,
@@ -534,6 +568,7 @@ pub(crate) fn certify_revision(
         &proof.repository,
         &proof.inputs,
         trusted,
+        lsh_candidates,
     )
 }
 

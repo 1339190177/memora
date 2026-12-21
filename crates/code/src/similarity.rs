@@ -147,7 +147,19 @@ pub(crate) fn sketch(node: Node<'_>, source: &str) -> Option<Sketch> {
     Some(Sketch(bands))
 }
 
-pub(crate) fn pairs(sketches: &[Sketch]) -> impl Iterator<Item = (usize, usize, f64)> + '_ {
+pub(crate) fn pairs(
+    sketches: &[Sketch],
+) -> (usize, impl Iterator<Item = (usize, usize, f64)> + '_) {
+    let candidates = candidate_pairs(sketches);
+    (
+        candidates.len(),
+        candidates.into_iter().filter_map(move |(left, right)| {
+            score(&sketches[left], &sketches[right]).map(|score| (left, right, score))
+        }),
+    )
+}
+
+fn candidate_pairs(sketches: &[Sketch]) -> BTreeSet<(usize, usize)> {
     let mut candidates = BTreeSet::new();
     'bands: for band in 0..BANDS {
         let mut buckets: BTreeMap<[u64; ROWS], Vec<usize>> = BTreeMap::new();
@@ -171,9 +183,7 @@ pub(crate) fn pairs(sketches: &[Sketch]) -> impl Iterator<Item = (usize, usize, 
             }
         }
     }
-    candidates.into_iter().filter_map(move |(left, right)| {
-        score(&sketches[left], &sketches[right]).map(|score| (left, right, score))
-    })
+    candidates
 }
 
 fn score(left: &Sketch, right: &Sketch) -> Option<f64> {
@@ -189,4 +199,5 @@ fn score(left: &Sketch, right: &Sketch) -> Option<f64> {
 }
 
 mod incremental;
+pub(crate) mod index;
 pub(crate) use incremental::near_delta;

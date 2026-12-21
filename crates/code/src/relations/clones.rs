@@ -18,21 +18,21 @@ struct Candidate {
 }
 
 /// Return true when the caller should reconcile only the staged clone keys.
-pub(super) fn derive(db: &Connection, project: &str, local: Option<&Dependencies>) -> Result<bool> {
+pub(super) fn derive(
+    db: &Connection,
+    project: &str,
+    local: Option<&Dependencies>,
+) -> Result<(bool, Option<usize>)> {
     let mut clock = IndexTimer::start();
-    if let Some(delta) = local {
-        let sketches = read_near_sketches(db, project)?;
-        let current = sketches
-            .iter()
-            .map(|(id, sketch)| (*id, sketch))
-            .collect::<HashMap<_, _>>();
-        clock.record("relations.clone_sketches", "reused", current.len(), 0);
+    if let Some(delta) = local
+        && let Some(previous_count) = delta.lsh_candidates
+    {
         let previous = delta
             .clone_before
             .iter()
             .map(|(&id, input)| (id, input.sketch.as_ref()))
             .collect();
-        let near = similarity::near_delta(&current, &previous);
+        let near = similarity::near_delta(db, project, previous_count, &previous)?;
         clock.record(
             "relations.clone_candidate_delta",
             "incremental",
@@ -53,7 +53,7 @@ pub(super) fn derive(db: &Connection, project: &str, local: Option<&Dependencies
                 scope.execute(params![id, "body_hash"])?;
             }
             // Only the affected pairs need names, stable identities and body
-            // hashes. The project-wide scan above reads immutable sketches only.
+            // hashes. Bucket membership and scores came from targeted reads.
             let ids = near
                 .pairs
                 .iter()
@@ -79,21 +79,27 @@ pub(super) fn derive(db: &Connection, project: &str, local: Option<&Dependencies
                 near.pairs.len(),
                 0,
             );
-            if let Some((old, new)) = near.cap_bounds {
-                clock.record("relations.clone_cap_before", "upper_bound", old, 0);
-                clock.record("relations.clone_cap_after", "upper_bound", new, 0);
-            }
-            return Ok(true);
+            clock.record("relations.clone_cap_before", "distinct", previous_count, 0);
+            clock.record(
+                "relations.clone_cap_after",
+                "distinct",
+                near.candidate_count,
+                0,
+            );
+            return Ok((true, Some(near.candidate_count)));
         }
-        clock.record("relations.clone_scope", "full_fallback", sketches.len(), 0);
+    }
+    if local.is_some() {
+        clock.record("relations.clone_scope", "full_fallback", 0, 0);
     }
     let (candidates, sketches) = read_near_candidates(db, project)?;
     derive_exact_clones(db, project, None)?;
     let mut insert = near_insert(db)?;
-    for (left, right, score) in similarity::pairs(&sketches) {
+    let (candidate_count, pairs) = similarity::pairs(&sketches);
+    for (left, right, score) in pairs {
         insert_near_pair(&mut insert, &candidates[left], &candidates[right], score)?;
     }
-    Ok(false)
+    Ok((false, Some(candidate_count)))
 }
 
 fn affected_hashes(
@@ -106,7 +112,7 @@ fn affected_hashes(
         .values()
         .map(|old| old.body_hash.clone())
         .collect::<BTreeSet<_>>();
-    let mut stmt = db.prepare_cached("SELECT s.id,s.stable_id,s.body_hash FROM code_symbol s JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND s.id IN (SELECT value FROM json_each(?2))")?;
+    let mut stmt = db.prepare_cached("SELECT s.id,s.stable_id,s.body_hash FROM code_symbol s CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?1 AND s.id IN (SELECT value FROM json_each(?2))")?;
     let mut rows = stmt.query(params![project, serde_json::to_string(&delta.replaced)?])?;
     let mut count = 0;
     while let Some(row) = rows.next()? {
@@ -190,28 +196,13 @@ fn derive_exact_clones(
     Ok(rows.len())
 }
 
-fn read_near_sketches(db: &Connection, project: &str) -> Result<Vec<(i64, Sketch)>> {
-    let mut stmt = db.prepare_cached(
-        "SELECT s.id,s.similarity_sketch FROM code_symbol s JOIN code_file f ON f.id=s.file
-         WHERE f.project=? AND s.similarity_sketch IS NOT NULL",
-    )?;
-    let mut rows = stmt.query([project])?;
-    let mut sketches = Vec::new();
-    while let Some(row) = rows.next()? {
-        if let Some(sketch) = Sketch::decode(row.get_ref(1)?.as_blob()?) {
-            sketches.push((row.get(0)?, sketch));
-        }
-    }
-    Ok(sketches)
-}
-
 fn read_affected_candidates(
     db: &Connection,
     project: &str,
     ids: &BTreeSet<i64>,
 ) -> Result<HashMap<i64, Candidate>> {
     let mut stmt = db.prepare_cached(
-        "SELECT s.id,s.name,s.stable_id,s.body_hash FROM code_symbol s JOIN code_file f ON f.id=s.file
+        "SELECT s.id,s.name,s.stable_id,s.body_hash FROM code_symbol s CROSS JOIN code_file f ON f.id=s.file
          WHERE f.project=?1 AND s.id IN (SELECT value FROM json_each(?2))",
     )?;
     let mut rows = stmt.query(params![project, serde_json::to_string(ids)?])?;
@@ -316,12 +307,15 @@ mod tests {
             .query_map([id], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(stmt);
+        let lsh_candidates = similarity::index::count_project(db, "test")?;
+        similarity::index::ensure_indexes(db)?;
         db.execute("DELETE FROM code_symbol WHERE id=?", [id])?;
         add(db, id, 1, hash, sketch)?;
         Ok(Dependencies {
             replaced: vec![id],
             relations: incoming,
             clones_changed: true,
+            lsh_candidates: Some(lsh_candidates),
             clone_before: HashMap::from([(id, before)]),
             ..Default::default()
         })
@@ -331,7 +325,7 @@ mod tests {
         let paths = PathDeps::default();
         let resolver = Resolver::load(db, "test", &paths)?;
         let jvm = crate::lang::jvm::index::Index::load(db, "test")?;
-        crate::relations::link(db, "test", &resolver, &jvm, Some(delta), true)
+        crate::relations::link(db, "test", &resolver, &jvm, Some(delta), true).map(|_| ())
     }
 
     type Edge = (i64, String, String, Option<i64>, u64);

@@ -425,6 +425,7 @@ impl<'a> CodeIndex<'a> {
         };
         let trusted_relation_inputs =
             !incremental || certificate.as_ref().is_some_and(|proof| proof.trusted);
+        let mut lsh_candidates = certificate.as_ref().and_then(|proof| proof.lsh_candidates);
         let mut relation_inputs = if incremental {
             certificate.map(|proof| proof.inputs)
         } else {
@@ -584,7 +585,10 @@ impl<'a> CodeIndex<'a> {
         }
         timer.lap("refresh.files", total);
         if let Some(delta) = changes.as_mut() {
-            delta.trust_derived(trusted_relation_inputs && strict_local_relink);
+            delta.trust_derived(
+                trusted_relation_inputs && strict_local_relink,
+                lsh_candidates,
+            );
         }
         let local = changes.is_some();
         let changed = report.updated > 0 || report.removed > 0;
@@ -599,7 +603,8 @@ impl<'a> CodeIndex<'a> {
             for (manifest, src) in &manifests {
                 paths.collect(manifest, src);
             }
-            report.relinked_calls = graph::link_scope(&tx, self.project, &paths, changes)?;
+            (report.relinked_calls, lsh_candidates) =
+                graph::link_scope(&tx, self.project, &paths, changes)?;
         }
         if changed {
             // A full link over trusted raw rows establishes fresh evidence.
@@ -619,6 +624,7 @@ impl<'a> CodeIndex<'a> {
                     inputs,
                     &manifests,
                     trusted_relation_inputs,
+                    lsh_candidates,
                 )?;
             } else {
                 revision_reuse::revoke(&tx, self.project)?;
@@ -1076,6 +1082,83 @@ mod incremental_certificate_tests {
         assert!(!revision_reuse::can_reuse(
             &db, &repo, &expected, &selected
         )?);
+        Ok(())
+    }
+
+    #[test]
+    fn lsh_index_and_candidate_proof_survive_reopen_and_rollback() -> Result<()> {
+        let original =
+            "def convert(value):\n    result = normalize(value)\n    return finalize(result)\n";
+        let updated =
+            "def convert(value):\n    result = transform(value + 1)\n    return finalize(result)\n";
+        let other =
+            "def other(value):\n    result = normalize(value)\n    return finalize(result)\n";
+        let dir = project(&[("source.py", original), ("other.py", other)])?;
+        let root = dir.path().canonicalize()?;
+        let project = root.to_str().unwrap();
+        let repo = GitRepo::open(project)?;
+        let repository = crate::git::repository_key(&root)?;
+        let store = tempfile::tempdir()?;
+        let path = store.path().join("index.sqlite3");
+
+        let check_count = |db: &Connection| -> Result<usize> {
+            let proof = revision_reuse::index_certificate(db, project, &repository)?
+                .expect("trusted index proof");
+            assert!(proof.trusted);
+            let count = similarity::index::count_project(db, project)?;
+            assert_eq!(proof.lsh_candidates, Some(count));
+            let indexes: i64 = db.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='index' AND name GLOB 'code_lsh_v1_band_*'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(indexes, 16);
+            Ok(count)
+        };
+        {
+            let db = Connection::open(&path)?;
+            CodeIndex::new(&db, project).refresh()?;
+            assert_eq!(check_count(&db)?, 1);
+            assert_certified_snapshot(&db, &repo)?;
+        }
+
+        let db = Connection::open(&path)?;
+        assert_eq!(check_count(&db)?, 1);
+        let index = CodeIndex::new(&db, project);
+        fs::write(root.join("source.py"), updated)?;
+        let tree = TrackedTree::read(project)?;
+        assert!(
+            index
+                .refresh_tree(&tree, |done, total| {
+                    ensure!(done != total, "cancelled");
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert_eq!(check_count(&db)?, 1);
+        assert_certified_snapshot(&db, &repo)?;
+        commit(&root)?;
+        assert_eq!(index.refresh()?.parsed, 1);
+        let updated_count = check_count(&db)?;
+        assert_certified_snapshot(&db, &repo)?;
+
+        // A missing or altered count must not justify a local candidate proof.
+        // Leave the source proof intact and exercise the full clone fallback.
+        db.execute(
+            "UPDATE code_relation_certificate SET fragments=CAST(json_set(CAST(fragments AS TEXT),'$.lsh_candidates',99999) AS BLOB) WHERE project=?",
+            [project],
+        )?;
+        let proof = revision_reuse::index_certificate(&db, project, &repository)?
+            .expect("source proof still valid");
+        assert!(proof.trusted);
+        assert!(proof.lsh_candidates.is_none());
+
+        fs::write(root.join("source.py"), original)?;
+        commit(&root)?;
+        assert_eq!(index.refresh()?.parsed, 1);
+        assert_eq!(check_count(&db)?, 1);
+        assert_ne!(updated_count, 1);
+        assert_certified_snapshot(&db, &repo)?;
         Ok(())
     }
 

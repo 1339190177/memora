@@ -605,7 +605,7 @@ impl RevisionGraph {
             }
             tx.execute_batch("SAVEPOINT certify_existing_links")?;
             raw_audit::watch_changes(&tx)?;
-            graph::link(&tx, project, &paths)?;
+            let candidates = graph::link(&tx, project, &paths)?;
             let changed = raw_audit::has_changes(&tx)?;
             let after = raw_audit::hierarchy_digest(&tx, project)?;
             tx.execute_batch("ROLLBACK TO certify_existing_links; RELEASE certify_existing_links")?;
@@ -617,7 +617,7 @@ impl RevisionGraph {
                 return Ok(None);
             }
             let links = ResolvedLinks::read(&tx, project, &self.symbols)?;
-            crate::revision_reuse::certify_revision(&tx, &proof, true)?;
+            crate::revision_reuse::certify_revision(&tx, &proof, true, Some(candidates))?;
             tx.commit()?;
             timer.lap(
                 "revision.links.certify_existing_write",
@@ -668,7 +668,7 @@ impl RevisionGraph {
                 self.symbols.len(),
                 0,
             );
-            crate::revision_reuse::certify_revision(&tx, &proof, trusted)?;
+            crate::revision_reuse::certify_revision(&tx, &proof, trusted, None)?;
             tx.commit()?;
             clock.lap("revision.links.certify_write", 1);
             Ok(true)
