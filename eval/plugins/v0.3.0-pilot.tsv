@@ -1,0 +1,21 @@
+case-arm	wall_s	duration_ms	input	cache_read	output	calls	skill_read	mcp_responses	mcp_errors	reads_before_mcp	mcp_nonempty	first_mcp_nonempty	reference_reads	reference_errors	references	status
+waiters-base	36.08	19639	16156	36224	1739	4	0	0	0	4	0	0	0	0	-	ok
+waiters-post	48.15	32052	37622	41216	2279	7	1	1	0	1	1	1	1	0	evidence-verification.md	ok
+saved-base	47.35	31287	21716	87168	2512	10	0	0	0	9	0	0	0	0	-	ok
+saved-post	60.38	41211	23124	164992	3451	15	1	1	0	1	1	1	1	0	evidence-verification.md	ok
+bounds-base																timeout 260s
+bounds-post	210.91	194940	172809	1960192	14604	84	1	40	0	3	30	1	3	0	revision-analysis.md,evidence-verification.md,tool-contracts.md	ok
+router-base	73.21	56134	64874	297088	4083	27	0	0	0	26	0	0	0	0	-	ok
+router-post	73.0	56231	38577	386688	3978	26	1	1	0	1	1	1	0	0	-	ok
+change-base	92.08	72711	104604	463872	5564	41	0	0	0	41	0	0	0	0	-	ok
+change-post	98.04	81113	47124	485376	6408	45	1	3	0	1	3	1	1	0	change-impact.md	ok
+callbacks-base	80.88	62638	36261	563840	4825	47	0	2	2	39	2	1	0	0	-	ok
+callbacks-post	60.66	41880	35842	238336	3485	30	1	1	0	0	1	1	1	0	code-navigation.md	ok
+clear-base	80.08	64419	36696	368128	4804	37	0	0	0	36	0	0	0	0	-	ok
+clear-post	60.64	45099	31406	189440	3905	25	0	1	1	2	1	1	0	0	-	ok
+fallback-base	52.78	34482	22822	194560	2615	22	0	0	0	22	0	0	0	0	-	ok
+fallback-post	44.53	29447	39080	105472	2231	17	1	0	0	15	0	0	1	0	evidence-verification.md	ok
+lookup-base	25.0	4884	10073	19072	126	1	0	0	0	1	0	0	0	0	-	ok
+lookup-post	27.14	5202	20390	9216	131	1	0	0	0	1	0	0	0	0	-	ok
+skip-base	18.92	4647	9910	4608	176	0	0	0	0	0	0	0	0	0	-	ok
+skip-post	22.89	5919	10131	4608	234	0	0	0	0	0	0	0	0	0	-	ok

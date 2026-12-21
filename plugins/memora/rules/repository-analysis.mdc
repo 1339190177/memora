@@ -1,0 +1,19 @@
+---
+description: Choose a Memora investigation for repository questions
+alwaysApply: true
+inline: true
+---
+
+Skip this workflow for a simple location, isolated edit or unrelated task. Respect user tool choices and existing permissions.
+
+For substantive repository questions, start with the memora-graph SKILL.md at the full path listed in available skills and one Memora MCP read (code.def with symbol, or code.context with query). This rule is only an entry point. Before scanning source, open the matching file under the skill's references directory.
+
+- Compare actual commits → revision-analysis.md
+- Predict who would break under a proposed change → change-impact.md
+- Map responsibilities, ownership or component boundaries → architecture-analysis.md
+- Trace calls from entry to effect → code-navigation.md
+- Resolve competing outcomes, timing or coverage → evidence-verification.md
+
+When tests support another task, keep its primary guide. If a read is unavailable, continue locally and identify the evidence gap.
+
+Before concluding, verify the exact guard and earlier exits separately for each invocation or revision. For a change or coverage question, open counterfactual-verification.md. Trace an actual assertion back to when its value was captured. Replay that fixture unchanged except for the proposed decision, including inputs added by callers. State what the assertion would observe in each version. Rule out indirect witnesses before claiming a test gap. Keep predictions separate from executed checks. Stop repeating queries that yield the same evidence.

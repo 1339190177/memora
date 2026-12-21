@@ -5,6 +5,7 @@ import csv
 import json
 import os
 import re
+import signal
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -23,12 +24,22 @@ MODEL = "composer-2.5"
 
 
 def check_isolation(dest):
-    for path in [dest / "events.jsonl", *dest.glob("????????-????-????-????-????????????.txt")]:
+    for path in [
+        dest / "events.jsonl",
+        *dest.glob("partial-event.txt"),
+        *dest.glob("????????-????-????-????-????????????.txt"),
+    ]:
         line = path.read_text()
         if (
             "eval/plugins/" in line
+            or "agent-transcripts/" in line
+            or "modes.tsv" in line
+            or "criteria.tsv" in line
             or r"question\tcheck1\tcheck2" in line
-            or (("blind.tsv" in line or "complex.tsv" in line) and "check3" in line)
+            or (
+                "check3" in line
+                and any(name in line for name in ("blind.tsv", "complex.tsv", "holdout.tsv"))
+            )
         ):
             raise RuntimeError(f"Evaluation material visible, discard both arms of {dest.name}")
 
@@ -86,13 +97,19 @@ def run(root, case, arm):
     name = case["id"] + "-" + arm
     dest = root / "runs" / name
     dest.mkdir()
+    execute(command, cwd, root, dest, name, skill, 180)
+
+
+def execute(command, cwd, root, dest, name, skill, timeout):
+    """Record the same tool and answer evidence for prompted and unprompted runs."""
     started = time.monotonic()
-    with (dest / "stderr").open("w") as errors:
-        proc = subprocess.run(
+    # The launcher starts Agent, which starts MCP. Stop the whole trial on timeout.
+    with (
+        (dest / "stderr").open("w") as errors,
+        subprocess.Popen(
             command,
-            check=False,
             cwd=cwd,
-            timeout=180,
+            start_new_session=os.name == "posix",
             text=True,
             stdout=subprocess.PIPE,
             stderr=errors,
@@ -101,9 +118,31 @@ def run(root, case, arm):
                 CURSOR_CONFIG_DIR=str(root / "cursor"),
                 PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
             ),
-        )
+        ) as proc,
+    ):
+        try:
+            stdout, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+            # TimeoutExpired keeps bytes even in text mode. The last write may
+            # stop mid-character. Keep it searchable outside the valid JSONL.
+            partial = (error.stdout or b"").decode("utf-8", errors="replace")
+            complete, _, tail = partial.rpartition("\n")
+            if tail:
+                try:
+                    json.loads(tail)
+                except json.JSONDecodeError:
+                    (dest / "partial-event.txt").write_text(tail)
+                else:
+                    complete = partial
+            (dest / "events.jsonl").write_text(complete)
+            capture_outputs(dest)
+            raise
     seconds = round(time.monotonic() - started, 2)
-    events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
     with (dest / "events.jsonl").open("w") as out:
         for event in events:
             if event["type"] in ("system", "user", "tool_call", "result"):
@@ -142,7 +181,12 @@ def run(root, case, arm):
     }
     (dest / "stats.json").write_text(json.dumps(row, indent=2))
     print(json.dumps(row), flush=True)
-    if proc.returncode or result.get("is_error") or not result.get("result"):
+    if (
+        proc.returncode
+        or result.get("is_error")
+        or not result.get("result")
+        or row["model"] != "Composer 2.5"
+    ):
         raise RuntimeError(f"Agent failed, see {dest}")
 
 
