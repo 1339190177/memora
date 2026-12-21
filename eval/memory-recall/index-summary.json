@@ -1,0 +1,18 @@
+[
+  {
+    "dataset": "locomo",
+    "groups": 10,
+    "base_median_ms": 7548.5,
+    "candidate_median_ms": 7642.5,
+    "base_total_ms": 69444.5,
+    "candidate_total_ms": 70102
+  },
+  {
+    "dataset": "longmemeval-s",
+    "groups": 100,
+    "base_median_ms": 674.0,
+    "candidate_median_ms": 11552.0,
+    "base_total_ms": 67875,
+    "candidate_total_ms": 1156303
+  }
+]

@@ -4,6 +4,7 @@ import collections
 import csv
 import json
 import math
+import re
 import statistics
 from pathlib import Path
 from qa import load_rows, normalize
@@ -11,6 +12,16 @@ from qa import load_rows, normalize
 
 def recall(row, key, gold):
     returned = {source for group in row[key] for source in group}
+    return len(gold & returned) / len(gold)
+
+
+def reader_recall(row, gold):
+    # Recall over parent markers actually present in the original reader's
+    # 24,000-character input. This is not passage-level gold coverage.
+    markers = list(re.finditer(r"(?m)^\[#\d+\] ", row['recall_text']))
+    assert len(markers) == len(row['recall']), (row['id'], len(markers), row['returned'])
+    returned = {source for marker, group in zip(markers, row['recall'])
+                if marker.end() < 24000 for source in group}
     return len(gold & returned) / len(gold)
 
 
@@ -60,7 +71,7 @@ def main():
         for arm,sources in arms.items():
             retrieval,answer,judge=(sources[name][key] for name in ('retrieval','answers','judgments'))
             assert judge['grade'] in ('YES','NO')
-            values = {'mode':retrieval['mode'],'candidate_recall10':recall(retrieval,'candidates10',set(q['gold'])),'final_recall':recall(retrieval,'recall',set(q['gold'])),
+            values = {'mode':retrieval['mode'],'candidate_recall10':recall(retrieval,'candidates10',set(q['gold'])),'final_recall':recall(retrieval,'recall',set(q['gold'])),'reader_parent_recall':reader_recall(retrieval,set(q['gold'])),
                       'returned':retrieval['returned'],'retrieval_ms':retrieval['recall_ms'],'context_bytes':len(retrieval['recall_text'].encode()),
                       'judge_pass':int(judge['grade']=='YES'),'em':int(normalize(answer['answer'])==normalize(q['answer'])),
                       'f1':f1(answer['answer'],q['answer']),'qa_prompt_tokens':(answer.get('usage') or {}).get('prompt_tokens',0),
@@ -78,7 +89,7 @@ def main():
             summary={'split':split,'dataset':dataset,'n':len(group)}
             for arm in ('base','candidate'):
                 get=lambda key:[r[f'{arm}_{key}'] for r in group]
-                summary[arm]={key:statistics.mean(get(key)) for key in ('candidate_recall10','final_recall','returned','context_bytes','judge_pass','em','f1','qa_prompt_tokens')}
+                summary[arm]={key:statistics.mean(get(key)) for key in ('candidate_recall10','final_recall','reader_parent_recall','returned','context_bytes','judge_pass','em','f1','qa_prompt_tokens')}
                 summary[arm].update(retrieval_p50=statistics.median(get('retrieval_ms')),retrieval_p95=percentile95(get('retrieval_ms')),
                                     empty=sum(x==0 for x in get('returned')),qa_p50=statistics.median(get('qa_seconds')),modes=dict(collections.Counter(get('mode'))))
             for key in ('final_recall','judge_pass'):

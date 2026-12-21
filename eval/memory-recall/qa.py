@@ -21,7 +21,7 @@ def normalize(text):
 
 def post(url, payload):
     request = urllib.request.Request(url.rstrip('/') + '/v1/chat/completions', json.dumps(payload).encode(), {'Content-Type': 'application/json'})
-    with urllib.request.urlopen(request, timeout=180) as response:
+    with urllib.request.urlopen(request, timeout=360) as response:
         return json.load(response)
 
 

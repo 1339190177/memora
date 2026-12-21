@@ -1,0 +1,38 @@
+[
+  {
+    "split": "regression",
+    "arm": "base",
+    "questions": 50,
+    "macro_full_turn_recall": 0.204,
+    "any_full_turn": 17,
+    "fully_visible_turns": 18,
+    "marked_turns": 96
+  },
+  {
+    "split": "regression",
+    "arm": "candidate",
+    "questions": 50,
+    "macro_full_turn_recall": 0.7903333333333333,
+    "any_full_turn": 45,
+    "fully_visible_turns": 75,
+    "marked_turns": 96
+  },
+  {
+    "split": "blind",
+    "arm": "base",
+    "questions": 50,
+    "macro_full_turn_recall": 0.15,
+    "any_full_turn": 12,
+    "fully_visible_turns": 14,
+    "marked_turns": 102
+  },
+  {
+    "split": "blind",
+    "arm": "candidate",
+    "questions": 50,
+    "macro_full_turn_recall": 0.731,
+    "any_full_turn": 44,
+    "fully_visible_turns": 74,
+    "marked_turns": 102
+  }
+]

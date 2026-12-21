@@ -25,3 +25,7 @@ The benchmark requests 10 parent records with a generous byte budget to measure 
 | Combined | `bf7ffbf892ad2c4c4f39b088f409d8f0a9513ecbcbc9b89009b7c038bb0ad393` |
 
 The LOCOMO blind questions share the same ten conversations as the original sample, with distinct question IDs. The LongMemEval blind questions use distinct questions and corpora. The blind set was frozen before changing retrieval, and its scores were held until the implementation was fixed.
+
+## Results
+
+See [RESULTS.md](RESULTS.md), [paired per-question scores](scores.tsv), [summary](summary.json), [cold index timings](index-scores.tsv) and [answer-bearing turn diagnostic](marked-turn-summary.json). `marked_turns.py` reproduces the diagnostic against the original LongMemEval annotations.
