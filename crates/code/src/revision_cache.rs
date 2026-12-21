@@ -17,6 +17,8 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+mod pages;
+
 pub(super) const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
 // Large resolved graphs contain many repeated symbol IDs and relation targets.
 // They can fit easily within the compressed-entry budget despite expanding to
@@ -24,7 +26,7 @@ pub(super) const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ENTRIES: i64 = 16;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct TreeFacts {
     files: BTreeMap<String, String>,
     symbols: Vec<RevSymbol>,
@@ -65,15 +67,12 @@ struct PackedCall(u32, usize, u32, u32, u32);
 struct RelationBudget(usize);
 
 impl RelationBudget {
-    fn new(count: usize) -> Result<Self> {
-        MAX_EXPANDED_BYTES
-            .checked_sub(
-                count
-                    .checked_mul(std::mem::size_of::<RevRelation>())
-                    .context("committed graph relation limit")?,
-            )
-            .map(Self)
-            .context("committed graph relation limit")
+    fn rows(&mut self, count: usize) -> Result<()> {
+        self.debit(
+            count
+                .checked_mul(std::mem::size_of::<RevRelation>())
+                .context("committed graph relation limit")?,
+        )
     }
 
     fn debit(&mut self, bytes: usize) -> Result<()> {
@@ -87,10 +86,26 @@ impl RelationBudget {
 
 impl<'a> PackedFacts<'a> {
     fn pack(facts: &'a TreeFacts) -> Result<Self> {
-        let mut budget = RelationBudget::new(facts.relations.len() + facts.unresolved_calls.len())?;
+        Self::pack_parts(
+            facts,
+            &facts.symbols,
+            &facts.relations,
+            &facts.unresolved_calls,
+            &mut RelationBudget(MAX_EXPANDED_BYTES),
+        )
+    }
+
+    fn pack_parts(
+        facts: &'a TreeFacts,
+        symbols: &'a [RevSymbol],
+        relations: &'a [RevRelation],
+        calls: &'a [UnresolvedCall],
+        budget: &mut RelationBudget,
+    ) -> Result<Self> {
+        budget.rows(relations.len() + calls.len())?;
         // Reject an over-budget logical graph before allocating the packed
         // edge vector and string table. Unpack enforces the identical bounds.
-        for relation in &facts.relations {
+        for relation in relations {
             for value in [
                 &relation.from_id,
                 &relation.to_id,
@@ -102,7 +117,7 @@ impl<'a> PackedFacts<'a> {
                 budget.debit(value.len())?;
             }
         }
-        for call in &facts.unresolved_calls {
+        for call in calls {
             for value in [&call.from_id, &call.name, &call.receiver, &call.resolution] {
                 budget.debit(value.len())?;
             }
@@ -116,8 +131,7 @@ impl<'a> PackedFacts<'a> {
                 next
             }))
         };
-        let relations = facts
-            .relations
+        let relations = relations
             .iter()
             .map(|relation| {
                 Ok(PackedRelation(
@@ -137,8 +151,7 @@ impl<'a> PackedFacts<'a> {
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
-        let unresolved_calls = facts
-            .unresolved_calls
+        let unresolved_calls = calls
             .iter()
             .map(|call| {
                 Ok(PackedCall(
@@ -152,7 +165,7 @@ impl<'a> PackedFacts<'a> {
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             files: Cow::Borrowed(&facts.files),
-            symbols: Cow::Borrowed(&facts.symbols),
+            symbols: Cow::Borrowed(symbols),
             relations,
             unresolved_calls,
             strings,
@@ -163,7 +176,11 @@ impl<'a> PackedFacts<'a> {
     }
 
     fn unpack(self) -> Result<TreeFacts> {
-        let mut budget = RelationBudget::new(self.relations.len() + self.unresolved_calls.len())?;
+        self.unpack_with_budget(&mut RelationBudget(MAX_EXPANDED_BYTES))
+    }
+
+    fn unpack_with_budget(self, budget: &mut RelationBudget) -> Result<TreeFacts> {
+        budget.rows(self.relations.len() + self.unresolved_calls.len())?;
         let mut string = |id: u32| -> Result<String> {
             let value = self
                 .strings
@@ -353,10 +370,9 @@ pub(crate) fn navigate<T>(
         return Ok(result);
     }
 
-    let graph = match bulk_key.and_then(|key| read(db, &key).ok().flatten()) {
-        Some(facts) => facts.graph(commit.clone(), tree),
-        None => build(db, repo, &commit, rules, depth)?,
-    };
+    // A navigation-first session should also warm subsequent exports.
+    // Pin to the resolved commit even if the original ref moves meanwhile.
+    let graph = load(db, repo, &commit, rules, depth)?;
     let result = query(&commit, &Navigation::Graph(&graph))?;
     if let Some(key) = &key {
         let _ = revision_navigation::store(db, key, &graph);
@@ -389,6 +405,7 @@ pub(crate) fn cache_key(
             &blob::version(),
             STABLE_ID_VERSION.as_bytes(),
             include_bytes!("revision_cache.rs"),
+            include_bytes!("revision_cache/pages.rs"),
             include_bytes!("revision.rs"),
             include_bytes!("revision/raw_audit.rs"),
             include_bytes!("revision/batched.rs"),
@@ -441,8 +458,7 @@ fn address(parts: &[&[u8]]) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
-    let mut timer = crate::IndexTimer::start();
+fn payload(db: &Connection, key: &[u8; 32]) -> Result<Option<Vec<u8>>> {
     let Some((payload, checksum)) = db
         .query_row(
             "SELECT payload, checksum FROM code_revision_graph WHERE key=? AND length(payload)<=?",
@@ -453,9 +469,23 @@ fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
     else {
         return Ok(None);
     };
-    timer.record("revision.cache.read", "compressed", 1, payload.len());
+
     if address(&[key, &payload]) != checksum {
         return Ok(None);
+    }
+    Ok(Some(payload))
+}
+
+fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
+    let mut timer = crate::IndexTimer::start();
+    let Some(payload) = payload(db, key)? else {
+        return Ok(None);
+    };
+    timer.record("revision.cache.read", "compressed", 1, payload.len());
+    if let Some(header) = payload.strip_prefix(pages::MAGIC) {
+        let facts = pages::read(db, key, header)?;
+        timer.lap("revision.cache.pages", facts.relations.len());
+        return Ok(Some(facts));
     }
     decode_facts(&payload, Some(&mut timer))
 }
@@ -536,33 +566,106 @@ pub(super) fn decode_source(payload: &[u8]) -> Result<Option<RevisionGraph>> {
 
 fn store(db: &Connection, key: &[u8; 32], facts: &TreeFacts) -> Result<()> {
     let mut timer = crate::IndexTimer::start();
-    let Some(payload) = encode_facts(facts, Some(&mut timer))? else {
-        return Ok(());
+    let (payload, pages) = if facts.relations.len() + facts.unresolved_calls.len() > 100_000
+        || facts.symbols.len() > 32_768
+    {
+        pages::encode(facts)?
+    } else {
+        let Some(bytes) = encode_facts(facts, Some(&mut timer))? else {
+            return Ok(());
+        };
+        (bytes, Vec::new())
     };
-    let checksum = address(&[key, &payload]);
+    let size = payload.len() + pages.iter().map(Vec::len).sum::<usize>();
+    store_entry(db, key, &payload, &pages)?;
+    timer.record(
+        "revision.cache.write",
+        if pages.is_empty() { "packed" } else { "paged" },
+        facts.relations.len(),
+        size,
+    );
+    Ok(())
+}
+
+fn store_entry(db: &Connection, key: &[u8; 32], payload: &[u8], pages: &[Vec<u8>]) -> Result<()> {
+    let checksum = address(&[key, payload]);
     let transaction = db.unchecked_transaction()?;
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS code_revision_graph(
             key BLOB NOT NULL UNIQUE, checksum BLOB NOT NULL, payload BLOB NOT NULL
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS code_revision_graph_page(
+            key BLOB NOT NULL,part INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(key,part)
+        ) WITHOUT ROWID;",
     )?;
+    transaction.execute("DELETE FROM code_revision_graph_page WHERE key=?", [key])?;
+    for (i, page) in pages.iter().enumerate() {
+        transaction
+            .prepare_cached("INSERT INTO code_revision_graph_page VALUES(?,?,?)")?
+            .execute(params![key, i as i64, page])?;
+    }
     transaction.execute(
         "INSERT OR REPLACE INTO code_revision_graph(key,checksum,payload) VALUES(?,?,?)",
         params![key, checksum, payload],
     )?;
+    // Keep the same total payload budget, including the new child rows.
     transaction.execute(
         "DELETE FROM code_revision_graph WHERE rowid IN (
-            SELECT rowid FROM code_revision_graph ORDER BY rowid DESC LIMIT -1 OFFSET ?
+            SELECT id FROM (SELECT g.rowid AS id, row_number() OVER w AS pos,
+                sum(length(g.payload)+coalesce(p.bytes,0)) OVER w AS used
+                FROM code_revision_graph g LEFT JOIN (
+                    SELECT key,sum(length(payload)) AS bytes FROM code_revision_graph_page GROUP BY key
+                ) p USING(key) WINDOW w AS (ORDER BY g.rowid DESC))
+            WHERE pos>? OR used>?
         )",
-        [MAX_ENTRIES],
+        params![MAX_ENTRIES, MAX_ENTRIES * MAX_STORED_BYTES as i64],
     )?;
+    transaction.execute("DELETE FROM code_revision_graph_page WHERE key NOT IN (SELECT key FROM code_revision_graph)",[])?;
     transaction.commit()?;
-    timer.record(
-        "revision.cache.write",
-        "packed",
-        facts.relations.len(),
-        payload.len(),
-    );
+    Ok(())
+}
+
+// A diff side is independent of graph policy files. Namespace it separately
+// even when it shares a tree with a filtered export.
+pub(crate) fn diff_key(repo: &GitRepo, commit: &str) -> Result<[u8; 32]> {
+    let tree = repo.tree_id(commit)?;
+    let key = cache_key(
+        repo,
+        &tree,
+        &RevisionPathRules::default(),
+        RevisionDepth::Resolved,
+    )?;
+    Ok(address(&[b"diff-side-v1", &key, include_bytes!("diff.rs")]))
+}
+
+pub(crate) fn read_diff(db: &Connection, key: &[u8; 32]) -> Result<Option<crate::diff::DiffFacts>> {
+    let Some(bytes) = payload(db, key)? else {
+        return Ok(None);
+    };
+    let Some(len) = zstd::zstd_safe::get_frame_content_size(&bytes)
+        .ok()
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    if len > MAX_EXPANDED_BYTES as u64 {
+        return Ok(None);
+    }
+    let json = zstd::bulk::decompress(&bytes, len as usize)?;
+    Ok(Some(serde_json::from_slice(&json)?))
+}
+
+pub(crate) fn store_diff(
+    db: &Connection,
+    key: &[u8; 32],
+    side: &crate::diff::DiffFacts,
+) -> Result<()> {
+    let mut json = BoundedJson::<MAX_EXPANDED_BYTES>(Vec::new());
+    serde_json::to_writer(&mut json, side)?;
+    let bytes = zstd::bulk::compress(&json.0, 1)?;
+    if bytes.len() <= MAX_STORED_BYTES {
+        store_entry(db, key, &bytes, &[])?;
+    }
     Ok(())
 }
 
@@ -662,6 +765,48 @@ mod tests {
     }
 
     #[test]
+    fn paged_graph_is_atomic_checked_and_evicted_with_its_parent() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let key = [41; 32];
+        let mut original = facts();
+        original.relations = original
+            .relations
+            .iter()
+            .cycle()
+            .take(17000)
+            .cloned()
+            .collect();
+        let (header, parts) = pages::encode(&original)?;
+        assert!(parts.len() >= 5);
+        store_entry(&db, &key, &header, &parts)?;
+        let loaded = read(&db, &key)?.unwrap();
+        assert_eq!(serde_json::to_vec(&original)?, serde_json::to_vec(&loaded)?);
+        assert_eq!(
+            loaded.relations[16384].confidence.to_bits(),
+            original.relations[16384].confidence.to_bits()
+        );
+        db.execute_batch("CREATE TRIGGER fail_page BEFORE INSERT ON code_revision_graph_page WHEN NEW.part=2 BEGIN SELECT RAISE(ABORT,'test'); END;")?;
+        assert!(store_entry(&db, &key, &header, &parts).is_err());
+        assert!(read(&db, &key)?.is_some());
+        db.execute_batch("DROP TRIGGER fail_page; UPDATE code_revision_graph_page SET payload=zeroblob(12) WHERE part=2;")?;
+        assert!(read(&db, &key).is_err());
+        store_entry(&db, &key, &header, &parts)?;
+        db.execute("DELETE FROM code_revision_graph_page WHERE part=3", [])?;
+        assert!(read(&db, &key).is_err());
+        for i in 0..MAX_ENTRIES {
+            store(&db, &[i as u8; 32], &facts())?;
+        }
+        assert!(read(&db, &key)?.is_none());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM code_revision_graph_page", [], |row| {
+                row.get::<_, i64>(0)
+            })?,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
     fn malformed_packed_records_and_legacy_payloads_are_rejected() -> Result<()> {
         let original = facts();
         let mut bad_string = PackedFacts::pack(&original)?;
@@ -686,7 +831,7 @@ mod tests {
 
     #[test]
     fn repeated_string_references_are_bounded() {
-        assert!(RelationBudget::new(usize::MAX).is_err());
+        assert!(RelationBudget(MAX_EXPANDED_BYTES).rows(usize::MAX).is_err());
         let mut budget = RelationBudget(6);
         budget.debit(3).unwrap();
         budget.debit(3).unwrap();

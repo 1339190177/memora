@@ -958,7 +958,6 @@ impl<'a> CodeIndex<'a> {
     }
 
     pub fn commit_change(&self, rev: &str) -> Result<(CommitInfo, ChangeSet)> {
-        revcache::ensure(self.db)?;
         let repo = GitRepo::open(self.project)?;
         let info = repo.commit(rev)?;
         let parent = info
@@ -975,7 +974,6 @@ impl<'a> CodeIndex<'a> {
     }
 
     pub fn diff_change(&self, base: &str, head: &str) -> Result<ChangeSet> {
-        revcache::ensure(self.db)?;
         let repo = GitRepo::open(self.project)?;
         diff::diff_refs(Some(self.db), &repo, base, head)
     }
