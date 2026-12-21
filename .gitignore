@@ -37,3 +37,15 @@ __pycache__/
 /npm/vendor/
 !/npm/package.json
 /npm/LICENSE
+
+# TypeScript context SDK
+!/sdk/package.json
+!/sdk/package-lock.json
+!/sdk/tsconfig.json
+!/sdk/*/package.json
+/sdk/node_modules/
+/sdk/*/dist/
+/sdk/context/vendor/
+/sdk/*/LICENSE
+/sdk/*.tgz
+/sdk/dist/
