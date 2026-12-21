@@ -44,6 +44,17 @@ impl Plan {
         let first = self.items.len();
         self.focus(query, false);
         let lower = query.to_ascii_lowercase();
+        let mut numbers = lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+            .collect::<HashSet<_>>();
+        if lower.contains('零')
+            || lower
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == "zero")
+        {
+            numbers.insert("0");
+        }
         let mut suites = vec![];
         let mut bytes = 1024 * 1024usize;
         for (file, f) in self.files.iter().enumerate().take(24) {
@@ -79,7 +90,15 @@ impl Plan {
                 if named == 0 && inputs == 0 && !exact {
                     continue;
                 }
-                let score = named * 2 + inputs * 3 + usize::from(exact) * 5;
+                // A number alone is too generic. Use it only to distinguish
+                // already relevant examples with the same operation.
+                let number = !numbers.is_empty()
+                    && body.iter().any(|line| {
+                        line.split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .any(|part| numbers.contains(part))
+                    });
+                let score =
+                    usize::from(number) * 4 + named * 2 + inputs * 3 + usize::from(exact) * 5;
                 suites.push((std::cmp::Reverse(score), file, i, stop));
             }
         }
@@ -88,13 +107,10 @@ impl Plan {
         }
         // Broad properties can match dozens of unrelated files. Give the
         // original high-ranked files priority over such secondary matches.
-        // Keep production evidence competitive: the previous cut pushed paired
-        // implementation lines below the rank floor after whole test bodies
-        // were boosted, even when the page still had unused budget.
+        // Apply the same cap on both sides. Unbounded production hints
+        // otherwise exhaust the file limit before the first test is selected.
         for e in &mut self.items[first..] {
-            if supplement::test_file(&self.files[e.file].path) {
-                e.score = e.score.min(155.) - if e.file < 4 { 45. } else { 85. };
-            }
+            e.score = e.score.min(155.) - if e.file < 4 { 45. } else { 85. };
         }
         suites.sort_unstable();
         let paired = suites
@@ -142,9 +158,11 @@ impl Plan {
             .iter()
             .map(|&file| self.files[file].path.clone())
             .collect::<Vec<_>>();
-        for (i, e) in self.items.iter_mut().enumerate() {
+        for e in &mut self.items[..first] {
             let path = &self.files[e.file].path;
-            if supplement::test_file(path) {
+            if supplement::test_file(path)
+                || !suite_paths.iter().any(|test| related_source(test, path))
+            {
                 continue;
             }
             let lines = &self.files[e.file].lines;
@@ -154,9 +172,8 @@ impl Plan {
                         .any(|word| word.len() >= 4 && terms.contains(&word.to_ascii_lowercase()))
                 })
             });
-            let paired = suite_paths.iter().any(|test| related_source(test, path));
-            if matched || paired || e.score >= 90. && e.origin != Origin::Companion {
-                e.score = e.score.max(if i < first { 136. } else { 128. });
+            if matched {
+                e.score = e.score.max(115.);
             }
         }
     }

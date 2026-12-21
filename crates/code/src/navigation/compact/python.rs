@@ -315,6 +315,36 @@ fn defaults(source: &str) -> Vec<(String, usize, usize)> {
     pairs
 }
 
+// An explicit override in the same test is stronger evidence than a
+// neighboring assertion of the unmodified default. Only rank simple
+// assignments whose value is repeated verbatim in the comparison.
+fn asserts_override(body: &[String], field: &str) -> bool {
+    let Some((check, setup)) = body.split_last() else {
+        return false;
+    };
+    let Some((left, value)) = check
+        .trim()
+        .strip_prefix("assert ")
+        .and_then(|s| s.split_once("=="))
+    else {
+        return false;
+    };
+    let attribute = |s: &str| {
+        s.trim()
+            .rsplit_once('.')
+            .is_some_and(|(_, name)| name == field)
+    };
+    attribute(left)
+        && !value.trim().is_empty()
+        && setup
+            .iter()
+            .rev()
+            .filter(|s| !s.trim_start().starts_with('#'))
+            .filter_map(|s| s.split_once('='))
+            .find(|(lhs, rhs)| attribute(lhs) && !rhs.starts_with('='))
+            .is_some_and(|(_, rhs)| rhs.trim() == value.trim())
+}
+
 impl Plan {
     fn python_defaults(&mut self, query: &str) {
         let mut assertions = Vec::new();
@@ -383,7 +413,14 @@ impl Plan {
                                 == Some(name.as_str())
                         })
                     })
-                    .max_by_key(|(_, _, test, _)| test.contains(&name));
+                    .max_by_key(|(f, n, test, start)| {
+                        let named = test.split('_').any(|part| part == name)
+                            || test.ends_with(&format!("_{name}"));
+                        (
+                            named,
+                            asserts_override(&self.files[*f].lines[*start..*n], &name),
+                        )
+                    });
                 if matching.is_none()
                     && !query
                         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -392,6 +429,7 @@ impl Plan {
                     continue;
                 }
                 if let Some(&(f, n, _, start)) = matching {
+                    let overridden = asserts_override(&self.files[f].lines[start..n], &name);
                     let seed = Seed {
                         file: f,
                         start: n,
@@ -399,10 +437,15 @@ impl Plan {
                         symbol: name.clone(),
                         role: Role::Test,
                         origin: Origin::Companion,
-                        score: 140.,
+                        score: if overridden { 170. } else { 140. },
                         confidence: 1.,
                     };
-                    self.offer(&seed, n.saturating_sub(4).max(start), n, seed.score);
+                    let begin = if overridden && n - start <= 12 {
+                        start
+                    } else {
+                        n.saturating_sub(4).max(start)
+                    };
+                    self.offer(&seed, begin, n, seed.score);
                 }
                 for (n, role) in [(decl, Role::Write), (read, Role::Read)] {
                     let seed = Seed {

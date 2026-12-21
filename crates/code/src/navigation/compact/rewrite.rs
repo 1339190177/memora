@@ -19,6 +19,8 @@ const PHRASES: &[(&str, &str)] = &[
     ("任务", "task future"),
     ("优先", "precedence"),
     ("会话", "session"),
+    ("位置参数", "args positional"),
+    ("关键字参数", "kwargs keyword"),
     ("依赖注入", "dependency injection di"),
     ("保存", "save"),
     ("信号量", "semaphore"),
@@ -327,6 +329,8 @@ const PHRASES: &[(&str, &str)] = &[
     ("默认", "default"),
 ];
 const ALIASES: &[(&str, &str)] = &[
+    ("positional", "args"),
+    ("keyword", "kwargs"),
     ("aborting", "abort"),
     ("appending", "append"),
     ("asynchronous", "async await nonblocking"),
