@@ -98,6 +98,29 @@ print(json.dumps([str(root), sys.argv[3:]]))
         for name in ("logs", "FETCH_HEAD"):
             self.assertFalse((target / ".git" / name).exists())
 
+    def test_timed_out_trace_still_invalidates_pair(self):
+        dest = self.root / "runs/trace-m"
+        dest.mkdir(parents=True)
+        script = """import sys, time
+print('{"type":"tool_call","path":"agent-transcripts/old"}')
+sys.stdout.write('{"type":')
+sys.stdout.flush()
+time.sleep(30)
+"""
+        with self.assertRaises(subprocess.TimeoutExpired):
+            execute(
+                [sys.executable, "-u", "-c", script],
+                self.repo,
+                self.root,
+                dest,
+                "trace-m",
+                "memora-graph",
+                0.5,
+            )
+        self.assertEqual(json.loads((dest / "events.jsonl").read_text())["type"], "tool_call")
+        self.assertTrue((dest / "partial-event.txt").exists())
+        self.assertFalse(isolated_pair(self.root, "trace"))
+
     def test_timeout_and_success(self):
         sleeping = [sys.executable, "-c", "import time; time.sleep(30)"]
         with self.assertRaises(subprocess.TimeoutExpired):

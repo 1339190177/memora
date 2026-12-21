@@ -24,7 +24,11 @@ MODEL = "composer-2.5"
 
 
 def check_isolation(dest):
-    for path in [dest / "events.jsonl", *dest.glob("????????-????-????-????-????????????.txt")]:
+    for path in [
+        dest / "events.jsonl",
+        *dest.glob("partial-event.txt"),
+        *dest.glob("????????-????-????-????-????????????.txt"),
+    ]:
         line = path.read_text()
         if (
             "eval/plugins/" in line
@@ -118,11 +122,24 @@ def execute(command, cwd, root, dest, name, skill, timeout):
     ):
         try:
             stdout, _ = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
             if os.name == "posix":
                 os.killpg(proc.pid, signal.SIGKILL)
             else:
                 proc.kill()
+            # TimeoutExpired keeps bytes even in text mode. The last write may
+            # stop mid-character. Keep it searchable outside the valid JSONL.
+            partial = (error.stdout or b"").decode("utf-8", errors="replace")
+            complete, _, tail = partial.rpartition("\n")
+            if tail:
+                try:
+                    json.loads(tail)
+                except json.JSONDecodeError:
+                    (dest / "partial-event.txt").write_text(tail)
+                else:
+                    complete = partial
+            (dest / "events.jsonl").write_text(complete)
+            capture_outputs(dest)
             raise
     seconds = round(time.monotonic() - started, 2)
     events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
