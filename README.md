@@ -157,6 +157,7 @@ When the host starts a connection for a specific task, try `memora mcp --code --
 - With `--tool-embedding-port`, add `--tool-rrf` to compare reciprocal rank fusion against the default weighted blend. See [coverage and cost measurements](eval/toolsearch/completeness.md).
 - `--tool-feedback` reorders ambiguous single-page reads using recent call outcomes and consecutive repeated searches. Counters and the last query digest expire with the connection.
 - Choose `--tool-profile guided` for clients needing explicit field and retry instructions, or `lean` for shorter hints. Both plan up to three reads with `--tool-task`, compact schemas and omit null object fields in selected read results. The default `standard` keeps the original response shape. [Profile evaluation](eval/toolsearch/efficiency.md)
+- In `guided`, use `knowledge.query` with `memory:*` to browse approved memory sources or `memory:42` to find the node for memory 42. Pass the integer `memory_id` to `memory.explain` for contributors and the node `id` to `knowledge.inspect` for provenance.
 - `--tool-history PATH` enables feedback and saves aggregate successful read transitions in a dedicated SQLite file. Use separate paths to isolate projects and clients. No query, argument or result text is saved there.
 - Full `tool.search` results include English and Chinese task examples. Both full and compact modes use the examples to rank tools within the detected domain. The initial list stays the same.
 - Optional `--tool-embedding-port PORT` sends enabled read-only tool descriptions, examples and ambiguous search text (including task hints) to a trusted loopback Memora embedding server (Qwen3-Embedding-0.6B-Q8_0, 1024 dimensions). Exact lookups, browsing, clear action matches and first pages containing writes skip embeddings. Errors preserve lexical ranking. The server must already be running.
@@ -193,7 +194,7 @@ The server does not scan or approve records. The available operations include th
 | `checkpoint.record`, `checkpoint.correlate` | Record a proposed checkpoint or correlate commits; heuristic links stay proposed until review |
 | `checkpoint.for_commit`, `checkpoint.for_pr`, `checkpoint.for_symbol` | Open the same graph from a commit SHA, pull request number, or symbol |
 | `checkpoint.export` | Export a redacted evidence packet of confirmed checkpoints |
-| `graph.backfill`, `graph.traverse` | Rebuild and walk persisted cross-domain edges from a symbol, file, checkpoint, or other typed node |
+| `graph.backfill`, `graph.traverse` | Rebuild and walk persisted cross-domain edges from a symbol, file, checkpoint, or other typed node. `graph.traverse` stays inside the bound project unless `cross_repo` is set |
 
 ## CLI reference
 
@@ -204,10 +205,12 @@ memora discover
 memora scan
 memora inbox --limit 5
 memora web
+memora acp
 ```
 
 | Task | Command |
 | --- | --- |
+| Serve ACP to an IDE or coding agent | `memora acp` |
 | Include archived Codex sessions | `memora scan --archives` |
 | Poll for changes | `memora watch --seconds 60` |
 | Check imported sources | `memora sources` |
@@ -223,6 +226,7 @@ memora web
 | Show semantic history for a symbol | `memora code history retry_payment` |
 | Rebuild the cross-domain graph | `memora graph backfill` |
 | Walk two hops from a symbol | `memora graph traverse --stable-id <id> --depth 2` |
+| Walk into linked registered projects | `memora graph traverse --stable-id <id> --cross-repo` |
 | Find memories anchored to a file | `memora anchored --path src/retry.rs` |
 | Preview [domain candidates](crates/knowledge/README.md) from indexed Rust operations | `memora knowledge discover --scope crates/memory` |
 | Build Domain IR from project sources | `memora knowledge build` |
@@ -297,7 +301,7 @@ Memora does not download model weights. Configure trusted local `llama-server` i
 - [`memora-context`](crates/context) retrieves approved memories and packs them into a byte budget.
 - [`memora-handoff`](crates/handoff) stores structured session handoffs, native work checkpoints, and portable envelopes through Git refs.
 - [`memora-session`](crates/session) converts Claude Code, Codex, Cursor, Pi, Omnigent and Orca transcripts into `memora.session/v1`. See [session JSONL](docs/session-jsonl.md).
-- [`memora-harness`](crates/harness) owns ACP transport, agent discovery, chat sessions, and dock state. `memora-runtime` enables it with the `workbench` feature.
+- [`memora-harness`](crates/harness) owns ACP transport, agent discovery, chat sessions, and dock state. `memora-runtime` enables it with the `workbench` or `acp` feature. `memora acp` serves project memory and code-graph context over stdio ACP.
 - [`memora-runtime`](crates/runtime) owns `MemoraService` and workbench orchestration.
 - [`src/lib.rs`](src/lib.rs) keeps the `Center` facade. CLI, MCP, the web adapter and the desktop app call `MemoraService`.
 - [`desktop/`](desktop) is a separate workspace. The native UI dispatches workbench commands in-process through [`desktop/src/studio/client.rs`](desktop/src/studio/client.rs). Opening the current session in a browser still starts the loopback HTTP adapter on the same runtime handle.

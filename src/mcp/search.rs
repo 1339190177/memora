@@ -218,7 +218,7 @@ fn aliases(name: &str) -> &'static str {
         "checkpoint.for_pr" => "pull request 拉取请求 合并请求 关联",
         "checkpoint.for_symbol" => "symbol stable_id 符号 关联",
         "graph.backfill" => "rebuild project sync refill 重建 投影 回填",
-        "graph.traverse" => "walk hop neighbors 遍历 多跳 邻居",
+        "graph.traverse" => "walk hop neighbors cross repo 遍历 多跳 邻居 跨项目",
         "graph.anchored" => "locus reverse lookup 位点 锚定 反向",
         "patterns.distill" => "pattern recurring checkpoint 提炼 模式 重复 检查点",
         "patterns.list" => "candidate pending distilled 候选 待审 模式",
@@ -794,7 +794,14 @@ impl Index {
         let task = before_exclusions(&lower);
         let intent = Intent::parse(task, &self.phrases);
         let fallback = self.preload(query);
-        if intent.unsupported(task)
+        // A storage noun can occur inside a read request. Keep the write
+        // guard for standalone verbs, including those in a later clause.
+        let store_action = task.match_indices("存储").any(|(offset, word)| {
+            let tail = &task[offset + word.len()..];
+            !tail.starts_with(['桶', '库', '层', '器'])
+        });
+        if store_action
+            || intent.unsupported(task)
             || intent.any(&[
                 "create", "generate", "record", "accept", "consume", "resume", "reject", "cancel",
                 "renew", "refresh", "export", "import", "prepare", "complete", "store", "update",
@@ -813,7 +820,6 @@ impl Index {
                 "导入",
                 "准备",
                 "完成交接",
-                "存储",
                 "更新",
                 "构建",
                 "拉取",
@@ -851,6 +857,16 @@ impl Index {
         let knowledge = intent.any(&["knowledge", "知识", "领域"]);
         let memory = intent.any(&["memory", "记忆"])
             && (!knowledge || task.contains("project memory") || task.contains("项目记忆"));
+        let authorship = intent.any(&[
+            "agent",
+            "author",
+            "authors",
+            "authored",
+            "wrote",
+            "contribute",
+        ]) || ["作者", "代理", "贡献者", "谁写"]
+            .iter()
+            .any(|term| task.contains(term));
         let mut scopes = Vec::new();
         for (present, provider) in [
             (check, "checkpoint.list"),
@@ -869,6 +885,7 @@ impl Index {
                 || task.contains('？')
                 || task.contains("核对")
                 || task.contains("查")
+                || task.trim_start_matches("please ").starts_with("look up ")
                 || task.starts_with("i need ")
                 || intent.any(&["latest", "recent", "newest", "current", "最近", "最新"]))
         {
@@ -888,7 +905,9 @@ impl Index {
             // A requested key in the output is not necessarily an input.
             if !path.available(task)
                 || (provider == "session_handoff.list"
-                    && intent.any(&["latest", "recent", "newest", "最近", "最新"])
+                    && (intent.any(&["latest", "recent", "newest"])
+                        || task.contains("最近")
+                        || task.contains("最新"))
                     && !task.contains("id="))
             {
                 plan.push(provider);
@@ -905,6 +924,9 @@ impl Index {
         // several scopes compete for the final schema slot.
         details.sort_by_key(|name| {
             let missing = match *name {
+                // The provider already gives knowledge sources and aliases.
+                // Contributors are only returned by the memory detail read.
+                "memory.explain" => authorship,
                 "checkpoint.show" => {
                     intent.any(&["audit", "author", "file", "path", "session"])
                         || ["作者", "代理", "路径", "变更文件", "来源会话"]
@@ -921,19 +943,12 @@ impl Index {
         });
         // Source vocabulary can recover lexical misses across languages.
         // Author lookups need the final slot for the link to the memory.
-        if knowledge
-            && !memory
-            && self.names.iter().any(|n| n == "memory.list")
-            && !intent.any(&["agent", "author", "作者", "代理"])
-        {
+        if knowledge && !memory && self.names.iter().any(|n| n == "memory.list") && !authorship {
             details.push("memory.list");
         }
         // A node's memory_id can lead to authorship even if the query result
         // needs inspection first. Keep unrelated namespaces separate.
-        if knowledge
-            && intent.any(&["agent", "author", "作者", "代理"])
-            && self.paths.contains_key("memory.explain")
-        {
+        if knowledge && authorship && self.paths.contains_key("memory.explain") {
             details.push("memory.explain");
         }
         for name in details
@@ -1318,11 +1333,39 @@ mod tests {
     }
 
     #[test]
+    fn contributors_need_the_memory_detail_slot() {
+        let idx = index(false);
+        for query in [
+            "Which project memory contributor wrote the policy and what does the domain knowledge say?",
+            "请查领域知识中的存储层名称和项目记忆的贡献者",
+        ] {
+            assert_eq!(
+                idx.plan(query),
+                ["knowledge.query", "memory.list", "memory.explain"]
+            );
+        }
+        assert!(
+            idx.plan("Look up the aliases in domain knowledge")
+                .contains(&"knowledge.query")
+        );
+        let write = "查询存储桶名称并存储项目记忆";
+        assert_eq!(idx.plan(write), idx.preload(write));
+        let mut tools = Server::tool_router().list_all();
+        tools.retain(|t| t.name != "memory.explain");
+        assert!(
+            !Index::new(tools)
+                .plan("Who wrote the project memory and domain knowledge?")
+                .contains(&"memory.explain")
+        );
+    }
+
+    #[test]
     fn requested_summary_fields_are_reads() {
         let idx = index(false);
         for query in [
             "Show the latest session handoff summary",
             "最近的会话交接摘要是什么？",
+            "帮我核对最近的会话交接中的幂等键。",
             "Which idempotency key belongs to the newest session handoff?",
         ] {
             let plan = idx.plan(query);

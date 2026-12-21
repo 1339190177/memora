@@ -3,7 +3,10 @@
 //! Host adapters (CLI, MCP, Web HTTP, Desktop) open a [`MemoraService`] and call
 //! through it. Enable the `workbench` feature for sync, indexing, model workers,
 //! ACP chat, connect, [`Workbench`] command dispatch, and [`WorkbenchHandle`].
+//! Enable the `acp` feature to serve project-scoped ACP sessions over stdio.
 
+#[cfg(feature = "acp")]
+mod acp;
 #[cfg(feature = "workbench")]
 mod agents;
 #[cfg(feature = "workbench")]
@@ -33,10 +36,14 @@ mod sync;
 #[cfg(feature = "workbench")]
 mod workbench;
 
+#[cfg(feature = "acp")]
+pub use acp::{AcpHost, serve as serve_acp};
 #[cfg(feature = "workbench")]
 pub use host::WorkbenchHandle;
 #[cfg(feature = "cli-translation")]
 pub use indexing::translate::CliTranslation;
+#[cfg(feature = "acp")]
+pub use memora_harness::StdioClient;
 #[cfg(feature = "workbench")]
 pub use workbench::{Command, Workbench};
 
@@ -49,6 +56,7 @@ mod continue_ops;
 mod distill;
 mod drift;
 mod graph;
+mod graph_cross;
 mod handoff_ops;
 mod history;
 mod hook;

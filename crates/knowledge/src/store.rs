@@ -234,6 +234,38 @@ impl<'a> KnowledgeStore<'a> {
         Ok(relations)
     }
 
+    /// Look up current, approved memory-backed nodes without tokenizing their
+    /// source identifiers. Use the project/memory_id index for both forms.
+    pub fn memory_nodes(&self, id: Option<i64>, limit: usize, now: i64) -> Result<Vec<Node>> {
+        ensure!(
+            (1..=50).contains(&limit) && id.is_none_or(|n| n > 0),
+            "invalid memory lookup"
+        );
+        let mut stmt = self.db.prepare(
+            "SELECT id,kind,name,summary,aliases,source,evidence,scope,modality,confidence,
+                    review_state,origin,digest,source_digest,memory_id,symbol_id,path,updated_at
+             FROM knowledge_node
+             WHERE project=? AND memory_id BETWEEN ? AND ? AND present=1
+               AND review_state='approved' AND origin='memory'
+             ORDER BY memory_id DESC, id",
+        )?;
+        let rows = stmt.query_map(
+            params![self.project, id.unwrap_or(1), id.unwrap_or(i64::MAX)],
+            read_node,
+        )?;
+        let mut hits = Vec::new();
+        for node in rows {
+            let node = self.revalidate_node(node?, now)?;
+            if node.provenance.review_state.eligible() {
+                hits.push(node);
+                if hits.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(hits)
+    }
+
     pub fn search(
         &self,
         query: &str,

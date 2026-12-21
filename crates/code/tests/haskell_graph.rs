@@ -167,3 +167,157 @@ importedOnly amount = foreignAdd amount
     }
     Ok(())
 }
+
+#[test]
+fn haskell_qualified_calls_respect_project_imports_and_exports() -> Result<()> {
+    let checkout = tempfile::tempdir()?;
+    let root = checkout.path().canonicalize()?;
+    let git = |args: &[&str]| -> Result<()> {
+        anyhow::ensure!(
+            Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .status()?
+                .success(),
+            "git {args:?}"
+        );
+        Ok(())
+    };
+    git(&["init", "-q"])?;
+    let source = "module Data.Source (openCall, hiddenCall) where\nopenCall x = x\nhiddenCall x = x\nprivateCall x = x\n";
+    fs::write(root.join("Source.hs"), source)?;
+    fs::write(
+        root.join("Caller.hs"),
+        r#"{-# LANGUAGE ImportQualifiedPost, PackageImports #-}
+module Caller where
+import qualified Data.Source as A (openCall, privateCall)
+import Data.Source qualified as H hiding (hiddenCall)
+import qualified Data.Unrestricted
+import qualified "external" Data.Source as P
+import qualified Data.Source as Dual
+import qualified Data.Mirror as Dual
+import qualified Data.Mirror as D
+import Data.Source as Plain
+import qualified Data.Facade as F
+import qualified Data.Missing as X
+import qualified Data.Source as Caller
+
+openCall x = x
+aliasCall x = A.openCall x
+visibleHiding x = H.openCall x
+infixCall x = x `A.openCall` x
+fullName x = Data.Unrestricted.apply x
+disallowed x = A.hiddenCall x
+hidden x = H.hiddenCall x
+privateMember x = A.privateCall x
+packageQualified x = P.openCall x
+duplicateAlias x = Dual.openCall x
+duplicateModule x = D.openCall x
+plainQualified x = Plain.openCall x
+reexport x = F.openCall x
+externalOnly x = X.openCall x
+noImport x = Data.Source.openCall x
+selfQualifier x = Caller.openCall x
+"#,
+    )?;
+    fs::write(
+        root.join("Unrestricted.hs"),
+        "module Data.Unrestricted where\napply x = x\n",
+    )?;
+    fs::write(
+        root.join("Facade.hs"),
+        "module Data.Facade (Data.Source.openCall) where\nimport qualified Data.Source\nopenCall x = x\n",
+    )?;
+    for path in ["Mirror1.hs", "Mirror2.hs"] {
+        fs::write(
+            root.join(path),
+            "module Data.Mirror where\nopenCall x = x\n",
+        )?;
+    }
+    git(&["add", "."])?;
+    git(&[
+        "-c",
+        "user.name=Graph tests",
+        "-c",
+        "user.email=graph-tests@example.com",
+        "commit",
+        "-qm",
+        "fixture",
+    ])?;
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let verify = |snapshot: &str, linked: bool, provider_exports: bool| -> Result<()> {
+        let rows = snapshot
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        let source_id = "compound-v1:Source.hs:function:openCall";
+        assert!(rows.iter().any(|row| row["id"] == source_id));
+        for (caller, expected) in [
+            ("aliasCall", provider_exports.then_some(source_id)),
+            ("visibleHiding", provider_exports.then_some(source_id)),
+            ("infixCall", provider_exports.then_some(source_id)),
+            (
+                "fullName",
+                Some("compound-v1:Unrestricted.hs:function:apply"),
+            ),
+            ("disallowed", None),
+            ("hidden", None),
+            ("privateMember", None),
+            ("packageQualified", None),
+            ("duplicateAlias", None),
+            ("duplicateModule", None),
+            ("plainQualified", None),
+            ("reexport", None),
+            ("externalOnly", None),
+            ("noImport", None),
+            ("selfQualifier", None),
+        ] {
+            let caller_id = format!("compound-v1:Caller.hs:function:{caller}");
+            assert!(rows.iter().any(|row| row["id"] == caller_id));
+            let actual = rows
+                .iter()
+                .filter(|row| row["type"] == "CALLS" && row["from_id"] == caller_id)
+                .filter_map(|row| row["to_id"].as_str())
+                .filter(|id| id.starts_with("compound-v1:"))
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                actual,
+                expected.filter(|_| linked).into_iter().collect(),
+                "{caller}"
+            );
+        }
+        Ok(())
+    };
+    for profile in [
+        IndexProfile::Full,
+        IndexProfile::Fast,
+        IndexProfile::SyntaxOnly,
+    ] {
+        let linked = profile != IndexProfile::SyntaxOnly;
+        verify(&index.snapshot_ndjson_profile(profile)?, linked, true)?;
+        verify(
+            &index.snapshot_revision_ndjson_profile("HEAD", profile)?,
+            linked,
+            true,
+        )?;
+    }
+    fs::write(
+        root.join("Source.hs"),
+        source.replace("(openCall, hiddenCall)", "(hiddenCall)"),
+    )?;
+    let report = index.refresh()?;
+    assert_eq!(report.changed_paths, ["Source.hs"]);
+    verify(
+        &index.snapshot_ndjson_profile(IndexProfile::Full)?,
+        true,
+        false,
+    )?;
+    verify(
+        &index.snapshot_revision_ndjson_profile("HEAD", IndexProfile::Full)?,
+        true,
+        true,
+    )?;
+    Ok(())
+}

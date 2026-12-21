@@ -21,6 +21,7 @@ const MAX_COCHANGE_FILES: usize = 50;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GraphNode {
+    pub project: String,
     pub kind: String,
     pub key: String,
     pub label: String,
@@ -30,8 +31,10 @@ pub struct GraphNode {
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GraphEdge {
+    pub src_project: String,
     pub src_kind: String,
     pub src_key: String,
+    pub dst_project: String,
     pub dst_kind: String,
     pub dst_key: String,
     pub kind: String,
@@ -57,12 +60,14 @@ pub struct TraverseRequest {
     pub node_kinds: Vec<String>,
     pub edge_kinds: Vec<String>,
     pub limit: Option<usize>,
+    pub cross_repo: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TraverseReport {
     pub start: GraphNode,
     pub depth: usize,
+    pub cross_repo: bool,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
     pub paths: Vec<GraphPath>,
@@ -136,6 +141,7 @@ pub fn backfill(db: &Connection, project: &str, root: &Path, now: i64) -> Result
         params![project, now, nodes, edges, digest],
     )?;
     tx.commit()?;
+    crate::graph_cross::link_registered(db, now)?;
     Ok(SyncReport {
         nodes: nodes as usize,
         edges: edges as usize,
@@ -167,9 +173,12 @@ pub fn traverse(
     now: i64,
 ) -> Result<TraverseReport> {
     ensure_synced(db, project, root, now)?;
+    if request.cross_repo {
+        prepare_cross_repo(db, project, now)?;
+    }
     let start = resolve_start(db, project, request)?;
     ensure!(
-        node_visible(db, project, &start, now)?,
+        node_visible(db, project, project, &start, now)?,
         "unknown {} {}",
         start.kind,
         start.key
@@ -179,32 +188,39 @@ pub fn traverse(
     let node_filter: BTreeSet<_> = request.node_kinds.iter().cloned().collect();
     let edge_filter: BTreeSet<_> = request.edge_kinds.iter().cloned().collect();
 
-    let mut walked = BTreeMap::<(String, String), GraphNode>::new();
-    let mut matched = BTreeMap::<(String, String), GraphNode>::new();
-    let mut edges = BTreeMap::<(String, String, String, String, String), GraphEdge>::new();
+    let mut walked = BTreeMap::<NodeId, GraphNode>::new();
+    let mut matched = BTreeMap::<NodeId, GraphNode>::new();
+    let mut edges = BTreeMap::<EdgeId, GraphEdge>::new();
     let mut parent: Parents = BTreeMap::new();
     let mut visited = BTreeSet::new();
     let mut queue = VecDeque::new();
-    walked.insert((start.kind.clone(), start.key.clone()), start.clone());
-    matched.insert((start.kind.clone(), start.key.clone()), start.clone());
-    visited.insert((start.kind.clone(), start.key.clone()));
-    queue.push_back(((start.kind.clone(), start.key.clone()), 0usize));
+    let start_id = node_id(&start);
+    walked.insert(start_id.clone(), start.clone());
+    matched.insert(start_id.clone(), start.clone());
+    visited.insert(start_id.clone());
+    queue.push_back((start_id, 0usize));
 
-    while let Some(((kind, key), dist)) = queue.pop_front() {
+    while let Some((current, dist)) = queue.pop_front() {
         if dist >= depth || visited.len() >= MAX_VISIT {
             continue;
         }
-        let mut neighbors = neighbors(db, project, &kind, &key, now)?;
+        let mut neighbors = neighbors(
+            db,
+            project,
+            &current.0,
+            &current.1,
+            &current.2,
+            request.cross_repo,
+            now,
+        )?;
         neighbors.sort();
         for (edge, other) in neighbors {
             if !edge_filter.is_empty() && !edge_filter.contains(&edge.kind) {
                 continue;
             }
-            let other_id = (other.kind.clone(), other.key.clone());
+            let other_id = node_id(&other);
             if visited.contains(&other_id) {
-                if matched.contains_key(&(kind.clone(), key.clone()))
-                    && matched.contains_key(&other_id)
-                {
+                if matched.contains_key(&current) && matched.contains_key(&other_id) {
                     edges.insert(edge_id(&edge), edge);
                 }
                 continue;
@@ -213,10 +229,7 @@ pub fn traverse(
                 break;
             }
             visited.insert(other_id.clone());
-            parent.insert(
-                other_id.clone(),
-                ((kind.clone(), key.clone()), edge.clone()),
-            );
+            parent.insert(other_id.clone(), (current.clone(), edge.clone()));
             walked.insert(other_id.clone(), other.clone());
             queue.push_back((other_id.clone(), dist + 1));
             if node_matches(&other, &start, &node_filter) && matched.len() < limit {
@@ -231,14 +244,21 @@ pub fn traverse(
     let mut edge_list: Vec<_> = edges
         .into_values()
         .filter(|edge| {
-            matched.contains_key(&(edge.src_kind.clone(), edge.src_key.clone()))
-                && matched.contains_key(&(edge.dst_kind.clone(), edge.dst_key.clone()))
+            matched.contains_key(&(
+                edge.src_project.clone(),
+                edge.src_kind.clone(),
+                edge.src_key.clone(),
+            )) && matched.contains_key(&(
+                edge.dst_project.clone(),
+                edge.dst_kind.clone(),
+                edge.dst_key.clone(),
+            ))
         })
         .collect();
     edge_list.sort();
     let mut paths = Vec::new();
     for node in &reached {
-        if node.kind == start.kind && node.key == start.key {
+        if node.project == start.project && node.kind == start.kind && node.key == start.key {
             continue;
         }
         if let Some(path) = reconstruct(&start, node, &walked, &parent) {
@@ -254,10 +274,25 @@ pub fn traverse(
     Ok(TraverseReport {
         start,
         depth,
+        cross_repo: request.cross_repo,
         nodes: reached,
         edges: edge_list,
         paths,
     })
+}
+
+fn prepare_cross_repo(db: &Connection, project: &str, now: i64) -> Result<()> {
+    for peer in crate::graph_cross::registered_projects(db)? {
+        if peer == project {
+            continue;
+        }
+        let root = Path::new(&peer);
+        if root.is_dir() {
+            ensure_synced(db, &peer, root, now)?;
+        }
+    }
+    crate::graph_cross::link_registered(db, now)?;
+    Ok(())
 }
 
 pub fn anchored(
@@ -339,7 +374,13 @@ fn node_matches(node: &GraphNode, start: &GraphNode, filter: &BTreeSet<String>) 
         || filter.contains(&node.kind)
 }
 
-fn node_visible(db: &Connection, project: &str, node: &GraphNode, now: i64) -> Result<bool> {
+fn node_visible(
+    db: &Connection,
+    home: &str,
+    project: &str,
+    node: &GraphNode,
+    now: i64,
+) -> Result<bool> {
     if !memory_kind(&node.kind) {
         return Ok(true);
     }
@@ -348,6 +389,9 @@ fn node_visible(db: &Connection, project: &str, node: &GraphNode, now: i64) -> R
     };
     if memory_active(db, project, id, now)? {
         return Ok(true);
+    }
+    if project != home {
+        return Ok(false);
     }
     crate::distill::distilled_pending_visible(db, project, id, now)
 }
@@ -538,6 +582,7 @@ fn lookup_symbol(
     let mut rows = stmt.query(params![project, path.unwrap_or(""), name.unwrap_or("")])?;
     if let Some(row) = rows.next()? {
         return Ok(Some(GraphNode {
+            project: project.into(),
             kind: "code_symbol".into(),
             key: row.get(0)?,
             label: row.get(1)?,
@@ -551,16 +596,17 @@ fn lookup_symbol(
 fn load_node(db: &Connection, project: &str, kind: &str, key: &str) -> Result<Option<GraphNode>> {
     Ok(db
         .query_row(
-            "SELECT kind, key, label, path, name FROM graph_node
+            "SELECT project, kind, key, label, path, name FROM graph_node
              WHERE project=? AND kind=? AND key=?",
             params![project, kind, key],
             |row| {
                 Ok(GraphNode {
-                    kind: row.get(0)?,
-                    key: row.get(1)?,
-                    label: row.get(2)?,
-                    path: row.get(3)?,
-                    name: row.get(4)?,
+                    project: row.get(0)?,
+                    kind: row.get(1)?,
+                    key: row.get(2)?,
+                    label: row.get(3)?,
+                    path: row.get(4)?,
+                    name: row.get(5)?,
                 })
             },
         )
@@ -569,9 +615,11 @@ fn load_node(db: &Connection, project: &str, kind: &str, key: &str) -> Result<Op
 
 fn neighbors(
     db: &Connection,
+    home: &str,
     project: &str,
     kind: &str,
     key: &str,
+    cross_repo: bool,
     now: i64,
 ) -> Result<Vec<(GraphEdge, GraphNode)>> {
     let mut out = Vec::new();
@@ -583,8 +631,10 @@ fn neighbors(
     )?;
     let rows = stmt.query_map(params![project, kind, key, kind, key], |row| {
         Ok(GraphEdge {
+            src_project: project.into(),
             src_kind: row.get(0)?,
             src_key: row.get(1)?,
+            dst_project: project.into(),
             dst_kind: row.get(2)?,
             dst_key: row.get(3)?,
             kind: row.get(4)?,
@@ -601,7 +651,68 @@ fn neighbors(
             (edge.src_kind.clone(), edge.src_key.clone())
         };
         if let Some(node) = load_node(db, project, &other_kind, &other_key)?
-            && node_visible(db, project, &node, now)?
+            && node_visible(db, home, project, &node, now)?
+        {
+            out.push((edge, node));
+        }
+    }
+    if cross_repo {
+        out.extend(cross_neighbors(db, home, project, kind, key, now)?);
+    }
+    Ok(out)
+}
+
+fn cross_neighbors(
+    db: &Connection,
+    home: &str,
+    project: &str,
+    kind: &str,
+    key: &str,
+    now: i64,
+) -> Result<Vec<(GraphEdge, GraphNode)>> {
+    if !table_exists(db, "graph_cross_edge")? {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut stmt = db.prepare(
+        "SELECT src_project, src_kind, src_key, dst_project, dst_kind, dst_key, kind, provenance, created_at, updated_at
+         FROM graph_cross_edge
+         WHERE (src_project=? AND src_kind=? AND src_key=?)
+            OR (dst_project=? AND dst_kind=? AND dst_key=?)
+         ORDER BY kind, src_project, src_key, dst_project, dst_key",
+    )?;
+    let rows = stmt.query_map(params![project, kind, key, project, kind, key], |row| {
+        Ok(GraphEdge {
+            src_project: row.get(0)?,
+            src_kind: row.get(1)?,
+            src_key: row.get(2)?,
+            dst_project: row.get(3)?,
+            dst_kind: row.get(4)?,
+            dst_key: row.get(5)?,
+            kind: row.get(6)?,
+            provenance: row.get(7)?,
+            created_at: row.get(8)?,
+            updated_at: row.get(9)?,
+        })
+    })?;
+    for edge in rows {
+        let edge = edge?;
+        let (other_project, other_kind, other_key) =
+            if edge.src_project == project && edge.src_kind == kind && edge.src_key == key {
+                (
+                    edge.dst_project.clone(),
+                    edge.dst_kind.clone(),
+                    edge.dst_key.clone(),
+                )
+            } else {
+                (
+                    edge.src_project.clone(),
+                    edge.src_kind.clone(),
+                    edge.src_key.clone(),
+                )
+            };
+        if let Some(node) = load_node(db, &other_project, &other_kind, &other_key)?
+            && node_visible(db, home, &other_project, &node, now)?
         {
             out.push((edge, node));
         }
@@ -609,8 +720,13 @@ fn neighbors(
     Ok(out)
 }
 
-type NodeId = (String, String);
+type NodeId = (String, String, String);
+type EdgeId = (String, String, String, String, String, String, String);
 type Parents = BTreeMap<NodeId, (NodeId, GraphEdge)>;
+
+fn node_id(node: &GraphNode) -> NodeId {
+    (node.project.clone(), node.kind.clone(), node.key.clone())
+}
 
 fn reconstruct(
     start: &GraphNode,
@@ -620,8 +736,8 @@ fn reconstruct(
 ) -> Option<GraphPath> {
     let mut walk = vec![target.clone()];
     let mut edges = Vec::new();
-    let mut current = (target.kind.clone(), target.key.clone());
-    let start_id = (start.kind.clone(), start.key.clone());
+    let mut current = node_id(target);
+    let start_id = node_id(start);
     let mut guard = 0;
     while current != start_id {
         let (prev, edge) = parent.get(&current)?;
@@ -641,15 +757,17 @@ fn reconstruct(
 fn path_key(path: &GraphPath) -> String {
     path.nodes
         .iter()
-        .map(|node| format!("{}:{}", node.kind, node.key))
+        .map(|node| format!("{}:{}:{}", node.project, node.kind, node.key))
         .collect::<Vec<_>>()
         .join(">")
 }
 
-fn edge_id(edge: &GraphEdge) -> (String, String, String, String, String) {
+fn edge_id(edge: &GraphEdge) -> EdgeId {
     (
+        edge.src_project.clone(),
         edge.src_kind.clone(),
         edge.src_key.clone(),
+        edge.dst_project.clone(),
         edge.dst_kind.clone(),
         edge.dst_key.clone(),
         edge.kind.clone(),
@@ -746,7 +864,7 @@ fn project_code(db: &Connection, project: &str, now: i64) -> Result<()> {
         return Ok(());
     }
     // Backfill starts from an empty project. Materialize each file once,
-    // including both projections of Markdown documents, then bulk-project
+    // including both projections of documentation files, then bulk-project
     // symbols in the same order as the row-wise upserts (colliding stable IDs).
     db.execute(
         "INSERT INTO graph_node(project,kind,key,label,path,name,updated_at)
@@ -754,7 +872,11 @@ fn project_code(db: &Connection, project: &str, now: i64) -> Result<()> {
          WHERE project=?1 AND path!=''
          UNION ALL
          SELECT project,'doc',path,path,path,'',?2 FROM code_file
-         WHERE project=?1 AND substr(path,-3)='.md'",
+         WHERE project=?1 AND (
+           lower(path) LIKE '%.md' OR lower(path) LIKE '%.txt' OR lower(path) LIKE '%.rst'
+           OR lower(path) LIKE '%.adoc' OR lower(path) LIKE '%.json' OR lower(path) LIKE '%.yaml'
+           OR lower(path) LIKE '%.yml' OR lower(path) LIKE '%.docx' OR lower(path) LIKE '%.pdf'
+         )",
         params![project, now],
     )?;
     db.execute(
@@ -779,7 +901,7 @@ fn project_code(db: &Connection, project: &str, now: i64) -> Result<()> {
          FROM code_symbol s JOIN code_file f ON f.id=s.file
          WHERE f.project=?1 AND f.path!=''
          ON CONFLICT(project,src_kind,src_key,dst_kind,dst_key,kind) DO NOTHING",
-        params![project,now],
+        params![project, now],
     )?;
     Ok(())
 }
@@ -835,7 +957,11 @@ fn project_loci(db: &Connection, project: &str, now: i64) -> Result<()> {
             now,
         )?;
         if !path.is_empty() {
-            let file_kind = if path.ends_with(".md") { "doc" } else { "file" };
+            let file_kind = if memora_knowledge::docs_path(&path) {
+                "doc"
+            } else {
+                "file"
+            };
             upsert_node(db, project, file_kind, &path, &path, &path, "", now)?;
             upsert_edge(
                 db,
@@ -1256,13 +1382,16 @@ fn json_text_ref(value: &str) -> &str {
 }
 
 fn doc_path(path: &str, source: &str) -> Option<String> {
-    if path.ends_with(".md") {
+    if memora_knowledge::docs_path(path) {
         return Some(path.to_string());
     }
-    source
-        .strip_prefix("doc:")
-        .and_then(|rest| rest.rsplit_once(':').map(|(path, _)| path.to_string()))
-        .filter(|path| path.ends_with(".md"))
+    source.strip_prefix("doc:").and_then(|rest| {
+        let path = rest
+            .split_once(':')
+            .map(|(path, _)| path.to_string())
+            .unwrap_or_else(|| rest.to_string());
+        memora_knowledge::docs_path(&path).then_some(path)
+    })
 }
 
 fn project_cochange(db: &Connection, project: &str, root: &Path, now: i64) -> Result<()> {

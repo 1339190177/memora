@@ -117,6 +117,9 @@ pub fn extract_with_facts<'tree>(
                 Family::Dart if call.inference.as_deref() == Some(super::dart::EXPLICIT) => {
                     "CONSTRUCTS"
                 }
+                Family::Julia if call.inference.as_deref() == Some(super::julia::CONSTRUCTOR) => {
+                    "CONSTRUCTS"
+                }
                 _ => mode.call_kind(node),
             };
             call.returned = matches!(relation, "CALLS" | "ASYNC_CALLS")
@@ -146,6 +149,8 @@ pub fn extract_with_facts<'tree>(
             let valid = match spec.family {
                 Family::Bash | Family::Zsh => super::shell::valid_name(&def.name),
                 Family::Haskell | Family::Ocaml => super::apostrophe_ident_ok(&def.name),
+                Family::FSharp => super::fsharp::identifier(&def.name),
+                Family::Julia => super::julia::identifier(&def.name),
                 Family::Ruby => super::ruby::valid_name(&def.name),
                 Family::Objc => super::objc::valid_name(&def.name),
                 Family::Elixir | Family::Erlang => super::beam::name_ok(&def.name),
@@ -161,7 +166,9 @@ pub fn extract_with_facts<'tree>(
                 if let Some(explicit) = &def.owner {
                     owner.clone_from(explicit);
                 }
-                let name = if spec.family == Family::Scala && def.kind == "object" {
+                let name = if spec.family == Family::Julia && def.kind == "function" {
+                    std::borrow::Cow::Owned(super::julia::method_name(node, src, &def.name))
+                } else if spec.family == Family::Scala && def.kind == "object" {
                     // Scala companions occupy different type and term namespaces.
                     std::borrow::Cow::Owned(format!("{}$", def.name))
                 } else {

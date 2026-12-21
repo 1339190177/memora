@@ -334,6 +334,9 @@ struct GraphTraverse {
     #[serde(default)]
     edge_kinds: Vec<String>,
     limit: Option<usize>,
+    /// Follow persisted links into other registered projects. Default is single-project isolation.
+    #[serde(default)]
+    cross_repo: bool,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1304,14 +1307,34 @@ impl Server {
         description = "Search Domain IR nodes for the bound project. Pending candidates are omitted unless include_candidates is true."
     )]
     fn knowledge_query(&self, Parameters(p): Parameters<KnowledgeQuery>) -> Reply {
-        self.call(|db| {
-            db.knowledge_query(
-                &p.query,
-                p.include_candidates,
-                p.limit.unwrap_or(12).min(50),
-                now(),
-            )
-        })
+        let limit = p.limit.unwrap_or(12).min(50);
+        if self.profile == ToolProfile::Guided
+            && let Some(key) = p.query.trim().strip_prefix("memory:")
+        {
+            return self.call(|db| {
+                ensure!(
+                    !p.include_candidates,
+                    "memory selectors only return approved nodes"
+                );
+                let id = match key {
+                    "*" => None,
+                    _ => Some(key.parse::<i64>().map_err(|_| {
+                        anyhow::anyhow!("use memory:* or memory:<positive integer>")
+                    })?),
+                };
+                let nodes = db.knowledge()?.memory_nodes(id, limit, now())?;
+                Ok(nodes
+                    .into_iter()
+                    .map(|n| {
+                        serde_json::json!({
+                            "id": n.id, "memory_id": n.memory_id, "summary": n.summary,
+                            "source": n.provenance.source, "aliases": n.aliases,
+                        })
+                    })
+                    .collect::<Vec<_>>())
+            });
+        }
+        self.call(|db| db.knowledge_query(&p.query, p.include_candidates, limit, now()))
     }
 
     #[tool(
@@ -1997,7 +2020,7 @@ impl Server {
 
     #[tool(
         name = "graph.traverse",
-        description = "Walk the cross-domain graph from a typed node, stable_id, or path+name. Default depth 2, maximum 3."
+        description = "Walk the cross-domain graph from a typed node, stable_id, or path+name. Default depth 2, maximum 3. Set cross_repo to follow links into other registered projects."
     )]
     fn graph_traverse(&self, Parameters(p): Parameters<GraphTraverse>) -> Reply {
         self.call(|db| {
@@ -2012,6 +2035,7 @@ impl Server {
                     node_kinds: p.node_kinds,
                     edge_kinds: p.edge_kinds,
                     limit: p.limit,
+                    cross_repo: p.cross_repo,
                 },
                 now(),
             )

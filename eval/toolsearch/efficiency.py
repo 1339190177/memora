@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from workflows import seed
+from workflows import seed, seed_media
 
 MODEL = "DeepSeek-Flash"
 READS = set("""
@@ -59,8 +59,8 @@ def proxy(folder, cmd):
         p.stdin.close()
 
 
-def tasks():
-    with Path(__file__).with_suffix(".tsv").open() as f:
+def tasks(suite="efficiency"):
+    with Path(__file__).with_name(suite + ".tsv").open() as f:
         return list(csv.DictReader(f, delimiter="\t"))
 
 
@@ -98,10 +98,27 @@ def contains(text, value):
     return re.search(r"(?<![\w-])" + pattern + r"(?![\w-])", text, re.I | re.ASCII) is not None
 
 
+def source_fields(name, data):
+    """Bind each expected field to a source memory, independent of call order."""
+    if name == "memory.explain":
+        yield f"{data['memory']['id']}.agents", data["agents"]
+        return
+    if name == "knowledge.inspect":
+        data = [data.get("node") or {}]
+    elif name != "knowledge.query":
+        return
+    for node in data:
+        key = node.get("memory_id")
+        if key is not None:
+            yield f"{key}.aliases", node.get("aliases", [])
+            yield f"{key}.summary", node.get("summary", "")
+
+
 def score(row, trace, answer):
     seen, visible, evidence, path = set(), set(), [], []
     repeats = empty = redundant = errors = bad_id = size = 0
     ids = {}
+    fields = {}
     for q, reply in trace:
         result = reply.get("result", {})
         if q["method"] == "tools/list":
@@ -137,9 +154,19 @@ def score(row, trace, answer):
                 str(v[key]) for v in data if isinstance(v, dict) for key in keys if v.get(key) is not None
             )
         evidence.append(text)
+        if row.get("fields"):
+            for field, value in source_fields(name, data):
+                fields.setdefault(field, []).append(value)
     anchors = row["anchors"].split("|")
     facts = all(contains(answer, a) for a in anchors)
-    grounded = all(any(contains(t, a) for t in evidence) for a in anchors)
+    if row.get("fields"):
+        grounded = all(
+            any(anchor in v if isinstance(v, list) else contains(v, anchor)
+                for v in fields.get(field, []))
+            for anchor, field in zip(anchors, row["fields"].split("|"), strict=True)
+        )
+    else:
+        grounded = all(any(contains(t, a) for t in evidence) for a in anchors)
     return dict(passed=int(facts and grounded), facts=int(facts), grounded=int(grounded),
                 calls=len(path), bytes=size, repeats=repeats, empty=empty, redundant=redundant,
                 errors=errors, unmatched_ids=bad_id, path=",".join(path))
@@ -151,11 +178,11 @@ def lines(path):
             yield json.loads(line)
 
 
-def report(out):
+def report(out, suite):
     writer = None
     total = wins = 0
     missing = 0
-    for i, row in enumerate(tasks(), 1):
+    for i, row in enumerate(tasks(suite), 1):
         folder = out / str(i)
         stats = json.loads((folder / "stats").read_text())
         events = list(lines(folder / "events"))
@@ -187,21 +214,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--binary", type=Path, help="Run paid evaluations. Omit to score existing traces.")
+    parser.add_argument("--suite", choices=("efficiency", "evidence"), default="efficiency")
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("flags", nargs="*")
     args = parser.parse_args()
     out = args.out.resolve()
     if not args.binary:
-        report(out)
+        report(out, args.suite)
         return
     binary = args.binary.resolve()
     out.mkdir(mode=0o700)
     project = out / "fixture"
     project.mkdir()
-    seed(binary, project)
+    setup = seed_media if args.suite == "evidence" else seed
+    setup(binary, project)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         jobs = [pool.submit(launch, binary, out, i, row, args.flags)
-                for i, row in enumerate(tasks(), 1)]
+                for i, row in enumerate(tasks(args.suite), 1)]
         for job in jobs:
             job.result()
 

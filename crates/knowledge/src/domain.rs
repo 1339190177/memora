@@ -368,7 +368,13 @@ pub struct BuildReport {
     pub pending: usize,
     pub sources: usize,
     pub skipped_sensitive: usize,
+    pub skipped_unreadable: usize,
     pub revision: i64,
+}
+
+/// Provenance source for a documentation node. Markdown keeps `doc:path:line`.
+pub fn document_source(path: &str, format: &str, anchor: &str) -> String {
+    crate::docs::document_source(path, format, anchor)
 }
 
 pub fn node_id(project: &str, kind: NodeKind, name: &str) -> String {

@@ -6,11 +6,22 @@ use crate::{
     imports::Import,
     parse::{ExtractMode, Symbol},
 };
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 use tree_sitter::Node;
+
+pub(super) const QUALIFIED_IMPORT: &str = "haskell_qualified_import";
 
 pub(super) fn extract(root: Node<'_>, src: &str, mode: ExtractMode) -> (Vec<Symbol>, Vec<Import>) {
     let signatures = signatures(root, src);
+    let qualified_imports = if mode.relations() {
+        qualified_imports(root, src)
+    } else {
+        HashMap::new()
+    };
     let declarations = RefCell::new(Vec::new());
     let (symbols, imports) = walk::extract_with_types(
         &walk::Spec {
@@ -23,7 +34,7 @@ pub(super) fn extract(root: Node<'_>, src: &str, mode: ExtractMode) -> (Vec<Symb
                 Some(def)
             },
             owner: |_: Node, _: &str, _: &str| None,
-            call,
+            call: |node: Node<'_>, src: &str| call(node, src, &qualified_imports),
             imports,
         },
         root,
@@ -48,7 +59,12 @@ fn combine_equations(
     declarations.sort_by_key(|node| line(*node));
     if declarations.len() != symbols.len()
         || declarations.iter().zip(&symbols).any(|(node, symbol)| {
-            line(*node) != symbol.start || field(*node, "name", src) != Some(symbol.name.as_str())
+            line(*node) != symbol.start
+                || if node.kind() == "header" {
+                    symbol.kind != "module"
+                } else {
+                    field(*node, "name", src) != Some(symbol.name.as_str())
+                }
         })
     {
         return symbols;
@@ -58,6 +74,9 @@ fn combine_equations(
     let mut combined = Vec::<Symbol>::with_capacity(definitions.len());
     let mut previous = None;
     for (node, mut symbol) in definitions {
+        if node.kind() == "header" {
+            symbol.signature = export_signature(node, src);
+        }
         let arity = equation_arity(node);
         if let Some((last, last_arity)) = previous
             && let Some(declaration) = combined.last_mut()
@@ -116,6 +135,23 @@ fn next_declaration(node: Node<'_>) -> Option<Node<'_>> {
 }
 
 fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<walk::Def<'a>> {
+    if node.kind() == "header" && node.parent()?.kind() == "haskell" {
+        let module = node.child_by_field_name("module")?;
+        let full_name = text(module, src);
+        if !module_name_ok(full_name) {
+            return None;
+        }
+        let name_node = module.named_child(module.named_child_count().checked_sub(1)?)?;
+        let owner = full_name
+            .rsplit_once('.')
+            .map(|(prefix, _)| prefix.replace('.', "::"));
+        return Some(walk::Def {
+            kind: "module",
+            name_node,
+            name: text(name_node, src).to_owned(),
+            owner,
+        });
+    }
     let kind = match node.kind() {
         "data_type" | "newtype" => "type",
         "type_synonym" => "alias",
@@ -131,6 +167,29 @@ fn definition<'a>(node: Node<'a>, src: &'a str) -> Option<walk::Def<'a>> {
         name,
         owner: None,
     })
+}
+
+fn module_name_ok(name: &str) -> bool {
+    name.len() <= 180 && name.split('.').all(apostrophe_ident_ok)
+}
+
+fn export_signature(header: Node<'_>, src: &str) -> String {
+    let Some(module) = field(header, "module", src).filter(|name| module_name_ok(name)) else {
+        return String::new();
+    };
+    if header.has_error() {
+        return format!("module {module} () where");
+    }
+    let Some(exports) = header.child_by_field_name("exports") else {
+        return format!("module {module} where");
+    };
+    let mut cursor = exports.walk();
+    let names = exports
+        .children_by_field_name("export", &mut cursor)
+        .filter_map(|item| field(item, "variable", src))
+        .filter(|name| apostrophe_ident_ok(name))
+        .collect::<Vec<_>>();
+    format!("module {module} ({}) where", names.join(", "))
 }
 
 fn imports(root: Node<'_>, src: &str) -> Vec<Import> {
@@ -151,7 +210,84 @@ fn imports(root: Node<'_>, src: &str) -> Vec<Import> {
     result
 }
 
-fn call(node: Node<'_>, src: &str) -> Option<Site> {
+enum ImportNames<'src> {
+    All,
+    Only(HashSet<&'src str>),
+    Hiding(HashSet<&'src str>),
+}
+
+fn qualified_imports<'src>(
+    root: Node<'_>,
+    src: &'src str,
+) -> HashMap<&'src str, Option<ImportNames<'src>>> {
+    let Some(imports) = root.child_by_field_name("imports") else {
+        return HashMap::new();
+    };
+    let own_module = root
+        .named_children(&mut root.walk())
+        .find(|node| node.kind() == "header")
+        .and_then(|header| field(header, "module", src))
+        .unwrap_or("Main");
+    let mut cursor = imports.walk();
+    let mut result = HashMap::new();
+    for declaration in imports.children_by_field_name("import", &mut cursor) {
+        let Some(module) = field(declaration, "module", src) else {
+            continue;
+        };
+        let alias = field(declaration, "alias", src).unwrap_or(module);
+        if alias != own_module && module_name_ok(module) && module_name_ok(alias) {
+            result
+                .entry(alias)
+                .and_modify(|slot| *slot = None)
+                .or_insert_with(|| import_names(declaration, src));
+        }
+    }
+    result
+}
+
+fn import_names<'src>(declaration: Node<'_>, src: &'src str) -> Option<ImportNames<'src>> {
+    if declaration.has_error() || declaration.child_by_field_name("package").is_some() {
+        return None;
+    }
+    let mut cursor = declaration.walk();
+    let mut qualified = false;
+    let mut hiding = false;
+    for child in declaration.children(&mut cursor) {
+        match child.kind() {
+            "qualified" => qualified = true,
+            "hiding" => hiding = true,
+            "pragma" => return None,
+            _ => {}
+        }
+    }
+    if !qualified {
+        return None;
+    }
+    let Some(list) = declaration.child_by_field_name("names") else {
+        return Some(ImportNames::All);
+    };
+    let mut cursor = list.walk();
+    let mut names = HashSet::new();
+    for item in list.children_by_field_name("name", &mut cursor) {
+        if let Some(name) = field(item, "variable", src).filter(|name| apostrophe_ident_ok(name)) {
+            names.insert(name);
+        } else if hiding && item.child_by_field_name("children").is_some() {
+            // Child members can include callable selectors and methods.
+            return None;
+        }
+    }
+    if hiding {
+        Some(ImportNames::Hiding(names))
+    } else {
+        Some(ImportNames::Only(names))
+    }
+}
+
+fn call(
+    node: Node<'_>,
+    src: &str,
+    qualified_imports: &HashMap<&str, Option<ImportNames<'_>>>,
+) -> Option<Site> {
     let mut callee = match node.kind() {
         "apply" => node.child_by_field_name("function")?,
         "infix" => node.child_by_field_name("operator")?.named_child(0)?,
@@ -186,7 +322,97 @@ fn call(node: Node<'_>, src: &str) -> Option<Site> {
     if !apostrophe_ident_ok(ident) || !visible(node, ident, module.is_empty(), src) {
         return None;
     }
-    site(ident, module, line(name), col(name))
+    let mut site = site(ident, module, line(name), col(name))?;
+    if qualified_imports
+        .get(module)
+        .and_then(Option::as_ref)
+        .is_some_and(|names| match names {
+            ImportNames::All => true,
+            ImportNames::Only(names) => names.contains(ident),
+            ImportNames::Hiding(names) => !names.contains(ident),
+        })
+    {
+        site.inference = Some(QUALIFIED_IMPORT.into());
+    }
+    Some(site)
+}
+
+struct Module {
+    file: i64,
+    exports: Option<HashSet<String>>,
+}
+
+#[derive(Default)]
+pub(super) struct Modules {
+    modules: HashMap<String, Option<Module>>,
+    imports: HashMap<PathBuf, HashMap<String, Option<String>>>,
+}
+
+impl Modules {
+    pub(super) fn add_module(&mut self, file: i64, qualified: &str, signature: &str) {
+        let name = qualified.replace("::", ".");
+        let Some(export_list) = signature
+            .strip_prefix("module ")
+            .and_then(|signature| signature.strip_prefix(&name))
+            .and_then(|signature| signature.strip_suffix(" where"))
+        else {
+            return;
+        };
+        let exports = if export_list.is_empty() {
+            None
+        } else {
+            let Some(names) = export_list
+                .strip_prefix(" (")
+                .and_then(|list| list.strip_suffix(')'))
+            else {
+                return;
+            };
+            Some(
+                names
+                    .split(", ")
+                    .filter(|name| apostrophe_ident_ok(name))
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        };
+        self.modules
+            .entry(name)
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(Module { file, exports }));
+    }
+
+    pub(super) fn add_import(&mut self, source: &Path, import: &Import) {
+        self.imports
+            .entry(source.to_owned())
+            .or_default()
+            .entry(import.local.clone())
+            .and_modify(|slot| {
+                if slot.as_deref() != Some(&import.module) {
+                    *slot = None;
+                }
+            })
+            .or_insert_with(|| Some(import.module.clone()));
+    }
+
+    pub(super) fn imported_file(
+        &self,
+        source: &Path,
+        caller: i64,
+        alias: &str,
+        name: &str,
+    ) -> Option<i64> {
+        let imported = self.imports.get(source)?.get(alias)?.as_ref()?;
+        let module = self.modules.get(imported)?.as_ref()?;
+        if module.file == caller
+            || module
+                .exports
+                .as_ref()
+                .is_some_and(|names| !names.contains(name))
+        {
+            return None;
+        }
+        Some(module.file)
+    }
 }
 
 fn visible(node: Node<'_>, name: &str, unqualified: bool, src: &str) -> bool {

@@ -13,15 +13,19 @@ pub mod cpp;
 pub(crate) mod csharp;
 pub(crate) mod cue;
 mod dart;
+mod fsharp;
 pub mod go;
 pub mod graphql;
+mod groovy;
 mod haskell;
 pub mod java;
+pub(crate) mod julia;
 pub(crate) mod jvm;
 pub mod kotlin;
 mod lua;
 mod objc;
 mod ocaml;
+mod perl;
 mod php;
 pub mod proto;
 pub(crate) mod python;
@@ -71,6 +75,10 @@ pub enum Family {
     Elixir,
     Erlang,
     Ocaml,
+    Perl,
+    Julia,
+    FSharp,
+    Groovy,
 }
 
 impl Family {
@@ -110,6 +118,10 @@ impl Family {
             "ex" | "exs" => Self::Elixir,
             "erl" | "hrl" => Self::Erlang,
             "ml" | "mli" => Self::Ocaml,
+            "pl" | "pm" => Self::Perl,
+            "jl" => Self::Julia,
+            "fs" | "fsi" | "fsx" => Self::FSharp,
+            "groovy" => Self::Groovy,
             _ => return None,
         })
     }
@@ -164,6 +176,10 @@ impl Family {
             Self::Elixir => 26,
             Self::Erlang => 27,
             Self::Ocaml => 29,
+            Self::Perl => 31,
+            Self::Julia => 32,
+            Self::FSharp => 33,
+            Self::Groovy => 34,
         }
     }
 
@@ -223,6 +239,17 @@ pub fn grammar(path: &Path) -> Option<Language> {
             tree_sitter_ocaml::LANGUAGE_OCAML_INTERFACE.into()
         }
         Family::Ocaml => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
+        Family::Perl => ts_parser_perl::LANGUAGE.into(),
+        Family::Julia => tree_sitter_julia::LANGUAGE.into(),
+        Family::FSharp
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("fsi")) =>
+        {
+            tree_sitter_fsharp::LANGUAGE_SIGNATURE.into()
+        }
+        Family::FSharp => tree_sitter_fsharp::LANGUAGE_FSHARP.into(),
+        Family::Groovy => dekobon_tree_sitter_groovy::LANGUAGE.into(),
     })
 }
 
@@ -584,6 +611,10 @@ pub fn extract_new(
         Family::Elixir => beam::elixir::extract(root, src, mode),
         Family::Erlang => beam::erlang::extract(root, src, mode),
         Family::Ocaml => ocaml::extract(root, src, mode),
+        Family::Perl => perl::extract(root, src, mode),
+        Family::Julia => julia::extract(root, src, mode),
+        Family::FSharp => fsharp::extract(root, src, mode),
+        Family::Groovy => groovy::extract(root, src, mode),
         _ => (Vec::new(), Vec::new()),
     }
 }

@@ -231,6 +231,7 @@ fn link_calls(
         WHERE f.project=? AND (s.kind IN ('function','macro','type','interface','enum','alias','object','module')
            OR (s.kind='field' AND f.path LIKE '%.swift')
            OR (s.kind='variable' AND (f.path LIKE '%.ml' OR f.path LIKE '%.mli'))
+           OR (s.kind='variable' AND (f.path LIKE '%.fs' OR f.path LIKE '%.fsi' OR f.path LIKE '%.fsx'))
            OR (s.kind IN ('constructor','field','property','variable') AND f.path LIKE '%.dart'))")?;
     let mut rows = stmt.query([project])?;
     while let Some(r) = rows.next()? {
@@ -398,7 +399,7 @@ fn link_calls(
                 .filter(|family| qualified::supports(*family))
                 .map(|family| {
                     lexical
-                        .resolve(
+                        .resolve_call(
                             qualified::Scope {
                                 family,
                                 file,
@@ -408,6 +409,7 @@ fn link_calls(
                             &receiver,
                             name,
                             false,
+                            inference,
                         )
                         .map(|id| (id, "qualified_name", 0.95))
                 })
