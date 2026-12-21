@@ -39,7 +39,7 @@ fn end(lines: &[String], start: usize) -> Option<usize> {
 impl Plan {
     pub(super) fn focus_tests(&mut self, query: &str) {
         let first = self.items.len();
-        self.focus(query);
+        self.focus(query, false);
         let lower = query.to_ascii_lowercase();
         let mut suites = vec![];
         let mut bytes = 1024 * 1024usize;

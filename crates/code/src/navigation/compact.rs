@@ -9,14 +9,18 @@ mod chains;
 mod continuity;
 mod flow;
 mod focus;
+mod intent;
 mod related;
 mod repair;
 mod rewrite;
 mod suites;
+mod routes;
+mod slice;
 mod task;
 mod tests_and_code;
 pub use task::{TaskPlan, token_count};
 mod graph;
+mod packing;
 mod rank;
 pub(super) mod session;
 
