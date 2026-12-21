@@ -29,20 +29,25 @@ impl Plan {
                 let paired = symbols.contains(&(e.symbol.as_str(), e.role.partner()));
                 let novelty = if roles.contains(&e.role) { 0. } else { 5. };
                 let confidence = if e.origin == Origin::Graph {
-                    (e.confidence - 1.) * 25.
+                    (e.confidence - 1.) * 25. - 14.
                 } else {
                     0.
                 };
                 let affinity = if paired {
-                    10.
+                    6.
                 } else if roles.contains(&e.role.partner()) {
                     2.
                 } else {
                     0.
                 };
+                // A fresh range pays for a handle and coordinates. Adjacent
+                // blocks can share those fields with an existing selection.
+                let adjacent = covered.contains(&(e.file, e.start - 1))
+                    || covered.contains(&(e.file, e.end + 1));
+                let overhead = if adjacent || overlap > 0. { 0 } else { 40 };
                 e.score + affinity + novelty + confidence
-                    - 20. * overlap
-                    - 0.52 * (cost as f32).sqrt()
+                    - 9. * overlap
+                    - 0.48 * ((cost + overhead) as f32).sqrt()
             };
             let Some((i, value)) = remaining
                 .iter()
@@ -60,7 +65,33 @@ impl Plan {
             symbols.insert((best.symbol.as_str(), best.role));
             files.insert(best.file);
             let mut new = vec![];
-            for n in best.start..=best.end {
+            // A few short intervening lines can cost less than a second
+            // range header. Include them in the plan before measuring it.
+            let mut start = best.start;
+            let mut end = best.end;
+            let lines = &self.files[best.file].lines;
+            for gap in 1..=3 {
+                if start > gap + 1
+                    && covered.contains(&(best.file, start - gap - 1))
+                    && lines[start - gap - 1..start - 1]
+                        .iter()
+                        .map(String::len)
+                        .sum::<usize>()
+                        <= 64
+                {
+                    start -= gap;
+                    break;
+                }
+            }
+            for gap in 1..=3 {
+                if covered.contains(&(best.file, end + gap + 1))
+                    && lines[end..end + gap].iter().map(String::len).sum::<usize>() <= 64
+                {
+                    end += gap;
+                    break;
+                }
+            }
+            for n in start..=end {
                 if covered.insert((best.file, n)) {
                     order.push((best.file, n));
                     new.push((n, 1 + self.files[best.file].lines[n - 1].len() / 3));
@@ -70,7 +101,7 @@ impl Plan {
                 if files.len() == self.limit && !files.contains(&e.file) {
                     return false;
                 }
-                if best.file == e.file && best.start <= e.end && e.start <= best.end {
+                if best.file == e.file && start <= e.end && e.start <= end {
                     for &(n, c) in &new {
                         if (e.start..=e.end).contains(&n) {
                             *cost = cost.saturating_sub(c);

@@ -32,12 +32,12 @@ impl Plan {
         let mut terms = supplement::words(&lower);
         let mut seeds = vec![];
         let mut pool = vec![];
+        let requested = q
+            .split(|c: char| c.is_whitespace() || "`'\"()[],，？?".contains(c))
+            .collect::<HashSet<_>>();
         let mut named = allowed
             .iter()
-            .filter(|p| {
-                q.split(|c: char| c.is_whitespace() || "`'\"()[],，？?".contains(c))
-                    .any(|s| s == p.as_str())
-            })
+            .filter(|p| requested.contains(p.as_str()))
             .collect::<Vec<_>>();
         named.sort();
         for path in named.into_iter().take(self.limit) {
@@ -152,10 +152,114 @@ impl Plan {
                 }
             }
         }
+        if supplement {
+            self.pairs(&seeds, &terms, tests);
+        }
         for seed in seeds {
             self.granular(&seed, &terms, tests);
         }
         Ok(())
+    }
+
+    // Look for concrete uses of distinctive seed identifiers in already
+    // verified files. This also covers unlinked fields and anonymous tests.
+    fn pairs(&mut self, seeds: &[Seed], terms: &HashSet<String>, tests: bool) {
+        let mut clues = HashMap::new();
+        for seed in seeds.iter().filter(|s| s.origin == Origin::Search).take(8) {
+            let name = &seed.symbol;
+            if name.len() >= 5 && terms.contains(&name.to_ascii_lowercase()) {
+                clues.entry(name.as_str()).or_insert(seed.score);
+            }
+            let lines = &self.files[seed.file].lines;
+            if let Some(block) = lines.get(seed.start.saturating_sub(1)..seed.end.min(lines.len()))
+            {
+                for line in block.iter().take(16) {
+                    for word in identifiers(line)
+                        .filter(|w| {
+                            w.len() >= 6
+                                && (w.contains('_') || w.chars().skip(1).any(char::is_uppercase))
+                        })
+                        .take(3)
+                    {
+                        clues.entry(word).or_insert(seed.score - 12.);
+                    }
+                }
+            }
+        }
+        let mut matches = vec![];
+        let mut budget = 512 * 1024usize;
+        for (file, f) in self.files.iter().enumerate().take(12) {
+            for (j, text) in f.lines.iter().enumerate() {
+                budget = budget.saturating_sub(text.len() + 1);
+                if budget == 0 {
+                    break;
+                }
+                let line = text.trim();
+                if line.starts_with("//") || line.starts_with('#') || line.len() > 512 {
+                    continue;
+                }
+                let Some((name, score)) = identifiers(line)
+                    .filter_map(|w| clues.get(w).map(|score| (w, *score)))
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                else {
+                    continue;
+                };
+                let (role, bonus) = if tests && supplement::assertion(line) {
+                    (Role::Test, 9.)
+                } else if line.contains(" = ")
+                    || line.contains(".set(")
+                    || line.contains(": true")
+                    || line.contains(": false")
+                {
+                    (Role::Write, 4.)
+                } else if line.contains("if ")
+                    || line.contains(".get(")
+                    || line.contains("return ")
+                    || line.contains("defer ")
+                {
+                    (Role::Read, 5.)
+                } else if line.contains('(') {
+                    (Role::Call, 1.)
+                } else {
+                    continue;
+                };
+                let score = score + bonus
+                    - if !tests && supplement::test_file(&f.path) {
+                        32.
+                    } else {
+                        0.
+                    };
+                matches.push(Seed {
+                    file,
+                    start: j + 1,
+                    end: j + 1,
+                    score: score - 7.,
+                    origin: Origin::Companion,
+                    symbol: name.into(),
+                    role,
+                    confidence: 0.7,
+                });
+            }
+        }
+        matches.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let mut per_key = HashMap::new();
+        for seed in matches
+            .iter()
+            .filter(|s| {
+                let count = per_key.entry((&s.symbol, s.role, s.file)).or_insert(0);
+                *count += 1;
+                *count <= 3
+            })
+            .take(32)
+        {
+            self.offer(seed, seed.start, seed.end, seed.score);
+            self.offer(
+                seed,
+                seed.start.saturating_sub(1).max(1),
+                seed.end + 2,
+                seed.score - 5.,
+            );
+        }
     }
 
     fn offer(&mut self, seed: &Seed, start: usize, end: usize, score: f32) {
@@ -223,8 +327,8 @@ impl Plan {
             }
         }
         statements.sort_by_key(|&(v, n, _)| (std::cmp::Reverse(v), n));
-        if end - start <= 16 {
-            self.offer(seed, start, end, score + 3.);
+        if end - start <= 24 {
+            self.offer(seed, start, end, score + 6.);
         } else {
             self.offer(seed, start, start + 1, score - 3.);
             self.offer(seed, start, end, score - 24.);
