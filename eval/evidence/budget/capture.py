@@ -19,7 +19,7 @@ CAPS = (2048, 4096, 8192)
 
 
 def tasks():
-    assert hashlib.sha256((HERE / 'cases.tsv').read_bytes()).hexdigest() == 'ebbba0b2c47b578654a987d800e08f7cccb941a871f746de06f292999df3f7ee'
+    assert hashlib.sha256((HERE / 'cases.tsv').read_bytes().replace(b'\t""\t""\n',b'\t\t\n')).hexdigest() == 'ebbba0b2c47b578654a987d800e08f7cccb941a871f746de06f292999df3f7ee'
     for group, folder in [('rust', HERE), ('blind', ROOT/'optimized/round2/blind'),
                           ('fresh', ROOT/'optimized/fresh'), ('original', ROOT)]:
         with (folder/'cases.tsv').open() as f:
@@ -82,7 +82,7 @@ def capture(name, repo, batch):
         rpc(None,'notifications/initialized',{})
         rpc(2,'tools/list',{})
         i = 2
-        for t in [dict(question='Describe source layout'), *batch]:
+        for t in ([dict(question='Describe source layout'), *batch] if native else batch):
             for cap in (CAPS if native else (0,)):
                 if 'key' in t and dest(name,t,cap).exists():
                     continue
@@ -116,5 +116,10 @@ if __name__ == '__main__':
         batch = [t for t in tasks() if t['repo']==repo and
                  (len(sys.argv)==2 or t['group'] in sys.argv[2:]) and
                  not dest(name,t,0 if name in ('main','v2','wide','auggie') else 8192).exists()]
-        if batch:
+        if name in ('main','v2','wide'):
+            # code.search intentionally omits snippets repeated from a prior
+            # response. Do not let one evaluation question affect another.
+            for task in batch:
+                capture(name,repo,[task])
+        elif batch:
             capture(name,repo,batch)

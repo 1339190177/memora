@@ -74,8 +74,8 @@ id	kind	en	zh	refs	values
 73	H	Trace override class permissiveness from explicit setter to compiled glob: delegate method, field, compiler method and final glob collection?	跟踪显式设置未闭合类到编译模式，委托方法、字段、编译器方法和最终模式集合是什么？	src/overrides.rs:181 src/gitignore.rs:631 src/gitignore.rs:588 src/gitignore.rs:595	allow_unclosed_class allow_unclosed_class allow_unclosed_class globs
 74	H	Trace incremental hidden handling: matcher construction getter, getter field, final path predicate and ignored result descent boolean?	追踪增量隐藏处理，构造读取方法、读取字段、最终路径谓词和忽略结果下钻值是什么？	src/walk.rs:703 src/dir.rs:975 src/incremental.rs:452 src/incremental.rs:512	is_hidden hidden is_hidden_path false
 75	H	Trace parallel stdin to metadata failure: entry constructor, inner variant, error kind and attached path?	追踪并行标准输入到元数据失败，条目构造器、内部变体、错误种类和附加路径是什么？	src/walk.rs:1508 src/walk.rs:108 src/walk.rs:177 src/walk.rs:180	new_stdin Stdin Other <stdin>
-76	N	For the built-in S3 listing client give the connection timeout and retry count?	内置S3 列表客户端的连接超时和重试次数是多少？		
-77	N	For the built-in Redis ignore cache client give the connection timeout and retry count?	内置Redis 忽略缓存客户端的连接超时和重试次数是多少？		
-78	N	For the built-in HTTP rule download client give the connection timeout and retry count?	内置HTTP 规则下载客户端的连接超时和重试次数是多少？		
-79	N	For the built-in gRPC visitor client give the connection timeout and retry count?	内置gRPC 访问器客户端的连接超时和重试次数是多少？		
-80	N	For the built-in SQLite index replication client give the connection timeout and retry count?	内置SQLite 索引同步客户端的连接超时和重试次数是多少？		
+76	N	For the built-in S3 listing client give the connection timeout and retry count?	内置S3 列表客户端的连接超时和重试次数是多少？	""	""
+77	N	For the built-in Redis ignore cache client give the connection timeout and retry count?	内置Redis 忽略缓存客户端的连接超时和重试次数是多少？	""	""
+78	N	For the built-in HTTP rule download client give the connection timeout and retry count?	内置HTTP 规则下载客户端的连接超时和重试次数是多少？	""	""
+79	N	For the built-in gRPC visitor client give the connection timeout and retry count?	内置gRPC 访问器客户端的连接超时和重试次数是多少？	""	""
+80	N	For the built-in SQLite index replication client give the connection timeout and retry count?	内置SQLite 索引同步客户端的连接超时和重试次数是多少？	""	""

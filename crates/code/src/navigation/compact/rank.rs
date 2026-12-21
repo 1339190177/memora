@@ -73,6 +73,7 @@ impl Plan {
             for gap in 1..=3 {
                 if start > gap + 1
                     && covered.contains(&(best.file, start - gap - 1))
+                    && lines[start - gap - 2].len() <= 1024
                     && lines[start - gap - 1..start - 1]
                         .iter()
                         .map(String::len)
@@ -85,6 +86,7 @@ impl Plan {
             }
             for gap in 1..=3 {
                 if covered.contains(&(best.file, end + gap + 1))
+                    && lines[end + gap].len() <= 1024
                     && lines[end..end + gap].iter().map(String::len).sum::<usize>() <= 64
                 {
                     end += gap;

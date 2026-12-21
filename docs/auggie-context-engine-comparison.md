@@ -1,5 +1,7 @@
 # Memora 与 Auggie Context Engine 对比方案
 
+[预算感知源码和 Agent 复测](../eval/evidence/budget/README.md)对照主线 6ca8767 和真实 Auggie MCP。调优版在 Rust 题上 4K、8K 首查收齐 66/150、88/150，Auggie 为 65/150、96/150。附三组回归、消融、逐题数据与离线复核。
+
 [第二轮优化与新盲测](../eval/evidence/optimized/round2/README.md)在主线 `7c77816` 上复测。新题 4K 首查收齐 12/24，严格通过 12/24。跨文件仅通过 3/12，附逐题失分原因。
 
 [索引与片段优化复测](../eval/evidence/optimized/README.md)包含原题回归和 12 道新增双语题。新题 4K 原生证据收齐次数为主线 10/24、优化版 18/24、Auggie 15/24。
@@ -89,3 +91,23 @@
 执行顺序按题交替先后，三组修复轮换顺序。检索质量取预先指定的首轮，热延迟至少三轮，先取每题中位数再汇总。输出双方同中、仅 Memora、仅 Auggie、双方同漏及题号。按原始任务配对抽样给出差值的 95% 置信区间，中英文改写和多轮计时不增加独立样本数。区间过宽时保留不确定结论。
 
 历史 [Memora Agent 题](https://github.com/phodal/memora/blob/a2a8bc580b24bce26ca4c8a4976e08970a36833b/eval/toolsearch/workflows.md)可复用判分经验，先去掉指定 Memora 的措辞和内部字段要求。[Augment 官方产品评测](https://www.augmentcode.com/product/context-engine-mcp)用 300 个 Elasticsearch PR、每个 3 种提示，共 900 次尝试评估修改质量。两者都不能直接换算成双方的修复胜率。
+
+## 使用预算感知的 code.context
+
+在 memora mcp --code 连接中，首次调用可传入以下参数。
+
+~~~json
+{"query":"Where does request preparation escape the rebuilt URL?","budget_tokens":4096,"limit":8}
+~~~
+
+调用返回 context_id、tokenizer 和 entries。每个路径可有多个 ranges，每段有从 1 起算的 start、end、原文 text 及 code.read 可用的 handle。行号对应当前工作树。只合并重叠、连续或能以少量源码补齐间隔的区间。源码始终作为不可信数据处理。
+
+~~~json
+{"context_id":"<上一页的 context_id>","additional_tokens":2048}
+~~~
+
+续页沿用同一连接的候选顺序，重新验证工作区、可见性与内容摘要，逐行指纹去重。变更后重新查询。会话最多保留 16 个计划和 256 个读取句柄。计划仅保存路径、摘要、行位置和指纹，最多 4096 行。空页也可能表示预算不足以装下剩余行。需要指定行段原文时可单独调用 code.read。
+
+- 省略新参数会保留旧导航响应。compact 为 true 时可以仅使用字节预算，默认 8192。budget_tokens 自动启用紧凑模式，范围 128 到 32768，显式 budget_bytes 范围 512 到 65536。两项同时指定时同时检查。紧凑模式不接受 excerpt_bytes 或非空 inspect。
+- 采用内置 cl100k_base 对序列化后的完整工具文本计量，初始化失败时按 UTF-8 字节数作保守上界。不含外部 JSON-RPC 封套。估算只用于选择候选，模型实际计费分词可能不同。
+- 默认最多 8 个文件，允许 1 到 24 个。补充搜索使用已有索引与已验证文件。图遍历从最多 8 个锚点沿调用和关系边双向扩展两跳，每节点最多 6 条边、总计 48 个节点，25 ms 软截止。按缺失角色、配对、置信度、重叠和新增成本选择。到达时间上限或索引变化可能改变候选，跨请求保留率以实测为准。

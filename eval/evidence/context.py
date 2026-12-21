@@ -1,5 +1,6 @@
 """Project only delivered source lines, preserving order and duplicates."""
 import json
+import os
 import re
 from pathlib import Path
 
@@ -10,8 +11,11 @@ MODEL = Path.home() / ".omlx/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 PATTERN = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)"
            r"|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"
            r"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+")
-ENC = tiktoken.Encoding("budget", pat_str=PATTERN, special_tokens={},
-                        mergeable_ranks=load_tiktoken_bpe(str(MODEL / "tiktoken.model")))
+if os.environ.get("MEMORA_EVAL_TOKENIZER") == "cl100k_base":
+    ENC = tiktoken.get_encoding("cl100k_base")
+else:
+    ENC = tiktoken.Encoding("budget", pat_str=PATTERN, special_tokens={},
+                            mergeable_ranks=load_tiktoken_bpe(str(MODEL / "tiktoken.model")))
 
 
 def tokens(s):
