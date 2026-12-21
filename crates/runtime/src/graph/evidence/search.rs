@@ -422,19 +422,28 @@ impl Graph {
         let terms: Vec<_> = tokens(query).into_iter().take(32).collect();
         let mut frequency = vec![0usize; terms.len()];
         let mut matches = vec![];
+        let mut paths = HashMap::new();
+        let mut total = 0usize;
+        let mut bodies = 0usize;
         let phrase = query.to_lowercase();
         for (id, node) in self.nodes.iter().enumerate() {
             let label = tokens(&node.label);
             let body = tokens(&node.text);
-            let path = tokens(&node.source_file);
+            if !body.is_empty() {
+                total += body.len();
+                bodies += 1;
+            }
+            let path = paths
+                .entry(node.source_file.as_str())
+                .or_insert_with(|| tokens(&node.source_file));
             let mut hits = vec![];
             for (i, term) in terms.iter().enumerate() {
                 let boost = if label.contains(term) {
-                    4.0
+                    Some(4.0)
                 } else if body.contains(term) {
-                    2.5
+                    None
                 } else if path.contains(term) {
-                    0.5
+                    Some(0.5)
                 } else {
                     continue;
                 };
@@ -450,18 +459,23 @@ impl Graph {
                 0.0
             };
             if !hits.is_empty() || bonus > 0.0 {
-                matches.push((id, hits, bonus, label.len()));
+                matches.push((id, hits, bonus, label.len(), body.len()));
             }
         }
         let want_tests = phrase.contains("test") || phrase.contains("测试");
         // Prefer an entity that explains the whole question over a verbose
         // qualified name that happens to contain a few unrelated words.
         let reachable = frequency.iter().filter(|&&n| n > 0).count().max(1);
+        let average = total.max(1) as f64 / bodies.max(1) as f64;
         let mut ranked = matches
             .into_iter()
-            .map(|(id, hits, bonus, words)| {
+            .map(|(id, hits, bonus, words, body_len)| {
+                // BM25 length normalization for binary body hits (k1=1.2,
+                // b=0.75). Title and file evidence are separate fields.
+                let relative_len = body_len as f64 / average;
+                let body_weight = 2.5 * 2.2 / (1.0 + 1.2 * (0.25 + 0.75 * relative_len));
                 let score = hits.iter().fold(bonus, |s, &(i, weight)| {
-                    s + weight
+                    s + weight.unwrap_or(body_weight)
                         * (1.0 + ((self.nodes.len() + 1) as f64 / (frequency[i] + 1) as f64).ln())
                 });
                 let coverage = hits.len() as f64 / reachable as f64;

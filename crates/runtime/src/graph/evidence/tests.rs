@@ -241,6 +241,47 @@ fn reopening_a_shorter_dfs_path_keeps_cycles_and_complete_budgeted_evidence() {
 }
 
 #[test]
+fn focused_body_beats_a_long_catalogue_but_never_overrides_exact_seeds() {
+    let mut graph = Graph::default();
+    for (label, text) in [
+        (
+            "Catalogue",
+            "permission expiry billing accounts retries ownership events audit logs",
+        ),
+        ("Access", "permission expiry"),
+        ("Empty", ""),
+    ] {
+        let mut node = Entity::new(
+            format!("section:guide.md#{label}"),
+            "section",
+            label,
+            "guide.md",
+            1,
+        );
+        node.text = text.to_string();
+        graph.insert(node);
+    }
+    graph.finish();
+    let mut q = QueryRequest {
+        expand_hubs: false,
+        query: "permission expiry".into(),
+        seeds: vec![],
+        strategy: Strategy::Bfs,
+        limit: 3,
+        budget: 8192,
+        filters: request(0, 1, 1, false).filters,
+    };
+    assert_eq!(graph.query(&q).unwrap().seeds[0], "section:guide.md#Access");
+    q.query = "Catalogue".into();
+    assert_eq!(
+        graph.query(&q).unwrap().seeds,
+        ["section:guide.md#Catalogue"]
+    );
+    q.seeds = vec!["Empty".into()];
+    assert_eq!(graph.query(&q).unwrap().seeds, ["section:guide.md#Empty"]);
+}
+
+#[test]
 fn skip_incidental_hubs_but_allow_explicit_hub_seeds() {
     let mut edges = vec![(0, 1, "REFERENCES", 1.)];
     edges.extend((2..86).map(|i| (1, i, "CALLS", 1.)));
