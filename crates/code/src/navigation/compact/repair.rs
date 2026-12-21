@@ -336,6 +336,15 @@ impl Plan {
                 self.offer(&target, start, end.min(start + 14), target.score);
             }
         }
+        if self::report(report) {
+            let wrappers: Vec<_> = ranked
+                .iter()
+                .take(16)
+                .map(|(_, _, s)| s)
+                .filter(|s| s.end - s.start < 70)
+                .collect();
+            self.edit_sites(index, report, allowed, &wrappers)?;
+        }
         for (i, (weight, _, mut seed)) in ranked.into_iter().take(6).enumerate() {
             let score = 155. + weight.min(32) as f32 * 2. - i as f32 * 7.;
             seed.score = score;

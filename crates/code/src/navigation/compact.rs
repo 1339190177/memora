@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, sync::LazyLock};
 mod blocks;
 mod candidates;
 mod chains;
+mod edit;
 mod flow;
 mod focus;
 mod intent;
