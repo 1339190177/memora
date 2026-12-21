@@ -3,6 +3,7 @@ use anyhow::Result;
 use memora_memory::{
     Memory,
     domain::query,
+    passage,
     store::{READ, SCOPED, memory},
 };
 use rusqlite::{Connection, params};
@@ -271,8 +272,15 @@ pub(crate) fn blend(
         let (title, aliases, feedback): (String, String, i32) =
             hints.query_row([m.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         let lexical = order.get(&m.id);
-        let text = terms(&format!("{title} {aliases} {}", m.content));
-        let overlap = keys.intersection(&text).count();
+        let overlap = passage::split(&m.content)
+            .iter()
+            .filter_map(|span| span.text(&m.content))
+            .map(|text| {
+                let words = terms(&format!("{title} {aliases} {text}"));
+                keys.intersection(&words).count()
+            })
+            .max()
+            .unwrap_or_default();
         let cosine = scores.get(&m.id).copied().unwrap_or_default();
         let (file, symbol) = anchors(&m.content, request);
         let (locus_file, locus_symbol) = locus_hit(db, m.id, request)?;
@@ -330,7 +338,7 @@ pub(crate) fn blend(
     hits.sort_by_key(|(score, m)| std::cmp::Reverse((*score, m.memory.id)));
     // Preserve offline fallback order. Promote each semantic hit only once.
     #[cfg(feature = "local-model")]
-    if let Some(tail) = hits.get_mut(crate::rerank::LIMIT..)
+    if let Some(tail) = hits.get_mut(3..)
         && !top.protected.is_empty()
     {
         tail.sort_by_key(|(_, m)| !top.protected.contains(&m.memory.id));

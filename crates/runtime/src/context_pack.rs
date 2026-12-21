@@ -220,11 +220,14 @@ impl MemoraService {
         let mut items = Vec::new();
         let mut evidence = Vec::new();
         let mut watermark = blake3::Hasher::new();
-        for id in context.selected {
+        for &id in &context.selected {
             let explained = self.explain(id, now)?;
             if explained.memory.state != State::Active {
                 continue;
             }
+            let Some(content) = context.memory_content(id, &explained.memory.content) else {
+                continue;
+            };
             watermark.update(&id.to_le_bytes());
             watermark.update(explained.memory.content.as_bytes());
             let digest = format!(
@@ -244,14 +247,19 @@ impl MemoraService {
                     })
                 })
                 .collect();
-            items.push(json!({
+            let mut item = json!({
                 "memory_id": id,
                 "kind": explained.memory.kind,
-                "summary": explained.memory.content,
+                "summary": content,
                 "state": "approved",
                 "provenance": "approved",
                 "evidence_provenance": provenance,
-            }));
+            });
+            let passages = context.passages_for(id);
+            if !passages.is_empty() {
+                item["passages"] = json!(passages);
+            }
+            items.push(item);
             let first = explained.evidence.iter().find(|item| item.live);
             evidence.push(EvidenceRef {
                 kind: "memory".into(),

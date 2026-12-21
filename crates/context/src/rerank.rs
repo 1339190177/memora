@@ -1,11 +1,11 @@
 //! BGE cross-encoder logits from the offline llama.cpp server.
+use crate::passages::Selections;
 use anyhow::{Result, ensure};
-use memora_memory::{Memory, domain::sensitive};
+use memora_memory::{Memory, domain::sensitive, passage};
 use serde::Deserialize;
 use std::collections::HashMap;
 
 pub const MODEL: &str = "bge-reranker-v2-m3";
-pub const LIMIT: usize = 3;
 pub const POOL: usize = 16;
 #[derive(Deserialize)]
 struct Response {
@@ -38,9 +38,26 @@ impl Response {
             .collect()
     }
 }
-fn infer(db: &rusqlite::Connection, task: &str, hits: &mut [Memory]) -> Result<Vec<f32>> {
-    // Short English keyword searches lack context. Enrich only the private
-    // scoring copy, never the returned text or the agent's evidence.
+fn infer(
+    db: &rusqlite::Connection,
+    task: &str,
+    hits: &[Memory],
+    passages: &Selections,
+) -> Result<Vec<f32>> {
+    // Rank the best source passage instead of an arbitrary prefix. Aliases are
+    // part of the scoring copy only, never part of the returned evidence.
+    let mut documents = hits
+        .iter()
+        .map(|m| {
+            passages
+                .get(&m.id)
+                .and_then(|spans| spans.first())
+                .map_or_else(
+                    || m.content.clone(),
+                    |span| passage::scoring_text(&m.content, *span),
+                )
+        })
+        .collect::<Vec<_>>();
     if task.is_ascii()
         && task.bytes().any(|b| b.is_ascii_alphabetic())
         && task.split_whitespace().count() <= 8
@@ -48,23 +65,19 @@ fn infer(db: &rusqlite::Connection, task: &str, hits: &mut [Memory]) -> Result<V
         use rusqlite::OptionalExtension;
         let mut hint =
             db.prepare("SELECT aliases FROM recall_hint WHERE memory_id=? AND aliases!=''")?;
-        for m in hits.iter_mut() {
+        for (m, document) in hits.iter().zip(&mut documents) {
             if let Some(aliases) = hint
                 .query_row([m.id], |r| r.get::<_, String>(0))
                 .optional()?
                 && !sensitive(&aliases)
             {
-                m.content.push('\n');
-                m.content.push_str(&aliases);
+                document.push('\n');
+                document.extend(aliases.chars().take(320));
             }
         }
     }
     let agent = memora_memory::embedding::client(3);
     let query = task.chars().take(256).collect::<String>();
-    let documents = hits
-        .iter()
-        .map(|m| m.content.chars().take(480).collect::<String>())
-        .collect::<Vec<_>>();
     let mut scores = score(&agent, &query, &documents)?;
     if task
         .split_whitespace()
@@ -73,7 +86,6 @@ fn infer(db: &rusqlite::Connection, task: &str, hits: &mut [Memory]) -> Result<V
         > 8
     {
         let (indices, translated) = english_documents(db, hits)?;
-        // Losing the optional second pass must not discard successful original scores.
         if !translated.is_empty()
             && let Ok(extra) = score(&agent, &query, &translated)
         {
@@ -121,19 +133,22 @@ fn score(
     Ok(scores)
 }
 
-// Scores are logits, not probabilities. A weak leader needs a single result.
-// Keep the first-stage ordering for ties.
-fn shortlist(scores: &[f32]) -> Vec<usize> {
-    let mut indices = (0..scores.len())
-        .filter(|&i| scores[i] >= crate::MIN_RELEVANCE)
-        .collect::<Vec<_>>();
-    indices.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
-    if let Some(&first) = indices.first() {
-        let best = scores[first];
-        indices.retain(|&i| scores[i] >= best - 1.);
-        indices.truncate(if best < 0. { 1 } else { LIMIT });
+// Cross-encoder logits are not calibrated probabilities. Fuse the two rank
+// orders, retaining eligible first-stage evidence for the context budget.
+fn fused_order(scores: &[f32]) -> Vec<usize> {
+    let mut rank = (0..scores.len()).collect::<Vec<_>>();
+    rank.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
+    let mut positions = vec![0; scores.len()];
+    for (i, &index) in rank.iter().enumerate() {
+        positions[index] = i;
     }
-    indices
+    let rrf = |index: usize| 1. / (60. + index as f32) + 1. / (60. + positions[index] as f32);
+    rank.sort_by(|&a, &b| {
+        rrf(b)
+            .total_cmp(&rrf(a))
+            .then(positions[a].cmp(&positions[b]))
+    });
+    rank
 }
 
 #[derive(Default)]
@@ -145,24 +160,36 @@ impl Rerank {
     pub fn offline(&self) -> bool {
         self.offline
     }
+
     pub fn select(
         &mut self,
         db: &rusqlite::Connection,
         task: &str,
+        hits: Vec<Memory>,
+    ) -> Vec<Memory> {
+        let passages = hits
+            .iter()
+            .map(|m| (m.id, crate::passages::rank(m, task, &[])))
+            .collect();
+        self.rank(db, task, hits, &passages)
+    }
+
+    pub(crate) fn rank(
+        &mut self,
+        db: &rusqlite::Connection,
+        task: &str,
         mut hits: Vec<Memory>,
+        passages: &Selections,
     ) -> Vec<Memory> {
         hits.retain(|m| !sensitive(&m.content));
         hits.truncate(POOL);
-        if hits.is_empty() {
-            return hits;
-        }
-        let mut unseen = hits
+        let unseen = hits
             .iter()
             .filter(|m| !self.relevance.contains_key(&m.id))
             .cloned()
             .collect::<Vec<_>>();
-        if !self.offline {
-            match infer(db, task, &mut unseen) {
+        if !self.offline && !unseen.is_empty() {
+            match infer(db, task, &unseen, passages) {
                 Ok(scores) => self
                     .relevance
                     .extend(unseen.iter().map(|m| m.id).zip(scores)),
@@ -170,19 +197,19 @@ impl Rerank {
             }
         }
         if self.offline {
-            hits.truncate(LIMIT);
             return hits;
         }
         let scores = hits
             .iter()
             .map(|m| self.relevance[&m.id])
             .collect::<Vec<_>>();
-        shortlist(&scores)
+        fused_order(&scores)
             .into_iter()
             .map(|i| hits[i].clone())
             .collect()
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,11 +244,12 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn only_close_competitors_survive() {
-        assert_eq!(shortlist(&[3., 4., 1., 4., 3.9]), [1, 3, 4]);
-        assert_eq!(shortlist(&[0., 3., 2.1]), [1, 2]);
-        assert_eq!(shortlist(&[-1.5, -1.4]), [1]);
-        assert!(shortlist(&[-2.1, -8.]).is_empty());
+    fn fusion_keeps_candidates_even_when_logits_are_negative() {
+        let order = fused_order(&[-8., -2.1, -5., -3.]);
+        assert_eq!(order.len(), 4);
+        assert_eq!(order[0], 1);
+        assert_eq!(fused_order(&[0., 0., 0.]), [0, 1, 2]);
+        assert!(fused_order(&[]).is_empty());
     }
     #[test]
     fn response_must_cover_each_candidate_once() {

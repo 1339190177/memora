@@ -116,6 +116,8 @@ pub struct MemoryAnchor {
     pub kind: String,
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passages: Vec<memora_memory::passage::Passage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provenance: Vec<MemoryProvenance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drift: Vec<serde_json::Value>,
@@ -340,8 +342,12 @@ pub fn assemble(
         recall.files = request.files.clone();
         recall.symbols = request.symbols.clone();
         if let Ok(context) = engine.recall(&recall, now) {
-            for id in context.selected {
-                if let Some(memory) = active_memory(engine, id, now)? {
+            for &id in &context.selected {
+                if let Some(mut memory) = active_memory(engine, id, now)?
+                    && let Some(content) = context.memory_content(id, &memory.content)
+                {
+                    memory.content = content;
+                    memory.passages = context.passages_for(id).to_vec();
                     memory_context.push(memory);
                 }
             }
@@ -640,31 +646,26 @@ fn pending_unreviewed_count(engine: &ContextEngine<'_>) -> Result<usize> {
 }
 
 fn active_memory(engine: &ContextEngine<'_>, id: i64, now: i64) -> Result<Option<MemoryAnchor>> {
-    let mut stmt = engine.db.prepare(
-        "SELECT id, kind, content, state, valid_until FROM memory WHERE project=? AND id=?",
-    )?;
-    let row = stmt.query_row(rusqlite::params![engine.project, id], |r| {
+    use memora_memory::store::SCOPED;
+    let mut stmt = engine.db.prepare(&format!(
+        "{SCOPED} SELECT id,kind,content FROM scoped WHERE id=?3 AND status='active'"
+    ))?;
+    let row = stmt.query_row(rusqlite::params![engine.project, now, id], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, Option<i64>>(4)?,
         ))
     });
     match row {
-        Ok((id, kind, content, state, valid_until))
-            if state == "active" && valid_until.is_none_or(|until| until > now) =>
-        {
-            Ok(Some(MemoryAnchor {
-                id,
-                kind,
-                content,
-                provenance: memory_provenance(engine, id)?,
-                drift: Vec::new(),
-            }))
-        }
-        Ok(_) => Ok(None),
+        Ok((id, kind, content)) => Ok(Some(MemoryAnchor {
+            id,
+            kind,
+            content,
+            passages: Vec::new(),
+            provenance: memory_provenance(engine, id)?,
+            drift: Vec::new(),
+        })),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(err) => Err(err.into()),
     }

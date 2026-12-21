@@ -45,6 +45,10 @@ acp = ["cli", "code", "local-model", "memora-runtime/acp"]
 # Optional iroh P2P handoff and collaborative session transport.
 p2p = ["memora-handoff/p2p"]
 
+[[example]]
+name = "memory_recall_bench"
+required-features = ["local-model"]
+
 [[bin]]
 name = "memora"
 required-features = ["cli"]

@@ -202,3 +202,83 @@ fn opencode_shared_database_keeps_conversations_separate() -> Result<()> {
     assert_eq!(w.matched, 1);
     Ok(())
 }
+
+#[test]
+fn long_approved_memory_recall_uses_source_ranges_within_budget() -> Result<()> {
+    use memora::{Kind, Proposal};
+    let tmp = tempfile::tempdir()?;
+    let mut center = Center::open(":memory:", tmp.path())?;
+    let content = format!(
+        "Release notes\n{}\nThe deployment uses the violet gateway with a fixed retry threshold.\n{}",
+        "Routine archival message. ".repeat(180),
+        "Routine details. ".repeat(60)
+    );
+    let id = center.propose(
+        "test",
+        Proposal {
+            kind: Kind::Episodic,
+            content: content.clone(),
+            topic: None,
+            replaces: None,
+            valid_until: None,
+        },
+        1,
+    )?;
+    center.review(id, Review::Approve, "test", 2)?;
+    let pending = center.propose(
+        "test",
+        Proposal {
+            kind: Kind::Episodic,
+            content: format!(
+                "{}\nThe violet gateway proposal changes the retry threshold.",
+                "Unverified draft. ".repeat(180)
+            ),
+            topic: None,
+            replaces: None,
+            valid_until: None,
+        },
+        2,
+    )?;
+    let request = ContextRequest::new("violet gateway fixed retry threshold", 700);
+    let actual = center.engine().recall(&request, 3)?;
+    assert_eq!(actual.selected, [id]);
+    assert!(actual.text.contains("violet gateway"), "{}", actual.text);
+    assert!(actual.bytes <= 700 && actual.text.len() == actual.bytes);
+    let excerpt = actual
+        .excerpts
+        .iter()
+        .find(|excerpt| excerpt.id == id)
+        .unwrap();
+    assert!(
+        excerpt
+            .passages
+            .iter()
+            .all(|span| content.get(span.start..span.end).is_some())
+    );
+    assert!(excerpt.passages.iter().any(|span| span.start > 1600));
+    assert!(
+        actual
+            .memory_content(id, &content)
+            .unwrap()
+            .contains("violet gateway")
+    );
+    assert!(actual.memory_content(pending, "pending").is_none());
+    let mut pack_request = memora::PackRequest::new("violet gateway fixed retry threshold");
+    pack_request.include_code = false;
+    pack_request.include_domain = false;
+    pack_request.budget = Some(8192);
+    let pack = center.service().context_pack(&pack_request, 3)?;
+    let memory = pack
+        .memory_context
+        .iter()
+        .find(|memory| memory.id == id)
+        .expect("approved passage in context pack");
+    assert!(memory.content.contains("violet gateway") && memory.content.len() < content.len());
+    assert!(!memory.passages.is_empty());
+
+    let trial = center.engine().simulate(&request, &[pending], 3)?;
+    assert_eq!(trial.actual.context.text, actual.text);
+    center.review(id, Review::Revoke, "test", 4)?;
+    assert!(center.engine().recall(&request, 4)?.selected.is_empty());
+    Ok(())
+}
