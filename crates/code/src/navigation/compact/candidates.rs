@@ -162,6 +162,7 @@ impl Plan {
                 self.repair(index, q, &seeds, allowed)?;
                 if focus::compact_tests(&lower) {
                     self.assertion_paths(index, allowed, &lower)?;
+                    self.diagnostics(&lower);
                 }
             }
         }

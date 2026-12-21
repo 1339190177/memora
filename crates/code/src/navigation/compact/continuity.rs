@@ -4,8 +4,8 @@ use super::*;
 
 // A path component shared by several tests (e.g. "lib.rs" in "src/lib.rs")
 // is weaker evidence than the actual input under test.
-fn matches_input(line: &str, query: &str) -> bool {
-    let part = |c: char| c.is_ascii_alphanumeric() || "_./".contains(c);
+pub(super) fn matches_input(line: &str, query: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || "_./*-".contains(c);
     line.split('"').skip(1).step_by(2).any(|lit| {
         lit.len() >= 3
             && query

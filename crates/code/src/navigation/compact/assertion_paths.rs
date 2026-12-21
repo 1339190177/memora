@@ -47,16 +47,34 @@ impl Plan {
                     continue;
                 }
                 let mut assertion = false;
-                let mut score = overlap(&r.get::<_, String>(1)?, &terms) * 3;
+                let mut invokes_named = false;
+                let name = r.get::<_, String>(1)?;
+                let mut score = if terms.contains(&name.to_ascii_lowercase()) {
+                    18
+                } else {
+                    overlap(&name, &terms) * 3
+                };
                 for line in &f.lines[start - 1..end] {
                     if line.len() > 512 || line.trim_start().starts_with("//") {
                         continue;
                     }
                     let check = supplement::assertion(line);
+                    if !invokes_named && line.contains('_') {
+                        invokes_named = line.match_indices('(').any(|(at, _)| {
+                            let word = line[..at]
+                                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                                .next()
+                                .unwrap_or_default();
+                            word.contains('_') && terms.contains(&word.to_ascii_lowercase())
+                        });
+                    }
                     assertion |= check;
                     if literal(line, query) {
                         score += if check { 12 } else { 6 }
                     }
+                }
+                if invokes_named {
+                    score += 9;
                 }
                 if assertion && score > 0 {
                     roots.push((score, file, start, end, r.get::<_, i64>(0)?))
@@ -71,12 +89,12 @@ impl Plan {
              ORDER BY c.line,c.col LIMIT 48")?;
         let mut queue = VecDeque::new();
         for (rank, (_, file, start, end, id)) in roots.into_iter().take(3).enumerate() {
-            queue.push_back((id, file, start, end, rank, 0));
+            queue.push_back((id, file, start, end, rank, 0, false));
         }
         let mut visited = HashSet::new();
         let mut remaining = 10;
         let mut emitted = HashSet::new();
-        while let Some((id, file, start, end, rank, depth)) = queue.pop_front() {
+        while let Some((id, file, start, end, rank, depth, via_named)) = queue.pop_front() {
             if !visited.insert(id) {
                 continue;
             }
@@ -92,7 +110,8 @@ impl Plan {
                 let site = self.files[file].lines[line - 1].trim();
                 let name = r.get::<_, String>(4)?;
                 let is_assert = supplement::assertion(site);
-                let named = overlap(&name, &terms) > 0;
+                let explicit = terms.contains(&name.to_ascii_lowercase()) && name.contains('_');
+                let named = explicit || overlap(&name, &terms) > 0;
                 let exact = literal(site, query);
                 if depth == 0 && !is_assert && !named && !exact {
                     continue;
@@ -100,6 +119,7 @@ impl Plan {
                 // Limit a second hop to forwarding code or a name in the question.
                 if depth != 0
                     && !named
+                    && !via_named
                     && !site.contains("self.")
                     && !site.contains("return ")
                     && !site.trim_end().ends_with(')')
@@ -128,7 +148,13 @@ impl Plan {
                 }
                 let confidence = r.get::<_, f32>(2)?;
                 let score = 119. - rank as f32 * 15. - depth as f32 * 24.
-                    + if named { 11. } else { 0. }
+                    + if explicit || via_named {
+                        95.
+                    } else if named {
+                        11.
+                    } else {
+                        0.
+                    }
                     + if is_assert && exact { 68. } else { 0. };
                 let call = Seed {
                     file,
@@ -174,11 +200,104 @@ impl Plan {
                 }
                 remaining -= 1;
                 if depth == 0 {
-                    queue.push_back((target, other, first, last, rank, 1));
+                    let next = (target, other, first, last, rank, 1, explicit);
+                    if explicit {
+                        queue.push_front(next);
+                    } else {
+                        queue.push_back(next);
+                    }
                 }
             }
         }
         Ok(())
+    }
+}
+
+// An assertion can name an error only via its message. Use words from a
+// diagnostic immediately following an exact example as lexical clues. Never
+// treat them as resolved edges or admit additional files based on strings.
+fn diagnostic_words(input: &str, check: &str, query: &str) -> Option<HashSet<String>> {
+    if !supplement::assertion(check) || !continuity::matches_input(input, query) {
+        return None;
+    }
+    let message = check.split_once('"')?.1.split_once('"')?.0;
+    let words = supplement::words(message);
+    (words.len() >= 3).then_some(words)
+}
+
+fn diagnostic_variant<'a>(line: &'a str, clues: &HashSet<String>) -> Option<&'a str> {
+    let code = line.trim_start();
+    if !code.starts_with("return Err(") && !code.starts_with("Err(") {
+        return None;
+    }
+    code.split("::").skip(1).find_map(|part| {
+        let name = part.split(|c: char| !c.is_ascii_alphanumeric()).next()?;
+        let terms = crate::search::terms(name);
+        let mut words = terms.split_whitespace();
+        (words.clone().count() >= 2 && words.all(|w| clues.contains(w))).then_some(name)
+    })
+}
+
+impl Plan {
+    pub(super) fn diagnostics(&mut self, query: &str) {
+        let mut clues = Vec::new();
+        let mut bytes = 1024 * 1024usize;
+        for f in self
+            .files
+            .iter()
+            .take(16)
+            .filter(|f| f.path.ends_with(".rs"))
+        {
+            for pair in f.lines.windows(2) {
+                bytes = bytes.saturating_sub(pair[1].len() + 1);
+                if bytes == 0 || clues.len() >= 4 {
+                    break;
+                }
+                if pair[0].len() <= 512
+                    && pair[1].len() <= 512
+                    && !pair[0].trim_start().starts_with("//")
+                    && let Some(words) = diagnostic_words(&pair[0], &pair[1], query)
+                {
+                    clues.push(words);
+                }
+            }
+        }
+        if clues.is_empty() {
+            return;
+        }
+        let mut hits = Vec::new();
+        let mut bytes = 1024 * 1024usize;
+        for (file, f) in self.files.iter().enumerate().take(16) {
+            if !f.path.ends_with(".rs") || supplement::test_file(&f.path) {
+                continue;
+            }
+            for (i, line) in f.lines.iter().enumerate() {
+                bytes = bytes.saturating_sub(line.len() + 1);
+                if bytes == 0 || hits.len() >= 6 {
+                    break;
+                }
+                if line.len() <= 512
+                    && let Some(name) = clues
+                        .iter()
+                        .find_map(|words| diagnostic_variant(line, words))
+                {
+                    hits.push((file, i + 1, name.to_owned()));
+                }
+            }
+        }
+        for (file, n, symbol) in hits {
+            let seed = Seed {
+                file,
+                start: n,
+                end: n,
+                symbol,
+                role: Role::Use,
+                origin: Origin::Companion,
+                confidence: 0.7,
+                score: 144.,
+            };
+            self.offer(&seed, n.saturating_sub(5).max(1), n + 1, seed.score);
+        }
     }
 }
 
@@ -188,7 +307,40 @@ mod tests {
     use std::{fs, process::Command};
 
     #[test]
+    fn match_an_asserted_diagnostic_only_after_the_exact_input() {
+        let setup = r#"let err = parse("input.*.1");"#;
+        let check = r#"assert_eq!("missing parent directory for entry", err.message());"#;
+        assert!(diagnostic_words(setup, check, "test input.*.10").is_none());
+        assert!(diagnostic_words(setup, "log(error);", "test input.*.1").is_none());
+        let words = diagnostic_words(setup, check, "test input.*.1").unwrap();
+        assert_eq!(
+            diagnostic_variant("return Err(Problem::MissingParentDirectory);", &words),
+            Some("MissingParentDirectory")
+        );
+        for unrelated in [
+            "return Err(Problem::Missing);",
+            "return Err(Problem::MissingParentFile);",
+            "// Err(Problem::MissingParentDirectory)",
+        ] {
+            assert_eq!(diagnostic_variant(unrelated, &words), None);
+        }
+    }
+
+    #[test]
     fn trace_only_verified_receivers_and_forwarding_calls() -> Result<()> {
+        trace("test sample.dat", "check", "accept(path)")
+    }
+
+    #[test]
+    fn follow_named_api_into_a_nested_delegate() -> Result<()> {
+        trace(
+            "test check_input",
+            "check_input",
+            "match accept(path) { v => v }",
+        )
+    }
+
+    fn trace(query: &str, method: &str, statement: &str) -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
         for (path, body) in [
@@ -223,7 +375,11 @@ impl Client {
                 "struct Unrelated; impl Unrelated { fn check(&self, _: &str) -> bool { false } }",
             ),
         ] {
-            fs::write(root.join(path), body)?;
+            fs::write(
+                root.join(path),
+                body.replace("check(", &format!("{method}("))
+                    .replace("accept(path)", statement),
+            )?;
         }
         for args in [["init", "-q"], ["add", "."]] {
             assert!(
@@ -251,7 +407,7 @@ impl Client {
                 offline: false,
             };
             p.file(allowed, "lib.rs", None)?;
-            p.assertion_paths(&index, allowed, "test sample.dat")?;
+            p.assertion_paths(&index, allowed, query)?;
             Ok(p)
         };
         let p = trace(&allowed)?;

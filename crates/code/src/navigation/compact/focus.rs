@@ -112,7 +112,7 @@ impl Plan {
             .collect::<HashSet<_>>();
         let tests = test_intent(&lower);
         let literals = lower
-            .split(|c: char| !(c.is_ascii_alphanumeric() || "_./-".contains(c)))
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "_./-*".contains(c)))
             .filter(|t| t.len() >= 4 && t.contains('.') && !t.ends_with('.'))
             .take(6)
             .collect::<Vec<_>>();
