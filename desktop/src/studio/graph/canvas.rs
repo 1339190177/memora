@@ -237,6 +237,17 @@ impl Studio {
             );
             let aggregate = overview && data.nodes.len() > 36;
             net.set_data(data, cx);
+            if overview && let Some(graph) = &self.graph.data {
+                for community in &graph.architecture_analysis.communities {
+                    if !graph.isolated(community.hub) {
+                        net.set_group_label(
+                            &community.id,
+                            graph.community_label(community.hub),
+                            cx,
+                        );
+                    }
+                }
+            }
             if aggregate {
                 net.collapse_all_groups(cx);
             }

@@ -1,5 +1,4 @@
 //! A single immutable Git revision backs all three views.
-mod analysis;
 mod architecture;
 mod canvas;
 mod gaps;
@@ -13,6 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 use gpui_kit::{AnyElement, StatefulInteractiveElement, component::scroll::ScrollableElement};
+use memora_code::architecture::{self as analysis, Links, connect};
 use memora_runtime::MemoraService;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -70,16 +70,6 @@ impl Symbol {
         format!("{}:{}", self.path, self.start)
     }
 }
-#[derive(Default)]
-struct Links {
-    incoming: BTreeMap<usize, usize>,
-    outgoing: BTreeMap<usize, usize>,
-}
-fn connect(links: &mut [Links], a: usize, b: usize) {
-    *links[a].outgoing.entry(b).or_default() += 1;
-    *links[b].incoming.entry(a).or_default() += 1;
-}
-
 struct Graph {
     lsp: async_lock::Mutex<lsp::Session>,
     latest: std::sync::atomic::AtomicU64,
@@ -102,9 +92,7 @@ struct Graph {
     ids: HashMap<String, usize>,
 }
 
-fn module(path: &str) -> &str {
-    path.rsplit_once('/').map_or(".", |(dir, _)| dir)
-}
+use analysis::directory as module;
 impl Graph {
     fn load(service: MemoraService) -> anyhow::Result<Self> {
         let mut timer = memora_code::IndexTimer::start();
@@ -113,6 +101,13 @@ impl Graph {
         timer.lap("studio.commit_metadata", 1);
         let graph = service.code_revision_graph(&commit.id)?;
         timer.lap("studio.revision_graph", graph.relations.len());
+        let architecture = service
+            .engine()
+            .code_index()
+            .architecture_graph(&graph, analysis::ArchitectureOptions::default())?;
+        let modules = architecture.modules;
+        let dependencies = architecture.dependencies;
+        let architecture_analysis = architecture.analysis;
         let mut symbols = Vec::with_capacity(graph.symbols.len());
         let mut ids = HashMap::with_capacity(graph.symbols.len());
         let mut files: std::collections::BTreeSet<_> = graph.files.into_keys().collect();
@@ -133,34 +128,16 @@ impl Graph {
                 test: symbol.is_test,
             });
         }
-        let mut modules: Vec<_> = files.iter().map(|path| module(path).to_owned()).collect();
-        modules.sort();
-        modules.dedup();
         let import_files: Vec<_> = files.into_iter().collect();
         let mut imports: Vec<_> = import_files.iter().map(|_| Links::default()).collect();
-        let mut dependencies: Vec<_> = modules.iter().map(|_| Links::default()).collect();
         let mut calls: Vec<_> = symbols.iter().map(|_| Links::default()).collect();
         let mut relationships: Vec<_> = symbols.iter().map(|_| Links::default()).collect();
         let mut relation_sites: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        let directory = |id: &str| {
-            let dir = if let Some(path) = id.strip_prefix("file:") {
-                module(path)
-            } else {
-                &symbols[*ids.get(id)?].module
-            };
-            modules.binary_search_by(|m| m.as_str().cmp(dir)).ok()
-        };
         for relation in graph.relations {
             let from = &relation.from_id;
             let to = &relation.to_id;
             let call = relation.kind == "CALLS";
             let import = relation.kind == "IMPORTS";
-            if (call || import)
-                && let (Some(a), Some(b)) = (directory(from), directory(to))
-                && a != b
-            {
-                connect(&mut dependencies, a, b);
-            }
             if import
                 && let (Some(a), Some(b)) = (from.strip_prefix("file:"), to.strip_prefix("file:"))
                 && let (Ok(a), Ok(b)) = (
@@ -186,7 +163,6 @@ impl Graph {
             }
         }
         timer.lap("studio.project_relations", relation_sites.len());
-        let architecture_analysis = analysis::Architecture::new(&dependencies);
         let symbol_hubs = analysis::ranked_hubs(&calls);
         let import_cycles = analysis::directed_cycles(&imports);
         timer.lap("studio.topology", modules.len());
@@ -740,7 +716,7 @@ impl Studio {
                     &d.modules[i],
                     format!(
                         "{} · {} 依赖  ·  {} 被依赖",
-                        d.architecture_group(i),
+                        d.architecture_group_label(i),
                         d.dependencies[i].outgoing.len(),
                         d.dependencies[i].incoming.len()
                     ),

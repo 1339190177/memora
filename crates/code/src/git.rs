@@ -229,6 +229,19 @@ impl GitRepo {
         Ok(self.commit(rev)?.parents.into_iter().next())
     }
 
+    /// A bounded first-parent lineage, including the selected commit.
+    pub(crate) fn first_parent_history(&self, rev: &str, limit: usize) -> Result<Vec<String>> {
+        let rev = self.resolve(rev)?;
+        let limit = limit.clamp(1, 512).to_string();
+        Ok(text(
+            &self.root,
+            &["rev-list", "--first-parent", "-n", &limit, &rev],
+        )?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+    }
+
     pub fn changed_files(&self, base: &str, head: &str) -> Result<Vec<ChangedFile>> {
         let base = self.resolve(base)?;
         let head = self.resolve(head)?;

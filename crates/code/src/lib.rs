@@ -1,4 +1,5 @@
 //! Project-bound Git working tree index, search and call graph. Independent of memory.
+pub mod architecture;
 #[cfg(feature = "local-model")]
 mod automatic;
 mod blob;

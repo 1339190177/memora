@@ -7,6 +7,7 @@ use crate::{
 use anyhow::{Result, ensure};
 #[cfg(feature = "maxscore")]
 pub use memora_code::MaxScoreCache;
+pub use memora_code::architecture;
 #[cfg(feature = "local-model")]
 pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
 pub use memora_code::{

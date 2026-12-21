@@ -4,7 +4,7 @@ use crate::{
     RevRelation, RevSymbol, RevisionGraph, RevisionPathRules, STABLE_ID_VERSION, blob,
     git::{GitRepo, repository_key},
     provenance::Provenance,
-    revision::RevisionDepth,
+    revision::{RevisionDepth, UnresolvedCall},
     revision_navigation::{self, Navigation},
     revision_paths::PathSelectionSummary,
 };
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
@@ -29,6 +29,7 @@ struct TreeFacts {
     files: BTreeMap<String, String>,
     symbols: Vec<RevSymbol>,
     relations: Vec<RevRelation>,
+    unresolved_calls: Vec<UnresolvedCall>,
     externals: BTreeSet<String>,
     path_selection: PathSelectionSummary,
     unreadable_sources: Vec<String>,
@@ -43,6 +44,7 @@ struct PackedFacts<'a> {
     files: Cow<'a, BTreeMap<String, String>>,
     symbols: Cow<'a, [RevSymbol]>,
     relations: Vec<PackedRelation>,
+    unresolved_calls: Vec<PackedCall>,
     strings: Vec<Cow<'a, str>>,
     externals: Cow<'a, BTreeSet<String>>,
     path_selection: PathSelectionSummary,
@@ -53,6 +55,10 @@ struct PackedFacts<'a> {
 // call receiver. The versioned cache key guards changes to this layout.
 #[derive(Serialize, Deserialize)]
 struct PackedRelation(u32, u32, u32, usize, u32, u64, u8, u32, u32);
+
+// from, line, call name, receiver, resolution
+#[derive(Serialize, Deserialize)]
+struct PackedCall(u32, usize, u32, u32, u32);
 
 // A small string table can refer to the same long string many times. Bound the
 // relation allocation as well as the compressed and expanded payloads.
@@ -81,11 +87,29 @@ impl RelationBudget {
 
 impl<'a> PackedFacts<'a> {
     fn pack(facts: &'a TreeFacts) -> Result<Self> {
+        let mut budget = RelationBudget::new(facts.relations.len() + facts.unresolved_calls.len())?;
+        // Reject an over-budget logical graph before allocating the packed
+        // edge vector and string table. Unpack enforces the identical bounds.
+        for relation in &facts.relations {
+            for value in [
+                &relation.from_id,
+                &relation.to_id,
+                &relation.kind,
+                &relation.resolution,
+                &relation.call_name,
+                &relation.call_receiver,
+            ] {
+                budget.debit(value.len())?;
+            }
+        }
+        for call in &facts.unresolved_calls {
+            for value in [&call.from_id, &call.name, &call.receiver, &call.resolution] {
+                budget.debit(value.len())?;
+            }
+        }
         let mut strings = Vec::new();
         let mut ids = HashMap::new();
-        let mut budget = RelationBudget::new(facts.relations.len())?;
         let mut intern = |value: &'a str| -> Result<u32> {
-            budget.debit(value.len())?;
             let next = u32::try_from(strings.len()).context("committed graph string limit")?;
             Ok(*ids.entry(value).or_insert_with(|| {
                 strings.push(Cow::Borrowed(value));
@@ -113,10 +137,24 @@ impl<'a> PackedFacts<'a> {
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
+        let unresolved_calls = facts
+            .unresolved_calls
+            .iter()
+            .map(|call| {
+                Ok(PackedCall(
+                    intern(&call.from_id)?,
+                    call.line,
+                    intern(&call.name)?,
+                    intern(&call.receiver)?,
+                    intern(&call.resolution)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             files: Cow::Borrowed(&facts.files),
             symbols: Cow::Borrowed(&facts.symbols),
             relations,
+            unresolved_calls,
             strings,
             externals: Cow::Borrowed(&facts.externals),
             path_selection: facts.path_selection,
@@ -125,7 +163,7 @@ impl<'a> PackedFacts<'a> {
     }
 
     fn unpack(self) -> Result<TreeFacts> {
-        let mut budget = RelationBudget::new(self.relations.len())?;
+        let mut budget = RelationBudget::new(self.relations.len() + self.unresolved_calls.len())?;
         let mut string = |id: u32| -> Result<String> {
             let value = self
                 .strings
@@ -168,10 +206,36 @@ impl<'a> PackedFacts<'a> {
                 },
             )
             .collect::<Result<Vec<_>>>()?;
+        let mut shared_strings = HashMap::<u32, Arc<str>>::new();
+        let mut shared = |id: u32| -> Result<Arc<str>> {
+            let value = self
+                .strings
+                .get(id as usize)
+                .context("invalid committed call string ID")?;
+            budget.debit(value.len())?;
+            Ok(shared_strings
+                .entry(id)
+                .or_insert_with(|| Arc::from(value.as_ref()))
+                .clone())
+        };
+        let unresolved_calls = self
+            .unresolved_calls
+            .into_iter()
+            .map(|PackedCall(from, line, name, receiver, resolution)| {
+                Ok(UnresolvedCall {
+                    from_id: shared(from)?,
+                    line,
+                    name: shared(name)?,
+                    receiver: shared(receiver)?,
+                    resolution: shared(resolution)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(TreeFacts {
             files: self.files.into_owned(),
             symbols: self.symbols.into_owned(),
             relations,
+            unresolved_calls,
             externals: self.externals.into_owned(),
             path_selection: self.path_selection,
             unreadable_sources: self.unreadable_sources.into_owned(),
@@ -187,6 +251,7 @@ impl TreeFacts {
             files: self.files,
             symbols: self.symbols,
             relations: self.relations,
+            unresolved_calls: self.unresolved_calls,
             externals: self.externals,
             path_selection: self.path_selection,
             unreadable_sources: self.unreadable_sources,
@@ -223,6 +288,7 @@ pub(crate) fn load(
         files: graph.files,
         symbols: graph.symbols,
         relations: graph.relations,
+        unresolved_calls: graph.unresolved_calls,
         externals: graph.externals,
         path_selection: graph.path_selection,
         unreadable_sources: graph.unreadable_sources,
@@ -306,11 +372,11 @@ fn build(
     depth: RevisionDepth,
 ) -> Result<RevisionGraph> {
     let selected = rules.select(repo, commit)?;
-    RevisionGraph::load_selected(repo, commit, Some(db), &selected, depth)
-        .or_else(|_| RevisionGraph::load_selected(repo, commit, None, &selected, depth))
+    RevisionGraph::load_selected_for_cache(repo, commit, Some(db), &selected, depth)
+        .or_else(|_| RevisionGraph::load_selected_for_cache(repo, commit, None, &selected, depth))
 }
 
-fn cache_key(
+pub(crate) fn cache_key(
     repo: &GitRepo,
     tree: &str,
     rules: &RevisionPathRules,
@@ -513,6 +579,13 @@ mod tests {
                 language: "rust".into(),
             }],
             relations,
+            unresolved_calls: vec![UnresolvedCall {
+                from_id: "lib.rs#甲".into(),
+                line: 5,
+                resolution: "unresolved".into(),
+                name: "β".into(),
+                receiver: "x".into(),
+            }],
             externals: BTreeSet::from(["external:β".into()]),
             path_selection: PathSelectionSummary {
                 selected_source_files: 2,
