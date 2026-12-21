@@ -453,7 +453,7 @@ pub(super) fn balance_tests(ranked: &mut [(f32, i64)], scores: &Scores, limit: u
     for i in 0..pool.len().min(limit).min(6) {
         if implementation(pool[i].1) {
             sources += 1;
-        } else if sources < (i + 1) / 2 {
+        } else if sources < i.div_ceil(2) {
             let Some(offset) = pool[i..].iter().position(|&(_, id)| implementation(id)) else {
                 break;
             };

@@ -274,3 +274,54 @@ impl NavigationSession {
         self.start(plan, budget)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distant_statements_share_a_file_without_the_gap_or_oversize_prefix() -> Result<()> {
+        let mut lines = vec!["irrelevant".to_owned(); 600];
+        lines[0] = "界".repeat(680);
+        lines[3] = "if ready { commit(); }".into();
+        lines[599] = "fn commit() {}".into();
+        let mut plan = Plan {
+            id: "001".into(),
+            project: "/tmp".into(),
+            files: vec![File {
+                path: "lib.rs".into(),
+                hash: "test".into(),
+                lines,
+            }],
+            items: vec![],
+            limit: 1,
+            semantic: false,
+            offline: false,
+        };
+        for (n, score) in [(1, 200.), (4, 90.), (4, 80.), (600, 50.)] {
+            plan.items.push(Evidence {
+                file: 0,
+                start: n,
+                end: n,
+                score,
+                cost: 1 + plan.files[0].lines[n - 1].len() / 3,
+                symbol: "commit".into(),
+                origin: Origin::Search,
+                role: Role::Definition,
+                confidence: 1.,
+            });
+        }
+        let order = plan.order();
+        assert_eq!(order, [(0, 1), (0, 4), (0, 600)]);
+        let page = plan.page(Budget::new(Some(256), Some(512))?, &order)?;
+        assert_eq!(
+            page.entries[0]
+                .ranges
+                .iter()
+                .map(|r| r.start)
+                .collect::<Vec<_>>(),
+            [4, 600]
+        );
+        assert!(serde_json::to_vec(&page)?.len() <= 512);
+        Ok(())
+    }
+}
