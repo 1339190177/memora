@@ -12,6 +12,7 @@ mod focus;
 mod related;
 mod repair;
 mod rewrite;
+mod suites;
 mod task;
 mod tests_and_code;
 pub use task::{TaskPlan, token_count};
@@ -306,7 +307,7 @@ impl NavigationSession {
             o.supplement,
         )?;
         let order = if test_query && result.as_ref().is_some_and(|r| !r.literal_only) {
-            plan.focus(&expanded);
+            plan.focus_tests(&expanded);
             plan.continuous_order(&index, &expanded.to_ascii_lowercase())?
         } else {
             plan.order()
