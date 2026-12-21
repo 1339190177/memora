@@ -1,6 +1,8 @@
 mod behavior;
 mod bilingual;
 mod companions;
+mod context;
+pub use context::{CodeContext, ContextExcerpt};
 mod dispatch;
 mod documents;
 mod expand;

@@ -218,12 +218,15 @@ fn graph(
 
 // Anonymous test callbacks can have no indexed symbol. Only scan test
 // files on explicit requests, under the same bounds as text supplements.
-pub(super) fn test_file(path: &str) -> bool {
+pub(crate) fn test_file(path: &str) -> bool {
     path.split('/')
         .any(|s| matches!(s, "test" | "tests" | "spec" | "specs" | "__tests__"))
         || path.contains(".test.")
         || path.contains(".spec.")
-        || path.ends_with("_test.go")
+        || path
+            .rsplit('/')
+            .next()
+            .is_some_and(|file| file.starts_with("test_") || file.contains("_test."))
 }
 
 pub(super) fn assertion(line: &str) -> bool {
@@ -231,6 +234,19 @@ pub(super) fn assertion(line: &str) -> bool {
     ["expect(", "assert", "require.", "t.expect(", "should("]
         .iter()
         .any(|s| line.starts_with(s))
+}
+
+pub(super) fn wants_tests(q: &str) -> bool {
+    q.to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| {
+            matches!(
+                w,
+                "test" | "tests" | "spec" | "specs" | "assertion" | "expect"
+            )
+        })
+        || q.contains("测试")
+        || q.contains("断言")
 }
 
 pub(super) fn extend(
@@ -247,13 +263,7 @@ pub(super) fn extend(
         graph(index, r, &terms, &mut extra)?;
     }
     let lower = q.to_ascii_lowercase();
-    let tests = lower.split(|c: char| !c.is_alphanumeric()).any(|w| {
-        matches!(
-            w,
-            "test" | "tests" | "spec" | "specs" | "assertion" | "expect"
-        )
-    }) || q.contains("测试")
-        || q.contains("断言");
+    let tests = wants_tests(q);
     let stems = pool
         .iter()
         .take(3)

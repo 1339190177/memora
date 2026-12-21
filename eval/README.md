@@ -5,6 +5,7 @@
 [索引与片段优化复测](evidence/optimized/README.md)包含原题回归和 12 道新增双语题。新题 4K 原生证据收齐次数为主线 10/24、优化版 18/24、Auggie 15/24。
 
 [Memora 与 Auggie Context Engine 对比方案](../docs/auggie-context-engine-comparison.md)整理五层评测和四批历史数据。[首轮源码证据与 Agent 盲测](evidence/README.md)用三个公开仓库的 60 道新题，比较 2K、4K、8K 预算下的关键行覆盖、回答与引用。[本轮问题清单](evidence/issues.md)按索引、检索和 Agent 行为列出受影响题号与验收建议，附[逐题对照](evidence/issues.tsv)。
+[Memora 与 Auggie 的对比方法](../docs/auggie-context-engine-comparison.md)汇总四批历史对照。[Stencila](../docs/code-search-stencila.md) 和 [Kimi CLI](../docs/code-search-kimi.md) 两轮独立原型实验考察日志、符号与正文证据的排序取舍。
 
 [Pero 默认索引实测](indexing/README.md)记录冷启动、CPU 与 GPU 对照、跨工作树复用、忽略规则和按需正文的召回率。另保留[旧工作台的全量结果](indexing/legacy.md)。
 

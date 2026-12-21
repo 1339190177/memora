@@ -163,10 +163,51 @@ fn section(src: &str, start: usize, end: usize) -> String {
         .join("\n")
 }
 
-fn admissible(path: &str, src: &str) -> bool {
+pub(crate) fn admissible(path: &str, src: &str) -> bool {
     !memora_storage::sensitive(path)
         && !memora_storage::sensitive(src)
         && (!supplement::text_path(Path::new(path)) || supplement::safe_text(src))
+}
+
+pub(crate) use supplement::test_file;
+
+/// Anonymous test callbacks may have no symbol. Use the same bounded scan as navigation.
+pub(crate) fn test_excerpt(
+    index: &CodeIndex<'_>,
+    query: &str,
+) -> Result<Option<crate::ContextExcerpt>> {
+    if !supplement::wants_tests(query) {
+        return Ok(None);
+    }
+    let mut paths = visible(index.project)?;
+    paths.retain(|path| test_file(path));
+    let mut pool = Vec::new();
+    supplement::extend(
+        index,
+        query,
+        None,
+        &paths,
+        &mut pool,
+        &mut Navigation::default(),
+    )?;
+    for (i, candidate) in pool.into_iter().enumerate() {
+        let path = candidate.path;
+        let Some(src) = read(Path::new(index.project), &path)? else {
+            continue;
+        };
+        if candidate.hash.as_ref() != Some(&digest(&src)) || !admissible(&path, &src) {
+            continue;
+        }
+        return Ok(Some(crate::ContextExcerpt {
+            rank: i + 1,
+            path,
+            name: String::new(),
+            start: candidate.start,
+            end: candidate.end,
+            snippet: section(&src, candidate.start, candidate.end),
+        }));
+    }
+    Ok(None)
 }
 
 impl NavigationSession {
