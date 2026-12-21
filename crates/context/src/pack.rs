@@ -96,6 +96,18 @@ pub struct CodeAnchor {
     pub name: String,
     pub knowledge_id: Option<String>,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<CallSite>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callee: Option<CallSite>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CallSite {
+    pub path: String,
+    pub name: String,
+    /// Line in the caller where the call occurs.
+    pub call_line: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -246,7 +258,18 @@ pub fn assemble(
     if request.include_code {
         source_types.push("code".into());
         if let Ok(results) = engine.code(&request.query, 8, true, false, now) {
+            // Only the primary hit can establish coverage. A secondary
+            // hit may itself be a callee, with the primary as its caller.
             for hit in results.results.hits {
+                let primary = code_context.is_empty()
+                    && matches!(mode, QueryMode::Locate | QueryMode::Impact);
+                let site = |loc: &memora_code::Location| {
+                    Some(CallSite {
+                        path: loc.path.clone(),
+                        name: loc.name.clone(),
+                        call_line: loc.call_line?,
+                    })
+                };
                 let nodes = store
                     .by_path_and_name_at(&hit.location.path, &hit.location.name, now)
                     .unwrap_or_default();
@@ -265,7 +288,9 @@ pub fn assemble(
                     path: hit.location.path,
                     name: hit.location.name,
                     knowledge_id,
-                    reason: "code search hit bridged to Domain IR".into(),
+                    caller: hit.callers.first().filter(|_| primary).and_then(site),
+                    callee: hit.callees.first().filter(|_| primary).and_then(site),
+                    reason: "code search hit".into(),
                 });
             }
         }
@@ -466,7 +491,12 @@ fn classify_coverage(pack: &mut ContextPack, mode: QueryMode) {
     }
     for facet in mode.required_facets() {
         let covered = match *facet {
-            "implementation" | "neighbors" | "consumers" => {
+            "neighbors" => pack
+                .code_context
+                .iter()
+                .any(|c| c.caller.is_some() || c.callee.is_some()),
+            "consumers" => pack.code_context.iter().any(|c| c.caller.is_some()),
+            "implementation" => {
                 pack.findings
                     .iter()
                     .any(|f| f.kind == "code_symbol" || f.kind == "component")

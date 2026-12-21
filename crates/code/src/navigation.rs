@@ -9,6 +9,8 @@ use std::{
     path::Path,
 };
 
+mod range;
+
 pub struct NavigationOptions {
     pub limit: usize,
     pub budget_bytes: usize,
@@ -343,24 +345,26 @@ impl NavigationSession {
                 rejected.insert(&c.path, "filtered");
                 continue;
             }
-            let handle = blake3::hash(&serde_json::to_vec(&(
-                index.project,
-                &c.path,
-                &hash,
-                c.start,
-                c.end,
-            ))?)
-            .to_hex()
-            .to_string();
-            let outline = if nav.literal_only || supplement::text_path(Path::new(&c.path)) {
+            let mut outline = if nav.literal_only || supplement::text_path(Path::new(&c.path)) {
                 vec![]
             } else {
                 index.outline(&c.path, &hash, c.start, c.end)?
             };
+            let (start, end) = range::assemble(&src, q, c.start, c.end, &outline);
+            outline.truncate(6);
+            let handle = blake3::hash(&serde_json::to_vec(&(
+                index.project,
+                &c.path,
+                &hash,
+                start,
+                end,
+            ))?)
+            .to_hex()
+            .to_string();
             let mut entry = Entry {
                 path: c.path.clone(),
-                start: c.start,
-                end: c.end,
+                start,
+                end,
                 handle: handle.clone(),
                 via: c.via.clone(),
                 outline,
@@ -385,15 +389,15 @@ impl NavigationSession {
             }
             nav.omitted -= 1;
             if o.excerpt_bytes > 0 {
-                bodies.push(section(&src, c.start, c.end))
+                bodies.push(section(&src, start, end))
             }
             pending.push(Locator {
                 handle,
                 project: index.project.to_owned(),
                 path: c.path.clone(),
                 hash,
-                start: c.start,
-                end: c.end,
+                start,
+                end,
             });
         }
         if !bodies.is_empty() {
@@ -466,7 +470,7 @@ impl CodeIndex<'_> {
             "SELECT s.qualified,s.kind,s.first_line,s.last_line,s.signature
             FROM code_file f JOIN code_symbol s ON s.file=f.id
             WHERE f.project=?1 AND f.path=?2 AND f.digest=?3
-            ORDER BY (s.first_line<=?5 AND s.last_line>=?4) DESC,abs(s.first_line-?4),s.id LIMIT 6",
+            ORDER BY (s.first_line<=?5 AND s.last_line>=?4) DESC,abs(s.first_line-?4),s.id LIMIT 32",
         )?;
         let rows = stmt.query_map(
             params![self.project, path, hash, start as i64, end as i64],

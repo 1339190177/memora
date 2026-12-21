@@ -27,6 +27,79 @@ fn opts() -> NavigationOptions {
 }
 
 #[test]
+fn verified_handle_restores_the_guard_and_matches_the_excerpt() -> Result<()> {
+    let src = format!(
+        "fn render_message(plain: bool) {{\n    if plain {{ return; }}\n{}    emit_tagged_fragment();\n}}",
+        "    draw();\n".repeat(48)
+    );
+    let tmp = repo(&[("view.rs", &src)])?;
+    let db = Connection::open_in_memory()?;
+    let path = tmp.path().canonicalize()?;
+    let index = || CodeIndex::new(&db, path.to_str().unwrap());
+    index().refresh()?;
+    let mut session = NavigationSession::default();
+    let nav = session.navigate(
+        index(),
+        "emit_tagged_fragment",
+        NavigationOptions {
+            excerpt_bytes: 4096,
+            ..opts()
+        },
+    )?;
+    let e = &nav.entries[0];
+    assert_eq!((e.start, e.end), (1, src.lines().count()));
+    assert_eq!(e.excerpt, src);
+    let page = session.read(&index(), &e.handle, 0, 8192)?;
+    assert_eq!(page.text, src);
+    assert!(page.next_offset.is_none());
+    Ok(())
+}
+
+#[test]
+fn supplement_links_declarations_without_displacing_implementation() -> Result<()> {
+    let tmp = repo(&[
+        (
+            "Widget.js",
+            "export function configureWidget() { return 1; }",
+        ),
+        (
+            "Widget.d.ts",
+            "export declare function configureWidget(): number;",
+        ),
+        (
+            "Widget.test.js",
+            "it('checks a widget', () => expect(configureWidget()).toBe(1));",
+        ),
+    ])?;
+    let db = Connection::open_in_memory()?;
+    let path = tmp.path().canonicalize()?;
+    let index = || CodeIndex::new(&db, path.to_str().unwrap());
+    index().refresh()?;
+    let mut session = NavigationSession::default();
+    let q = "Fix configureWidget failing tests in Widget.test.js";
+    let base = session.navigate(
+        index(),
+        q,
+        NavigationOptions {
+            supplement: false,
+            ..opts()
+        },
+    )?;
+    let nav = session.navigate(index(), q, opts())?;
+    assert_eq!(base.entries[0].path, nav.entries[0].path);
+    for file in ["Widget.js", "Widget.d.ts", "Widget.test.js"] {
+        let entry = nav
+            .entries
+            .iter()
+            .find(|e| e.path == file)
+            .unwrap_or_else(|| panic!("{}", serde_json::to_string(&nav).unwrap()));
+        let page = session.read(&index(), &entry.handle, 0, 8192)?;
+        assert!(page.text.contains("configureWidget"));
+    }
+    Ok(())
+}
+
+#[test]
 fn scoped_utf8_read_and_invalidation() -> Result<()> {
     let tmp = repo(&[(
         "lib.rs",

@@ -709,7 +709,11 @@ fn read_symbols(
         } else {
             symbol.stable_id.clone()
         };
-        let name = stable.clone();
+        let name = if symbol.qualified.is_empty() {
+            &symbol.name
+        } else {
+            &symbol.qualified
+        };
         let digest = content_digest(&[&stable, &symbol.file_digest, &symbol.snippet]);
         extracted.add_node(Node {
             id: node_id(store.project(), NodeKind::CodeSymbol, &stable),

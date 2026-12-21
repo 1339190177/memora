@@ -360,3 +360,75 @@ fn negative_crate_mention_does_not_declare_a_capability_or_match_root() -> Resul
     );
     Ok(())
 }
+
+#[cfg(feature = "code")]
+#[test]
+fn pack_distinguishes_incoming_outgoing_and_absent_calls() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(
+        root.join("lib.rs"),
+        "pub fn isolated_probe() {}\npub fn sink_probe() {}\npub fn source_probe() { sink_probe(); }\n",
+    )?;
+    git(root, &["init", "-q"]);
+    git(root, &["add", "."]);
+    let service = MemoraService::open(":memory:", root)?;
+    service.engine().code_index().refresh()?;
+    service.knowledge_build(1)?;
+    for (name, mode, facet, expected) in [
+        ("isolated_probe", "impact", "consumers", false),
+        ("isolated_probe", "locate", "neighbors", false),
+        ("source_probe", "impact", "consumers", false),
+        ("source_probe", "locate", "neighbors", true),
+        ("sink_probe", "impact", "consumers", true),
+    ] {
+        let mut request = PackRequest::new(name);
+        request.mode = Some(mode.into());
+        let pack = service.context_pack(&request, 2)?;
+        assert!(pack.drift.is_empty(), "{pack:?}");
+        assert!(pack.findings.iter().any(|f| f.name == name));
+        assert_eq!(
+            pack.coverage.covered.iter().any(|s| s == facet),
+            expected,
+            "{pack:?}"
+        );
+        assert_eq!(
+            pack.coverage.gaps.iter().any(|g| g.facet == facet),
+            !expected
+        );
+        if name == "sink_probe" {
+            let caller = pack.code_context[0].caller.as_ref().unwrap();
+            assert_eq!((&*caller.name, caller.call_line), ("source_probe", 3));
+        }
+    }
+    // Older indexes must work without requiring a knowledge rebuild.
+    service.knowledge()?.connection().execute(
+        "UPDATE knowledge_node SET name=symbol_id WHERE kind='code_symbol'",
+        [],
+    )?;
+    let request = PackRequest::new("isolated_probe");
+    let pack = service.context_pack(&request, 3)?;
+    assert!(
+        !pack.findings.is_empty() && pack.drift.is_empty(),
+        "{pack:?}"
+    );
+    fs::write(
+        root.join("lib.rs"),
+        "pub fn isolated_probe() { println!(\"changed\"); }\n",
+    )?;
+    let changed = service.context_pack(&request, 4)?;
+    assert!(
+        changed.drift.iter().any(|h| h["kind"] == "body_changed"),
+        "{changed:?}"
+    );
+    for hint in &changed.drift {
+        assert!(
+            !changed
+                .grounding
+                .verified_current
+                .iter()
+                .any(|id| hint["id"] == *id)
+        );
+    }
+    Ok(())
+}
