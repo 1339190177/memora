@@ -610,7 +610,16 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
                 excluded[a..=b].fill(true);
                 continue;
             }
-            "comment" | "string" | "string_literal" | "line_comment" | "block_comment" => continue,
+            "comment" | "string_literal" | "line_comment" | "block_comment" => continue,
+            "string" => {
+                // Python f-strings can read locals inside expressions.
+                let mut cursor = node.walk();
+                work.extend(
+                    node.named_children(&mut cursor)
+                        .filter(|n| n.kind() == "interpolation"),
+                );
+                continue;
+            }
             // A registered callback can itself be the indexed symbol.
             // Other callbacks may start on the same registration line.
             "function_expression"
@@ -719,7 +728,11 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
                     statements.push((a, b, bonus, node));
                 }
             }
-            "identifier" if !targets.contains(&node.start_byte()) => {
+            // Rust shorthand initializers contain ordinary identifiers.
+            // JS and TS use a dedicated node for the same local read.
+            "identifier" | "shorthand_property_identifier"
+                if !targets.contains(&node.start_byte()) =>
+            {
                 // A field or keyword label is not a read of a local binding.
                 let label = node.parent().is_some_and(|parent| {
                     parent.child_by_field_name("attribute") == Some(node)
@@ -1028,6 +1041,46 @@ mod tests {
         let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
         assert!(has(1) && has(37), "{ranges:?}");
         assert!(!has(0) && !has(35) && !has(36), "{ranges:?}");
+    }
+
+    #[test]
+    fn shorthand_reads_local_values_but_explicit_field_names_do_not() {
+        let issue = Issue::new("fix emit_receipt failure").unwrap();
+        for (path, signature, record) in [
+            ("bill.rs", "fn bill() {", "Receipt"),
+            ("bill.js", "function bill() {", ""),
+            ("bill.ts", "function bill() {", ""),
+        ] {
+            for (fields, reads_cost) in [("cost", true), ("cost: 0", false)] {
+                let mut lines = vec![signature.to_owned()];
+                lines.extend((0..10).map(|i| format!("    let other{i} = 0;")));
+                lines.push("    let cost = price();".into());
+                lines.extend((0..10).map(|_| "    tick();".to_owned()));
+                lines.push(format!("    return emit_receipt({record}{{ {fields} }});"));
+                lines.push("}".into());
+                let ranges = slice(&issue, &lines, Path::new(path), "bill");
+                let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+                assert!(has(22));
+                assert_eq!(has(11), reads_cost, "{path} {fields} {ranges:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn traces_interpolated_variables_but_not_plain_string_contents() {
+        let issue = Issue::new("fix emit_receipt failure").unwrap();
+        for (value, reads_cost) in [(r#"f"total: {cost}""#, true), (r#""total: {cost}""#, false)] {
+            let gap = "    audit()\n".repeat(10);
+            let src = format!(
+                "def bill():\n{}    cost = price()\n{gap}    return emit_receipt({value})",
+                "    other = 0\n".repeat(10)
+            );
+            let lines = src.lines().map(str::to_owned).collect::<Vec<_>>();
+            let ranges = slice(&issue, &lines, Path::new("bill.py"), "bill");
+            let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+            assert!(has(22));
+            assert_eq!(has(11), reads_cost, "{value} {ranges:?}");
+        }
     }
 
     #[test]
