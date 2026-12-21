@@ -68,6 +68,7 @@ def check_real(binary, parent, name, repo, graphify=False):
     assert cold["coverage"]["markdown_parsed"] == warm["coverage"]["markdown_reused"]
     assert warm["coverage"]["markdown_parsed"] == 0
     report = validate(snapshot)
+    report["native_sha256"] = initial.hex()
     assert all(report[k] == cold[k] for k in ("nodes", "edges"))
     path, elapsed = command(binary, root, "path", seed, target, "--relation", "REFERENCES,CALLS")
     assert path["hops"] == 2 and [e["relation"] for e in path["edges"]] == ["REFERENCES", "CALLS"]
@@ -91,20 +92,31 @@ def check_real(binary, parent, name, repo, graphify=False):
     assert path["nodes"][-1]["id"] in {n["id"] for n in context["nodes"]}
     groups, partition = command(binary, root, "communities", "--limit", "3")
     assert groups["communities"] and groups["bridges"]
-    if graphify and name == "memora":
+    if graphify:
         from graphify import serve, validate as schema
 
-        command(binary, root, "export", "--format", "graphify", "--output", snapshot)
+        export = ("export", "--format", "graphify", "--output", snapshot)
+        command(binary, root, *export)
+        digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+        command(binary, root, *export)
+        assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == digest, "Graphify export changed"
+        report["graphify_sha256"] = digest
         schema.assert_valid(json.loads(snapshot.read_bytes()))
         loaded = serve._read_graph(str(snapshot))
+        assert loaded.is_directed() and loaded.is_multigraph()
         assert loaded.number_of_nodes() == cold["nodes"]
         assert loaded.number_of_edges() == cold["edges"]
+        assert len(loaded.graph.get("hyperedges", [])) == cold["hyperedges"]
         assert len(serve._communities_from_graph(loaded)) == groups["total"]
         for e in path["edges"]:
             matching = loaded[e["source"]][e["target"]].values()
             assert any(edge["relation"] == e["relation"].lower() and
+                       edge["source_file"] == e["source_file"] and
+                       edge["provenance"] == e["provenance"] and
+                       edge["confidence_score"] == e["confidence"] and
                        edge["source_location"] == f"L{e['line']}" for edge in matching)
         report["graphify_readback"] = True
+        report["graphify_bytes"] = snapshot.stat().st_size
     report.update(project=name, commit=commit, symbols=cold["entity_counts"]["code_symbol"],
                   documents=cold["entity_counts"]["document"], groups=groups["total"],
                   ambiguous=cold["coverage"]["ambiguous_mentions"], unresolved=cold["coverage"]["unresolved_mentions"],
