@@ -62,7 +62,8 @@ use rusqlite::{Connection, params};
 #[cfg(feature = "local-model")]
 pub use search::VectorCache;
 pub use search::{
-    Dependencies, Dependency, Dispatch, Expansion, Hint, Hit, Location, Reference, Results,
+    CodeContext, ContextExcerpt, Dependencies, Dependency, Dispatch, Expansion, Hint, Hit,
+    Location, Reference, Results,
 };
 use serde::Serialize;
 

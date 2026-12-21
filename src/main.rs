@@ -1166,7 +1166,15 @@ fn main() -> Result<()> {
     #[cfg(target_os = "macos")]
     if matches!(
         &args.command,
-        Command::Code { graph: None, .. } | Command::Mcp { code: true, .. }
+        Command::Code { graph: None, .. }
+            | Command::Mcp { code: true, .. }
+            | Command::Mcp {
+                tools: mcp::ToolOptions {
+                    code_only: true,
+                    ..
+                },
+                ..
+            }
     ) {
         memora::code::TrackedTree::prepare_search_git();
     }
