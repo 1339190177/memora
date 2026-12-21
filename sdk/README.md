@@ -44,3 +44,18 @@ npm run test:install -- --release
 ```
 
 The first command creates eight tarballs and `SHA256SUMS` under `../artifacts/sdk-v<version>/`. The second serves those exact archives locally, checks six OS/CPU selections using npm and runs the workspace tests on the host. Publish the platform packages first, verify their registry integrity, then publish the connector and the SDK.
+
+## Publish the prepared GitHub release to npm
+
+Upload the packed archives and SHA256SUMS to the matching `sdk-v<version>` release.
+Commit an independent copy of the reviewed SHA256SUMS as `sdk/releases/<version>.sha256`.
+The [SDK npm release workflow](../.github/workflows/sdk-npm.yml) uses the version
+in `sdk/context/package.json`. A dry run checks the release against that manifest,
+compares package metadata with the checkout, and tests npm's selection of native engines.
+
+Run the workflow on main with **Publish** enabled for a public release. The
+`NPM_TOKEN` repository secret is available only in the publish step. The release
+job checks the verified files again and compares each public package's SHA-512
+integrity with the archive before continuing. A fresh run skips matching versions
+and stops on conflicts. The final step installs both public packages into an
+empty directory on Linux and runs the workspace tests.

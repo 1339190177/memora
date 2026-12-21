@@ -1,0 +1,100 @@
+name: SDK npm release
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/sdk-npm.yml'
+      - 'sdk/publish.mjs'
+      - 'sdk/releases/*.sha256'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified SDK release to npm
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-npm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      version: ${{ steps.stage.outputs.version }}
+      bundle: sdk-npm-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Download the SDK release and check its approved manifest
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./sdk/context/package.json').version")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          dir="artifacts/sdk-v$version"
+          gh release download "sdk-v$version" --dir "$dir" --pattern '*.tgz' --pattern SHA256SUMS
+          cmp "sdk/releases/$version.sha256" "$dir/SHA256SUMS"
+      - name: Verify archives and simulate npm publication
+        working-directory: sdk
+        run: node publish.mjs --check
+      - name: Check six platform selections and run Linux workspace tests
+        working-directory: sdk
+        run: npm run test:install -- --release
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+        with:
+          name: sdk-npm-${{ github.run_attempt }}
+          path: artifacts/sdk-v${{ steps.stage.outputs.version }}/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+
+  publish:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org/
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: ${{ needs.verify.outputs.bundle }}
+          path: artifacts/sdk-v${{ needs.verify.outputs.version }}
+      - name: Publish engines, connector and SDK in order
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        working-directory: sdk
+        run: node publish.mjs --publish
+      - name: Smoke test a fresh public npm installation
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/consumer"
+          cp sdk/test/workspace.test.mjs "$RUNNER_TEMP/consumer/"
+          cd "$RUNNER_TEMP/consumer"
+          npm install --registry=https://registry.npmjs.org/ --cache "$RUNNER_TEMP/consumer-cache" \
+            --ignore-scripts --include=optional --no-audit --no-fund \
+            "@phodal/memora-sdk@$VERSION" "@phodal/memora-connectors@$VERSION"
+          test "$(ls -d node_modules/@phodal/memora-sdk-*)" = node_modules/@phodal/memora-sdk-linux-x64
+          node --test workspace.test.mjs
