@@ -55,6 +55,12 @@ type Pull = Item & {
   review_comments: number
   changed_files: number
 }
+function isTestFile(path: string) {
+  const file = path.slice(path.lastIndexOf("/") + 1)
+  return /(^|\/)(tests?|specs?|__tests__)\//i.test(path) ||
+    /^test_|[._](test|spec)\./i.test(file)
+}
+
 function record(item: Item, kind: Kind): Entry {
   if (!Number.isSafeInteger(item.id) || typeof item.html_url !== "string") {
     throw new Error("Invalid GitHub record")
@@ -176,7 +182,7 @@ export function githubPullRequest(input: PullOptions | string): GitHubPullReques
                 text.trim().length < 24 || !text.includes("\n") || Buffer.byteLength(text) > 8192
               ) continue
               additions.push([filename, text])
-              if (/(^|\/)(tests?|specs?|__tests__)\/|[._](test|spec)\.|\/test_/i.test(filename)) {
+              if (isTestFile(filename)) {
                 records.push({
                   kind: "test_change",
                   recordId: "test-change/" + filename + "/" + j,

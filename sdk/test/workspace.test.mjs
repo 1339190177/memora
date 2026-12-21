@@ -134,10 +134,13 @@ test("public connector, pagination, query reuse and exact PR patch matching", as
       body: "refundFee",
     }
     if (url.includes("/files?")) {
-      return Response.json([{
-        filename: "fee.ts",
-        patch: code.split("\n").map((l) => "+" + l).join("\n"),
-      }])
+      const patch = "+def test_refund():\n+    assert refundFee(0) == 17"
+      return Response.json([
+        { filename: "fee.ts", patch: code.split("\n").map((l) => "+" + l).join("\n") },
+        { filename: "test_refund.py", patch },
+        { filename: "billing/test_refund.py", patch },
+        { filename: "billing/test_data/refund.py", patch },
+      ])
     }
     if (url.includes("/comments?")) return Response.json([])
     if (url.includes("/reviews?")) {
@@ -154,7 +157,7 @@ test("public connector, pagination, query reuse and exact PR patch matching", as
       head: { sha: "head" },
       comments: 0,
       review_comments: 0,
-      changed_files: 1,
+      changed_files: 4,
     })
   })
   await using ctx = await WorkspaceContext.open({
@@ -165,6 +168,11 @@ test("public connector, pagination, query reuse and exact PR patch matching", as
   assert.equal(count, 7)
   const answer = await ctx.assemble("refundFee")
   assert.ok(answer.evidence.some((item) => item.via === "matched_change"))
+  const changes = await ctx.search({ query, sources: ["pr"], kinds: ["test_change"] })
+  assert.deepEqual(changes.hits.map((item) => item.metadata.path).sort(), [
+    "billing/test_refund.py",
+    "test_refund.py",
+  ])
   assert.equal(
     (await ctx.search({ query, sources: ["pr"], kinds: ["review"], limit: 100 })).hits.length,
     100,
