@@ -106,15 +106,21 @@ impl CodeIndex<'_> {
     /// Reuse summaries across a fast-forward, and never publish partial batches on failure.
     pub fn lineage(&self, head: &str) -> Result<Vec<Lineage>> {
         let repo = GitRepo::open(self.project)?;
+        self.visible_lineage(&repo, head, &navigation::visible(self.project)?)
+    }
+
+    pub(crate) fn visible_lineage(
+        &self,
+        repo: &GitRepo,
+        head: &str,
+        visible: &HashSet<String>,
+    ) -> Result<Vec<Lineage>> {
         let commits = repo.history(head, COMMITS)?;
-        let mut visible = navigation::visible(self.project)?
-            .into_iter()
-            .collect::<Vec<_>>();
-        visible.sort();
-        let policy = blake3::hash(&serde_json::to_vec(&("numstat-v1", &visible))?)
+        let mut paths = visible.iter().collect::<Vec<_>>();
+        paths.sort_unstable();
+        let policy = blake3::hash(&serde_json::to_vec(&("numstat-v1", &paths))?)
             .to_hex()
             .to_string();
-        let visible = visible.into_iter().collect::<HashSet<_>>();
         self.db.execute_batch(
             "CREATE TABLE IF NOT EXISTS code_lineage(
             project TEXT NOT NULL,oid TEXT NOT NULL,policy TEXT NOT NULL,summary TEXT NOT NULL,
@@ -136,7 +142,7 @@ impl CodeIndex<'_> {
             let mut entry: Lineage = match saved {
                 Some(data) => serde_json::from_str(&data)?,
                 None => {
-                    let entry = self.change_summary(&repo, commit, &visible)?;
+                    let entry = self.change_summary(repo, commit, visible)?;
                     pending.push((commit.id.as_str(), serde_json::to_string(&entry)?));
                     entry
                 }

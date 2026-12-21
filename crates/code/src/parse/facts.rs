@@ -3,7 +3,7 @@
 use super::text;
 use tree_sitter::Node;
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Fact {
     kind: String,
     line: usize,
@@ -331,7 +331,7 @@ fn conditions(node: Node, src: &str) -> Vec<String> {
 
 // Only identifier bindings cross a call edge. Never store arbitrary argument
 // expressions (which can include literal data). Positions match parse::called.
-#[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Flow {
     public: bool,
     params: Vec<Option<String>>,
@@ -342,7 +342,7 @@ pub(crate) struct Flow {
     discarded: Vec<(usize, usize)>,
     shadowed: std::collections::BTreeSet<String>,
 }
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Binding {
     line: usize,
     col: usize,
@@ -364,7 +364,7 @@ struct Binding {
     nested: bool,
     conditions: Vec<String>,
 }
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct RowCheck {
     write: (usize, usize),
     check: (usize, usize),

@@ -22,7 +22,7 @@ pub fn supports(path: &Path) -> bool {
     Family::of(path).is_some() || crate::resources::supports(path)
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Symbol {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) behavior: String,
@@ -409,7 +409,7 @@ fn short_type(raw: &str) -> String {
         .trim()
         .to_owned()
 }
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TraitImpl {
     pub trait_name: String,
     pub type_name: String,

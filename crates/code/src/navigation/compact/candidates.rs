@@ -124,6 +124,9 @@ impl Plan {
                 });
             }
             if supplement && !r.literal_only {
+                if index.evidence_pool {
+                    self.related(index, allowed, q, &mut seeds)?;
+                }
                 self.expand(index, allowed, &mut seeds)?;
             }
         }
@@ -155,8 +158,11 @@ impl Plan {
         if supplement {
             self.pairs(&seeds, &terms, tests);
             self.chains(&seeds, &lower, tests);
-            if focus::compact_tests(&lower) && result.is_some_and(|r| !r.literal_only) {
-                self.assertion_paths(index, allowed, &lower)?;
+            if result.is_some_and(|r| !r.literal_only) {
+                self.repair(index, q, &seeds, allowed)?;
+                if focus::compact_tests(&lower) {
+                    self.assertion_paths(index, allowed, &lower)?;
+                }
             }
         }
         for seed in seeds {

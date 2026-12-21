@@ -9,7 +9,7 @@ use std::{
     process::{Child, ChildStdout, Stdio},
 };
 
-pub(super) fn search_git() -> &'static Path {
+pub(crate) fn search_git() -> &'static Path {
     #[cfg(target_os = "macos")]
     if let Some(program) = apple_git() {
         return program;

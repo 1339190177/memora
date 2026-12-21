@@ -213,6 +213,7 @@ pub fn link(
     project: &str,
     resolver: &Resolver,
     jvm: &crate::lang::jvm::index::Index<i64>,
+    deps: Option<&crate::graph::Dependencies>,
 ) -> Result<()> {
     let go = resolver.go_packages();
     let mut clock = crate::IndexTimer::start();
@@ -296,19 +297,26 @@ pub fn link(
     drop(rows);
     clock.lap("relations.definitions", 0);
 
-    let mut edges = db.prepare(
+    let mut edge_query = String::from(
         "SELECT r.rowid,s.file,s.qualified,f.path,r.kind,r.name,r.receiver,r.inferred_type,r.inference,
                 r.target,r.resolution,r.confidence,r.line
          FROM code_rel r
          JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
-         WHERE f.project=? AND r.kind NOT IN ('ASYNC_CALLS','DATA_FLOWS','OVERRIDES','SIMILAR_TO')
+         WHERE f.project=?1 AND r.kind NOT IN ('ASYNC_CALLS','DATA_FLOWS','OVERRIDES','SIMILAR_TO')
            AND NOT (r.kind='TESTS' AND r.receiver='call')
            AND NOT (r.kind='IMPLEMENTS' AND r.receiver='implicit')",
-    )?;
+    );
+    let mut args = vec![project.to_owned()];
+    if let Some(deps) = deps {
+        deps.filter(&mut edge_query, &mut args, true)?;
+    }
+    let mut edges = db.prepare(&edge_query)?;
     let mut updates = Vec::new();
-    let mut rows = edges.query([project])?;
+    let mut scanned = 0;
+    let mut rows = edges.query(rusqlite::params_from_iter(args))?;
     while let Some(row) = rows.next()? {
+        scanned += 1;
         // Preserve resolution semantics but avoid rewriting every secondary
         // index and WAL page for edges that still have the same evidence.
         let mut record =
@@ -519,13 +527,10 @@ pub fn link(
         record(target, resolution, confidence)?;
     }
     drop(rows);
-    clock.lap("relations.scan", updates.len());
-    let mut write =
-        db.prepare("UPDATE code_rel SET target=?,resolution=?,confidence=? WHERE rowid=?")?;
-    for (id, target, resolution, confidence) in updates {
-        write.execute(params![target, resolution, confidence, id])?;
-    }
-    clock.lap("relations.write", 0);
+    clock.record("relations.scan", "-", scanned, 0);
+    let updated = updates.len();
+    write_resolutions(db, updates)?;
+    clock.lap("relations.write", updated);
 
     db.execute(
         "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
@@ -620,6 +625,44 @@ pub fn link(
     Ok(())
 }
 
+type ResolutionUpdate = (i64, Option<i64>, &'static str, f64);
+
+fn write_resolutions(db: &Connection, updates: Vec<ResolutionUpdate>) -> Result<()> {
+    const BATCH_THRESHOLD: usize = 1024;
+    if updates.is_empty() {
+        return Ok(());
+    }
+    if updates.len() < BATCH_THRESHOLD {
+        let mut write =
+            db.prepare("UPDATE code_rel SET target=?,resolution=?,confidence=? WHERE rowid=?")?;
+        for (id, target, resolution, confidence) in updates {
+            write.execute(params![target, resolution, confidence, id])?;
+        }
+        return Ok(());
+    }
+
+    // A single SQLite UPDATE applies large batches in rowid order, reusing
+    // its table and index cursors throughout the statement.
+    db.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS code_rel_update(
+            id INTEGER PRIMARY KEY, target INTEGER, resolution TEXT, confidence REAL
+         );
+         DELETE FROM temp.code_rel_update;",
+    )?;
+    let mut stage = db.prepare(
+        "INSERT INTO temp.code_rel_update(id,target,resolution,confidence) VALUES(?,?,?,?)",
+    )?;
+    for (id, target, resolution, confidence) in updates {
+        stage.execute(params![id, target, resolution, confidence])?;
+    }
+    db.execute_batch(
+        "UPDATE code_rel SET target=u.target,resolution=u.resolution,confidence=u.confidence
+         FROM temp.code_rel_update u WHERE code_rel.rowid=u.id;
+         DELETE FROM temp.code_rel_update;",
+    )?;
+    Ok(())
+}
+
 fn resource_target(
     definitions: &HashMap<(u8, String), Vec<Def>>,
     source_file: i64,
@@ -666,7 +709,7 @@ fn derive_exact_clones(db: &Connection, project: &str) -> Result<()> {
          FROM code_symbol s JOIN code_file f ON f.id=s.file
          WHERE f.project=? AND length(s.body_hash) >= 16
            AND s.kind IN ('function','type','class','interface','enum','macro')
-         ORDER BY s.body_hash,s.id",
+         ORDER BY s.body_hash,s.stable_id",
     )?;
     let rows = stmt
         .query_map([project], |row| {

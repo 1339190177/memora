@@ -14,6 +14,10 @@ impl Role {
 
 impl Plan {
     pub(super) fn order(&self) -> Vec<(usize, usize)> {
+        self.order_blocks(&mut Vec::new())
+    }
+
+    pub(super) fn order_blocks(&self, boundaries: &mut Vec<usize>) -> Vec<(usize, usize)> {
         let mut order = vec![];
         let mut files = HashSet::new();
         let mut symbols = HashSet::new();
@@ -98,6 +102,9 @@ impl Plan {
                     order.push((best.file, n));
                     new.push((n, 1 + self.files[best.file].lines[n - 1].len() / 3));
                 }
+            }
+            if !new.is_empty() {
+                boundaries.push(order.len());
             }
             remaining.retain_mut(|(e, cost, overlap)| {
                 if files.len() == self.limit && !files.contains(&e.file) {

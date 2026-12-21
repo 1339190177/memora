@@ -1,7 +1,7 @@
 //! Evidence for a single task, under compact JSON byte and token limits.
 use crate::MemoraService;
 use anyhow::{Result, ensure};
-use memora_code::{GitRepo, Lineage, NavigationSession, TaskPlan, TrackedTree, token_count};
+use memora_code::{Lineage, NavigationSession, TaskPlan, token_count};
 use memora_context::{ContextRequest, retrieval::terms, session::SessionQuery};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -200,7 +200,14 @@ impl TaskContext {
                 high = mid - 1;
             }
         }
-        let selection = start..low;
+        // Removing a bridging line may split a range and increase its cost.
+        // Recheck both limits after snapping to a complete evidence block.
+        let end = plan.complete_end(start..low);
+        let selection = if end < low && self.try_source(plan, start..end, reserved)? {
+            start..end
+        } else {
+            start..low
+        };
         ensure!(
             self.try_source(plan, selection.clone(), reserved)?,
             "task context exceeds budget"
@@ -278,41 +285,31 @@ impl MemoraService {
             "expected budget 1024..65536 bytes"
         );
         let intent = intent(request.intent, q)?;
-        let tree = TrackedTree::read(self.project())?;
-        let repo = GitRepo::open(self.project())?;
-        let head = repo.head()?;
         let engine = self.engine();
-        let index = engine.code_index();
-        index.refresh_tree(&tree, |_, _| Ok(()))?;
-        let mut commits = match &head {
-            Some(id) => index.lineage(id)?,
-            None => Vec::new(),
-        };
-        let history_semantic =
-            request.semantic && intent == "why" && index.rank_lineage(&mut commits, q);
+        let mut history_semantic = false;
+        let (plan, commits) =
+            nav.prepare_task(engine.code_index(), q, request.semantic, |commits| {
+                if intent != "why" {
+                    return None;
+                }
+                history_semantic = request.semantic && engine.code_index().rank_lineage(commits, q);
+                history_hits(commits.to_vec(), q, &[])
+                    .first()
+                    .and_then(|hit| {
+                        hit["history"]["files"][0]["path"]
+                            .as_str()
+                            .map(str::to_owned)
+                    })
+            })?;
+        let head = plan.head().map(str::to_owned);
         let mut memory = ContextRequest::new(q, budget);
-        let history_path = if intent == "why" {
-            history_hits(commits.clone(), q, &[])
-                .first()
-                .and_then(|hit| {
-                    hit["history"]["files"][0]["path"]
-                        .as_str()
-                        .map(str::to_owned)
-                })
-        } else {
-            None
-        };
-        let plan = nav.task_plan(
-            engine.code_index(),
-            q,
-            request.semantic,
-            history_path.as_deref(),
-        )?;
         memory.files.clone_from(&plan.files);
         memory.symbols.clone_from(&plan.symbols);
         let history = history_hits(commits, q, &memory.files);
         let mut approved = Vec::new();
-        for id in self.recall(&memory, now)?.selected {
+        // Candidate recall must not count evidence dropped by the shared budget.
+        crate::lifecycle::refresh(&self.store, now)?;
+        for id in engine.recall(&memory, now)?.selected {
             let detail = self.explain(id, now)?;
             if self.matches_active(id, &detail.memory.content, now)? {
                 approved.push(
@@ -348,11 +345,14 @@ impl MemoraService {
             evidence: vec![],
         };
         let selected = output.assemble(&plan, [history, approved, sessions])?;
-        ensure!(
-            TrackedTree::read(self.project())? == tree && repo.head()? == output.head,
-            "workspace changed during retrieval, retry"
-        );
         plan.issue(nav, selected)?;
+        for item in &output.evidence {
+            if item["source"] == "approved_memory"
+                && let Some(id) = item["id"].as_i64()
+            {
+                let _ = self.record_vitality(id, "memory.recall", output.head.as_deref(), q, now);
+            }
+        }
         Ok(output)
     }
 }

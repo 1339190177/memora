@@ -1,0 +1,25 @@
+repo	id	en	zh
+tokio	01	When a deadline and the wrapped operation are both ready, which is checked first and what error indicates expiry?	被包装的任务和截止时间同时就绪时先检查哪一个，到期返回什么错误？
+tokio	02	How does a bounded channel sender reserve space, obtain a permit and use it to forward a message?	有容量上限的通道发送端如何预留空间、获得许可并用它转发消息？
+tokio	03	Where is the blocking thread limit initialized and changed, and how are worker threads counted when constructing the multi-thread runtime?	阻塞线程上限在哪里初始化和修改，多线程运行时创建阻塞池如何计入工作线程？
+tokio	04	Where can callers set how long idle blocking threads survive, what is the default, and which wait uses it?	在哪里设置空闲阻塞线程的存活时长，默认值是多少，哪次等待用到它？
+tokio	05	How does reading a whole file asynchronously as text delegate to the standard library and blocking pool, and what error kind signals background failure?	异步把整个文件读成文本如何委托标准库和阻塞线程池，后台失败产生哪类错误？
+tokio	06	How does aborting a spawned task through its handle trigger a state transition and conditional rescheduling?	通过任务句柄中止已启动的任务会触发什么状态转换，如何决定是否重新调度？
+tokio	07	How can a timeout still fire when the wrapped future exhausts the cooperative budget, and which regression test checks the error?	内部异步任务耗尽协作预算后超时仍能生效的原因是什么，哪个回归测试检查这个错误？
+tokio	08	When a parent cancellation token is cancelled, where is the operation delegated, how is a child marked and woken and what test checks the result?	取消父令牌时操作交给了谁，如何标记和唤醒子令牌，哪条测试断言验证了结果？
+vue	01	How does the scheduler prevent duplicate jobs and which promise does the next tick wait for during a pending flush?	调度器如何避免重复任务，等待刷新时下个更新周期等待哪个承诺对象？
+vue	02	When compiling templates at runtime, how are cached render functions read, compiled on a miss and stored?	运行时编译模板时如何读取缓存的渲染函数、未命中时编译并保存结果？
+vue	03	How does a watcher set to run after rendering use the suspense boundary, and where do reactive updates invoke the scheduler?	设置为渲染后执行的监听器如何利用异步边界调度，响应式更新时在哪里调用调度器？
+vue	04	How does the full build register its template compiler, where is it retained, and how does it produce a component render function?	完整版如何注册模板编译器，在哪里保存，如何生成组件渲染函数？
+vue	05	When a computed value is read, how is it refreshed, where is the global version checked and where is the getter executed?	读取计算属性时怎样触发刷新，在哪里检查全局版本并执行取值函数？
+vue	06	Follow application teardown through rendering a null root and disposing a component to the final unmounted flag.	从卸载应用开始跟踪空根节点渲染、组件销毁和最终的卸载标志。
+vue	07	For two-way binding on a checkbox, which helper does the compiler select, how is its runtime name mapped, and what test checks it?	复选框双向绑定时编译器选择哪个辅助函数，运行时名字怎样映射，哪个测试验证它？
+vue	08	How does the component cache evict the oldest key when capacity is exceeded, and which assertion verifies the first eviction for capacity two?	组件缓存超过容量时如何淘汰最旧的键，容量为二时首次淘汰的断言在哪里？
+django	01	When counting rows in an ORM result set, when can cached results be reused and when is the database asked for a count?	统计对象关系映射查询的行数时，何时复用缓存，何时向数据库请求计数？
+django	02	How does taking the length of an unevaluated ORM query force evaluation, populate the result cache and return the length?	对尚未求值的数据库查询取长度时，如何触发求值、填充结果缓存并返回长度？
+django	03	What is the default for appending a trailing slash to URLs, how is the path checked and how does middleware redirect after a 404?	网址末尾补斜线的全局默认值是什么，中间件如何检查路径并在 404 后重定向？
+django	04	How is the default automatic primary key type defined globally, exposed by app configuration, imported and instantiated?	自动主键类型的全局默认值在哪里定义，应用配置如何提供它，在哪里导入并实例化？
+django	05	Follow a callback deferred until transaction commit through connection lookup, storage, restoring autocommit and FIFO removal.	跟踪推迟到事务提交后执行的回调，如何获取连接、保存回调、恢复自动提交并按先进先出取出？
+django	06	How does the view rendering shortcut delegate to the loader for one template name, render it and wrap it in an HTTP response?	视图渲染快捷函数如何委托加载器查找单个模板、渲染并包装为网页响应？
+django	07	When requesting a page, how are non-numeric and out-of-range inputs handled, and which tests assert the fallback for a null value and 3?	请求分页时怎样处理非数字与越界页码，测试里对空值和 3 分别断言了什么？
+django	08	When turning titles into URL slugs, which normalization forms are used and what example and assertion test preserving Chinese characters?	将标题转成网址短名时使用哪两种规范化形式，哪个样例和断言测试保留中文字符？

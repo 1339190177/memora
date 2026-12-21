@@ -6,19 +6,43 @@
 
 [English](README.md) · **简体中文**
 
-**把散落在编程助手会话里的经验，整理成可复用的项目记忆。**
+**Memora 是面向编程 Agent 的本地优先上下文引擎（Context Engine）。**
 
-Memora 是本地运行的项目记忆工作台。你可以在一个窗口里核对不同 Agent 的原话、处理冲突，再预览下次任务会用到哪些规则。记录保存在本机，只有采纳后才会进入项目的 MCP 召回结果。
+给出任务和 token 预算，Memora 会沿着跨文件的调用和引用关系查找实现，结合相关测试、文档、近期 Git 提交和已采纳的项目决策，整理出一份可核对的上下文。Agent 可以按文件行号、提交哈希或记忆 ID 回查出处。
 
-[快速开始](#快速开始) · [工作台](#本地工作台) · [本机模型](#用本机模型整理) · [MCP](#mcp-与库接入) · [命令行](#命令行) · [隐私](#隐私)
+只需一个 Git 工作树，就能通过 CLI 或 MCP 在本机检索。你也可以在浏览器工作台或 macOS 应用中核对不同 Agent 的会话原文、处理冲突，把确认过的经验留给下一次任务。
+
+[上下文引擎](#上下文引擎) · [快速开始](#快速开始) · [工作台](#本地工作台) · [本机模型](#用本机模型整理) · [MCP](#mcp-与库接入) · [命令行](#命令行) · [隐私](#隐私)
+
+## 上下文引擎
+
+**在工作台试算一条待审记忆，会改变 Agent 实际收到的内容吗？** 在当前分支的 Memora 仓库根目录运行下面的命令，无需启动模型或导入会话。`task-context` 需要从源码构建，v0.0.2 发布包尚未包含这个命令。
+
+```sh
+cargo run --locked -- task-context "ContextEngine::simulate 待审记忆 测试" --lexical --budget-tokens 4096
+```
+
+在返回的 JSON 中可以对照两处证据。[实现](crates/context/src/lib.rs)先计算正式召回结果，再生成预览。[测试](tests/context.rs)验证待审记忆出现在预览里时，Agent 仍然只收到已采纳的记忆。
+
+Memora 会根据中英文关键词识别意图。也可以用 `--intent` 指定优先把预算留给哪些证据。
+
+| 任务 | 意图 | 优先保留的证据 |
+| --- | --- | --- |
+| 现在怎么实现？ | `what` | 当前定义、调用方、测试和文档 |
+| 当初为什么改？ | `why` | 近期提交、符号变化和提交说明中记录的原因 |
+| 这次修改应该遵守哪些约定？ | `should` | 已采纳的项目决策与约束 |
+
+预算覆盖整个 JSON，包括元数据。`omitted_lines` 和 `omitted` 分别统计未装入的候选源码行数和记录数。通过 MCP 接入时，用 `memora mcp --code --pin-tool code.task` 启动服务，先调用 `code.task` 收集证据，再在同一会话里把句柄交给 `code.read` 读取对应源码。
+
+在[固定中英文回归集](eval/evidence/budget/task/README.md)的 150 次查询中，**4,096 token 预算下有 100 次首轮就找齐了全部指定源码行，8,192 token 下有 119 次**。这些题参与过调优，结果只衡量这组题的证据覆盖情况。详见[任务上下文、预算与多工作区](docs/task-context.md)。
+
+## 快速开始
 
 ![Atlas 项目总览，包含四条整理建议、一组冲突和五条已采纳记忆](docs/screenshots/overview.jpg)
 
 [下载离线 HTML 演示](https://github.com/phodal/memora/raw/refs/heads/main/docs/demo.html) · [查看源文件](docs/demo.html)
 
 保存后用浏览器打开，按 ← 和 → 切换四个只读视图。截图和 HTML 快照来自实际运行的 Memora 工作台，使用虚构项目 Atlas 的模拟规则。浏览演示无需启动服务或模型。
-
-## 快速开始
 
 **下载 Mac 版 Memora 0.0.2** · [Apple 芯片](https://github.com/phodal/memora/releases/download/v0.0.2/Memora-0.0.2-darwin-arm64.zip) · [Intel](https://github.com/phodal/memora/releases/download/v0.0.2/Memora-0.0.2-darwin-x64.zip)
 
@@ -288,8 +312,6 @@ Rust 方法会参考局部类型标注、构造调用、参数和字段推断接
 工作台向量就绪后可试用扩展的模块召回，运行 `memora code "草稿的来源在哪里检查" --modules --limit 12`。每个命中的 `purpose` 包含从源码抽取的名称、注释、调用词或主题词。查询会参考文件与上级目录的语义，补充项目内的相关词。`--modules --lexical` 只加用途词项检索及标识符匹配。扩展模式在 [Pero 和 Entrix 的盲测](eval/modules/README.md)中降低了文件首位命中数，默认关闭。
 
 启用 `memora mcp --code` 后，可用 `code.context` 在字节预算内获取关联文件、签名和位置，再用 `code.read` 按需读取经校验的源码区间。详见[代码导航与检索诊断](docs/code-navigation.md)。
-
-用 `memora task-context "为什么修改 retry_payment" --budget-tokens 4096` 组合当前实现、测试、文档、近期提交和已采纳记忆。启用 `mcp --code` 后可通过 `tool.search` 找到 `code.task`。详见[任务上下文、预算与多工作区](docs/task-context.md)。
 
 `--history` 会显示未审核的本地会话和引用位置，可用 `memora session <occurrence>` 复核。默认 MCP 不开放代码工具。显式启动 `memora --project . mcp --code` 后，客户端可通过 `code.search` 读取绑定项目的源码片段，可能将它们转发给模型服务。该工具不返回会话历史。需要所有正文的向量时，可显式运行 `memora code-index --embed`。它沿用独立的全量索引路径。会话向量仍需手动运行 `memora embed --history`。
 

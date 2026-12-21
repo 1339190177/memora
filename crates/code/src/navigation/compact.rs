@@ -3,11 +3,15 @@
 use super::*;
 use std::{collections::BTreeSet, sync::LazyLock};
 mod assertion_paths;
+mod blocks;
 mod candidates;
 mod chains;
 mod continuity;
 mod flow;
 mod focus;
+mod related;
+mod repair;
+mod rewrite;
 mod task;
 mod tests_and_code;
 pub use task::{TaskPlan, token_count};
@@ -268,7 +272,7 @@ impl NavigationSession {
         index.evidence_pool = true;
         let test_query = o.supplement && focus::compact_tests(&q.to_ascii_lowercase());
         let expanded = if test_query {
-            focus::expand(q)
+            rewrite::expanded(q)
         } else {
             q.to_owned()
         };

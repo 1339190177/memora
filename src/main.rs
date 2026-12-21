@@ -117,10 +117,7 @@ struct SnapshotQueryArgs {
 }
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "A local, project-bound memory center for coding agents"
-)]
+#[command(version, about)]
 struct Args {
     /// Build or use the experimental Tantivy MAXSCORE accelerator for code-index, code and mcp --code.
     #[cfg(feature = "maxscore")]
@@ -1405,7 +1402,7 @@ fn main() -> Result<()> {
             if embed {
                 report.embedded = index.embed()?;
             }
-            service.graph_sync(t)?;
+            service.sync_graph_after_code_index(t)?;
             output(report)
         }
         Command::Code {
