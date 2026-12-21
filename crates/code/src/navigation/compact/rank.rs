@@ -14,10 +14,20 @@ impl Role {
 
 impl Plan {
     pub(super) fn order(&self) -> Vec<(usize, usize)> {
-        self.order_blocks(&mut Vec::new())
+        self.rank(&mut Vec::new(), 3, 64)
     }
 
     pub(super) fn order_blocks(&self, boundaries: &mut Vec<usize>) -> Vec<(usize, usize)> {
+        // Adjacent lines share a single path, handle and JSON header.
+        self.rank(boundaries, 8, 132)
+    }
+
+    fn rank(
+        &self,
+        boundaries: &mut Vec<usize>,
+        max_gap: usize,
+        gap_bytes: usize,
+    ) -> Vec<(usize, usize)> {
         let mut order = vec![];
         let mut files = HashSet::new();
         let mut symbols = HashSet::new();
@@ -74,7 +84,7 @@ impl Plan {
             let mut start = best.start;
             let mut end = best.end;
             let lines = &self.files[best.file].lines;
-            for gap in 1..=3 {
+            for gap in 1..=max_gap {
                 if start > gap + 1
                     && covered.contains(&(best.file, start - gap - 1))
                     && lines[start - gap - 2].len() <= 1024
@@ -82,16 +92,16 @@ impl Plan {
                         .iter()
                         .map(String::len)
                         .sum::<usize>()
-                        <= 64
+                        <= gap_bytes
                 {
                     start -= gap;
                     break;
                 }
             }
-            for gap in 1..=3 {
+            for gap in 1..=max_gap {
                 if covered.contains(&(best.file, end + gap + 1))
                     && lines[end + gap].len() <= 1024
-                    && lines[end..end + gap].iter().map(String::len).sum::<usize>() <= 64
+                    && lines[end..end + gap].iter().map(String::len).sum::<usize>() <= gap_bytes
                 {
                     end += gap;
                     break;

@@ -14,6 +14,7 @@ mod task;
 mod tests_and_code;
 pub use task::{TaskPlan, token_count};
 mod graph;
+mod packing;
 mod rank;
 pub(super) mod session;
 

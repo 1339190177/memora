@@ -43,6 +43,33 @@ impl TaskPlan {
             .unwrap_or(selection.end)
     }
 
+    /// Keep the prefix intact and move selected later blocks immediately
+    /// behind it. Shortening the returned range restores the original page.
+    pub fn pack_tail(
+        &mut self,
+        kept: Range<usize>,
+        bytes: usize,
+        tokens: Option<usize>,
+    ) -> Result<Range<usize>> {
+        ensure!(
+            self.order.get(kept.clone()).is_some(),
+            "invalid task selection"
+        );
+        let blocks =
+            self.plan
+                .additions(&self.order, &self.boundaries, kept.clone(), bytes, tokens);
+        let mut end = kept.end;
+        for block in blocks {
+            // Later indexes are unchanged by rotations ending before them.
+            self.order[end..block.end].rotate_right(block.len());
+            self.boundaries.retain(|&n| n <= end || n > block.end);
+            end += block.len();
+            self.boundaries.push(end);
+            self.boundaries.sort_unstable();
+        }
+        Ok(kept.start..end)
+    }
+
     pub fn page(&self, selection: Range<usize>) -> Result<Compact> {
         self.plan.render(
             self.order

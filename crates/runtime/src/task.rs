@@ -138,7 +138,11 @@ impl TaskContext {
 
     // Charge whole records first. Lend all unused space to verified source
     // ranges, then to any lower-priority evidence if the plan is exhausted.
-    fn assemble(&mut self, plan: &TaskPlan, mut groups: [Vec<Value>; 3]) -> Result<Range<usize>> {
+    fn assemble(
+        &mut self,
+        plan: &mut TaskPlan,
+        mut groups: [Vec<Value>; 3],
+    ) -> Result<Range<usize>> {
         let (weights, order) = match self.intent.as_str() {
             "why" => ([43, 20, 5], [0, 1, 2]),
             "should" => ([15, 45, 5], [1, 0, 2]),
@@ -212,6 +216,27 @@ impl TaskContext {
             self.try_source(plan, selection.clone(), reserved)?,
             "task context exceeds budget"
         );
+        let tokens = if let Some(max) = self.limit_tokens {
+            Some(max.saturating_sub(token_count(&serde_json::to_string(self)?)))
+        } else {
+            None
+        };
+        let packed = plan.pack_tail(
+            selection.clone(),
+            self.limit_bytes - self.used_bytes,
+            tokens,
+        )?;
+        let selection = if packed == selection {
+            selection
+        } else if self.try_source(plan, packed.clone(), reserved)? {
+            packed
+        } else {
+            ensure!(
+                self.try_source(plan, selection.clone(), reserved)?,
+                "task context exceeds budget"
+            );
+            selection
+        };
         for i in order {
             for item in groups[i].drain(..) {
                 self.evidence.push(item);
@@ -287,7 +312,7 @@ impl MemoraService {
         let intent = intent(request.intent, q)?;
         let engine = self.engine();
         let mut history_semantic = false;
-        let (plan, commits) =
+        let (mut plan, commits) =
             nav.prepare_task(engine.code_index(), q, request.semantic, |commits| {
                 if intent != "why" {
                     return None;
@@ -344,7 +369,7 @@ impl MemoraService {
             omitted: 0,
             evidence: vec![],
         };
-        let selected = output.assemble(&plan, [history, approved, sessions])?;
+        let selected = output.assemble(&mut plan, [history, approved, sessions])?;
         plan.issue(nav, selected)?;
         for item in &output.evidence {
             if item["source"] == "approved_memory"
