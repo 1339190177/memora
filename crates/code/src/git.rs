@@ -602,3 +602,65 @@ impl GitRepo {
         Ok(pairs)
     }
 }
+
+/// Only the parents of the checked-out snapshot and their ancestors. Exclude
+/// merges, roots and shallow boundaries (their diff can be the entire tree).
+pub(crate) fn prior_changes(root: &Path) -> Result<Vec<Vec<String>>> {
+    use std::io::Read;
+    use std::process::Stdio;
+    const LIMIT: u64 = 512 * 1024;
+    let mut child = git(root)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args([
+            "log",
+            "--no-show-signature",
+            "--relative",
+            "--no-ext-diff",
+            "--no-renames",
+            "--min-parents=1",
+            "--no-merges",
+            "-160",
+            "--name-only",
+            "--format=%x00",
+            "-z",
+            "HEAD^@",
+            "--",
+        ])
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut data = Vec::new();
+    let result = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(LIMIT + 1)
+        .read_to_end(&mut data);
+    if result.is_err() || data.len() as u64 > LIMIT {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    result?;
+    ensure!(
+        status.success() && data.len() as u64 <= LIMIT,
+        "history unavailable or too large"
+    );
+    let mut commits = Vec::new();
+    let mut paths = Vec::new();
+    for raw in data.split(|&b| b == 0) {
+        if raw.is_empty() {
+            if (2..=16).contains(&paths.len()) {
+                commits.push(std::mem::take(&mut paths));
+            }
+            paths.clear();
+        } else if paths.len() <= 16 {
+            let raw = if paths.is_empty() {
+                raw.strip_prefix(b"\n").unwrap_or(raw)
+            } else {
+                raw
+            };
+            paths.push(std::str::from_utf8(raw).unwrap_or_default().to_owned());
+        }
+    }
+    Ok(commits)
+}

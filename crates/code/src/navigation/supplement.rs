@@ -1,6 +1,8 @@
 //! One bounded pass over resolved edges and tracked text. No recursive expansion.
 mod clues;
+mod routes;
 use super::*;
+pub(super) use routes::expand;
 
 pub(super) fn text_path(p: &Path) -> bool {
     let name = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
