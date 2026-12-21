@@ -18,7 +18,7 @@ use std::{
     sync::OnceLock,
 };
 
-fn version() -> [u8; 32] {
+pub(crate) fn version() -> [u8; 32] {
     static VERSION: OnceLock<[u8; 32]> = OnceLock::new();
     *VERSION.get_or_init(|| {
         let mut hash = blake3::Hasher::new();
@@ -37,6 +37,8 @@ fn version() -> [u8; 32] {
             include_str!("revision.rs"),
             include_str!("revision/raw_audit.rs"),
             include_str!("revision/batched.rs"),
+            include_str!("revision/projection.rs"),
+            include_str!("revision_cache.rs"),
             include_str!("revision_reuse.rs"),
             include_str!("schema.sql"),
             include_str!("tree.rs"),
@@ -66,11 +68,15 @@ impl Inputs {
         imports: &[Import],
         impls: &[TraitImpl],
         package: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<[u8; 32]> {
         let fragment =
             Self::source_fragment(&mut self.buffer, path, symbols, imports, impls, package)?;
         self.add_fragment(path, fragment);
-        Ok(())
+        Ok(*fragment.as_bytes())
+    }
+
+    pub(crate) fn source_fragments(&self) -> &BTreeMap<String, [u8; 32]> {
+        &self.sources
     }
 
     pub(crate) fn remove_source(&mut self, path: &str) {
@@ -548,6 +554,17 @@ pub(crate) struct RevisionProof {
     inputs: Inputs,
 }
 
+impl RevisionProof {
+    pub(crate) fn cache_projection(&self, db: &Connection, graph: &RevisionGraph) {
+        let _ = crate::revision::projection::store_graph(
+            db,
+            &self.project,
+            graph,
+            self.inputs.source_fragments(),
+        );
+    }
+}
+
 pub(crate) fn revision_proof(
     db: &Connection,
     repo: &git::GitRepo,
@@ -573,39 +590,40 @@ pub(crate) fn certify_revision(
     )
 }
 
-fn matching_revision(
-    db: &Connection,
-    repo: &git::GitRepo,
-    graph: &RevisionGraph,
-    selected: &RevisionPaths,
-    verify_documents: bool,
-) -> Result<Option<RevisionProof>> {
-    let mut timer = crate::IndexTimer::start();
-    let Some(project) = repo.root().to_str() else {
-        return Ok(None);
-    };
-    if !graph.unreadable_sources.is_empty()
-        || graph.files.len() != selected.source.len()
-        || graph.parsed.len() != graph.files.len()
-        || graph.manifests.len() != selected.manifests.len()
-    {
-        return Ok(None);
-    }
-    let repository = git::repository_key(repo.root())?;
+struct SourceBinding {
+    file: i64,
+    path: PathBuf,
+    digest: String,
+}
 
-    let mut source = graph
-        .files
+struct Inventory {
+    sources: Vec<SourceBinding>,
+    documents: Vec<PathBuf>,
+}
+
+// Both a full revision audit and a projected read must match the same ordered
+// working-index inventory, repository and independently hashed Git content.
+fn matching_inventory(
+    db: &Connection,
+    project: &str,
+    repository: &[u8; 32],
+    files: &BTreeMap<String, String>,
+    manifests: &[(PathBuf, String)],
+) -> Result<Option<Inventory>> {
+    let mut source = files
         .iter()
         .map(|(path, digest)| (Path::new(path), digest.as_str()))
         .collect::<BTreeMap<_, _>>();
-    let mut manifests = graph
-        .manifests
+    let mut manifest_digests = manifests
         .iter()
         .map(|(path, src)| (path.as_path(), crate::digest(src)))
         .collect::<BTreeMap<_, _>>();
     // In the working index resolution manifests and source files occupy
     // disjoint passes. If the policies overlap, use the revision linker.
-    if source.keys().any(|path| manifests.contains_key(path)) {
+    if source
+        .keys()
+        .any(|path| manifest_digests.contains_key(path))
+    {
         return Ok(None);
     }
     let mut rows = db.prepare_cached("SELECT f.id,f.path,f.digest,b.digest,b.version,b.repository
@@ -627,8 +645,12 @@ fn matching_revision(
             {
                 return Ok(None);
             }
-            actual_source_order.push(path.clone());
-        } else if let Some(expected) = manifests.remove(path.as_path()) {
+            actual_source_order.push(SourceBinding {
+                file: row.get(0)?,
+                path,
+                digest,
+            });
+        } else if let Some(expected) = manifest_digests.remove(path.as_path()) {
             if digest != expected || blob_digest.is_some() {
                 return Ok(None);
             }
@@ -641,30 +663,70 @@ fn matching_revision(
         }
     }
     if !source.is_empty()
-        || !manifests.is_empty()
+        || !manifest_digests.is_empty()
         || !actual_source_order
             .iter()
-            .map(PathBuf::as_path)
-            .eq(graph.files.keys().map(Path::new))
+            .map(|binding| binding.path.as_path())
+            .eq(files.keys().map(Path::new))
         || !actual_manifest_order
             .iter()
-            .eq(graph.manifests.iter().map(|(path, _)| path))
+            .eq(manifests.iter().map(|(path, _)| path))
     {
         return Ok(None);
     }
     drop(rows);
+    documents.sort_unstable();
+    Ok(Some(Inventory {
+        sources: actual_source_order,
+        documents,
+    }))
+}
+
+const PROJECTION_SYMBOLS_SQL: &str =
+    "SELECT s.stable_id,f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,
+            s.signature,s.body_hash,s.is_test
+     FROM code_symbol s JOIN code_file f ON f.id=s.file
+     WHERE f.project=? ORDER BY s.id";
+
+pub(crate) fn read_projection_symbols(
+    db: &Connection,
+    project: &str,
+) -> Result<Vec<crate::RevSymbol>> {
+    let mut stmt = db.prepare_cached(PROJECTION_SYMBOLS_SQL)?;
+    let mut rows = stmt.query([project])?;
+    let mut symbols = Vec::new();
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(1)?;
+        let language = crate::identity::language(&path).into();
+        symbols.push(crate::RevSymbol {
+            id: row.get(0)?,
+            path,
+            name: row.get(2)?,
+            qualified: row.get(3)?,
+            kind: row.get(4)?,
+            start: row.get::<_, i64>(5)? as usize,
+            end: row.get::<_, i64>(6)? as usize,
+            signature: row.get(7)?,
+            body_hash: row.get(8)?,
+            is_test: row.get(9)?,
+            language,
+        });
+    }
+    Ok(symbols)
+}
+
+pub(crate) fn matching_symbols(
+    db: &Connection,
+    project: &str,
+    expected: &[crate::RevSymbol],
+) -> Result<bool> {
     // Numeric symbol IDs affect resolver iteration order and generated return
     // receivers. File order alone does not establish symbol order after edits.
-    let mut symbols = db.prepare_cached(
-        "SELECT s.stable_id,f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,
-                s.signature,s.body_hash,s.is_test
-         FROM code_symbol s JOIN code_file f ON f.id=s.file
-         WHERE f.project=? ORDER BY s.id",
-    )?;
+    let mut symbols = db.prepare_cached(PROJECTION_SYMBOLS_SQL)?;
     let mut rows = symbols.query([project])?;
-    for symbol in &graph.symbols {
+    for symbol in expected {
         let Some(row) = rows.next()? else {
-            return Ok(None);
+            return Ok(false);
         };
         if row.get_ref(0)?.as_str()? != symbol.id
             || row.get_ref(1)?.as_str()? != symbol.path
@@ -677,14 +739,114 @@ fn matching_revision(
             || row.get_ref(8)?.as_str()? != symbol.body_hash
             || row.get::<_, bool>(9)? != symbol.is_test
         {
-            return Ok(None);
+            return Ok(false);
         }
     }
     if rows.next()?.is_some() {
-        return Ok(None);
+        return Ok(false);
     }
     drop(rows);
-    documents.sort_unstable();
+    Ok(true)
+}
+
+/// Authenticated source bindings for the lightweight projection. The source
+/// fragment is the exact one from the trusted certificate, not a new hash of
+/// the large parser payload.
+pub(crate) struct ProjectedSource {
+    pub(crate) file: i64,
+    pub(crate) path: String,
+    pub(crate) digest: String,
+    pub(crate) fragment: [u8; 32],
+}
+
+pub(crate) fn projection_sources(
+    db: &Connection,
+    repo: &git::GitRepo,
+    files: &BTreeMap<String, String>,
+    manifests: &[(PathBuf, String)],
+) -> Result<Option<Vec<ProjectedSource>>> {
+    let Some(project) = repo.root().to_str() else {
+        return Ok(None);
+    };
+    if !certificate_exists(db)? {
+        return Ok(None);
+    }
+    let repository = git::repository_key(repo.root())?;
+    let proof: Option<(Vec<u8>, Vec<u8>)> = db
+        .query_row(
+            "SELECT inputs,fragments FROM code_relation_certificate
+         WHERE project=? AND repository=? AND version=? AND trusted=1 AND fragments IS NOT NULL",
+            params![project, repository, version()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((digest, fragments)) = proof else {
+        return Ok(None);
+    };
+    let Ok(proof) = serde_json::from_slice::<CertificateFragments>(&fragments) else {
+        return Ok(None);
+    };
+    if digest.as_slice() != Inputs::aggregate(&proof.sources, &proof.context).as_slice()
+        || !proof.sources.keys().eq(files.keys())
+    {
+        return Ok(None);
+    }
+    let Some(inventory) = matching_inventory(db, project, &repository, files, manifests)? else {
+        return Ok(None);
+    };
+    let mut context = Inputs::default();
+    context.add_manifests(manifests)?;
+    context.add_documents(&inventory.documents)?;
+    if context.hash.finalize().as_bytes() != &proof.context {
+        return Ok(None);
+    }
+    let mut sources = Vec::with_capacity(inventory.sources.len());
+    for binding in inventory.sources {
+        let Some(path) = binding.path.to_str() else {
+            return Ok(None);
+        };
+        let Some(fragment) = proof.sources.get(path) else {
+            return Ok(None);
+        };
+        sources.push(ProjectedSource {
+            file: binding.file,
+            path: path.to_owned(),
+            digest: binding.digest,
+            fragment: *fragment,
+        });
+    }
+    Ok(Some(sources))
+}
+
+fn matching_revision(
+    db: &Connection,
+    repo: &git::GitRepo,
+    graph: &RevisionGraph,
+    selected: &RevisionPaths,
+    verify_documents: bool,
+) -> Result<Option<RevisionProof>> {
+    let mut timer = crate::IndexTimer::start();
+    let Some(project) = repo.root().to_str() else {
+        return Ok(None);
+    };
+    if !graph.unreadable_sources.is_empty()
+        || graph.files.len() != selected.source.len()
+        || graph.parsed.len() != graph.files.len()
+        || graph.manifests.len() != selected.manifests.len()
+    {
+        return Ok(None);
+    }
+    let repository = git::repository_key(repo.root())?;
+
+    let Some(inventory) =
+        matching_inventory(db, project, &repository, &graph.files, &graph.manifests)?
+    else {
+        return Ok(None);
+    };
+    if !matching_symbols(db, project, &graph.symbols)? {
+        return Ok(None);
+    }
+    let documents = inventory.documents;
     if verify_documents
         && inert_documents(db, project, &graph.manifests)?.as_ref() != Some(&documents)
     {

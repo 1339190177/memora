@@ -17,11 +17,11 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
 // Large resolved graphs contain many repeated symbol IDs and relation targets.
 // They can fit easily within the compressed-entry budget despite expanding to
 // over 64 MiB. Keep the existing disk budget and independently bound expansion.
-const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
+pub(super) const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ENTRIES: i64 = 16;
 
 #[derive(Serialize, Deserialize)]
@@ -392,6 +392,7 @@ pub(crate) fn cache_key(
             include_bytes!("revision.rs"),
             include_bytes!("revision/raw_audit.rs"),
             include_bytes!("revision/batched.rs"),
+            include_bytes!("revision/projection.rs"),
             include_bytes!("revision_reuse.rs"),
             include_bytes!("fast.rs"),
             include_bytes!("revision_paths.rs"),
@@ -456,43 +457,88 @@ fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
     if address(&[key, &payload]) != checksum {
         return Ok(None);
     }
-    let Ok(Some(expanded)) = zstd::zstd_safe::get_frame_content_size(&payload) else {
+    decode_facts(&payload, Some(&mut timer))
+}
+
+fn decode_facts(
+    payload: &[u8],
+    mut timer: Option<&mut crate::IndexTimer>,
+) -> Result<Option<TreeFacts>> {
+    let Ok(Some(expanded)) = zstd::zstd_safe::get_frame_content_size(payload) else {
         return Ok(None);
     };
     if expanded > MAX_EXPANDED_BYTES as u64 {
         return Ok(None);
     }
-    let decoded = zstd::bulk::decompress(&payload, expanded as usize)?;
-    timer.record("revision.cache.decompress", "packed", 1, decoded.len());
+    let decoded = zstd::bulk::decompress(payload, expanded as usize)?;
+    if let Some(timer) = &mut timer {
+        timer.record("revision.cache.decompress", "packed", 1, decoded.len());
+    }
     let packed: PackedFacts<'_> = serde_json::from_slice(&decoded)?;
-    timer.lap("revision.cache.decode", packed.relations.len());
+    if let Some(timer) = &mut timer {
+        timer.lap("revision.cache.decode", packed.relations.len());
+    }
     let facts = packed.unpack()?;
-    timer.lap("revision.cache.unpack", facts.relations.len());
+    if let Some(timer) = &mut timer {
+        timer.lap("revision.cache.unpack", facts.relations.len());
+    }
     Ok(Some(facts))
+}
+
+fn encode_facts(
+    facts: &TreeFacts,
+    mut timer: Option<&mut crate::IndexTimer>,
+) -> Result<Option<Vec<u8>>> {
+    let packed = PackedFacts::pack(facts)?;
+    if let Some(timer) = &mut timer {
+        timer.lap("revision.cache.pack", packed.relations.len());
+    }
+    let mut json = BoundedJson::<MAX_EXPANDED_BYTES>(Vec::new());
+    serde_json::to_writer(&mut json, &packed)?;
+    if let Some(timer) = &mut timer {
+        timer.record(
+            "revision.cache.encode",
+            "packed",
+            facts.relations.len(),
+            json.0.len(),
+        );
+    }
+    let payload = zstd::bulk::compress(&json.0, 1)?;
+    if let Some(timer) = &mut timer {
+        timer.record(
+            "revision.cache.compress",
+            "packed",
+            facts.relations.len(),
+            payload.len(),
+        );
+    }
+    Ok((payload.len() <= MAX_STORED_BYTES).then_some(payload))
+}
+
+/// A source projection uses the same bounded, ordered relation representation
+/// as a complete revision cache entry. It contains only unresolved raw facts.
+pub(super) fn encode_source(graph: RevisionGraph) -> Result<Option<Vec<u8>>> {
+    let facts = TreeFacts {
+        files: graph.files,
+        symbols: graph.symbols,
+        relations: graph.relations,
+        unresolved_calls: graph.unresolved_calls,
+        externals: graph.externals,
+        path_selection: graph.path_selection,
+        unreadable_sources: graph.unreadable_sources,
+    };
+    encode_facts(&facts, None)
+}
+
+pub(super) fn decode_source(payload: &[u8]) -> Result<Option<RevisionGraph>> {
+    Ok(decode_facts(payload, None)?.map(|facts| facts.graph(String::new(), String::new())))
 }
 
 fn store(db: &Connection, key: &[u8; 32], facts: &TreeFacts) -> Result<()> {
     let mut timer = crate::IndexTimer::start();
-    let packed = PackedFacts::pack(facts)?;
-    timer.lap("revision.cache.pack", packed.relations.len());
-    let mut json = BoundedJson::<MAX_EXPANDED_BYTES>(Vec::new());
-    serde_json::to_writer(&mut json, &packed)?;
-    timer.record(
-        "revision.cache.encode",
-        "packed",
-        facts.relations.len(),
-        json.0.len(),
-    );
-    let payload = zstd::bulk::compress(&json.0, 1)?;
-    timer.record(
-        "revision.cache.compress",
-        "packed",
-        facts.relations.len(),
-        payload.len(),
-    );
-    if payload.len() > MAX_STORED_BYTES {
+    let Some(payload) = encode_facts(facts, Some(&mut timer))? else {
         return Ok(());
-    }
+    };
     let checksum = address(&[key, &payload]);
     let transaction = db.unchecked_transaction()?;
     transaction.execute_batch(

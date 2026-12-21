@@ -123,9 +123,13 @@ impl RevisionGraph {
                 )?;
                 let file = tx.last_insert_rowid();
                 Self::index_unit(&tx, file, &path, &unit)?;
-                Self::raw_relations(&path, &unit, &mut self.externals, |edge| {
-                    sites.push(Site::pack(edge, &mut links.strings))
-                });
+                Self::raw_relations(
+                    &path,
+                    &unit.symbols,
+                    &unit.imports,
+                    &mut self.externals,
+                    |edge| sites.push(Site::pack(edge, &mut links.strings)),
+                );
                 file_ids.insert(path, file);
             }
             batches.push(Batch {
