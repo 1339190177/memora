@@ -13,7 +13,7 @@ const MAX_BUCKET_MEMBERS: usize = 64;
 const MAX_CANDIDATES: usize = 200_000;
 const SIMILARITY_THRESHOLD: f64 = 0.82;
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Sketch([[u64; ROWS]; BANDS]);
 
 impl Sketch {

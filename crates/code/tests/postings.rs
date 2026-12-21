@@ -57,6 +57,25 @@ fn linked_documents_survive_donor_changes_until_last_projection_is_deleted() -> 
     a.refresh()?;
     assert_eq!(b.refresh()?.blob_hits, 1);
     check(1)?;
+    // A body edit must leave the donor's old text document available
+    // to the linked checkout.
+    fs::write(
+        root.join("a.rs"),
+        source.replace("rareNeedleTerm", "revisedPayloadTerm"),
+    )?;
+    a.refresh()?;
+    check(2)?;
+    assert!(
+        !a.search("revisedPayloadTerm", 8, false, &[])?
+            .hits
+            .is_empty()
+    );
+    assert!(!b.search("rareNeedleTerm", 8, false, &[])?.hits.is_empty());
+    assert!(
+        b.search("revisedPayloadTerm", 8, false, &[])?
+            .hits
+            .is_empty()
+    );
     fs::write(root.join("a.rs"), "fn unrelated() {}")?;
     a.refresh()?;
     check(2)?;

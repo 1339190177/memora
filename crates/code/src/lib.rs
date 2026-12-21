@@ -27,6 +27,7 @@ mod postings;
 mod profile;
 mod provenance;
 mod query;
+mod refresh;
 mod relations;
 mod resolve;
 mod resources;
@@ -642,6 +643,12 @@ impl<'a> CodeIndex<'a> {
     ) -> Result<usize> {
         let mut reused = 0;
         let mut docs = self.documents(blob, path, &parsed)?;
+        let assigned = identity::assign_ids(path, &parsed.symbols);
+        let plan = if replace {
+            refresh::Plan::load(self.db, self.project, path, blob, &parsed, &assigned)?
+        } else {
+            None
+        };
         let tree::ParsedFile {
             digest,
             symbols,
@@ -655,40 +662,56 @@ impl<'a> CodeIndex<'a> {
         } else {
             Default::default()
         };
-        if replace {
-            self.db.execute(
-                "DELETE FROM code_file WHERE project=? AND path=?",
-                params![self.project, path],
-            )?;
-        }
-        self.db
-            .prepare_cached("INSERT INTO code_file(project,path,digest) VALUES(?,?,?)")?
-            .execute(params![self.project, path, digest])?;
-        let file = self.db.last_insert_rowid();
-        tree::record_package(self.db, file, package.as_deref())?;
-        self.db
-            .prepare_cached("INSERT INTO code_blob_ref(file,blob) VALUES(?,?)")?
-            .execute(params![file, blob])?;
-        for binding in imports {
-            self.db.prepare_cached(
-                "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
-            )?.execute(params![file, binding.local, binding.module, binding.original, binding.line as i64])?;
-        }
-        for item in impls {
+        let (file, mut edits) = if let Some(plan) = plan {
+            blob::Cache::rebind(self.db, plan.file, blob, &digest)?;
+            (plan.file, plan.edits.into_iter())
+        } else {
+            if replace {
+                self.db.execute(
+                    "DELETE FROM code_file WHERE project=? AND path=?",
+                    params![self.project, path],
+                )?;
+            }
             self.db
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
-                )?
-                .execute(params![
-                    file,
-                    item.trait_name,
-                    item.type_name,
-                    item.line as i64
-                ])?;
-        }
-        let assigned = identity::assign_ids(path, &symbols);
+                .prepare_cached("INSERT INTO code_file(project,path,digest) VALUES(?,?,?)")?
+                .execute(params![self.project, path, digest])?;
+            let file = self.db.last_insert_rowid();
+            tree::record_package(self.db, file, package.as_deref())?;
+            self.db
+                .prepare_cached("INSERT INTO code_blob_ref(file,blob) VALUES(?,?)")?
+                .execute(params![file, blob])?;
+            for binding in imports {
+                self.db.prepare_cached(
+                    "INSERT OR IGNORE INTO code_import(file,local,module,original,line) VALUES(?,?,?,?,?)",
+                )?.execute(params![file, binding.local, binding.module, binding.original, binding.line as i64])?;
+            }
+            for item in impls {
+                self.db
+                    .prepare_cached(
+                        "INSERT OR IGNORE INTO code_impl(file,trait_name,type_name,line) VALUES(?,?,?,?)",
+                    )?
+                    .execute(params![file, item.trait_name, item.type_name, item.line as i64])?;
+            }
+            (file, Vec::new().into_iter())
+        };
         for (sym, stable) in symbols.into_iter().zip(assigned) {
             let doc = docs.symbols.next();
+            let id = match edits.next() {
+                Some(refresh::Edit::Keep) => {
+                    // The donor's documents still follow the full extraction order.
+                    if !sym.chunks.is_empty() {
+                        docs.chunks.nth(sym.chunks.len() - 1);
+                    }
+                    continue;
+                }
+                Some(refresh::Edit::Replace(id)) => {
+                    self.db
+                        .prepare_cached("DELETE FROM code_symbol WHERE id=?")?
+                        .execute([id])?;
+                    Some(id)
+                }
+                None => None,
+            };
             let snippet = sym
                 .chunks
                 .first()
@@ -703,10 +726,10 @@ impl<'a> CodeIndex<'a> {
                 .map(|c| &c.name)
                 .collect::<std::collections::BTreeSet<_>>();
             self.db.prepare_cached(
-                "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project,facts,flow,similarity_sketch)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO code_symbol(id,file,name,qualified,kind,first_line,last_line,snippet,calls,is_test,stable_id,signature,body_hash,fts,project,facts,flow,similarity_sketch)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )?.execute(params![
-                file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
+                id, file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64,
                 snippet, serde_json::to_string(&calls)?, sym.is_test, stable, sym.signature, sym.body_hash, doc, self.project, serde_json::to_string(&sym.facts)?, serde_json::to_string(&sym.flow)?,
                 sym.similarity_sketch.as_ref().map(similarity::Sketch::encode)
             ])?;

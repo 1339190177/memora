@@ -188,6 +188,11 @@ impl Cache {
         let Some(file) = file else {
             return Ok(false);
         };
+        Self::rebind(db, file, blob, digest)?;
+        Ok(true)
+    }
+
+    pub(super) fn rebind(db: &Connection, file: i64, blob: i64, digest: &str) -> Result<()> {
         db.execute(
             "UPDATE code_file SET digest=? WHERE id=?",
             params![digest, file],
@@ -196,7 +201,7 @@ impl Cache {
             "UPDATE code_blob_ref SET blob=? WHERE file=?",
             params![blob, file],
         )?;
-        Ok(true)
+        Ok(())
     }
 
     pub fn load(db: &Connection, id: i64) -> Result<ParsedFile> {

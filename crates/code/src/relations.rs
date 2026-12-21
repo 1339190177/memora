@@ -666,7 +666,7 @@ fn derive_exact_clones(db: &Connection, project: &str) -> Result<()> {
          FROM code_symbol s JOIN code_file f ON f.id=s.file
          WHERE f.project=? AND length(s.body_hash) >= 16
            AND s.kind IN ('function','type','class','interface','enum','macro')
-         ORDER BY s.body_hash,s.id",
+         ORDER BY s.body_hash,s.stable_id",
     )?;
     let rows = stmt
         .query_map([project], |row| {

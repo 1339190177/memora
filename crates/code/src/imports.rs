@@ -2,7 +2,7 @@
 //! unresolved names, so a missing dependency never picks a global namesake.
 use tree_sitter::Node;
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Import {
     pub local: String,
     pub module: String,
