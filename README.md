@@ -51,6 +51,7 @@ On a [fixed bilingual regression set](eval/evidence/budget/task/README.md), Memo
 - [Workbench](#workbench)
 - [MCP integration](#mcp-integration)
 - [CLI reference](#cli-reference)
+- [Markdown and code graph](#markdown-and-code-graph)
 - [Code search](#code-search)
 - [Code search benchmarks (中文)](docs/code-search-benchmarks.md)
 - [Local models](#local-models)
@@ -164,7 +165,7 @@ If a client caches its initial list, pin frequently used tools by exact name. Fo
 
 When the host starts a connection for a specific task, try `memora mcp --code --tool-task "code.explain" --compact-tools`. The host supplies a short hint (1–256 UTF-8 bytes). Keep secrets out of command lines. Up to three results enter the discovery window before the first list. They still require an explicit search for delegated reads.
 
-- Repeat `--tool-group` to pin curated sets. Choose `code` (requires `--code`), `memory`, `session` (portable handoffs), or `graph` (domain knowledge). Groups and individual pins share one permanent list.
+- Repeat `--tool-group` to pin curated sets. Choose `code` (requires `--code`), `memory`, `session` (portable handoffs), or `graph` (domain knowledge plus four Markdown and code queries when `--code` is enabled). Groups and individual pins share one permanent list.
 - `--compact-tools` drops the repeated schema dialect declaration and shortens discovery help. With no grants, both modes require `query` and hide the delegated inputs `call` and `arguments`. Server validation stays in place.
 - Errors point to the input schema or tool discovery. Selected successful calls include read suggestions in `_meta["memora.dev/nextTools"]`. Clients decide whether to show them. Suggestions never run or load a tool.
 - Task discovery can add a prerequisite when one read in the same namespace declares a matching output field and type and needs no arguments. Text-only responses do not establish this link. Use `--tool-task-tokens N` with `--tool-task` to limit extra schemas. The estimate rounds each four JSON bytes up to one token. A low cap can omit a prerequisite.
@@ -212,6 +213,7 @@ The server does not scan or approve records. The available operations include th
 | `checkpoint.for_commit`, `checkpoint.for_pr`, `checkpoint.for_symbol` | Open the same graph from a commit SHA, pull request number, or symbol |
 | `checkpoint.export` | Export a redacted evidence packet of confirmed checkpoints |
 | `graph.backfill`, `graph.traverse` | Rebuild and walk persisted cross-domain edges from a symbol, file, checkpoint, or other typed node. `graph.traverse` stays inside the bound project unless `cross_repo` is set |
+| `graph.build`, `graph.query`, `graph.path`, `graph.chain`, `graph.communities` | With `--code`, refresh working-tree evidence, explore multiple hops, follow directed calls, find paths and inspect communities |
 
 ## CLI reference
 
@@ -268,6 +270,20 @@ memora acp
 Checkpoint push and pull use a dedicated Git ref per checkpoint. Publishing requires a confirmed checkpoint and includes its confirmed commit and PR links. The evidence packet omits prompts, transcripts, and local paths. Pull preserves the remote revision and creates a proposed local checkpoint for review. Pulling the same revision again leaves the local review intact.
 
 Automatic publication is opt-in. The hook waits in the background for the configured push URL to advertise the expected branch tip, then publishes confirmed local checkpoints linked to commits reachable from that tip. A later branch update can retry publication. Use `memora checkpoint push <id> --remote origin` to publish after a push with no branch updates or to retry directly. Background failures are written to `memora-checkpoint-push.log` in the resolved Git hooks directory. `memora checkpoint hook uninstall` removes the managed hook blocks.
+
+## Markdown and code graph
+
+Start with a section in a tracked document and follow its references into the implementation. Run these examples in a Memora checkout.
+
+```sh
+memora graph build --format graphify --output graph.json
+memora graph query --seed 'README.md#architecture' --depth 2 --direction out
+memora graph path 'README.md#architecture' 'crates/memory/src/store.rs::MemoryStore::connection' --relation REFERENCES,CALLS --weighted --html path.html
+memora graph chain 'src/lib.rs::Center::open' 'crates/memory/src/store.rs::MemoryStore::connection'
+memora graph communities --limit 5
+```
+
+Each command refreshes the current project's index. A path reports each edge's source file, line, resolution and confidence. Use `--with-source` to include verified source lines in an offline HTML view. Keep exports private when the project contains sensitive data. The optional local model requires explicit CLI opt-in, and its proposed relations require review. See the [graph guide and implementation plan](docs/evidence-graph.md) and [reproduction checks](eval/graph/evidence.md).
 
 ## Code search
 
