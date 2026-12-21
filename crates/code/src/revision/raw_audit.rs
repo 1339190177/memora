@@ -250,50 +250,77 @@ pub(super) fn matches(db: &Connection, project: &str, graph: &RevisionGraph) -> 
     for table in ["code_import", "code_impl"] {
         if db.prepare(&format!("SELECT 1 FROM {table} t JOIN code_file f ON f.id=t.file LEFT JOIN code_blob_ref b ON b.file=f.id WHERE f.project=? AND b.file IS NULL LIMIT 1"))?.exists([project])? {return Ok(false)}
     }
+    // Derived rows have no raw receiver inference. A malformed row cannot
+    // acquire certification merely because its visible target is unchanged.
+    if db.prepare("SELECT 1 FROM code_rel r JOIN code_symbol s ON s.id=r.src JOIN code_file f ON f.id=s.file WHERE f.project=? AND (r.kind IN ('SIMILAR_TO','OVERRIDES') OR (r.kind='TESTS' AND r.receiver='call') OR (r.kind='IMPLEMENTS' AND r.receiver='implicit') OR (r.kind='DATA_FLOWS' AND r.resolution='return_flow')) AND (r.inference IS NOT NULL OR r.inferred_type IS NOT NULL OR r.returned!=0) LIMIT 1")?.exists([project])? { return Ok(false); }
     Ok(true)
 }
 
-/// Compare all evidence, including collapsed same-line call sites, before and
-/// after the verification link. Numeric identifiers remain stable in-place.
-/// Rowids of generated relations are intentionally excluded.
-pub(super) fn resolved_digest(db: &Connection, project: &str) -> Result<[u8; 32]> {
+/// Observe the actual resolved evidence changed by the linker. These TEMP
+/// objects live inside the caller's savepoint and never alter the database
+/// schema or persist any changes. Rebuilt hierarchy edges are compared by
+/// their logical rows separately because their SQLite rowids are incidental.
+pub(super) fn watch_changes(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TEMP TABLE revision_link_changed(flag INTEGER PRIMARY KEY);
+         CREATE TEMP TRIGGER revision_verify_call AFTER UPDATE ON main.code_call
+         WHEN old.target IS NOT new.target OR old.resolution IS NOT new.resolution
+           OR old.confidence IS NOT new.confidence OR old.forwarded IS NOT new.forwarded
+           OR old.declared IS NOT new.declared BEGIN
+             INSERT OR IGNORE INTO revision_link_changed VALUES(1); END;
+         CREATE TEMP TRIGGER revision_verify_import AFTER UPDATE ON main.code_import
+         WHEN old.target IS NOT new.target BEGIN
+             INSERT OR IGNORE INTO revision_link_changed VALUES(1); END;
+         CREATE TEMP TRIGGER revision_verify_relation AFTER UPDATE ON main.code_rel
+         WHEN old.target IS NOT new.target OR old.resolution IS NOT new.resolution
+           OR old.confidence IS NOT new.confidence BEGIN
+             INSERT OR IGNORE INTO revision_link_changed VALUES(1); END;
+         CREATE TEMP TRIGGER revision_verify_relation_insert AFTER INSERT ON main.code_rel
+         WHEN new.kind!='OVERRIDES' AND NOT(new.kind='IMPLEMENTS' AND new.receiver='implicit') BEGIN
+             INSERT OR IGNORE INTO revision_link_changed VALUES(1); END;
+         CREATE TEMP TRIGGER revision_verify_relation_delete AFTER DELETE ON main.code_rel
+         WHEN old.kind!='OVERRIDES' AND NOT(old.kind='IMPLEMENTS' AND old.receiver='implicit') BEGIN
+             INSERT OR IGNORE INTO revision_link_changed VALUES(1); END;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn has_changes(db: &Connection) -> Result<bool> {
+    Ok(db
+        .prepare("SELECT 1 FROM temp.revision_link_changed")?
+        .exists([])?)
+}
+
+pub(super) fn hierarchy_digest(db: &Connection, project: &str) -> Result<[u8; 32]> {
     let mut hash = blake3::Hasher::new();
     let mut buffer = Vec::new();
-    for sql in [
-        "SELECT c.caller,c.name,c.receiver,c.line,c.col,c.target,c.resolution,c.confidence,c.forwarded,c.declared FROM code_call c JOIN code_symbol s ON s.id=c.caller JOIN code_file f ON f.id=s.file WHERE f.project=? ORDER BY c.caller,c.name,c.receiver,c.line,c.col",
-        "SELECT r.src,r.kind,r.name,r.receiver,r.line,r.target,r.resolution,r.confidence,r.inference,r.inferred_type,r.returned FROM code_rel r JOIN code_symbol s ON s.id=r.src JOIN code_file f ON f.id=s.file WHERE f.project=? ORDER BY r.src,r.kind,r.name,r.receiver,r.line",
-        "SELECT i.file,i.local,i.module,i.original,i.line,i.target FROM code_import i JOIN code_file f ON f.id=i.file WHERE f.project=? ORDER BY i.file,i.rowid",
-    ] {
-        hash.update(sql.as_bytes());
-        let mut stmt = db.prepare(sql)?;
-        let cols = stmt.column_count();
-        let mut rows = stmt.query([project])?;
-        while let Some(row) = rows.next()? {
-            for col in 0..cols {
-                match row.get_ref(col)? {
-                    ValueRef::Null => buffer.push(0),
-                    ValueRef::Integer(v) => {
-                        buffer.push(1);
-                        buffer.extend(v.to_le_bytes());
-                    }
-                    ValueRef::Real(v) => {
-                        buffer.push(2);
-                        buffer.extend(v.to_bits().to_le_bytes());
-                    }
-                    ValueRef::Text(v) | ValueRef::Blob(v) => {
-                        buffer.push(3);
-                        buffer.extend((v.len() as u64).to_le_bytes());
-                        buffer.extend(v);
-                    }
+    let mut stmt = db.prepare("SELECT r.src,r.kind,r.name,r.receiver,r.line,r.target,r.resolution,r.confidence,r.inference,r.inferred_type,r.returned FROM code_rel r JOIN code_symbol s ON s.id=r.src JOIN code_file f ON f.id=s.file WHERE f.project=? AND (r.kind='OVERRIDES' OR (r.kind='IMPLEMENTS' AND r.receiver='implicit')) ORDER BY r.src,r.kind,r.name,r.receiver,r.line")?;
+    let cols = stmt.column_count();
+    let mut rows = stmt.query([project])?;
+    while let Some(row) = rows.next()? {
+        for col in 0..cols {
+            match row.get_ref(col)? {
+                ValueRef::Null => buffer.push(0),
+                ValueRef::Integer(v) => {
+                    buffer.push(1);
+                    buffer.extend(v.to_le_bytes());
+                }
+                ValueRef::Real(v) => {
+                    buffer.push(2);
+                    buffer.extend(v.to_bits().to_le_bytes());
+                }
+                ValueRef::Text(v) | ValueRef::Blob(v) => {
+                    buffer.push(3);
+                    buffer.extend((v.len() as u64).to_le_bytes());
+                    buffer.extend(v);
                 }
             }
-            if buffer.len() >= 65536 {
-                hash.update(&buffer);
-                buffer.clear();
-            }
         }
-        hash.update(&buffer);
-        buffer.clear();
+        if buffer.len() >= 65536 {
+            hash.update(&buffer);
+            buffer.clear();
+        }
     }
+    hash.update(&buffer);
     Ok(*hash.finalize().as_bytes())
 }

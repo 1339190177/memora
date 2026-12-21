@@ -598,20 +598,22 @@ impl RevisionGraph {
                 return Ok(None);
             }
             timer.lap("revision.links.certify_raw_audit", self.symbols.len());
-            let before = raw_audit::resolved_digest(&tx, project)?;
+            let before = raw_audit::hierarchy_digest(&tx, project)?;
             let mut paths = PathDeps::default();
             for (manifest, src) in &self.manifests {
                 paths.collect(manifest, src);
             }
             tx.execute_batch("SAVEPOINT certify_existing_links")?;
+            raw_audit::watch_changes(&tx)?;
             graph::link(&tx, project, &paths)?;
-            let after = raw_audit::resolved_digest(&tx, project)?;
+            let changed = raw_audit::has_changes(&tx)?;
+            let after = raw_audit::hierarchy_digest(&tx, project)?;
             tx.execute_batch("ROLLBACK TO certify_existing_links; RELEASE certify_existing_links")?;
             timer.lap(
                 "revision.links.certify_existing_verify",
                 self.relations.len(),
             );
-            if before != after {
+            if changed || before != after {
                 return Ok(None);
             }
             let links = ResolvedLinks::read(&tx, project, &self.symbols)?;
@@ -1591,6 +1593,14 @@ mod index_parse_tests {
         // the same edge and resolver rows as the immutable reference graph.
         crate::revision_reuse::revoke(&db, project)?;
         assert_eq!(certificate()?, None);
+        assert!(
+            expected
+                .try_certify_existing(&db, &repo, &selected)
+                .is_some(),
+            "auditable legacy index should bypass transient construction"
+        );
+        assert_eq!(certificate()?, Some(1));
+        crate::revision_reuse::revoke(&db, project)?;
         load()?;
         assert_eq!(certificate()?, Some(1));
         load()?;

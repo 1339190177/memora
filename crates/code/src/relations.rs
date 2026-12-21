@@ -548,6 +548,7 @@ pub fn link(
     if local.is_some() {
         tests.push_str(" AND c.caller IN (SELECT id FROM temp.code_derived_callers)");
     }
+    tests.push_str(" ORDER BY c.rowid");
     db.execute(&tests, [project])?;
 
     if local.is_none_or(|delta| delta.hierarchy_changed) {
@@ -614,17 +615,21 @@ pub fn link(
     if local.is_some() {
         calls.push_str(" AND c.caller IN (SELECT id FROM temp.code_derived_callers)");
     }
-    calls.push_str(
-        " UNION ALL SELECT r.target,'DATA_FLOWS',s.name,'await:' || r.src,
+    calls.push_str(" ORDER BY c.rowid");
+    db.execute(&calls, [project])?;
+    let mut awaited = String::from(
+        "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
+         SELECT r.target,'DATA_FLOWS',s.name,'await:' || r.src,
                 r.line,r.src,'return_flow',r.confidence
          FROM code_rel r JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
          WHERE f.project=?1 AND r.kind='ASYNC_CALLS' AND r.returned=1 AND r.target IS NOT NULL",
     );
     if local.is_some() {
-        calls.push_str(" AND r.src IN (SELECT id FROM temp.code_derived_callers)");
+        awaited.push_str(" AND r.src IN (SELECT id FROM temp.code_derived_callers)");
     }
-    db.execute(&calls, [project])?;
+    awaited.push_str(" ORDER BY r.rowid");
+    db.execute(&awaited, [project])?;
     // Only replace generated edges owned by this project. For a certified
     // local update, test and return-flow edges are staged for affected callers
     // (including every competing call on the same line). Incoming derived
