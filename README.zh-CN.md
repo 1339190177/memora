@@ -182,7 +182,7 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 [Memora 插件](plugins/memora)包含 [memora-graph Skill](plugins/memora/skills/memora-graph/SKILL.md) 和 `mcp --code-only` 服务。三个工具分别提供定义、搜索结果和源码片段。Skill 还可以通过 CLI 查调用方、关联测试和版本差异。索引保存在本地，Agent 可能将检索到的代码发给模型服务商。
 
-跨文件调查可按需查阅[查询模式](plugins/memora/skills/memora-graph/references/query-patterns.md)、[架构分析](plugins/memora/skills/memora-graph/references/architecture-analysis.md)、[变更影响](plugins/memora/skills/memora-graph/references/change-impact.md)和[版本比较](plugins/memora/skills/memora-graph/references/revision-analysis.md)。需要深入调查时，可以明确要求 Agent 查阅 Skill 链接的相关指南。
+跨文件调查可按需查阅[查询模式](plugins/memora/skills/memora-graph/references/query-patterns.md)、[架构分析](plugins/memora/skills/memora-graph/references/architecture-analysis.md)、[变更影响](plugins/memora/skills/memora-graph/references/change-impact.md)和[版本比较](plugins/memora/skills/memora-graph/references/revision-analysis.md)。Skill 按问题目标选择主指南。做[反事实验证](plugins/memora/skills/memora-graph/references/counterfactual-verification.md)时，先定位测试采集实际值的时刻，再核对提议的改动能否改变这个值。
 
 在 Memora 仓库根目录执行以下命令。若 Agent 的 PATH 中已有支持 `--code-only` 的 `memora`，可跳过编译和 PATH 设置。
 
@@ -198,11 +198,20 @@ codex plugin add memora@memora-local
 
 在目标 Git 仓库根目录启动新的 Codex 会话，试试 `$memora-graph 这个函数有哪些调用方，哪些测试覆盖了它？`。
 
-使用 Cursor Agent 时，跳过两条 Codex 命令，在目标仓库运行 `"$MEMORA_AGENT"`。建议明确指定工具，例如“使用 memora-graph Skill 和 MCP 追踪请求路由过程，给出实现和测试的位置”。这个 Python 启动脚本通过临时独立副本减少 Skill 路径错误，参数原样传给 `agent`，沿用现有权限。
+使用 Cursor Agent 时，跳过两条 Codex 命令，在目标仓库运行 `"$MEMORA_AGENT"`。启动脚本在临时插件副本里解析指南路径，将参数原样传给 `agent`，沿用现有权限。
+
+如需让 Agent 主动选择分析模式，可在目标仓库安装一次 [Cursor 规则](plugins/memora/rules/repository-analysis.mdc)，之后直接提问。
+
+```sh
+"$MEMORA_AGENT" --install-rule
+"$MEMORA_AGENT" --mode ask -p "如果这个接口改成返回空列表，哪些调用方会受影响？哪些断言能发现变化？"
+```
+
+安装命令会在 Git 根目录创建 `.cursor/rules/memora-graph.mdc`，保留内容不同的已有文件。这条规则在本项目的 Cursor 会话中持续生效，要求跳过简单定位和无关任务。删除该文件即可停用项目规则。单次调查可以跳过安装，在问题里明确指定 memora-graph Skill 和 MCP。
 
 插件以服务启动目录作为项目根。若客户端从其他目录启动服务，请单独配置绝对路径 `--project`。
 
-如果希望在跨文件问题中默认使用 Memora，可以在目标仓库的 `AGENTS.md` 加入下面这句。仅加载插件时，Agent 可能直接搜索文件。
+使用其他客户端时，可以在目标仓库的 `AGENTS.md` 加入下面这句，帮助 Agent 发现 Memora。
 
 > For questions about repository behavior across files, use the memora-graph skill and its local MCP server first. Verify decisive lines in source and tests.
 
