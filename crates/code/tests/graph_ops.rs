@@ -460,6 +460,9 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
             .len(),
         1
     );
+    // Navigation warms the full graph. Capture its key before opening
+    // the nested scope so corruption targets the graph we later reload.
+    let key: Vec<u8> = db.query_row("SELECT key FROM code_revision_graph", [], |row| row.get(0))?;
     assert!(
         nested
             .def_revision("HEAD", "root_only", None)?
@@ -487,11 +490,6 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
     );
     // An old packed JSON cache must be rejected even if the entry has a
     // valid checksum. Rebuild the same graph through the public snapshot API.
-    let key: Vec<u8> = db.query_row(
-        "SELECT key FROM code_revision_graph ORDER BY rowid DESC LIMIT 1",
-        [],
-        |row| row.get(0),
-    )?;
     let legacy = zstd::bulk::compress(
         br#"{"files":{},"symbols":[],"relations":[],"unresolved_calls":[],"strings":[],"externals":[],"path_selection":{"selected_source_files":0,"excluded_source_files":0},"unreadable_sources":[]}"#,
         1,
