@@ -104,17 +104,19 @@ impl Plan {
             let f = &self.files[file];
             if let Some(base) = f.path.strip_suffix("_test.go") {
                 let path = format!("{base}.go");
-                if let Some((file, src)) =
-                    self.files.iter().enumerate().find(|(_, f)| f.path == path)
+                if let Some((file, src)) = self
+                    .files
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| f.path == path)
+                    .filter(|(_, src)| src.lines.len() <= 96)
                 {
-                    if src.lines.len() <= 96 {
-                        let seed = Seed {
-                            file,
-                            role: Role::Definition,
-                            ..seed
-                        };
-                        self.offer(&seed, 1, src.lines.len(), 135.);
-                    }
+                    let seed = Seed {
+                        file,
+                        role: Role::Definition,
+                        ..seed
+                    };
+                    self.offer(&seed, 1, src.lines.len(), 135.);
                 }
             }
         }
