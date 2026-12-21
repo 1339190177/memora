@@ -1118,6 +1118,32 @@ mod incremental_certificate_tests {
         };
         check(false)?;
         check(true)?;
+        let projection_checksums = || -> Result<BTreeMap<String, Vec<u8>>> {
+            Ok(db
+                .prepare(
+                    "SELECT f.path,p.checksum FROM code_graph_projection p
+                          JOIN code_file f ON f.id=p.file WHERE f.project=?",
+                )?
+                .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let original_checksums = projection_checksums()?;
+        assert_eq!(original_checksums.len(), 2);
+        fs::write(root.join("main.py"), updated)?;
+        let tree = TrackedTree::read(project)?;
+        let mut completed = 0;
+        let cancelled = CodeIndex::new(&db, project).refresh_tree(&tree, |done, total| {
+            if done == total {
+                completed += 1;
+            }
+            // Cancel after both the new projection and the certificate write.
+            ensure!(completed < 2, "cancelled");
+            Ok(())
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(completed, 2);
+        assert_eq!(projection_checksums()?, original_checksums);
+        check(true)?;
         let old_helper: Vec<u8> = db.query_row(
             "SELECT p.checksum FROM code_graph_projection p JOIN code_file f ON f.id=p.file
              WHERE f.project=? AND f.path='helper.py'",
@@ -1147,6 +1173,40 @@ mod incremental_certificate_tests {
         check(true)?;
         db.execute_batch("DROP TABLE code_graph_projection")?;
         check(false)?;
+        check(true)?;
+
+        // A valid payload with an obsolete proof binding is also a miss.
+        db.execute(
+            "UPDATE code_graph_projection SET fragment=zeroblob(32) WHERE file IN
+             (SELECT id FROM code_file WHERE project=? AND path='main.py')",
+            [project],
+        )?;
+        check(false)?;
+        check(true)?;
+
+        // A rename removes the old file and its projection and establishes
+        // new path-bound evidence. It must not disturb the unchanged source.
+        fs::rename(root.join("main.py"), root.join("renamed.py"))?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.removed, 1);
+        check(true)?;
+        let renamed = projection_checksums()?;
+        assert_eq!(renamed.len(), 2);
+        assert!(!renamed.contains_key("main.py"));
+        assert_eq!(renamed.get("helper.py"), Some(&old_helper));
+        assert!(renamed.contains_key("renamed.py"));
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM code_graph_projection p LEFT JOIN code_file f
+                 ON f.id=p.file WHERE f.id IS NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?,
+            0
+        );
+        fs::rename(root.join("renamed.py"), root.join("main.py"))?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.removed, 1);
         check(true)?;
 
         // An output-only certificate is insufficient to skip input validation.
