@@ -479,12 +479,39 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
             .get::<_, i64>(0))?,
         2
     );
-    full.snapshot_revision_ndjson("HEAD")?;
+    let full_snapshot = full.snapshot_revision_ndjson("HEAD")?;
     assert_eq!(
         db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| row
             .get::<_, i64>(0))?,
         2
     );
+    // An old packed JSON cache must be rejected even if the entry has a
+    // valid checksum. Rebuild the same graph through the public snapshot API.
+    let key: Vec<u8> = db.query_row(
+        "SELECT key FROM code_revision_graph ORDER BY rowid DESC LIMIT 1",
+        [],
+        |row| row.get(0),
+    )?;
+    let legacy = zstd::bulk::compress(
+        br#"{"files":{},"symbols":[],"relations":[],"unresolved_calls":[],"strings":[],"externals":[],"path_selection":{"selected_source_files":0,"excluded_source_files":0},"unreadable_sources":[]}"#,
+        1,
+    )?;
+    let mut hash = blake3::Hasher::new();
+    for bytes in [&key, &legacy] {
+        hash.update(&(bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    db.execute(
+        "UPDATE code_revision_graph SET payload=?1,checksum=?2 WHERE key=?3",
+        rusqlite::params![legacy, hash.finalize().as_bytes().as_slice(), key],
+    )?;
+    assert_eq!(full.snapshot_revision_ndjson("HEAD")?, full_snapshot);
+    let repaired: Vec<u8> = db.query_row(
+        "SELECT payload FROM code_revision_graph WHERE key=?",
+        [&key],
+        |row| row.get(0),
+    )?;
+    assert!(zstd::bulk::decompress(&repaired, 1024 * 1024)?.starts_with(b"MCGFACT3"));
     db.execute("UPDATE code_revision_graph SET payload=X'7B'", [])?;
     assert!(full.snapshot_revision_ndjson("HEAD")?.contains("root_only"));
     assert_eq!(
