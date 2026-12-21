@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS graph_meta(
   edges INTEGER NOT NULL,
   source_digest TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS graph_git_cochange(
+  project TEXT PRIMARY KEY,
+  input_key TEXT NOT NULL,
+  pairs TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS graph_cross_edge(
   src_project TEXT NOT NULL,
   src_kind TEXT NOT NULL,
