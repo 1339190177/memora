@@ -450,3 +450,37 @@ export default ready && function adapter() {
     );
     Ok(())
 }
+
+#[test]
+fn rust_assertions_resolve_receivers_and_refresh_without_stale_edges() -> Result<()> {
+    let source = "struct Allowed; impl Allowed { fn check(&self) -> bool { true } }
+struct Other; impl Other { fn check(&self) -> bool { false } }
+#[test] fn probe() {
+    let value = Allowed {};
+    assert!(value.check());
+}";
+    let (tmp, db) = project(&[("src/lib.rs", source)])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let sites = edges(&db, "check")?;
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].1.as_deref(), Some("Allowed::check"), "{sites:?}");
+    fs::write(
+        root.join("src/lib.rs"),
+        source.replace("value = Allowed", "value = Other"),
+    )?;
+    index.refresh()?;
+    let after = edges(&db, "check")?;
+    assert_eq!(after[0].1.as_deref(), Some("Other::check"));
+    let clean = Connection::open_in_memory()?;
+    CodeIndex::new(&clean, root.to_str().unwrap()).refresh()?;
+    assert_eq!(after, edges(&clean, "check")?);
+    fs::write(
+        root.join("src/lib.rs"),
+        source.replace("value.check()", "true"),
+    )?;
+    index.refresh()?;
+    assert!(edges(&db, "check")?.is_empty());
+    Ok(())
+}
