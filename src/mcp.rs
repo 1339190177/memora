@@ -2934,6 +2934,9 @@ async fn serve_async(
     }
     for route in tool_router.map.values_mut() {
         guidance::configure(&mut route.attr, compact_tools, !grants.is_empty());
+        if code_only {
+            guidance::configure_code_only(&mut route.attr);
+        }
     }
     if !workspaces.is_empty()
         && let Some(route) = tool_router.map.get_mut("code.task")

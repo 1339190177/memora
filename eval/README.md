@@ -1,5 +1,7 @@
 # Memora 与 Augment 的代码定位实测
 
+[Memora 与 Graphify 的插件对照](plugins/v0.2.0.md)记录 Cursor Agent 在七个仓库上的逐题结果、Skill 与指南读取、MCP 返回和用量。另见[复跑步骤和历史基线](plugins/README.md)。
+
 [Kedro 迁移和相似断言消歧](evidence/budget/assertions/trace/kedro.md)对比真实 Auggie MCP，记录三轮严格引用、双语回归和剩余失分。
 
 [PyTCTracer 测试到生产方法复测](evidence/budget/assertions/trace/README.md)覆盖 Arrow 和 Chartify 共 40 题，保留首次迁移成绩及后续调优结果。附真实 Auggie MCP、350 次单轮作答和旧双语题三轮回归。
