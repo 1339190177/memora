@@ -51,11 +51,22 @@ impl CodeIndex<'_> {
     /// file verification pass, never the allowlist from the previous request.
     /// Use the same single-pass BM25 ranking as the original query.
     pub fn expand_bilingual(&self, first: Results, text: &str, limit: usize) -> Result<Results> {
-        self.expand_branch(first, text, limit, false)
+        self.expand_branch(first, text, limit, false, false)
     }
 
     pub(crate) fn expand_task(&self, first: Results, text: &str, limit: usize) -> Result<Results> {
-        self.expand_branch(first, text, limit, true)
+        let dense = first.semantic && !first.offline;
+        self.expand_branch(first, text, limit, true, dense)
+    }
+
+    /// Dictionary glosses never need a second model request.
+    pub(crate) fn expand_task_lexical(
+        &self,
+        first: Results,
+        text: &str,
+        limit: usize,
+    ) -> Result<Results> {
+        self.expand_branch(first, text, limit, true, false)
     }
 
     fn expand_branch(
@@ -64,6 +75,7 @@ impl CodeIndex<'_> {
         text: &str,
         limit: usize,
         task: bool,
+        dense: bool,
     ) -> Result<Results> {
         let text = text.trim();
         ensure!(
@@ -74,7 +86,7 @@ impl CodeIndex<'_> {
         let english = self.search_inner(
             text,
             limit.max(12),
-            task && first.semantic && !first.offline,
+            dense,
             &[],
             Some(&first),
             #[cfg(feature = "local-model")]

@@ -102,6 +102,7 @@ pub struct NavigationSession {
     #[cfg(feature = "local-model")]
     cache: Option<std::sync::Arc<crate::VectorCache>>,
     task_checks: crate::FileChecks,
+    layouts: compact::Layouts,
     issued: VecDeque<Locator>,
     contexts: VecDeque<compact::session::Cursor>,
 }
