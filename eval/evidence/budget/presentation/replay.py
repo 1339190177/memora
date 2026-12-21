@@ -99,9 +99,9 @@ def prompt(t, arm, page):
             "Exclude any role suffix.\n"+page+"\nAnswer now. No more tools.")
 
 
-def run(job):
+def run(job, root=ROOT):
     name, text = job
-    target = ROOT/(name+'.json')
+    target = root/(name+'.json')
     digest = sha256((VERSION+SYSTEM+text).encode()).hexdigest()
     if target.exists():
         assert json.loads(target.read_text())['digest']==digest
