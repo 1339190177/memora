@@ -309,17 +309,18 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
     assert_eq!(impact.cochange.len(), 1);
     assert_eq!(impact.cochange[0].path, "other.rs");
     assert_eq!(
+        db.query_row("SELECT count(*) FROM code_revision_nav", [], |row| row
+            .get::<_, i64>(0))?,
+        2
+    );
+    full.snapshot_revision_ndjson("HEAD")?;
+    assert_eq!(
         db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| row
             .get::<_, i64>(0))?,
         2
     );
     db.execute("UPDATE code_revision_graph SET payload=X'7B'", [])?;
-    assert_eq!(
-        full.def_revision("HEAD", "root_only", None)?
-            .definitions
-            .len(),
-        1
-    );
+    assert!(full.snapshot_revision_ndjson("HEAD")?.contains("root_only"));
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM code_revision_graph WHERE length(payload) > 1",
@@ -327,6 +328,96 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
             |row| row.get::<_, i64>(0)
         )?,
         1
+    );
+    Ok(())
+}
+
+#[test]
+fn indexed_revision_navigation_reuses_the_tree_and_preserves_graph_results() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "lib.rs",
+            "mod util;
+use util::helper;
+fn entry() { first(); second(); }
+fn first() { helper(); }
+fn second() { helper(); }
+fn repeated() {}
+",
+        ),
+        (
+            "util.rs",
+            "pub fn helper() { println!(\"helper\"); }
+fn repeated() {}
+",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let root_str = root.to_str().unwrap();
+    let indexed = CodeIndex::new(&db, root_str);
+    let first = indexed.def_revision("HEAD", "entry", None)?;
+    assert_eq!(first.definitions.len(), 1);
+
+    db.execute_batch("DROP TABLE IF EXISTS code_rev_parse;")?;
+    fs::write(root.join("lib.rs"), "fn dirty() {}")?;
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "same tree"]);
+    let uncached = Connection::open_in_memory()?;
+    uncached.execute_batch("PRAGMA query_only=ON")?;
+    let graph = CodeIndex::new(&uncached, root_str);
+
+    let next = indexed.def_revision("HEAD", "entry", None)?;
+    assert_ne!(first.revision, next.revision);
+    for (name, file) in [
+        ("repeated", None),
+        ("repeated", Some("util.rs")),
+        ("dirty", None),
+    ] {
+        assert_eq!(
+            serde_json::to_value(indexed.def_revision("HEAD", name, file)?)?,
+            serde_json::to_value(graph.def_revision("HEAD", name, file)?)?,
+        );
+    }
+    for (name, relation, direction) in [
+        ("entry", "CALLS", "out"),
+        ("helper", "calls", "in"),
+        ("helper", "ALL", "both"),
+        ("entry", "IMPORTS", "out"),
+        ("entry", "unknown", "out"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(
+                indexed.graph_neighbors_revision("HEAD", name, None, relation, direction, 4)?
+            )?,
+            serde_json::to_value(
+                graph.graph_neighbors_revision("HEAD", name, None, relation, direction, 4)?
+            )?,
+            "{name} {relation} {direction}",
+        );
+    }
+    let expected = serde_json::to_value(graph.explain_revision("HEAD", "first", None)?)?;
+    assert_eq!(
+        serde_json::to_value(indexed.explain_revision("HEAD", "first", None)?)?,
+        expected
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='code_rev_parse'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?,
+        0,
+        "indexed navigation does not parse blobs again",
+    );
+
+    db.execute_batch("DROP TABLE code_revision_nav_edge;")?;
+    assert_eq!(
+        serde_json::to_value(indexed.explain_revision("HEAD", "first", None)?)?,
+        expected
+    );
+    assert!(
+        db.query_row("SELECT count(*) FROM code_revision_nav_edge", [], |row| row
+            .get::<_, i64>(0))?
+            > 0
     );
     Ok(())
 }
@@ -775,6 +866,11 @@ fn snapshot_profiles_share_inventory_and_isolate_committed_caches() -> Result<()
         row.get(0)
     })?;
     assert_eq!(cached, 3);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM code_revision_nav", [], |row| row
+            .get::<_, i64>(0))?,
+        1
+    );
     assert_eq!(fast, index.snapshot_revision_ndjson_profile("HEAD", Fast)?);
     assert_eq!(
         syntax,

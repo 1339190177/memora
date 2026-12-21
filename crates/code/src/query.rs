@@ -7,6 +7,7 @@ use crate::{
     provenance::{self, Provenance},
     revision::{RevSymbol, RevisionDepth, RevisionGraph},
     revision_cache,
+    revision_navigation::Navigation,
 };
 use anyhow::{Result, ensure};
 use rusqlite::params;
@@ -197,12 +198,13 @@ impl CodeIndex<'_> {
         name: &str,
         file: Option<&str>,
     ) -> Result<DefResult> {
-        let graph = self.load_revision(revision)?;
-        Ok(DefResult {
-            query: name.into(),
-            definitions: revision_lookup(&graph, name, file)?,
-            view: "committed_tree".into(),
-            revision: Some(graph.rev),
+        self.navigate_revision(revision, name, |commit, index| {
+            Ok(DefResult {
+                query: name.into(),
+                definitions: index.lookup(name, file)?,
+                view: "committed_tree".into(),
+                revision: Some(commit.into()),
+            })
         })
     }
 
@@ -213,23 +215,24 @@ impl CodeIndex<'_> {
         name: &str,
         file: Option<&str>,
     ) -> Result<ExplainResult> {
-        let graph = self.load_revision(revision)?;
-        let definitions = revision_lookup(&graph, name, file)?;
-        let (callers, callees) = if definitions.len() == 1 {
-            (
-                revision_neighbors(&graph, &definitions[0].id, "in", "CALLS", 1),
-                revision_neighbors(&graph, &definitions[0].id, "out", "CALLS", 1),
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        Ok(ExplainResult {
-            query: name.into(),
-            definitions,
-            callers,
-            callees,
-            view: "committed_tree".into(),
-            revision: Some(graph.rev),
+        self.navigate_revision(revision, name, |commit, index| {
+            let definitions = index.lookup(name, file)?;
+            let (callers, callees) = if definitions.len() == 1 {
+                (
+                    revision_neighbors(index, &definitions[0].id, "in", "CALLS", 1)?,
+                    revision_neighbors(index, &definitions[0].id, "out", "CALLS", 1)?,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            Ok(ExplainResult {
+                query: name.into(),
+                definitions,
+                callers,
+                callees,
+                view: "committed_tree".into(),
+                revision: Some(commit.into()),
+            })
         })
     }
 
@@ -244,26 +247,32 @@ impl CodeIndex<'_> {
         depth: usize,
     ) -> Result<NeighborResult> {
         let direction = graph_direction(direction)?;
-        let graph = self.load_revision(revision)?;
-        let definitions = revision_lookup(&graph, name, file)?;
-        let neighbors = if definitions.len() == 1 {
-            revision_neighbors(
-                &graph,
-                &definitions[0].id,
-                direction,
-                relation,
-                depth.max(1),
-            )
-        } else {
-            Vec::new()
-        };
-        Ok(NeighborResult {
-            query: name.into(),
-            definitions,
-            neighbors,
-            view: "committed_tree".into(),
-            revision: Some(graph.rev),
+        self.navigate_revision(revision, name, |commit, index| {
+            let definitions = index.lookup(name, file)?;
+            let neighbors = if definitions.len() == 1 {
+                revision_neighbors(index, &definitions[0].id, direction, relation, depth.max(1))?
+            } else {
+                Vec::new()
+            };
+            Ok(NeighborResult {
+                query: name.into(),
+                definitions,
+                neighbors,
+                view: "committed_tree".into(),
+                revision: Some(commit.into()),
+            })
         })
+    }
+
+    fn navigate_revision<T>(
+        &self,
+        revision: &str,
+        name: &str,
+        query: impl Fn(&str, &Navigation<'_>) -> Result<T>,
+    ) -> Result<T> {
+        ensure!(!name.is_empty() && name.len() <= 180, "invalid symbol");
+        let repo = GitRepo::open(self.project)?;
+        revision_cache::navigate(self.db, &repo, revision, &self.revision_paths, query)
     }
 
     pub(crate) fn load_revision(&self, revision: &str) -> Result<RevisionGraph> {
@@ -1642,12 +1651,12 @@ pub(crate) fn revision_card(symbol: &RevSymbol) -> SymbolCard {
     }
 }
 
-fn revision_endpoint(graph: &RevisionGraph, id: &str) -> Option<SymbolCard> {
-    if let Some(symbol) = graph.symbol(id) {
-        return Some(revision_card(symbol));
+fn revision_endpoint(index: &Navigation<'_>, id: &str) -> Result<Option<SymbolCard>> {
+    if let Some(symbol) = index.symbol(id)? {
+        return Ok(Some(symbol));
     }
     if let Some(path) = id.strip_prefix("file:") {
-        return Some(SymbolCard {
+        return Ok(Some(SymbolCard {
             id: id.to_owned(),
             path: path.to_owned(),
             name: path.to_owned(),
@@ -1658,11 +1667,11 @@ fn revision_endpoint(graph: &RevisionGraph, id: &str) -> Option<SymbolCard> {
             signature: String::new(),
             is_test: false,
             snippet: String::new(),
-        });
+        }));
     }
     if id.starts_with("external:") {
         let value = id.trim_start_matches("external:");
-        return Some(SymbolCard {
+        return Ok(Some(SymbolCard {
             id: id.to_owned(),
             path: String::new(),
             name: value.to_owned(),
@@ -1673,9 +1682,9 @@ fn revision_endpoint(graph: &RevisionGraph, id: &str) -> Option<SymbolCard> {
             signature: String::new(),
             is_test: false,
             snippet: String::new(),
-        });
+        }));
     }
-    None
+    Ok(None)
 }
 
 pub(crate) fn revision_lookup(
@@ -1703,72 +1712,54 @@ pub(crate) fn revision_lookup(
 }
 
 pub(crate) fn revision_neighbors(
-    graph: &RevisionGraph,
+    index: &Navigation<'_>,
     root: &str,
     direction: &str,
     relation: &str,
     depth: usize,
-) -> Vec<Neighbor> {
+) -> Result<Vec<Neighbor>> {
     let relation = crate::relations::normalize(relation);
     if !crate::relations::known(&relation) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if direction == "both" {
-        let mut inbound = revision_neighbors(graph, root, "in", &relation, depth);
-        let mut outbound = revision_neighbors(graph, root, "out", &relation, depth);
-        inbound.append(&mut outbound);
-        return inbound;
+        let mut inbound = revision_neighbors(index, root, "in", &relation, depth)?;
+        inbound.extend(revision_neighbors(index, root, "out", &relation, depth)?);
+        return Ok(inbound);
     }
-    let kinds: Vec<&str> = if relation == "ALL" {
-        crate::relations::RELATION_TYPES.to_vec()
-    } else {
-        vec![relation.as_str()]
-    };
     let initial = if relation == "IMPORTS" {
-        graph
-            .symbol(root)
+        index
+            .symbol(root)?
             .map(|symbol| format!("file:{}", symbol.path))
             .unwrap_or_else(|| root.to_owned())
     } else {
         root.to_owned()
     };
+    let outgoing = direction == "out";
     let mut frontier = vec![initial.clone()];
     let mut seen = BTreeSet::from([(initial, String::new())]);
     let mut output = Vec::new();
     for hop in 1..=depth.min(4) {
         let mut next = Vec::new();
         for current in &frontier {
-            for edge in &graph.relations {
-                if !kinds.contains(&edge.kind.as_str()) {
-                    continue;
-                }
-                let target = if direction == "out" {
-                    if edge.from_id != *current {
-                        continue;
-                    }
-                    &edge.to_id
-                } else {
-                    if edge.to_id != *current {
-                        continue;
-                    }
-                    &edge.from_id
-                };
+            for edge in index.edges(current, outgoing, &relation)? {
+                let target = if outgoing { edge.to_id } else { edge.from_id };
                 if !seen.insert((target.clone(), edge.kind.clone())) {
                     continue;
                 }
-                let Some(symbol) = revision_endpoint(graph, target) else {
+                let Some(symbol) = revision_endpoint(index, &target)? else {
                     continue;
                 };
-                next.push(target.clone());
+                next.push(target);
                 output.push(Neighbor {
                     call_sites: Vec::new(),
                     depth: hop,
                     via_id: (hop > 1).then(|| current.clone()),
                     symbol,
                     direction: direction.into(),
-                    relation: edge.kind.clone(),
+                    relation: edge.kind,
                     line: edge.line,
-                    resolution: Some(edge.resolution.clone()),
+                    resolution: Some(edge.resolution),
                     confidence: Some(edge.confidence),
                     provenance: edge.provenance,
                 });
@@ -1779,7 +1770,7 @@ pub(crate) fn revision_neighbors(
             break;
         }
     }
-    output
+    Ok(output)
 }
 
 fn failure_percentage(failed: usize, total: usize) -> f64 {
