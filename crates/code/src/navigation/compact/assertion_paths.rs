@@ -74,7 +74,8 @@ impl Plan {
             queue.push_back((id, file, start, end, rank, 0));
         }
         let mut visited = HashSet::new();
-        let mut remaining = 12;
+        let mut remaining = 10;
+        let mut emitted = HashSet::new();
         while let Some((id, file, start, end, rank, depth)) = queue.pop_front() {
             if !visited.insert(id) {
                 continue;
@@ -99,7 +100,7 @@ impl Plan {
                     continue;
                 }
                 let target = r.get::<_, i64>(3)?;
-                if visited.contains(&target) {
+                if visited.contains(&target) || !emitted.insert((id, target)) {
                     continue;
                 }
                 let Some(other) = self.file(
@@ -117,7 +118,7 @@ impl Plan {
                 }
                 let confidence = r.get::<_, f32>(2)?;
                 let score =
-                    145. - rank as f32 * 12. - depth as f32 * 14. + if named { 8. } else { 0. };
+                    138. - rank as f32 * 18. - depth as f32 * 28. + if named { 8. } else { 0. };
                 let call = Seed {
                     file,
                     start: line,

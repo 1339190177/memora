@@ -263,8 +263,17 @@ impl NavigationSession {
         let head = crate::GitRepo::open(index.project)?.head()?;
         let allowed = visible(index.project)?;
         index.evidence_pool = true;
+        let test_query = o.supplement && focus::test_intent(&q.to_ascii_lowercase());
+        let expanded = if test_query {
+            focus::expand(q)
+        } else {
+            q.to_owned()
+        };
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
             let mut result = index.search(q, 32, o.semantic, &[])?;
+            if expanded != q && !result.literal_only {
+                result = index.expand_bilingual(result, &expanded, 32)?;
+            }
             result.prefer_source(q);
             Some(result)
         } else {
@@ -281,7 +290,10 @@ impl NavigationSession {
             semantic: result.as_ref().is_some_and(|r| r.semantic),
             offline: result.as_ref().is_some_and(|r| r.offline),
         };
-        plan.collect(&index, q, &allowed, result.as_ref(), o.supplement)?;
+        plan.collect(&index, &expanded, &allowed, result.as_ref(), o.supplement)?;
+        if test_query && result.as_ref().is_some_and(|r| !r.literal_only) {
+            plan.focus(&expanded);
+        }
         self.start(plan, budget)
     }
 }

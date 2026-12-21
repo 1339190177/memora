@@ -1,4 +1,4 @@
-//! Task-only augmentation. Search verified lines for rare query identifiers,
+//! Query-aware augmentation for tasks and test queries. Search verified lines for rare query identifiers,
 //! paired field reads/writes and tests near concrete literals.
 use super::{candidates::Seed, *};
 
@@ -163,6 +163,13 @@ fn step(q: &str) -> Option<usize> {
         .filter(|n| (1..=24).contains(n))
 }
 
+pub(super) fn test_intent(lower: &str) -> bool {
+    supplement::wants_tests(lower)
+        || lower.contains("assert")
+        || lower.contains("predicate")
+        || lower.contains("谓词")
+}
+
 impl Plan {
     pub(super) fn focus(&mut self, q: &str) {
         let lower = q.to_ascii_lowercase();
@@ -209,10 +216,7 @@ impl Plan {
             })
             .take(48)
             .collect::<HashSet<_>>();
-        let tests = supplement::wants_tests(&lower)
-            || lower.contains("assert")
-            || lower.contains("predicate")
-            || lower.contains("谓词");
+        let tests = test_intent(&lower);
         let literals = lower
             .split(|c: char| !(c.is_ascii_alphanumeric() || "_./-".contains(c)))
             .filter(|t| t.len() >= 4 && t.contains('.') && !t.ends_with('.'))
