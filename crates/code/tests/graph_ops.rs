@@ -469,6 +469,7 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
     let nested_def = nested.def_revision("HEAD", "nested_only", None)?;
     assert_eq!(nested_def.definitions.len(), 1);
     assert_eq!(nested_def.definitions[0].path, "lib.rs");
+    assert_eq!(nested_def.definitions[0].snippet, "fn nested_only() {}");
     let snapshot = snapshot_records(&nested.snapshot_revision_ndjson("HEAD")?)?;
     assert_eq!(cochange_count(&snapshot), Some(1));
     let impact = nested.impact_revision("HEAD", "nested_only", None, 1)?;
@@ -720,6 +721,38 @@ fn invalid_committed_path_rules_cannot_be_silently_skipped() -> Result<()> {
         .snapshot_revision_ndjson("HEAD")
         .unwrap_err();
     assert!(error.to_string().contains(".graphignore"), "{error:#}");
+    Ok(())
+}
+
+#[test]
+fn committed_definition_reads_only_the_selected_revision_and_symbol() -> Result<()> {
+    let old = "fn before() {}\nfn choose() {\n    old_branch();\n}\nfn after() {}";
+    let (tmp, db) = project(&[("lib.rs", old), ("other.rs", "fn choose() {}")])?;
+    let root = tmp.path().canonicalize()?;
+    let changed = format!("fn choose() {{\n{}}}", "    new_branch();\n".repeat(60));
+    fs::write(root.join("lib.rs"), changed)?;
+    git(&root, &["commit", "-qam", "change branch"]);
+    fs::write(root.join("lib.rs"), "fn choose() { dirty(); }")?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let ambiguous = index.def_revision("HEAD", "choose", None)?;
+    assert_eq!(ambiguous.definitions.len(), 2);
+    assert!(
+        ambiguous
+            .definitions
+            .iter()
+            .all(|card| card.snippet.is_empty())
+    );
+    for _ in 0..2 {
+        let base = index.def_revision("HEAD^", "choose", Some("lib.rs"))?;
+        let tip = index.def_revision("HEAD", "choose", Some("lib.rs"))?;
+        assert_eq!(
+            base.definitions[0].snippet,
+            "fn choose() {\n    old_branch();\n}"
+        );
+        assert_eq!(tip.definitions[0].snippet.lines().count(), 40);
+        assert!(tip.definitions[0].snippet.contains("new_branch();"));
+        assert!(!tip.definitions[0].snippet.contains("dirty"));
+    }
     Ok(())
 }
 

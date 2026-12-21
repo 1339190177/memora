@@ -1,6 +1,6 @@
 {
   "name": "memora",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Trace callers, tests and change impact in a Git checkout with Memora's local code index and source excerpts.",
   "author": {
     "name": "Phodal Huang"

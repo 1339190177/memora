@@ -40,7 +40,7 @@ def inspect_run(path):
     usage = stats["usage"]
     if not usage or stats["exit"] or stats["model"] != "Composer 2.5":
         raise ValueError(f"Check incomplete or unexpected run {path}")
-    skill = "memora-graph" if stats["name"].endswith("-m") else "graphify"
+    skill = "graphify" if stats["name"].endswith("-g") else "memora-graph"
     reference_dir = f"/skills/{skill}/references/"
     references = []
     reference_failures = 0
@@ -122,29 +122,46 @@ def inspect_run(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roots", type=Path, nargs="+")
-    roots = parser.parse_args().roots
+    parser.add_argument("--routing", action="store_true", help="Compare base and post launches")
+    args = parser.parse_args()
+    roots = args.roots
     writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
-    writer.writerow(
-        [
-            "case-arm",
-            "wall_s",
-            "duration_ms",
-            "input",
-            "cache_read",
-            "output",
-            "calls",
-            "skill_read",
-            "mcp_responses",
-            "mcp_errors",
-            "reads_before_mcp",
-            "mcp_nonempty",
-            "first_mcp_nonempty",
-            "reference_reads",
-            "reference_errors",
-            "references",
-        ]
-    )
+    columns = [
+        "case-arm",
+        "wall_s",
+        "duration_ms",
+        "input",
+        "cache_read",
+        "output",
+        "calls",
+        "skill_read",
+        "mcp_responses",
+        "mcp_errors",
+        "reads_before_mcp",
+        "mcp_nonempty",
+        "first_mcp_nonempty",
+        "reference_reads",
+        "reference_errors",
+        "references",
+    ]
+    writer.writerow(columns + (["status"] if args.routing else []))
     paths = []
+    if args.routing:
+        for root in roots:
+            for case in json.loads((root / "cases.json").read_text()):
+                for arm in ("base", "post"):
+                    path = root / arm / "runs" / case
+                    if (path / "timeout.json").is_file():
+                        limit = json.loads((path / "timeout.json").read_text())["limit"]
+                        writer.writerow(
+                            [f"{case}-{arm}"] + [""] * (len(columns) - 1) + [f"timeout {limit}s"]
+                        )
+                        continue
+                    if not (path / "stats.json").is_file():
+                        parser.error(f"Incomplete routing pair for {case} in {root}")
+                    check_isolation(path)
+                    writer.writerow(inspect_run(path) + ["ok"])
+        return
     for root in roots:
         completed = sorted((root / "runs").glob("*/stats.json"))
         if not completed:

@@ -1,6 +1,8 @@
 # Memora 与 Graphify 的 Cursor Agent 对照
 
-最新一轮见 [0.2.0 七仓库对比](v0.2.0.md)、[六道复杂盲题](complex.tsv)、[36 次会话计数](v0.2.0.tsv)和[分组统计](v0.2.0-summary.tsv)。以下复跑命令使用工作区内的当前插件。
+Cursor 主动选择分析模式的实验见 [0.3.0 对照](v0.3.0.md) 和[复跑方法](#主动选择分析模式)。
+
+与 Graphify 的最近一次完整比较见 [0.2.0 七仓库对比](v0.2.0.md)、[六道复杂盲题](complex.tsv)、[36 次会话计数](v0.2.0.tsv)和[分组统计](v0.2.0-summary.tsv)。以下复跑命令使用工作区内的当前插件。
 
 历史结果见 [0.1.1 完整对比](final.md) 和 [24 次会话计数](final.tsv)，覆盖原题和[首批外部盲题](blind.tsv)。下文保留 0.1.0 的历史基线，各版本分开统计。
 
@@ -93,3 +95,32 @@ python eval/plugins/compare.py "$work/results.tsv" > "$work/summary.tsv"
 - `reference_reads` 只计成功读取该组 Skill 下 `references/` 文件的 read 工具记录。`reference_errors` 计请求该目录下文件却未成功读取的次数。`references` 按首次成功读取顺序列出文件名。它无法证明模型遵循了指南，也不包含 shell 的间接读取。
 - `compare.py` 检查三组题号唯一且各有一对结果，输出每组和总计。`faster` 和 `lower_input` 按同一题的两组直接比较。判分独立于脚本。
 - `wall_s` 是进程墙钟时间，`duration_ms` 来自 Agent 自报。`input`、`cache_read`、`output` 原样保留各自的 token 计数。不要把静态 Skill 预算和整轮模型用量混为一谈。
+
+## 主动选择分析模式
+
+对照组使用合并时的 0.2.0 启动器。实验组使用当前启动器，额外在一次性检出中安装项目规则。默认两组使用同一个 Memora 可执行文件，便于单独观察插件变化。端到端对比可加 `--baseline-memora /path/to/old/memora` 指定旧版二进制。规则、Skill 和启动器共同变化，因此不能把观察到的差异归因到某一个文件。
+
+[10 道问题](modes.tsv)中的 `mode` 用于复核。模型只收到问题、只读限制和引用要求，简单定位与翻译只发原题。[评分点](criteria.tsv)保留在外部。优先比较原始回答和固定提交，再查调用轨迹。一次成功查询不一定含有决定性分支。测试命中需核对夹具、调用时序、实际断言和替代行为能否通过。
+
+只在可信的公开源码上运行。脚本会调用已登录的 Cursor Agent，使用 `--trust --approve-mcps` 和临时配置，与上面的配对测试相同。每题每组独立检出，预建索引后开始计时。最多三个会话并行，每次限时 260 秒，使用 Composer 2.5 和 Ask 模式。不要把答案、工具输出或旧会话复制到被测检出。
+
+```sh
+cargo build --locked --release --bin memora
+work=$(mktemp -d /tmp/mg-modes-XXXXXXXX)
+mkdir "$work/sources" "$work/base"
+git archive a2ff737 plugins/memora scripts/memora_agent.py | tar -x -C "$work/base"
+while read -r project repository revision
+do
+    case "$project" in
+        project) continue ;;
+        memora) ln -s "$PWD" "$work/sources/memora" ;;
+        *) git clone "https://github.com/$repository.git" "$work/sources/$project" || exit 1 ;;
+    esac
+done < eval/plugins/projects.tsv
+python3 eval/plugins/routing.py "$work/sources" "$work/trial" \
+    --baseline "$work/base/scripts/memora_agent.py"
+python3 eval/plugins/report.py --routing "$work/trial" > "$work/routing.tsv"
+python3 eval/plugins/test_routing.py
+```
+
+`--ids saved change` 可选题，在新的输出目录里运行。运行器在超时时记录 `timeout.json` 并报告失败，`report.py` 为该题保留状态，计数留空。先检查运行器退出状态，再按 `base/runs/<题号>` 和 `post/runs/<题号>` 核对。超时应单列，出现题库或旧会话读取时整对作废。报告中的 `references` 按首次成功读取顺序列出。只将首份主指南与预设模式一致的会话计为选对模式。简单定位和翻译单独检查是否误触发。

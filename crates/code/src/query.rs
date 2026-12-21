@@ -198,10 +198,28 @@ impl CodeIndex<'_> {
         name: &str,
         file: Option<&str>,
     ) -> Result<DefResult> {
-        self.navigate_revision(revision, name, |commit, index| {
+        self.navigate_revision(revision, name, |repo, commit, index| {
+            let mut definitions = index.lookup(name, file)?;
+            // Hydrate only a unique match after path filtering. Use the resolved
+            // commit even if the ref moves. Never substitute a working-tree file.
+            if let [card] = definitions.as_mut_slice()
+                && card.start > 0
+                && card.end >= card.start
+                && let Some(source) = repo.blob(commit, &card.path)?
+            {
+                card.snippet = source
+                    .lines()
+                    .skip(card.start - 1)
+                    .take((card.end - card.start + 1).min(40))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .chars()
+                    .take(3000)
+                    .collect();
+            }
             Ok(DefResult {
                 query: name.into(),
-                definitions: index.lookup(name, file)?,
+                definitions,
                 view: "committed_tree".into(),
                 revision: Some(commit.into()),
             })
@@ -215,7 +233,7 @@ impl CodeIndex<'_> {
         name: &str,
         file: Option<&str>,
     ) -> Result<ExplainResult> {
-        self.navigate_revision(revision, name, |commit, index| {
+        self.navigate_revision(revision, name, |_, commit, index| {
             let definitions = index.lookup(name, file)?;
             let (callers, callees) = if definitions.len() == 1 {
                 (
@@ -247,7 +265,7 @@ impl CodeIndex<'_> {
         depth: usize,
     ) -> Result<NeighborResult> {
         let direction = graph_direction(direction)?;
-        self.navigate_revision(revision, name, |commit, index| {
+        self.navigate_revision(revision, name, |_, commit, index| {
             let definitions = index.lookup(name, file)?;
             let neighbors = if definitions.len() == 1 {
                 revision_neighbors(index, &definitions[0].id, direction, relation, depth.max(1))?
@@ -268,11 +286,17 @@ impl CodeIndex<'_> {
         &self,
         revision: &str,
         name: &str,
-        query: impl Fn(&str, &Navigation<'_>) -> Result<T>,
+        query: impl Fn(&GitRepo, &str, &Navigation<'_>) -> Result<T>,
     ) -> Result<T> {
         ensure!(!name.is_empty() && name.len() <= 180, "invalid symbol");
         let repo = GitRepo::open(self.project)?;
-        revision_cache::navigate(self.db, &repo, revision, &self.revision_paths, query)
+        revision_cache::navigate(
+            self.db,
+            &repo,
+            revision,
+            &self.revision_paths,
+            |commit, index| query(&repo, commit, index),
+        )
     }
 
     /// Load the resolved, project-scoped facts for a committed tree. Reuses

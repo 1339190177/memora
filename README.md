@@ -147,7 +147,7 @@ The workbench can create project configuration for Codex, Claude Code or Cursor.
 
 The [Memora plugin](plugins/memora) bundles the [memora-graph skill](plugins/memora/skills/memora-graph/SKILL.md) and a local `mcp --code-only` server. Its three tools return definitions, search results and source excerpts. The skill uses the CLI for callers, test relationships and revision comparisons. Index data stays on disk. Your agent may send retrieved source to its model provider.
 
-For cross-file questions, the skill links to [query patterns](plugins/memora/skills/memora-graph/references/query-patterns.md), [architecture](plugins/memora/skills/memora-graph/references/architecture-analysis.md), [impact](plugins/memora/skills/memora-graph/references/change-impact.md) and [revision analysis](plugins/memora/skills/memora-graph/references/revision-analysis.md). Ask the agent to consult the relevant guide when you need a detailed investigation.
+For cross-file questions, the skill links to [query patterns](plugins/memora/skills/memora-graph/references/query-patterns.md), [architecture](plugins/memora/skills/memora-graph/references/architecture-analysis.md), [impact](plugins/memora/skills/memora-graph/references/change-impact.md) and [revision analysis](plugins/memora/skills/memora-graph/references/revision-analysis.md). The skill selects one guide by the outcome you need and checks whether the test would detect a different result.
 
 Build from this checkout or use a compatible `memora` on your agent's PATH. Run the install commands from the Memora repository.
 
@@ -163,11 +163,20 @@ Run `memora code-index` in the target Git root before the first query and after 
 
 Start a new Codex session in the target Git root and ask `$memora-graph Which callers and tests depend on this function?`
 
-For Cursor Agent, skip the two Codex commands. From the target root, run `"$MEMORA_AGENT"` and explicitly ask to use the skill and MCP. For example, “Use the memora-graph skill and MCP to trace how requests are routed. Cite the implementation and tests.” The Python launcher loads a temporary standalone plugin copy to prevent Skill path errors and passes your arguments through to `agent`. It leaves permissions unchanged.
+For Cursor Agent, skip the two Codex commands. From the target repository, run `"$MEMORA_AGENT"`. It resolves guide paths inside a temporary plugin copy and forwards arguments unchanged.
+
+To enable automatic selection for the project, install the [Cursor rule](plugins/memora/rules/repository-analysis.mdc) once, then ask a normal question.
+
+```sh
+"$MEMORA_AGENT" --install-rule
+"$MEMORA_AGENT" --mode ask -p "Which callers would break if this API returned an empty list? Which assertions would catch it?"
+```
+
+The installer creates `.cursor/rules/memora-graph.mdc` at the Git root. It preserves a different existing file. The rule remains active for Cursor sessions in this project until you remove the file. It asks the agent to skip unrelated tasks and simple lookups. For a one-off investigation without installing a project rule, explicitly request the memora-graph skill and MCP.
 
 The plugin resolves the project from the server's working directory. For hosts that start elsewhere, configure the project explicitly as below.
 
-To make this the default for cross-file investigations, add the following optional instruction to the target project’s `AGENTS.md`. Loading the plugin alone may leave it unused.
+For other hosts, the following optional instruction in the target project’s `AGENTS.md` can help the agent discover Memora.
 
 > For questions about repository behavior across files, use the memora-graph skill and its local MCP server first. Verify decisive lines in source and tests.
 

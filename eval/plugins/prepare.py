@@ -12,30 +12,7 @@ from run import HERE, PROJECTS
 GRAPHIFY = "2229fd5871a460d383406b889fe3ba1f7108a418"
 
 
-def prepare(root, graphify, binary, project, source):
-    if (
-        subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=graphify, text=True).strip()
-        != GRAPHIFY
-    ):
-        raise ValueError(f"Expected Graphify {GRAPHIFY}")
-    for tool in ("agent", "graphify", "graphify-mcp"):
-        if not shutil.which(tool):
-            raise FileNotFoundError(tool)
-    revision = PROJECTS[project]["revision"]
-    root.mkdir(mode=0o700)
-    (root / "project").write_text(project)
-    for directory in ("cursor", "home", "bin", "g-plugin/.cursor-plugin"):
-        (root / directory).mkdir(parents=True)
-    # Only use the upstream skill and local stdio server. No install hooks or uvx downloads.
-    shutil.copytree(HERE.parents[1] / "plugins/memora", root / "memora")
-    plugin = root / "g-plugin"
-    shutil.copytree(graphify / "skills", plugin / "skills")
-    manifest = json.loads((graphify / ".codex-plugin/plugin.json").read_text())
-    del manifest["hooks"], manifest["mcpServers"]
-    (plugin / ".cursor-plugin/plugin.json").write_text(json.dumps(manifest))
-    (plugin / ".mcp.json").write_text(
-        json.dumps({"mcpServers": {"graphify": {"command": "graphify-mcp", "args": []}}})
-    )
+def configure(root, binary):
     wrapper = root / "bin/memora"
     command = shlex.join(
         [str(binary), "--home", str(root / "home"), "--db", str(root / "home/memora.db")]
@@ -69,11 +46,50 @@ def prepare(root, graphify, binary, project, source):
             {"version": 1, "approvalMode": "allowlist", "permissions": {"allow": allow, "deny": []}}
         )
     )
+    return wrapper
+
+
+def checkout(cwd, source, revision):
+    # A local clone records the source path in reflogs even after removing origin.
+    # The comparison needs only the pinned revision and its first parent.
+    subprocess.run(["git", "init", "-q", str(cwd)], check=True)
+    git = ["git", "-c", "core.logAllRefUpdates=false"]
+    subprocess.run(
+        git
+        + ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--depth=2", str(source), revision],
+        cwd=cwd,
+        check=True,
+    )
+    subprocess.run(git + ["checkout", "-q", "--detach", revision], cwd=cwd, check=True)
+
+
+def prepare(root, graphify, binary, project, source):
+    if (
+        subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=graphify, text=True).strip()
+        != GRAPHIFY
+    ):
+        raise ValueError(f"Expected Graphify {GRAPHIFY}")
+    for tool in ("agent", "graphify", "graphify-mcp"):
+        if not shutil.which(tool):
+            raise FileNotFoundError(tool)
+    revision = PROJECTS[project]["revision"]
+    root.mkdir(mode=0o700)
+    (root / "project").write_text(project)
+    for directory in ("cursor", "home", "bin", "g-plugin/.cursor-plugin"):
+        (root / directory).mkdir(parents=True)
+    # Only use the upstream skill and local stdio server. No install hooks or uvx downloads.
+    shutil.copytree(HERE.parents[1] / "plugins/memora", root / "memora")
+    plugin = root / "g-plugin"
+    shutil.copytree(graphify / "skills", plugin / "skills")
+    manifest = json.loads((graphify / ".codex-plugin/plugin.json").read_text())
+    del manifest["hooks"], manifest["mcpServers"]
+    (plugin / ".cursor-plugin/plugin.json").write_text(json.dumps(manifest))
+    (plugin / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"graphify": {"command": "graphify-mcp", "args": []}}})
+    )
+    wrapper = configure(root, binary)
     for arm in ("m", "g"):
-        cwd = root / arm
-        subprocess.run(["git", "clone", "-q", "--no-local", str(source), str(cwd)], check=True)
-        subprocess.run(["git", "checkout", "-q", "--detach", revision], cwd=cwd, check=True)
-        subprocess.run(["git", "remote", "remove", "origin"], cwd=cwd, check=True)
+        checkout(root / arm, source, revision)
     subprocess.run([wrapper, "code-index"], cwd=root / "m", check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["graphify", "update", "."], cwd=root / "g", check=True)
 
