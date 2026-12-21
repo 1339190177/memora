@@ -46,7 +46,7 @@ def evaluate(row):
                 lines_only=bool(missing) and not absent,
                 test=not missing.intersection(tests), impl=not missing.difference(tests),
                 absent=len(absent), skipped=len(missing - absent),
-                ranges=len(row["spans"]), ms=row["ms"], tokens=row["tokens"])
+                ranges=len(row["spans"]), ms=row["ms"], tokens=row["tokens"], digest=row["digest"])
 
 
 rows = {}
@@ -56,6 +56,14 @@ for line in (HERE / "runs.jsonl").read_text().splitlines():
     assert k not in rows
     rows[k] = evaluate(r)
 assert set(rows) == {(e, k, c) for e in ENGINES for k in tasks for c in CAPS}
+
+pending = {k for k in rows if k[0] != "auggie"}
+with (HERE / "refresh.tsv").open() as f:
+    for item in csv.DictReader(f, delimiter="\t"):
+        k = item["engine"], item["key"], int(item["cap"])
+        pending.remove(k)
+        assert item["digest"] == rows[k]["digest"] and float(item["ms"]) > 0
+assert not pending
 
 fields = ("complete correct strict ordered unknown exact valid total test impl "
           "missing_files lines_only absent skipped").split()
