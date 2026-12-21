@@ -19,6 +19,7 @@ impl NavigationSession {
         plan: Plan,
         budget: Budget,
         mut order: Vec<(usize, usize)>,
+        pair: &[(usize, usize)],
     ) -> Result<Compact> {
         order.truncate(4096);
         let mut cursor = Cursor {
@@ -38,7 +39,18 @@ impl NavigationSession {
             offline: plan.offline,
         };
         verify_head(&plan.project, plan.head.as_deref())?;
-        let page = plan.page(budget, &cursor.order)?;
+        // A unique test/getter pair can stand alone. Keep every other
+        // candidate available to additional_tokens on the same cursor.
+        let page = if !pair.is_empty() && pair.iter().all(|p| cursor.order.contains(p)) {
+            let focused = plan.render(pair)?;
+            if budget.fits(&focused)? {
+                focused
+            } else {
+                plan.page(budget, &cursor.order)?
+            }
+        } else {
+            plan.page(budget, &cursor.order)?
+        };
         self.issue(&plan, &page);
         cursor.record(&page);
         self.contexts.push_back(cursor);

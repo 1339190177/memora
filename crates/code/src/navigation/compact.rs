@@ -22,6 +22,7 @@ mod tests_and_code;
 pub use task::{TaskPlan, token_count};
 mod graph;
 mod packing;
+mod property;
 mod python;
 mod rank;
 pub(super) mod session;
@@ -312,14 +313,15 @@ impl NavigationSession {
             result.as_ref(),
             o.supplement,
         )?;
+        let mut pair = vec![];
         let order = if test_query && result.as_ref().is_some_and(|r| !r.literal_only) {
             plan.focus_tests(&expanded);
-            plan.python_pairs(&index, &allowed, q)?;
+            pair = plan.python_pairs(&index, &allowed, q)?;
             plan.continuous_order(&index, &expanded.to_ascii_lowercase())?
         } else {
             plan.order()
         };
-        self.start(plan, budget, order)
+        self.start(plan, budget, order, &pair)
     }
 }
 

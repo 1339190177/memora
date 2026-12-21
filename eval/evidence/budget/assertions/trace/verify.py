@@ -20,6 +20,7 @@ def verify(cases, digest, manifest, count, engines):
     assert len(gold) == count
     scores = {}
     rounds = {}
+    inputs = {}
     for line in (HERE / manifest).read_text(encoding="utf-8").splitlines():
         r = json.loads(line)
         key, cap, engine = r["key"], r["cap"], r["engine"]
@@ -33,11 +34,19 @@ def verify(cases, digest, manifest, count, engines):
             assert len(coords) == len(set(coords))
         assert (key, cap, engine) not in scores
         scores[key, cap, engine] = dict(score(gold[key], coords, False, r["answer"]), ms=r["ms"])
-        if cases == "kedro.tsv" and engine in ("module", "auggie"):
+        if cases == "kedro.tsv" and engine in ("module", "auggie", "owner"):
             assert len(r["repeats"]) == 2
+            inputs[key, cap, engine] = (r["digest"], r["answer"], r["repeats"])
             rounds[key, cap, engine] = [score(gold[key], coords, False, a)["ordered"]
                                         for a in [r["answer"], *r["repeats"]]]
     assert set(scores) == {(k, c, e) for k in gold for c in (4096,8192) for e in engines}
+    if rounds:
+        for key in gold:
+            for cap in (4096, 8192):
+                before = inputs[key, cap, "module"]
+                after = inputs[key, cap, "owner"]
+                if before[0] == after[0]:
+                    assert before == after
     print(manifest, "cap engine complete correct ordered exact total unknown p50 p95")
     for cap in (4096,8192):
         for engine in engines:
@@ -46,7 +55,7 @@ def verify(cases, digest, manifest, count, engines):
             print(cap, engine, *(sum(r[m] for r in rows) for m in
                   ("complete","correct","ordered","exact","total","unknown")),
                   round(statistics.median(ms)), round(ms[math.ceil(.95*count)-1]))
-            if rounds and engine in ("module", "auggie"):
+            if rounds and engine in ("module", "auggie", "owner"):
                 groups = [rounds[k,cap,engine] for k in gold]
                 print("three runs", [sum(g) for g in zip(*groups)], "by question",
                       {k: sum(g) for k,g in zip(gold,groups)})
@@ -62,4 +71,4 @@ verify("chartify.tsv", "09f0668164309a6b373e8ac6ef3199523f601f2c14111ecbfd8ec41c
        "chartify.jsonl", 15, engines + ("dispatch",))
 
 verify("kedro.tsv", "4a371be2386ff84ad3c80d6c11ffff2cf1515a2b956dbdcf0af4d258658fda7a",
-       "kedro.jsonl", 6, ("d72", "auggie", "paired", "module"))
+       "kedro.jsonl", 6, ("d72", "auggie", "paired", "module", "owner"))
