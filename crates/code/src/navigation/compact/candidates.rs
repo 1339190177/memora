@@ -154,6 +154,7 @@ impl Plan {
         }
         if supplement {
             self.pairs(&seeds, &terms, tests);
+            self.chains(&seeds, &lower, tests);
         }
         for seed in seeds {
             self.granular(&seed, &terms, tests);
@@ -262,7 +263,7 @@ impl Plan {
         }
     }
 
-    fn offer(&mut self, seed: &Seed, start: usize, end: usize, score: f32) {
+    pub(super) fn offer(&mut self, seed: &Seed, start: usize, end: usize, score: f32) {
         let lines = &self.files[seed.file].lines;
         let end = end.min(lines.len());
         if start == 0 || start > end {

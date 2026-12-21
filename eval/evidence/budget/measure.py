@@ -39,10 +39,12 @@ def compact(text, cap):
             assert n == r['end']
 
 
-def retrieval():
+def retrieval(variants=None):
     for t in tasks():
         engines = ['main','v2','wide','auggie','p0','p1','tuned','p0clip','p1clip','tunedclip']
-        if t['group']=='blind':
+        if variants:
+            engines = variants
+        elif t['group']=='blind':
             engines.extend(['width','graph','pairs','mmr','granularity'])
         for engine in engines:
             name = engine.removesuffix('clip')
@@ -65,11 +67,11 @@ def retrieval():
                 prev=coords
 
 
-def agents():
+def agents(variants=None):
     for t in tasks():
         if t['group']!='rust' or int(t['id']) not in PANEL:
             continue
-        for engine in ['base','main','v2','auggie','p0','p1','tuned']:
+        for engine in variants or ['base','main','v2','auggie','p0','p1','tuned']:
             for cap in CAPS[1:]:
                 for mode in ['full','half']:
                     path = DATA/'runs'/f"{engine}-{t['key']}-{cap}-{mode}.json"
@@ -82,7 +84,11 @@ def agents():
                     bits = hits(t,visible)
                     cited = bits!='-' and '0' not in bits and all(loc in refs for loc in t['refs'].split())
                     unknown = a.get('unknown') is True and not values
-                    yield dict(key=t['key'],kind=t['kind'],engine=engine,cap=cap,mode=mode,
+                    extra = {}
+                    if variants:
+                        coords = {f'{p}:{n}' for p,n,_ in visible}
+                        extra['visible_refs'] = json.dumps([ref for ref in refs if ref in coords])
+                    yield dict(**extra,key=t['key'],kind=t['kind'],engine=engine,cap=cap,mode=mode,
                                hits=bits,correct=int(correct and bits!='-'),cited=int(cited),unknown=int(unknown),
                                passed=int(unknown if bits=='-' else correct and cited),
                                calls=len(r['requests']),used=r['used'],ms=r['ms'],
@@ -91,6 +97,10 @@ def agents():
 
 
 if __name__=='__main__':
+    if 'pairing' in sys.argv:
+        write(HERE/'pairing/retrieval.tsv',retrieval(['baseline','paired']))
+        write(HERE/'pairing/agents.tsv',agents(['baseline','baseline-guided','paired','paired-guided','baseline-bound','paired-bound']))
+        sys.exit()
     if 'agents' not in sys.argv:
         write(HERE/'retrieval.tsv',retrieval())
     if 'retrieval' not in sys.argv:

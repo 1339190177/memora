@@ -3,6 +3,7 @@
 use super::*;
 use std::{collections::BTreeSet, sync::LazyLock};
 mod candidates;
+mod chains;
 mod graph;
 mod rank;
 pub(super) mod session;
