@@ -254,8 +254,10 @@ impl Graph {
 
     fn detail(&self, index: usize, impact: bool) -> anyhow::Result<Detail> {
         let s = &self.symbols[index];
-        let mut result = Detail::default();
-        result.source = self.preview(&s.path, s.start, s.end)?;
+        let mut result = Detail {
+            source: self.preview(&s.path, s.start, s.end)?,
+            ..Default::default()
+        };
         if impact {
             let service = self
                 .service
