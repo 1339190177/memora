@@ -99,7 +99,10 @@ impl Graph {
         let root = service.project().to_owned();
         let commit = memora_code::GitRepo::open(&root)?.commit("HEAD")?;
         timer.lap("studio.commit_metadata", 1);
-        let mut graph = service.code_revision_graph(&commit.id)?;
+        let mut graph = service
+            .engine()
+            .code_index()
+            .load_studio_revision(&commit.id)?;
         timer.lap("studio.revision_graph", graph.relations.len());
         let architecture = service
             .engine()
@@ -183,7 +186,10 @@ impl Graph {
                         &symbols[a].path,
                         &symbols[b].path,
                     );
-                    relation_sites.entry((a, b)).or_default().push(site);
+                    relation_sites
+                        .entry((a, b))
+                        .or_insert_with(|| Vec::with_capacity(1))
+                        .push(site);
                 }
             }
         }

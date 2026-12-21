@@ -22,6 +22,7 @@ use std::{
 };
 
 mod batched;
+pub(crate) use batched::ResolvedSites;
 mod groups;
 pub(crate) mod projection;
 mod raw_audit;
@@ -353,11 +354,12 @@ impl RevisionGraph {
         selected: &RevisionPaths,
         depth: RevisionDepth,
     ) -> Result<Self> {
-        Self::load_selected_inner(repo, rev, db, selected, depth, true)
+        Self::load_selected_inner(repo, rev, db, selected, depth, true).map(|(graph, _)| graph)
     }
 
     // Committed exports and navigation retain the final graph facts only.
     // Parser products are needed to prove/link the revision, not to serve it.
+    #[cfg(test)]
     pub(crate) fn load_selected_for_cache(
         repo: &GitRepo,
         rev: &str,
@@ -365,6 +367,20 @@ impl RevisionGraph {
         selected: &RevisionPaths,
         depth: RevisionDepth,
     ) -> Result<Self> {
+        let (mut graph, sites) = Self::prepare_selected(repo, rev, db, selected, depth)?;
+        if let Some(sites) = sites {
+            sites.materialize(&mut graph);
+        }
+        Ok(graph)
+    }
+
+    pub(crate) fn prepare_selected(
+        repo: &GitRepo,
+        rev: &str,
+        db: Option<&Connection>,
+        selected: &RevisionPaths,
+        depth: RevisionDepth,
+    ) -> Result<(Self, Option<ResolvedSites>)> {
         Self::load_selected_inner(repo, rev, db, selected, depth, false)
     }
 
@@ -375,7 +391,7 @@ impl RevisionGraph {
         selected: &RevisionPaths,
         depth: RevisionDepth,
         retain_parsed: bool,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Option<ResolvedSites>)> {
         let mut graph = Self {
             rev: rev.to_owned(),
             path_selection: selected.summary,
@@ -408,14 +424,14 @@ impl RevisionGraph {
             projected.rev = graph.rev;
             projected.path_selection = graph.path_selection;
             projected.manifests = graph.manifests;
-            return Ok(projected);
+            return Ok((projected, None));
         }
         if !retain_parsed
             && matches!(depth, RevisionDepth::Resolved)
             && batched::eligible(&blobs, db, repo)
         {
-            graph.build_batched(blobs, db, repo, Projection::Complete)?;
-            return Ok(graph);
+            let sites = graph.build_batched(blobs, db, repo, Projection::Complete)?;
+            return Ok((graph, Some(sites)));
         }
         // Use the existing deferred raw relation path on a projection miss.
         let defer_relations = matches!(depth, RevisionDepth::Resolved);
@@ -447,7 +463,7 @@ impl RevisionGraph {
         if !retain_parsed {
             graph.parsed.clear();
         }
-        Ok(graph)
+        Ok((graph, None))
     }
 
     pub(super) fn try_project(
@@ -544,7 +560,9 @@ impl RevisionGraph {
             ..Self::default()
         };
         if batched::eligible(&blobs, None, repo) {
-            graph.build_batched(blobs, db, repo, Projection::DiffCalls)?;
+            graph
+                .build_batched(blobs, db, repo, Projection::DiffCalls)?
+                .materialize(&mut graph);
         } else {
             graph.add_blobs(blobs, db, repo, ExtractMode::Graph)?;
             graph.resolve_links()?;
@@ -2477,7 +2495,7 @@ mod index_parse_tests {
         let root = tmp.path().canonicalize()?;
         fs::write(
             root.join("main.py"),
-            "from helper import work\ndef entry():\n    return work()\n",
+            "import os\nfrom helper import work\ndef entry():\n    return work()\n",
         )?;
         fs::write(root.join("helper.py"), "def work():\n    return 1\n")?;
         fs::write(
@@ -2491,15 +2509,22 @@ mod index_parse_tests {
         let repo = GitRepo::open(project)?;
         index.refresh()?;
 
-        let check = |graph: &RevisionGraph| -> Result<()> {
+        let check = |graph: &RevisionGraph, studio: bool| -> Result<()> {
             let paths = crate::RevisionPathRules::default().select(&repo, &graph.rev)?;
-            let expected = RevisionGraph::load_selected(
+            let mut expected = RevisionGraph::load_selected(
                 &repo,
                 &graph.rev,
                 None,
                 &paths,
                 RevisionDepth::Resolved,
             )?;
+            if studio {
+                expected
+                    .relations
+                    .retain(crate::revision_cache::studio_edge);
+                expected.unresolved_calls.clear();
+                expected.externals.clear();
+            }
             assert_eq!(graph.files, expected.files);
             assert_eq!(graph.symbols, expected.symbols);
             assert_eq!(graph.relations, expected.relations);
@@ -2550,13 +2575,20 @@ mod index_parse_tests {
             Ok(db.prepare("SELECT f.path,r.checksum FROM code_graph_resolved r JOIN code_file f ON f.id=r.file WHERE f.project=?")?.query_map([project],|r| Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
         };
         let original = index.load_revision("HEAD")?;
-        check(&original)?;
+        check(&original, false)?;
+        assert!(
+            original
+                .relations
+                .iter()
+                .any(|r| !crate::revision_cache::studio_edge(r))
+        );
+        check(&index.load_studio_revision("HEAD")?, true)?;
         let cached: (i64, Vec<u8>) =
             db.query_row("SELECT rowid,payload FROM code_revision_graph", [], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         assert!(cached.1.starts_with(b"MCGSEG02"));
-        check(&index.load_revision("HEAD")?)?;
+        check(&index.load_revision("HEAD")?, false)?;
         assert_eq!(
             db.query_row("SELECT rowid FROM code_revision_graph", [], |r| r
                 .get::<_, i64>(0))?,
@@ -2573,7 +2605,7 @@ mod index_parse_tests {
 
         fs::write(
             root.join("main.py"),
-            "from helper import work\ndef entry():\n    return work() + work()\n",
+            "import os\nfrom helper import work\ndef entry():\n    return work() + work()\n",
         )?;
         let git = |args: &[&str]| -> Result<()> {
             anyhow::ensure!(
@@ -2592,14 +2624,15 @@ mod index_parse_tests {
         let dirty = checksums()?;
         assert!(!dirty.contains_key("main.py"));
         assert_eq!(dirty.get("unrelated.py"), before.get("unrelated.py"));
-        check(&index.load_revision("HEAD")?)?;
+        check(&index.load_studio_revision("HEAD")?, true)?;
         let after = checksums()?;
         assert_eq!(after.len(), 3);
         assert_eq!(after.get("unrelated.py"), before.get("unrelated.py"));
-        check(&index.load_revision("HEAD")?)?;
+        check(&index.load_studio_revision("HEAD")?, true)?;
+        check(&index.load_revision("HEAD")?, false)?;
         // The optional cache is recoverable and never supplies missing sites.
         db.execute_batch("DELETE FROM code_revision_graph; DROP TABLE code_graph_resolved;")?;
-        check(&index.load_revision("HEAD")?)?;
+        check(&index.load_revision("HEAD")?, false)?;
         assert_eq!(checksums()?.len(), 3);
         Ok(())
     }

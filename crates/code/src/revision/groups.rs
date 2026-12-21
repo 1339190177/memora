@@ -99,19 +99,21 @@ impl RelationGroups {
     }
 
     pub(crate) fn valid(&self, relations: usize, symbols: usize, files: usize) -> bool {
-        self.symbols.iter().all(|pair| {
-            pair.from < symbols
-                && pair.to < symbols
-                && pair.calls <= pair.sites.len()
-                && pair.sites.iter().all(|i| {
-                    self.offset
-                        .checked_add(*i)
-                        .is_some_and(|site| site < relations)
-                })
-        }) && self
-            .imports
-            .iter()
-            .chain(&self.architecture)
-            .all(|pair| pair.from < files && pair.to < files && pair.ambiguous <= pair.count)
+        self.offset <= relations
+            && self.symbols.iter().all(|pair| {
+                pair.from < symbols
+                    && pair.to < symbols
+                    && pair.calls <= pair.sites.len()
+                    && pair.sites.iter().all(|i| {
+                        self.offset
+                            .checked_add(*i)
+                            .is_some_and(|site| site < relations)
+                    })
+            })
+            && self
+                .imports
+                .iter()
+                .chain(&self.architecture)
+                .all(|pair| pair.from < files && pair.to < files && pair.ambiguous <= pair.count)
     }
 }

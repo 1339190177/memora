@@ -91,7 +91,7 @@ pub fn diff_refs(
 
 #[derive(Default, Serialize, serde::Deserialize)]
 pub(crate) struct DiffFacts {
-    symbols: Vec<RevSymbol>,
+    pub(crate) symbols: Vec<RevSymbol>,
     dependents: Dependents,
 }
 
@@ -102,6 +102,10 @@ struct Side<'a> {
 }
 
 impl DiffFacts {
+    pub(crate) fn add_relations(&mut self, relations: &[crate::RevRelation]) {
+        add_dependents(&mut self.dependents, relations);
+    }
+
     fn side<'a>(&'a self, rev: &'a str) -> Side<'a> {
         Side {
             rev,
@@ -129,20 +133,20 @@ impl DiffFacts {
                 .flatten()
         });
         let status = if cached.is_some() { "graph" } else { "build" };
-        let side = {
-            let graph = match cached {
-                Some(graph) => graph,
-                None => RevisionGraph::for_diff(repo, commit, db).or_else(|err| {
+        let side = match cached {
+            Some(side) => side,
+            None => {
+                let graph = RevisionGraph::for_diff(repo, commit, db).or_else(|err| {
                     if db.is_some() {
                         RevisionGraph::for_diff(repo, commit, None)
                     } else {
                         Err(err)
                     }
-                })?,
-            };
-            Self {
-                dependents: dependents_index(&graph),
-                symbols: graph.symbols,
+                })?;
+                Self {
+                    dependents: dependents_index(&graph),
+                    symbols: graph.symbols,
+                }
             }
         };
         if let Some((db, key)) = cache {
@@ -536,12 +540,16 @@ type Dependents = HashMap<String, (usize, bool)>;
 
 fn dependents_index(graph: &RevisionGraph) -> Dependents {
     let mut index = Dependents::new();
-    for edge in graph.relations.iter().filter(|edge| edge.kind == "CALLS") {
+    add_dependents(&mut index, &graph.relations);
+    index
+}
+
+fn add_dependents(index: &mut Dependents, relations: &[crate::RevRelation]) {
+    for edge in relations.iter().filter(|edge| edge.kind == "CALLS") {
         let (count, ambiguous) = index.entry(edge.to_id.clone()).or_default();
         *count += 1;
         *ambiguous |= edge.provenance == Provenance::Ambiguous;
     }
-    index
 }
 
 fn attach_dependents(changes: &mut [EntityChange], after: &Dependents, before: &Dependents) {

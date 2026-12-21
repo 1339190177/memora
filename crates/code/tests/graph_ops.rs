@@ -202,6 +202,28 @@ fn committed_snapshot_uses_revision_graph_and_ignores_worktree_edits() -> Result
 }
 
 #[test]
+fn studio_cold_and_cached_views_preserve_complete_export() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.ts",
+        "import {x} from 'pkg';\nfunction caller(){callee();x();}\nfunction callee() {}",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let cold = index.load_studio_revision("HEAD")?;
+    let warm = index.load_studio_revision("HEAD")?;
+    assert!(cold.externals.is_empty());
+    assert!(cold.relations.iter().any(|edge| edge.kind == "CALLS"));
+    assert_eq!(
+        serde_json::to_vec(&cold.relations)?,
+        serde_json::to_vec(&warm.relations)?
+    );
+    let full = index.load_revision("HEAD")?;
+    assert!(!full.externals.is_empty());
+    assert_eq!(full.symbols.len(), cold.symbols.len());
+    Ok(())
+}
+
+#[test]
 fn typed_committed_graph_reuses_cache_and_matches_exported_facts() -> Result<()> {
     let (tmp, db) = project(&[
         ("lib.rs", "mod util;\nfn caller() { util::callee(); }\n"),
