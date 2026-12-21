@@ -71,7 +71,10 @@ mod catalog {
             tool("delta.freeze", "读取站点", "Read station", true),
             Tool::new("delta.get", "Visit station", serde_json::Map::new()),
         ]);
-        assert_eq!(index.reads, HashSet::from(["delta.freeze".to_string()]));
+        assert_eq!(
+            index.planner.reads,
+            HashSet::from(["delta.freeze".to_string()])
+        );
         assert_eq!(
             index.preload("delta.list then delta.freeze"),
             ["delta.freeze"]
@@ -123,10 +126,18 @@ fn schema_links_reject_mismatched_inputs_and_writes() {
     .with_annotations(ToolAnnotations::new().read_only(true));
     let tools = vec![provider.clone(), target.clone()];
     let idx = Index::new(tools);
-    assert_eq!(idx.paths["ledger.inspect"].provider, "ledger.enumerate");
+    assert_eq!(
+        idx.planner.paths["ledger.inspect"].provider,
+        "ledger.enumerate"
+    );
     assert_eq!(
         idx.preload("inspect ledger"),
         ["ledger.inspect", "ledger.enumerate"]
+    );
+    assert_eq!(idx.search("inspect ledger").names, ["ledger.inspect"]);
+    assert_eq!(
+        idx.plan("inspect ledger"),
+        ["ledger.enumerate", "ledger.inspect"]
     );
     assert_eq!(idx.preload("inspect ledger ref=7"), ["ledger.inspect"]);
     assert!(reads::follows(&provider, &target, &json!([{"ref":1}])));
@@ -199,18 +210,6 @@ fn enabled_router_is_the_catalog() {
 }
 
 #[test]
-fn clear_operations_skip_vectors_even_with_multiple_matches() {
-    let a = "memory.list".to_owned();
-    let b = "memory.search".to_owned();
-    let pair = |first, second| [(&a, first), (&b, second)];
-    assert!(!confident(&[]));
-    assert!(!confident(&pair((0, 6.), (0, 2.))));
-    assert!(!confident(&pair((1, 4.), (1, 3.))));
-    assert!(confident(&pair((1, 5.), (1, 3.))));
-    assert!(confident(&pair((2, 4.), (1, 4.))));
-}
-
-#[test]
 fn explicit_chains_obey_the_router_and_never_add_an_earlier_write() {
     let idx = index(false);
     assert_eq!(
@@ -266,3 +265,20 @@ fn plans_stay_bounded_and_exclude_disabled_routes() {
 }
 
 mod quality;
+
+#[test]
+fn nested_schema_fields_are_searchable_but_instance_values_are_not() {
+    let mut t = Tool::new("clock", "Tick", serde_json::Map::new());
+    std::sync::Arc::make_mut(&mut t.input_schema).insert("properties".into(),
+        serde_json::json!({"latitude":{"type":"string","default":"secret","examples":["sensitive"]}}));
+    let result =
+        serde_json::json!({"items":{"properties":{"timezone":{"description":"locality"}}}});
+    let t = t.with_raw_output_schema(result.as_object().unwrap().clone().into());
+    let idx = Index::new(vec![t]);
+    for q in ["latitude", "timezone", "locality"] {
+        assert_eq!(idx.search(q).names, ["clock"]);
+    }
+    for q in ["secret", "sensitive"] {
+        assert!(idx.search(q).names.is_empty());
+    }
+}

@@ -105,7 +105,7 @@ fn requested_summary_fields_are_reads() -> Result<(), String> {
     ] {
         let plan = idx.plan(query);
         check!(plan.contains(&"session_handoff.list"), "{plan:?}");
-        check!(plan.iter().all(|n| idx.reads.contains(*n)));
+        check!(plan.iter().all(|n| idx.planner.reads.contains(*n)));
     }
     for query in [
         "Create a session handoff",
@@ -179,7 +179,7 @@ fn complete_read_sets_and_unrelated_requests() -> Result<(), String> {
                         "{row}: {names:?}"
                     );
                     check!(
-                        names.iter().all(|name| index.reads.contains(*name)),
+                        names.iter().all(|name| index.planner.reads.contains(*name)),
                         "{row}: {names:?}"
                     );
                 }

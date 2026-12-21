@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 mod evidence;
+mod expansion;
 mod feedback;
 mod guidance;
 mod hybrid;
@@ -2546,9 +2547,24 @@ pub struct ToolOptions {
     /// Blend BM25 with Memora embeddings on this loopback port. Sends tool metadata and search text.
     #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "PORT"))]
     pub tool_embedding_port: Option<u16>,
-    /// Compare reciprocal rank fusion with the default weighted blend.
+    /// Minimum dense cosine similarity (0..1, default 0.70). Requires --tool-embedding-port.
+    #[cfg_attr(feature = "mcp-cli", arg(long))]
+    pub tool_min_cosine: Option<f64>,
+    /// Compatibility switch. Embedding retrieval already uses reciprocal rank fusion.
     #[cfg_attr(feature = "mcp-cli", arg(long))]
     pub tool_rrf: bool,
+    /// SQLite cache for automatic query expansion. Requires a loopback port and exact model ID.
+    #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "PATH"))]
+    pub tool_expansion_cache: Option<std::path::PathBuf>,
+    /// Trusted loopback chat server for uncached public tool definitions.
+    #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "PORT"))]
+    pub tool_expansion_port: Option<u16>,
+    /// Exact chat model ID for query generation. No model substitution.
+    #[cfg_attr(feature = "mcp-cli", arg(long, value_name = "ID"))]
+    pub tool_expansion_model: Option<String>,
+    /// Populate the expansion cache and exit before starting stdio.
+    #[cfg_attr(feature = "mcp-cli", arg(long))]
+    pub tool_expansion_only: bool,
     /// Estimated token limit for additional task schemas (one token per four JSON bytes).
     #[cfg_attr(feature = "mcp-cli", arg(long))]
     pub tool_task_tokens: Option<usize>,
@@ -2637,7 +2653,12 @@ async fn serve_async(
         tool_feedback,
         tool_history,
         tool_embedding_port,
+        tool_min_cosine,
         tool_rrf,
+        tool_expansion_cache,
+        tool_expansion_port,
+        tool_expansion_model,
+        tool_expansion_only,
         tool_task_tokens,
     }: ToolOptions,
 ) -> Result<()> {
@@ -2698,6 +2719,10 @@ async fn serve_async(
                 && pins.is_empty()
                 && task.is_none()
                 && tool_embedding_port.is_none()
+                && tool_expansion_port.is_none()
+                && tool_expansion_model.is_none()
+                && tool_expansion_cache.is_none()
+                && !tool_expansion_only
                 && tool_history.is_none()
                 && tool_window.is_none()
                 && !tool_feedback,
@@ -2767,9 +2792,43 @@ async fn serve_async(
         permanent.insert(name, false);
     }
     let search_index = OnceLock::new();
-    if let Some(port) = tool_embedding_port {
-        ensure!(port != 0, "--tool-embedding-port must be nonzero");
-        search_index.get_or_init(|| search::Index::hybrid(tool_router.list_all(), port, tool_rrf));
+    ensure!(
+        tool_embedding_port != Some(0),
+        "--tool-embedding-port must be nonzero"
+    );
+    ensure!(
+        tool_min_cosine
+            .is_none_or(|value| tool_embedding_port.is_some() && (0.0..=1.0).contains(&value)),
+        "--tool-min-cosine requires --tool-embedding-port and a number in 0..1"
+    );
+    let generator = match (
+        tool_expansion_cache,
+        tool_expansion_port,
+        tool_expansion_model,
+    ) {
+        (None, None, None) => None,
+        (Some(path), Some(port), Some(model)) => {
+            Some(expansion::Generator::open(&path, port, model)?)
+        }
+        _ => anyhow::bail!(
+            "supply --tool-expansion-cache, --tool-expansion-port and --tool-expansion-model together"
+        ),
+    };
+    ensure!(
+        !tool_expansion_only || generator.is_some(),
+        "--tool-expansion-only requires --tool-expansion-cache, --tool-expansion-port and --tool-expansion-model"
+    );
+    if tool_embedding_port.is_some() || generator.is_some() {
+        let index = search::Index::build(
+            tool_router.list_all(),
+            tool_embedding_port,
+            tool_min_cosine,
+            generator,
+        )?;
+        if tool_expansion_only {
+            return Ok(());
+        }
+        search_index.get_or_init(|| index);
     }
     let mut recent = Vec::new();
     if let Some(hint) = task {

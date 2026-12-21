@@ -189,14 +189,14 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 - 可多次传入 `--tool-group` 固定工具组。支持 `code`（需要 `--code`）、`memory`、`session`（可移交会话）、`graph`（领域知识图谱）。同名单项和组内工具自动去重。
 - `--compact-tools` 去掉重复的 Schema 版本声明，缩短发现说明。没有授权时，两种模式都要求提供 `query`，并隐藏委托参数 `call` 和 `arguments`。服务端仍会校验输入和授权。
 - 调用出错时提示检查输入参数或搜索可用工具。部分成功结果通过 `_meta["memora.dev/nextTools"]` 提供后续只读工具名，宿主决定是否展示。推荐不会加载或调用工具。
-- 同一命名空间内，如果只有一个无需参数的只读工具声明了名称和类型匹配的输出字段，检索可补入该前置读取。只返回文本的工具无法通过这种方式建立关联。`--tool-task-tokens N` 配合 `--tool-task` 限制额外预载量，按每份定义的 JSON 字节数除以四向上取整。预算过低可能漏掉前置工具。
-- 配置 `--tool-embedding-port` 后可加 `--tool-rrf` 对比倒数排名融合与默认加权评分。见[完整性与开销实测](eval/toolsearch/completeness.md)。
+- 同一命名空间内，如果只有一个无需参数的只读工具声明了名称和类型匹配的输出字段，任务规划可补入该前置读取。只返回文本的工具无法通过这种方式建立关联。`--tool-task-tokens N` 配合 `--tool-task` 限制额外预载量，按每份定义的 JSON 字节数除以四向上取整。预算过低可能漏掉前置工具。
+- 可选的自动扩展使用 `--tool-expansion-cache PATH --tool-expansion-port PORT --tool-expansion-model ID`。可信本机聊天服务每次接收一个公开工具定义，生成十条检索短语。加 `--tool-expansion-only` 可预先构建缓存，生成未完成时明确报错。见[评测与复跑命令](docs/mcp-toolsearch-audit.md)。
 - `--tool-feedback` 根据近期调用成败和连续重复搜索调整单页内有歧义的只读候选。计数和最近一次查询摘要只保留在当前连接。
 - 可用 `--tool-profile guided` 补充字段和失败恢复提示，或用 `lean` 缩短提示。两者均配合 `--tool-task` 规划至多三项读取，压缩定义并省略部分只读结果中值为 null 的对象字段。默认 `standard` 保留原始返回结构。见[实测报告](eval/toolsearch/efficiency.md)。
 - 在 `guided` 下，向 `knowledge.query` 传入 `memory:*` 可浏览已批准的记忆来源，传入 `memory:42` 可精确查找记忆 42 对应的知识节点。查贡献者时，将整数 `memory_id` 传给 `memory.explain`。查溯源详情时，将节点 `id` 传给 `knowledge.inspect`。
 - `--tool-history PATH` 启用反馈并将成功的读取工具转移次数存入独立 SQLite 文件。按项目和客户端隔离时请使用不同路径。该文件不保存查询、参数和结果文本。
-- `tool.search` 依据已启用工具的名称、公开标题、描述和输入参数信息排序。只读标记限制自适应排序范围。内置目录以英文为主，中文查询经常无法命中，已知工具名时建议直接使用全名。当前局限见[目录检索评测](docs/mcp-toolsearch-audit.md)。
-- 可选的 `--tool-embedding-port PORT` 将已启用的只读工具名称、标题、说明和低置信度查询（含任务提示）发给可信的本机 Memora 嵌入服务（Qwen3-Embedding-0.6B-Q8_0，1024 维）。精确查询、目录浏览、动作明确或首屏包含写操作时跳过向量检索。服务出错时保留词项排序。需自行启动嵌入服务。
+- `tool.search` 默认用分字段 BM25 检索已启用工具的名称、公开标题与说明、输入和输出元数据及可选的自动扩展。写工具也可被发现。委托执行仍须显式授权且先发现工具。只有任务规划会补入前置读取。
+- `--tool-embedding-port PORT` 向可信本机 Qwen3-Embedding-0.6B-Q8_0 服务发送上述字段和自然语言查询（含任务提示）。两路独立召回后按倒数排名融合，保留兼容参数 `--tool-rrf`。精确名称和带点的前缀浏览跳过向量检索。向量服务出错时沿用词项顺序。混合查询最多返回三项，不翻页。降低 `--tool-min-cosine` 默认值 0.70 可提高召回，也会增加误报。
 
 宿主如果能在模型首轮请求前获取任务，可以在同一连接上先用简短任务描述调用 `tool.search`，再读取 `tools/list`。这样首轮就能看到相关工具，无需长期固定整个工具组。
 
