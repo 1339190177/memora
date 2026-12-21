@@ -2003,6 +2003,10 @@ mod tests {
         assert_eq!(alternate.pairs, [("a.rs".into(), "b.rs".into())]);
         root.save(&db, "repo")?;
         alternate.save(&db, "linked")?;
+        let entries: i64 = db.query_row("SELECT count(*) FROM graph_git_cochange", [], |row| {
+            row.get(0)
+        })?;
+        assert_eq!(entries, 2);
         assert_eq!(
             cochange::read(&db, "linked", &linked, true)?.pairs,
             alternate.pairs

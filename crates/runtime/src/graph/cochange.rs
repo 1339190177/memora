@@ -3,7 +3,7 @@ use super::{MAX_COCHANGE_FILES, hash_bytes, table_exists};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::Command;
 
 const HISTORY_LIMIT: usize = 128;
@@ -103,8 +103,6 @@ impl History {
             "GIT_REPLACE_REF_BASE",
             "GIT_GRAFT_FILE",
             "GIT_SHALLOW_FILE",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG_COUNT",
             "GIT_CONFIG_SYSTEM",
             "GIT_CONFIG_GLOBAL",
         ]
@@ -113,6 +111,92 @@ impl History {
         {
             return None;
         }
+        Self::read_files(root).or_else(|| Self::read_with_git(root))
+    }
+
+    /// Read the files-based ref store directly on ordinary checkouts.
+    /// Leave alternate layouts and Git directory overrides to rev-parse.
+    fn read_files(root: &Path) -> Option<Self> {
+        if [
+            "GIT_DIR",
+            "GIT_COMMON_DIR",
+            "GIT_WORK_TREE",
+            "GIT_NAMESPACE",
+        ]
+        .into_iter()
+        .any(|key| std::env::var_os(key).is_some())
+        {
+            return None;
+        }
+        let gitdir = root.join(".git");
+        let gitdir = if gitdir.is_dir() {
+            gitdir
+        } else {
+            let pointer = std::fs::read_to_string(gitdir).ok()?;
+            root.join(
+                pointer
+                    .trim_end_matches(['\r', '\n'])
+                    .strip_prefix("gitdir: ")?,
+            )
+        };
+        let common_path = read_optional(&gitdir.join("commondir"))?;
+        let common = match std::str::from_utf8(&common_path)
+            .ok()?
+            .trim_end_matches(['\r', '\n'])
+        {
+            "" => gitdir.clone(),
+            path => gitdir.join(path),
+        };
+        for path in ["info/grafts", "refs/replace", "reftable"] {
+            if common.join(path).try_exists().ok()? {
+                return None;
+            }
+        }
+
+        let packed = read_optional(&common.join("packed-refs"))?;
+        let packed = std::str::from_utf8(&packed).ok()?;
+        if packed.lines().any(|line| {
+            line.split_once(' ')
+                .is_some_and(|(_, name)| name.starts_with("refs/replace/"))
+        }) {
+            return None;
+        }
+        let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
+        let head = if let Some(reference) = head.trim_end().strip_prefix("ref: ") {
+            if !reference.starts_with("refs/heads/")
+                || !Path::new(reference)
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+            {
+                return None;
+            }
+            let loose = read_optional(&common.join(reference))?;
+            if loose.is_empty() {
+                packed
+                    .lines()
+                    .find_map(|line| {
+                        let (oid, name) = line.split_once(' ')?;
+                        (name == reference).then_some(oid)
+                    })?
+                    .to_owned()
+            } else {
+                std::str::from_utf8(&loose).ok()?.trim_end().to_owned()
+            }
+        } else {
+            head.trim_end().to_owned()
+        };
+        if !is_oid(&head) {
+            return None;
+        }
+        Some(Self {
+            head,
+            shallow: read_optional(&common.join("shallow"))?,
+            config: read_optional(&common.join("config"))?,
+            worktree_config: read_optional(&gitdir.join("config.worktree"))?,
+        })
+    }
+
+    fn read_with_git(root: &Path) -> Option<Self> {
         // Git resolves the shared shallow file and per-worktree HEAD, including
         // packed refs, without walking or diffing commits.
         let output = git(root)
@@ -145,8 +229,7 @@ impl History {
         let head = lines.next()?;
         // Replaced objects and grafts can change history without changing HEAD.
         if lines.next().is_some()
-            || !matches!(head.len(), 40 | 64)
-            || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !is_oid(head)
             || !grafts.is_absolute()
             || grafts.try_exists().ok()?
         {
@@ -162,16 +245,44 @@ impl History {
 
     fn cache_key(&self, paths: &BTreeSet<String>) -> String {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"graph git cochange v1");
+        hasher.update(b"graph git cochange v2");
         hash_bytes(&mut hasher, self.head.as_bytes());
         hash_bytes(&mut hasher, &self.shallow);
         hash_bytes(&mut hasher, &self.config);
         hash_bytes(&mut hasher, &self.worktree_config);
+        hash_bytes(&mut hasher, config_override_digest().as_bytes());
         for path in paths {
             hash_bytes(&mut hasher, path.as_bytes());
         }
         hasher.finalize().to_hex().to_string()
     }
+}
+
+fn is_oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+// Preserve runtime Git config overrides without persisting their values.
+fn config_override_digest() -> blake3::Hash {
+    let mut overrides = std::env::vars_os()
+        .filter(|(key, _)| {
+            let Some(key) = key.to_str() else {
+                return false;
+            };
+            matches!(
+                key,
+                "GIT_CONFIG_PARAMETERS" | "GIT_CONFIG_COUNT" | "GIT_CONFIG_NOSYSTEM"
+            ) || key.starts_with("GIT_CONFIG_KEY_")
+                || key.starts_with("GIT_CONFIG_VALUE_")
+        })
+        .collect::<Vec<_>>();
+    overrides.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = blake3::Hasher::new();
+    for (key, value) in overrides {
+        hash_bytes(&mut hasher, key.as_encoded_bytes());
+        hash_bytes(&mut hasher, value.as_encoded_bytes());
+    }
+    hasher.finalize()
 }
 
 fn read_optional(path: &Path) -> Option<Vec<u8>> {
