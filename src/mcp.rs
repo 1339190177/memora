@@ -142,6 +142,59 @@ struct NeighborQuery {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct ArchitectureQuery {
+    revision: Option<String>,
+    /// Community resolution (positive, defaults to 1).
+    resolution: Option<f64>,
+    /// Weight of ambiguous call/import links (0 to 1, defaults to 0.5).
+    ambiguous_scale: Option<f64>,
+    /// Optional degree percentile above which hubs are excluded from partitioning.
+    exclude_hubs_percentile: Option<f64>,
+    /// Maximum communities, hubs and cycle witnesses returned (1 to 50).
+    limit: Option<usize>,
+    /// Inspect the members and boundary links of a community from this revision.
+    community: Option<String>,
+    path_rules: Option<RevisionRuleQuery>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PathQuery {
+    from: String,
+    to: String,
+    from_file: Option<String>,
+    to_file: Option<String>,
+    revision: Option<String>,
+    relation: Option<String>,
+    /// Follow either direction only when explicitly requested.
+    undirected: Option<bool>,
+    max_hops: Option<usize>,
+    path_rules: Option<RevisionRuleQuery>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OutlineQuery {
+    file: String,
+    revision: Option<String>,
+    path_rules: Option<RevisionRuleQuery>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CallerCoverageQuery {
+    symbol: String,
+    file: Option<String>,
+    revision: Option<String>,
+    limit: Option<usize>,
+    path_rules: Option<RevisionRuleQuery>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PrOverlapQuery {
+    base: String,
+    /// Two or more distinct locally available commit/branch refs.
+    heads: Vec<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ImpactQuery {
     symbol: String,
     file: Option<String>,
@@ -917,6 +970,10 @@ fn read_handler(name: &str) -> Option<ReadHandler> {
         "code.explain" => |s, a| s.code_explain(parse(a)?),
         "code.neighbors" => |s, a| s.code_neighbors(parse(a)?),
         "code.impact" => |s, a| s.code_impact(parse(a)?),
+        "code.architecture" => |s, a| s.code_architecture(parse(a)?),
+        "code.path" => |s, a| s.code_path(parse(a)?),
+        "code.outline" => |s, a| s.code_outline(parse(a)?),
+        "code.callers" => |s, a| s.code_callers(parse(a)?),
         _ => return None,
     })
 }
@@ -1275,6 +1332,126 @@ impl Server {
                 p.direction.as_deref().unwrap_or("both"),
                 p.depth.unwrap_or(1),
             ),
+        })
+    }
+
+    #[tool(
+        name = "code.architecture",
+        annotations(read_only_hint = true),
+        description = "Analyze committed directory communities, hubs and dependency cycles. Optional community ID returns members and boundary relations. Defaults to HEAD."
+    )]
+    fn code_architecture(&self, Parameters(p): Parameters<ArchitectureQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        let revision = p.revision.as_deref().unwrap_or("HEAD");
+        let rules = revision_rules(Some(revision), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
+        self.call(|db| {
+            let limit = p.limit.unwrap_or(12);
+            anyhow::ensure!(
+                (1..=50).contains(&limit),
+                "architecture limit must be between 1 and 50"
+            );
+            let report = db
+                .engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .architecture_revision(
+                    revision,
+                    crate::code::architecture::ArchitectureOptions {
+                        resolution: p.resolution.unwrap_or(1.0),
+                        ambiguous_scale: p.ambiguous_scale.unwrap_or(0.5),
+                        exclude_hubs_percentile: p.exclude_hubs_percentile,
+                    },
+                )?;
+            if let Some(id) = &p.community {
+                Ok(serde_json::to_value(report.community(id, limit)?)?)
+            } else {
+                Ok(serde_json::to_value(report.summary(limit))?)
+            }
+        })
+    }
+
+    #[tool(
+        name = "code.path",
+        annotations(read_only_hint = true),
+        description = "Find a shortest call or typed relation path between two symbols at a committed revision (HEAD by default). Returns actual directed edge sites and weakest provenance."
+    )]
+    fn code_path(&self, Parameters(p): Parameters<PathQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        let revision = p.revision.as_deref().unwrap_or("HEAD");
+        let rules = revision_rules(Some(revision), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
+        self.call(|db| {
+            db.engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .path_revision(
+                    revision,
+                    crate::code::architecture::PathQuery {
+                        from: &p.from,
+                        from_file: p.from_file.as_deref(),
+                        to: &p.to,
+                        to_file: p.to_file.as_deref(),
+                        relation: p.relation.as_deref().unwrap_or("CALLS"),
+                        directed: !p.undirected.unwrap_or(false),
+                        max_hops: p.max_hops.unwrap_or(12),
+                    },
+                )
+        })
+    }
+
+    #[tool(
+        name = "code.outline",
+        annotations(read_only_hint = true),
+        description = "List committed definitions and line ranges in a specific repository-relative file (HEAD by default)."
+    )]
+    fn code_outline(&self, Parameters(p): Parameters<OutlineQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        let revision = p.revision.as_deref().unwrap_or("HEAD");
+        let rules = revision_rules(Some(revision), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
+        self.call(|db| {
+            db.engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .outline_revision(revision, &p.file)
+        })
+    }
+
+    #[tool(
+        name = "code.callers",
+        annotations(read_only_hint = true),
+        description = "List resolved caller sites and unresolved AST call sites with the same name as leads to inspect. Committed revision, HEAD by default."
+    )]
+    fn code_callers(&self, Parameters(p): Parameters<CallerCoverageQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        let revision = p.revision.as_deref().unwrap_or("HEAD");
+        let rules = revision_rules(Some(revision), p.path_rules.as_ref())
+            .map_err(|error| error.to_string())?;
+        self.call(|db| {
+            db.engine()
+                .code_index()
+                .with_revision_path_rules(rules)
+                .callers_revision(
+                    revision,
+                    &p.symbol,
+                    p.file.as_deref(),
+                    p.limit.unwrap_or(50),
+                )
+        })
+    }
+
+    #[tool(
+        name = "code.pr_overlap",
+        annotations(read_only_hint = true),
+        description = "Compare locally available PR or branch heads against a common committed base: shared files, symbols, communities and direct dependent evidence."
+    )]
+    fn code_pr_overlap(&self, Parameters(p): Parameters<PrOverlapQuery>) -> Reply {
+        self.code.as_ref().ok_or("code search disabled")?;
+        self.call(|db| {
+            db.engine()
+                .code_index()
+                .architecture_change_overlap(&p.base, &p.heads)
         })
     }
 

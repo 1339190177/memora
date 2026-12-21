@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 const MAX_ENTRIES: usize = 16;
 // Budget both row contents and index keys. SQLite may retain freed pages for reuse.
-const MAX_ESTIMATED_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ESTIMATED_BYTES: usize = 384 * 1024 * 1024;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS code_revision_nav (
@@ -60,7 +60,23 @@ CREATE TABLE IF NOT EXISTS code_revision_nav_edge (
 CREATE INDEX IF NOT EXISTS code_revision_nav_edge_out
     ON code_revision_nav_edge(entry, from_node, ord);
 CREATE INDEX IF NOT EXISTS code_revision_nav_edge_in
-    ON code_revision_nav_edge(entry, to_node, ord);";
+    ON code_revision_nav_edge(entry, to_node, ord);
+CREATE INDEX IF NOT EXISTS code_revision_nav_symbol_path
+    ON code_revision_nav_symbol(entry, path, start);
+CREATE TABLE IF NOT EXISTS code_revision_nav_inventory (
+    entry INTEGER NOT NULL PRIMARY KEY, unreadable INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS code_revision_nav_file (
+    entry INTEGER NOT NULL, path TEXT NOT NULL,
+    PRIMARY KEY(entry, path)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS code_revision_nav_call (
+    entry INTEGER NOT NULL, ord INTEGER NOT NULL, name TEXT NOT NULL,
+    receiver TEXT NOT NULL, unresolved INTEGER NOT NULL,
+    PRIMARY KEY(entry, ord)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS code_revision_nav_unresolved_name
+    ON code_revision_nav_call(entry, name, ord) WHERE unresolved=1;";
 
 pub(crate) enum Navigation<'a> {
     Graph(&'a RevisionGraph),
@@ -68,6 +84,83 @@ pub(crate) enum Navigation<'a> {
 }
 
 impl Navigation<'_> {
+    pub(crate) fn contains_file(&self, path: &str) -> Result<bool> {
+        match self {
+            Self::Graph(graph) => Ok(graph.files.contains_key(path)),
+            Self::Indexed { db, entry } => Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM code_revision_nav_file WHERE entry=? AND path=?)",
+                params![entry, path],
+                |row| row.get(0),
+            )?),
+        }
+    }
+
+    pub(crate) fn unreadable_count(&self) -> Result<usize> {
+        match self {
+            Self::Graph(graph) => Ok(graph.unreadable_sources.len()),
+            Self::Indexed { db, entry } => Ok(db.query_row(
+                "SELECT unreadable FROM code_revision_nav_inventory WHERE entry=?",
+                [entry],
+                |row| position(row, 0),
+            )?),
+        }
+    }
+
+    pub(crate) fn outline(&self, path: &str) -> Result<Vec<SymbolCard>> {
+        match self {
+            Self::Graph(graph) => {
+                let mut symbols = graph
+                    .symbols
+                    .iter()
+                    .filter(|symbol| symbol.path == path)
+                    .map(revision_card)
+                    .collect::<Vec<_>>();
+                symbols.sort_by(|a, b| (a.start, a.end, &a.id).cmp(&(b.start, b.end, &b.id)));
+                Ok(symbols)
+            }
+            Self::Indexed { db, entry } => {
+                let mut stmt = db.prepare_cached(
+                    "SELECT id,path,name,qualified,kind,start,end,signature,is_test
+                     FROM code_revision_nav_symbol WHERE entry=? AND path=? ORDER BY start,end,id",
+                )?;
+                Ok(stmt
+                    .query_map(params![entry, path], card)?
+                    .collect::<rusqlite::Result<_>>()?)
+            }
+        }
+    }
+
+    pub(crate) fn unresolved_calls(&self, name: &str) -> Result<Vec<RevRelation>> {
+        match self {
+            Self::Graph(graph) => Ok(graph
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.kind == "CALLS"
+                        && edge.to_id.starts_with("unresolved:")
+                        && edge.call_name == name
+                })
+                .cloned()
+                .collect()),
+            Self::Indexed { db, entry } => {
+                let mut stmt = db.prepare_cached(
+                    "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance,call.name,call.receiver,source.id
+                     FROM code_revision_nav_call AS call
+                     JOIN code_revision_nav_edge AS edge ON edge.entry=call.entry AND edge.ord=call.ord
+                     JOIN code_revision_nav_node AS source ON source.entry=edge.entry AND source.node=edge.from_node
+                     JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.to_node
+                     WHERE call.entry=? AND call.name=? AND call.unresolved=1 ORDER BY call.ord",
+                )?;
+                Ok(stmt
+                    .query_map(params![entry, name], |row| {
+                        let source: String = row.get(8)?;
+                        edge(row, &source, true)
+                    })?
+                    .collect::<rusqlite::Result<_>>()?)
+            }
+        }
+    }
+
     pub(crate) fn lookup(&self, name: &str, file: Option<&str>) -> Result<Vec<SymbolCard>> {
         match self {
             Self::Graph(graph) => revision_lookup(graph, name, file),
@@ -130,15 +223,17 @@ impl Navigation<'_> {
                     return Ok(Vec::new());
                 };
                 let sql = if outgoing {
-                    "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance
+                    "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance,coalesce(call.name,''),coalesce(call.receiver,'')
                      FROM code_revision_nav_edge AS edge INDEXED BY code_revision_nav_edge_out
                      JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.to_node
+                     LEFT JOIN code_revision_nav_call AS call ON call.entry=edge.entry AND call.ord=edge.ord
                      WHERE edge.entry=?1 AND edge.from_node=?2 AND (?3='ALL' OR edge.kind=?3)
                      ORDER BY edge.ord"
                 } else {
-                    "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance
+                    "SELECT target.id,edge.kind,edge.line,edge.resolution,edge.confidence,edge.provenance,coalesce(call.name,''),coalesce(call.receiver,'')
                      FROM code_revision_nav_edge AS edge INDEXED BY code_revision_nav_edge_in
                      JOIN code_revision_nav_node AS target ON target.entry=edge.entry AND target.node=edge.from_node
+                     LEFT JOIN code_revision_nav_call AS call ON call.entry=edge.entry AND call.ord=edge.ord
                      WHERE edge.entry=?1 AND edge.to_node=?2 AND (?3='ALL' OR edge.kind=?3)
                      ORDER BY edge.ord"
                 };
@@ -192,8 +287,8 @@ fn edge(row: &Row<'_>, focus: &str, outgoing: bool) -> rusqlite::Result<RevRelat
         resolution: row.get(3)?,
         confidence: row.get(4)?,
         provenance,
-        call_name: String::new(),
-        call_receiver: String::new(),
+        call_name: row.get(6)?,
+        call_receiver: row.get(7)?,
     })
 }
 
@@ -220,6 +315,7 @@ pub(crate) fn read<T>(
 }
 
 pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> Result<()> {
+    let mut timer = crate::IndexTimer::start();
     let edges = graph
         .relations
         .iter()
@@ -238,8 +334,16 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
                 + symbol.signature.len()
         })
         .sum::<usize>();
+    size += graph
+        .files
+        .keys()
+        .map(|path| 32 + path.len())
+        .sum::<usize>();
     for edge in edges.clone() {
         size += 96 + edge.kind.len() + edge.resolution.len() + edge.provenance.as_str().len();
+        if edge.kind == "CALLS" {
+            size += 48 + edge.call_name.len() + edge.call_receiver.len();
+        }
         for id in [&edge.from_id, &edge.to_id] {
             nodes.entry(id).or_insert_with(|| {
                 let node = node_ids.len() as i64;
@@ -249,6 +353,12 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
             });
         }
         if size > MAX_ESTIMATED_BYTES {
+            timer.record(
+                "revision.navigation",
+                "skip_budget",
+                graph.symbols.len(),
+                size,
+            );
             return Ok(());
         }
     }
@@ -274,6 +384,17 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
     )?;
     let entry = tx.last_insert_rowid();
     evict(&tx)?;
+    tx.execute(
+        "INSERT INTO code_revision_nav_inventory(entry,unreadable) VALUES(?,?)",
+        params![entry, graph.unreadable_sources.len() as i64],
+    )?;
+    {
+        let mut insert =
+            tx.prepare_cached("INSERT INTO code_revision_nav_file(entry,path) VALUES(?,?)")?;
+        for path in graph.files.keys() {
+            insert.execute(params![entry, path])?;
+        }
+    }
     {
         let mut insert = tx.prepare_cached(
             "INSERT INTO code_revision_nav_symbol
@@ -309,6 +430,7 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
              (entry,ord,from_node,to_node,kind,line,resolution,confidence,provenance)
              VALUES(?,?,?,?,?,?,?,?,?)",
         )?;
+        let mut call = tx.prepare_cached("INSERT INTO code_revision_nav_call(entry,ord,name,receiver,unresolved) VALUES(?,?,?,?,?)")?;
         for (ord, edge) in edges.enumerate() {
             insert.execute(params![
                 entry,
@@ -321,9 +443,19 @@ pub(crate) fn store(db: &Connection, key: &[u8; 32], graph: &RevisionGraph) -> R
                 edge.confidence,
                 edge.provenance.as_str(),
             ])?;
+            if edge.kind == "CALLS" {
+                call.execute(params![
+                    entry,
+                    ord as i64,
+                    edge.call_name,
+                    edge.call_receiver,
+                    edge.to_id.starts_with("unresolved:")
+                ])?;
+            }
         }
     }
     tx.commit()?;
+    timer.record("revision.navigation", "stored", graph.symbols.len(), size);
     Ok(())
 }
 
@@ -347,6 +479,12 @@ fn evict(db: &Connection) -> Result<()> {
 }
 
 fn delete(db: &Connection, entry: i64) -> Result<()> {
+    db.execute("DELETE FROM code_revision_nav_call WHERE entry=?", [entry])?;
+    db.execute("DELETE FROM code_revision_nav_file WHERE entry=?", [entry])?;
+    db.execute(
+        "DELETE FROM code_revision_nav_inventory WHERE entry=?",
+        [entry],
+    )?;
     db.execute("DELETE FROM code_revision_nav_edge WHERE entry=?", [entry])?;
     db.execute("DELETE FROM code_revision_nav_node WHERE entry=?", [entry])?;
     db.execute(

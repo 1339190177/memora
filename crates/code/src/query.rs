@@ -1298,6 +1298,12 @@ impl CodeIndex<'_> {
             ],
             features: vec![
                 "semantic_diff".into(),
+                "architecture_analysis".into(),
+                "architecture_wiki".into(),
+                "committed_relation_path".into(),
+                "committed_outline".into(),
+                "caller_coverage".into(),
+                "pr_overlap".into(),
                 "revision_parse_cache".into(),
                 "impact".into(),
                 "snapshot".into(),

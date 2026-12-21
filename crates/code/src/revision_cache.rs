@@ -310,7 +310,7 @@ fn build(
         .or_else(|_| RevisionGraph::load_selected(repo, commit, None, &selected, depth))
 }
 
-fn cache_key(
+pub(crate) fn cache_key(
     repo: &GitRepo,
     tree: &str,
     rules: &RevisionPathRules,

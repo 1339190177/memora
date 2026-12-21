@@ -1,39 +1,68 @@
-//! Topology analysis of the committed graph already loaded by Graph Studio.
-use super::Links;
+//! Shared, deterministic topology analysis and committed architecture projection.
+use serde::{Deserialize, Serialize};
+
+mod changes;
+#[cfg(test)]
+mod integration;
+pub use changes::*;
+mod navigation;
+pub use navigation::*;
+mod projection;
+mod report;
+pub use projection::*;
+pub use report::*;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Links {
+    pub incoming: BTreeMap<usize, usize>,
+    pub outgoing: BTreeMap<usize, usize>,
+}
+
+/// Add one directed relation occurrence to a graph.
+pub fn connect(links: &mut [Links], from: usize, to: usize) {
+    *links[from].outgoing.entry(to).or_default() += 1;
+    *links[to].incoming.entry(from).or_default() += 1;
+}
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Community {
-    pub(super) members: Vec<usize>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Community {
+    /// Stable across revisions when the architecture projection has a cached predecessor.
+    pub id: String,
+    pub members: Vec<usize>,
     /// Representative directory, ranked by internal connections.
-    pub(super) hub: usize,
-    pub(super) internal_weight: usize,
+    pub hub: usize,
+    pub internal_weight: usize,
     /// Incoming and outgoing weight across the community boundary.
-    pub(super) external_weight: usize,
+    pub external_weight: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Cycle {
-    pub(super) members: Vec<usize>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cycle {
+    pub members: Vec<usize>,
     /// A directed cycle witness, with its starting node repeated at the end.
-    pub(super) path: Vec<usize>,
+    pub path: Vec<usize>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Architecture {
-    pub(super) community_of: Vec<usize>,
-    pub(super) communities: Vec<Community>,
-    pub(super) hubs: Vec<usize>,
-    pub(super) cycles: Vec<Cycle>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Architecture {
+    pub community_of: Vec<usize>,
+    pub communities: Vec<Community>,
+    pub hubs: Vec<usize>,
+    pub cycles: Vec<Cycle>,
 }
 
 impl Architecture {
-    pub(super) fn new(links: &[Links]) -> Self {
-        let adjacency = undirected(links);
-        let community_of = communities(adjacency);
+    pub fn new(links: &[Links]) -> Self {
+        let community_of = communities(undirected(links), 1.0);
+        Self::from_partition(links, community_of, Vec::new())
+    }
+
+    fn from_partition(links: &[Links], community_of: Vec<usize>, ids: Vec<String>) -> Self {
         let count = community_of.iter().max().map_or(0, |group| group + 1);
         let mut groups: Vec<_> = (0..count)
-            .map(|_| Community {
+            .map(|group| Community {
+                id: ids.get(group).cloned().unwrap_or_else(|| group.to_string()),
                 members: Vec::new(),
                 hub: 0,
                 internal_weight: 0,
@@ -76,7 +105,7 @@ impl Architecture {
     }
 }
 
-pub(super) fn ranked_hubs(links: &[Links]) -> Vec<usize> {
+pub fn ranked_hubs(links: &[Links]) -> Vec<usize> {
     let mut ranked: Vec<_> = links
         .iter()
         .enumerate()
@@ -87,11 +116,7 @@ pub(super) fn ranked_hubs(links: &[Links]) -> Vec<usize> {
     ranked.into_iter().map(|(node, _)| node).collect()
 }
 
-pub(super) fn degree(
-    links: &Links,
-    node: usize,
-    contains: impl Fn(usize) -> bool,
-) -> (usize, usize) {
+pub fn degree(links: &Links, node: usize, contains: impl Fn(usize) -> bool) -> (usize, usize) {
     let mut neighbors = BTreeSet::new();
     let mut weight = 0;
     for (&other, &n) in links.incoming.iter().chain(&links.outgoing) {
@@ -123,10 +148,10 @@ fn undirected(links: &[Links]) -> Adjacency {
 /// Weighted Louvain-style local modularity optimization and coarsening. Stable
 /// input order and strictly improving moves make labels repeatable for a given
 /// committed graph. Unconnected nodes remain separate communities.
-fn communities(mut graph: Adjacency) -> Vec<usize> {
+fn communities(mut graph: Adjacency, resolution: f64) -> Vec<usize> {
     let mut original: Vec<_> = (0..graph.len()).collect();
     while graph.len() > 1 {
-        let (level, count) = optimize(&graph);
+        let (level, count) = optimize(&graph, resolution);
         if count == graph.len() {
             break;
         }
@@ -145,7 +170,7 @@ fn communities(mut graph: Adjacency) -> Vec<usize> {
     original
 }
 
-fn optimize(graph: &Adjacency) -> (Vec<usize>, usize) {
+fn optimize(graph: &Adjacency, resolution: f64) -> (Vec<usize>, usize) {
     let count = graph.len();
     let degrees: Vec<f64> = graph.iter().map(|edges| edges.values().sum()).collect();
     let twice_weight: f64 = degrees.iter().sum();
@@ -181,7 +206,8 @@ fn optimize(graph: &Adjacency) -> (Vec<usize>, usize) {
             // After removing this node, score re-insertion into each neighboring
             // community by modularity gain (constant factors cancel on comparison).
             let score = |group| {
-                weights.get(&group).copied().unwrap_or_default() - k * volume[group] / twice_weight
+                weights.get(&group).copied().unwrap_or_default()
+                    - resolution * k * volume[group] / twice_weight
             };
             let mut best = old;
             let mut gain = score(old);
@@ -214,7 +240,7 @@ fn optimize(graph: &Adjacency) -> (Vec<usize>, usize) {
 
 /// Find a shortest path in the existing relation graph. Every pair is adjacent;
 /// no synthetic edges or direction changes are introduced in directed mode.
-pub(super) fn shortest_path(
+pub fn shortest_path(
     links: &[Links],
     from: usize,
     to: usize,
@@ -270,7 +296,7 @@ fn bfs(
 
 /// Identify strongly connected components by iterative Kosaraju traversals. This
 /// avoids recursive stack growth on repositories with long dependency chains.
-pub(super) fn directed_cycles(links: &[Links]) -> Vec<Cycle> {
+pub fn directed_cycles(links: &[Links]) -> Vec<Cycle> {
     let mut seen = vec![false; links.len()];
     let mut finish = Vec::with_capacity(links.len());
     for root in 0..links.len() {
@@ -342,7 +368,6 @@ pub(super) fn directed_cycles(links: &[Links]) -> Vec<Cycle> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::graph::connect;
 
     fn graph(size: usize, edges: &[(usize, usize, usize)]) -> Vec<Links> {
         let mut links: Vec<_> = (0..size).map(|_| Links::default()).collect();

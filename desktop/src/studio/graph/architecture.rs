@@ -23,11 +23,21 @@ impl Graph {
         self.dependencies[i].incoming.is_empty() && self.dependencies[i].outgoing.is_empty()
     }
 
-    pub(super) fn architecture_group(&self, i: usize) -> String {
+    pub(super) fn architecture_group_label(&self, i: usize) -> String {
         if self.isolated(i) {
             ISOLATES.to_owned()
         } else {
             self.community_label(i)
+        }
+    }
+
+    pub(super) fn architecture_group(&self, i: usize) -> String {
+        if self.isolated(i) {
+            ISOLATES.to_owned()
+        } else {
+            self.architecture_analysis.communities[self.architecture_analysis.community_of[i]]
+                .id
+                .clone()
         }
     }
 }
