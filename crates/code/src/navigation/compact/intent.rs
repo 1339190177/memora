@@ -7,11 +7,18 @@ pub(super) fn descriptive(q: &str) -> bool {
     q.len() >= 24
         && q.contains(['?', '？'])
         && !q.contains(['_', ':', '/', '\\', '(', ')', '`', '\n'])
-        && !q.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
-            w.as_bytes()
-                .windows(2)
-                .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase())
-        })
+        && !q
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .enumerate()
+            .any(|(i, w)| {
+                i > 0
+                    && w.as_bytes()[0].is_ascii_uppercase()
+                    && w.bytes().any(|c| c.is_ascii_lowercase())
+                    || w.as_bytes()
+                        .windows(2)
+                        .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase())
+            })
 }
 
 type Features = [f32; 9];
@@ -44,7 +51,7 @@ pub(super) fn adjustment(line: &str, terms: &HashSet<&str>) -> f32 {
     const WEIGHTS: Features = [
         0.778, 0.728, -0.787, -0.017, 0.511, 0.808, 0.467, -0.026, 0.345,
     ];
-    (dot(features(line, terms), WEIGHTS) * 6.).clamp(-12., 18.)
+    dot(features(line, terms), WEIGHTS).clamp(-1., 3.)
 }
 
 #[cfg(test)]
@@ -55,11 +62,26 @@ mod tests {
     fn skip_explicit_code_queries() {
         assert!(descriptive("Where is the token checked before dispatch?"));
         assert!(descriptive("在调用之前如何验证请求的令牌？"));
-        for name in ["foo_bar", "getData", "x::y", "example/lib", "go()"] {
+        for name in [
+            "Routing",
+            "foo_bar",
+            "getData",
+            "x::y",
+            "example/lib",
+            "go()",
+        ] {
             assert!(!descriptive(&format!(
                 "Where is the token checked in {name}?"
             )));
         }
+    }
+
+    #[test]
+    fn rank_implementation_above_comment() {
+        let terms = HashSet::from(["save", "account"]);
+        let call = adjustment("return account.save()", &terms);
+        let comment = adjustment("// account.save()", &terms);
+        assert!(call > comment && call <= 3.);
     }
 
     // Run against the three public snapshots from eval/evidence/prepare.py.
