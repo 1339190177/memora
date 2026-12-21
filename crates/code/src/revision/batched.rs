@@ -85,6 +85,21 @@ impl Site {
     }
 }
 
+// Preserve canonical order without requiring consumers to hold all owned rows.
+pub(crate) struct ResolvedSites {
+    pub(crate) count: usize,
+    pub(crate) rows: Box<dyn Iterator<Item = RevRelation>>,
+}
+
+impl ResolvedSites {
+    pub(crate) fn materialize(self, graph: &mut RevisionGraph) {
+        let mut timer = crate::IndexTimer::start();
+        graph.relations.reserve_exact(self.count);
+        graph.relations.extend(self.rows);
+        timer.lap("revision.links.project_resolved", graph.relations.len());
+    }
+}
+
 impl RevisionGraph {
     pub(super) fn build_batched(
         &mut self,
@@ -92,7 +107,7 @@ impl RevisionGraph {
         db: Option<&Connection>,
         repo: &GitRepo,
         projection: Projection,
-    ) -> Result<()> {
+    ) -> Result<ResolvedSites> {
         let mut timer = crate::IndexTimer::start();
         let mut scratch = Self::open_scratch(true)?;
         let tx = scratch.transaction()?;
@@ -220,18 +235,17 @@ impl RevisionGraph {
         // Materialize public owned relations only after closing the index.
         let count = batches.iter().map(|batch| batch.sites.len()).sum::<usize>();
         timer.lap("revision.batch.resolve", count);
-        self.relations.reserve_exact(count + derived.len());
-        for batch in batches {
-            self.relations.extend(
-                batch
-                    .sites
-                    .into_iter()
-                    .map(|site| site.unpack(&links.strings)),
-            );
-        }
-        self.relations.extend(derived);
-        timer.lap("revision.links.project_resolved", self.relations.len());
-        Ok(())
+        let count = count + derived.len();
+        let strings = links.strings;
+        let rows = batches
+            .into_iter()
+            .flat_map(|batch| batch.sites)
+            .map(move |site| site.unpack(&strings))
+            .chain(derived);
+        Ok(ResolvedSites {
+            count,
+            rows: Box::new(rows),
+        })
     }
 }
 
