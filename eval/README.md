@@ -1,7 +1,8 @@
 # Memora 与 Augment 的代码定位实测
 
-[留出题与测试套件保护复测](evidence/budget/assertions/multilang/holdout-README.md)在同三仓库冻结 6 道新题。新版 focus_tests 两档均收齐 18/18。
-[Go、Python 与 TypeScript 独立复测](evidence/budget/assertions/multilang/README.md)覆盖 chi、Flask、ky。4K 证据收齐为 main 10/24、#162 6/24、真实 Auggie MCP 21/24。附 144 次单轮作答和四项检索消融。
+[跨语言严格引用复测](evidence/budget/assertions/multilang/holdout-README.md)覆盖 6 道双语新题。三轮严格通过共计 4K Memora 23/36、Auggie 29/36，8K 分别为 20/36 和 29/36。
+
+[Go、Python 与 TypeScript 独立复测](evidence/budget/assertions/multilang/README.md)覆盖 chi、Flask、ky。4K 证据收齐为 main 10/24、#162 早期版本 6/24、真实 Auggie MCP 21/24。附 144 次单轮作答和四项检索消融。
 
 [三仓库测试断言与实现复测](evidence/budget/assertions/cross/README.md)对照真实 Auggie MCP。调优集 4K 收齐由 7/16 到 16/16，独立 walkdir 留出集保持 4/8。附 144 次模型作答和 1,296 次历史检索回归。
 

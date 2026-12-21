@@ -19,7 +19,7 @@ TREES = {
 }
 CASES = HERE / "cases.tsv"
 DIGEST = "4cba2f4438adbdc4a8b16dbb08e71b544b75c34e08be8734acd22b5152eabe58"
-if "--multilang" in sys.argv:
+if "--multilang" in sys.argv or "--holdout" in sys.argv:
     CASES = HERE.parent / "multilang" / "cases.tsv"
     DIGEST = "95f666ab59cedd1b196ced238247554efec06115dc4be73ba9f18fddb1e212c7"
     TREES = {
@@ -27,6 +27,9 @@ if "--multilang" in sys.argv:
         "flask": "29bd3ef8420dce3b374185783edd3e5dcb9a8407",
         "ky": "b7c994bfeaf54e166345d542c06889b81b3b9ef4",
     }
+    if "--holdout" in sys.argv:
+        CASES = CASES.with_name("holdout.tsv")
+        DIGEST = "f6dd82e0a3f7baaafa5795e282aed4d658953f66e1b4a8a5773c16bfb0518c78"
 assert hashlib.sha256(CASES.read_bytes()).hexdigest() == DIGEST
 with CASES.open() as f:
     tasks = {t["id"] + lang: dict(t, key=t["id"] + lang, question=t[lang])
@@ -85,7 +88,7 @@ def evaluate(name, answer):
         for key, record in records.items():
             data = json.loads((out / (key + ".json")).read_text())
             record.update(answer=data["answer"], digest=data["digest"])
-        Path(name + ".jsonl").write_text("".join(
+        Path(name + ("-holdout.jsonl" if "--holdout" in sys.argv else ".jsonl")).write_text("".join(
             json.dumps(r, separators=(",", ":")) + "\n" for r in records.values()))
 
 
