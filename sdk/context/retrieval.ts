@@ -61,6 +61,11 @@ export function digest(value: string) {
 
 export function terms(text: string) {
   const out = new Set<string>()
+  // Keep a keyword and its literal together when picking a short preview.
+  for (const pair of text.toLowerCase().match(/\b[a-z_][a-z_0-9]* \d+\b/g) ?? []) {
+    out.add(pair)
+    if (out.size === 8) break
+  }
   for (const token of text.toLowerCase().match(/[\p{Script=Han}]+|[\p{L}\p{N}_]+/gu) ?? []) {
     if (/\p{Script=Han}/u.test(token)) {
       for (let i = 0; i + 1 < token.length && out.size < 64; i++) out.add(token.slice(i, i + 2))
@@ -72,18 +77,22 @@ export function terms(text: string) {
     }
     if (out.size >= 64) break
   }
-  return [...out].slice(0, 64).filter((k) =>
+  const keys = [...out].slice(0, 64).filter((k) =>
     !/^(为什|什么|哪里|在哪|测试|本地|实现|tests?|this|that|from)$/.test(k)
   )
+  // Navigation instructions often occur verbatim in a README example.
+  const specific = keys.filter((k) => !/^(find|implementation)$/.test(k))
+  return specific.length ? specific : keys
 }
 
 export function match(text: string, keys: string[]) {
   const lower = text.toLowerCase()
   return keys.reduce((n, key) => {
-    const matched = /^\d+$/.test(key)
+    const pair = key.includes(" ")
+    const matched = pair || /^\d+$/.test(key)
       ? new RegExp("(^|[^a-z0-9])" + key + "(?![a-z0-9])").test(lower)
       : lower.includes(key)
-    return n + (matched ? Math.min(6, key.length) : 0)
+    return n + (matched ? (pair ? 12 : Math.min(6, key.length)) : 0)
   }, 0)
 }
 

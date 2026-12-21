@@ -82,6 +82,31 @@ test("joint assembly, metering, version checks, read boundaries and invalidation
   await assert.rejects(ctx.reader.search(query), { code: "CLOSED" })
 })
 
+test("the changed code and its exact numeric constraint outrank an example prompt", async (t) => {
+  const { root, write, git } = fixture(t)
+  const prompt = "Why filter before OFFSET 40? Find the implementation and tests."
+  const block = [
+    "// Filter before applying an offset to the query.",
+    ...Array.from({ length: 28 }, (_, i) => "// Exclude archived entries from group " + i),
+    'export const sql = "SELECT id FROM orders OFFSET 40"',
+  ].join("\n")
+  write("fee.ts", block)
+  write("README.md", prompt)
+  git("add", "README.md")
+  const pr = {
+    load: async () => ({
+      sourceId: "test:orders",
+      additions: [["fee.ts", block]],
+      records: [{ ...record, text: "Filter before OFFSET 40 to avoid incorrect pagination." }],
+    }),
+  }
+  await using ctx = await WorkspaceContext.open({ root, sources: { pr } })
+  const task = await ctx.assemble(prompt)
+  const first = task.evidence.find((e) => e.sourceAlias === "local")
+  assert.equal(first.via, "matched_change")
+  assert.match(first.excerpt, /OFFSET 40/)
+})
+
 test("filters and handles cannot cross workspaces or expand scope", async (t) => {
   const { root } = fixture(t)
   await using ctx = await WorkspaceContext.open({ root, sources })

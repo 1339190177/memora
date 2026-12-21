@@ -22,7 +22,17 @@ const comment = comments.hits.find((e) => e.url.endsWith("#discussion_r499708731
 assert.ok(comment)
 assert.match((await ctx.read(comment)).text, /32-row cap/)
 assert.ok(task.evidence.some((e) => e.sourceAlias === "pr"))
-assert.ok(task.evidence.some((e) => e.sourceAlias === "local" && e.excerpt.includes("LIMIT 32")))
+const english = await ctx.assemble("Why filter before LIMIT 32? Find the implementation and tests.")
+for (const result of [task, english]) {
+  const implementation = result.evidence.find((e) => e.sourceAlias === "local")
+  assert.equal(implementation.via, "matched_change")
+  assert.equal(implementation.ref.recordId, "crates/code/src/navigation/compact/repair.rs")
+  assert.match(implementation.excerpt, /LIMIT 32/)
+  assert.match((await ctx.read(implementation)).text, /LIMIT 32/)
+  assert.ok(
+    result.evidence.some((e) => e.kind === "test_change" && e.excerpt.includes("authorize_charge")),
+  )
+}
 const testChange = task.evidence.find((e) =>
   e.kind === "test_change" && e.metadata.path === "crates/code/tests/navigation.rs"
 )
