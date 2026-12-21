@@ -1,0 +1,53 @@
+"""Replay source coordinates and ordered answer pairs using only the standard library."""
+import csv
+import hashlib
+import json
+import math
+from pathlib import Path
+import statistics
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "presentation"))
+from audit import score
+
+
+def verify(cases, digest, manifest, count, engines):
+    path = HERE / cases
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    with path.open() as f:
+        gold = {row["key"]: row for row in csv.DictReader(f, delimiter="\t")}
+    assert len(gold) == count
+    scores = {}
+    for line in (HERE / manifest).read_text().splitlines():
+        r = json.loads(line)
+        key, cap, engine = r["key"], r["cap"], r["engine"]
+        assert 0 < r["tokens"] <= cap and r["ms"] > 0
+        assert len(bytes.fromhex(r["digest"])) == 32
+        coords = []
+        for p, start, end in r["spans"]:
+            assert 0 < start <= end
+            coords.extend(f"{p}:{n}" for n in range(start, end+1))
+        if engine != "auggie":
+            assert len(coords) == len(set(coords))
+        assert (key, cap, engine) not in scores
+        scores[key, cap, engine] = dict(score(gold[key], coords, False, r["answer"]), ms=r["ms"])
+    assert set(scores) == {(k, c, e) for k in gold for c in (4096,8192) for e in engines}
+    print(manifest, "cap engine complete correct ordered exact total unknown p50 p95")
+    for cap in (4096,8192):
+        for engine in engines:
+            rows = [scores[k,cap,engine] for k in gold]
+            ms = sorted(r["ms"] for r in rows)
+            print(cap, engine, *(sum(r[m] for r in rows) for m in
+                  ("complete","correct","ordered","exact","total","unknown")),
+                  round(statistics.median(ms)), round(ms[math.ceil(.95*count)-1]))
+            if engine in ("tracepy", "dispatch"):
+                for m in ("complete","ordered"):
+                    print("miss", m, *(k for k,r in zip(gold,rows) if not r[m]))
+
+
+engines = ("main","current162","tracepy","auggie")
+verify("tasks.tsv", "1bb7b93b8bd1c6eb8720c8662ec3625cead063636ec2c2bcd056e6451748da63",
+       "arrow.jsonl", 25, engines)
+verify("chartify.tsv", "09f0668164309a6b373e8ac6ef3199523f601f2c14111ecbfd8ec41c128c656d",
+       "chartify.jsonl", 15, engines + ("dispatch",))

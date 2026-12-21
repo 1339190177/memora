@@ -370,7 +370,7 @@ const ALIASES: &[(&str, &str)] = &[
 ];
 
 pub(super) fn expanded(q: &str) -> String {
-    let extra = rewrite(q);
+    let extra = expand(q, false);
     if extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
         q.to_owned()
     } else {

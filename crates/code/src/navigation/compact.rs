@@ -21,6 +21,7 @@ mod tests_and_code;
 pub use task::{TaskPlan, token_count};
 mod graph;
 mod packing;
+mod python;
 mod rank;
 pub(super) mod session;
 
@@ -312,6 +313,7 @@ impl NavigationSession {
         )?;
         let order = if test_query && result.as_ref().is_some_and(|r| !r.literal_only) {
             plan.focus_tests(&expanded);
+            plan.python_pairs(&index, &allowed, q)?;
             plan.continuous_order(&index, &expanded.to_ascii_lowercase())?
         } else {
             plan.order()

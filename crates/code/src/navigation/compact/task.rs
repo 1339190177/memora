@@ -170,7 +170,12 @@ impl NavigationSession {
             "invalid or sensitive query"
         );
         index.evidence_pool = true;
-        let expanded = rewrite::expanded(q);
+        let extra = rewrite::rewrite(q);
+        let expanded = if extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
+            q.to_owned()
+        } else {
+            format!("{q} {extra}")
+        };
         let mut symbols = Vec::new();
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
             let mut result = index.search(q, 32, semantic, &[])?;

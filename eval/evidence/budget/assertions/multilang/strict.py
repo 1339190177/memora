@@ -52,3 +52,5 @@ report("holdout.tsv", "f6dd82e0a3f7baaafa5795e282aed4d658953f66e1b4a8a5773c16bfb
        "strict.jsonl", ("current162", "auggie"), 3, 12)
 report("cases.tsv", "95f666ab59cedd1b196ced238247554efec06115dc4be73ba9f18fddb1e212c7",
        "current162.jsonl", ("current162",), 1, 24)
+report("holdout.tsv", "f6dd82e0a3f7baaafa5795e282aed4d658953f66e1b4a8a5773c16bfb0518c78",
+       "tracepy-strict.jsonl", ("tracepy",), 3, 12)
