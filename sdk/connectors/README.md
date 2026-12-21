@@ -3,7 +3,7 @@
 Attach a GitHub.com pull request to a local Memora workspace. Use Node 24+ and Git. The example uses a public pull request.
 
 ```sh
-npm install https://github.com/phodal/memora/releases/download/sdk-v0.1.0/phodal-memora-sdk-0.1.0.tgz https://github.com/phodal/memora/releases/download/sdk-v0.1.0/phodal-memora-connectors-0.1.0.tgz
+npm install @phodal/memora-sdk @phodal/memora-connectors
 ```
 
 ```ts

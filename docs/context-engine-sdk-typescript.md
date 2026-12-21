@@ -1,12 +1,14 @@
 # 用 TypeScript 联合检索 GitHub PR 和本地代码
 
-Memora TypeScript SDK 0.1.0 · [GitHub Release](https://github.com/phodal/memora/releases/tag/sdk-v0.1.0) · [后续接口提案](context-engine-sdk-api.md)
+Memora TypeScript SDK 0.1.1 · [后续接口提案](context-engine-sdk-api.md)
 
-使用 Node.js 24+ 和 Git。SDK 包含 macOS、Linux（glibc）与 Windows 的 x64 和 arm64 原生检索进程，不需要安装 Memora CLI。通过 GitHub Release 安装两个 npm 包。
+使用 Node.js 24+ 和 Git。npm 根据 Node.js 运行平台自动安装一个原生引擎，支持 macOS、Linux（glibc）与 Windows 的 x64 和 arm64。无需安装 Memora CLI。请保留可选依赖，若曾禁用可执行 `npm install --include=optional` 补装。
 
 ```sh
-npm install https://github.com/phodal/memora/releases/download/sdk-v0.1.0/phodal-memora-sdk-0.1.0.tgz https://github.com/phodal/memora/releases/download/sdk-v0.1.0/phodal-memora-connectors-0.1.0.tgz
+npm install @phodal/memora-sdk @phodal/memora-connectors
 ```
+
+如果 npm 上还没有该版本，可以[从 GitHub Release 下载并离线安装](../sdk/README.md)。
 
 ## 1. 打开工作树，附上 PR，直接检索
 
@@ -73,7 +75,7 @@ console.log(review.snapshot, review.coverage, review.evidence)
 
 只有评审意见时，结论止于“有人提出了这个问题”。只有测试源码时，可以说明断言验证什么。要声称某个提交的测试实际通过，还需要对应运行记录。若预算未装入关键断言，应报告缺口，或用 `sources: ["local"]` 和测试名继续查找。
 
-## 3. 后续接口草案（0.1.0 未提供）
+## 3. 后续接口草案（0.1.1 未提供）
 
 以下方案保留用于讨论持久索引与写入管理。当前版本自定义来源只需提供 `ContextSource.load(signal)`，返回 `sourceId` 与 `records`，由 `WorkspaceContext.open` 统一管理。
 

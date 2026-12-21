@@ -18,7 +18,7 @@ Give Memora a task and a token budget. It follows code relationships across file
 
 Retrieval runs locally through the CLI or MCP. You can start with a Git checkout alone, then use the browser workbench or macOS app to turn project rules and past coding sessions into reviewed project memory.
 
-**TypeScript** · [Query your workspace and a GitHub PR together](sdk/context/README.md) with the [standalone SDK release](https://github.com/phodal/memora/releases/tag/sdk-v0.1.0).
+**TypeScript** · [Query your workspace and a GitHub PR together](sdk/context/README.md) with [one native engine for your platform](sdk/README.md).
 
 ## Context Engine
 

@@ -1,6 +1,6 @@
 {
   "name": "@phodal/memora-connectors",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "GitHub pull request sources for Memora WorkspaceContext",
   "type": "module",
   "license": "MIT",

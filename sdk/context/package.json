@@ -1,6 +1,6 @@
 {
   "name": "@phodal/memora-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local Memora code retrieval and task context for TypeScript",
   "type": "module",
   "license": "MIT",
@@ -18,8 +18,7 @@
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "LICENSE",
-    "vendor"
+    "LICENSE"
   ],
   "engines": {
     "node": ">=22.18"
@@ -35,5 +34,13 @@
   ],
   "publishConfig": {
     "access": "public"
+  },
+  "optionalDependencies": {
+    "@phodal/memora-sdk-darwin-arm64": "0.1.1",
+    "@phodal/memora-sdk-darwin-x64": "0.1.1",
+    "@phodal/memora-sdk-linux-arm64": "0.1.1",
+    "@phodal/memora-sdk-linux-x64": "0.1.1",
+    "@phodal/memora-sdk-win32-arm64": "0.1.1",
+    "@phodal/memora-sdk-win32-x64": "0.1.1"
   }
 }
