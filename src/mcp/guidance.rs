@@ -136,6 +136,9 @@ pub(super) fn next(name: &str, text: &str) -> &'static [&'static str] {
 
 impl Server {
     pub(super) fn recovery(&self, name: &str) -> String {
+        if self.tool_router.get("tool.search").is_none() {
+            return "Check the input schema for code.context, code.search or code.def.".into();
+        }
         if self.profile != super::ToolProfile::Standard
             && let Some(tool) = self.tool_router.get(name)
             && let Some(path) = super::reads::required_by(tool)

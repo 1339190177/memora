@@ -1,5 +1,7 @@
 # Memora 与 Augment 的代码定位实测
 
+[Memora 与 Auggie 的对比方法](../docs/auggie-context-engine-comparison.md)汇总四批历史对照。[Stencila](../docs/code-search-stencila.md) 和 [Kimi CLI](../docs/code-search-kimi.md) 两轮独立原型实验考察日志、符号与正文证据的排序取舍。
+
 [Pero 默认索引实测](indexing/README.md)记录冷启动、CPU 与 GPU 对照、跨工作树复用、忽略规则和按需正文的召回率。另保留[旧工作台的全量结果](indexing/legacy.md)。
 
 [模块召回与第三轮跨仓库盲测](modules/README.md)复查 Pero 的 11 道漏题，对比默认检索、模块检索、关闭查询反馈及 Augment。

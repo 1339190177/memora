@@ -254,6 +254,8 @@ Automatic publication is opt-in. The hook waits in the background for the config
 
 Run `memora code setup` to install project guidance for Graph. Run `memora memory setup` to add Context Pack and memory retrieval to the same guide. Either order produces one guide under `.memora/agent-guide.md` with pointers in `AGENTS.md` and `CLAUDE.md`. Both commands accept `--strict` and `--normal` for the shared repository mode. Use `memora code agent-guide` or `memora memory agent-guide` to preview without writing files.
 
+Use `memora mcp --code-only` for a fixed, read-only catalog of `code.search`, `code.def` and `code.context`. In this mode `code.context` takes only `query` and returns source directly, with up to four target files, four same-file definitions named in the query and one matching test file. The 8 KiB source budget excludes metadata. Verified files of up to 40 lines and 3 KiB can be returned whole. Empty test results do not establish that no tests exist. This mode disables memory, handoff and tool discovery routes.
+
 With `memora mcp --code`, use `code.context` to locate related files and signatures within a byte budget. Pass a returned handle to `code.read` in the same session to read verified source. See the [navigation guide](docs/code-navigation.md).
 
 Code search indexes tracked Rust, Go, JavaScript, TypeScript, Python, Java, Kotlin, C and C++ files outside vendor directories in a Git working tree. Markdown, MDX and SQL get a separate text index with source line numbers. These documents do not generate code vectors. Go calls can be resolved within a package and through explicit imports in the same tracked Go module. Dynamic dispatch and external dependencies are not resolved.

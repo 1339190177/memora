@@ -29,6 +29,11 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode and flags[0] in refused.stderr, refused
 
+    for flags in (["--code"], ["--pin-tool", "memory.list"], ["--allow-tool-call", "code.def"]):
+        refused = subprocess.run([server or binary, *base[1:], "mcp", "--code-only", *flags],
+                                 input="", capture_output=True, text=True, timeout=5)
+        assert refused.returncode and "--code-only" in refused.stderr, refused
+
     def configured(flags, check, project_base=base):
         proc = subprocess.Popen([server or binary, *project_base[1:], "mcp", *flags],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -176,6 +181,44 @@ def run(binary, root, server=None):
         subprocess.run([*args, "code-index"], check=True, stdout=subprocess.DEVNULL)
         configured(["--code"], evidence, args)
         configured(["--code"], independent, args)
+
+        def code_only(catalog, call, find):
+            tools = catalog()
+            assert set(tools) == {"code.context", "code.def", "code.search"}
+            assert set(tools["code.context"]["properties"]) == {"query"}
+            for disabled in ("memory.list", "tool.search", "code.read", "handoff.list"):
+                denied = call(disabled)
+                assert "code" in denied or denied.get("isError"), denied
+            def context(query):
+                reply = call("code.context", query=query)
+                assert not reply.get("isError"), reply
+                data = json.loads(reply["content"][0]["text"])
+                groups = ("targets", "related_definitions", "relevant_tests")
+                excerpts = [item for key in groups for item in data[key]]
+                assert sum(len(item["snippet"].encode()) for item in excerpts) <= 8192
+                for item in excerpts:
+                    lines = (fixture / item["path"]).read_text().splitlines()
+                    assert item["snippet"].splitlines() == lines[item["start"]-1:item["end"]]
+                return data
+
+            data = context("normalizeHeaders")
+            assert any(x["path"] == "src/header.js" and x["start"] == 1 and x["end"] == 27
+                       for x in data["targets"]), data
+            tests = context("normalizeHeaders tests")["relevant_tests"]
+            assert len(tests) == 1 and "expect(normalizeHeaders" in tests[0]["snippet"], tests
+            (fixture / ".gitignore").write_text("src/normalizeHeaders.spec.js\n")
+            assert not context("normalizeHeaders tests")["relevant_tests"]
+            assert call("code.context", query="api_key=secret")["isError"]
+            data = context("computeInvoice checkInvoice")
+            assert {d["name"] for d in data["related_definitions"]} == (
+                {"computeInvoice", "checkInvoice"} - {data["targets"][0]["name"]}), data
+
+        (fixture / "src/invoice.js").write_text(
+            "function computeInvoice(v) { return v + 1; }\n" + "\n" * 45 +
+            "function checkInvoice(v) { return v > 0; }\n")
+        subprocess.run(["git", "add", "src/invoice.js"], cwd=fixture, check=True)
+        subprocess.run([*args, "code-index"], check=True, stdout=subprocess.DEVNULL)
+        configured(["--code-only"], code_only, args)
 
     def grouped(catalog, call, find):
         initial = catalog()
