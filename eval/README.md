@@ -1,5 +1,7 @@
 # Memora 与 Augment 的代码定位实测
 
+[固定源码后的引用实验](evidence/budget/presentation/README.md)对比路径行号、角色、证据 ID 和同名分组。448 次作答显示，角色加 ID 减少了无效坐标，严格通过率未稳定提升。
+
 [跨文件配对、测试断言与逐项引用](evidence/budget/pairing/README.md)以 #154 合并版为基线。Rust 4K 收齐数从 66/150 到 104/150，另附 768 次 Agent 作答和三组跨语言回归。
 
 [预算感知源码和 Agent 复测](evidence/budget/README.md)对照主线 6ca8767 和真实 Auggie MCP。调优版在 Rust 题上 4K、8K 首查收齐 66/150、88/150，Auggie 为 65/150、96/150。附三组回归、消融、逐题数据与离线复核。
