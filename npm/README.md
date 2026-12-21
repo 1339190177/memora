@@ -1,7 +1,9 @@
 # @phodal/memora
 
-A local-first memory center for coding agents. This npm package runs the native
-Rust CLI on macOS, Linux (glibc), and Windows, on x64 and ARM64.
+Memora is a local-first context engine for coding agents. It helps agents trace
+code across files, find related tests and recall approved project decisions.
+This package runs the native Rust CLI on macOS, Linux (glibc), and Windows,
+on x64 and ARM64.
 
 ```sh
 npx @phodal/memora --help

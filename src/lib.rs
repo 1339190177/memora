@@ -1,4 +1,4 @@
-//! Local, project-bound memory. Time is supplied by the caller in Unix seconds.
+//! A local-first context engine for coding agents. Callers supply time in Unix seconds.
 //!
 //! Host adapters open [`MemoraService`] from `memora-runtime`. [`Center`] remains
 //! the compatibility facade for existing Rust callers and tests.
