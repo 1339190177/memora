@@ -24,7 +24,21 @@ impl Plan {
         allowed: &HashSet<String>,
         query: &str,
     ) -> Result<()> {
-        let until = Instant::now() + Duration::from_millis(12);
+        self.assertion_paths_until(
+            index,
+            allowed,
+            query,
+            Instant::now() + Duration::from_millis(12),
+        )
+    }
+
+    fn assertion_paths_until(
+        &mut self,
+        index: &CodeIndex<'_>,
+        allowed: &HashSet<String>,
+        query: &str,
+        until: Instant,
+    ) -> Result<()> {
         let terms = supplement::words(query);
         let mut tests = index.db.prepare_cached(
             "SELECT s.id,s.name,s.first_line,s.last_line FROM code_symbol s
@@ -414,7 +428,12 @@ impl Client {
                 offline: false,
             };
             p.file(allowed, "lib.rs", None)?;
-            p.assertion_paths(&index, allowed, query)?;
+            p.assertion_paths_until(
+                &index,
+                allowed,
+                query,
+                Instant::now() + Duration::from_secs(5),
+            )?;
             Ok(p)
         };
         let p = trace(&allowed)?;
@@ -524,7 +543,16 @@ impl Client {
             offline: false,
         };
         p.file(&allowed, "lib.rs", None)?;
-        p.assertion_paths(&index, &allowed, "test sample.dat")?;
+        let query = "test sample.dat";
+        p.assertion_paths_until(&index, &allowed, query, Instant::now())?;
+        assert!(p.items.is_empty());
+        assert_eq!(p.files.len(), 1);
+        p.assertion_paths_until(
+            &index,
+            &allowed,
+            query,
+            Instant::now() + Duration::from_secs(5),
+        )?;
         let paths = p.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
         assert_eq!(paths, ["lib.rs", "service.rs"]);
         Ok(())
