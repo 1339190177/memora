@@ -177,16 +177,18 @@ impl Plan {
                     end += 1
                 }
                 let text = file.lines[start - 1..end].join("\n");
-                let handle = blake3::hash(&serde_json::to_vec(&(
+                let digest = blake3::hash(&serde_json::to_vec(&(
                     &self.project,
                     &self.head,
                     &file.path,
                     &file.hash,
                     start,
                     end,
-                ))?)
-                .to_hex()[..32]
-                    .to_owned();
+                ))?);
+                // cl100k_base packs three decimal digits per token. Keep all
+                // 128 bits and a distinct namespace from legacy hex handles.
+                let key = u128::from_be_bytes(digest.as_bytes()[..16].try_into().unwrap());
+                let handle = format!("r{key:039}");
                 ranges.push(Span {
                     start,
                     end,
