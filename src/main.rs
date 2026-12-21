@@ -1675,13 +1675,14 @@ fn main() -> Result<()> {
                         let report =
                             write_graph_artifact(output.as_deref(), |writer| match format {
                                 SnapshotFormat::Ndjson => {
-                                    let snapshot = match head {
+                                    match head {
                                         Some(head) => {
-                                            index.snapshot_revision_ndjson_profile(head, profile)?
+                                            index.write_revision_ndjson(head, profile, writer)?
                                         }
-                                        None => index.snapshot_ndjson_profile(profile)?,
-                                    };
-                                    writer.write_all(snapshot.as_bytes())?;
+                                        None => writer.write_all(
+                                            index.snapshot_ndjson_profile(profile)?.as_bytes(),
+                                        )?,
+                                    }
                                     Ok(None)
                                 }
                                 SnapshotFormat::CompactNdjson => {
