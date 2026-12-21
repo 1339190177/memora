@@ -7,6 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cross"))
+engines = tuple(sys.argv[1:]) or ("current162", "auggie")
 sys.argv.append("--holdout")
 import measure
 
@@ -25,7 +26,7 @@ for repo in measure.TREES:
         for ref, value in zip(t["refs"].split(), t["values"].split(), strict=True):
             path, n = ref.rsplit(":", 1)
             assert value in files[path][int(n)-1]
-        for engine in ("current162", "auggie"):
+        for engine in engines:
             for cap in measure.CAPS:
                 prompt, row = measure.prepare(engine, t, cap, files)
                 digest = hashlib.sha256((replay.VERSION + replay.SYSTEM + prompt).encode()).hexdigest()
@@ -45,4 +46,4 @@ for key, _, row in jobs:
     data = json.loads((out / (key + ".json")).read_text())
     assert data["digest"] == row["digest"]
     row["answers"].append(data["answer"])
-Path("strict.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+Path("strict.jsonl" if engines == ("current162", "auggie") else "-".join(engines) + "-strict.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))

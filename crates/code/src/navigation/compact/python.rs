@@ -1,0 +1,392 @@
+//! Pair a named Python test with calls from its indexed body. Unresolved
+//! receiver matches are ranking hints only, never stored as resolved edges.
+use super::{candidates::Seed, *};
+
+fn affinity(owner: &str, receiver: &str, qualified: &str) -> usize {
+    let Some((class, _)) = qualified.rsplit_once("::") else {
+        return 0;
+    };
+    let hint = owner.strip_prefix("Test").unwrap_or(owner);
+    let receiver = receiver.rsplit('.').next().unwrap_or_default();
+    if class == receiver || class == hint {
+        3
+    } else if class.len() >= 4 && hint.starts_with(class) {
+        2
+    } else if class.len() >= 4 && hint.ends_with(class) && receiver.eq_ignore_ascii_case(class) {
+        1
+    } else {
+        0
+    }
+}
+
+impl Plan {
+    pub(super) fn python_pairs(
+        &mut self,
+        index: &CodeIndex<'_>,
+        allowed: &HashSet<String>,
+        query: &str,
+    ) -> Result<()> {
+        if !self.files.iter().any(|f| f.path.ends_with(".py")) && !query.contains(".test_") {
+            return Ok(());
+        }
+        let lower = query.to_ascii_lowercase();
+        if lower.contains("default") || query.contains("默认") {
+            self.python_defaults(&lower);
+        }
+        for word in query
+            .split(|c: char| !c.is_ascii_alphanumeric() && !"_.".contains(c))
+            .map(|w| w.trim_matches('.'))
+            .filter(|w| w.contains(".test_"))
+            .take(2)
+        {
+            let Some((prefix, name)) = word.rsplit_once('.') else {
+                continue;
+            };
+            let owner = prefix.rsplit('.').next().unwrap_or_default();
+            let qualified = format!("{owner}::{name}");
+            let mut tests = index.db.prepare_cached(
+                "SELECT s.id,s.first_line,s.last_line,f.path,f.digest FROM code_symbol s
+                 JOIN code_file f ON f.id=s.file WHERE f.project=? AND s.qualified=?
+                 AND s.kind='function' AND s.is_test=1 AND f.path LIKE '%.py'
+                 ORDER BY f.path,s.first_line LIMIT 3",
+            )?;
+            let mut rows = tests.query(params![self.project, qualified])?;
+            while let Some(row) = rows.next()? {
+                let path: String = row.get(3)?;
+                let module = prefix.rsplit_once('.').map(|(m, _)| m.replace('.', "/"));
+                if module.is_some_and(|m| !Path::new(path.trim_end_matches(".py")).ends_with(&m)) {
+                    continue;
+                }
+                let Some(file) = self.file(allowed, &path, Some(&row.get::<_, String>(4)?))? else {
+                    continue;
+                };
+                let start = row.get::<_, i64>(1)? as usize;
+                let end = row.get::<_, i64>(2)? as usize;
+                if start == 0
+                    || start > end
+                    || end > self.files[file].lines.len()
+                    || end - start >= 96
+                {
+                    continue;
+                }
+                let seed = Seed {
+                    file,
+                    start,
+                    end,
+                    role: Role::Test,
+                    origin: Origin::Companion,
+                    symbol: qualified.clone(),
+                    score: 170.,
+                    confidence: 1.,
+                };
+                self.offer(&seed, start, end, seed.score);
+                self.python_calls(index, allowed, row.get(0)?, owner, &seed)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn python_calls(
+        &mut self,
+        index: &CodeIndex<'_>,
+        allowed: &HashSet<String>,
+        id: i64,
+        owner: &str,
+        test: &Seed,
+    ) -> Result<()> {
+        let mut calls = index.db.prepare_cached(
+            "SELECT name,receiver,line,target FROM code_call WHERE caller=?
+             ORDER BY target IS NULL,line,col,name LIMIT 24",
+        )?;
+        let mut targets = index.db.prepare_cached(
+            "SELECT s.qualified,s.first_line,s.last_line,f.path,f.digest FROM code_symbol s
+             JOIN code_file f ON f.id=s.file WHERE f.project=? AND s.name=? AND s.kind='function'
+             AND s.is_test=0 AND f.path LIKE '%.py' AND (?3 IS NULL OR s.id=?3)
+             ORDER BY f.path,s.first_line LIMIT 33",
+        )?;
+        let mut rows = calls.query([id])?;
+        let mut seen = HashSet::new();
+        let mut offered = 0;
+        while let Some(call) = rows.next()? {
+            let name: String = call.get(0)?;
+            let receiver: String = call.get(1)?;
+            let line = call.get::<_, i64>(2)? as usize;
+            let resolved: Option<i64> = call.get(3)?;
+            if !(test.start..=test.end).contains(&line)
+                || !seen.insert((name.clone(), receiver.clone(), resolved))
+            {
+                continue;
+            }
+            let mut candidates = targets.query(params![self.project, name, resolved])?;
+            let mut choices = vec![];
+            while let Some(r) = candidates.next()? {
+                let symbol: String = r.get(0)?;
+                let rank = affinity(owner, &receiver, &symbol);
+                choices.push((
+                    rank,
+                    symbol,
+                    r.get::<_, i64>(1)? as usize,
+                    r.get::<_, i64>(2)? as usize,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ));
+            }
+            choices.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
+            let Some((rank, symbol, start, end, path, hash)) = choices.first() else {
+                continue;
+            };
+            if choices.len() > 32
+                || choices.get(1).is_some_and(|c| c.0 == *rank)
+                || (resolved.is_none() && *rank == 0 && !test.symbol.contains(&name))
+            {
+                continue;
+            }
+            let Some(file) = self.file(allowed, path, Some(hash))? else {
+                continue;
+            };
+            if *start == 0 || start > end || *end > self.files[file].lines.len() {
+                continue;
+            }
+            let seed = Seed {
+                file,
+                start: *start,
+                end: *end,
+                symbol: symbol.clone(),
+                role: Role::Definition,
+                origin: if resolved.is_some() {
+                    Origin::Graph
+                } else {
+                    Origin::Companion
+                },
+                score: if resolved.is_some() { 170. } else { 145. },
+                confidence: if resolved.is_some() { 1. } else { 0.7 },
+            };
+            self.offer(&seed, *start, (*end).min(*start + 12), seed.score);
+            offered += 1;
+            if offered == 4 {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+// Inspect class attributes only in already verified production files. The
+// grammar keeps examples inside comments and docstrings out of the matches.
+fn defaults(source: &str) -> Vec<(String, usize, usize)> {
+    let mut parser = tree_sitter::Parser::new();
+    if parser
+        .set_language(&tree_sitter_python::LANGUAGE.into())
+        .is_err()
+    {
+        return vec![];
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return vec![];
+    };
+    let mut pairs = vec![];
+    let mut cursor = tree.walk();
+    for class in tree
+        .root_node()
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() == "class_definition")
+    {
+        let Some(body) = class.child_by_field_name("body") else {
+            continue;
+        };
+        let mut fields = HashMap::new();
+        let mut walk = body.walk();
+        for statement in body.named_children(&mut walk) {
+            if statement.kind() != "expression_statement" {
+                continue;
+            }
+            let Some(assign) = statement
+                .named_child(0)
+                .filter(|n| n.kind() == "assignment")
+            else {
+                continue;
+            };
+            let Some(left) = assign
+                .child_by_field_name("left")
+                .filter(|n| n.kind() == "identifier")
+            else {
+                continue;
+            };
+            if assign.child_by_field_name("right").is_some_and(|n| {
+                matches!(
+                    n.kind(),
+                    "string" | "integer" | "float" | "true" | "false" | "none"
+                ) && n.start_position().row == n.end_position().row
+            }) {
+                fields.insert(&source[left.byte_range()], left.start_position().row + 1);
+            }
+        }
+        if fields.is_empty() {
+            continue;
+        }
+        let mut stack = vec![body];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "class_definition" {
+                continue;
+            }
+            if n.kind() == "attribute"
+                && let Some(attr) = n.child_by_field_name("attribute")
+                && n.child_by_field_name("object")
+                    .is_some_and(|o| &source[o.byte_range()] == "self")
+                && !n
+                    .parent()
+                    .is_some_and(|p| p.child_by_field_name("left") == Some(n))
+                && let Some(&decl) = fields.get(&source[attr.byte_range()])
+            {
+                pairs.push((
+                    source[attr.byte_range()].to_owned(),
+                    decl,
+                    attr.start_position().row + 1,
+                ));
+            }
+            let mut children = n.walk();
+            stack.extend(n.named_children(&mut children));
+        }
+    }
+    pairs
+}
+
+impl Plan {
+    fn python_defaults(&mut self, query: &str) {
+        let mut assertions = Vec::new();
+        let mut scan = 512 * 1024usize;
+        for (file, f) in self.files.iter().enumerate().take(24) {
+            if !f.path.ends_with(".py") || !supplement::test_file(&f.path) {
+                continue;
+            }
+            let mut matched = None;
+            for (i, line) in f.lines.iter().enumerate() {
+                scan = scan.saturating_sub(line.len() + 1);
+                if scan == 0 {
+                    break;
+                }
+                let text = line.trim_start();
+                if let Some(name) = text.strip_prefix("def ") {
+                    matched = name
+                        .split('(')
+                        .next()
+                        .filter(|n| {
+                            n.starts_with("test_")
+                                && n.split('_')
+                                    .skip(1)
+                                    .any(|w| w.len() >= 4 && query.contains(w))
+                        })
+                        .map(|name| (name, i + 1));
+                } else if let Some((name, start)) = matched
+                    && text.starts_with("assert ")
+                    && text.len() <= 512
+                    && i + 1 - start < 96
+                {
+                    assertions.push((file, i + 1, name.to_owned(), start));
+                }
+            }
+        }
+        let mut remaining = 512 * 1024usize;
+        for file in 0..self.files.len().min(24) {
+            let f = &self.files[file];
+            if !f.path.ends_with(".py")
+                || supplement::test_file(&f.path)
+                || !f.lines.iter().any(|s| s.contains("self."))
+            {
+                continue;
+            }
+            let size = f.lines.iter().map(|l| l.len() + 1).sum::<usize>();
+            if size > remaining {
+                continue;
+            }
+            remaining -= size;
+            let mut pairs = defaults(&f.lines.join("\n"));
+            // Require a consumer connected to an existing result. A generic
+            // request for defaults should not introduce unrelated classes.
+            pairs.retain(|(_, _, n)| {
+                self.items
+                    .iter()
+                    .any(|e| e.file == file && (e.start..=e.end).contains(n))
+            });
+            pairs.sort_unstable_by_key(|(_, _, n)| *n);
+            for (name, decl, read) in pairs.into_iter().take(6) {
+                let matching = assertions
+                    .iter()
+                    .filter(|(f, n, _, _)| {
+                        let text = &self.files[*f].lines[*n - 1];
+                        text.split('.').skip(1).any(|s| {
+                            s.split(|c: char| !c.is_alphanumeric() && c != '_').next()
+                                == Some(name.as_str())
+                        })
+                    })
+                    .max_by_key(|(_, _, test, _)| test.contains(&name));
+                if matching.is_none()
+                    && !query
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .any(|word| word == name)
+                {
+                    continue;
+                }
+                if let Some(&(f, n, _, start)) = matching {
+                    let seed = Seed {
+                        file: f,
+                        start: n,
+                        end: n,
+                        symbol: name.clone(),
+                        role: Role::Test,
+                        origin: Origin::Companion,
+                        score: 140.,
+                        confidence: 1.,
+                    };
+                    self.offer(&seed, n.saturating_sub(4).max(start), n, seed.score);
+                }
+                for (n, role) in [(decl, Role::Write), (read, Role::Read)] {
+                    let seed = Seed {
+                        file,
+                        start: n,
+                        end: n,
+                        symbol: name.clone(),
+                        role,
+                        origin: Origin::Companion,
+                        score: 137.,
+                        confidence: 1.,
+                    };
+                    self.offer(&seed, n, n, seed.score);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_receivers_and_test_class_hints() {
+        assert!(
+            affinity("TestRecordParser", "self.parser", "RecordParser::parse")
+                > affinity("TestRecordParser", "self.parser", "Parser::parse")
+        );
+        assert_eq!(affinity("TestWriter", "self.writer", "Reader::write"), 0);
+        assert_eq!(affinity("TestWriter", "self.writer", "write"), 0);
+    }
+
+    #[test]
+    fn pair_only_class_defaults_and_real_reads() {
+        let src = r#"class Settings:
+    mode: str = "safe"
+    def emit(self):
+        """example self.mode"""
+        self.mode = "fast"
+        return encode(self.mode)
+    class Nested:
+        def ignore(self):
+            return self.mode
+class Other:
+    def ignore(self):
+        return self.mode
+"#;
+        assert_eq!(defaults(src), [("mode".into(), 2, 6)]);
+    }
+}
