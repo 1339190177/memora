@@ -2,7 +2,7 @@
 //! blob, never trust the staged object for a modified or filtered file.
 use crate::tree::ParsedFile;
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::{collections::HashMap, path::Path, sync::OnceLock};
 
 pub(crate) fn version() -> [u8; 32] {
@@ -159,6 +159,46 @@ impl Cache {
     pub fn lookup(&self, key: &Key) -> Option<i64> {
         self.0.get(key).copied()
     }
+
+    /// Rebind a changed file when its complete extraction, including source
+    /// spans and searchable text, is identical. The refresh transaction owns
+    /// both updates so the file digest and blob reference advance together.
+    pub fn rebind_equivalent(
+        db: &Connection,
+        project: &str,
+        path: &str,
+        blob: i64,
+        digest: &str,
+    ) -> Result<bool> {
+        let file: Option<i64> = db
+            .prepare_cached(
+                "SELECT f.id FROM code_file f
+                 JOIN code_blob_ref r ON r.file=f.id
+                 JOIN code_blob old ON old.id=r.blob
+                 JOIN code_blob new ON new.id=?3 AND new.repository=old.repository
+                   AND new.version=old.version AND new.grammar=old.grammar
+                 WHERE f.project=?1 AND f.path=?2 AND f.digest=old.digest
+                 AND CASE WHEN json_valid(CAST(old.payload AS TEXT))
+                          THEN json_remove(CAST(old.payload AS TEXT),'$.digest')
+                             = json_remove(CAST(new.payload AS TEXT),'$.digest')
+                          ELSE 0 END",
+            )?
+            .query_row(params![project, path, blob], |row| row.get(0))
+            .optional()?;
+        let Some(file) = file else {
+            return Ok(false);
+        };
+        db.execute(
+            "UPDATE code_file SET digest=? WHERE id=?",
+            params![digest, file],
+        )?;
+        db.execute(
+            "UPDATE code_blob_ref SET blob=? WHERE file=?",
+            params![blob, file],
+        )?;
+        Ok(true)
+    }
+
     pub fn load(db: &Connection, id: i64) -> Result<ParsedFile> {
         let (digest, payload): (String, Vec<u8>) = db.query_row(
             "SELECT digest,payload FROM code_blob WHERE id=?",

@@ -402,6 +402,7 @@ impl<'a> CodeIndex<'a> {
         }
         let incremental = !previous.is_empty();
         let mut changes = incremental.then(graph::Changes::default);
+        let mut replaced_source = false;
         let mut report = Report {
             skipped: tree.skipped,
             ..Report::default()
@@ -471,14 +472,25 @@ impl<'a> CodeIndex<'a> {
                         hashes.insert(path.to_owned(), parsed.digest.clone());
                     }
                     let replace = remaining.remove(path);
-                    if let Some(delta) = &mut changes
-                        && (!replace || !delta.replacing(&tx, self.project, path, &parsed)?)
+                    if !(replace
+                        && blob::Cache::rebind_equivalent(
+                            &tx,
+                            self.project,
+                            path,
+                            blob,
+                            &parsed.digest,
+                        )?)
                     {
-                        changes = None;
+                        if let Some(delta) = &mut changes
+                            && (!replace || !delta.replacing(&tx, self.project, path, &parsed)?)
+                        {
+                            changes = None;
+                        }
+                        let mut write = IndexTimer::start();
+                        report.reused_vectors += self.replace_file(path, parsed, replace, blob)?;
+                        write.lap("file.insert", 1);
+                        replaced_source = true;
                     }
-                    let mut write = IndexTimer::start();
-                    report.reused_vectors += self.replace_file(path, parsed, replace, blob)?;
-                    write.lap("file.insert", 1);
                     if incremental {
                         report.changed_paths.push(path.to_owned());
                     }
@@ -532,6 +544,8 @@ impl<'a> CodeIndex<'a> {
             tx.execute("DELETE FROM code_blob WHERE NOT EXISTS (SELECT 1 FROM code_blob_ref WHERE blob=code_blob.id)",[])?;
             // Collect only after the new blobs have linked unchanged segments.
             tx.execute("DELETE FROM code_trigram WHERE NOT EXISTS (SELECT 1 FROM code_trigram_ref WHERE segment=code_trigram.id)",[])?;
+        }
+        if changed && (!local || replaced_source) {
             let mut paths = resolve::PathDeps::default();
             for (manifest, src) in &manifests {
                 paths.collect(manifest, src);
