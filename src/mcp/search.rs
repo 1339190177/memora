@@ -221,10 +221,13 @@ impl Index {
 
     pub fn search(&self, query: &str) -> Matches<'_> {
         let clean = without_assignments(&query.to_ascii_lowercase(), &self.numeric);
-        self.lookup(destination(&clean))
+        self.lookup(&clean)
     }
 
-    fn lookup(&self, query: &str) -> Matches<'_> {
+    fn lookup(&self, request: &str) -> Matches<'_> {
+        // Shorten only for recall. The judge needs the sanitized request,
+        // including exclusions and any preceding steps that establish scope.
+        let query = destination(request);
         let single = !query.contains(char::is_whitespace);
         if single && let Some(name) = self.names.iter().find(|n| n.eq_ignore_ascii_case(query)) {
             return Matches {
@@ -275,7 +278,7 @@ impl Index {
             if pool.is_empty() {
                 pool
             } else {
-                tokio::task::block_in_place(|| reranker.rank(query, &pool)).unwrap_or_else(|_| {
+                tokio::task::block_in_place(|| reranker.rank(request, &pool)).unwrap_or_else(|_| {
                     eprintln!("Tool reranker unavailable or invalid, using retrieval scores");
                     self.sparse.search(query, dense.as_deref())
                 })

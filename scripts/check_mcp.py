@@ -464,7 +464,8 @@ def run(binary, root, server=None):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             request = json.loads(body["messages"][1]["content"])
             assert set(request) == {"request", "candidates"}
-            assert request["request"] == "memory"
+            expected = ["memory", "memory do not include private items", "memory，不要包含私人条目", "memory"]
+            assert request["request"] == expected[len(requests)]
             pool = request["candidates"]
             assert 2 <= len(pool) <= 10
             assert [c["id"] for c in pool] == list(range(1, len(pool) + 1))
@@ -481,8 +482,8 @@ def run(binary, root, server=None):
         assert find("memory.list") == ["memory.list"]
         assert find("memory.") and not requests
         assert find("memory secret=private") == requests[0][:2][::-1]
-        assert not find("memory")
-        assert find("memory") == requests[0][:3]
+        assert not find("memory do not include private items secret=private")
+        assert find("memory，不要包含私人条目") == requests[0][:3]
         assert find("memory") == requests[0][:3]
         assert len(requests) == 4
     with HTTPServer(("127.0.0.1", 0), Judge) as api:
