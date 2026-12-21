@@ -55,9 +55,11 @@ jobs:
           cargo +stable test --locked --features p2p
           cargo +stable test -p memora-handoff --locked --features p2p
       - run: cargo +stable test --workspace --locked --no-default-features
+      - run: cargo +stable build --locked
+      - name: Report MCP tool retrieval quality
+        run: python3 -B eval/toolsearch/quality.py target/debug/memora
       - name: Exercise synthetic projects on loopback
         run: |
-          cargo +stable build --locked
           python3 scripts/check_consolidation.py
           python3 scripts/check_code_modules.py
           python3 scripts/check_acp.py

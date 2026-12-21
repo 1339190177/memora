@@ -1,201 +1,105 @@
-//! Typed links between read results and required inputs. Equal field names
-//! alone are insufficient: a memory id cannot identify a checkpoint.
+//! Link reads only when their schemas or returned values establish a match.
 use rmcp::model::Tool;
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub(super) fn is_read(tool: &Tool) -> bool {
+    tool.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true)
+}
 
 pub(super) struct ReadPath {
-    pub provider: &'static str,
-    pub consumers: &'static [&'static str],
-    pub input: &'static str,
-    pub output: &'static str,
-}
-
-// The first consumer is the preferred next step after a nonempty result.
-pub(super) const PATHS: &[ReadPath] = &[
-    ReadPath {
-        provider: "memory.list",
-        consumers: &["memory.explain"],
-        input: "id",
-        output: "id",
-    },
-    ReadPath {
-        provider: "checkpoint.list",
-        consumers: &["checkpoint.show"],
-        input: "id",
-        output: "id",
-    },
-    ReadPath {
-        provider: "knowledge.query",
-        consumers: &["knowledge.inspect", "knowledge.expand"],
-        input: "id",
-        output: "id",
-    },
-    ReadPath {
-        provider: "session_handoff.list",
-        consumers: &["session_handoff.get"],
-        input: "id",
-        output: "id",
-    },
-    ReadPath {
-        provider: "handoff.list",
-        consumers: &["handoff.get", "handoff.context"],
-        input: "handoff_id",
-        output: "id",
-    },
-    ReadPath {
-        provider: "code.context",
-        consumers: &["code.read"],
-        input: "handle",
-        output: "handle",
-    },
-];
-
-pub(super) fn from_provider(name: &str) -> Option<&'static ReadPath> {
-    PATHS.iter().find(|path| path.provider == name)
-}
-
-// rmcp handlers return JSON text, so project only the stable key fields
-// of their output rows. The input side comes from the routed JSON Schema.
-// Namespaces partition otherwise indistinguishable string identifiers.
-pub(super) fn required_by(tool: &Tool) -> Option<&'static ReadPath> {
-    if !super::search::rankable_read(&tool.name) {
-        return None;
-    }
-    let (scope, _) = tool.name.split_once('.')?;
-    let [input] = tool.input_schema.get("required")?.as_array()?.as_slice() else {
-        return None;
-    };
-    let key = input.as_str()?;
-    let ty = tool.input_schema.get("properties")?.get(key)?.get("type")?;
-    PATHS.iter().find(|path| {
-        path.provider
-            .split_once('.')
-            .is_some_and(|(ns, _)| ns == scope)
-            && path.input == key
-            && *ty == path.input_type()
-            && tool.name != path.provider
-    })
+    pub provider: String,
+    pub input: String,
 }
 
 impl ReadPath {
-    fn input_type(&self) -> &'static str {
-        // Session handoffs also accept portable string identifiers.
-        if self.provider == "memory.list" {
-            "integer"
-        } else {
-            "string"
-        }
-    }
-
     pub fn available(&self, query: &str) -> bool {
-        let prefixes: &[&str] = match self.provider {
-            "checkpoint.list" => &["wc_"],
-            "handoff.list" => &["ho_", "wh_", "w-"],
-            "knowledge.query" => &["kn_", "dom-"],
-            _ => &[],
-        };
-        let tokens =
-            query.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '='));
-        for token in tokens {
-            if let Some((key, value)) = token.split_once('=') {
-                if key == self.input && !value.is_empty() {
-                    return true;
-                }
-                continue;
-            }
-            if self.input != "handle"
-                && (prefixes
-                    .iter()
-                    .any(|prefix| token.strip_prefix(prefix).is_some_and(|s| !s.is_empty()))
-                    || (self.provider == "session_handoff.list"
-                        && !token.is_empty()
-                        && token.bytes().all(|b| b.is_ascii_digit())))
-            {
-                return true;
-            }
-        }
-        if self.input == "handle" {
-            return query.contains("已有")
-                || query.contains("上次")
-                || ["previous", "existing", "already", "given"]
-                    .iter()
-                    .any(|w| query.contains(w));
-        }
-        self.provider == "session_handoff.list"
-            && [
-                "by id",
-                "by key",
-                "with key",
-                "idempotency",
-                "按编号",
-                "用编号",
-                "按密钥",
-                "幂等键",
-            ]
-            .iter()
-            .any(|term| query.contains(term))
+        query.split_whitespace().any(|token| {
+            token
+                .split_once('=')
+                .is_some_and(|(key, value)| key == self.input && !value.is_empty())
+        })
     }
 }
 
-// The router supplies purpose and schemas, examples.rs supplies scenarios.
-// Scope these field hints and competing intents to individual detail reads.
-pub(super) struct Detail {
-    pub fields: &'static str,
-    pub excluded: &'static [&'static str],
+fn input(tool: &Tool) -> Option<(&str, &str)> {
+    let [key] = tool.input_schema.get("required")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let key = key.as_str()?;
+    let ty = tool
+        .input_schema
+        .get("properties")?
+        .get(key)?
+        .get("type")?
+        .as_str()?;
+    matches!(ty, "integer" | "string").then_some((key, ty))
 }
 
-pub(super) fn detail(name: &str) -> Option<Detail> {
-    Some(match name {
-        "checkpoint.show" => Detail {
-            fields: "file path change changes changed modified touch validation slice session 文件 路径 改动 变更 变动 验证 会话",
-            excluded: &[
-                "commit",
-                "pr",
-                "symbol",
-                "提交",
-                "符号",
-                "拉取请求",
-                "合并请求",
-            ],
-        },
-        "knowledge.inspect" => Detail {
-            fields: "provenance origin author source derived 来源 出处 溯源 审核历史",
-            excluded: &[
-                "expand",
-                "展开",
-                "扩展",
-                "recall",
-                "召回",
-                "context",
-                "上下文",
-                "pending",
-                "待审",
-            ],
-        },
-        "handoff.get" => Detail {
-            fields: "status version stage criteria progress participants 状态 进度 版本 阶段 验收",
-            excluded: &["context", "上下文", "cursor", "游标"],
-        },
-        "session_handoff.get" => Detail {
-            fields: "runtime source file changes pending summary 来源 运行环境 文件 变更 待办 摘要",
-            excluded: &[],
-        },
-        _ => return None,
-    })
+fn compatible(source: &Tool, target: &Tool) -> bool {
+    source.name != target.name
+        && is_read(source)
+        && is_read(target)
+        && source.name.rsplit_once('.').is_some_and(|(scope, _)| {
+            target
+                .name
+                .rsplit_once('.')
+                .is_some_and(|(other, _)| scope == other)
+        })
 }
 
-pub(super) fn matches_fields(
-    name: &str,
-    step: &str,
-    terms: &std::collections::BTreeSet<&str>,
-) -> bool {
-    detail(name).is_some_and(|info| {
-        !info.excluded.iter().any(|w| terms.contains(w))
-            && info.fields.split_whitespace().any(|w| {
-                if w.is_ascii() {
-                    terms.contains(w)
-                } else {
-                    step.contains(w)
-                }
-            })
-    })
+// Require one unambiguous, independently callable provider. Text-only tools
+// have no declared result fields and cannot create a link before execution.
+pub(super) fn paths(tools: &[Tool]) -> HashMap<String, ReadPath> {
+    let mut paths = HashMap::new();
+    for target in tools {
+        let Some((key, ty)) = input(target) else {
+            continue;
+        };
+        let mut sources = tools.iter().filter(|source| {
+            compatible(source, target)
+                && source
+                    .input_schema
+                    .get("required")
+                    .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+                && source
+                    .output_schema
+                    .as_ref()
+                    .and_then(|out| out.get("properties"))
+                    .and_then(|props| props.get(key))
+                    .is_some_and(|field| field["type"] == ty)
+        });
+        if let Some(source) = sources.next()
+            && sources.next().is_none()
+        {
+            paths.insert(
+                target.name.to_string(),
+                ReadPath {
+                    provider: source.name.to_string(),
+                    input: key.to_owned(),
+                },
+            );
+        }
+    }
+    paths
+}
+
+// Only inspect result fields for a same-namespace read with one required input.
+// Never forward the value, or interpret result text as a tool name.
+pub(super) fn follows(source: &Tool, target: &Tool, result: &Value) -> bool {
+    if !compatible(source, target) {
+        return false;
+    }
+    let Some((key, ty)) = input(target) else {
+        return false;
+    };
+    let usable = |row: &Value| match ty {
+        "integer" => row[key].is_i64(),
+        "string" => row[key].as_str().is_some_and(|s| !s.is_empty()),
+        _ => false,
+    };
+    usable(result)
+        || result
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(usable))
 }
