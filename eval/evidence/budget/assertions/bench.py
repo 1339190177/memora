@@ -31,7 +31,7 @@ assert not subprocess.check_output(
 cases = [
     c
     for c in csv.DictReader(
-        open(here / "globset.tsv" if extra else here.parent / "cases.tsv"),
+        open(here / "globset.tsv" if extra else here.parent / "cases.tsv", encoding="utf-8"),
         delimiter="\t",
     )
     if c["kind"] != "N"
@@ -39,11 +39,11 @@ cases = [
 enc = tiktoken.get_encoding("cl100k_base")
 print(hashlib.sha256(binary.read_bytes()).hexdigest(), flush=True)
 sources = {
-    str(p.relative_to(repo)): p.read_text().splitlines()
+    str(p.relative_to(repo)): p.read_text(encoding="utf-8").splitlines()
     for p in repo.rglob("*")
     if p.is_file() and ".git" not in p.parts
 }
-with tempfile.TemporaryDirectory() as tmp, open(out / "scores.tsv", "w") as f:
+with tempfile.TemporaryDirectory() as tmp, open(out / "scores.tsv", "w", encoding="utf-8") as f:
     cmd = [
         binary,
         "--project",

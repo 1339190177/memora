@@ -85,10 +85,20 @@ impl Plan {
         }
         // Broad properties can match dozens of unrelated files. Give the
         // original high-ranked files priority over such secondary matches.
+        // Keep production evidence competitive: the previous cut pushed paired
+        // implementation lines below the rank floor after whole test bodies
+        // were boosted, even when the page still had unused budget.
         for e in &mut self.items[first..] {
-            e.score = e.score.min(155.) - if e.file < 4 { 45. } else { 85. };
+            if supplement::test_file(&self.files[e.file].path) {
+                e.score = e.score.min(155.) - if e.file < 4 { 45. } else { 85. };
+            }
         }
         suites.sort_unstable();
+        let paired = suites
+            .iter()
+            .take(2)
+            .map(|(_, file, _, _)| *file)
+            .collect::<HashSet<_>>();
         for (_, file, start, stop) in suites.into_iter().take(2) {
             let seed = Seed {
                 file,
@@ -120,5 +130,224 @@ impl Plan {
                 }
             }
         }
+        self.keep_production(&lower, first, &paired);
+    }
+
+    fn keep_production(&mut self, query: &str, first: usize, suites: &HashSet<usize>) {
+        let terms = supplement::words(query);
+        let suite_paths = suites
+            .iter()
+            .map(|&file| self.files[file].path.clone())
+            .collect::<Vec<_>>();
+        for (i, e) in self.items.iter_mut().enumerate() {
+            let path = &self.files[e.file].path;
+            if supplement::test_file(path) {
+                continue;
+            }
+            let lines = &self.files[e.file].lines;
+            let matched = (e.start..=e.end.min(lines.len())).any(|n| {
+                lines.get(n - 1).is_some_and(|line| {
+                    line.split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .any(|word| word.len() >= 4 && terms.contains(&word.to_ascii_lowercase()))
+                })
+            });
+            let paired = suite_paths.iter().any(|test| related_source(test, path));
+            if matched || paired || e.score >= 90. && e.origin != Origin::Companion {
+                e.score = e.score.max(if i < first { 136. } else { 128. });
+            }
+        }
+    }
+}
+
+fn related_source(test: &str, production: &str) -> bool {
+    let stem = |path: &str| {
+        path.rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches(".ts")
+            .trim_end_matches(".js")
+            .trim_end_matches(".py")
+            .trim_end_matches(".go")
+            .trim_start_matches("test_")
+            .trim_end_matches("_test")
+            .trim_end_matches(".test")
+            .trim_end_matches(".spec")
+            .to_ascii_lowercase()
+    };
+    let test = stem(test);
+    let production = stem(production);
+    test.len() >= 4 && (production.contains(&test) || test.contains(&production))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, lines: &[&str]) -> File {
+        File {
+            path: path.into(),
+            hash: "test".into(),
+            lines: lines.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    fn item(file: usize, start: usize, end: usize, score: f32, role: Role) -> Evidence {
+        Evidence {
+            file,
+            start,
+            end,
+            symbol: String::new(),
+            role,
+            origin: Origin::Search,
+            confidence: 1.,
+            score,
+            cost: 8,
+        }
+    }
+
+    fn plan(files: Vec<File>, items: Vec<Evidence>) -> Plan {
+        Plan {
+            head: None,
+            id: "suites".into(),
+            project: "/tmp".into(),
+            files,
+            items,
+            limit: 8,
+            semantic: false,
+            offline: false,
+        }
+    }
+
+    fn visible_lines(plan: &Plan) -> HashSet<(String, usize)> {
+        plan.order()
+            .into_iter()
+            .map(|(file, line)| (plan.files[file].path.clone(), line))
+            .collect()
+    }
+
+    #[test]
+    fn focus_tests_keeps_matched_suite_bodies() {
+        let mut plan = plan(
+            vec![
+                file(
+                    "tests/test_basic.py",
+                    &[
+                        "def test_static_url_path():",
+                        "    app.static_url_path = '/foo/'",
+                        "    assert rv.status_code == 200",
+                        "    assert rv.headers['Location'].endswith('/foo/index.html')",
+                    ],
+                ),
+                file(
+                    "src/flask/sansio/scaffold.py",
+                    &[
+                        "def _static_url_path(self, value):",
+                        "    self._static_url_path = value.rstrip('/')",
+                    ],
+                ),
+            ],
+            vec![item(1, 2, 2, 100., Role::Definition)],
+        );
+        plan.focus_tests(
+            "With static_url_path set to /foo/ including the final slash, what status and generated URL does the test assert for index.html",
+        );
+        let lines = visible_lines(&plan);
+        assert!(
+            lines.contains(&("tests/test_basic.py".into(), 3)),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&("src/flask/sansio/scaffold.py".into(), 2)),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn focus_tests_keeps_paired_production_after_suite_boost() {
+        let files = vec![
+            file(
+                "test/browser.ts",
+                &[
+                    "test('unrelated browser', async () => {",
+                    "  t.true(true);",
+                    "});",
+                ],
+            ),
+            file(
+                "test/fetch.ts",
+                &[
+                    "test('unrelated fetch', async () => {",
+                    "  t.true(true);",
+                    "});",
+                ],
+            ),
+            file(
+                "test/headers.ts",
+                &[
+                    "test('unrelated headers', async () => {",
+                    "  t.true(true);",
+                    "});",
+                ],
+            ),
+            file(
+                "test/hooks.ts",
+                &[
+                    "test('unrelated hooks', async () => {",
+                    "  t.true(true);",
+                    "});",
+                ],
+            ),
+            file(
+                "test/prefix-url.ts",
+                &[
+                    "test('prefixUrl accepts unicorn without trailing slash', async () => {",
+                    "  t.is(await ky('unicorn', {prefixUrl: 'https://example.com/api'}).text(), 'rainbow');",
+                    "  t.throws(() => ky('/unicorn', {prefixUrl: 'https://example.com/api'}));",
+                    "});",
+                ],
+            ),
+            file(
+                "source/types/options.ts",
+                &["export type Options = {", "  prefixUrl?: string;", "};"],
+            ),
+            file(
+                "source/core/Ky.ts",
+                &[
+                    "if (typeof options.prefixUrl === 'string') {",
+                    "  if (options.prefixUrl.endsWith('/')) {",
+                    "    options.prefixUrl = options.prefixUrl.slice(0, -1);",
+                    "  }",
+                    "  this._input = `${options.prefixUrl}/${input}`;",
+                    "}",
+                ],
+            ),
+        ];
+        // Production implementation starts after several test files so the old
+        // file-index cut would push Ky.ts below the rank floor.
+        let mut plan = plan(
+            files,
+            vec![
+                item(4, 2, 2, 110., Role::Test),
+                item(5, 2, 2, 108., Role::Write),
+                item(6, 2, 5, 104., Role::Definition),
+            ],
+        );
+        plan.focus_tests(
+            "For input unicorn with a string prefixUrl ending in /api without a final slash, what text is asserted, which assertion method checks a leading slash in the input, which method tests for a final slash on the prefix in production, and which field receives the concatenation?",
+        );
+        let lines = visible_lines(&plan);
+        assert!(
+            lines.contains(&("test/prefix-url.ts".into(), 2)),
+            "suite body missing: {lines:?}"
+        );
+        assert!(
+            lines.contains(&("source/core/Ky.ts".into(), 2))
+                && lines.contains(&("source/core/Ky.ts".into(), 5)),
+            "paired production displaced: {lines:?}"
+        );
+        assert!(
+            plan.order().len() < 4096,
+            "ranking dropped remaining budget evidence"
+        );
     }
 }

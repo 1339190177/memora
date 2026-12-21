@@ -19,7 +19,7 @@ def report(cases, digest, results, engines, repeats, size):
     assert len(gold) == size
     scores = {}
     caps = (4096, 8192)
-    for line in (HERE / results).read_text().splitlines():
+    for line in (HERE / results).read_text(encoding="utf-8").splitlines():
         r = json.loads(line)
         engine, cap, key = r["engine"], r["cap"], r["key"]
         assert 0 < r["tokens"] <= cap and len(bytes.fromhex(r["digest"])) == 32

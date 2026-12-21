@@ -31,7 +31,7 @@ if "--multilang" in sys.argv or "--holdout" in sys.argv:
         CASES = CASES.with_name("holdout.tsv")
         DIGEST = "f6dd82e0a3f7baaafa5795e282aed4d658953f66e1b4a8a5773c16bfb0518c78"
 assert hashlib.sha256(CASES.read_bytes()).hexdigest() == DIGEST
-with CASES.open() as f:
+with CASES.open(encoding="utf-8") as f:
     tasks = {t["id"] + lang: dict(t, key=t["id"] + lang, question=t[lang])
              for t in csv.DictReader(f, delimiter="\t") for lang in ("en", "zh")}
 
@@ -65,7 +65,7 @@ def evaluate(name, answer):
     for repo in TREES:
         root = Path("sources", repo)
         check(repo, root)
-        files = {str(p.relative_to(root)): p.read_text(errors="replace").splitlines()
+        files = {str(p.relative_to(root)): p.read_text(encoding="utf-8", errors="replace").splitlines()
                  for p in root.rglob("*") if p.is_file() and ".git" not in p.parts}
         for t in tasks.values():
             if t["repo"] != repo:
@@ -86,10 +86,10 @@ def evaluate(name, answer):
         with ThreadPoolExecutor(5) as pool:
             list(pool.map(lambda job: replay.run(job, out), jobs))
         for key, record in records.items():
-            data = json.loads((out / (key + ".json")).read_text())
+            data = json.loads((out / (key + ".json")).read_text(encoding="utf-8"))
             record.update(answer=data["answer"], digest=data["digest"])
         Path(name + ("-holdout.jsonl" if "--holdout" in sys.argv else ".jsonl")).write_text("".join(
-            json.dumps(r, separators=(",", ":")) + "\n" for r in records.values()))
+            json.dumps(r, separators=(",", ":")) + "\n" for r in records.values()), encoding="utf-8")
 
 
 if __name__ == "__main__" and sys.argv[1] in ("answer", "inspect"):

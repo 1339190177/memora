@@ -60,6 +60,7 @@ impl Assertions {
         let mut bytes = src.as_bytes().to_vec();
         for site in &self.sites {
             bytes[site.bang] = b' ';
+            normalize_delimiters(&mut bytes, site.bang, site.range.end);
         }
         let Some(tree) = parser.parse(bytes, None) else {
             return;
@@ -104,7 +105,15 @@ impl Assertions {
                     }
                     "call_expression" => {
                         if let Some(site) = called(node, src, semantic, &symbol.qualified) {
-                            symbol.calls.insert(site);
+                            match super::call_relation(node) {
+                                "ASYNC_CALLS" if symbol.async_calls.len() < 1024 => {
+                                    symbol.async_calls.insert(site);
+                                }
+                                _ if symbol.calls.len() < 1024 => {
+                                    symbol.calls.insert(site);
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     _ => {}
@@ -119,19 +128,53 @@ impl Assertions {
     }
 }
 
+fn normalize_delimiters(bytes: &mut [u8], bang: usize, end: usize) {
+    let mut open = bang + 1;
+    while open < end && bytes[open].is_ascii_whitespace() {
+        open += 1;
+    }
+    if open >= end || end == 0 || end > bytes.len() {
+        return;
+    }
+    let close = end - 1;
+    match (bytes[open], bytes[close]) {
+        (b'[', b']') => {
+            bytes[open] = b'(';
+            bytes[close] = b')';
+        }
+        (b'{', b'}') => {
+            bytes[open] = b'(';
+            bytes[close] = b')';
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    fn sites(src: &str) -> Vec<crate::graph::Site> {
+    fn extracted(src: &str) -> super::super::Extracted {
         super::super::extract_path_with(
             std::path::Path::new("test.rs"),
             src,
             super::super::ExtractMode::Index,
         )
         .unwrap()
-        .symbols
-        .into_iter()
-        .flat_map(|s| s.calls)
-        .collect()
+    }
+
+    fn sites(src: &str) -> Vec<crate::graph::Site> {
+        extracted(src)
+            .symbols
+            .into_iter()
+            .flat_map(|s| s.calls)
+            .collect()
+    }
+
+    fn async_sites(src: &str) -> Vec<crate::graph::Site> {
+        extracted(src)
+            .symbols
+            .into_iter()
+            .flat_map(|s| s.async_calls)
+            .collect()
     }
 
     #[test]
@@ -166,5 +209,39 @@ mod tests {
         assert!(calls.iter().any(|s| s.name == "left"));
         assert!(calls.iter().any(|s| s.name == "right"));
         assert!(!calls.iter().any(|s| s.name == "fake"));
+    }
+
+    #[test]
+    fn bracket_and_brace_delimiters_keep_operand_calls() {
+        for src in [
+            "fn demo(){ assert![check()]; }",
+            "fn demo(){ assert!{check()}; }",
+            "fn demo(){ debug_assert_eq![left(), right()]; }",
+            "fn demo(){ std::assert!{check()}; }",
+        ] {
+            let calls = sites(src);
+            assert!(
+                calls.iter().any(|s| s.name == "check" || s.name == "left"),
+                "{src}: {calls:?}"
+            );
+        }
+        let eq = sites("fn demo(){ debug_assert_eq![left(), right()]; }");
+        assert!(eq.iter().any(|s| s.name == "left"));
+        assert!(eq.iter().any(|s| s.name == "right"));
+    }
+
+    #[test]
+    fn awaited_assertion_operands_are_async_calls() {
+        let src = "async fn probe() { assert!(check().await); }";
+        let calls = sites(src);
+        let awaited = async_sites(src);
+        assert!(
+            !calls.iter().any(|s| s.name == "check"),
+            "awaited operand stayed on CALLS: {calls:?}"
+        );
+        assert!(
+            awaited.iter().any(|s| s.name == "check"),
+            "missing ASYNC_CALLS edge: {awaited:?}"
+        );
     }
 }

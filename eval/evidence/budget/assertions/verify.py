@@ -13,8 +13,27 @@ from audit import score
 
 
 def read(path):
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         return list(csv.DictReader(f, delimiter="\t"))
+
+
+def cited_facts(answer):
+    facts = answer.get("facts", []) if isinstance(answer, dict) else []
+    if not isinstance(facts, list) or not all(
+        isinstance(f, list) and len(f) == 2 and isinstance(f[0], str) for f in facts
+    ):
+        facts = []
+    return facts
+
+
+def check_answers():
+    coords = {"src/lib.rs:1"}
+    assert cited_facts([]) == []
+    assert cited_facts({"facts": [[]]}) == []
+    assert cited_facts({"facts": []}) == []
+    assert {f[0] for f in cited_facts({"facts": []})} & coords == set()
+    good = {"facts": [["src/lib.rs:1", "ok"]]}
+    assert {f[0] for f in cited_facts(good)} & coords == {"src/lib.rs:1"}
 
 
 def latency(rows):
@@ -79,12 +98,12 @@ def agents(checked=False):
     data = []
     override = {}
     if checked:
-        for line in (HERE / "checked.jsonl").read_text().splitlines():
+        for line in (HERE / "checked.jsonl").read_text(encoding="utf-8").splitlines():
             result = json.loads(line)
             key = (result["engine"], result["key"], result["cap"])
             assert key not in override and key in jobs
             override[key] = result["answer"]
-    for line in (HERE / "runs.jsonl").read_text().splitlines():
+    for line in (HERE / "runs.jsonl").read_text(encoding="utf-8").splitlines():
         d = json.loads(line)
         key = (d["engine"], d["key"], d["cap"])
         jobs.remove(key)
@@ -99,7 +118,7 @@ def agents(checked=False):
             assert len(coords) == len(set(coords))
         s = score(t, coords, False, d["answer"])
         refs = t["refs"].split()
-        citations = {f[0] for f in d["answer"].get("facts", [])} & set(coords)
+        citations = {f[0] for f in cited_facts(d["answer"])} & set(coords)
         data.append(
             dict(
                 **d,
@@ -123,6 +142,7 @@ def agents(checked=False):
 
 
 if __name__ == "__main__":
+    check_answers()
     retrieval()
     agents()
     print("Follow-up instruction")

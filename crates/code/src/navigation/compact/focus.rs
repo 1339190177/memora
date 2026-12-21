@@ -290,7 +290,7 @@ impl Plan {
                 }
             }
             let comment = line.starts_with("//") || line.starts_with('#') || line.starts_with('*');
-            let role = if test || supplement::assertion(line) {
+            let role = if test || supplement::assertion_covers(&f.lines, i + 1) {
                 Role::Test
             } else if line.contains("fn ") || line.starts_with("def ") || line.contains("function ")
             {

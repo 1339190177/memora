@@ -17,7 +17,7 @@ rows = []
 for repo in measure.TREES:
     root = Path("sources", repo)
     measure.check(repo, root)
-    files = {str(p.relative_to(root)): p.read_text(errors="replace").splitlines()
+    files = {str(p.relative_to(root)): p.read_text(encoding="utf-8", errors="replace").splitlines()
              for p in root.rglob("*") if p.is_file() and ".git" not in p.parts}
     for t in measure.tasks.values():
         if t["repo"] != repo:
@@ -42,7 +42,7 @@ random.Random(162).shuffle(order)
 with ThreadPoolExecutor(5) as pool:
     list(pool.map(lambda j: replay.run(j[:2], out), order))
 for key, _, row in jobs:
-    data = json.loads((out / (key + ".json")).read_text())
+    data = json.loads((out / (key + ".json")).read_text(encoding="utf-8"))
     assert data["digest"] == row["digest"]
     row["answers"].append(data["answer"])
-Path("strict.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+Path("strict.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows), encoding="utf-8")

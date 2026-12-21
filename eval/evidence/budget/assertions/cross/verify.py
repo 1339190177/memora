@@ -14,12 +14,12 @@ from audit import score
 NAMES = ("before", "paired", "auggie")
 CAPS = (4096, 8192)
 assert hashlib.sha256((HERE / "cases.tsv").read_bytes()).hexdigest() == "4cba2f4438adbdc4a8b16dbb08e71b544b75c34e08be8734acd22b5152eabe58"
-with (HERE / "cases.tsv").open() as f:
+with (HERE / "cases.tsv").open(encoding="utf-8") as f:
     gold = {t["id"] + lang: t for t in csv.DictReader(f, delimiter="\t")
             for lang in ("en", "zh")}
 
 rows = {}
-for line in (HERE / "runs.jsonl").read_text().splitlines():
+for line in (HERE / "runs.jsonl").read_text(encoding="utf-8").splitlines():
     r = json.loads(line)
     engine, key, cap = r["engine"], r["key"], r["cap"]
     assert 0 < r["tokens"] <= cap and r["ms"] > 0
@@ -58,7 +58,7 @@ print("identical holdout prompts", sum(
     for k in gold if k.startswith("w") for c in CAPS))
 
 checks = {}
-with (HERE / "regression.tsv").open() as f:
+with (HERE / "regression.tsv").open(encoding="utf-8") as f:
     for r in csv.DictReader(f, delimiter="\t"):
         cap = int(r["cap"])
         assert 0 < int(r["tokens"]) <= cap

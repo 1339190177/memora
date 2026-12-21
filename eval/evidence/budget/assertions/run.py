@@ -86,7 +86,7 @@ def collect(name, binary, repo="ignore", cases=CASES):
 
 def prepare(name, t, cap, files=None):
     fixed = name == "auggie"
-    data = json.loads(capture.dest(name, t, 0 if fixed else cap).read_text())
+    data = json.loads(capture.dest(name, t, 0 if fixed else cap).read_text(encoding="utf-8"))
     if fixed:
         rows = list(replay.context.lines(data["text"].rpartition("\n")[0]))
     else:
@@ -101,7 +101,7 @@ def prepare(name, t, cap, files=None):
     if files is None:
         files = replay.corpus(t["repo"])
         for fixture in Path("sources/ignore/tests").glob("*.gitignore"):
-            files["tests/" + fixture.name] = fixture.read_text().splitlines()
+            files["tests/" + fixture.name] = fixture.read_text(encoding="utf-8").splitlines()
     spans = []
     for path, n, line in rows:
         assert (
@@ -149,10 +149,10 @@ def answer(checked=False, variant=None):
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda job: replay.run(job, root), jobs))
     for key, record in records.items():
-        response = json.loads((root / (key + ".json")).read_text())
+        response = json.loads((root / (key + ".json")).read_text(encoding="utf-8"))
         record.update(answer=response["answer"], digest=response["digest"])
     if checked:
-        for line in Path("runs.jsonl").read_text().splitlines():
+        for line in Path("runs.jsonl").read_text(encoding="utf-8").splitlines():
             original = json.loads(line)
             key = "{engine}-{key}-{cap}".format(**original)
             assert original["spans"] == records[key]["spans"]
@@ -165,7 +165,8 @@ def answer(checked=False, variant=None):
         else ("checked.jsonl" if checked else "runs.jsonl")
     )
     Path(output).write_text(
-        "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in records.values())
+        "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in records.values()),
+        encoding="utf-8",
     )
 
 

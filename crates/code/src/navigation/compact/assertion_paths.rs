@@ -54,11 +54,11 @@ impl Plan {
                 } else {
                     overlap(&name, &terms) * 3
                 };
-                for line in &f.lines[start - 1..end] {
+                for (offset, line) in f.lines[start - 1..end].iter().enumerate() {
                     if line.len() > 512 || line.trim_start().starts_with("//") {
                         continue;
                     }
-                    let check = supplement::assertion(line);
+                    let check = supplement::assertion_covers(&f.lines, start + offset);
                     if !invokes_named && line.contains('_') {
                         invokes_named = line.match_indices('(').any(|(at, _)| {
                             let word = line[..at]
@@ -83,10 +83,17 @@ impl Plan {
         }
         roots.sort_by_key(|r| std::cmp::Reverse(r.0));
         let mut edges=index.db.prepare_cached(
-            "SELECT c.line,c.receiver,c.confidence,s.id,s.name,s.first_line,s.last_line,f.path,f.digest
-             FROM code_call c JOIN code_symbol s ON s.id=c.target JOIN code_file f ON s.file=f.id
-             WHERE c.caller=? AND f.project=? AND c.confidence>=0.65 AND c.caller!=s.id
-             ORDER BY c.line,c.col LIMIT 48")?;
+            "SELECT line,receiver,confidence,id,name,first_line,last_line,path,digest FROM (
+                SELECT c.line AS line,c.col AS col,c.receiver AS receiver,c.confidence AS confidence,
+                       s.id AS id,s.name AS name,s.first_line AS first_line,s.last_line AS last_line,
+                       f.path AS path,f.digest AS digest
+                FROM code_call c JOIN code_symbol s ON s.id=c.target JOIN code_file f ON s.file=f.id
+                WHERE c.caller=?1 AND f.project=?2 AND c.confidence>=0.65 AND c.caller!=s.id
+                UNION ALL
+                SELECT r.line,0,r.receiver,r.confidence,s.id,s.name,s.first_line,s.last_line,f.path,f.digest
+                FROM code_rel r JOIN code_symbol s ON s.id=r.target JOIN code_file f ON s.file=f.id
+                WHERE r.src=?1 AND r.kind='ASYNC_CALLS' AND f.project=?2 AND r.confidence>=0.65 AND r.src!=s.id
+             ) ORDER BY line,col LIMIT 48")?;
         let mut queue = VecDeque::new();
         for (rank, (_, file, start, end, id)) in roots.into_iter().take(3).enumerate() {
             queue.push_back((id, file, start, end, rank, 0, false));
@@ -109,7 +116,7 @@ impl Plan {
                 }
                 let site = self.files[file].lines[line - 1].trim();
                 let name = r.get::<_, String>(4)?;
-                let is_assert = supplement::assertion(site);
+                let is_assert = supplement::assertion_covers(&self.files[file].lines, line);
                 let explicit = terms.contains(&name.to_ascii_lowercase()) && name.contains('_');
                 let named = explicit || overlap(&name, &terms) > 0;
                 let exact = literal(site, query);
@@ -441,5 +448,85 @@ impl Client {
         ));
         assert!(focus::compact_tests("which predicate for a.txt?"));
         assert!(focus::compact_tests("给出实际测试断言"));
+    }
+
+    #[test]
+    fn recognize_qualified_debug_and_delimited_assertions() {
+        for line in [
+            "assert!(client.check(\"sample.dat\"));",
+            "std::assert!(client.check(\"sample.dat\"));",
+            "core::assert_eq!(left(), right());",
+            "debug_assert!(ready());",
+            "debug_assert_eq![left(), right()];",
+            "assert!{check()};",
+        ] {
+            assert!(supplement::assertion(line), "{line}");
+        }
+        assert!(!supplement::assertion("client.check(\"sample.dat\");"));
+        let lines = ["assert!(", "    client.check(input)", ");"].map(str::to_owned);
+        assert!(supplement::assertion_covers(&lines, 1));
+        assert!(supplement::assertion_covers(&lines, 2));
+        assert!(!supplement::assertion_covers(&lines, 3));
+    }
+
+    #[test]
+    fn trace_multiline_and_qualified_assertion_operands() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        for (path, body) in [
+            (
+                "lib.rs",
+                "mod service;
+use crate::service::Client;
+#[test]
+fn smoke() {
+    let client = Client {};
+    let input = \"sample.dat\";
+    std::assert!(
+        client.check(input)
+    );
+}",
+            ),
+            (
+                "service.rs",
+                "pub struct Client {}
+impl Client {
+    pub fn check(&self, path: &str) -> bool {
+        path.ends_with(\".dat\")
+    }
+}",
+            ),
+        ] {
+            fs::write(root.join(path), body)?;
+        }
+        for args in [["init", "-q"], ["add", "."]] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let project = root.to_str().unwrap();
+        let index = CodeIndex::new(&db, project);
+        index.refresh()?;
+        let allowed = visible(project)?;
+        let mut p = Plan {
+            head: None,
+            id: "test".into(),
+            project: project.into(),
+            files: vec![],
+            items: vec![],
+            limit: 4,
+            semantic: false,
+            offline: false,
+        };
+        p.file(&allowed, "lib.rs", None)?;
+        p.assertion_paths(&index, &allowed, "test sample.dat")?;
+        let paths = p.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths, ["lib.rs", "service.rs"]);
+        Ok(())
     }
 }

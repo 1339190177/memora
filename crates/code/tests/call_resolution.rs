@@ -484,3 +484,53 @@ struct Other; impl Other { fn check(&self) -> bool { false } }
     assert!(edges(&db, "check")?.is_empty());
     Ok(())
 }
+
+#[test]
+fn rust_assertion_delimiters_and_awaited_operands_keep_relations() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "src/lib.rs",
+        r#"
+struct Client;
+impl Client {
+    fn check(&self) -> bool { true }
+    async fn ping(&self) -> bool { true }
+}
+#[test]
+fn brackets() {
+    let client = Client {};
+    assert![client.check()];
+    assert!{client.check()};
+}
+async fn probe(client: &Client) {
+    assert!(client.ping().await);
+}
+"#,
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let check = edges(&db, "check")?;
+    assert_eq!(
+        check
+            .iter()
+            .filter(|(_, target, _)| target.as_deref() == Some("Client::check"))
+            .count(),
+        2,
+        "{check:?}"
+    );
+    let ping_calls = edges(&db, "ping")?;
+    assert!(
+        ping_calls.is_empty(),
+        "awaited assertion operand stored as CALLS: {ping_calls:?}"
+    );
+    let async_ping: i64 = db.query_row(
+        "SELECT count(*) FROM code_rel r
+         JOIN code_symbol s ON s.id=r.src
+         JOIN code_symbol t ON t.id=r.target
+         WHERE r.kind='ASYNC_CALLS' AND r.name='ping' AND t.qualified='Client::ping'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(async_ping, 1);
+    Ok(())
+}

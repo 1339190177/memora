@@ -220,7 +220,10 @@ fn defer_repeats(
     let mut groups = HashMap::<_, Vec<_>>::new();
     for (rank, &(file, n)) in order.iter().enumerate() {
         let line = files[file].lines[n - 1].trim();
-        if line.len() > 512 || !supplement::assertion(line) || matches_input(line, query) {
+        if line.len() > 512
+            || !supplement::assertion_covers(&files[file].lines, n)
+            || matches_input(line, query)
+        {
             continue;
         }
         let next = [n - 1, n + 1]

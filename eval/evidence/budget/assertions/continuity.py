@@ -51,7 +51,7 @@ def report():
     variants = ("ready", "connected", "joined", "auggie")
     data = {}
     for path in ("runs.jsonl", "continuity.jsonl"):
-        for line in (HERE / path).read_text().splitlines():
+        for line in (HERE / path).read_text(encoding="utf-8").splitlines():
             d = json.loads(line)
             if d["engine"] == "base":
                 continue

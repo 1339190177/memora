@@ -11,14 +11,14 @@ from audit import score
 
 
 def read(path):
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         return list(csv.DictReader(f, delimiter="\t"))
 
 
 gold = {r["id"] + lang: r for r in read(HERE / "cases.tsv") for lang in ("en", "zh")}
 rust = {"rust" + r["id"] + "en": r for r in read(HERE.parent.parent / "cases.tsv")}
 rows = {}
-for line in (HERE / "fragmentation.jsonl").read_text().splitlines():
+for line in (HERE / "fragmentation.jsonl").read_text(encoding="utf-8").splitlines():
     r = json.loads(line)
     key, cap, name = r["key"], r["cap"], r["engine"]
     assert 0 < r["tokens"] <= cap and (name, cap, key) not in rows

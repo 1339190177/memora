@@ -50,7 +50,7 @@ def evaluate(row):
 
 
 rows = {}
-for line in (HERE / "runs.jsonl").read_text().splitlines():
+for line in (HERE / "runs.jsonl").read_text(encoding="utf-8").splitlines():
     r = json.loads(line)
     k = r["engine"], r["key"], r["cap"]
     assert k not in rows
@@ -58,7 +58,7 @@ for line in (HERE / "runs.jsonl").read_text().splitlines():
 assert set(rows) == {(e, k, c) for e in ENGINES for k in tasks for c in CAPS}
 
 pending = {k for k in rows if k[0] != "auggie"}
-with (HERE / "refresh.tsv").open() as f:
+with (HERE / "refresh.tsv").open(encoding="utf-8") as f:
     for item in csv.DictReader(f, delimiter="\t"):
         k = item["engine"], item["key"], int(item["cap"])
         pending.remove(k)
@@ -91,7 +91,7 @@ for engine in ENGINES:
 # Bits follow refs in cases.tsv. Rebuilt control must match the original PR capture.
 variants = ("control", "no_expand", "no_focus", "no_order", "no_paths")
 checks = {}
-with (HERE / "ablation.tsv").open() as f:
+with (HERE / "ablation.tsv").open(encoding="utf-8") as f:
     for a in csv.DictReader(f, delimiter="\t"):
         key, cap = a["key"], int(a["cap"])
         refs = tasks[key]["refs"].split()
