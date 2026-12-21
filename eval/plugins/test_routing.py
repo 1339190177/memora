@@ -121,6 +121,26 @@ time.sleep(30)
         self.assertTrue((dest / "partial-event.txt").exists())
         self.assertFalse(isolated_pair(self.root, "trace"))
 
+    def test_routing_discards_both_arms_before_timeout(self):
+        (self.root / "cases.json").write_text('["trace"]')
+        for arm in ("base", "post"):
+            folder = self.root / arm / "runs/trace"
+            folder.mkdir(parents=True)
+            (folder / "timeout.json").write_text('{"limit": 1}')
+        (folder / "events.jsonl").write_text('{"path":"agent-transcripts/leak"}\n')
+        output = subprocess.check_output(
+            [sys.executable, HERE / "report.py", "--routing", self.root], text=True
+        )
+        self.assertEqual([r.split("\t")[-1] for r in output.splitlines()[1:]], ["discarded"] * 2)
+
+    def test_install_ignores_foreign_git_directory(self):
+        other = self.root / "other"
+        subprocess.run(["git", "init", "-q", other], check=True)
+        with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other)):
+            self.assertEqual(self.install().returncode, 0)
+        self.assertTrue(self.rule.is_file())
+        self.assertFalse((other / ".cursor").exists())
+
     def test_timeout_and_success(self):
         sleeping = [sys.executable, "-c", "import time; time.sleep(30)"]
         with self.assertRaises(subprocess.TimeoutExpired):

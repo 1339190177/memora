@@ -142,10 +142,15 @@ def inspect_run(path):
     ]
 
 
-def isolated_pair(root, case):
+def trial_paths(root, case, routing=False):
+    if routing:
+        return {arm: root / arm / "runs" / case for arm in ("base", "post")}
+    return {arm: root / "runs" / f"{case}-{arm}" for arm in ("m", "g")}
+
+
+def isolated_pair(root, case, routing=False):
     """Reject both answers if either trace includes out-of-scope material."""
-    for arm in ("m", "g"):
-        path = root / "runs" / f"{case}-{arm}"
+    for path in trial_paths(root, case, routing).values():
         if (path / "events.jsonl").is_file():
             try:
                 check_isolation(path)
@@ -189,18 +194,14 @@ def main():
     if args.routing or args.paired:
         for root in roots:
             for case in json.loads((root / "cases.json").read_text()):
-                if args.paired and not isolated_pair(root, case):
-                    for arm in ("m", "g"):
+                pair = trial_paths(root, case, args.routing)
+                if not isolated_pair(root, case, args.routing):
+                    for arm in pair:
                         writer.writerow(
                             [f"{case}-{arm}"] + [""] * (len(columns) - 1) + ["discarded"]
                         )
                     continue
-                for arm in ("base", "post") if args.routing else ("m", "g"):
-                    path = (
-                        root / arm / "runs" / case
-                        if args.routing
-                        else root / "runs" / f"{case}-{arm}"
-                    )
+                for arm, path in pair.items():
                     if (path / "timeout.json").is_file():
                         limit = json.loads((path / "timeout.json").read_text())["limit"]
                         writer.writerow(
@@ -209,8 +210,6 @@ def main():
                         continue
                     if not (path / "stats.json").is_file():
                         parser.error(f"Incomplete pair for {case} in {root}")
-                    if args.routing:
-                        check_isolation(path)
                     writer.writerow(inspect_run(path) + ["ok"])
         return
     for root in roots:

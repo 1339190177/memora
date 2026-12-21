@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Launch Cursor Agent with Memora, or explicitly install its project routing rule."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,12 @@ RULE = Path("rules/repository-analysis.mdc")
 
 
 def install_rule():
-    root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+    env = os.environ.copy()
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
+        env.pop(name, None)
+    root = Path(
+        subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True, env=env).strip()
+    )
     target = root / ".cursor/rules/memora-graph.mdc"
     if any(path.is_symlink() for path in (target.parent.parent, target.parent, target)):
         sys.exit(f"Refusing to install through a symlink: {target}")
