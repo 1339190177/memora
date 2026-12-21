@@ -327,7 +327,12 @@ impl Plan {
                 self.offer(&seed, seed.start, seed.end, score);
                 continue;
             }
-            let ranges = slice(&issue, lines, Path::new(&self.files[seed.file].path));
+            let ranges = slice(
+                &issue,
+                lines,
+                Path::new(&self.files[seed.file].path),
+                &seed.symbol,
+            );
             self.offer(&seed, seed.start, seed.start, score - 2.);
             for (start, end) in ranges {
                 self.offer(&seed, seed.start + start, seed.start + end, score);
@@ -339,7 +344,7 @@ impl Plan {
 
 // Parse only the selected symbol. Track simple assignments and enclosing
 // guards. This is a local approximation, not control-flow analysis.
-fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
+fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usize, usize)> {
     let mut parser = tree_sitter::Parser::new();
     let Some(language) = crate::parse::grammar(path) else {
         return vec![];
@@ -352,6 +357,7 @@ fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
         return vec![];
     };
     let mut work = vec![tree.root_node()];
+    let mut excluded = vec![false; lines.len()];
     let mut statements = Vec::new();
     let mut definitions = Vec::new();
     while let Some(node) = work.pop() {
@@ -370,9 +376,25 @@ fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
             {
                 continue;
             }
-            "comment" | "string" | "string_literal" | "line_comment" | "block_comment"
-            | "lambda" | "closure_expression" => continue,
-            "arrow_function" | "function_expression" => continue,
+            "comment" | "string" | "string_literal" | "line_comment" | "block_comment" => continue,
+            // A registered callback can itself be the indexed symbol.
+            // Other callbacks may start on the same registration line.
+            "function_expression"
+                if a == 0
+                    && node
+                        .child_by_field_name("name")
+                        .and_then(|name| name.utf8_text(source.as_bytes()).ok())
+                        == Some(symbol) =>
+            {
+                if let Some(body) = node.child_by_field_name("body") {
+                    work.push(body);
+                }
+                continue;
+            }
+            "lambda" | "closure_expression" | "arrow_function" | "function_expression" => {
+                excluded[a..=b].fill(true);
+                continue;
+            }
             // Script symbols include the outer declaration or assignment.
             // Visit its body directly so nested callbacks stay excluded.
             "variable_declarator" | "assignment_expression"
@@ -394,6 +416,8 @@ fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
                         .and_then(|rhs| rhs.child_by_field_name("body"))
                 {
                     work.push(body);
+                } else {
+                    excluded[a..=b].fill(true);
                 }
                 continue;
             }
@@ -441,6 +465,11 @@ fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
         let mut cursor = node.walk();
         work.extend(node.named_children(&mut cursor));
     }
+    // A short parent statement can span a skipped callback. Do not
+    // reintroduce it through scoring, assignment tracing or padding.
+    let visible = |a: usize, b: usize| !excluded[a..=b].contains(&true);
+    definitions.retain(|&(_, a, b)| visible(a, b));
+    statements.retain(|&(a, b, _, _)| visible(a, b));
     let relevance: Vec<_> = lines.iter().map(|line| issue.relevance(line)).collect();
     let mut ranked = statements
         .into_iter()
@@ -462,7 +491,12 @@ fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
             if let Some(guard) = p.child_by_field_name("condition") {
                 let start = p.start_position().row;
                 let end = guard.end_position().row;
-                if selected.len() < 14 && end <= a && end >= start && end - start < 8 {
+                if selected.len() < 14
+                    && end <= a
+                    && end >= start
+                    && end - start < 8
+                    && visible(start, end)
+                {
                     selected.insert((start, end));
                 }
             }
@@ -496,7 +530,15 @@ fn slice(issue: &Issue, lines: &[String], path: &Path) -> Vec<(usize, usize)> {
     }
     selected
         .into_iter()
-        .map(|(a, b)| (a.saturating_sub(1), (b + 2).min(lines.len() - 1)))
+        .map(|(a, b)| {
+            let first = if a > 0 && !excluded[a - 1] { a - 1 } else { a };
+            let extra = excluded[b + 1..]
+                .iter()
+                .take(2)
+                .take_while(|&&skip| !skip)
+                .count();
+            (first, b + extra)
+        })
         .collect()
 }
 
@@ -546,7 +588,7 @@ mod tests {
         lines.push("    if order.ready:".into());
         lines.extend((0..10).map(|_| "        audit()".to_owned()));
         lines.push("        return invoice_total(adjusted)".into());
-        let ranges = slice(&issue, &lines, Path::new("billing.py"));
+        let ranges = slice(&issue, &lines, Path::new("billing.py"), "bill");
         let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
         assert!(has(1) && has(12) && has(21) && has(32), "{ranges:?}");
         assert!(!has(16));
@@ -569,11 +611,35 @@ mod tests {
             lines.extend((0..32).map(|_| "    tick();".to_owned()));
             lines.push("    if (ready()) return emit_receipt(cost);".into());
             lines.push("};".into());
-            let ranges = slice(&issue, &lines, Path::new(path));
+            let ranges = slice(&issue, &lines, Path::new(path), "bill");
             let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
             assert!(has(2) && has(68), "{path}: {ranges:?}");
             assert!(!has(35), "{path}: {ranges:?}");
         }
+    }
+
+    #[test]
+    fn registered_callback_excludes_siblings_and_inline_callback_statements() {
+        let issue = Issue::new("fix emit_receipt failure").unwrap();
+        let mut lines = vec![
+            "app.get('/', function other() { emit_receipt(0); }, function bill(order) {".into(),
+            "    const cost = price(order);".into(),
+        ];
+        lines.extend((0..32).map(|_| "    tick();".to_owned()));
+        lines.extend(
+            [
+                "    const log = audit(() => {",
+                "        emit_receipt(0);",
+                "    });",
+                "    if (ready()) return emit_receipt(cost);",
+                "});",
+            ]
+            .map(str::to_owned),
+        );
+        let ranges = slice(&issue, &lines, Path::new("route.js"), "bill");
+        let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+        assert!(has(1) && has(37), "{ranges:?}");
+        assert!(!has(0) && !has(35) && !has(36), "{ranges:?}");
     }
 
     #[test]
@@ -585,7 +651,7 @@ mod tests {
         lines.extend((0..8).map(|_| "    tick();".to_owned()));
         lines.push("    if ready() { emit_receipt(cost); }".into());
         lines.push("}".into());
-        let ranges = slice(&issue, &lines, Path::new("billing.rs"));
+        let ranges = slice(&issue, &lines, Path::new("billing.rs"), "bill");
         let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
         assert!(has(1) && has(25), "{ranges:?}");
         assert!(!has(16), "{ranges:?}");
