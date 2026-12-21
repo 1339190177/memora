@@ -319,10 +319,30 @@ impl MemoraService {
             .chain(pack.domain_context.iter())
             .map(|finding| finding.id.clone())
             .collect();
-        let knowledge = drift::knowledge_hints(self, now)?;
+        let knowledge = drift::knowledge_hints(self, &selected, now)?;
+        // A stale observed finding cannot simultaneously verify the current source.
+        for hint in &knowledge {
+            if !pack.grounding.verified_current.contains(&hint.id) {
+                continue;
+            }
+            pack.grounding.verified_current.retain(|id| *id != hint.id);
+            pack.grounding.missing.push(hint.id.clone());
+            for finding in pack
+                .findings
+                .iter_mut()
+                .chain(&mut pack.domain_context)
+                .filter(|f| f.id == hint.id)
+            {
+                finding.grounding = memora_knowledge::Grounding::Missing;
+                for evidence in &mut pack.evidence {
+                    if finding.source_refs.contains(&evidence.source) {
+                        evidence.grounding = memora_knowledge::Grounding::Missing;
+                    }
+                }
+            }
+        }
         pack.drift = knowledge
             .into_iter()
-            .filter(|item| selected.contains(&item.id))
             .map(|item| serde_json::to_value(item).unwrap_or(serde_json::Value::Null))
             .collect();
         Ok(())

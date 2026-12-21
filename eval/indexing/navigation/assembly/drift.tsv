@@ -1,0 +1,11 @@
+case	path	name	baseline	candidate
+C01	public/src/admin/admin.js	startLogoutTimer	symbol_renamed+verified	current+verified
+C01	public/src/admin/appearance/skins.js	highlightSelectedTheme	symbol_renamed+verified	current+verified
+C01	public/src/admin/appearance/themes.js	highlightSelectedTheme	symbol_renamed+verified	current+verified
+C01	public/src/admin/dashboard.js	lighten	symbol_renamed+verified	current+verified
+C01	public/src/admin/extend/plugins.js	toggleActivate	symbol_renamed+verified	current+verified
+C19	src/main/java/com/fasterxml/jackson/core/Base64Variant.java	Base64Variant	current+verified	current+verified
+C19	src/main/java/com/fasterxml/jackson/core/Base64Variants.java	Base64Variants	current+verified	current+verified
+C19	src/main/java/com/fasterxml/jackson/core/FormatFeature.java	FormatFeature	current+verified	current+verified
+C19	src/main/java/com/fasterxml/jackson/core/FormatSchema.java	FormatSchema	current+verified	current+verified
+C19	src/main/java/com/fasterxml/jackson/core/JacksonException.java	JacksonException	symbol_renamed+verified	current+verified

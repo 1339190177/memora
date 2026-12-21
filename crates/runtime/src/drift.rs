@@ -242,20 +242,37 @@ fn digest_matches(live: &str, stored: &str) -> bool {
             && live.rsplit(':').next() == stored.rsplit(':').next())
 }
 
-pub fn knowledge_hints(service: &MemoraService, now: i64) -> Result<Vec<KnowledgeDrift>> {
+pub fn knowledge_hints(
+    service: &MemoraService,
+    selected: &std::collections::BTreeSet<String>,
+    now: i64,
+) -> Result<Vec<KnowledgeDrift>> {
     let store = service.knowledge()?;
     let mut out = Vec::new();
-    for node in store.nodes(false, now)? {
+    for id in selected {
+        let Some(node) = store.node_at(id, now)? else {
+            continue;
+        };
+        if !node.provenance.review_state.eligible() {
+            continue;
+        }
         if node.symbol_id.is_none() && node.path.is_none() {
             continue;
         }
         let locus = CodeLocus {
             path: node.path.clone().unwrap_or_default(),
             stable_id: node.symbol_id.clone().unwrap_or_default(),
-            symbol_name: if node.symbol_id.is_some() {
-                node.name.clone()
-            } else {
-                String::new()
+            // Older extracts used the stable ID as the display name and
+            // stored [short name, qualified name, stable ID] as aliases.
+            symbol_name: match node.symbol_id.as_deref() {
+                None => String::new(),
+                Some(id) if id == node.name => node
+                    .aliases
+                    .iter()
+                    .find(|alias| !alias.is_empty() && *alias != id)
+                    .cloned()
+                    .unwrap_or_default(),
+                Some(_) => node.name.clone(),
             },
             body_hash: String::new(),
             file_digest: normalize_digest(&node.source_digest),
