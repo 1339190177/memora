@@ -191,6 +191,24 @@ def run(binary, root, server=None):
             tools = catalog()
             assert set(tools) == {"code.context", "code.def", "code.search"}
             assert set(tools["code.context"]["properties"]) == {"query"}
+            # Replay common client mistakes. The minimal example in the error
+            # should parse and recover on this same code-only connection.
+            for name, bad, field, group in (
+                ("code.context", {"query": "normalizeHeaders", "path": "."}, "query", "targets"),
+                ("code.def", {"query": "normalizeHeaders"}, "symbol", "definitions"),
+                ("code.search", {"pattern": "normalizeHeaders"}, "query", "hits"),
+            ):
+                rejected = call(name, **bad)
+                assert rejected.get("isError"), rejected
+                hint = rejected["content"][-1]["text"]
+                example, _ = json.JSONDecoder().raw_decode(hint[hint.index("{"):])
+                assert set(example) == {field} == set(tools[name]["required"])
+                example[field] = "normalizeHeaders"
+                retried = call(name, **example)
+                assert not retried.get("isError"), retried
+                rows = json.loads(retried["content"][0]["text"])[group]
+                assert any(row["path"] == "src/header.js" for row in rows), rows
+                assert set(catalog()) == set(tools)
             for disabled in ("memory.list", "tool.search", "code.read", "handoff.list", "graph.path"):
                 denied = call(disabled)
                 assert "code" in denied or denied.get("isError"), denied

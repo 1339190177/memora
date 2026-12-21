@@ -144,6 +144,36 @@ The workbench can create project configuration for Codex, Claude Code or Cursor.
 
 ## MCP integration
 
+### Code graph plugin for Codex and Cursor
+
+The [Memora plugin](plugins/memora) bundles the [memora-graph skill](plugins/memora/skills/memora-graph/SKILL.md) and a local `mcp --code-only` server. Its three tools return definitions, search results and source excerpts. The skill uses the CLI for callers, test relationships and revision comparisons. Index data stays on disk. Your agent may send retrieved source to its model provider.
+
+For cross-file questions, the skill links to [query patterns](plugins/memora/skills/memora-graph/references/query-patterns.md), [architecture](plugins/memora/skills/memora-graph/references/architecture-analysis.md), [impact](plugins/memora/skills/memora-graph/references/change-impact.md) and [revision analysis](plugins/memora/skills/memora-graph/references/revision-analysis.md). Ask the agent to consult the relevant guide when you need a detailed investigation.
+
+Build from this checkout or use a compatible `memora` on your agent's PATH. Run the install commands from the Memora repository.
+
+```sh
+cargo build --locked --release --bin memora
+export PATH="$PWD/target/release:$PATH"
+export MEMORA_AGENT="$PWD/scripts/memora_agent.py"
+codex plugin marketplace add "$PWD"
+codex plugin add memora@memora-local
+```
+
+Run `memora code-index` in the target Git root before the first query and after source changes if the workbench is not maintaining the index. An unindexed checkout can return empty, literal-only results.
+
+Start a new Codex session in the target Git root and ask `$memora-graph Which callers and tests depend on this function?`
+
+For Cursor Agent, skip the two Codex commands. From the target root, run `"$MEMORA_AGENT"` and explicitly ask to use the skill and MCP. For example, “Use the memora-graph skill and MCP to trace how requests are routed. Cite the implementation and tests.” The Python launcher loads a temporary standalone plugin copy to prevent Skill path errors and passes your arguments through to `agent`. It leaves permissions unchanged.
+
+The plugin resolves the project from the server's working directory. For hosts that start elsewhere, configure the project explicitly as below.
+
+To make this the default for cross-file investigations, add the following optional instruction to the target project’s `AGENTS.md`. Loading the plugin alone may leave it unused.
+
+> For questions about repository behavior across files, use the memora-graph skill and its local MCP server first. Verify decisive lines in source and tests.
+
+### Project MCP server
+
 Configure one stdio server per project. Use an absolute project path and give each client a distinct `--agent` label.
 
 ```json

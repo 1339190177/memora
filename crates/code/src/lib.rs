@@ -428,6 +428,8 @@ impl<'a> CodeIndex<'a> {
         let total = tree.file_count();
         progress(0, total)?;
         memora_storage::apply_sql(self.db, include_str!("schema.sql"))?;
+        let projection_active =
+            revision::projection::is_active(self.db, self.project).unwrap_or(false);
         let tx = rusqlite::Transaction::new_unchecked(
             self.db,
             rusqlite::TransactionBehavior::Immediate,
@@ -474,6 +476,8 @@ impl<'a> CodeIndex<'a> {
         };
         let trusted_relation_inputs =
             !incremental || certificate.as_ref().is_some_and(|proof| proof.trusted);
+        let maintain_projection = trusted_relation_inputs && projection_active;
+        let mut projections = revision::projection::Updates::default();
         let mut lsh_candidates = certificate.as_ref().and_then(|proof| proof.lsh_candidates);
         let mut relation_inputs = if incremental {
             certificate.map(|proof| proof.inputs)
@@ -551,15 +555,30 @@ impl<'a> CodeIndex<'a> {
                     if checks.is_some() {
                         hashes.insert(path.to_owned(), parsed.digest.clone());
                     }
-                    if let Some(inputs) = &mut relation_inputs {
-                        inputs.add_source(
+                    let projection = if let Some(inputs) = &mut relation_inputs {
+                        let fragment = inputs.add_source(
                             path,
                             &parsed.symbols,
                             &parsed.imports,
                             &parsed.impls,
                             parsed.package.as_deref(),
                         )?;
-                    }
+                        if maintain_projection {
+                            revision::projection::PreparedSource::build(
+                                path,
+                                &parsed.digest,
+                                fragment,
+                                &parsed.symbols,
+                                &parsed.imports,
+                            )
+                            .ok()
+                            .flatten()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     let replace = remaining.remove(path);
                     if !(replace
                         && blob::Cache::rebind_equivalent(
@@ -582,6 +601,9 @@ impl<'a> CodeIndex<'a> {
                         strict_local_relink &= declarations_unchanged;
                         write.lap("file.insert", 1);
                         replaced_source = true;
+                    }
+                    if let Some(projection) = projection {
+                        projections.push(path, projection);
                     }
                     if incremental {
                         report.changed_paths.push(path.to_owned());
@@ -755,6 +777,9 @@ impl<'a> CodeIndex<'a> {
             timer.lap("refresh.maxscore_shards", built.shards);
         }
         tx.commit()?;
+        // A cache write may implicitly roll back a SQLite transaction. Keep
+        // optional projections out of the authoritative index commit.
+        let _ = projections.store(self.db, self.project);
         if let Some(checks) = checks {
             *checks = FileChecks::record(tree, &hashes);
         }
@@ -1062,6 +1087,218 @@ mod incremental_certificate_tests {
             serde_json::to_value(&actual.relations)?,
             serde_json::to_value(&expected.relations)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn certified_source_projection_preserves_order_and_repairs_cache() -> Result<()> {
+        let source = "from helper import run as one, run as two\ndef entry():\n    return one() + one() + two()\n";
+        let updated = "from helper import run as one, run as two\ndef entry():\n    return two() + two() + one()\n";
+        let dir = project(&[
+            ("main.py", source),
+            ("helper.py", "def run():\n    return 1\n"),
+            ("README.md", "Docs\n"),
+        ])?;
+        let root = dir.path().canonicalize()?;
+        let project = root.to_str().unwrap();
+        let repo = GitRepo::open(project)?;
+        let store = tempfile::tempdir()?;
+        let path = store.path().join("projection.sqlite3");
+        {
+            let db = Connection::open(&path)?;
+            CodeIndex::new(&db, project).refresh()?;
+        }
+        // Use a new DB connection, rather than relying on in-memory parse state.
+        let db = Connection::open(&path)?;
+        let check = |expect_projection: bool| -> Result<()> {
+            let rev = repo.resolve("HEAD")?;
+            let selected = RevisionPathRules::default().select(&repo, &rev)?;
+            let expected = RevisionGraph::load_selected(
+                &repo,
+                &rev,
+                None,
+                &selected,
+                RevisionDepth::Resolved,
+            )?;
+            let blobs = repo.tree_blobs(&rev, &selected.source)?;
+            let manifests = repo
+                .tree_blobs(&rev, &selected.manifests)?
+                .into_iter()
+                .map(|(path, src)| (std::path::PathBuf::from(path), src))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                RevisionGraph::try_project(&db, &repo, &blobs, &manifests)
+                    .ok()
+                    .flatten()
+                    .is_some(),
+                expect_projection,
+                "unexpected projection path"
+            );
+            let actual = RevisionGraph::load_selected_for_cache(
+                &repo,
+                &rev,
+                Some(&db),
+                &selected,
+                RevisionDepth::Resolved,
+            )?;
+            assert!(actual.parsed.is_empty());
+            assert_eq!(
+                serde_json::to_vec(&actual.unresolved_calls)?,
+                serde_json::to_vec(&expected.unresolved_calls)?
+            );
+            assert_eq!(actual.files, expected.files);
+            assert_eq!(actual.externals, expected.externals);
+            assert_eq!(actual.manifests, expected.manifests);
+            assert_eq!(
+                serde_json::to_vec(&actual.symbols)?,
+                serde_json::to_vec(&expected.symbols)?
+            );
+            assert_eq!(
+                serde_json::to_vec(&actual.relations)?,
+                serde_json::to_vec(&expected.relations)?
+            );
+            // Same-line call sites are distinct in the immutable graph even
+            // though the resolution lookup deliberately coalesces columns.
+            let matching = actual
+                .relations
+                .iter()
+                .filter(|r| {
+                    r.kind == "CALLS" && r.from_id.contains(":entry") && r.call_name == "one"
+                })
+                .count();
+            assert!(matching > 0);
+            Ok(())
+        };
+        check(false)?;
+        check(true)?;
+        let projection_checksums = || -> Result<BTreeMap<String, Vec<u8>>> {
+            Ok(db
+                .prepare(
+                    "SELECT f.path,p.checksum FROM code_graph_projection p
+                          JOIN code_file f ON f.id=p.file WHERE f.project=?",
+                )?
+                .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let original_checksums = projection_checksums()?;
+        assert_eq!(original_checksums.len(), 2);
+        fs::write(root.join("main.py"), updated)?;
+        let tree = TrackedTree::read(project)?;
+        let mut completed = 0;
+        let cancelled = CodeIndex::new(&db, project).refresh_tree(&tree, |done, total| {
+            if done == total {
+                completed += 1;
+            }
+            // Cancel after the new projection is prepared and the certificate written.
+            ensure!(completed < 2, "cancelled");
+            Ok(())
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(completed, 2);
+        assert_eq!(projection_checksums()?, original_checksums);
+        check(true)?;
+        let old_helper: Vec<u8> = db.query_row(
+            "SELECT p.checksum FROM code_graph_projection p JOIN code_file f ON f.id=p.file
+             WHERE f.project=? AND f.path='helper.py'",
+            [project],
+            |r| r.get(0),
+        )?;
+        fs::write(root.join("main.py"), updated)?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.parsed, 1);
+        check(true)?;
+        let helper: Vec<u8> = db.query_row(
+            "SELECT p.checksum FROM code_graph_projection p JOIN code_file f ON f.id=p.file
+             WHERE f.project=? AND f.path='helper.py'",
+            [project],
+            |r| r.get(0),
+        )?;
+        assert_eq!(helper, old_helper);
+
+        // SQLite can end an entire transaction on a cache write failure.
+        // An optional projection must never roll back or partly apply the
+        // authoritative index update, including its new trusted certificate.
+        db.execute_batch(
+            "CREATE TRIGGER fail_projection BEFORE INSERT ON code_graph_projection
+             BEGIN SELECT RAISE(ROLLBACK,'projection write failed'); END;",
+        )?;
+        fs::write(root.join("main.py"), source)?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.updated, 1);
+        assert_certified_snapshot(&db, &repo)?;
+        check(false)?;
+        assert!(db.query_row(
+            "SELECT trusted FROM code_relation_certificate WHERE project=?",
+            [project],
+            |r| r.get::<_, bool>(0),
+        )?);
+        db.execute_batch("DROP TRIGGER fail_projection")?;
+        check(false)?;
+        check(true)?;
+        fs::write(root.join("main.py"), updated)?;
+        commit(&root)?;
+        CodeIndex::new(&db, project).refresh()?;
+        check(true)?;
+
+        // A damaged or missing optional projection cannot silently omit
+        // parser sites. The full certified path repairs it for future reads.
+        db.execute(
+            "UPDATE code_graph_projection SET payload=x'00' WHERE file IN
+             (SELECT id FROM code_file WHERE project=? AND path='main.py')",
+            [project],
+        )?;
+        check(false)?;
+        check(true)?;
+        db.execute_batch("DROP TABLE code_graph_projection")?;
+        check(false)?;
+        check(true)?;
+
+        // A valid payload with an obsolete proof binding is also a miss.
+        db.execute(
+            "UPDATE code_graph_projection SET fragment=zeroblob(32) WHERE file IN
+             (SELECT id FROM code_file WHERE project=? AND path='main.py')",
+            [project],
+        )?;
+        check(false)?;
+        check(true)?;
+
+        // A rename removes the old file and its projection and establishes
+        // new path-bound evidence. It must not disturb the unchanged source.
+        fs::rename(root.join("main.py"), root.join("renamed.py"))?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.removed, 1);
+        check(true)?;
+        let renamed = projection_checksums()?;
+        assert_eq!(renamed.len(), 2);
+        assert!(!renamed.contains_key("main.py"));
+        assert_eq!(renamed.get("helper.py"), Some(&old_helper));
+        assert!(renamed.contains_key("renamed.py"));
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM code_graph_projection p LEFT JOIN code_file f
+                 ON f.id=p.file WHERE f.id IS NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?,
+            0
+        );
+        fs::rename(root.join("renamed.py"), root.join("main.py"))?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.removed, 1);
+        check(true)?;
+
+        // An output-only certificate is insufficient to skip input validation.
+        db.execute(
+            "UPDATE code_relation_certificate SET trusted=0 WHERE project=?",
+            [project],
+        )?;
+        check(false)?;
+
+        // A working-tree edit whose digest differs from HEAD is not a committed
+        // projection, even if the live index has been refreshed.
+        fs::write(root.join("main.py"), source)?;
+        CodeIndex::new(&db, project).refresh()?;
+        check(false)?;
         Ok(())
     }
 

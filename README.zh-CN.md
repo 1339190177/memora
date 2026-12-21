@@ -178,6 +178,36 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 ## MCP 与库接入
 
+### Codex 和 Cursor 代码图谱插件
+
+[Memora 插件](plugins/memora)包含 [memora-graph Skill](plugins/memora/skills/memora-graph/SKILL.md) 和 `mcp --code-only` 服务。三个工具分别提供定义、搜索结果和源码片段。Skill 还可以通过 CLI 查调用方、关联测试和版本差异。索引保存在本地，Agent 可能将检索到的代码发给模型服务商。
+
+跨文件调查可按需查阅[查询模式](plugins/memora/skills/memora-graph/references/query-patterns.md)、[架构分析](plugins/memora/skills/memora-graph/references/architecture-analysis.md)、[变更影响](plugins/memora/skills/memora-graph/references/change-impact.md)和[版本比较](plugins/memora/skills/memora-graph/references/revision-analysis.md)。需要深入调查时，可以明确要求 Agent 查阅 Skill 链接的相关指南。
+
+在 Memora 仓库根目录执行以下命令。若 Agent 的 PATH 中已有支持 `--code-only` 的 `memora`，可跳过编译和 PATH 设置。
+
+```sh
+cargo build --locked --release --bin memora
+export PATH="$PWD/target/release:$PATH"
+export MEMORA_AGENT="$PWD/scripts/memora_agent.py"
+codex plugin marketplace add "$PWD"
+codex plugin add memora@memora-local
+```
+
+首次查询前，在目标 Git 仓库根目录运行 `memora code-index`。没有使用工作台自动维护索引时，源码变更后再运行一次。未建索引时，字面搜索可能返回空结果。
+
+在目标 Git 仓库根目录启动新的 Codex 会话，试试 `$memora-graph 这个函数有哪些调用方，哪些测试覆盖了它？`。
+
+使用 Cursor Agent 时，跳过两条 Codex 命令，在目标仓库运行 `"$MEMORA_AGENT"`。建议明确指定工具，例如“使用 memora-graph Skill 和 MCP 追踪请求路由过程，给出实现和测试的位置”。这个 Python 启动脚本通过临时独立副本减少 Skill 路径错误，参数原样传给 `agent`，沿用现有权限。
+
+插件以服务启动目录作为项目根。若客户端从其他目录启动服务，请单独配置绝对路径 `--project`。
+
+如果希望在跨文件问题中默认使用 Memora，可以在目标仓库的 `AGENTS.md` 加入下面这句。仅加载插件时，Agent 可能直接搜索文件。
+
+> For questions about repository behavior across files, use the memora-graph skill and its local MCP server first. Verify decisive lines in source and tests.
+
+### 项目 MCP 服务
+
 每次连接首轮默认列出三个常用工具和 `tool.search`。默认是 `memory.search`、`memory.recall`、`memory.store`，启用 `--code` 后换成 `code.search`、`code.context`、`code.read`。
 
 向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或目录中的关键词。命名空间前缀每页最多返回八份定义。自然语言每页最多返回三份定义，例如 `list memories`。可按 `more_names` 提示的全名再次检索，加载对应定义。用 `next_offset` 作为下次的 `offset` 翻页。默认情况下，发现过的工具在当前连接内保持可见。可见工具集合变化时，服务端发送 `notifications/tools/list_changed`。
