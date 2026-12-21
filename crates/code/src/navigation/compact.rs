@@ -7,6 +7,7 @@ mod blocks;
 mod candidates;
 mod chains;
 mod continuity;
+mod edit;
 mod flow;
 mod focus;
 mod intent;

@@ -267,7 +267,7 @@ pub struct Hint {
     pub weight: f32,
 }
 
-fn han(c: char) -> bool {
+pub(crate) fn han(c: char) -> bool {
     ('\u{3400}'..='\u{9fff}').contains(&c)
 }
 pub(crate) fn terms(s: &str) -> String {
