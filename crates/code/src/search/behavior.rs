@@ -105,6 +105,12 @@ impl Request {
             ("request", "请求"),
             ("response", "响应"),
             ("read", "读取"),
+            ("load", "加载"),
+            ("decode", "解码"),
+            ("parse", "解析"),
+            ("encode", "编码"),
+            ("compress", "压缩"),
+            ("convert", "转换"),
             ("send", "发送"),
             ("cancel", "取消"),
         ] {
@@ -156,6 +162,7 @@ impl Request {
         let mut calls = HashSet::new();
         let mut matched_calls = 0;
         let mut written = false;
+        let mut missing = self.identifiers.clone();
 
         for (line, _, kind, names) in events {
             // A list of variables in separate conditions is not a joint guard.
@@ -181,8 +188,16 @@ impl Request {
                     }
                 }
                 "call" => {
+                    // For mixed validation/write queries require the named
+                    // receiver or callee before or at the write, never after.
+                    if self.validation && self.write {
+                        for name in names.split_whitespace() {
+                            missing.remove(&name.to_ascii_lowercase());
+                        }
+                    }
                     // Require two distinct matching calls before the write.
                     if matched_calls >= 2
+                        && (!self.validation || missing.is_empty())
                         && names.split_whitespace().last().is_some_and(|name| {
                             terms(name).split_whitespace().any(|word| {
                                 matches!(
@@ -202,7 +217,9 @@ impl Request {
             }
         }
         if !self.identifiers.is_empty() && self.validation {
-            return 0;
+            // Keep the joint-guard rule even when the identifiers appear
+            // in different calls. Only the separate write signal can win.
+            return if self.write && written { 3 } else { 0 };
         }
         if self.validation && failure >= 2 {
             return 4;
@@ -389,6 +406,30 @@ mod tests {
             write.strength("1:1 call decode\n2:1 call decode\n3:1 call store\n"),
             0
         );
+    }
+
+    #[test]
+    fn mixed_write_requires_named_calls_before_persistence() {
+        for query in [
+            "Where does inputStream read, decode, validate and save?",
+            "在哪里读取 inputStream、解码、校验并保存？",
+        ] {
+            let request = Request::parse(query).unwrap();
+            assert_eq!(
+                request.strength("1:1 call inputStream read\n2:1 call decode\n3:1 call save"),
+                3
+            );
+            assert_eq!(
+                request.strength(
+                    "1:1 call read\n2:1 call decode\n3:1 call save\n4:1 call inputStream"
+                ),
+                0
+            );
+            assert_eq!(
+                request.strength("1:1 call inputStream read\n2:1 call save\n3:1 call decode"),
+                0
+            );
+        }
     }
 
     #[test]

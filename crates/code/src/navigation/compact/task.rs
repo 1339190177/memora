@@ -218,7 +218,10 @@ impl NavigationSession {
             prompt.push_str(path);
         }
         let seeds = plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
-        plan.focus(&prompt);
+        plan.focus(
+            &prompt,
+            intent::descriptive(q) && result.as_ref().is_some_and(|r| !r.literal_only),
+        );
         if result.as_ref().is_some_and(|r| !r.literal_only) {
             plan.routes(&index, allowed, &seeds, &expanded)?;
         }
