@@ -2,10 +2,13 @@
 //! Only the final serialized page is authoritative for either budget.
 use super::*;
 use std::{collections::BTreeSet, sync::LazyLock};
+mod blocks;
 mod candidates;
 mod chains;
 mod flow;
 mod focus;
+mod related;
+mod rewrite;
 mod task;
 mod tests_and_code;
 pub use task::{TaskPlan, token_count};

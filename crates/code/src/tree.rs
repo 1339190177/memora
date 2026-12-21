@@ -1,5 +1,5 @@
 //! A cheap change detector for an open Git project. Metadata only wakes the
-//! indexer. Reuse only previously checked digests during a continuous watch.
+//! indexer. Digest reuse is scoped to a live watch or navigation session.
 pub(super) mod visibility;
 use crate::{RevisionPathRules, parse};
 use anyhow::{Context, Result, ensure};
@@ -12,7 +12,7 @@ use std::{
 
 // A subprocess inherited from a hook must still inspect the selected worktree.
 fn git(root: &Path) -> Command {
-    git_command(root, Path::new("git"))
+    git_command(root, visibility::search_git())
 }
 
 fn git_command(root: &Path, program: &Path) -> Command {
@@ -139,7 +139,7 @@ pub struct TrackedTree {
     pub(super) skipped: usize,
 }
 
-/// Ephemeral evidence for a single workbench watch. Never persisted across
+/// Ephemeral evidence for one watch or task session. Never persisted across
 /// opens. A different database digest or parser forces a fresh read.
 #[derive(Default)]
 pub struct FileChecks {
@@ -202,18 +202,26 @@ impl TrackedTree {
     }
 
     pub(super) fn read_for_graph(project: &str, rules: &RevisionPathRules) -> Result<Self> {
-        Self::discover_with_rules(project, Some(rules))?
+        Self::discover_with_rules(project, Some(rules), None)?
             .context("graph export requires a Git working tree")
     }
 
     /// A folder may be opened for memory only, outside any Git project.
     pub fn discover(project: &str) -> Result<Option<Self>> {
-        Self::discover_with_rules(project, None)
+        Self::discover_with_rules(project, None, None)
+    }
+
+    pub(crate) fn task_tree(project: &str) -> Result<(Self, HashSet<String>)> {
+        let mut allowed = HashSet::new();
+        let tree = Self::discover_with_rules(project, None, Some(&mut allowed))?
+            .context("task requires a Git working tree")?;
+        Ok((tree, allowed))
     }
 
     fn discover_with_rules(
         project: &str,
         rules: Option<&RevisionPathRules>,
+        mut allowed: Option<&mut HashSet<String>>,
     ) -> Result<Option<Self>> {
         let mut timer = crate::IndexTimer::start();
         let root = Path::new(project);
@@ -221,8 +229,14 @@ impl TrackedTree {
             root.is_absolute() && root.canonicalize()? == root,
             "expected canonical project"
         );
-        let Some((paths, skipped)) =
-            list_visible_with_rules(root, |path| working_graph_file(path, true), rules)?
+        let Some((paths, skipped)) = list_visible_with_rules(
+            root,
+            |path| {
+                working_graph_file(path, true)
+                    || (allowed.is_some() && crate::navigation::text_path(path))
+            },
+            rules,
+        )?
         else {
             return Ok(None);
         };
@@ -231,6 +245,15 @@ impl TrackedTree {
         let mut files = Vec::with_capacity(paths.len());
         let mut manifests = Vec::new();
         for path in paths {
+            if let Some(paths) = allowed.as_deref_mut() {
+                let p = Path::new(&path);
+                if Self::supports(p) || crate::navigation::text_path(p) {
+                    paths.insert(path.clone());
+                }
+                if !working_graph_file(p, true) {
+                    continue;
+                }
+            }
             let stamp = match root.join(&path).symlink_metadata() {
                 Ok(m) if m.is_file() => {
                     #[cfg(unix)]

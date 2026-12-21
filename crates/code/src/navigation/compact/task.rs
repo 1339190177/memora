@@ -3,9 +3,17 @@
 use super::*;
 use std::ops::Range;
 
+struct Snapshot {
+    tree: TrackedTree,
+    allowed: HashSet<String>,
+    checks: crate::FileChecks,
+}
+
 pub struct TaskPlan {
+    snapshot: Option<Snapshot>,
     plan: Plan,
     order: Vec<(usize, usize)>,
+    boundaries: Vec<usize>,
     pub files: Vec<String>,
     pub symbols: Vec<String>,
 }
@@ -16,8 +24,23 @@ pub fn token_count(text: &str) -> usize {
 }
 
 impl TaskPlan {
+    pub fn head(&self) -> Option<&str> {
+        self.plan.head.as_deref()
+    }
+
     pub fn lines(&self) -> usize {
         self.order.len()
+    }
+
+    /// Prefer a complete final block. A single oversized block still admits
+    /// a partial excerpt so a tight budget never discards all the evidence.
+    pub fn complete_end(&self, selection: Range<usize>) -> usize {
+        let end = self.boundaries.partition_point(|&n| n <= selection.end);
+        self.boundaries[..end]
+            .last()
+            .copied()
+            .filter(|&n| n > selection.start && selection.end - n <= 12)
+            .unwrap_or(selection.end)
     }
 
     pub fn page(&self, selection: Range<usize>) -> Result<Compact> {
@@ -34,7 +57,17 @@ impl TaskPlan {
             page.entries.iter().map(|f| f.ranges.len()).sum::<usize>() <= 256,
             "too many source intervals"
         );
-        verify_head(&self.plan.project, self.plan.head.as_deref())?;
+        if let Some(snapshot) = self.snapshot {
+            let (tree, allowed) = TrackedTree::task_tree(&self.plan.project)?;
+            ensure!(
+                tree == snapshot.tree && allowed == snapshot.allowed,
+                "workspace changed during retrieval, retry"
+            );
+            verify_head(&self.plan.project, self.plan.head.as_deref())?;
+            session.task_checks = snapshot.checks;
+        } else {
+            verify_head(&self.plan.project, self.plan.head.as_deref())?;
+        }
         session.issue(&self.plan, &page);
         Ok(())
     }
@@ -47,12 +80,56 @@ impl FileRanges {
 }
 
 impl NavigationSession {
+    /// Reuse index digests only inside this live session. Every task enumerates
+    /// tracked and ignored paths again and re-reads all selected source bytes.
+    /// A failed request drops its pending checks before returning.
+    pub fn prepare_task(
+        &mut self,
+        index: CodeIndex<'_>,
+        query: &str,
+        semantic: bool,
+        history_path: impl FnOnce(&mut [crate::Lineage]) -> Option<String>,
+    ) -> Result<(TaskPlan, Vec<crate::Lineage>)> {
+        let (tree, allowed) = TrackedTree::task_tree(index.project)?;
+        let repo = crate::GitRepo::open(index.project)?;
+        let head = repo.head()?;
+        let mut checks = std::mem::take(&mut self.task_checks);
+        index.refresh_inner(&tree, Some(&mut checks), |_, _| Ok(()), false, false)?;
+        let mut history = match &head {
+            Some(id) => index.visible_lineage(&repo, id, &allowed)?,
+            None => Vec::new(),
+        };
+        let path = history_path(&mut history);
+        let mut plan =
+            self.plan_visible(index, query, semantic, path.as_deref(), head, &allowed)?;
+        plan.snapshot = Some(Snapshot {
+            tree,
+            allowed,
+            checks,
+        });
+        Ok((plan, history))
+    }
+
     pub fn task_plan(
         &self,
         index: CodeIndex<'_>,
         query: &str,
         semantic: bool,
         history_path: Option<&str>,
+    ) -> Result<TaskPlan> {
+        let head = crate::GitRepo::open(index.project)?.head()?;
+        let allowed = visible(index.project)?;
+        self.plan_visible(index, query, semantic, history_path, head, &allowed)
+    }
+
+    fn plan_visible(
+        &self,
+        index: CodeIndex<'_>,
+        query: &str,
+        semantic: bool,
+        history_path: Option<&str>,
+        head: Option<String>,
+        allowed: &HashSet<String>,
     ) -> Result<TaskPlan> {
         #[cfg(feature = "local-model")]
         let index = match &self.cache {
@@ -65,15 +142,26 @@ impl NavigationSession {
             !q.is_empty() && q.len() <= 4096 && !memora_storage::sensitive(q),
             "invalid or sensitive query"
         );
-        let head = crate::GitRepo::open(index.project)?.head()?;
-        let allowed = visible(index.project)?;
         index.evidence_pool = true;
-        let expanded = super::focus::expand(q);
+        let extra = rewrite::rewrite(q);
+        let expanded = if extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
+            q.to_owned()
+        } else {
+            format!("{q} {extra}")
+        };
         let mut symbols = Vec::new();
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
             let mut result = index.search(q, 32, semantic, &[])?;
             if expanded != q && !result.literal_only {
-                result = index.expand_bilingual(result, &expanded, 32)?;
+                // Keep mixed-language API names, but do not spend the
+                // lexical term cap on untranslated Han bigrams a second time.
+                let english = expanded
+                    .split(|c: char| !c.is_ascii())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                result = index.expand_task(result, &english, 32)?;
             }
             result.prefer_source(q);
             for hit in result.hits.iter().take(12) {
@@ -102,9 +190,11 @@ impl NavigationSession {
             prompt.push(' ');
             prompt.push_str(path);
         }
-        plan.collect(&index, &prompt, &allowed, result.as_ref(), true)?;
+        plan.collect(&index, &prompt, allowed, result.as_ref(), true)?;
         plan.focus(&prompt);
-        let order = plan.order();
+        plan.blocks(&prompt);
+        let mut boundaries = vec![];
+        let order = plan.order_blocks(&mut boundaries);
         let mut files = Vec::new();
         for &(i, _) in &order {
             let path = &plan.files[i].path;
@@ -113,8 +203,10 @@ impl NavigationSession {
             }
         }
         Ok(TaskPlan {
+            snapshot: None,
             plan,
             order,
+            boundaries,
             files,
             symbols,
         })
