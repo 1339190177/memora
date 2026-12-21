@@ -275,6 +275,9 @@ pub(super) fn extend(
     }
     let lower = q.to_ascii_lowercase();
     let tests = wants_tests(q);
+    // A short bug report may name a failing test while asking for a fix.
+    let focused_test =
+        tests && !issue && q.lines().count() == 1 && q.split_whitespace().count() <= 8;
     let stems = pool
         .iter()
         .take(3)
@@ -454,7 +457,6 @@ pub(super) fn extend(
             && modules
                 .iter()
                 .any(|(p, _)| src.contains(p.to_string_lossy().as_ref()));
-        let focused_test = tests && q.lines().count() == 1 && q.split_whitespace().count() <= 8;
         let score = if test && focused_test && (named || path_score == 110) && best.0 > 0 {
             15
         } else if linked_doc {
