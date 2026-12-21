@@ -7,6 +7,7 @@ mod candidates;
 mod chains;
 mod flow;
 mod focus;
+mod intent;
 mod related;
 mod repair;
 mod rewrite;
