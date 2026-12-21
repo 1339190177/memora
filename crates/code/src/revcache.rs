@@ -5,18 +5,21 @@ use crate::{blob, parse};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    borrow::Cow,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 const MAX_ENTRIES: i64 = 8192;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct CachedParse {
-    pub symbols: Vec<parse::Symbol>,
-    pub imports: Vec<crate::imports::Import>,
+pub(crate) struct CachedParse<'a> {
+    pub symbols: Cow<'a, [parse::Symbol]>,
+    pub imports: Cow<'a, [crate::imports::Import]>,
     #[serde(default)]
-    pub impls: Vec<parse::TraitImpl>,
+    pub impls: Cow<'a, [parse::TraitImpl]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub package: Option<String>,
+    pub package: Option<Cow<'a, str>>,
 }
 
 pub(crate) fn parser_version() -> [u8; 32] {
@@ -48,7 +51,11 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
-pub(crate) fn load(db: &Connection, lang: &str, blob_sha256: &str) -> Result<Option<CachedParse>> {
+pub(crate) fn load(
+    db: &Connection,
+    lang: &str,
+    blob_sha256: &str,
+) -> Result<Option<CachedParse<'static>>> {
     let mut stmt = db.prepare_cached(
         "SELECT payload FROM code_rev_parse
          WHERE parser_version=? AND lang=? AND blob_sha256=?",
@@ -70,7 +77,7 @@ pub(crate) fn store(
     db: &Connection,
     lang: &str,
     blob_sha256: &str,
-    parsed: &CachedParse,
+    parsed: &CachedParse<'_>,
 ) -> Result<()> {
     db.prepare_cached(
         "INSERT OR REPLACE INTO code_rev_parse(parser_version,lang,blob_sha256,payload,used_at)

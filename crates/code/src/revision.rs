@@ -16,6 +16,7 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
@@ -30,24 +31,24 @@ struct ParseCache {
     order: VecDeque<(String, String)>,
 }
 
-impl From<CachedParse> for ParsedUnit {
-    fn from(value: CachedParse) -> Self {
+impl From<CachedParse<'_>> for ParsedUnit {
+    fn from(value: CachedParse<'_>) -> Self {
         Self {
-            symbols: value.symbols,
-            imports: value.imports,
-            impls: value.impls,
-            package: value.package,
+            symbols: value.symbols.into_owned(),
+            imports: value.imports.into_owned(),
+            impls: value.impls.into_owned(),
+            package: value.package.map(Cow::into_owned),
         }
     }
 }
 
-impl From<&ParsedUnit> for CachedParse {
-    fn from(value: &ParsedUnit) -> Self {
+impl<'a> From<&'a ParsedUnit> for CachedParse<'a> {
+    fn from(value: &'a ParsedUnit) -> Self {
         Self {
-            symbols: value.symbols.clone(),
-            imports: value.imports.clone(),
-            impls: value.impls.clone(),
-            package: value.package.clone(),
+            symbols: Cow::Borrowed(&value.symbols),
+            imports: Cow::Borrowed(&value.imports),
+            impls: Cow::Borrowed(&value.impls),
+            package: value.package.as_deref().map(Cow::Borrowed),
         }
     }
 }
@@ -204,12 +205,14 @@ impl RevisionGraph {
         selected: &RevisionPaths,
         depth: RevisionDepth,
     ) -> Result<Self> {
+        let mut timer = crate::IndexTimer::start();
         let mut graph = Self {
             rev: rev.to_owned(),
             path_selection: selected.summary,
             ..Self::default()
         };
         let blobs = repo.tree_blobs(rev, &selected.source)?;
+        timer.lap("revision.blobs", blobs.len());
         graph.unreadable_sources = selected
             .source
             .iter()
@@ -224,6 +227,7 @@ impl RevisionGraph {
                 .map(|(path, text)| (PathBuf::from(path), text))
                 .collect();
         }
+        timer.lap("revision.graph_inputs", graph.symbols.len());
         match depth {
             RevisionDepth::Resolved => graph.resolve_links()?,
             RevisionDepth::Fast => crate::fast::link(&mut graph),
@@ -519,6 +523,7 @@ impl RevisionGraph {
     }
 
     fn resolve_links_in(&mut self, db: &Connection) -> Result<()> {
+        let mut timer = crate::IndexTimer::start();
         let project = "revision";
         let mut file_ids = BTreeMap::new();
         for (path, digest) in &self.files {
@@ -539,7 +544,6 @@ impl RevisionGraph {
             file_ids.insert(path.to_owned(), file);
             crate::go::record_module(db, file, manifest, src)?;
         }
-        let mut symbol_ids = BTreeMap::new();
         for path in self.files.keys() {
             let Some(unit) = self.parsed.get(path) else {
                 continue;
@@ -598,7 +602,6 @@ impl RevisionGraph {
                     ],
                 )?;
                 let id = db.last_insert_rowid();
-                symbol_ids.insert(stable, id);
                 for site in &symbol.calls {
                     db.prepare_cached(
                         "INSERT INTO code_call(caller,name,receiver,line,col,inference,inferred_type,returned) VALUES(?,?,?,?,?,?,?,?)
@@ -622,7 +625,9 @@ impl RevisionGraph {
         for (manifest, src) in &self.manifests {
             paths.collect(manifest, src);
         }
+        timer.lap("revision.link_inputs", self.symbols.len());
         graph::link(db, project, &paths)?;
+        timer.lap("revision.link", self.relations.len());
         let mut derived = db.prepare(
             "SELECT s.stable_id,s.name,t.stable_id,c.receiver,c.resolution,c.confidence,c.kind,c.line
              FROM code_rel c
@@ -648,69 +653,7 @@ impl RevisionGraph {
                 call_receiver: row.get(3)?,
             });
         }
-        let mut resolved_rel = BTreeMap::new();
-        let mut stmt = db.prepare(
-            "SELECT s.stable_id,c.kind,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
-             FROM code_rel c
-             JOIN code_symbol s ON s.id=c.src
-             LEFT JOIN code_symbol t ON t.id=c.target",
-        )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            resolved_rel.insert(
-                (
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)? as usize,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                ),
-                (
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<String>>(6)?,
-                    row.get::<_, Option<f64>>(7)?,
-                ),
-            );
-        }
-        for relation in &mut self.relations {
-            if !matches!(
-                relation.kind.as_str(),
-                "USES_TYPE"
-                    | "PARAM_TYPE"
-                    | "RETURNS_TYPE"
-                    | "IMPLEMENTS"
-                    | "EXTENDS"
-                    | "INHERITS"
-                    | "READS_FIELD"
-                    | "WRITES_FIELD"
-                    | "ACCESSES"
-                    | "CONSTRUCTS"
-                    | "ASYNC_CALLS"
-                    | "DATA_FLOWS"
-                    | "RESOURCE_DEPENDS_ON"
-                    | "TESTS"
-            ) {
-                continue;
-            }
-            let Some((target, resolution, confidence)) = resolved_rel.get(&(
-                relation.from_id.clone(),
-                relation.kind.clone(),
-                relation.line,
-                relation.call_name.clone(),
-                relation.call_receiver.clone(),
-            )) else {
-                continue;
-            };
-            if let Some(target) = target {
-                relation.to_id = target.clone();
-                relation.resolution = resolution.clone().unwrap_or_else(|| "resolved".into());
-                relation.confidence = confidence.unwrap_or(0.0);
-                relation.provenance = provenance::from_resolution(
-                    Some(relation.resolution.as_str()),
-                    Some(relation.confidence),
-                );
-            }
-        }
+        apply_linked_targets(db, &mut self.relations)?;
         let mut overrides = db.prepare(
             "SELECT s.stable_id,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
              FROM code_rel c
@@ -738,51 +681,6 @@ impl RevisionGraph {
                 call_name: row.get(2)?,
                 call_receiver: row.get(3)?,
             });
-        }
-        let mut resolved = BTreeMap::new();
-        let mut stmt = db.prepare(
-            "SELECT s.stable_id,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
-             FROM code_call c
-             JOIN code_symbol s ON s.id=c.caller
-             LEFT JOIN code_symbol t ON t.id=c.target",
-        )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            resolved.insert(
-                (
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)? as usize,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ),
-                (
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<f64>>(6)?,
-                ),
-            );
-        }
-        for relation in &mut self.relations {
-            if relation.kind != "CALLS" {
-                continue;
-            }
-            let Some((target, resolution, confidence)) = resolved.get(&(
-                relation.from_id.clone(),
-                relation.line,
-                relation.call_name.clone(),
-                relation.call_receiver.clone(),
-            )) else {
-                continue;
-            };
-            if let Some(target) = target {
-                relation.to_id = target.clone();
-                relation.resolution = resolution.clone().unwrap_or_else(|| "resolved".into());
-                relation.confidence = confidence.unwrap_or(0.0);
-                relation.provenance = provenance::from_resolution(
-                    Some(relation.resolution.as_str()),
-                    Some(relation.confidence),
-                );
-            }
         }
         self.relations.retain(|relation| {
             !relation.to_id.starts_with("unresolved:")
@@ -813,8 +711,99 @@ impl RevisionGraph {
                 relation.provenance = Provenance::Extracted;
             }
         }
+        timer.lap("revision.link_results", self.relations.len());
         Ok(())
     }
+}
+
+fn apply_linked_targets(db: &Connection, relations: &mut [RevRelation]) -> Result<()> {
+    // Keys borrow extraction data. The separate slots let us read SQLite rows
+    // without storing copies of their keys or changing relation order.
+    let mut keys = HashMap::new();
+    let mut updates = Vec::new();
+    let mut slots = Vec::new();
+    for (index, edge) in relations.iter().enumerate() {
+        if !matches!(
+            edge.kind.as_str(),
+            "CALLS"
+                | "USES_TYPE"
+                | "PARAM_TYPE"
+                | "RETURNS_TYPE"
+                | "IMPLEMENTS"
+                | "EXTENDS"
+                | "INHERITS"
+                | "READS_FIELD"
+                | "WRITES_FIELD"
+                | "ACCESSES"
+                | "CONSTRUCTS"
+                | "ASYNC_CALLS"
+                | "DATA_FLOWS"
+                | "RESOURCE_DEPENDS_ON"
+                | "TESTS"
+        ) {
+            continue;
+        }
+        let key = (
+            edge.from_id.as_str(),
+            edge.kind.as_str(),
+            edge.line,
+            edge.call_name.as_str(),
+            edge.call_receiver.as_str(),
+        );
+        let slot = *keys.entry(key).or_insert_with(|| {
+            updates.push(None);
+            updates.len() - 1
+        });
+        slots.push((index, slot));
+    }
+    for sql in [
+        "SELECT s.stable_id,c.kind,c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
+         FROM code_rel c
+         JOIN code_symbol s ON s.id=c.src
+         LEFT JOIN code_symbol t ON t.id=c.target",
+        "SELECT s.stable_id,'CALLS',c.line,c.name,c.receiver,t.stable_id,c.resolution,c.confidence
+         FROM code_call c
+         JOIN code_symbol s ON s.id=c.caller
+         LEFT JOIN code_symbol t ON t.id=c.target",
+    ] {
+        let mut stmt = db.prepare(sql)?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let key = (
+                row.get_ref(0)?.as_str()?,
+                row.get_ref(1)?.as_str()?,
+                row.get::<_, i64>(2)? as usize,
+                row.get_ref(3)?.as_str()?,
+                row.get_ref(4)?.as_str()?,
+            );
+            if let Some(&slot) = keys.get(&key) {
+                // Multiple sites on one line can share a key. As before, the
+                // last row wins, including when its target is unresolved.
+                updates[slot] = match row.get::<_, Option<String>>(5)? {
+                    Some(target) => Some((
+                        target,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<f64>>(7)?,
+                    )),
+                    None => None,
+                };
+            }
+        }
+    }
+    drop(keys);
+    for (edge, slot) in slots {
+        if let Some((target, resolution, confidence)) = &updates[slot] {
+            let edge = &mut relations[edge];
+            edge.to_id.clone_from(target);
+            edge.resolution.clear();
+            edge.resolution
+                .push_str(resolution.as_deref().unwrap_or("resolved"));
+            edge.confidence = confidence.unwrap_or(0.0);
+            edge.provenance =
+                provenance::from_resolution(Some(&edge.resolution), Some(edge.confidence));
+        }
+    }
+    Ok(())
 }
 
 fn revision_symbol(path: &str, symbol: &crate::parse::Symbol, id: String) -> RevSymbol {
@@ -838,6 +827,7 @@ fn parse_many(
     db: Option<&Connection>,
     mode: ExtractMode,
 ) -> Result<BTreeMap<String, Arc<ParsedUnit>>> {
+    let mut timer = crate::IndexTimer::start();
     if let Some(db) = db {
         revcache::ensure(db)?;
     }
@@ -862,6 +852,7 @@ fn parse_many(
         }
         misses.push((path, src, key));
     }
+    timer.lap("revision.parse_cache_read", parsed.len());
     if !misses.is_empty() {
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -885,6 +876,7 @@ fn parse_many(
             }
             Ok::<_, anyhow::Error>(())
         })?;
+        timer.lap("revision.parse", fresh.len());
         if let Some(db) = db {
             let tx = db.unchecked_transaction()?;
             for (_, key, unit) in &fresh {
@@ -892,6 +884,7 @@ fn parse_many(
             }
             revcache::prune(&tx)?;
             tx.commit()?;
+            timer.lap("revision.parse_cache_write", fresh.len());
         }
         for (path, key, unit) in fresh {
             let unit = Arc::new(unit);
@@ -912,5 +905,47 @@ impl RevisionGraph {
             .iter()
             .filter(|r| r.to_id == id && r.kind == "CALLS")
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_results_keep_duplicate_sites_and_their_order() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE code_symbol(id INTEGER PRIMARY KEY,stable_id TEXT);
+             INSERT INTO code_symbol VALUES (1,'caller'),(2,'first'),(3,'last');
+             CREATE TABLE code_rel(src,kind,line,name,receiver,target,resolution,confidence);
+             CREATE TABLE code_call(caller,line,name,receiver,target,resolution,confidence);
+             INSERT INTO code_call VALUES
+                (1,7,'linked','',2,'import',0.9),
+                (1,7,'linked','',3,'name',0.7),
+                (1,7,'unresolved','',2,'import',0.9),
+                (1,7,'unresolved','',NULL,NULL,NULL);",
+        )?;
+        let call = |name: &str| RevRelation {
+            from_id: "caller".into(),
+            to_id: format!("unresolved::{name}"),
+            kind: "CALLS".into(),
+            line: 7,
+            resolution: "unresolved".into(),
+            confidence: 0.0,
+            provenance: Provenance::Ambiguous,
+            call_name: name.into(),
+            call_receiver: String::new(),
+        };
+        let mut edges = [call("linked"), call("unresolved"), call("linked")];
+        apply_linked_targets(&db, &mut edges)?;
+        assert_eq!(
+            edges.each_ref().map(|edge| edge.to_id.as_str()),
+            ["last", "unresolved::unresolved", "last"]
+        );
+        assert_eq!(edges[0].resolution, "name");
+        assert_eq!(edges[2].confidence, 0.7);
+        assert_eq!(edges[1].provenance, Provenance::Ambiguous);
+        Ok(())
     }
 }

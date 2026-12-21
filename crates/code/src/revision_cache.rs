@@ -110,7 +110,9 @@ pub(crate) fn navigate<T>(
     };
     let result = query(&commit, &Navigation::Graph(&graph))?;
     if let Some(key) = &key {
+        let mut timer = crate::IndexTimer::start();
         let _ = revision_navigation::store(db, key, &graph);
+        timer.lap("revision.navigation_store", graph.relations.len());
     }
     Ok(result)
 }
