@@ -54,6 +54,33 @@ impl TaskPlan {
             .unwrap_or(selection.end)
     }
 
+    /// Keep the prefix intact and move selected later blocks immediately
+    /// behind it. Shortening the returned range restores the original page.
+    pub fn pack_tail(
+        &mut self,
+        kept: Range<usize>,
+        bytes: usize,
+        tokens: Option<usize>,
+    ) -> Result<Range<usize>> {
+        ensure!(
+            self.order.get(kept.clone()).is_some(),
+            "invalid task selection"
+        );
+        let blocks =
+            self.plan
+                .additions(&self.order, &self.boundaries, kept.clone(), bytes, tokens);
+        let mut end = kept.end;
+        for block in blocks {
+            // Later indexes are unchanged by rotations ending before them.
+            self.order[end..block.end].rotate_right(block.len());
+            self.boundaries.retain(|&n| n <= end || n > block.end);
+            end += block.len();
+            self.boundaries.push(end);
+            self.boundaries.sort_unstable();
+        }
+        Ok(kept.start..end)
+    }
+
     pub fn page(&self, selection: Range<usize>) -> Result<Compact> {
         self.plan.render(
             self.order
@@ -209,16 +236,22 @@ impl NavigationSession {
             semantic: result.as_ref().is_some_and(|r| r.semantic),
             offline: result.as_ref().is_some_and(|r| r.offline),
         };
-        let mut prompt = expanded;
+        let mut prompt = expanded.clone();
         if let Some(path) =
             history_path.filter(|p| allowed.contains(*p) && !memora_storage::sensitive(p))
         {
             prompt.push(' ');
             prompt.push_str(path);
         }
-        plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
+        let seeds = plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
         if !source_first {
-            plan.focus(&prompt);
+            plan.focus(
+                &prompt,
+                intent::descriptive(q) && result.as_ref().is_some_and(|r| !r.literal_only),
+            );
+            if result.as_ref().is_some_and(|r| !r.literal_only) {
+                plan.routes(&index, allowed, &seeds, &expanded)?;
+            }
             plan.blocks(&prompt);
         }
         let mut boundaries = vec![];
@@ -245,6 +278,103 @@ impl NavigationSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packing_skips_expensive_blocks_without_changing_the_kept_page() -> Result<()> {
+        let file = File {
+            path: "main.rs".into(),
+            hash: "test".into(),
+            lines: vec![
+                "first".into(),
+                "tiny".into(),
+                "last".into(),
+                "x".repeat(256),
+            ],
+        };
+        let mut task = TaskPlan {
+            source_first: false,
+            snapshot: None,
+            plan: Plan {
+                head: None,
+                id: String::new(),
+                project: ".".into(),
+                files: vec![file],
+                items: vec![],
+                limit: 1,
+                semantic: false,
+                offline: false,
+            },
+            files: vec![],
+            symbols: vec![],
+            order: vec![(0, 1), (0, 4), (0, 2), (0, 3)],
+            boundaries: vec![1, 2, 4],
+        };
+        let handle = task.page(0..1)?.entries[0].ranges[0].handle.clone();
+        assert_eq!(task.pack_tail(0..1, 8, None)?, 0..1);
+        assert_eq!(task.pack_tail(0..1, 32, Some(1))?, 0..1);
+        let kept = task.pack_tail(0..1, 32, Some(16))?;
+        assert_eq!(kept, 0..3);
+        assert_eq!(
+            task.page(kept)?.entries[0].ranges[0].text,
+            "first\ntiny\nlast"
+        );
+        assert_eq!(task.page(0..1)?.entries[0].ranges[0].handle, handle);
+        assert_eq!(task.order[3], (0, 4));
+        Ok(())
+    }
+
+    #[test]
+    fn detailed_repair_reuses_compact_source_order() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        std::fs::write(
+            root.join("store.py"),
+            "def refresh_cache(key):\n    return cache.pop(key)\n",
+        )?;
+        for args in [&["init", "-q"][..], &["add", "-f", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = || CodeIndex::new(&db, root.to_str().unwrap());
+        index().refresh()?;
+        let mut session = NavigationSession::default();
+        let report = format!(
+            "Cache refresh fails\n{}",
+            "refresh_cache(key) fails on a missing key. ".repeat(5)
+        );
+        let plan = session.task_plan(index(), &report, false, None)?;
+        assert!(plan.source_first && plan.lines() > 0);
+        let page = session.compact(
+            index(),
+            &report,
+            NavigationOptions {
+                semantic: false,
+                ..NavigationOptions::default()
+            },
+            Budget::new(Some(4096), None)?,
+        )?;
+        assert_eq!(
+            serde_json::to_value(plan.page(0..plan.lines())?.entries)?,
+            serde_json::to_value(page.entries)?
+        );
+        assert!(
+            !session
+                .task_plan(index(), "refresh_cache", false, None)?
+                .source_first
+        );
+        assert!(
+            !session
+                .task_plan(index(), &report, false, Some("store.py"))?
+                .source_first
+        );
+        Ok(())
+    }
 
     #[test]
     fn history_path_does_not_name_a_repair_dependency() -> Result<()> {

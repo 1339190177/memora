@@ -685,12 +685,7 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
                                     )
                                 })
                                 .unwrap_or(tree.root_node());
-                            definitions.push((
-                                id,
-                                a,
-                                b,
-                                block.start_position().row..=block.end_position().row,
-                            ));
+                            definitions.push((id, a, b, block.byte_range()));
                         }
                     };
                     if matches!(
@@ -793,7 +788,7 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
                 let stop = definitions
                     .iter()
                     .find(|&&(id, start, _, ref scope)| {
-                        id == name && start > last && scope.contains(block.start())
+                        id == name && start > last && scope.contains(&block.start)
                     })
                     .map_or(lines.len() - 1, |d| d.1);
                 for (line, _) in reads
@@ -816,7 +811,9 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
                             start <= line && line <= end && end - start < 10
                         })
                         .map_or((line, line), |d| (d.1, d.2));
-                    if selected.insert(span) {
+                    // A fallback anchor can become relevant when a value flows
+                    // into it. Revisit it once even if already in the page.
+                    if selected.insert(span) || !relevance[span.0..=span.1].iter().any(|&v| v > 0) {
                         queue.push_back((span, depth + 1));
                     }
                 }
@@ -888,6 +885,54 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_requires_exact_annotation_and_tracks_its_import() {
+        let mut plan = Plan {
+            head: None,
+            id: String::new(),
+            project: ".".into(),
+            files: vec![File {
+                path: "app.py".into(),
+                hash: "test".into(),
+                lines: [
+                    "from typing import Mapping",
+                    "# value: Mapping[str, float]",
+                    "other: Mapping[str, int]",
+                    "",
+                    "cost: Mapping[str, float]",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            }],
+            items: vec![],
+            limit: 1,
+            semantic: false,
+            offline: false,
+        };
+        plan.diagnostic_types("expected Mapping[str, float]");
+        // Check candidates before ranking bridges nearby lines.
+        assert_eq!(
+            plan.items
+                .iter()
+                .map(|e| (e.start, e.end))
+                .collect::<Vec<_>>(),
+            [(4, 5), (1, 1)]
+        );
+    }
+
+    #[test]
+    fn traces_a_guarded_failure_but_ignores_unrelated_field_and_keyword_labels() {
+        let issue = Issue::new("fix decode_input failure").unwrap();
+        let gap = "    audit()\n".repeat(8);
+        let src = format!(
+            "def run(raw):\n    parsed = decode_input(raw)\n{gap}    record(obj.parsed, parsed=False)\n{gap}    if not parsed:\n        raise Invalid()\n"
+        );
+        let lines = src.lines().map(str::to_owned).collect::<Vec<_>>();
+        let ranges = slice(&issue, &lines, Path::new("pipeline.py"), "run");
+        let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+        assert!(!has(10) && has(19) && has(20), "{ranges:?}");
+    }
+
+    #[test]
     fn follows_destructured_values_through_branches_and_stops_at_reassignment() {
         let issue = Issue::new("fix parse_address result").unwrap();
         let gap = "    audit()\n".repeat(8);
@@ -897,8 +942,16 @@ mod tests {
         let lines = src.lines().map(str::to_owned).collect::<Vec<_>>();
         let ranges = slice(&issue, &lines, Path::new("server.py"), "bind");
         let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
-        assert!(has(1) && has(11) && has(12) && has(32), "{ranges:?}");
-        assert!(!has(41), "{ranges:?}");
+        for (i, line) in lines.iter().enumerate() {
+            match line.trim() {
+                "host, _, service = parse_address(raw)"
+                | "if service:"
+                | "port = int(service)"
+                | "connect(port)" => assert!(has(i), "{line}: {ranges:?}"),
+                "unrelated(service)" => assert!(!has(i), "{ranges:?}"),
+                _ => {}
+            }
+        }
     }
 
     #[test]

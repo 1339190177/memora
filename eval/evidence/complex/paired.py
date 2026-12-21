@@ -56,6 +56,11 @@ def connect(stack, binary, root, repo, db_root):
 def compare(args):
     with (HERE / "cases.tsv").open() as source:
         cases = list(csv.DictReader(source, delimiter="\t"))
+    if args.behavior:
+        with (HERE / "behavior.tsv").open() as source:
+            prompts = {(r["repo"], r["id"]): r for r in csv.DictReader(source, delimiter="\t")}
+        for case in cases:
+            case.update(prompts[case["repo"], case["id"]])
     with args.save.open("x") as output:
         writer = csv.writer(output, delimiter="\t", lineterminator="\n")
         writer.writerow(["repo", "id", "lang", "first", "before_ms", "after_ms"])
@@ -86,6 +91,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("root", "before", "after", "save"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--behavior", action="store_true", help="Use behavior descriptions")
     parser.add_argument("--before-db-root", type=Path, required=True,
                         help="Separate directory of prebuilt baseline databases")
     args = parser.parse_args()
