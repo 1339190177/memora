@@ -64,9 +64,7 @@ pub(super) fn code_usage(tool: &mut Tool) {
         "code.search" => {
             "Search Type.method or two space-separated methods. Cite declaration_line and individual statement lines from line_prefixes or snippet_start, even for one expression. Stop when answered. For graphs use tool.search, for tests code.context with excerpt_bytes."
         }
-        "code.context" => {
-            "Use for missing source. For each claim first locate its exact path:line. Cite the executing statement for a call, assignment, branch or field access. For tests cite both implementation and assertion. Fetch missing lines or report insufficient evidence."
-        }
+        "code.context" => "Use for missing source. Skip code.read when excerpts suffice.",
         "tool.search" => {
             "For indexed calls use code.explain with symbol and file, code.impact for all upstream hops in one call, code.neighbors for directed edges. Stop when evidence suffices."
         }
