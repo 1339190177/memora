@@ -615,13 +615,16 @@ fn compact_repair_finds_a_distant_predicate_and_rechecks_the_source() -> Result<
 
 #[test]
 fn issue_tail_names_a_type_reached_through_a_local_helper() -> Result<()> {
-    let app = "from policy import QuotaPolicy\nfrom trace import trace_payload\n\ndef submit_payment(order):\n    trace_payload(order)\n    return process(order)\n\ndef process(order):\n    return QuotaPolicy().authorize_charge(order)\n";
+    let app = format!(
+        "from policy import QuotaPolicy\nfrom trace import trace_payload\n\ndef submit_payment(order):\n    trace_payload(order)\n    return process(order)\n\ndef process(order):\n{}    return QuotaPolicy().authorize_charge(order)\n",
+        "    trace_payload(order)\n".repeat(36)
+    );
     let policy = format!(
         "class QuotaPolicy:\n    def authorize_charge(self, order):\n        return self.permits(order)\n\n    def permits(self, order):\n{}        return order.balance > 0\n",
         "        audit(order)\n".repeat(32)
     );
     let tmp = repo(&[
-        ("app.py", app),
+        ("app.py", &app),
         ("trace.py", "def trace_payload(order):\n    print(order)\n"),
         ("policy.py", &policy),
     ])?;
@@ -629,6 +632,13 @@ fn issue_tail_names_a_type_reached_through_a_local_helper() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let index = || CodeIndex::new(&db, root.to_str().unwrap());
     index().refresh()?;
+    assert!(
+        db.query_row(
+            "SELECT count(*) FROM code_call WHERE name='trace_payload' AND target IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )? > 32
+    );
     let query = format!(
         "Fix submit_payment(order) failure\n{}\nSuspect QuotaPolicy.",
         "verbose reproduction ".repeat(40)
