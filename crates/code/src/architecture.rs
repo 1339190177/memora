@@ -20,8 +20,15 @@ pub struct Links {
 
 /// Add one directed relation occurrence to a graph.
 pub fn connect(links: &mut [Links], from: usize, to: usize) {
-    *links[from].outgoing.entry(to).or_default() += 1;
-    *links[to].incoming.entry(from).or_default() += 1;
+    connect_weighted(links, from, to, 1);
+}
+
+/// Merge a source chunk's already aggregated relation multiplicity.
+pub fn connect_weighted(links: &mut [Links], from: usize, to: usize, count: usize) {
+    if count != 0 {
+        *links[from].outgoing.entry(to).or_default() += count;
+        *links[to].incoming.entry(from).or_default() += count;
+    }
 }
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 

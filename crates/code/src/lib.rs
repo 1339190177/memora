@@ -60,7 +60,7 @@ pub use query::{
     Capabilities, DefResult, ExplainResult, HealthDiagnostic, HealthReport, Neighbor,
     NeighborResult, SymbolCard,
 };
-pub use revision::{RevRelation, RevSymbol, RevisionGraph};
+pub use revision::{FilePair, RelationGroups, RevRelation, RevSymbol, RevisionGraph, SymbolPair};
 pub use revision_paths::RevisionPathRules;
 pub use tree::{FileChecks, TrackedTree};
 #[cfg(feature = "local-model")]
