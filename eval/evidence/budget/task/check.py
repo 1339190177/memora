@@ -47,20 +47,23 @@ def measure(text, project, case, limit, tokenizer):
     return bits, tokens, size
 
 
-def capture(project, binary, cases):
+def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
+            variants=None, env=None, audit=False):
     import tiktoken
 
     def git(*args):
         return subprocess.check_output(["git", "-C", project, *args], text=True).strip()
 
-    assert git("rev-parse", "HEAD^{tree}") == TREE and not git("status", "--porcelain")
+    assert git("rev-parse", "HEAD^{tree}") == tree and not git("status", "--porcelain", "--ignored")
     assert git("rev-list", "--count", "HEAD") == "1"
     tokenizer = tiktoken.get_encoding("cl100k_base")
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         cmd = [binary, "--project", project, "--db", Path(tmp) / "db", "--home", Path(tmp) / "home",
                "mcp", "--code", "--pin-tool", "code.task"]
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        if semantic:
+            subprocess.run(cmd[:-4] + ["code-index", "--embed"], check=True, env=env)
+        with subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
             sequence = 0
 
             def rpc(method, **params):
@@ -79,7 +82,7 @@ def capture(project, binary, cases):
                     raise RuntimeError("MCP server exited")
 
             def query(question, limit):
-                args = dict(query=question, lexical=True)
+                args = dict(query=question, lexical=not semantic)
                 if limit:
                     args["budget_tokens"] = limit
                 start = time.perf_counter()
@@ -92,17 +95,24 @@ def capture(project, binary, cases):
                 clientInfo=dict(name="task-eval", version="1"))
             rpc("notifications/initialized")
             rpc("tools/list")
-            variants = list(LIMITS)
+            limits = {**LIMITS, "task-2048": 2048}
+            variants = list(variants or LIMITS)
             for variant in variants:
-                query("Describe source layout", LIMITS[variant])
+                query("Describe source layout", limits[variant])
             for case in cases:
                 for lang in ("en", "zh"):
                     for variant in variants:
-                        limit = LIMITS[variant]
+                        limit = limits[variant]
                         text, ms = query(case[lang], limit)
                         bits, tokens, size = measure(text, project, case, limit, tokenizer)
-                        rows.append(dict(variant=variant, key="rust" + case["id"] + lang,
+                        rows.append(dict(variant=variant, key=prefix + case["id"] + lang,
                                          kind=case["kind"], hits=bits, ms=ms, tokens=tokens, bytes=size))
+                        if audit:
+                            gold = {ref.rsplit(":", 1)[0] for ref in case["refs"].split()}
+                            paths = [row["path"] for row in json.loads(text)["evidence"]
+                                     if "path" in row for line in row["excerpt"].splitlines()
+                                     if line.strip()]
+                            rows[-1].update(lines=len(paths), outside=sum(p not in gold for p in paths))
                 variants = variants[1:] + variants[:1]
                 if int(case["id"]) % 10 == 0:
                     print("Completed", case["id"], flush=True)

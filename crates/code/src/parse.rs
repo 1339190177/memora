@@ -1,6 +1,6 @@
 mod behavior;
 mod value_flow;
-pub(crate) use value_flow::ValueFlow;
+pub(crate) use value_flow::{ValueFlow, function_boundary};
 mod boundaries;
 mod facts;
 mod http;

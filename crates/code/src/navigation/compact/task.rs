@@ -184,12 +184,18 @@ impl NavigationSession {
         // A detailed report already supplies identifiers and reproduction steps.
         // Use the compact source ranking unchanged. Preserve task expansion
         // for short questions, translated terms and history-directed lookups.
-        let extra = rewrite::rewrite(q);
+        let structural = std::env::var("MEMORA_EVIDENCE_STRUCTURAL").as_deref() == Ok("1")
+            && !repair::requested(q);
+        let extra = if structural {
+            String::new()
+        } else {
+            rewrite::rewrite(q)
+        };
         let shared = repair::report(q)
             && history_path.is_none()
             && (extra.is_empty() || !q.chars().any(crate::search::han))
             && std::env::var("MEMORA_REPAIR_SLICES").as_deref() != Ok("0");
-        let expanded = if shared || extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
+        let mut expanded = if shared || extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
             q.to_owned()
         } else {
             format!("{q} {extra}")
@@ -197,7 +203,9 @@ impl NavigationSession {
         let mut symbols = Vec::new();
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
             let mut result = index.search(q, 32, semantic, &[])?;
-            if expanded != q && !result.literal_only {
+            if structural && !result.literal_only {
+                (result, expanded) = structural::expand(&index, result, q)?;
+            } else if expanded != q && !result.literal_only {
                 // Keep mixed-language API names, but do not spend the
                 // lexical term cap on untranslated Han bigrams a second time.
                 let english = expanded
@@ -243,19 +251,40 @@ impl NavigationSession {
             prompt.push(' ');
             prompt.push_str(path);
         }
-        let seeds = plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
-        if !source_first {
-            plan.focus(
-                &prompt,
-                intent::descriptive(q) && result.as_ref().is_some_and(|r| !r.literal_only),
-            );
-            if result.as_ref().is_some_and(|r| !r.literal_only) {
-                plan.routes(&index, allowed, &seeds, &expanded)?;
-            }
-            plan.blocks(&prompt);
-        }
         let mut boundaries = vec![];
-        let order = plan.order_blocks(&mut boundaries);
+        let order = if let Some(result) = result
+            .as_ref()
+            .filter(|r| structural && !source_first && !r.literal_only)
+        {
+            let seeds = plan.anchors(
+                &index,
+                allowed,
+                &prompt,
+                result,
+                structural::enabled("GRAPH"),
+            )?;
+            plan.structural_order(
+                &index,
+                &self.layouts,
+                &seeds,
+                (q, &prompt),
+                semantic,
+                &mut boundaries,
+            )
+        } else {
+            let seeds = plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
+            if !source_first {
+                plan.focus(
+                    &prompt,
+                    intent::descriptive(q) && result.as_ref().is_some_and(|r| !r.literal_only),
+                );
+                if result.as_ref().is_some_and(|r| !r.literal_only) {
+                    plan.routes(&index, allowed, &seeds, &expanded)?;
+                }
+                plan.blocks(&prompt);
+            }
+            plan.order_blocks(&mut boundaries)
+        };
         let mut files = Vec::new();
         for &(i, _) in &order {
             let path = &plan.files[i].path;
