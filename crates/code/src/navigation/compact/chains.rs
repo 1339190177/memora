@@ -282,6 +282,7 @@ mod tests {
 
     fn plan(files: &[(&str, &str)]) -> Plan {
         Plan {
+            head: None,
             id: "test".into(),
             project: ".".into(),
             limit: 2,
