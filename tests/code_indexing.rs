@@ -1369,3 +1369,53 @@ fn cli_maxscore_uses_current_shards_or_falls_back_on_a_plain_refresh() -> Result
     assert_eq!(check("maxscore")?, changed);
     Ok(())
 }
+
+#[cfg(feature = "web")]
+#[test]
+fn task_rewrites_use_the_enabled_encoder_and_recover_offline() -> Result<()> {
+    use memora::code::NavigationSession;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("cache.rs"), "fn evict_cache() { remove(); }")?;
+    git(&root, &["add", "cache.rs"]);
+    let center = Center::open(":memory:", &root)?;
+    let engine = center.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    index.bind_worktree(&TrackedTree::read(center.project())?, &[7; 32], || Ok(()))?;
+    let mut queue = index.automatic_queue(&[], &[])?;
+    while let Some(batch) = queue.take(false, 32, 3000)? {
+        let vectors = encode(&batch.texts())?;
+        queue.commit(batch, vectors)?;
+    }
+    let nav = NavigationSession::default();
+    let seen = std::sync::Mutex::new(Vec::new());
+    let encoder = |_: u16, text: &str| {
+        seen.lock().unwrap().push(text.to_owned());
+        Ok(encode(&[text])?.remove(0))
+    };
+    let lookup = |semantic| {
+        nav.task_plan(
+            engine.code_index().with_query_encoder(&encoder),
+            "缓存如何淘汰",
+            semantic,
+            None,
+        )
+    };
+    assert!(!lookup(false)?.files.is_empty());
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(!lookup(true)?.files.is_empty());
+    let queries = seen.lock().unwrap();
+    assert!(queries.iter().any(|s| s.contains("缓存")), "{queries:?}");
+    assert!(queries.iter().any(|s| s.contains("evict")), "{queries:?}");
+    let offline = engine
+        .code_index()
+        .with_query_encoder(&|_, _| anyhow::bail!("offline"));
+    assert!(
+        nav.task_plan(offline, "缓存如何淘汰", true, None)?
+            .files
+            .contains(&"cache.rs".to_owned())
+    );
+    Ok(())
+}

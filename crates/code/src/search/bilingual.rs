@@ -51,6 +51,20 @@ impl CodeIndex<'_> {
     /// file verification pass, never the allowlist from the previous request.
     /// Use the same single-pass BM25 ranking as the original query.
     pub fn expand_bilingual(&self, first: Results, text: &str, limit: usize) -> Result<Results> {
+        self.expand_branch(first, text, limit, false)
+    }
+
+    pub(crate) fn expand_task(&self, first: Results, text: &str, limit: usize) -> Result<Results> {
+        self.expand_branch(first, text, limit, true)
+    }
+
+    fn expand_branch(
+        &self,
+        first: Results,
+        text: &str,
+        limit: usize,
+        task: bool,
+    ) -> Result<Results> {
         let text = text.trim();
         ensure!(
             !text.is_empty() && text.len() <= 4096 && (1..=50).contains(&limit),
@@ -60,15 +74,15 @@ impl CodeIndex<'_> {
         let english = self.search_inner(
             text,
             limit.max(12),
-            false,
+            task && first.semantic && !first.offline,
             &[],
             Some(&first),
             #[cfg(feature = "local-model")]
             None,
         )?;
-        timer.lap("query.expand.lexical", english.hits.len());
+        timer.lap("query.expand.search", english.hits.len());
         ensure!(!english.literal_only, "index unavailable");
-        let fused = fuse(first, english, limit);
+        let fused = fuse(first, english, limit, task);
         timer.lap("query.expand.fuse", fused.hits.len());
         Ok(fused)
     }
@@ -89,13 +103,13 @@ impl CodeIndex<'_> {
             }
         }
         timer.lap("query.expand.verify", verified.checked.len());
-        let fused = fuse(original, translated, limit);
+        let fused = fuse(original, translated, limit, false);
         timer.lap("query.expand.fuse", fused.hits.len());
         Ok(fused)
     }
 }
 
-fn fuse(mut original: Results, translated: Results, limit: usize) -> Results {
+fn fuse(mut original: Results, translated: Results, limit: usize, task: bool) -> Results {
     original.checked.extend(
         translated
             .checked
@@ -108,7 +122,20 @@ fn fuse(mut original: Results, translated: Results, limit: usize) -> Results {
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let mut pool = original.hits;
-    pool.extend(translated.hits);
+    if task {
+        // Alternate branches so the file shortlist cannot starve translated
+        // symbols when the original query already filled every slot.
+        let mut a = pool.into_iter();
+        let mut b = translated.hits.into_iter();
+        pool = (0..limit)
+            .flat_map(|_| [a.next(), b.next()])
+            .flatten()
+            .collect();
+        original.semantic |= translated.semantic;
+        original.offline |= translated.offline;
+    } else {
+        pool.extend(translated.hits);
+    }
     let mut hits = Vec::new();
     for path in paths {
         if let Some(pos) = pool.iter().position(|h| h.location.path == path) {

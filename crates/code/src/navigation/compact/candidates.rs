@@ -124,6 +124,9 @@ impl Plan {
                 });
             }
             if supplement && !r.literal_only {
+                if index.evidence_pool {
+                    self.related(index, allowed, q, &mut seeds)?;
+                }
                 self.expand(index, allowed, &mut seeds)?;
             }
         }
