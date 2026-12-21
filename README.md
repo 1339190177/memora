@@ -147,7 +147,7 @@ The workbench can create project configuration for Codex, Claude Code or Cursor.
 
 The [Memora plugin](plugins/memora) bundles the [memora-graph skill](plugins/memora/skills/memora-graph/SKILL.md) and a local `mcp --code-only` server. Its three tools return definitions, search results and source excerpts. The skill uses the CLI for callers, test relationships and revision comparisons. Index data stays on disk. Your agent may send retrieved source to its model provider.
 
-For cross-file questions, the skill links to [query patterns](plugins/memora/skills/memora-graph/references/query-patterns.md), [architecture](plugins/memora/skills/memora-graph/references/architecture-analysis.md), [impact](plugins/memora/skills/memora-graph/references/change-impact.md) and [revision analysis](plugins/memora/skills/memora-graph/references/revision-analysis.md). The skill selects one guide by the outcome you need and checks whether the test would detect a different result.
+For cross-file questions, the skill links to [query patterns](plugins/memora/skills/memora-graph/references/query-patterns.md), [architecture](plugins/memora/skills/memora-graph/references/architecture-analysis.md), [impact](plugins/memora/skills/memora-graph/references/change-impact.md) and [revision analysis](plugins/memora/skills/memora-graph/references/revision-analysis.md). The skill selects a primary guide based on the question. For [counterfactual checks](plugins/memora/skills/memora-graph/references/counterfactual-verification.md), it traces when a test captures the result and checks whether the proposed change would alter that value.
 
 Build from this checkout or use a compatible `memora` on your agent's PATH. Run the install commands from the Memora repository.
 

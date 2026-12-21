@@ -32,7 +32,10 @@ def check_isolation(dest):
             or "modes.tsv" in line
             or "criteria.tsv" in line
             or r"question\tcheck1\tcheck2" in line
-            or (("blind.tsv" in line or "complex.tsv" in line) and "check3" in line)
+            or (
+                "check3" in line
+                and any(name in line for name in ("blind.tsv", "complex.tsv", "holdout.tsv"))
+            )
         ):
             raise RuntimeError(f"Evaluation material visible, discard both arms of {dest.name}")
 

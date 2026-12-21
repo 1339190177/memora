@@ -1,6 +1,6 @@
 # Compare Git revisions
 
-Identify base, tip and working tree. Use only the requested pair. Uncommitted edits are outside a two-commit comparison.
+Keep two separate rows, one per requested revision. Record entry guard, inputs, actual callee and effect for each. Compare those rows before describing anything as common. Uncommitted edits are outside a two-commit comparison. Do not spend further calls resolving an already confirmed commit or fetching the same snippet.
 
 Start with a file-scoped `code.def` on each side if the symbol is known. Pass Git refs directly, including `HEAD^` or `HEAD`. Check the resolved commit and read the returned `snippet`. With a unique match, recent servers return up to 40 lines and 3,000 characters from that commit. Follow the actual callee in each version using the same revision. Never fill missing historical lines from the working tree or assume a helper with a similar name ran. When the name is unknown, use a current lookup to find a candidate, then verify it against both revisions. Issue each Git read as a standalone command in the target root. Read the body beyond the signature before claiming a behavior changed. A current test name or comment cannot establish prior behavior.
 

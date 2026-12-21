@@ -13,11 +13,9 @@ from run import HERE, MODEL, PROJECTS, execute, rows
 
 def prompt(case):
     question = case["question"]
-    if case["project"] == "memora":
-        question += " Only inspect this checkout, never other repository copies."
     if case["mode"] not in ("skip", "simple"):
         question += (
-            "\nStay read-only and offline. Do not run tests. Answer concisely in the language "
+            "\nOnly inspect this checkout. Stay read-only and offline. Do not run tests. Answer concisely in the language "
             "of the question. Cite decisive repository paths and lines."
         )
     return question

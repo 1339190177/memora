@@ -19,6 +19,6 @@ Read the fixture, any helper it delegates to, and the actual assertion together.
 | A loop or barrier depends on the guard to terminate | The test relies on that behavior for progress. Identify the synchronization and any remaining race |
 | The path ran but a different value was checked | The path is exercised. State which observation is missing |
 
-Example: a cache test primes one entry and checks only the returned payload. A second fetch could produce the same payload. To establish reuse, look for a fetch count or a failing fallback. Search for public effects and spies before reporting a coverage gap.
+For a proposed behavioral change or a claim of missing coverage, use [counterfactual verification](counterfactual-verification.md). Reconstruct the actual input to the deciding branch, including values created by callers.
 
 Before finishing, replay the user's concrete cases against the conclusion. Remove any universal claim contradicted by a branch. If the evidence supports different outcomes, state the condition for each instead of choosing one.

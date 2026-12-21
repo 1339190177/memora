@@ -1,8 +1,10 @@
 # Memora 与 Graphify 的 Cursor Agent 对照
 
+最新一轮见 [0.4.0 九仓库对比](v0.4.0.md)、[新增盲题](holdout.tsv)和[完整配对复跑](#完整配对复跑)。
+
 Cursor 主动选择分析模式的实验见 [0.3.0 对照](v0.3.0.md) 和[复跑方法](#主动选择分析模式)。
 
-与 Graphify 的最近一次完整比较见 [0.2.0 七仓库对比](v0.2.0.md)、[六道复杂盲题](complex.tsv)、[36 次会话计数](v0.2.0.tsv)和[分组统计](v0.2.0-summary.tsv)。以下复跑命令使用工作区内的当前插件。
+上一轮完整比较见 [0.2.0 七仓库对比](v0.2.0.md)、[六道复杂盲题](complex.tsv)、[36 次会话计数](v0.2.0.tsv)和[分组统计](v0.2.0-summary.tsv)。以下复跑命令使用工作区内的当前插件。
 
 历史结果见 [0.1.1 完整对比](final.md) 和 [24 次会话计数](final.tsv)，覆盖原题和[首批外部盲题](blind.tsv)。下文保留 0.1.0 的历史基线，各版本分开统计。
 
@@ -49,6 +51,41 @@ Memora 在 4 题用时更短，2 题更长。输入 token 合计低 26.7%，其�
 - 计分后根据首次未建索引和参数错误补充了 Skill 说明。最终版本由 Skill Creator 验证，Plugin Eval 静态检查插件和 Skill 均为 100/100，Skill 静态预算 741 tokens。Graphify Skill 静态估算 13,140 tokens，覆盖范围还包括构图、文档和导出。静态分数不参与判分。
 - 参数说明调整后的 dispatch 补测读了 Skill 但没调用 MCP，不能认定该问题已经解决。最终版本另在小型 Python 仓库实测，从独立 Codex 安装目录加载，Cursor 成功执行三次 code.context，正确定位折扣、调用行和测试断言。完整六题数字来自调整前的版本。
 
+## 完整配对复跑
+
+先准备已登录的 Cursor Agent 和可信的公开源码。会调用模型服务，可能产生费用并发送仓库内容。下面从仓库根目录运行，每题每侧独立检出固定提交和父提交，预建索引。Cursor Ask 使用相同的权限列表。Graphify 的规则由固定版本的安装函数写入临时检出，Memora 使用启动器的 `--install-rule`。只有 `modes` 组启用项目规则，其余问题只替换提示中的 Skill 名称。
+
+```sh
+cargo build --locked --bin memora
+work=$(mktemp -d /tmp/mg-XXXXXXXX)
+mkdir "$work/src"
+git clone https://github.com/Graphify-Labs/graphify "$work/graphify"
+git -C "$work/graphify" checkout --detach 2229fd5871a460d383406b889fe3ba1f7108a418
+uv venv --python 3.13 "$work/venv"
+uv pip install --python "$work/venv/bin/python" "$work/graphify[mcp,sql]"
+export PATH="$work/venv/bin:$PATH"
+while read -r project repository revision
+do
+    case "$project" in
+        project) continue ;;
+        memora) ln -s "$PWD" "$work/src/$project" ;;
+        *) git clone "https://github.com/$repository.git" "$work/src/$project" || exit 1 ;;
+    esac
+    git -C "$work/src/$project" rev-parse --verify "$revision^" || exit 1
+done < eval/plugins/projects.tsv
+TMPDIR=/tmp python eval/plugins/paired.py "$work/src" "$work/graphify" "$work/run" --jobs 5
+python eval/plugins/report.py --paired "$work/run" > "$work/trials.tsv"
+```
+
+每次用新目录。可加 `--ids holdout-refresh modes-change` 做小样本检查。超时会留下标记并让运行器返回非零。缺失、泄题、模型不符等错误应保留日志并核查，两侧重新配对。不得用重试替换有效的超时或失分。
+
+逐题审阅 `runs/<组>-<题号>-{m,g}/answer.md`，核对相应固定提交上的实现和断言，按[评分表格式](v0.4.0-grades.tsv)另写 `$work/grades.tsv`。每位对应题表中从左到右的一个判分点，超时填 `-`。隔离检查标为 `discarded` 时双方都填 `-`，整对不参与分数和开销统计。控制题只检查能否完成简单任务。模式题按 [criteria.tsv](criteria.tsv) 的源码和测试两项，实际打开的指南另从调用记录核对。评分脚本只汇总全套，拒绝缺项和重复行。旧评分只适用于对应批次。
+
+```sh
+python eval/plugins/score_pairs.py "$work/trials.tsv" "$work/grades.tsv" > "$work/summary.tsv"
+python eval/plugins/test_routing.py
+```
+
 ## 复跑
 
 使用可信的本地检出和已登录的 Cursor Agent。测试会调用模型服务，可能消耗账户额度并向服务商发送公开仓库的源码。脚本用临时 Cursor 配置、单独的 Memora 数据库和两个 Git 副本，不需要个人记忆。每个副本都应只含评测用途的代码和配置。
@@ -69,6 +106,7 @@ while read -r project repository revision
 do
     case "$project" in
         project|memora) continue ;;
+        *) awk -v p="$project" '$2==p {found=1} END {exit !found}' eval/plugins/blind.tsv eval/plugins/complex.tsv || continue ;;
     esac
     git clone "https://github.com/$repository.git" "$work/src-$project"
     git -C "$work/src-$project" rev-parse --verify "$revision^{commit}" || exit 1

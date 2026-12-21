@@ -9,4 +9,6 @@ Choose breadth for a map and depth for a single execution path. Keep the scope t
 
 For ownership claims, follow creation, handoff, reuse and release. Check each early return against the cleanup path. Distinguish a test that invokes the public entry point from one that constructs a component directly. A successful response can demonstrate routing while leaving cleanup unobserved.
 
+For reused state, mark the last action of this invocation and the first action of the next one. Check which object owns each operation before inferring order from a lifecycle comment.
+
 Report the component responsibilities and a short path from input to effect. Include a diagram only when useful. Mark unverified joins, optional components and environment-dependent paths. Stop expanding once the question's boundaries are explained. Avoid exporting a whole graph for a local question.

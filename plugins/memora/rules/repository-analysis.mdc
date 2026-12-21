@@ -16,4 +16,4 @@ For substantive repository questions, start with the memora-graph SKILL.md at th
 
 When tests support another task, keep its primary guide. If a read is unavailable, continue locally and identify the evidence gap.
 
-Verify the branch that actually ran, including any earlier return. For each test you cite, check the exact lines in order. Establish initial values, action, then observed result. A precondition cannot prove a later effect. Would the same assertion pass under the alternative behavior? Distinguish guaranteed failures, incidental execution and deductions. Omit unverified examples.
+Before concluding, verify the exact guard and earlier exits separately for each invocation or revision. For a change or coverage question, open counterfactual-verification.md. Trace an actual assertion back to when its value was captured. Replay that fixture unchanged except for the proposed decision, including inputs added by callers. State what the assertion would observe in each version. Rule out indirect witnesses before claiming a test gap. Keep predictions separate from executed checks. Stop repeating queries that yield the same evidence.

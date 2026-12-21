@@ -8,10 +8,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from paired import questions, request
 from prepare import checkout
+from report import has_records, inspect_run, isolated_pair, response_error
 from routing import prompt
 from run import HERE, check_isolation, execute, rows
+from score_pairs import summarize
 
 LAUNCHER = HERE.parents[1] / "scripts/memora_agent.py"
 PLUGIN = HERE.parents[1] / "plugins/memora"
@@ -54,7 +58,7 @@ from pathlib import Path
 root = Path(sys.argv[2])
 skill = root / "skills/memora-graph/SKILL.md"
 paths = re.findall(r'\\]\\(([^)]+\\.md)\\)', skill.read_text())
-assert len(paths) == 8
+assert paths and set(map(Path, paths)) == set((skill.resolve().parent / "references").glob("*.md"))
 assert all(Path(p).is_file() and Path(p).parent == skill.resolve().parent / "references" for p in paths)
 print(json.dumps([str(root), sys.argv[3:]]))
 """)
@@ -115,6 +119,113 @@ print(json.dumps([str(root), sys.argv[3:]]))
         )
         self.assertEqual((self.root / "answer.md").read_text(), "answer")
 
+    def test_paired_requests(self):
+        cases = list(questions())
+        self.assertEqual(len(cases), len({case["id"] for case in cases}))
+        for case in cases:
+            self.assertEqual(set(case), {"id", "project", "mode", "question"})
+            m, g = (request(case, name) for name in ("memora-graph", "graphify"))
+            if case["mode"]:
+                self.assertEqual(m, g)
+            else:
+                self.assertEqual(m.replace("the memora-graph skill", "the graphify skill"), g)
+            self.assertIn(case["question"], m)
+            # A repository, expected mode, or case label cannot supply extra hints.
+            other = dict(case, project="other", id="other")
+            if case["mode"] not in (None, "skip", "simple"):
+                other["mode"] = "irrelevant"
+            self.assertEqual(request(other, "memora-graph"), m)
+
+    def test_no_benchmark_answers_in_plugin(self):
+        # A narrow guard for accidental copying, not a proof of independence.
+        assets = [LAUNCHER, *PLUGIN.rglob("*.md"), *PLUGIN.rglob("*.mdc")]
+        content = "\n".join(p.read_text() for p in assets)
+        for case in questions():
+            self.assertNotIn(case["question"], content)
+        for fixture in ("holdout.tsv", "blind.tsv", "complex.tsv", "criteria.tsv"):
+            names = re.findall(r"\b(?:Test[A-Z]|test_)[a-zA-Z0-9_]+", (HERE / fixture).read_text())
+            for name in names:
+                self.assertNotIn(name, content)
+
+    def test_graphify_text_responses(self):
+        self.assertTrue(response_error("Provide a target (node id, label or file path)."))
+        self.assertTrue(response_error("error: question must be a string"))
+        header = "Neighbors of example():"
+        self.assertFalse(response_error(header))
+        self.assertFalse(has_records("get_neighbors", header))
+        self.assertTrue(has_records("get_neighbors", header + "\n  --> read() [calls]"))
+
+    def test_pre_dispatch_failure(self):
+        stats = {
+            "name": "example-m",
+            "wall": 1,
+            "duration_ms": 500,
+            "exit": 0,
+            "model": "Composer 2.5",
+            "calls": 1,
+            "skill": False,
+            "usage": {"inputTokens": 1, "cacheReadTokens": 1, "outputTokens": 1},
+        }
+        (self.root / "stats.json").write_text(json.dumps(stats))
+        event = {
+            "type": "tool_call",
+            "subtype": "completed",
+            "call_id": "parse",
+            "tool_call": {"mcpToolCall": {"result": {"error": {"error": "Invalid JSON"}}}},
+        }
+        trace = self.root / "events.jsonl"
+        trace.write_text(json.dumps(event))
+        self.assertEqual(inspect_run(self.root)[8:10], [0, 1])
+        event["tool_call"]["mcpToolCall"]["args"] = {"name": "example"}
+        trace.write_text(json.dumps(event))
+        with self.assertRaises(ValueError):
+            inspect_run(self.root)
+
+    def test_score_only_complete_pairs(self):
+        cases = [{"id": "sample-" + n, "mode": None} for n in ("one", "two")]
+        trials = {
+            case["id"] + "-" + arm: dict.fromkeys(
+                [
+                    "wall_s",
+                    "input",
+                    "output",
+                    "skill_read",
+                    "mcp_nonempty",
+                    "mcp_errors",
+                    "first_mcp_nonempty",
+                    "mcp_responses",
+                ],
+                "1",
+            )
+            | {"status": "ok"}
+            for case in cases
+            for arm in "mg"
+        }
+        trials["sample-two-g"] = {"status": "timeout 260s"}
+        grades = {"sample-one": {"m": "111", "g": "110"}, "sample-two": {"m": "001", "g": "-"}}
+        with patch("score_pairs.questions", return_value=cases):
+            m, g, *_ = summarize(trials, grades)
+            self.assertEqual(m[2:10], [2, 0, 1, 3, 3, 1, 0, 0])
+            self.assertEqual(g[2:10], [2, 1, 1, 2, 3, 0, 0, 1])
+            grades["sample-two"]["g"] = "000"
+            with self.assertRaises(ValueError):
+                list(summarize(trials, grades))
+
+    def test_discard_pair_on_single_leak(self):
+        path = self.root / "runs/example-one-g"
+        path.mkdir(parents=True)
+        (path / "events.jsonl").write_text("agent-transcripts/previous/session.jsonl")
+        self.assertFalse(isolated_pair(self.root, "example-one"))
+        trials = {"example-one-" + arm: {"status": "discarded"} for arm in "mg"}
+        grades = {"example-one": {"m": "-", "g": "-"}}
+        with patch("score_pairs.questions", return_value=[{"id": "example-one", "mode": None}]):
+            first = next(summarize(trials, grades))
+            self.assertEqual(first[2:7], [1, 0, 0, 0, 0])
+            self.assertEqual(first[-1], 1)
+            grades["example-one"]["m"] = "111"
+            with self.assertRaises(ValueError):
+                list(summarize(trials, grades))
+
     def test_prompts_and_transcripts(self):
         cases = rows("modes.tsv")
         skill = (PLUGIN / "skills/memora-graph/SKILL.md").read_text()
@@ -124,7 +235,11 @@ print(json.dumps([str(root), sys.argv[3:]]))
             )
             if case["mode"] not in ("simple", "skip"):
                 self.assertIn(f"(references/{case['mode']}.md)", skill)
-        for text in ("eval/plugins/criteria.tsv", "agent-transcripts/old/old.jsonl"):
+        for text in (
+            "eval/plugins/criteria.tsv",
+            "agent-transcripts/old/old.jsonl",
+            "holdout.tsv check1 check2 check3",
+        ):
             (self.root / "events.jsonl").write_text(text)
             with self.assertRaises(RuntimeError):
                 check_isolation(self.root)

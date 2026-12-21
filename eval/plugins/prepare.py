@@ -28,6 +28,11 @@ def configure(root, binary):
             "memora code *",
             "graphify def *",
             "graphify callers *",
+            "graphify callees *",
+            "graphify chain *",
+            "graphify importers *",
+            "graphify tests *",
+            "graphify outline *",
             "graphify query *",
             "graphify explain *",
             "graphify path *",
@@ -63,6 +68,18 @@ def checkout(cwd, source, revision):
     subprocess.run(git + ["checkout", "-q", "--detach", revision], cwd=cwd, check=True)
 
 
+def stage_graphify(root, graphify):
+    plugin = root / "g-plugin"
+    shutil.copytree(graphify / "skills", plugin / "skills")
+    manifest = json.loads((graphify / ".codex-plugin/plugin.json").read_text())
+    del manifest["hooks"], manifest["mcpServers"]
+    (plugin / ".cursor-plugin/plugin.json").write_text(json.dumps(manifest))
+    (plugin / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"graphify": {"command": "graphify-mcp", "args": []}}})
+    )
+    return plugin
+
+
 def prepare(root, graphify, binary, project, source):
     if (
         subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=graphify, text=True).strip()
@@ -79,14 +96,7 @@ def prepare(root, graphify, binary, project, source):
         (root / directory).mkdir(parents=True)
     # Only use the upstream skill and local stdio server. No install hooks or uvx downloads.
     shutil.copytree(HERE.parents[1] / "plugins/memora", root / "memora")
-    plugin = root / "g-plugin"
-    shutil.copytree(graphify / "skills", plugin / "skills")
-    manifest = json.loads((graphify / ".codex-plugin/plugin.json").read_text())
-    del manifest["hooks"], manifest["mcpServers"]
-    (plugin / ".cursor-plugin/plugin.json").write_text(json.dumps(manifest))
-    (plugin / ".mcp.json").write_text(
-        json.dumps({"mcpServers": {"graphify": {"command": "graphify-mcp", "args": []}}})
-    )
+    stage_graphify(root, graphify)
     wrapper = configure(root, binary)
     for arm in ("m", "g"):
         checkout(root / arm, source, revision)

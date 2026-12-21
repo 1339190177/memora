@@ -19,10 +19,27 @@ def has_records(name, text):
         )
     if name.endswith("get_node"):
         return text.startswith("Node:") and "ID:" in text
+    if name.endswith("get_neighbors"):
+        return text.startswith("Neighbors of ") and any(
+            line.startswith(("  --> ", "  <-- ")) for line in text.splitlines()
+        )
     if name.endswith("query_graph"):
         # Disambiguation results can still identify several concrete files and nodes.
         return "NODE " in text or (text.startswith("Ambiguous:") and "\n    id: " in text)
     return False  # Other shapes require manual inspection.
+
+
+def response_error(text):
+    # Graphify can return ordinary text on an application error.
+    return not text.strip() or text.lstrip().lower().startswith(
+        (
+            "error:",
+            "error executing ",
+            "no exact match for ",
+            "provide a node label or id",
+            "provide a target (",
+        )
+    )
 
 
 def response_text(path, item):
@@ -46,6 +63,7 @@ def inspect_run(path):
     reference_failures = 0
     texts = []
     started = []
+    completed = set()
     nonempty = set()
     rejected = 0
     reads_before_mcp = 0
@@ -77,6 +95,14 @@ def inspect_run(path):
                 reads_before_mcp += 1
             continue
         tool = call["mcpToolCall"]
+        call_id = event["call_id"]
+        if call_id in completed:
+            raise ValueError(f"Duplicate MCP completion in {path}")
+        completed.add(call_id)
+        # Cursor can reject malformed JSON before dispatch. It emits just a
+        # completion, without parsed arguments or a matching start event.
+        if call_id not in started and "args" not in tool and "error" in tool["result"]:
+            started.append(call_id)
         result = tool["result"].get("success")
         if not result or result.get("isError"):
             rejected += 1
@@ -84,17 +110,14 @@ def inspect_run(path):
         text = "\n".join(
             response_text(path, item["text"]) for item in result["content"] if "text" in item
         )
-        # Some MCP servers return ordinary text on an application error.
-        if not text.strip() or text.lstrip().lower().startswith(
-            ("error:", "error executing ", "no exact match for ", "provide a node label or id")
-        ):
+        if response_error(text):
             rejected += 1
             continue
         name = tool["args"]["name"]
         if has_records(name, text):
             nonempty.add(event["call_id"])
         texts.append((name, text))
-    if len(started) != len(texts) + rejected:
+    if set(started) != completed or len(started) != len(texts) + rejected:
         raise ValueError(f"Unmatched MCP calls in {path}")
     with (path / "mcp.txt").open("w") as out:
         for name, text in texts:
@@ -119,10 +142,27 @@ def inspect_run(path):
     ]
 
 
+def isolated_pair(root, case):
+    """Reject both answers if either trace includes out-of-scope material."""
+    for arm in ("m", "g"):
+        path = root / "runs" / f"{case}-{arm}"
+        if (path / "events.jsonl").is_file():
+            try:
+                check_isolation(path)
+            except RuntimeError as error:
+                print(error, file=sys.stderr)
+                return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roots", type=Path, nargs="+")
-    parser.add_argument("--routing", action="store_true", help="Compare base and post launches")
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument("--routing", action="store_true", help="Compare base and post launches")
+    layout.add_argument(
+        "--paired", action="store_true", help="Compare isolated Memora and Graphify trials"
+    )
     args = parser.parse_args()
     roots = args.roots
     writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
@@ -144,13 +184,23 @@ def main():
         "reference_errors",
         "references",
     ]
-    writer.writerow(columns + (["status"] if args.routing else []))
+    writer.writerow(columns + (["status"] if args.routing or args.paired else []))
     paths = []
-    if args.routing:
+    if args.routing or args.paired:
         for root in roots:
             for case in json.loads((root / "cases.json").read_text()):
-                for arm in ("base", "post"):
-                    path = root / arm / "runs" / case
+                if args.paired and not isolated_pair(root, case):
+                    for arm in ("m", "g"):
+                        writer.writerow(
+                            [f"{case}-{arm}"] + [""] * (len(columns) - 1) + ["discarded"]
+                        )
+                    continue
+                for arm in ("base", "post") if args.routing else ("m", "g"):
+                    path = (
+                        root / arm / "runs" / case
+                        if args.routing
+                        else root / "runs" / f"{case}-{arm}"
+                    )
                     if (path / "timeout.json").is_file():
                         limit = json.loads((path / "timeout.json").read_text())["limit"]
                         writer.writerow(
@@ -158,8 +208,9 @@ def main():
                         )
                         continue
                     if not (path / "stats.json").is_file():
-                        parser.error(f"Incomplete routing pair for {case} in {root}")
-                    check_isolation(path)
+                        parser.error(f"Incomplete pair for {case} in {root}")
+                    if args.routing:
+                        check_isolation(path)
                     writer.writerow(inspect_run(path) + ["ok"])
         return
     for root in roots:
