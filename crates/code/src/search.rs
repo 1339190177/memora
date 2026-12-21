@@ -1322,7 +1322,9 @@ impl CodeIndex<'_> {
             && limit >= 6
             && !matches!(intent, Intent::Callers | Intent::Impact)
         {
-            self.companions(task, &mut hits, &mut verified, limit)?;
+            // The evidence planner ranks additions together with all original hits.
+            let capacity = if self.evidence_pool { limit + 2 } else { limit };
+            self.companions(task, &mut hits, &mut verified, capacity)?;
         }
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]

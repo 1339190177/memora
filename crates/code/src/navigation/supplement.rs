@@ -30,7 +30,7 @@ pub(super) fn safe_text(s: &str) -> bool {
     .any(|marker| lower.contains(marker))
 }
 
-fn words(s: &str) -> HashSet<String> {
+pub(super) fn words(s: &str) -> HashSet<String> {
     s.split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|s| s.len() >= 4 && s.len() <= 96)
         .map(str::to_ascii_lowercase)
@@ -218,7 +218,7 @@ fn graph(
 
 // Anonymous test callbacks can have no indexed symbol. Only scan test
 // files on explicit requests, under the same bounds as text supplements.
-fn test_file(path: &str) -> bool {
+pub(super) fn test_file(path: &str) -> bool {
     path.split('/')
         .any(|s| matches!(s, "test" | "tests" | "spec" | "specs" | "__tests__"))
         || path.contains(".test.")
@@ -226,7 +226,7 @@ fn test_file(path: &str) -> bool {
         || path.ends_with("_test.go")
 }
 
-fn assertion(line: &str) -> bool {
+pub(super) fn assertion(line: &str) -> bool {
     let line = line.trim_start();
     ["expect(", "assert", "require.", "t.expect(", "should("]
         .iter()

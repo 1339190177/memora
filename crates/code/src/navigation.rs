@@ -1,4 +1,6 @@
 //! Opt-in, working-tree-only navigation. Keep source bytes out of the session.
+mod compact;
+pub use compact::{Budget, Compact, fingerprint};
 mod supplement;
 use crate::{CodeIndex, Results, TrackedTree, digest, read, tree};
 use anyhow::{Context, Result, ensure};
@@ -32,7 +34,7 @@ impl Default for NavigationOptions {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct Navigation {
     pub entries: Vec<Entry>,
     pub omitted: usize,
