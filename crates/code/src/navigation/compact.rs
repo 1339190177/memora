@@ -2,6 +2,7 @@
 //! Only the final serialized page is authoritative for either budget.
 use super::*;
 use std::{collections::BTreeSet, sync::LazyLock};
+mod assertion_paths;
 mod candidates;
 mod chains;
 mod flow;

@@ -155,6 +155,9 @@ impl Plan {
         if supplement {
             self.pairs(&seeds, &terms, tests);
             self.chains(&seeds, &lower, tests);
+            if tests && result.is_some_and(|r| !r.literal_only) {
+                self.assertion_paths(index, allowed, &lower)?;
+            }
         }
         for seed in seeds {
             self.granular(&seed, &terms, tests);
