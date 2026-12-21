@@ -6,11 +6,14 @@
 
 use anyhow::{Result, ensure};
 use memora_memory::store::SCOPED;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
+#[cfg(test)]
 use std::process::Command;
+
+mod cochange;
 
 const DEFAULT_DEPTH: usize = 2;
 const MAX_DEPTH: usize = 3;
@@ -113,7 +116,19 @@ pub fn table_exists(db: &Connection, name: &str) -> Result<bool> {
 
 pub fn backfill(db: &Connection, project: &str, root: &Path, now: i64) -> Result<SyncReport> {
     ensure_schema(db)?;
-    let tx = db.unchecked_transaction()?;
+    rebuild(db, project, root, now, false)
+}
+
+fn rebuild(
+    db: &Connection,
+    project: &str,
+    root: &Path,
+    now: i64,
+    use_history_cache: bool,
+) -> Result<SyncReport> {
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    let cochanges = cochange::read(&tx, project, root, use_history_cache)?;
+    cochanges.save(&tx, project)?;
     tx.execute("DELETE FROM graph_edge WHERE project=?", [project])?;
     tx.execute("DELETE FROM graph_node WHERE project=?", [project])?;
     project_code(&tx, project, now)?;
@@ -121,7 +136,7 @@ pub fn backfill(db: &Connection, project: &str, root: &Path, now: i64) -> Result
     crate::distill::project_graph(&tx, project, now)?;
     project_checkpoints(&tx, project, now)?;
     project_knowledge(&tx, project, now)?;
-    project_cochange(&tx, project, root, now)?;
+    project_cochange(&tx, project, &cochanges.pairs, now)?;
     let nodes: i64 = tx.query_row(
         "SELECT count(*) FROM graph_node WHERE project=?",
         [project],
@@ -132,7 +147,7 @@ pub fn backfill(db: &Connection, project: &str, root: &Path, now: i64) -> Result
         [project],
         |row| row.get(0),
     )?;
-    let digest = source_digest(db, project)?;
+    let digest = source_digest(&tx, project, &cochanges.pairs, now)?;
     tx.execute(
         "INSERT INTO graph_meta(project,synced_at,nodes,edges,source_digest) VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(project) DO UPDATE SET
@@ -149,20 +164,52 @@ pub fn backfill(db: &Connection, project: &str, root: &Path, now: i64) -> Result
     })
 }
 
+/// Refresh the project projection after code indexing. Peer manifests can
+/// change independently of this project's nodes and edges.
+#[cfg(feature = "code")]
+pub(crate) fn sync_after_code_index(
+    db: &Connection,
+    project: &str,
+    root: &Path,
+    now: i64,
+) -> Result<()> {
+    if !sync_if_changed(db, project, root, now)? {
+        crate::graph_cross::link_registered(db, now)?;
+    }
+    Ok(())
+}
+
 pub fn ensure_synced(db: &Connection, project: &str, root: &Path, now: i64) -> Result<()> {
+    sync_if_changed(db, project, root, now).map(|_| ())
+}
+
+fn sync_if_changed(db: &Connection, project: &str, root: &Path, now: i64) -> Result<bool> {
     ensure_schema(db)?;
-    let stored: Option<String> = db
+    let tx = db.unchecked_transaction()?;
+    let stored: Option<String> = tx
         .query_row(
-            "SELECT ifnull(source_digest,'') FROM graph_meta WHERE project=?",
+            "SELECT coalesce(source_digest,'') FROM graph_meta WHERE project=?",
             [project],
             |row| row.get(0),
         )
         .optional()?;
-    let current = source_digest(db, project)?;
-    if stored.as_deref() != Some(current.as_str()) {
-        backfill(db, project, root, now)?;
+    let (unchanged, cochanges) = if let Some(stored) = stored.filter(|digest| !digest.is_empty()) {
+        let cochanges = cochange::read(&tx, project, root, true)?;
+        let unchanged = stored == source_digest(&tx, project, &cochanges.pairs, now)?;
+        (unchanged, Some(cochanges))
+    } else {
+        (false, None)
+    };
+    tx.commit()?;
+    if let Some(cochanges) = cochanges {
+        // The cache entry includes the inputs from the read snapshot, so a
+        // concurrent writer cannot make the cached pairs valid for other paths.
+        cochanges.save(db, project)?;
     }
-    Ok(())
+    if !unchanged {
+        rebuild(db, project, root, now, true)?;
+    }
+    Ok(!unchanged)
 }
 
 pub fn traverse(
@@ -411,92 +458,103 @@ fn memory_active(db: &Connection, project: &str, id: i64, now: i64) -> Result<bo
         .exists(params![project, now, id])?)
 }
 
-fn source_digest(db: &Connection, project: &str) -> Result<String> {
+fn source_digest(
+    db: &Connection,
+    project: &str,
+    cochanges: &[(String, String)],
+    now: i64,
+) -> Result<String> {
     let mut hasher = blake3::Hasher::new();
-    hash_query(
-        db,
-        &mut hasher,
-        "code_file",
-        "SELECT path, digest FROM code_file WHERE project=? ORDER BY path",
-        project,
-    )?;
-    hash_query(
-        db,
-        &mut hasher,
-        "code_symbol",
-        "SELECT s.stable_id, s.name, s.qualified, f.path, f.digest
-         FROM code_symbol s JOIN code_file f ON f.id=s.file
-         WHERE f.project=?
-         ORDER BY f.path, s.qualified, s.stable_id",
-        project,
-    )?;
+    hasher.update(b"graph projection v2");
+    // Only hash fields the projection reads. Body edits that preserve the
+    // file paths and symbol identities leave the unified graph unchanged.
+    for (table, sql) in [
+        (
+            "code_file",
+            "SELECT path FROM code_file WHERE project=? ORDER BY path",
+        ),
+        (
+            "code_symbol",
+            "SELECT s.stable_id,s.name,s.qualified,f.path
+             FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE f.project=? ORDER BY f.path,s.qualified,s.stable_id,s.rowid",
+        ),
+        (
+            "evidence",
+            "SELECT e.memory_id,e.agent,e.path,e.position,e.role,e.live
+             FROM evidence e JOIN memory m ON m.id=e.memory_id
+             WHERE m.project=? ORDER BY e.memory_id,e.agent,e.path,e.position,e.role",
+        ),
+        (
+            "memory_locus",
+            "SELECT l.memory_id,l.path,l.stable_id,l.symbol_name
+             FROM memory_locus l JOIN memory m ON m.id=l.memory_id
+             WHERE m.project=? ORDER BY l.memory_id,l.path,l.stable_id,l.symbol_name",
+        ),
+        (
+            "support",
+            "SELECT s.summary,s.observation,orig.state,
+                    EXISTS(SELECT 1 FROM evidence e WHERE e.memory_id=orig.id AND e.live)
+             FROM support s JOIN memory m ON m.id=s.summary
+             JOIN memory orig ON orig.id=s.observation
+             WHERE m.project=? ORDER BY s.summary,s.observation",
+        ),
+        (
+            "work_checkpoint",
+            "SELECT id,intent FROM work_checkpoint WHERE project=? ORDER BY id",
+        ),
+        (
+            "work_checkpoint_change",
+            "SELECT checkpoint_id,path,stable_id,symbol_name
+             FROM work_checkpoint_change WHERE project=?
+             ORDER BY checkpoint_id,path,stable_id,symbol_name",
+        ),
+        (
+            "work_checkpoint_slice",
+            "SELECT checkpoint_id,session_id FROM work_checkpoint_slice
+             WHERE project=? ORDER BY checkpoint_id,session_id",
+        ),
+        (
+            "work_checkpoint_commit",
+            "SELECT checkpoint_id,commit_sha,confidence FROM work_checkpoint_commit
+             WHERE project=? ORDER BY checkpoint_id,commit_sha",
+        ),
+        (
+            "work_checkpoint_pr",
+            "SELECT checkpoint_id,provider,pr_number,confidence FROM work_checkpoint_pr
+             WHERE project=? ORDER BY checkpoint_id,provider,pr_number,confidence",
+        ),
+        (
+            "knowledge_node",
+            "SELECT id,kind,name,path,symbol_id,memory_id,source FROM knowledge_node
+             WHERE project=? AND present=1 ORDER BY id",
+        ),
+        (
+            "knowledge_relation",
+            "SELECT id,kind,from_id,to_id FROM knowledge_relation
+             WHERE project=? AND present=1 ORDER BY id",
+        ),
+    ] {
+        hash_query(db, &mut hasher, table, sql, [project])?;
+    }
+    // The scoped status includes time-based expiry and evidence availability.
     hash_query(
         db,
         &mut hasher,
         "memory",
-        "SELECT id, kind, state, content, ifnull(valid_until,0), ifnull(topic,''), ifnull(replaces,0)
-         FROM memory WHERE project=? ORDER BY id",
-        project,
+        &format!("{SCOPED} SELECT id,kind,state,status,content,replaces FROM scoped ORDER BY id"),
+        params![project, now],
     )?;
-    hash_query(
-        db,
-        &mut hasher,
-        "evidence",
-        "SELECT e.memory_id, e.live FROM evidence e
-         JOIN memory m ON m.id=e.memory_id
-         WHERE m.project=? ORDER BY e.memory_id, e.agent, e.path, e.position",
-        project,
-    )?;
-    hash_query(
-        db,
-        &mut hasher,
-        "memory_locus",
-        "SELECT l.memory_id, l.path, l.stable_id, l.symbol_name
-         FROM memory_locus l JOIN memory m ON m.id=l.memory_id
-         WHERE m.project=?
-         ORDER BY l.memory_id, l.path, l.stable_id, l.symbol_name",
-        project,
-    )?;
-    hash_query(
-        db,
-        &mut hasher,
-        "work_checkpoint",
-        "SELECT id, intent, review_status, updated_at FROM work_checkpoint WHERE project=? ORDER BY id",
-        project,
-    )?;
-    hash_query(
-        db,
-        &mut hasher,
-        "work_checkpoint_change",
-        "SELECT checkpoint_id, path, ifnull(stable_id,''), ifnull(symbol_name,'')
-         FROM work_checkpoint_change WHERE project=?
-         ORDER BY checkpoint_id, path, stable_id, symbol_name",
-        project,
-    )?;
-    hash_query(
-        db,
-        &mut hasher,
-        "work_checkpoint_slice",
-        "SELECT checkpoint_id, session_id FROM work_checkpoint_slice WHERE project=?
-         ORDER BY checkpoint_id, session_id",
-        project,
-    )?;
-    hash_query(
-        db,
-        &mut hasher,
-        "knowledge_node",
-        "SELECT id, present, updated_at, ifnull(memory_id,0), ifnull(symbol_id,'')
-         FROM knowledge_node WHERE project=? ORDER BY id",
-        project,
-    )?;
-    hash_query(
-        db,
-        &mut hasher,
-        "knowledge_relation",
-        "SELECT id, present, updated_at FROM knowledge_relation WHERE project=? ORDER BY id",
-        project,
-    )?;
+    for (left, right) in cochanges {
+        hash_bytes(&mut hasher, left.as_bytes());
+        hash_bytes(&mut hasher, right.as_bytes());
+    }
     Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
 }
 
 fn hash_query(
@@ -504,22 +562,38 @@ fn hash_query(
     hasher: &mut blake3::Hasher,
     table: &str,
     sql: &str,
-    project: &str,
+    params: impl rusqlite::Params,
 ) -> Result<()> {
-    hasher.update(table.as_bytes());
+    use rusqlite::types::ValueRef;
+
+    hash_bytes(hasher, table.as_bytes());
     if !table_exists(db, table)? {
         return Ok(());
     }
     let mut stmt = db.prepare(sql)?;
     let columns = stmt.column_count();
-    let mut rows = stmt.query([project])?;
+    let mut rows = stmt.query(params)?;
     while let Some(row) = rows.next()? {
+        hasher.update(b"row");
         for index in 0..columns {
-            let value: rusqlite::types::Value = row.get(index)?;
-            hasher.update(format!("{value:?}").as_bytes());
-            hasher.update(b"|");
+            match row.get_ref(index)? {
+                ValueRef::Null => {
+                    hasher.update(b"N");
+                }
+                ValueRef::Integer(value) => {
+                    hasher.update(b"I");
+                    hasher.update(&value.to_le_bytes());
+                }
+                ValueRef::Real(value) => {
+                    hasher.update(b"R");
+                    hasher.update(&value.to_le_bytes());
+                }
+                ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+                    hasher.update(b"T");
+                    hash_bytes(hasher, bytes);
+                }
+            }
         }
-        hasher.update(b"\n");
     }
     Ok(())
 }
@@ -884,7 +958,7 @@ fn project_code(db: &Connection, project: &str, now: i64) -> Result<()> {
          SELECT f.project,'code_symbol',coalesce(nullif(s.stable_id,''),f.path||'#'||s.qualified),
                 s.qualified,f.path,s.name,?2
          FROM code_symbol s JOIN code_file f ON f.id=s.file
-         WHERE f.project=?1 ORDER BY f.path,s.qualified,s.stable_id
+         WHERE f.project=?1 ORDER BY f.path,s.qualified,s.stable_id,s.rowid
          ON CONFLICT(project,kind,key) DO UPDATE SET
            label=CASE WHEN excluded.label='' THEN graph_node.label ELSE excluded.label END,
            path=CASE WHEN excluded.path='' THEN graph_node.path ELSE excluded.path END,
@@ -1394,35 +1468,22 @@ fn doc_path(path: &str, source: &str) -> Option<String> {
     })
 }
 
-fn project_cochange(db: &Connection, project: &str, root: &Path, now: i64) -> Result<()> {
-    let mut paths = BTreeSet::new();
-    if table_exists(db, "code_file")? {
-        let mut stmt = db.prepare("SELECT path FROM code_file WHERE project=?")?;
-        for path in stmt.query_map([project], |row| row.get::<_, String>(0))? {
-            paths.insert(path?);
-        }
-    }
-    if table_exists(db, "work_checkpoint_change")? {
-        let mut stmt =
-            db.prepare("SELECT DISTINCT path FROM work_checkpoint_change WHERE project=?")?;
-        for path in stmt.query_map([project], |row| row.get::<_, String>(0))? {
-            paths.insert(path?);
-        }
-    }
-    if paths.len() < 2 || !root.join(".git").exists() {
-        project_checkpoint_cochange(db, project, now)?;
-        return Ok(());
-    }
-    for (left, right) in git_cochange_pairs(root, &paths) {
-        upsert_node(db, project, "file", &left, &left, &left, "", now)?;
-        upsert_node(db, project, "file", &right, &right, &right, "", now)?;
+fn project_cochange(
+    db: &Connection,
+    project: &str,
+    pairs: &[(String, String)],
+    now: i64,
+) -> Result<()> {
+    for (left, right) in pairs {
+        upsert_node(db, project, "file", left, left, left, "", now)?;
+        upsert_node(db, project, "file", right, right, right, "", now)?;
         upsert_edge(
             db,
             project,
             "file",
-            &left,
+            left,
             "file",
-            &right,
+            right,
             "CO_CHANGES_WITH",
             "inferred",
             now,
@@ -1469,62 +1530,6 @@ fn project_checkpoint_cochange(db: &Connection, project: &str, now: i64) -> Resu
         }
     }
     Ok(())
-}
-
-fn git_cochange_pairs(root: &Path, paths: &BTreeSet<String>) -> Vec<(String, String)> {
-    let output = Command::new("git")
-        .args([
-            "-c",
-            "i18n.logOutputEncoding=UTF-8",
-            "log",
-            "--no-relative",
-            "--name-only",
-            "--pretty=format:--memora-commit--",
-            "-n",
-            "128",
-        ])
-        .current_dir(root)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output();
-    let Ok(output) = output else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
-    let mut current = BTreeSet::new();
-    let flush = |current: &mut BTreeSet<String>, counts: &mut BTreeMap<(String, String), usize>| {
-        if current.len() <= 1 || current.len() > 50 {
-            current.clear();
-            return;
-        }
-        let selected: Vec<_> = current
-            .iter()
-            .filter(|path| paths.contains(*path))
-            .cloned()
-            .collect();
-        for i in 0..selected.len() {
-            for j in i + 1..selected.len() {
-                *counts
-                    .entry((selected[i].clone(), selected[j].clone()))
-                    .or_default() += 1;
-            }
-        }
-        current.clear();
-    };
-    for line in text.lines() {
-        if line == "--memora-commit--" {
-            flush(&mut current, &mut counts);
-            continue;
-        }
-        if !line.is_empty() {
-            current.insert(line.to_string());
-        }
-    }
-    flush(&mut current, &mut counts);
-    counts.into_keys().take(128).collect()
 }
 
 #[cfg(test)]
@@ -1847,6 +1852,23 @@ mod tests {
         )?;
         backfill(store.connection(), &project, dir.path(), 10)?;
         store.connection().execute(
+            "UPDATE code_file SET digest='body-edit' WHERE project=? AND path='src/retry.rs'",
+            [&project],
+        )?;
+        assert!(!sync_if_changed(
+            store.connection(),
+            &project,
+            dir.path(),
+            11
+        )?);
+        let synced_at: i64 = store.connection().query_row(
+            "SELECT synced_at FROM graph_meta WHERE project=?",
+            [&project],
+            |row| row.get(0),
+        )?;
+        assert_eq!(synced_at, 10);
+
+        store.connection().execute(
             "INSERT INTO code_file(project,path,digest) VALUES(?1,'src/fresh.rs','d2')",
             [&project],
         )?;
@@ -1868,6 +1890,225 @@ mod tests {
             12,
         )?;
         assert_eq!(found.start.key, "compound-v1:fresh");
+        Ok(())
+    }
+
+    fn test_git(root: &Path, args: &[&str]) -> Result<String> {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.email=graph@example.com",
+                "-c",
+                "user.name=Graph Test",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(root)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    }
+
+    #[test]
+    fn graph_sync_tracks_git_pairs_and_checkpoint_links() -> Result<()> {
+        let (dir, store) = setup();
+        let db = store.connection();
+        let project = store.project();
+        let git = |args: &[&str]| test_git(dir.path(), args);
+        git(&["init", "-q"])?;
+        git(&["commit", "--allow-empty", "-qm", "empty"])?;
+        db.execute(
+            "CREATE TABLE code_file(id INTEGER PRIMARY KEY,project TEXT,path TEXT)",
+            [],
+        )?;
+        db.execute(
+            "INSERT INTO code_file(project,path) VALUES(?1,'a.rs'),(?1,'b.rs')",
+            [project],
+        )?;
+        backfill(db, project, dir.path(), 10)?;
+        assert!(!sync_if_changed(db, project, dir.path(), 11)?);
+
+        std::fs::write(dir.path().join("a.rs"), "fn a() {}")?;
+        std::fs::write(dir.path().join("b.rs"), "fn b() {}")?;
+        git(&["add", "a.rs", "b.rs"])?;
+        git(&["commit", "-qm", "add both"])?;
+        assert!(sync_if_changed(db, project, dir.path(), 12)?);
+        assert!(
+            db.prepare("SELECT 1 FROM graph_edge WHERE kind='CO_CHANGES_WITH'")?
+                .exists([])?
+        );
+        assert!(!sync_if_changed(db, project, dir.path(), 13)?);
+
+        db.execute(
+            "INSERT INTO work_checkpoint(id,project,intent,review_status,created_at,updated_at,source)
+             VALUES('cp',?1,'graph','proposed',1,1,'native')",
+            [project],
+        )?;
+        assert!(sync_if_changed(db, project, dir.path(), 14)?);
+        db.execute(
+            "INSERT INTO work_checkpoint_commit(checkpoint_id,project,commit_sha,confidence,review_status)
+             VALUES('cp',?1,'abcd','explicit','proposed')",
+            [project],
+        )?;
+        assert!(sync_if_changed(db, project, dir.path(), 15)?);
+        assert!(
+            db.prepare("SELECT 1 FROM graph_edge WHERE kind='COMMITTED_IN'")?
+                .exists([])?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn graph_sync_caches_cochanges_for_each_worktree_and_path_set() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = dir.path().join("repo");
+        let linked = dir.path().join("linked");
+        std::fs::create_dir(&repo)?;
+        let git = |args: &[&str]| test_git(&repo, args);
+        git(&["init", "-q"])?;
+        for path in ["a.rs", "b.rs", "c.rs"] {
+            std::fs::write(repo.join(path), "initial")?;
+            git(&["add", path])?;
+            git(&["commit", "-qm", "add one file"])?;
+        }
+        git(&[
+            "worktree",
+            "add",
+            "--detach",
+            linked.to_str().unwrap(),
+            "HEAD",
+        ])?;
+        for path in ["a.rs", "b.rs", "c.rs"] {
+            std::fs::write(linked.join(path), "changed")?;
+        }
+        test_git(&linked, &["commit", "-qam", "change together"])?;
+        git(&["pack-refs", "--all"])?;
+
+        let db = Connection::open_in_memory()?;
+        ensure_schema(&db)?;
+        db.execute("CREATE TABLE code_file(project TEXT,path TEXT)", [])?;
+        db.execute(
+            "INSERT INTO code_file VALUES('repo','a.rs'),('repo','b.rs'),
+                                          ('linked','a.rs'),('linked','b.rs')",
+            [],
+        )?;
+        let root = cochange::read(&db, "repo", &repo, true)?;
+        let alternate = cochange::read(&db, "linked", &linked, true)?;
+        assert!(root.pairs.is_empty());
+        assert_eq!(alternate.pairs, [("a.rs".into(), "b.rs".into())]);
+        root.save(&db, "repo")?;
+        alternate.save(&db, "linked")?;
+        let entries: i64 = db.query_row("SELECT count(*) FROM graph_git_cochange", [], |row| {
+            row.get(0)
+        })?;
+        assert_eq!(entries, 2);
+        assert_eq!(
+            cochange::read(&db, "linked", &linked, true)?.pairs,
+            alternate.pairs
+        );
+
+        db.execute(
+            "UPDATE code_file SET path='c.rs' WHERE project='linked' AND path='b.rs'",
+            [],
+        )?;
+        assert_eq!(
+            cochange::read(&db, "linked", &linked, true)?.pairs,
+            [("a.rs".into(), "c.rs".into())]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn graph_sync_tracks_shallow_boundary_without_head_change() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = dir.path().join("repo");
+        let shallow = dir.path().join("shallow");
+        std::fs::create_dir(&repo)?;
+        let git = |args: &[&str]| test_git(&repo, args);
+        git(&["init", "-q"])?;
+        for path in ["a.rs", "b.rs", "notes.txt"] {
+            std::fs::write(repo.join(path), path)?;
+            git(&["add", path])?;
+            git(&["commit", "-qm", "add one file"])?;
+        }
+        git(&[
+            "clone",
+            "--no-local",
+            "--depth",
+            "1",
+            ".",
+            shallow.to_str().unwrap(),
+        ])?;
+        let shallow_git = |args: &[&str]| test_git(&shallow, args);
+        let head = shallow_git(&["rev-parse", "HEAD"])?;
+
+        let store = MemoryStore::open(dir.path().join("graph.db"), &shallow)?;
+        let db = store.connection();
+        let project = store.project();
+        db.execute("CREATE TABLE code_file(project TEXT,path TEXT)", [])?;
+        db.execute(
+            "INSERT INTO code_file VALUES(?1,'a.rs'),(?1,'b.rs')",
+            [project],
+        )?;
+        backfill(db, project, &shallow, 10)?;
+        let has_pair = || -> Result<bool> {
+            Ok(db
+                .prepare("SELECT 1 FROM graph_edge WHERE kind='CO_CHANGES_WITH'")?
+                .exists([])?)
+        };
+        assert!(has_pair()?);
+        assert!(!sync_if_changed(db, project, &shallow, 11)?);
+
+        shallow_git(&["config", "log.showRoot", "false"])?;
+        assert!(sync_if_changed(db, project, &shallow, 12)?);
+        assert!(!has_pair()?);
+        shallow_git(&["config", "log.showRoot", "true"])?;
+        assert!(sync_if_changed(db, project, &shallow, 13)?);
+        assert!(has_pair()?);
+
+        shallow_git(&["fetch", "--unshallow"])?;
+        assert_eq!(shallow_git(&["rev-parse", "HEAD"])?, head);
+        assert!(sync_if_changed(db, project, &shallow, 14)?);
+        assert!(!has_pair()?);
+        assert!(!sync_if_changed(db, project, &shallow, 15)?);
+        Ok(())
+    }
+
+    #[test]
+    fn graph_sync_expires_anchored_memory() -> Result<()> {
+        let (dir, mut store) = setup();
+        let project = store.project().to_owned();
+        let id = store.propose(
+            "local",
+            Proposal {
+                kind: Kind::Decision,
+                content: "Use an ephemeral workflow".into(),
+                topic: None,
+                valid_until: Some(13),
+                replaces: None,
+            },
+            1,
+        )?;
+        store.review(id, Review::Approve, "local", 2)?;
+        store.bind_locus(
+            id,
+            &memora_memory::CodeLocus {
+                path: "workflow.rs".into(),
+                ..Default::default()
+            },
+        )?;
+        let db = store.connection();
+        backfill(db, &project, dir.path(), 10)?;
+        let key = id.to_string();
+        assert!(load_node(db, &project, "decision", &key)?.is_some());
+        assert!(!sync_if_changed(db, &project, dir.path(), 12)?);
+        assert!(sync_if_changed(db, &project, dir.path(), 13)?);
+        assert!(load_node(db, &project, "decision", &key)?.is_none());
         Ok(())
     }
 

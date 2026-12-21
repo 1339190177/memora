@@ -1389,7 +1389,7 @@ fn main() -> Result<()> {
             if embed {
                 report.embedded = index.embed()?;
             }
-            service.graph_sync(t)?;
+            service.sync_graph_after_code_index(t)?;
             output(report)
         }
         Command::Code {

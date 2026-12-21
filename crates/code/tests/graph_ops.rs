@@ -1440,15 +1440,104 @@ fn equivalent_extraction_keeps_graph_rows_and_advances_the_worktree_digest() -> 
     let rebuilt = CodeIndex::new(&clean, project);
     assert_eq!(index.snapshot_ndjson()?, rebuilt.snapshot_ndjson()?);
 
-    // A change to source locations requires rewriting the symbol evidence.
+    // Updating the location keeps the symbol ID and restores its incoming call.
     fs::write(
         root.join("util.rs"),
         "\npub fn target() {}\n// Trailing note.\n",
     )?;
     let report = index.refresh()?;
-    assert!(report.relinked_calls > 0, "{report:?}");
+    assert_eq!(report.relinked_calls, 1, "{report:?}");
+    let (current_file, current_symbol, _, _) = indexed_file()?;
+    assert_eq!((current_file, current_symbol), (file, symbol));
     let target = index.def("target", Some("util.rs"))?;
     assert_eq!(target.definitions[0].start, 2);
+    let clean = Connection::open_in_memory()?;
+    assert_eq!(
+        index.snapshot_ndjson()?,
+        CodeIndex::new(&clean, project).snapshot_ndjson()?
+    );
+    Ok(())
+}
+
+#[test]
+fn body_edit_rewrites_only_the_changed_symbol_and_matches_a_rebuild() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("lib.rs", "mod util;\nfn entry() { util::target(); }\n"),
+        (
+            "util.rs",
+            "pub fn target() { leaf(); }\nfn keep() { leaf(); }\nfn leaf() {}\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.to_str().unwrap();
+    let index = CodeIndex::new(&db, project);
+    assert_eq!(index.refresh()?.linked_calls, 3);
+    db.execute_batch(
+        "CREATE TEMP TABLE deleted_symbols(id INTEGER NOT NULL, name TEXT NOT NULL);
+         CREATE TEMP TRIGGER capture_symbol_delete AFTER DELETE ON code_symbol BEGIN
+           INSERT INTO deleted_symbols VALUES(old.id,old.name);
+         END;",
+    )?;
+    let rows = || -> Result<Vec<(i64, String)>> {
+        Ok(db
+            .prepare("SELECT id,name FROM code_symbol ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let before = rows()?;
+    fs::write(
+        root.join("util.rs"),
+        "pub fn target() {}\nfn keep() { leaf(); }\nfn leaf() {}\n",
+    )?;
+    let report = index.refresh()?;
+    assert_eq!((report.parsed, report.linked_calls), (1, 2));
+    assert_eq!(rows()?, before);
+    let rewritten = db
+        .prepare("SELECT id,name FROM deleted_symbols")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    assert_eq!(
+        rewritten,
+        [before
+            .iter()
+            .find(|(_, name)| name == "target")
+            .unwrap()
+            .clone()]
+    );
+    let clean = Connection::open_in_memory()?;
+    assert_eq!(
+        index.snapshot_ndjson()?,
+        CodeIndex::new(&clean, project).snapshot_ndjson()?
+    );
+    Ok(())
+}
+
+#[test]
+fn exact_clone_targets_keep_their_order_after_a_file_is_reinserted() -> Result<()> {
+    let source = "pub fn twin() { let _ = 42; }\n";
+    let (tmp, db) = project(&[("a.rs", source), ("b.rs", source), ("c.rs", source)])?;
+    let root = tmp.path().canonicalize()?;
+    let project = root.to_str().unwrap();
+    let index = CodeIndex::new(&db, project);
+    index.refresh()?;
+    let clone_pairs = || -> Result<Vec<(String, String)>> {
+        Ok(db
+            .prepare(
+                "SELECT a.stable_id,b.stable_id FROM code_rel r
+                 JOIN code_symbol a ON a.id=r.src JOIN code_symbol b ON b.id=r.target
+                 WHERE r.kind='SIMILAR_TO' AND r.resolution='body_hash' ORDER BY 1,2",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let before = clone_pairs()?;
+    assert_eq!(before.len(), 3);
+    fs::write(
+        root.join("a.rs"),
+        format!("{source}pub fn distinct() {{ let _ = 145; }}\n"),
+    )?;
+    index.refresh()?;
+    assert_eq!(clone_pairs()?, before);
     let clean = Connection::open_in_memory()?;
     assert_eq!(
         index.snapshot_ndjson()?,

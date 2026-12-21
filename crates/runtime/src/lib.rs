@@ -224,6 +224,16 @@ impl MemoraService {
         )
     }
 
+    #[cfg(feature = "code")]
+    pub fn sync_graph_after_code_index(&self, now: i64) -> Result<()> {
+        graph::sync_after_code_index(
+            self.store.connection(),
+            self.store.project(),
+            Path::new(self.store.project()),
+            now,
+        )
+    }
+
     pub fn graph_traverse(&self, request: &TraverseRequest, now: i64) -> Result<TraverseReport> {
         graph::traverse(
             self.store.connection(),
