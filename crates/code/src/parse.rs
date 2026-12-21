@@ -150,6 +150,66 @@ pub fn relation_sites(symbol: &Symbol) -> Vec<(&'static str, &BTreeSet<Site>)> {
 fn text<'a>(node: Node, src: &'a str) -> &'a str {
     &src[node.byte_range()]
 }
+
+// Some declarations keep their public name outside the function node.
+// Keep the assignment or registration as the source range so the name,
+// callback and its statements are retrievable together.
+fn indirect_definition<'t>(
+    family: Family,
+    node: Node<'t>,
+    src: &str,
+) -> Option<(&'static str, Node<'t>)> {
+    if family == Family::Python && node.kind() == "assignment" {
+        let left = node.child_by_field_name("left")?;
+        let name = text(left, src);
+        return (node.parent()?.parent()?.kind() == "module"
+            && left.kind() == "identifier"
+            && name.bytes().any(|b| b.is_ascii_uppercase())
+            && !name.bytes().any(|b| b.is_ascii_lowercase()))
+        .then_some(("constant", left));
+    }
+    if !lang::script_fields::supports(family) {
+        return None;
+    }
+    let anonymous = |value: Node| {
+        matches!(value.kind(), "function_expression" | "arrow_function")
+            && value.child_by_field_name("name").is_none()
+    };
+    match node.kind() {
+        "assignment_expression" if node.parent()?.parent()?.kind() == "program" => {
+            let target = node.child_by_field_name("left")?;
+            if target.kind() == "member_expression" && anonymous(node.child_by_field_name("right")?)
+            {
+                return Some(("function", target.child_by_field_name("property")?));
+            }
+        }
+        "call_expression" => {
+            let function = node.child_by_field_name("function")?;
+            let args = node.child_by_field_name("arguments")?;
+            let (kind, pos) = match text(function, src) {
+                "it" | "test" | "specify" => ("test", 0),
+                "defineGetter" | "defineSetter" => ("function", 1),
+                _ => return None,
+            };
+            let title = args.named_child(pos)?;
+            if title.kind() == "string"
+                && title.named_child_count() == 1
+                && anonymous(args.named_child(pos + 1)?)
+            {
+                let name = title.named_child(0)?;
+                if name.kind() == "string_fragment"
+                    && text(name, src).len() <= 180
+                    && !memora_storage::sensitive(text(name, src))
+                {
+                    return Some((kind, name));
+                }
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
 fn definition(node: Node, src: &str) -> Option<&'static str> {
     if node.kind() == "variable_declarator" {
         let value = node.child_by_field_name("value")?;
@@ -514,6 +574,7 @@ fn extract_with(
                     .flatten()
             });
             kind.zip(node.child_by_field_name("name"))
+                .or_else(|| indirect_definition(family, node, src))
         };
         if let Some((kind, id)) = def {
             let name = text(id, src);
@@ -545,8 +606,9 @@ fn extract_with(
             {
                 owners.insert(node.id(), qualified.clone());
             }
-            let mut is_test = !matches!(kind, "field" | "variant")
-                && (name.starts_with("test_") || name.ends_with("_test"));
+            let mut is_test = kind == "test"
+                || !matches!(kind, "field" | "variant")
+                    && (name.starts_with("test_") || name.ends_with("_test"));
             let mut attr = node.prev_named_sibling();
             while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
                 let label = text(a, src).split(['(', ']']).next().unwrap_or("");

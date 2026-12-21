@@ -643,6 +643,19 @@ def run(binary, root, server=None):
                            "--ignore-file", "exclude.txt", "--include-file", "include.txt")
             assert restored["definitions"][0]["path"] == "lib.rs"
 
+            compact = navigate("context", {"query": "project_marker", "lexical": True,
+                                           "budget_tokens": 512, "budget_bytes": 1024}, 310)
+            body = compact["content"][0]["text"]
+            assert len(body.encode()) <= 1024
+            page = json.loads(body)
+            assert page["tokenizer"] == "cl100k_base"
+            first = page["entries"][0]["ranges"][0]
+            read = navigate("read", {"handle": first["handle"]}, 311)
+            assert json.loads(read["content"][0]["text"])["text"] == first["text"]
+            more = navigate("context", {"context_id": page["context_id"], "additional_tokens": 512}, 312)
+            assert json.loads(more["content"][0]["text"])["context_id"] == page["context_id"]
+            assert navigate("context", {"context_id": "missing", "additional_tokens": 512}, 313)["isError"]
+            assert navigate("context", {"query": "project_marker", "budget_tokens": 0}, 314)["isError"]
             plan = json.loads(navigate("context", {"query": "project_marker", "lexical": True,
                                                    "inspect": ["lib.rs"]}, 101)["content"][0]["text"])
             trace = plan["diagnostics"][0]

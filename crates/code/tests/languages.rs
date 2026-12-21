@@ -3096,3 +3096,64 @@ int LedgerDouble(int amount) { return amount * 2; }
     }
     Ok(())
 }
+
+#[test]
+fn indirect_declarations_keep_source_ranges_without_duplicate_owners() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "app.js",
+            r#"exports.decode = function (payload) {
+  return parse(payload);
+};
+api.encode = data => pack(data);
+defineGetter(api, 'active', function () { return ready(); });
+exports.original = function declared() { return true; };
+"#,
+        ),
+        (
+            "test/app.js",
+            r#"describe("api", () => {
+  it("accepts data", function () {
+    expect(decode(input)).toEqual(value);
+  });
+  test("skips empty", () => check());
+  it("password=do-not-index", () => {});
+  it(dynamicName, () => {});
+});
+"#,
+        ),
+        (
+            "defaults.py",
+            "MAX_ATTEMPTS = 3\ncurrent = 2\ndef run():\n    LOCAL_ONLY = 4\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    for name in ["decode", "encode", "active", "declared"] {
+        assert_symbol(&index, name, "app.js")?;
+    }
+    assert_symbol(&index, "MAX_ATTEMPTS", "defaults.py")?;
+    let rows: i64 = db.query_row(
+        "SELECT COUNT(*) FROM code_symbol WHERE name IN
+        ('original','LOCAL_ONLY','current','dynamicName') OR name LIKE '%do-not-index%'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(rows, 0);
+    let tests: i64 = db.query_row(
+        "SELECT COUNT(*) FROM code_symbol WHERE is_test",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(tests, 2);
+    let body: String = db.query_row(
+        "SELECT c.body FROM code_chunk c JOIN code_symbol s ON c.symbol=s.id
+         WHERE s.name='accepts data' AND c.first_line=2 AND c.last_line=4",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(body.contains("expect(decode(input)).toEqual(value)"));
+    assert_eq!(index.refresh()?.updated, 0);
+    Ok(())
+}

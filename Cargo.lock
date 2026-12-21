@@ -56,7 +56,7 @@ dependencies = [
  "blocking",
  "futures",
  "futures-concurrency",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "rustix",
  "serde",
  "serde_json",
@@ -381,6 +381,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bit-set"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0700ddab506f33b20a03b13996eccd309a48e5ff77d0d95926aa0210fb4e95f1"
+dependencies = [
+ "bit-vec",
+]
+
+[[package]]
+name = "bit-vec"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "349f9b6a179ed607305526ca489b34ad0a41aed5f7980fa90eb03160b69598fb"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -487,6 +502,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214"
 dependencies = [
  "memchr",
+ "regex-automata",
  "serde_core",
 ]
 
@@ -1222,6 +1238,17 @@ name = "fallible-streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "fancy-regex"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "531e46835a22af56d1e3b66f04844bed63158bc094a628bec1d321d9b4c44bf2"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
 
 [[package]]
 name = "fastdivide"
@@ -1965,7 +1992,7 @@ dependencies = [
  "portable-atomic",
  "rand 0.10.5",
  "reqwest",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -2486,6 +2513,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "tempfile",
+ "tiktoken-rs",
  "toml",
  "tree-sitter",
  "tree-sitter-bash",
@@ -2726,7 +2754,7 @@ dependencies = [
  "ndk-context",
  "rand 0.10.5",
  "reqwest",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "rustls",
  "simple-dns",
  "system-configuration",
@@ -2926,7 +2954,7 @@ dependencies = [
  "noq-proto",
  "noq-udp",
  "pin-project-lite",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "rustls",
  "socket2",
  "thiserror 2.0.21",
@@ -2952,7 +2980,7 @@ dependencies = [
  "rand 0.10.5",
  "rand_pcg",
  "ring",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "rustls",
  "rustls-pki-types",
  "slab",
@@ -3689,7 +3717,7 @@ dependencies = [
  "memchr",
  "num-bigint",
  "num-traits",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "thiserror 2.0.21",
 ]
 
@@ -3701,7 +3729,7 @@ checksum = "e32b3252025d09f2621e770af8537dddb2829f7d9fdcd57eaccd973aa3ea528e"
 dependencies = [
  "memchr",
  "rscue-core",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "smallvec",
  "thiserror 2.0.21",
 ]
@@ -3729,6 +3757,12 @@ dependencies = [
  "smallvec",
  "sqlite-wasm-rs",
 ]
+
+[[package]]
+name = "rustc-hash"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
@@ -4395,7 +4429,7 @@ dependencies = [
  "oneshot",
  "rayon",
  "regex",
- "rustc-hash",
+ "rustc-hash 2.1.4",
  "serde",
  "serde-tuple-vec-map",
  "serde_json",
@@ -4571,6 +4605,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "tiktoken-rs"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a19830747d9034cd9da43a60eaa8e552dfda7712424aebf187b7a60126bae0d"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bstr",
+ "fancy-regex",
+ "lazy_static",
+ "regex",
+ "rustc-hash 1.1.0",
 ]
 
 [[package]]

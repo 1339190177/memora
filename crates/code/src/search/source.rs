@@ -12,6 +12,11 @@ pub(super) struct SourcePreference {
     predicate: Option<String>,
 }
 
+pub(super) fn test_path(path: &str) -> bool {
+    path.split(['/', '.', '_', '-'])
+        .any(|part| matches!(part, "test" | "tests" | "spec"))
+}
+
 impl SourcePreference {
     pub(super) fn new(task: &str) -> Self {
         let words = terms(task);
@@ -152,6 +157,10 @@ impl SourcePreference {
                 || path.ends_with(".bundle.js"))
     }
 
+    pub(super) fn requests_tests(&self) -> bool {
+        self.tests
+    }
+
     pub(super) fn weight(&self, path: &str) -> f32 {
         let directory = |choices: &[&str]| path.split('/').any(|p| choices.contains(&p));
         if self.deprioritize(path) {
@@ -159,9 +168,7 @@ impl SourcePreference {
         }
         if !self.tests
             && (directory(&["__tests__", "__snapshots__", "fixtures", "testdata"])
-                || path
-                    .split(['/', '.', '_', '-'])
-                    .any(|p| matches!(p, "test" | "tests" | "spec")))
+                || test_path(path))
         {
             return 0.55;
         }

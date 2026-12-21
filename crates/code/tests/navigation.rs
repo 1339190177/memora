@@ -402,3 +402,149 @@ fn late_match_preserves_function_entry_without_moving_the_snippet() -> Result<()
     assert!(direct.hits[0].opening_lines.is_empty());
     Ok(())
 }
+
+use memora_code::{Budget, Compact};
+use std::collections::BTreeSet;
+
+fn coordinates(page: &Compact) -> BTreeSet<(String, usize)> {
+    let mut seen = BTreeSet::new();
+    for entry in &page.entries {
+        for r in &entry.ranges {
+            assert_eq!(r.end - r.start + 1, r.text.split('\n').count());
+            for n in r.start..=r.end {
+                assert!(seen.insert((entry.path.clone(), n)))
+            }
+        }
+    }
+    seen
+}
+
+#[test]
+fn compact_ranges_survive_larger_budgets_and_expand_without_replay() -> Result<()> {
+    let src = (0..32)
+        .map(|n| {
+            format!(
+                "fn charge_receipt_{n}() {{\n{}\n}}\n",
+                (0..12)
+                    .map(|j| format!("    println!(\"中文\\n\\\"{n}-{j}\\\"\");"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        })
+        .collect::<String>();
+    let tmp = repo(&[
+        ("receipt.rs", &src),
+        ("hidden.rs", "fn charge_receipt_hidden() {}"),
+        (".gitignore", "hidden.rs"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let db = Connection::open_in_memory()?;
+    let index = || CodeIndex::new(&db, root.to_str().unwrap());
+    index().refresh()?;
+    let mut session = NavigationSession::default();
+    let mut earlier = BTreeSet::new();
+    let mut first = None;
+    for cap in [512, 2048, 4096, 8192] {
+        let page = session.compact(
+            index(),
+            "charge receipt",
+            opts(),
+            Budget::new(Some(cap), None)?,
+        )?;
+        let bytes = serde_json::to_string(&page)?;
+        assert!(
+            tiktoken_rs::cl100k_base_singleton()
+                .encode_ordinary(&bytes)
+                .len()
+                <= cap
+        );
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].path, "receipt.rs");
+        for r in &page.entries[0].ranges {
+            assert_eq!(session.read(&index(), &r.handle, 0, 65536)?.text, r.text);
+            assert_eq!(
+                r.text,
+                src.lines()
+                    .skip(r.start - 1)
+                    .take(r.end - r.start + 1)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
+        let now = coordinates(&page);
+        assert!(earlier.is_subset(&now));
+        earlier = now;
+        if cap == 512 {
+            first = Some(page)
+        }
+        if cap == 8192 {
+            assert!(bytes.len() > 8192, "unexpected byte cap: {}", bytes.len())
+        }
+    }
+    let page = first.unwrap();
+    let budget = || Budget::new(Some(1024), Some(1400));
+    let more = session.additional(&index(), &page.context_id, budget()?)?;
+    assert!(serde_json::to_vec(&more)?.len() <= 1400);
+    assert!(!more.entries.is_empty() && coordinates(&page).is_disjoint(&coordinates(&more)));
+    let again = session.additional(&index(), &page.context_id, budget()?)?;
+    assert!(coordinates(&more).is_disjoint(&coordinates(&again)));
+    let other = repo(&[("receipt.rs", &src)])?;
+    let path = other.path().canonicalize()?;
+    let other_index = CodeIndex::new(&db, path.to_str().unwrap());
+    assert!(
+        session
+            .additional(&other_index, &page.context_id, budget()?)
+            .is_err()
+    );
+    assert!(
+        NavigationSession::default()
+            .additional(&index(), &page.context_id, budget()?)
+            .is_err()
+    );
+    fs::write(root.join("receipt.rs"), "fn changed() {}")?;
+    assert!(
+        session
+            .additional(&index(), &page.context_id, budget()?)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_compact_files_recheck_visibility_and_cursor_eviction() -> Result<()> {
+    let tmp = repo(&[
+        ("widget.json", "{\"widget\":true}"),
+        ("private.json", "{\"password\":\"widget\"}"),
+        (".gitignore", ""),
+    ])?;
+    let db = Connection::open_in_memory()?;
+    let path = tmp.path().canonicalize()?;
+    let index = || CodeIndex::new(&db, path.to_str().unwrap());
+    let mut session = NavigationSession::default();
+    let mut ids = vec![];
+    for _ in 0..17 {
+        let page = session.compact(
+            index(),
+            "widget.json private.json",
+            opts(),
+            Budget::new(Some(512), None)?,
+        )?;
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].path, "widget.json");
+        ids.push(page.context_id);
+    }
+    assert!(
+        session
+            .additional(&index(), &ids[0], Budget::new(Some(512), None)?)
+            .is_err()
+    );
+    fs::write(path.join(".gitignore"), "widget.json\n")?;
+    assert!(
+        session
+            .additional(&index(), &ids[16], Budget::new(Some(512), None)?)
+            .is_err()
+    );
+    assert!(Budget::new(Some(0), None).is_err());
+    assert!(Budget::new(Some(8192), Some(511)).is_err());
+    Ok(())
+}

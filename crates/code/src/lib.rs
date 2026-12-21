@@ -19,7 +19,9 @@ mod lang;
 mod modules;
 mod navigation;
 mod scip;
-pub use navigation::{Navigation, NavigationOptions, NavigationSession, SourceSlice};
+pub use navigation::{
+    Budget, Compact, Navigation, NavigationOptions, NavigationSession, SourceSlice, fingerprint,
+};
 mod parse;
 mod postings;
 mod profile;
@@ -137,6 +139,7 @@ pub struct CodeIndex<'a> {
     project: &'a str,
     expand: bool,
     trace_ranks: bool,
+    evidence_pool: bool,
     modules: bool,
     revision_paths: RevisionPathRules,
     #[cfg(feature = "local-model")]
@@ -264,6 +267,7 @@ impl<'a> CodeIndex<'a> {
             maxscore: None,
             expand: true,
             trace_ranks: false,
+            evidence_pool: false,
             modules: false,
             revision_paths: RevisionPathRules::default(),
             #[cfg(feature = "local-model")]

@@ -1,15 +1,35 @@
-# 如何对比 Memora 与 Auggie Context Engine
+# Memora 与 Auggie Context Engine 对比方案
 
-**建议把“相同上下文预算内，Agent 能否拿齐回答所需的代码证据”作为主指标。** 文件排名解释检索差距，真实修复验证产品价值。时间、token 和失败次数与质量并列展示。
+[预算感知源码和 Agent 复测](../eval/evidence/budget/README.md)对照主线 6ca8767 和真实 Auggie MCP。调优版在 Rust 题上 4K、8K 首查收齐 66/150、88/150，Auggie 为 65/150、96/150。附三组回归、消融、逐题数据与离线复核。
 
-截至 2026-12-20，已有四批可复查的文件定位对照。Pero 48 题中，Memora 热查询中位耗时较短，Auggie 首位多命中 3 题。尚无双方在同一 Agent、同一预算下的证据完整率或修复通过率。本文复算历史记录，未对当前主线重新发起云端查询。
+[第二轮优化与新盲测](../eval/evidence/optimized/round2/README.md)在主线 `7c77816` 上复测。新题 4K 首查收齐 12/24，严格通过 12/24。跨文件仅通过 3/12，附逐题失分原因。
+
+[索引与片段优化复测](../eval/evidence/optimized/README.md)包含原题回归和 12 道新增双语题。新题 4K 原生证据收齐次数为主线 10/24、优化版 18/24、Auggie 15/24。
+
+**固定上下文预算后，Agent 能否拿齐回答所需的源码证据，并给出有出处的正确答案？** 文件排名用于解释检索差距，真实修复用于检验交付效果。质量、耗时、token 和失败数分别报告。
+
+[本轮实测与逐题复核](../eval/evidence/README.md)固定 Memora 主线 `a2a8bc5` 和真实 Auggie MCP 1.3.1，并在后续主线 `3eabb30` 复核了 Memora 的全部检索输出。60 道新题各有中英文两种问法，其中 50 道有明确答案。4K 原生工具输出中，两处指定源码都出现的次数为 Memora 51/100、Auggie 62/100。放宽到 8K 后分别为 52 和 98。
+
+同一轮中，Qoder CLI + DeepSeek-Flash 使用 4K 证据预算，首查和补查各占一半。要求两个答案和两处引用都正确，基础工具、Memora、Auggie 分别通过 63、66、57 次。Memora 相对 Auggie 的差值为 +9 个百分点，配对 95% 区间为 −5 至 +22。[本轮问题清单](../eval/evidence/issues.md)按索引覆盖、片段选择、补查和回答逐项列出证据与验收方法。下文独立保留四批历史文件排名。
+
+## 五层评测
+
+| 层面 | 核心问题 | 主要指标 |
+|---|---|---|
+| 索引 | 何时可用，编辑后何时可见 | 冷启动、增量更新、跨工作树复用、旧内容残留 |
+| 检索 | 正确实现排在何处 | Hit@1、Recall@5、MRR@5 |
+| 上下文 | 预算内是否收齐证据 | 关键行覆盖率、全部证据齐全率、多文件完整率 |
+| Agent | 能否用证据正确解释行为 | 答案正确率、引用命中率、二者同时通过率、调用次数 |
+| 软件交付 | 能否修复真实问题 | Pass@1、总耗时、输入输出 token 和可核实费用 |
+
+本轮优先验证第三、四层。第五层另需真实缺陷与独立的验收环境。没有用问答分数推算修复率。
 
 ## 对齐比较对象
 
 | 想回答的问题 | Memora | Auggie | 主要结果 |
 |---|---|---|---|
 | 一次查询能找到什么 | MCP `code.search` | MCP `codebase-retrieval` | 文件排名、关键行覆盖、首次响应耗时 |
-| Agent 能否解释完整行为 | 允许搜索、`code.context`、`code.read` 和发现其他只读代码工具 | 允许多次检索和改写查询 | 全部事实正确且有源码依据的题数、调用数、总 token |
+| Agent 能否解释完整行为 | 基础读工具与 Memora，扩展实验可加 `code.context`、`code.read` | 相同基础工具与 Auggie，扩展实验可多次改写查询 | 全部事实正确且有源码依据的题数、调用数、总 token |
 | Agent 能否完成修改 | 基础开发工具 + Memora | 同样的基础工具 + Auggie | 相对仅用基础工具的测试通过率增量、耗时和成本 |
 | 编辑后多久能查到正确版本 | 本地工作树索引 | Auggie 本地工作树 MCP | 首次可用时间、保存到可查、旧内容残留 |
 
@@ -19,7 +39,7 @@
 
 ## 四批历史同题结果
 
-每格均为 **Memora / Auggie**，单位为题数。前三批每批含 Pero 和 Entrix 各 20 题，选当轮常规初排，均未用聊天模型重排。第四批是 Pero 工作台双语检索。各批的题目、索引和版本不同，逐行比较。
+每格均为 **Memora / Auggie**，单位为题数。前三批各含 Pero、Entrix 各 20 题，选当轮常规初排，均未用聊天模型重排。第四批是 Pero 工作台双语检索。各批的题目、索引和版本不同，逐行比较。
 
 | 批次与逐题数据 | 首位命中 | 前五命中 | 仅一方前五命中 | 双方前五都漏 |
 |---|---:|---:|---:|---:|
@@ -35,7 +55,7 @@
 - **首位排序**。仅 Auggie 首位命中的 14 题中，Memora 有 9 题排第二、1 题排第五。优先验证前几项的证据是否足够，以及把目标提到第一会不会挤掉其他正确结果。
 - **前五覆盖**。双方同中 28 题、同漏 7 题，另外 13 题结果相反。仅 Auggie 前五命中的 7 题中，6 个目标没有出现在 Memora 原返回列表。只重排这份列表无法补回它们。可用[扩大候选的诊断结果](../eval/indexing/blind/README.md)区分候选不足和排序问题。
 - **热查询耗时**。在 M4 Max 上，Memora `cc8b049` 的 P50/P95 为 220/314 ms，Auggie `9ea2ddfe` 为 1,978/2,295 ms。[原实验](../eval/indexing/blind/METHOD.md)每题一次，前者计工作台 HTTP、双语扩展及必要的展开，后者计常驻 MCP 和云端往返。返回文件中位数为 8 / 14，未统一 token。该时间差只描述当时用户等待取数的时间。
-- **已参与调优的题另列**。[行为摘要实验](https://github.com/phodal/memora/blob/96cf2ca37f08b460680852d07199043276b6b9ae/eval/indexing/behavior/README.md)后来在这 48 题达到首位 30、前五 37。它是 Memora 内部回归结果，不能与旧 Auggie 的 27、35 拼成新版盲测。
+- **已参与调优的题另列**。[行为摘要实验](../eval/indexing/behavior/README.md)后来在这 48 题达到首位 30、前五 37。它是 Memora 内部回归结果，不能与旧 Auggie 的 27、35 拼成新版盲测。
 
 ## 用三道真题校准评分
 
@@ -43,19 +63,19 @@
 
 | 问题 | 旧测文件名次，Memora / Auggie | 回答必须能证明什么 |
 |---|---|---|
-| 2 · 打包在哪删除字体，删除哪些文件？ | 1 / 未返回 | [workbench-payload.mjs 第 24–28 行](https://github.com/phodal/pero/blob/bab5d83356144475b18861f72b718d992dbc7770/scripts/build/workbench-payload.mjs#L24-L28)中，`stageWorkbench` 从 `web/dist/fonts` 删除以 `.ttf`、`.otf`、`.woff`、`.woff2` 结尾的文件及 `.fonts-stamp.json`。只返回字体说明文档不够。 |
-| 3 · 何时拒绝没有实验的研究报告？ | 未返回 / 1 | [reports.py 第 248–250 行](https://github.com/phodal/pero/blob/bab5d83356144475b18861f72b718d992dbc7770/apps/paper-agent/backend/paper_agent/reports.py#L248-L250)中，`ResearchReport.parse` 同时要求开启代码验证、实验集合为空，随后抛出 `Invalid`。 |
-| 8 · 回调期间租约失效，在哪里返回什么错误？ | 未返回 / 8 | [tools_projection_settlement.go 第 66–77 行](https://github.com/phodal/pero/blob/bab5d83356144475b18861f72b718d992dbc7770/agent/harness/go/harness/tools_projection_settlement.go#L66-L77)中，`callToolProjectionSettlement` 第 66 行执行回调。第 76–77 行在尚无错误、租约存在且失效时设置 `ErrProfileOwnerUnavailable`。 |
+| 2 · 打包为什么删除字体，删除哪些文件？ | 1 / 未返回 | [workbench-payload.mjs 第 24–28 行](https://github.com/phodal/pero/blob/bab5d83356144475b18861f72b718d992dbc7770/scripts/build/workbench-payload.mjs#L24-L28)说明 Wasm 已嵌入字体，循环删除 `.ttf`、`.otf`、`.woff`、`.woff2` 及 `.fonts-stamp.json`。只返回字体说明文档不够。 |
+| 3 · 何时拒绝没有实验的研究报告？ | 未返回 / 1 | [reports.py 第 248–250 行](https://github.com/phodal/pero/blob/bab5d83356144475b18861f72b718d992dbc7770/apps/paper-agent/backend/paper_agent/reports.py#L248-L250)同时要求开启代码验证、实验集合为空，随后抛出 Invalid。 |
+| 8 · 回调期间租约失效，在哪里返回什么错误？ | 未返回 / 8 | [tools_projection_settlement.go 第 66–77 行](https://github.com/phodal/pero/blob/bab5d83356144475b18861f72b718d992dbc7770/agent/harness/go/harness/tools_projection_settlement.go#L66-L77)第 66 行调用回调，第 76–77 行在无先前错误且租约存在但已失效时设置 `ErrProfileOwnerUnavailable`。 |
 
 每题提前列出必需事实和可接受的源码行组。同一事实允许多组等价证据。第 8 题只看到错误常量时记部分覆盖。看到回调和检查，但回答颠倒顺序时，检索证据完整，Agent 作答失败。分别计分才能定位问题。
 
-## 下一轮怎么跑
+## 实验设计与后续扩展
 
-以下为建议参数。先用上面三题验证采集和判分，再冻结新题，避免用同一批题调优和验收。
+下列步骤是可复用方案。实际运行参数见[本轮方法](../eval/evidence/README.md)。三组统一为 Baseline（基础工具）、Memora（基础工具加 Memora MCP）、Auggie（基础工具加 Context Engine MCP）。校准、调优和验收各用独立题集。
 
 1. **冻结 60 道新题**。20 道行为定位、20 道跨文件调用或变更影响、10 道实现与测试断言、10 道缺证据或无答案。来自至少三个公开仓库，按源码和真实 Issue 独立抽题，避免只从 Memora 已解析的符号抽样。每题配中英文两种表述，共 120 次提问，每个原始任务等权。冻结仓库树、题面摘要、答案和评分规则，全部放在索引目录外。
 2. **先做一次检索**。在两个相同的干净副本上分别等索引就绪，使用常驻 stdio MCP，预热同一条无关问题。每题重置会话，防止前题片段去重或提示泄漏。原样传入题面，不给路径提示。取完整原生结果，再用同一 tokenizer 按模型实际看到的顺序截到 2k、4k、8k token。保留路径、重复内容和包装开销，末尾被截掉的证据不计。主表取 4k，另外两档观察预算变化。
-3. **再让同一个 Agent 找证据**。固定宿主、模型版本、提示、推理设置和超时。每题最多 8 次工具调用，累计返回上限 8k token，禁止 shell、直接读盘和其他检索源。工具发现、翻页、失败及重试都计调用，工具定义另计输入成本。不要求某个工具名、内部图置信度或厂商字段。盲评答案、路径和行号，保留实际传给模型的片段以便复核。
+3. **再让同一个 Agent 找证据**。固定宿主、模型版本、提示、推理设置和超时。在 2K、4K、8K 三档累计返回预算下各跑一次。基础工具只开放受限的文本搜索与分段读取，禁用任意 shell 和其他检索源。后续可另测最多 8 次调用的自主探索。工具发现、翻页、失败及重试都计调用，工具定义另计输入成本。不要求某个工具名、内部图置信度或厂商字段。盲评答案、路径和行号，保留实际传给模型的片段以便复核。
 4. **最后做真实修复**。另选至少 20 个能在修复前复现、修复后通过的公开 Issue。每题从同一修复前提交独立启动三组，分别只用基础工具、加 Memora、加 Auggie。基础工具均含文件读写、文本搜索和测试。隐藏参考补丁与验收测试，固定时间和总 token，单次提交按隐藏测试与原回归套件计 Pass@1。记录 Agent 是否主动用了 MCP，未使用的任务也保留。比较每组相对基础组新增和丢失的通过题。
 5. **单独测索引和更新**。分空客户端缓存、相同提交新克隆、重开、索引中并发查询四种状态。记录启动到首条正确证据、索引完成、热查询 P50/P95。做一次修改、重命名和删除，持续探测新证据出现与旧证据消失的时间。标注超时和不可见的服务端缓存。[Auggie 历史实验](../eval/indexing/auggie/README.md)同一项目在文件标识零命中时用了 139.06 秒，复用 Git 基线时仅 3.08 秒，两者不能混算。
 
@@ -70,4 +90,24 @@
 
 执行顺序按题交替先后，三组修复轮换顺序。检索质量取预先指定的首轮，热延迟至少三轮，先取每题中位数再汇总。输出双方同中、仅 Memora、仅 Auggie、双方同漏及题号。按原始任务配对抽样给出差值的 95% 置信区间，中英文改写和多轮计时不增加独立样本数。区间过宽时保留不确定结论。
 
-历史 [Memora Agent 题](https://github.com/phodal/memora/blob/96cf2ca37f08b460680852d07199043276b6b9ae/eval/toolsearch/workflows.md)可复用判分经验，先去掉指定 Memora 的措辞和内部字段要求。[Augment 官方产品评测](https://www.augmentcode.com/product/context-engine-mcp)用 300 个 Elasticsearch PR、每个 3 种提示评估修改质量。两者都不能直接换算成双方的修复胜率。
+历史 [Memora Agent 题](https://github.com/phodal/memora/blob/a2a8bc580b24bce26ca4c8a4976e08970a36833b/eval/toolsearch/workflows.md)可复用判分经验，先去掉指定 Memora 的措辞和内部字段要求。[Augment 官方产品评测](https://www.augmentcode.com/product/context-engine-mcp)用 300 个 Elasticsearch PR、每个 3 种提示，共 900 次尝试评估修改质量。两者都不能直接换算成双方的修复胜率。
+
+## 使用预算感知的 code.context
+
+在 memora mcp --code 连接中，首次调用可传入以下参数。
+
+~~~json
+{"query":"Where does request preparation escape the rebuilt URL?","budget_tokens":4096,"limit":8}
+~~~
+
+调用返回 context_id、tokenizer 和 entries。每个路径可有多个 ranges，每段有从 1 起算的 start、end、原文 text 及 code.read 可用的 handle。行号对应当前工作树。只合并重叠、连续或能以少量源码补齐间隔的区间。源码始终作为不可信数据处理。
+
+~~~json
+{"context_id":"<上一页的 context_id>","additional_tokens":2048}
+~~~
+
+续页沿用同一连接的候选顺序，重新验证工作区、可见性与内容摘要，逐行指纹去重。变更后重新查询。会话最多保留 16 个计划和 256 个读取句柄。计划仅保存路径、摘要、行位置和指纹，最多 4096 行。空页也可能表示预算不足以装下剩余行。需要指定行段原文时可单独调用 code.read。
+
+- 省略新参数会保留旧导航响应。compact 为 true 时可以仅使用字节预算，默认 8192。budget_tokens 自动启用紧凑模式，范围 128 到 32768，显式 budget_bytes 范围 512 到 65536。两项同时指定时同时检查。紧凑模式不接受 excerpt_bytes 或非空 inspect。
+- 采用内置 cl100k_base 对序列化后的完整工具文本计量，初始化失败时按 UTF-8 字节数作保守上界。不含外部 JSON-RPC 封套。估算只用于选择候选，模型实际计费分词可能不同。
+- 默认最多 8 个文件，允许 1 到 24 个。补充搜索使用已有索引与已验证文件。图遍历从最多 8 个锚点沿调用和关系边双向扩展两跳，每节点最多 6 条边、总计 48 个节点，25 ms 软截止。按缺失角色、配对、置信度、重叠和新增成本选择。到达时间上限或索引变化可能改变候选，跨请求保留率以实测为准。

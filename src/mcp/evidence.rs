@@ -14,14 +14,10 @@ pub(super) struct PreviousSearch {
 // Hash individual source lines so a context excerpt or a read page can
 // cover an entire later search hit even with different interval boundaries.
 fn lines<'a>(path: &str, start: usize, text: &'a str) -> impl Iterator<Item = blake3::Hash> + 'a {
-    let path = blake3::hash(path.as_bytes());
-    text.lines().enumerate().map(move |(offset, line)| {
-        let mut h = blake3::Hasher::new();
-        h.update(path.as_bytes());
-        h.update(&(start + offset).to_le_bytes());
-        h.update(line.as_bytes());
-        h.finalize()
-    })
+    let path = path.to_owned();
+    text.lines()
+        .enumerate()
+        .map(move |(offset, line)| crate::code::fingerprint(&path, start + offset, line))
 }
 
 impl PreviousSearch {

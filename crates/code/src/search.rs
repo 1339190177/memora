@@ -1,5 +1,6 @@
 mod behavior;
 mod bilingual;
+mod companions;
 mod context;
 pub use context::{CodeContext, ContextExcerpt};
 mod dispatch;
@@ -175,42 +176,58 @@ impl Results {
             .collect()
     }
 
-    /// Complete short leading functions from verified source when chunking
-    /// split a guard or return from the matching passage. Keep long bodies bounded.
+    /// Restore short definitions, nearby constants and guards preceding partial
+    /// matches. Recheck each source once before showing any unindexed lines.
     pub fn complete_functions(&mut self) -> Result<()> {
-        for hit in self.hits.iter_mut().take(3) {
+        let mut sources = HashMap::new();
+        for (rank, hit) in self.hits.iter_mut().take(8).enumerate() {
             let loc = &hit.location;
-            if loc.kind != "function"
-                || loc.start == 0
-                || loc.end < loc.start
-                || loc.end - loc.start >= 48
-                || (hit.snippet_start == loc.start && hit.snippet_end == loc.end)
-            {
+            if loc.start == 0 || loc.end < loc.start || hit.snippet_end < hit.snippet_start {
+                continue;
+            }
+            let (start, end) = match loc.kind.as_str() {
+                "constant" if loc.start == loc.end => (
+                    loc.start.saturating_sub(2).max(1),
+                    loc.end.saturating_add(2),
+                ),
+                "function" if rank < 3 && loc.end - loc.start < 64 => (loc.start, loc.end),
+                "function" if hit.snippet_start > loc.start => (
+                    hit.snippet_start.saturating_sub(8).max(loc.start),
+                    hit.snippet_end,
+                ),
+                _ => continue,
+            };
+            if start == hit.snippet_start && end == hit.snippet_end {
                 continue;
             }
             let Some(Some(hash)) = self.checked.get(&loc.path) else {
                 continue;
             };
-            let Some(src) = read(Path::new(&self.project), &loc.path)? else {
-                continue;
+            let entry = sources.entry(&loc.path);
+            let src = match entry {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(
+                    read(Path::new(&self.project), &loc.path)?.filter(|s| digest(s) == *hash),
+                ),
             };
-            if digest(&src) != *hash {
-                continue;
-            }
+            let Some(src) = src else { continue };
             let body = src
                 .lines()
-                .skip(loc.start - 1)
-                .take(loc.end - loc.start + 1)
+                .skip(start - 1)
+                .take(end - start + 1)
                 .collect::<Vec<_>>()
                 .join("\n");
-            if body.len() <= 2048
+            if !body.is_empty()
+                && body.len() <= 2048
                 && !body.lines().any(memora_storage::sensitive)
                 && !memora_storage::sensitive(&body)
             {
+                hit.snippet_start = start;
+                hit.snippet_end = start + body.split('\n').count() - 1;
                 hit.snippet = body;
-                hit.snippet_start = loc.start;
-                hit.snippet_end = loc.end;
-                hit.opening_lines.clear();
+                if start <= loc.start {
+                    hit.opening_lines.clear();
+                }
             }
         }
         Ok(())
@@ -322,6 +339,7 @@ pub(super) fn query(task: &str) -> String {
 #[derive(Default)]
 struct Candidate {
     file: Option<i64>,
+    test: bool,
     focus: f32,
     score: f32,
     link_score: f32,
@@ -1085,6 +1103,14 @@ impl CodeIndex<'_> {
                 recall::reserve_files(&mut ranked, &scores, limit);
             }
         }
+        if prose
+            && intent == Intent::Tests
+            && preferred.is_none()
+            && limit >= 4
+            && !scores.values().any(|c| c.named)
+        {
+            recall::balance_tests(&mut ranked, &scores, limit);
+        }
         timer.lap("search.shortlist", ranked.len());
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
@@ -1117,10 +1143,16 @@ impl CodeIndex<'_> {
         } else {
             Vec::new()
         };
+        let scoped = prose && scores.values().any(|c| c.named);
         for (_, id) in ranked {
             let mut rows = stmt.query(params![self.project, id])?;
             let Some(row) = rows.next()? else { continue };
             let location = location(row)?;
+            // An explicitly scoped lookup asks for the use in that file.
+            // Do not inject a global default from a different module.
+            if scoped && location.kind == "constant" && !scores[&id].named {
+                continue;
+            }
             if !verify(&mut verified, root, &location.path, row.get(5)?)? {
                 continue;
             }
@@ -1284,6 +1316,17 @@ impl CodeIndex<'_> {
         {
             hits.insert(0, hit);
             hits.truncate(limit);
+        }
+        if self.expand
+            && prose
+            && semantic
+            && !scoped
+            && limit >= 6
+            && !matches!(intent, Intent::Callers | Intent::Impact)
+        {
+            // The evidence planner ranks additions together with all original hits.
+            let capacity = if self.evidence_pool { limit + 2 } else { limit };
+            self.companions(task, &mut hits, &mut verified, capacity)?;
         }
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]

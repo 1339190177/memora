@@ -1,4 +1,6 @@
 //! Opt-in, working-tree-only navigation. Keep source bytes out of the session.
+mod compact;
+pub use compact::{Budget, Compact, fingerprint};
 mod supplement;
 use crate::{CodeIndex, Results, TrackedTree, digest, read, tree};
 use anyhow::{Context, Result, ensure};
@@ -96,6 +98,7 @@ pub struct SourceSlice {
 #[derive(Default)]
 pub struct NavigationSession {
     issued: VecDeque<Locator>,
+    contexts: VecDeque<compact::session::Cursor>,
 }
 
 struct Locator {

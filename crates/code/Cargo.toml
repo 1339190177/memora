@@ -69,6 +69,7 @@ ts-parser-perl = "2.1.4"
 # arborium-cobol packages the zharinov COBOL grammar at ABI 15, which loads
 # under tree-sitter 0.25.
 arborium-cobol = "2.18"
+tiktoken-rs = "0.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

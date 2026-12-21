@@ -30,7 +30,7 @@ pub(super) fn safe_text(s: &str) -> bool {
     .any(|marker| lower.contains(marker))
 }
 
-fn words(s: &str) -> HashSet<String> {
+pub(super) fn words(s: &str) -> HashSet<String> {
     s.split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|s| s.len() >= 4 && s.len() <= 96)
         .map(str::to_ascii_lowercase)
@@ -229,7 +229,7 @@ pub(crate) fn test_file(path: &str) -> bool {
             .is_some_and(|file| file.starts_with("test_") || file.contains("_test."))
 }
 
-fn assertion(line: &str) -> bool {
+pub(super) fn assertion(line: &str) -> bool {
     let line = line.trim_start();
     ["expect(", "assert", "require.", "t.expect(", "should("]
         .iter()
