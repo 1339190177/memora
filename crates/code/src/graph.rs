@@ -120,6 +120,7 @@ pub(crate) struct Changes {
     names: HashSet<String>,
     paths: Vec<String>,
     dependencies: Option<Dependencies>,
+    trusted_derived: bool,
 }
 
 impl Default for Changes {
@@ -128,15 +129,18 @@ impl Default for Changes {
             names: HashSet::new(),
             paths: Vec::new(),
             dependencies: Some(Dependencies::default()),
+            trusted_derived: false,
         }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Dependencies {
-    replaced: Vec<i64>,
-    calls: Vec<i64>,
-    relations: Vec<i64>,
+    pub(crate) replaced: Vec<i64>,
+    pub(crate) calls: Vec<i64>,
+    pub(crate) relations: Vec<i64>,
+    pub(crate) hierarchy_changed: bool,
+    pub(crate) clones_changed: bool,
 }
 
 impl Dependencies {
@@ -166,6 +170,9 @@ impl Dependencies {
 }
 
 impl Changes {
+    pub(crate) fn trust_derived(&mut self, trusted: bool) {
+        self.trusted_derived = trusted;
+    }
     pub(crate) fn capture_dependencies(
         &mut self,
         db: &Connection,
@@ -178,6 +185,10 @@ impl Changes {
             self.dependencies = None;
             return Ok(());
         };
+        deps.hierarchy_changed |= !plan.hierarchy_unchanged;
+        deps.clones_changed |= !plan.clone_inputs_unchanged;
+        let mut derived =
+            db.prepare_cached("SELECT kind,receiver FROM code_rel WHERE src=?1 OR target=?1")?;
         let replaced = plan.edits.iter().filter_map(|edit| match edit {
             crate::refresh::Edit::Replace(id) => Some(id),
             crate::refresh::Edit::Keep => None,
@@ -188,6 +199,13 @@ impl Changes {
         let mut relations = db.prepare_cached("SELECT rowid FROM code_rel WHERE target=?")?;
         for id in replaced {
             deps.replaced.push(*id);
+            let mut rows = derived.query([id])?;
+            while let Some(row) = rows.next()? {
+                let kind = row.get_ref(0)?.as_str()?;
+                deps.hierarchy_changed |= kind == "OVERRIDES"
+                    || (kind == "IMPLEMENTS" && row.get_ref(1)?.as_str()? == "implicit");
+                deps.clones_changed |= kind == "SIMILAR_TO";
+            }
             for row in calls.query_map([id], |r| r.get::<_, i64>(0))? {
                 deps.calls.push(row?);
             }
@@ -287,7 +305,14 @@ pub(crate) fn link_scope(
     let deps = changes
         .as_ref()
         .and_then(|changes| changes.dependencies.as_ref());
-    crate::relations::link(db, project, &resolver, &jvm, deps)?;
+    crate::relations::link(
+        db,
+        project,
+        &resolver,
+        &jvm,
+        deps,
+        changes.as_ref().is_some_and(|c| c.trusted_derived),
+    )?;
     clock.lap("graph.relations", 0);
     Ok(rewritten)
 }
@@ -310,7 +335,7 @@ fn link_calls(
            OR (s.kind='field' AND f.path LIKE '%.swift')
            OR (s.kind='variable' AND (f.path LIKE '%.ml' OR f.path LIKE '%.mli'))
            OR (s.kind='variable' AND (f.path LIKE '%.fs' OR f.path LIKE '%.fsi' OR f.path LIKE '%.fsx'))
-           OR (s.kind IN ('constructor','field','property','variable') AND f.path LIKE '%.dart'))")?;
+           OR (s.kind IN ('constructor','field','property','variable') AND f.path LIKE '%.dart')) ORDER BY s.id")?;
     let mut rows = stmt.query([project])?;
     while let Some(r) = rows.next()? {
         let path: String = r.get(4)?;

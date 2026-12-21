@@ -36,6 +36,24 @@ impl WorkbenchHandle {
         self.models.clone()
     }
 
+    /// Open a project-bound service on the existing workbench database. Slow
+    /// graph queries can use their own connection without holding the workbench
+    /// command lock or discarding its code and revision caches.
+    pub fn project_service(&self, id: i64) -> Result<MemoraService> {
+        let (database, project, writes) = {
+            let app = self
+                .inner
+                .lock()
+                .map_err(|_| anyhow::anyhow!("workbench is unavailable"))?;
+            let path = app.library.db.path().unwrap_or_default();
+            let project = app.library.path(id)?;
+            let database = if path.is_empty() { ":memory:" } else { path };
+            (database.to_owned(), project, app.indexing.writes.clone())
+        };
+        let store = writes.open(&database, project)?;
+        Ok(MemoraService::from_store(store))
+    }
+
     pub fn dispatch(&self, cmd: Command, scope: Option<i64>, now: i64) -> Result<Value> {
         self.inner.lock().unwrap().dispatch(cmd, scope, now)
     }
@@ -86,6 +104,27 @@ mod tests {
         let catalog = handle.dispatch_json(&json!({"op": "projects"}), Some(0))?;
         assert!(catalog["projects"].is_array());
         handle.tick(1)?;
+        Ok(())
+    }
+
+    #[test]
+    fn project_service_shares_the_workbench_database_and_project_scope() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path().join("project");
+        std::fs::create_dir(&root)?;
+        let db = home.path().join("center.sqlite3");
+        let host = MemoraService::open_workbench(&db, home.path(), Some(root.clone()))?;
+        let catalog = host.dispatch_json(&json!({"op": "projects"}), Some(0))?;
+        let id = catalog["projects"][0]["id"]
+            .as_i64()
+            .context("project id")?;
+        let service = host.project_service(id)?;
+        assert_eq!(service.project(), root.canonicalize()?.to_str().unwrap());
+        assert_eq!(
+            std::fs::canonicalize(service.connection().path().context("database path")?)?,
+            db.canonicalize()?
+        );
+        assert!(host.project_service(0).is_err());
         Ok(())
     }
 }

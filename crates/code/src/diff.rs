@@ -76,27 +76,49 @@ pub fn diff_refs(
     head: &str,
 ) -> Result<ChangeSet> {
     let changed = repo.changed_files(base, head)?;
-    let mut before = RevisionGraph::load_unresolved_cached(repo, base, db, None)?;
-    let mut dirty = BTreeSet::new();
-    for file in &changed {
-        dirty.insert(file.path.clone());
-        if let Some(old) = &file.old_path {
-            dirty.insert(old.clone());
+    let cached = |revision| {
+        db.and_then(|db| {
+            crate::revision_cache::read_for_diff(db, repo, revision)
+                .ok()
+                .flatten()
+        })
+    };
+    let (before, after) = match (cached(base), cached(head)) {
+        (Some(before), Some(after)) => (before, after),
+        (Some(before), None) => (before, RevisionGraph::load_cached(repo, head, db)?),
+        (None, Some(after)) => (RevisionGraph::load_cached(repo, base, db)?, after),
+        (None, None) => {
+            let mut before = RevisionGraph::load_unresolved_cached(repo, base, db, None)?;
+            let mut dirty = BTreeSet::new();
+            for file in &changed {
+                dirty.insert(file.path.clone());
+                if let Some(old) = &file.old_path {
+                    dirty.insert(old.clone());
+                }
+            }
+            let mut after = RevisionGraph::load_reusing(repo, head, db, &before, &dirty)?;
+            std::thread::scope(|scope| {
+                let left = scope.spawn(|| before.resolve_links());
+                let right = scope.spawn(|| after.resolve_links());
+                left.join().unwrap()?;
+                right.join().unwrap()?;
+                Ok::<_, anyhow::Error>(())
+            })?;
+            (before, after)
         }
-    }
-    let mut after = RevisionGraph::load_reusing(repo, head, db, &before, &dirty)?;
-    std::thread::scope(|scope| {
-        let left = scope.spawn(|| before.resolve_links());
-        let right = scope.spawn(|| after.resolve_links());
-        left.join().unwrap()?;
-        right.join().unwrap()?;
-        Ok::<_, anyhow::Error>(())
-    })?;
+    };
     Ok(compare(&before, &after, &changed))
 }
 
 pub fn diff_root(db: Option<&Connection>, repo: &GitRepo, head: &str) -> Result<ChangeSet> {
-    let after = RevisionGraph::load_cached(repo, head, db)?;
+    let after = match db.and_then(|db| {
+        crate::revision_cache::read_for_diff(db, repo, head)
+            .ok()
+            .flatten()
+    }) {
+        Some(graph) => graph,
+        None => RevisionGraph::load_cached(repo, head, db)?,
+    };
     let before = RevisionGraph {
         rev: String::new(),
         ..RevisionGraph::default()
@@ -118,6 +140,8 @@ pub fn compare(
     after: &RevisionGraph,
     changed: &[crate::git::ChangedFile],
 ) -> ChangeSet {
+    let before_dependents = dependents_index(before);
+    let after_dependents = dependents_index(after);
     let mut before_by_path: BTreeMap<&str, Vec<&RevSymbol>> = BTreeMap::new();
     let mut after_by_path: BTreeMap<&str, Vec<&RevSymbol>> = BTreeMap::new();
     for symbol in &before.symbols {
@@ -158,7 +182,7 @@ pub fn compare(
         let (mut changes, removed, added) = compare_file(&old, &new);
         leftover_removed.extend(removed);
         leftover_added.extend(added);
-        attach_dependents(&mut changes, after, before);
+        attach_dependents(&mut changes, &after_dependents, &before_dependents);
         if changes.is_empty() {
             continue;
         }
@@ -179,8 +203,8 @@ pub fn compare(
         &mut leftover_removed,
         &mut leftover_added,
         &mut files,
-        after,
-        before,
+        &after_dependents,
+        &before_dependents,
     );
 
     files.retain(|f| !f.changes.is_empty());
@@ -294,8 +318,8 @@ fn reconcile_moves(
     removed: &mut Vec<&RevSymbol>,
     added: &mut Vec<&RevSymbol>,
     files: &mut Vec<FileChange>,
-    after: &RevisionGraph,
-    before: &RevisionGraph,
+    after: &Dependents<'_>,
+    before: &Dependents<'_>,
 ) {
     let mut used_added = HashSet::new();
     let mut used_removed = HashSet::new();
@@ -448,23 +472,39 @@ fn removed_change(symbol: &RevSymbol) -> EntityChange {
     }
 }
 
-fn attach_dependents(changes: &mut [EntityChange], after: &RevisionGraph, before: &RevisionGraph) {
+type Dependents<'a> = HashMap<&'a str, (usize, bool)>;
+
+fn dependents_index(graph: &RevisionGraph) -> Dependents<'_> {
+    let mut index = Dependents::new();
+    for edge in graph.relations.iter().filter(|edge| edge.kind == "CALLS") {
+        let (count, ambiguous) = index.entry(&edge.to_id).or_default();
+        *count += 1;
+        *ambiguous |= edge.provenance == Provenance::Ambiguous;
+    }
+    index
+}
+
+fn attach_dependents(
+    changes: &mut [EntityChange],
+    after: &Dependents<'_>,
+    before: &Dependents<'_>,
+) {
     for change in changes {
         attach_one(change, after, before);
     }
 }
 
-fn attach_one(change: &mut EntityChange, after: &RevisionGraph, before: &RevisionGraph) {
-    let graph = if change.kind == "removed" {
+fn attach_one(change: &mut EntityChange, after: &Dependents<'_>, before: &Dependents<'_>) {
+    let index = if change.kind == "removed" {
         before
     } else {
         after
     };
     let id = change.stable_id.as_deref().unwrap_or("");
-    let deps = graph.dependents(id);
-    change.dependents_count = deps.len();
+    let (count, ambiguous) = index.get(id).copied().unwrap_or_default();
+    change.dependents_count = count;
     change.dependents_evidence = "graph".into();
-    if deps.iter().any(|d| d.provenance == Provenance::Ambiguous) {
+    if ambiguous {
         change.provenance = Provenance::Inferred;
         change.confidence = change.confidence.min(0.8);
     }

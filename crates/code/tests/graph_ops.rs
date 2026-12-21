@@ -202,6 +202,172 @@ fn committed_snapshot_uses_revision_graph_and_ignores_worktree_edits() -> Result
 }
 
 #[test]
+fn typed_committed_graph_reuses_cache_and_matches_exported_facts() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("lib.rs", "mod util;\nfn caller() { util::callee(); }\n"),
+        ("util.rs", "pub fn callee() {}\n"),
+        ("ignored.rs", "pub fn ignored() {}\n"),
+        (".graphignore", "ignored.rs\n"),
+        ("README.md", "# Example\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    // The project index may contain a different working tree or path policy.
+    fs::write(root.join("lib.rs"), "fn dirty_only() {}\n")?;
+    index.refresh()?;
+    let graph = index.load_revision("HEAD")?;
+    assert!(graph.symbols.iter().any(|symbol| symbol.name == "caller"));
+    assert!(
+        !graph
+            .symbols
+            .iter()
+            .any(|symbol| symbol.name == "dirty_only")
+    );
+    assert!(!graph.files.contains_key("ignored.rs"));
+    assert!(
+        graph
+            .relations
+            .iter()
+            .any(|relation| relation.kind == "CALLS")
+    );
+
+    // A typed read populates exactly the same persistent tree facts used by
+    // exports, so the export can use them without reading/parsing blobs again.
+    db.execute_batch("DROP TABLE IF EXISTS code_rev_parse;")?;
+    let records = snapshot_records(&index.snapshot_revision_ndjson(&graph.rev)?)?;
+    assert_eq!(records[0]["revision"], graph.rev);
+    assert_eq!(
+        graph
+            .files
+            .iter()
+            .map(|(path, digest)| (path.as_str(), digest.as_str()))
+            .collect::<Vec<_>>(),
+        records
+            .iter()
+            .filter(|record| record["record_type"] == "file")
+            .map(|record| (
+                record["path"].as_str().unwrap(),
+                record["digest"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>()
+    );
+    let expected_symbols: Vec<_> = graph
+        .symbols
+        .iter()
+        .map(|symbol| {
+            let mut record = serde_json::to_value(symbol).unwrap();
+            record["record_type"] = serde_json::json!("symbol");
+            record
+        })
+        .collect();
+    assert!(
+        records
+            .iter()
+            .filter(|record| record["record_type"] == "symbol")
+            .eq(expected_symbols.iter())
+    );
+    let expected_relations: Vec<_> = graph
+        .relations
+        .iter()
+        .map(|relation| {
+            serde_json::json!({
+                "record_type": "relation",
+                "from_id": relation.from_id,
+                "to_id": relation.to_id,
+                "type": relation.kind,
+                "line": relation.line,
+                "resolution": relation.resolution,
+                "confidence": relation.confidence,
+                "provenance": relation.provenance,
+            })
+        })
+        .collect();
+    let actual_relations: Vec<_> = records
+        .into_iter()
+        .filter(|record| {
+            record["record_type"] == "relation"
+                && !matches!(
+                    record["type"].as_str(),
+                    Some("FILE_CHANGES_WITH" | "DEFINES" | "CONTAINS")
+                )
+        })
+        .map(|mut record| {
+            record.as_object_mut().unwrap().remove("evidence");
+            record
+        })
+        .collect();
+    assert_eq!(actual_relations, expected_relations);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| row
+            .get::<_, i64>(0))?,
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='code_rev_parse'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        0
+    );
+    let (_, changes) = index.commit_change("HEAD")?;
+    assert!(
+        changes
+            .files
+            .iter()
+            .any(|change| change.path == "ignored.rs"),
+        "the semantic diff includes tracked sources excluded from graph exports"
+    );
+    Ok(())
+}
+
+#[test]
+fn root_diff_reuses_matching_committed_graph_and_preserves_dependents() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("callee.py", "def target():\n    return 1\n"),
+        (
+            "caller.py",
+            "from callee import target\ndef caller():\n    target()\n    target()\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let root_str = root.to_str().unwrap();
+    let repo = GitRepo::open(root_str)?;
+    let graph = CodeIndex::new(&db, root_str).load_revision("HEAD")?;
+    db.execute_batch("DROP TABLE IF EXISTS code_rev_parse;")?;
+    let cached = memora_code::diff_root(Some(&db), &repo, "HEAD")?;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='code_rev_parse'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        0,
+        "the same tree was read without invoking the parser"
+    );
+    let target = cached
+        .files
+        .iter()
+        .flat_map(|file| &file.changes)
+        .find(|change| change.name == "target")
+        .unwrap();
+    let dependencies = graph.dependents(target.stable_id.as_deref().unwrap());
+    assert_eq!(dependencies.len(), 2, "call sites, not distinct callers");
+    assert_eq!(target.dependents_count, dependencies.len());
+    let canonical = |mut set: memora_code::ChangeSet| {
+        for file in &mut set.files {
+            file.changes.sort_by(|a, b| a.stable_id.cmp(&b.stable_id));
+        }
+        serde_json::to_value(set).unwrap()
+    };
+    assert_eq!(
+        canonical(cached),
+        canonical(memora_code::diff_root(None, &repo, "HEAD")?)
+    );
+    Ok(())
+}
+
+#[test]
 fn committed_graph_reuses_tree_facts_and_refreshes_checkout_and_history() -> Result<()> {
     let (tmp, db) = project(&[("a.rs", "fn alpha() {}\n"), ("b.rs", "fn beta() {}\n")])?;
     let root = tmp.path().canonicalize()?;

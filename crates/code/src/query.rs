@@ -275,7 +275,10 @@ impl CodeIndex<'_> {
         revision_cache::navigate(self.db, &repo, revision, &self.revision_paths, query)
     }
 
-    pub(crate) fn load_revision(&self, revision: &str) -> Result<RevisionGraph> {
+    /// Load the resolved, project-scoped facts for a committed tree. Reuses
+    /// the same persistent graph cache and file selection as a full committed
+    /// snapshot, without serializing NDJSON or calculating history-only edges.
+    pub fn load_revision(&self, revision: &str) -> Result<RevisionGraph> {
         self.load_revision_at_depth(revision, RevisionDepth::Resolved)
     }
 

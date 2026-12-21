@@ -3,20 +3,25 @@
 use crate::{
     RevRelation, RevSymbol, RevisionGraph, RevisionPathRules, STABLE_ID_VERSION, blob,
     git::{GitRepo, repository_key},
+    provenance::Provenance,
     revision::RevisionDepth,
     revision_navigation::{self, Navigation},
     revision_paths::PathSelectionSummary,
 };
-use anyhow::Result;
+use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::OnceLock,
 };
 
 const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
-const MAX_EXPANDED_BYTES: usize = 64 * 1024 * 1024;
+// Large resolved graphs contain many repeated symbol IDs and relation targets.
+// They can fit easily within the compressed-entry budget despite expanding to
+// over 64 MiB. Keep the existing disk budget and independently bound expansion.
+const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ENTRIES: i64 = 16;
 
 #[derive(Serialize, Deserialize)]
@@ -27,6 +32,151 @@ struct TreeFacts {
     externals: BTreeSet<String>,
     path_selection: PathSelectionSummary,
     unreadable_sources: Vec<String>,
+}
+
+/// Serialize the complete graph facts while interning repeated relation strings.
+/// Large graphs often repeat the same stable IDs and resolver labels hundreds
+/// of thousands of times. Keep their order and all fields, including exact
+/// confidence bits, instead of serializing a JSON object for every relation.
+#[derive(Serialize, Deserialize)]
+struct PackedFacts<'a> {
+    files: Cow<'a, BTreeMap<String, String>>,
+    symbols: Cow<'a, [RevSymbol]>,
+    relations: Vec<PackedRelation>,
+    strings: Vec<Cow<'a, str>>,
+    externals: Cow<'a, BTreeSet<String>>,
+    path_selection: PathSelectionSummary,
+    unreadable_sources: Cow<'a, [String]>,
+}
+
+// from, to, kind, line, resolution, confidence bits, provenance, call name,
+// call receiver. The versioned cache key guards changes to this layout.
+#[derive(Serialize, Deserialize)]
+struct PackedRelation(u32, u32, u32, usize, u32, u64, u8, u32, u32);
+
+// A small string table can refer to the same long string many times. Bound the
+// relation allocation as well as the compressed and expanded payloads.
+struct RelationBudget(usize);
+
+impl RelationBudget {
+    fn new(count: usize) -> Result<Self> {
+        MAX_EXPANDED_BYTES
+            .checked_sub(
+                count
+                    .checked_mul(std::mem::size_of::<RevRelation>())
+                    .context("committed graph relation limit")?,
+            )
+            .map(Self)
+            .context("committed graph relation limit")
+    }
+
+    fn debit(&mut self, bytes: usize) -> Result<()> {
+        self.0 = self
+            .0
+            .checked_sub(bytes)
+            .context("committed graph relation string limit")?;
+        Ok(())
+    }
+}
+
+impl<'a> PackedFacts<'a> {
+    fn pack(facts: &'a TreeFacts) -> Result<Self> {
+        let mut strings = Vec::new();
+        let mut ids = HashMap::new();
+        let mut budget = RelationBudget::new(facts.relations.len())?;
+        let mut intern = |value: &'a str| -> Result<u32> {
+            budget.debit(value.len())?;
+            let next = u32::try_from(strings.len()).context("committed graph string limit")?;
+            Ok(*ids.entry(value).or_insert_with(|| {
+                strings.push(Cow::Borrowed(value));
+                next
+            }))
+        };
+        let relations = facts
+            .relations
+            .iter()
+            .map(|relation| {
+                Ok(PackedRelation(
+                    intern(&relation.from_id)?,
+                    intern(&relation.to_id)?,
+                    intern(&relation.kind)?,
+                    relation.line,
+                    intern(&relation.resolution)?,
+                    relation.confidence.to_bits(),
+                    match relation.provenance {
+                        Provenance::Extracted => 0,
+                        Provenance::Inferred => 1,
+                        Provenance::Ambiguous => 2,
+                    },
+                    intern(&relation.call_name)?,
+                    intern(&relation.call_receiver)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            files: Cow::Borrowed(&facts.files),
+            symbols: Cow::Borrowed(&facts.symbols),
+            relations,
+            strings,
+            externals: Cow::Borrowed(&facts.externals),
+            path_selection: facts.path_selection,
+            unreadable_sources: Cow::Borrowed(&facts.unreadable_sources),
+        })
+    }
+
+    fn unpack(self) -> Result<TreeFacts> {
+        let mut budget = RelationBudget::new(self.relations.len())?;
+        let mut string = |id: u32| -> Result<String> {
+            let value = self
+                .strings
+                .get(id as usize)
+                .context("invalid committed graph string ID")?;
+            budget.debit(value.len())?;
+            Ok(value.to_string())
+        };
+        let relations = self
+            .relations
+            .into_iter()
+            .map(
+                |PackedRelation(
+                    from,
+                    to,
+                    kind,
+                    line,
+                    resolution,
+                    confidence,
+                    provenance,
+                    name,
+                    receiver,
+                )| {
+                    Ok(RevRelation {
+                        from_id: string(from)?,
+                        to_id: string(to)?,
+                        kind: string(kind)?,
+                        line,
+                        resolution: string(resolution)?,
+                        confidence: f64::from_bits(confidence),
+                        provenance: match provenance {
+                            0 => Provenance::Extracted,
+                            1 => Provenance::Inferred,
+                            2 => Provenance::Ambiguous,
+                            _ => return Err(anyhow!("invalid committed graph provenance")),
+                        },
+                        call_name: string(name)?,
+                        call_receiver: string(receiver)?,
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>>>()?;
+        Ok(TreeFacts {
+            files: self.files.into_owned(),
+            symbols: self.symbols.into_owned(),
+            relations,
+            externals: self.externals.into_owned(),
+            path_selection: self.path_selection,
+            unreadable_sources: self.unreadable_sources.into_owned(),
+        })
+    }
 }
 
 impl TreeFacts {
@@ -52,18 +202,23 @@ pub(crate) fn load(
     rules: &RevisionPathRules,
     depth: RevisionDepth,
 ) -> Result<RevisionGraph> {
+    let mut timer = crate::IndexTimer::start();
     let commit = repo.resolve(revision)?;
     let tree = repo.tree_id(&commit)?;
     // Treat the persistent graph cache as optional. A read-only or busy
     // database can still serve a committed graph directly from Git.
     let key = cache_key(repo, &tree, rules, depth).ok();
+    timer.lap("revision.cache.key", 1);
     if let Some(key) = key
         && let Ok(Some(facts)) = read(db, &key)
     {
+        timer.record("revision.cache.lookup", "hit", facts.relations.len(), 0);
         return Ok(facts.graph(commit, tree));
     }
 
+    timer.record("revision.cache.lookup", "miss", 0, 0);
     let graph = build(db, repo, &commit, rules, depth)?;
+    timer.lap("revision.cache.build", graph.relations.len());
     let facts = TreeFacts {
         files: graph.files,
         symbols: graph.symbols,
@@ -76,6 +231,34 @@ pub(crate) fn load(
         let _ = store(db, &key, &facts);
     }
     Ok(facts.graph(commit, tree))
+}
+
+/// Semantic diff historically indexes every non-vendored committed source and
+/// resolution manifest, including tracked paths excluded by graph policy files.
+/// Reuse an existing resolved tree only when its selected inventory is exactly
+/// the same. Never warm an unnecessary cache entry or substitute filtered facts.
+pub(crate) fn read_for_diff(
+    db: &Connection,
+    repo: &GitRepo,
+    revision: &str,
+) -> Result<Option<RevisionGraph>> {
+    let commit = repo.resolve(revision)?;
+    let tree = repo.tree_id(&commit)?;
+    let rules = RevisionPathRules::default();
+    let key = cache_key(repo, &tree, &rules, RevisionDepth::Resolved)?;
+    let Some(facts) = read(db, &key)? else {
+        return Ok(None);
+    };
+    let selected = rules.select(repo, &commit)?;
+    let source = repo.source_files(&commit)?;
+    let manifests = repo.regular_tree_paths(&commit, |path| {
+        crate::git::is_resolution_manifest(std::path::Path::new(path))
+            && !crate::git::skip_revision_path(path)
+    })?;
+    if selected.source != source || selected.manifests != manifests {
+        return Ok(None);
+    }
+    Ok(Some(facts.graph(commit, tree)))
 }
 
 /// Read the focused index when present. A cache miss, busy connection or read
@@ -136,11 +319,13 @@ fn cache_key(
     static VERSION: OnceLock<[u8; 32]> = OnceLock::new();
     let version = VERSION.get_or_init(|| {
         let base = address(&[
-            b"memora-committed-graph-zstd-v1",
+            b"memora-committed-graph-zstd-v2",
             &blob::version(),
             STABLE_ID_VERSION.as_bytes(),
             include_bytes!("revision_cache.rs"),
             include_bytes!("revision.rs"),
+            include_bytes!("revision/raw_audit.rs"),
+            include_bytes!("revision_reuse.rs"),
             include_bytes!("fast.rs"),
             include_bytes!("revision_paths.rs"),
             include_bytes!("../Cargo.toml"),
@@ -148,6 +333,8 @@ fn cache_key(
             include_bytes!("lib.rs"),
             include_bytes!("identity.rs"),
             include_bytes!("resolve.rs"),
+            include_bytes!("graph.rs"),
+            include_bytes!("relations.rs"),
             include_bytes!("go.rs"),
             include_bytes!("provenance.rs"),
             include_bytes!("schema.sql"),
@@ -183,6 +370,7 @@ fn address(parts: &[&[u8]]) -> [u8; 32] {
 }
 
 fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
+    let mut timer = crate::IndexTimer::start();
     let Some((payload, checksum)) = db
         .query_row(
             "SELECT payload, checksum FROM code_revision_graph WHERE key=? AND length(payload)<=?",
@@ -193,6 +381,7 @@ fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
     else {
         return Ok(None);
     };
+    timer.record("revision.cache.read", "compressed", 1, payload.len());
     if address(&[key, &payload]) != checksum {
         return Ok(None);
     }
@@ -203,13 +392,33 @@ fn read(db: &Connection, key: &[u8; 32]) -> Result<Option<TreeFacts>> {
         return Ok(None);
     }
     let decoded = zstd::bulk::decompress(&payload, expanded as usize)?;
-    Ok(Some(serde_json::from_slice(&decoded)?))
+    timer.record("revision.cache.decompress", "packed", 1, decoded.len());
+    let packed: PackedFacts<'_> = serde_json::from_slice(&decoded)?;
+    timer.lap("revision.cache.decode", packed.relations.len());
+    let facts = packed.unpack()?;
+    timer.lap("revision.cache.unpack", facts.relations.len());
+    Ok(Some(facts))
 }
 
 fn store(db: &Connection, key: &[u8; 32], facts: &TreeFacts) -> Result<()> {
-    let mut json = BoundedJson(Vec::new());
-    serde_json::to_writer(&mut json, facts)?;
+    let mut timer = crate::IndexTimer::start();
+    let packed = PackedFacts::pack(facts)?;
+    timer.lap("revision.cache.pack", packed.relations.len());
+    let mut json = BoundedJson::<MAX_EXPANDED_BYTES>(Vec::new());
+    serde_json::to_writer(&mut json, &packed)?;
+    timer.record(
+        "revision.cache.encode",
+        "packed",
+        facts.relations.len(),
+        json.0.len(),
+    );
     let payload = zstd::bulk::compress(&json.0, 1)?;
+    timer.record(
+        "revision.cache.compress",
+        "packed",
+        facts.relations.len(),
+        payload.len(),
+    );
     if payload.len() > MAX_STORED_BYTES {
         return Ok(());
     }
@@ -231,14 +440,20 @@ fn store(db: &Connection, key: &[u8; 32], facts: &TreeFacts) -> Result<()> {
         [MAX_ENTRIES],
     )?;
     transaction.commit()?;
+    timer.record(
+        "revision.cache.write",
+        "packed",
+        facts.relations.len(),
+        payload.len(),
+    );
     Ok(())
 }
 
-struct BoundedJson(Vec<u8>);
+struct BoundedJson<const LIMIT: usize>(Vec<u8>);
 
-impl std::io::Write for BoundedJson {
+impl<const LIMIT: usize> std::io::Write for BoundedJson<LIMIT> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > MAX_EXPANDED_BYTES - self.0.len() {
+        if bytes.len() > LIMIT - self.0.len() {
             return Err(std::io::Error::other("committed graph exceeds cache limit"));
         }
         self.0.extend_from_slice(bytes);
@@ -247,5 +462,110 @@ impl std::io::Write for BoundedJson {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn facts() -> TreeFacts {
+        let mut relations = Vec::new();
+        for (line, confidence, provenance) in [
+            (3, 0.95, Provenance::Extracted),
+            (
+                8,
+                f64::from_bits(0x3fef_0000_0000_0001),
+                Provenance::Inferred,
+            ),
+            (8, -0.0, Provenance::Ambiguous),
+        ] {
+            relations.push(RevRelation {
+                from_id: "lib.rs#甲".into(),
+                to_id: "external:β".into(),
+                kind: "CALLS".into(),
+                line,
+                resolution: "receiver_type".into(),
+                confidence,
+                provenance,
+                call_name: "β".into(),
+                call_receiver: String::new(),
+            });
+        }
+        TreeFacts {
+            files: BTreeMap::from([("lib.rs".into(), "digest".into())]),
+            symbols: vec![RevSymbol {
+                id: "lib.rs#甲".into(),
+                path: "lib.rs".into(),
+                name: "甲".into(),
+                qualified: "lib::甲".into(),
+                kind: "function".into(),
+                start: 1,
+                end: 8,
+                signature: "fn 甲()".into(),
+                body_hash: "body".into(),
+                is_test: false,
+                language: "rust".into(),
+            }],
+            relations,
+            externals: BTreeSet::from(["external:β".into()]),
+            path_selection: PathSelectionSummary {
+                selected_source_files: 2,
+                excluded_source_files: 1,
+            },
+            unreadable_sources: vec!["missing.rs".into()],
+        }
+    }
+
+    #[test]
+    fn packed_cache_preserves_graph_facts_and_confidence_bits() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let key = [42; 32];
+        let original = facts();
+        store(&db, &key, &original)?;
+        let decoded = read(&db, &key)?.expect("packed cache hit");
+        assert_eq!(
+            serde_json::to_value(&original)?,
+            serde_json::to_value(&decoded)?
+        );
+        for (before, after) in original.relations.iter().zip(&decoded.relations) {
+            assert_eq!(before.confidence.to_bits(), after.confidence.to_bits());
+        }
+        db.execute("UPDATE code_revision_graph SET checksum=randomblob(32)", [])?;
+        assert!(read(&db, &key)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_packed_records_and_legacy_payloads_are_rejected() -> Result<()> {
+        let original = facts();
+        let mut bad_string = PackedFacts::pack(&original)?;
+        bad_string.relations[0].0 = u32::MAX;
+        assert!(bad_string.unpack().is_err());
+        let mut bad_provenance = PackedFacts::pack(&original)?;
+        bad_provenance.relations[0].6 = 255;
+        assert!(bad_provenance.unpack().is_err());
+        // Old cache payloads have field-named relations and lack a string table.
+        let legacy = serde_json::to_vec(&original)?;
+        assert!(serde_json::from_slice::<PackedFacts<'_>>(&legacy).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn expanded_cache_writer_rejects_overflow_without_growing() {
+        let mut writer = BoundedJson::<4>(Vec::new());
+        writer.write_all(b"1234").unwrap();
+        assert!(writer.write_all(b"5").is_err());
+        assert_eq!(writer.0, b"1234");
+    }
+
+    #[test]
+    fn repeated_string_references_are_bounded() {
+        assert!(RelationBudget::new(usize::MAX).is_err());
+        let mut budget = RelationBudget(6);
+        budget.debit(3).unwrap();
+        budget.debit(3).unwrap();
+        assert!(budget.debit(1).is_err());
     }
 }
