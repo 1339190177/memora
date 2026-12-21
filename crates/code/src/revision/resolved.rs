@@ -163,7 +163,10 @@ impl<'a> Endpoints<'a> {
             symbol_files,
         })
     }
-    pub(super) fn prepare(&self, mut chunk: RevisionGraph) -> (RevisionGraph, Option<Vec<u8>>) {
+    pub(super) fn prepare(
+        &self,
+        mut chunk: RevisionGraph,
+    ) -> (RevisionGraph, Option<revision_cache::CacheSegment>) {
         chunk.groups = vec![RelationGroups::build(
             &chunk.relations,
             &self.symbols,
@@ -245,7 +248,7 @@ pub(super) fn seed(
         let (mut chunk, Some(payload)) = endpoints.prepare(chunk) else {
             return Ok(());
         };
-        store(&tx, source, &inventory, &raw, &payload)?;
+        store(&tx, source, &inventory, &raw, &payload.payload)?;
         chunk.groups[0].offset = range.relations.start;
         groups.append(&mut chunk.groups);
         encoded.push(payload);

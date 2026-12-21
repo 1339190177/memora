@@ -226,7 +226,7 @@ struct Assembly<'a> {
     inventory: &'a [u8; 32],
     endpoints: resolved::Endpoints<'a>,
     cache_active: bool,
-    segments: Vec<Vec<u8>>,
+    segments: Vec<revision_cache::CacheSegment>,
 }
 
 impl Assembly<'_> {
@@ -293,7 +293,11 @@ impl Assembly<'_> {
                         && self.endpoints.valid(&chunk),
                     "resolved source binding mismatch"
                 );
-                (chunk, Some(payload))
+                let encoded = revision_cache::CacheSegment {
+                    payload,
+                    logical_bytes: chunk.cache_logical_bytes,
+                };
+                (chunk, Some(encoded))
             } else {
                 ensure!(
                     chunk.files.is_empty(),
@@ -304,7 +308,7 @@ impl Assembly<'_> {
                 if self.cache_active
                     && let Some(payload) = &encoded
                 {
-                    resolved::store(self.db, source, self.inventory, &plan.raw, payload)?;
+                    resolved::store(self.db, source, self.inventory, &plan.raw, &payload.payload)?;
                 }
                 (chunk, encoded)
             };

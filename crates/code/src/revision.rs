@@ -324,7 +324,8 @@ pub struct RevisionGraph {
     pub manifests: Vec<(PathBuf, String)>,
     pub(crate) parsed: BTreeMap<String, Arc<ParsedUnit>>,
     pub(crate) groups: Vec<RelationGroups>,
-    pub(crate) cache_segments: Vec<Vec<u8>>,
+    pub(crate) cache_segments: Vec<crate::revision_cache::CacheSegment>,
+    pub(crate) cache_logical_bytes: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2554,7 +2555,7 @@ mod index_parse_tests {
             db.query_row("SELECT rowid,payload FROM code_revision_graph", [], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
-        assert!(cached.1.starts_with(b"MCGSEG01"));
+        assert!(cached.1.starts_with(b"MCGSEG02"));
         check(&index.load_revision("HEAD")?)?;
         assert_eq!(
             db.query_row("SELECT rowid FROM code_revision_graph", [], |r| r

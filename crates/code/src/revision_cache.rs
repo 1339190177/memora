@@ -28,10 +28,16 @@ pub(super) const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ENTRIES: i64 = 16;
 const PACKED_MAGIC: &[u8; 8] = b"MCGFACT3";
-const SEGMENT_MAGIC: &[u8; 8] = b"MCGSEG01";
+const SEGMENT_MAGIC: &[u8; 8] = b"MCGSEG02";
 const PACKED_PREFIX: usize = PACKED_MAGIC.len() + 8;
 const RELATION_BYTES: usize = 41;
 const CALL_BYTES: usize = 24;
+
+#[derive(Clone, Debug)]
+pub(crate) struct CacheSegment {
+    pub payload: Vec<u8>,
+    pub logical_bytes: usize,
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct TreeFacts {
@@ -592,7 +598,7 @@ impl TreeFacts {
             path_selection: graph.path_selection,
             unreadable_sources: graph.unreadable_sources,
             groups: graph.groups,
-            logical_bytes: 0,
+            logical_bytes: graph.cache_logical_bytes,
         }
     }
 
@@ -608,6 +614,7 @@ impl TreeFacts {
             path_selection: self.path_selection,
             unreadable_sources: self.unreadable_sources,
             groups: self.groups,
+            cache_logical_bytes: self.logical_bytes,
             ..RevisionGraph::default()
         }
     }
@@ -870,23 +877,21 @@ fn encode_facts(
     if let Some(timer) = &mut timer {
         timer.lap("revision.cache.pack", packed.relation_count());
     }
+    encode_packed(packed, timer)
+}
+
+fn encode_packed(
+    packed: PackedFacts<'_>,
+    mut timer: Option<&mut crate::IndexTimer>,
+) -> Result<Option<Vec<u8>>> {
+    let count = packed.relation_count();
     let bytes = packed.encode()?;
     if let Some(timer) = &mut timer {
-        timer.record(
-            "revision.cache.encode",
-            "packed",
-            facts.relations.len(),
-            bytes.len(),
-        );
+        timer.record("revision.cache.encode", "packed", count, bytes.len());
     }
     let payload = zstd::bulk::compress(&bytes, 1)?;
     if let Some(timer) = &mut timer {
-        timer.record(
-            "revision.cache.compress",
-            "packed",
-            facts.relations.len(),
-            payload.len(),
-        );
+        timer.record("revision.cache.compress", "packed", count, payload.len());
     }
     Ok((payload.len() <= MAX_STORED_BYTES).then_some(payload))
 }
@@ -899,9 +904,24 @@ pub(super) fn encode_source(graph: RevisionGraph) -> Result<Option<Vec<u8>>> {
 }
 
 /// Encode one reusable resolved source without cloning its relationship graph.
-pub(super) fn encode_chunk(graph: RevisionGraph) -> (RevisionGraph, Option<Vec<u8>>) {
-    let facts = TreeFacts::from_graph(graph);
-    let encoded = encode_facts(&facts, None).ok().flatten();
+pub(super) fn encode_chunk(graph: RevisionGraph) -> (RevisionGraph, Option<CacheSegment>) {
+    let mut facts = TreeFacts::from_graph(graph);
+    let mut budget = RelationBudget(MAX_EXPANDED_BYTES);
+    let encoded = PackedFacts::pack_parts(
+        &facts,
+        &facts.symbols,
+        &facts.relations,
+        &facts.unresolved_calls,
+        &mut budget,
+    )
+    .and_then(|packed| encode_packed(packed, None))
+    .ok()
+    .flatten();
+    facts.logical_bytes = MAX_EXPANDED_BYTES - budget.0;
+    let encoded = encoded.map(|payload| CacheSegment {
+        payload,
+        logical_bytes: facts.logical_bytes,
+    });
     (facts.graph(String::new(), String::new()), encoded)
 }
 
@@ -957,16 +977,8 @@ fn store_segments(
     db: &Connection,
     key: &[u8; 32],
     facts: &TreeFacts,
-    segments: &[Vec<u8>],
+    segments: &[CacheSegment],
 ) -> Result<bool> {
-    // Individual chunks are bounded independently; also retain the whole
-    // revision's logical allocation limit before publishing the envelope.
-    if RelationBudget(MAX_EXPANDED_BYTES)
-        .account(&facts.relations, &facts.unresolved_calls)
-        .is_err()
-    {
-        return Ok(false);
-    }
     let mut timer = crate::IndexTimer::start();
     let header = TreeFacts::from_graph(RevisionGraph {
         path_selection: facts.path_selection,
@@ -976,22 +988,32 @@ fn store_segments(
     let Some(header) = encode_facts(&header, None)? else {
         return Ok(false);
     };
+    let header = CacheSegment {
+        payload: header,
+        logical_bytes: 0,
+    };
     let mut envelope = SEGMENT_MAGIC.to_vec();
     let mut expanded = 0u64;
+    let mut logical = 0usize;
     for segment in std::iter::once(&header).chain(segments) {
-        let Ok(Some(size)) = zstd::zstd_safe::get_frame_content_size(segment) else {
+        let Ok(Some(size)) = zstd::zstd_safe::get_frame_content_size(&segment.payload) else {
             return Ok(false);
         };
         expanded = expanded
             .checked_add(size)
             .context("segment expansion overflow")?;
+        logical = logical
+            .checked_add(segment.logical_bytes)
+            .context("segment logical limit")?;
         if expanded > MAX_EXPANDED_BYTES as u64
-            || segment.len() + 4 > MAX_STORED_BYTES - envelope.len()
+            || logical > MAX_EXPANDED_BYTES
+            || segment.payload.len() + 8 > MAX_STORED_BYTES - envelope.len()
         {
             return Ok(false);
         }
-        envelope.extend_from_slice(&(segment.len() as u32).to_le_bytes());
-        envelope.extend_from_slice(segment);
+        envelope.extend_from_slice(&(segment.payload.len() as u32).to_le_bytes());
+        envelope.extend_from_slice(&(segment.logical_bytes as u32).to_le_bytes());
+        envelope.extend_from_slice(&segment.payload);
     }
     timer.lap("revision.cache.segments", segments.len());
     store_entry(db, key, &envelope, &[])?;
@@ -1008,10 +1030,12 @@ fn decode_segments(payload: &[u8], timer: &mut crate::IndexTimer) -> Result<Tree
     let mut rest = &payload[SEGMENT_MAGIC.len()..];
     let mut segments = Vec::new();
     let mut expanded = 0u64;
+    let mut logical = 0usize;
     while !rest.is_empty() {
-        ensure!(rest.len() >= 4, "truncated graph segment length");
+        ensure!(rest.len() >= 8, "truncated graph segment length");
         let size = read_u32(rest, 0) as usize;
-        rest = &rest[4..];
+        let logical_bytes = read_u32(rest, 4) as usize;
+        rest = &rest[8..];
         ensure!(size > 0 && size <= rest.len(), "truncated graph segment");
         let (segment, remaining) = rest.split_at(size);
         rest = remaining;
@@ -1026,10 +1050,22 @@ fn decode_segments(payload: &[u8], timer: &mut crate::IndexTimer) -> Result<Tree
             expanded <= MAX_EXPANDED_BYTES as u64,
             "graph segment expansion limit"
         );
-        segments.push(segment);
+        logical = logical
+            .checked_add(logical_bytes)
+            .context("graph segment logical limit")?;
+        ensure!(logical <= MAX_EXPANDED_BYTES, "graph segment logical limit");
+        segments.push((segment, logical_bytes));
     }
     ensure!(!segments.is_empty(), "missing graph segment header");
-    let decode = |segment: &&[u8]| decode_facts(segment, None)?.context("invalid graph segment");
+    // Check the entire allocation budget before launching any worker, then
+    // enforce each segment's share during unpacking.
+    let decode = |&(segment, logical_bytes): &(&[u8], usize)| -> Result<TreeFacts> {
+        let expanded = expand_source(segment)?;
+        let mut budget = RelationBudget(logical_bytes);
+        let facts = PackedFacts::decode(&expanded)?.unpack_with_budget(&mut budget)?;
+        ensure!(budget.0 == 0, "graph segment logical size mismatch");
+        Ok(facts)
+    };
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(8);
@@ -1090,14 +1126,6 @@ fn decode_segments(payload: &[u8], timer: &mut crate::IndexTimer) -> Result<Tree
             .append(&mut chunk.unresolved_calls);
         combined.externals.append(&mut chunk.externals);
     }
-    ensure!(
-        combined.groups.iter().all(|g| g.valid(
-            combined.relations.len(),
-            combined.symbols.len(),
-            combined.files.len()
-        )),
-        "invalid cached graph group endpoints"
-    );
     timer.lap("revision.cache.segments_decode", segments.len());
     Ok(combined)
 }
@@ -1321,6 +1349,33 @@ mod tests {
             })?,
             0
         );
+        Ok(())
+    }
+
+    #[test]
+    fn segmented_cache_bounds_the_total_logical_allocation() -> Result<()> {
+        let header = encode_facts(&TreeFacts::default(), None)?.unwrap();
+        let (_, segment) = encode_chunk(facts().graph(String::new(), String::new()));
+        let segment = segment.unwrap();
+        let mut envelope = SEGMENT_MAGIC.to_vec();
+        envelope.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        envelope.extend_from_slice(&0u32.to_le_bytes());
+        envelope.extend_from_slice(&header);
+        let start = envelope.len();
+        envelope.extend_from_slice(&(segment.payload.len() as u32).to_le_bytes());
+        envelope.extend_from_slice(&((MAX_EXPANDED_BYTES + 1) as u32).to_le_bytes());
+        envelope.extend_from_slice(&segment.payload);
+        let mut timer = crate::IndexTimer::start();
+        assert!(
+            decode_segments(&envelope, &mut timer)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("logical limit")
+        );
+        envelope[start + 4..start + 8]
+            .copy_from_slice(&((segment.logical_bytes - 1) as u32).to_le_bytes());
+        assert!(decode_segments(&envelope, &mut timer).is_err());
         Ok(())
     }
 
