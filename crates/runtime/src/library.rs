@@ -49,9 +49,7 @@ impl Library {
             ON CONFLICT(path) DO UPDATE SET opened=excluded.opened RETURNING id",[path],|r|r.get(0))?)
     }
     pub fn open(&self, path: &str) -> Result<i64> {
-        let path = path
-            .strip_prefix("~/")
-            .map_or_else(|| PathBuf::from(path), |p| self.home.join(p));
+        let path = memora_storage::expand_user_path(path, &self.home);
         ensure!(
             path.is_absolute(),
             "请输入文件夹的绝对路径或以 ~/ 开头的路径"

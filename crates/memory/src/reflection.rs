@@ -122,7 +122,7 @@ impl Engine {
     fn connect(port: u16, requested: &str) -> Result<Self> {
         let key = crate::models::key(port)?;
         let model = crate::models::catalog(port, key.as_deref(), requested)?;
-        let base = format!("http://127.0.0.1:{port}/v1");
+        let base = memora_model::loopback_url(port, "/v1");
         Ok(Self {
             agent: crate::embedding::client(300),
             model,

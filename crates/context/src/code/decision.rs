@@ -3,7 +3,7 @@
 use super::{CodeContext, CodeOptions, ContextEngine, Hit, Ranking, RerankPolicy};
 use anyhow::{Result, ensure};
 use memora_decision::{Decision, DecisionLoop, FRONTIER, WINDOW};
-use memora_memory::{embedding, sensitive};
+use memora_memory::{embedding, models::Settings, sensitive};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ fn states(hits: &[Hit]) -> Vec<String> {
         .collect()
 }
 
-fn predict(query: &str, states: &[String], deadline: Instant) -> Result<Vec<f32>> {
+fn predict(port: u16, query: &str, states: &[String], deadline: Instant) -> Result<Vec<f32>> {
     let snapshot = blake3::hash(&serde_json::to_vec(&(query, states))?)
         .to_hex()
         .to_string();
@@ -47,7 +47,7 @@ fn predict(query: &str, states: &[String], deadline: Instant) -> Result<Vec<f32>
         .checked_duration_since(Instant::now())
         .ok_or_else(|| anyhow::anyhow!("budget"))?;
     let response: Prediction = embedding::client_with_timeout(left).post_json_header(
-        "http://127.0.0.1:18887/score",
+        &memora_model::loopback_url(port, "/score"),
         serde_json::json!({"snapshot":snapshot,"query":query,"states":states}),
         ("X-Memora-Model", "laya-code-r2"),
         8192,
@@ -88,7 +88,10 @@ impl ContextEngine<'_> {
             let mut steps = 1;
             let mut extra = Vec::new();
             let mut outcome = "ordered";
-            let initial = predict(query, &initial_batch, deadline);
+            let laya = Settings::read(self.db)
+                .map(|settings| settings.laya)
+                .unwrap_or(memora_model::DEFAULT_LAYA_PORT);
+            let initial = predict(laya, query, &initial_batch, deadline);
             let mut model_ms = start.elapsed().as_millis();
             let mut decision = match initial {
                 Ok(scores) => policy.observe(&scores),
@@ -110,7 +113,7 @@ impl ContextEngine<'_> {
                 } else {
                     let next = Instant::now();
                     steps += 1;
-                    decision = match predict(query, &batch, deadline) {
+                    decision = match predict(laya, query, &batch, deadline) {
                         Ok(scores) => {
                             extra = neighbors;
                             policy.observe(&scores)

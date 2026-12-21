@@ -376,7 +376,7 @@ impl Studio {
                     ),
             )
             .child(
-                theme::chip("endpoints", "对话与向量服务设置", endpoints, p).on_click(cx.listener(
+                theme::chip("endpoints", "本机模型端口设置", endpoints, p).on_click(cx.listener(
                     |this, _, _, cx| {
                         if let Some(Dialog::Settings { endpoints, .. }) = &mut this.dialog {
                             *endpoints = !*endpoints;
@@ -389,13 +389,17 @@ impl Studio {
             let report = describe_models(&self.model_status);
             body = body.child(
                 theme::v(8.)
-                    .child(theme::muted("同一数据库共用设置。仅连接 127.0.0.1，请使用可信的离线服务。自动整理和代码向量只使用 Memora 启动的服务，端口分别为 18884 和 18885。", p))
+                    .child(theme::muted("同一数据库共用设置。仅连接 127.0.0.1，请使用可信的离线服务。自动整理和代码向量只使用 Memora 启动的服务，并绑定这里保存的对话与向量端口。", p))
                     .child(theme::muted("对话与整理端口", p))
                     .child(theme::search_box(&self.chat_port, "filter", p))
                     .child(theme::muted("对话模型 ID", p))
                     .child(theme::search_box(&self.model_id, "book", p))
                     .child(theme::muted("向量端口", p))
                     .child(theme::search_box(&self.embed_port, "filter", p))
+                    .child(theme::muted("重排端口", p))
+                    .child(theme::search_box(&self.rerank_port, "filter", p))
+                    .child(theme::muted("Laya 端口", p))
+                    .child(theme::search_box(&self.laya_port, "filter", p))
                     .child(theme::muted("向量服务需提供 Qwen3-Embedding-0.6B-Q8_0。检测仅读取模型目录。", p))
                     .child(theme::muted(if self.checking { "正在检测模型…".into() } else { report }, p))
                     .child(theme::button("save-models", "保存并检测", Btn::Primary, p).on_click(cx.listener(|this, _, window, cx| this.submit_dialog(window, cx)))),
