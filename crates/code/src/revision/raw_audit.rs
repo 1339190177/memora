@@ -252,8 +252,7 @@ pub(super) fn matches(db: &Connection, project: &str, graph: &RevisionGraph) -> 
     }
     // Derived rows have no raw receiver inference. A malformed row cannot
     // acquire certification merely because its visible target is unchanged.
-    if db.prepare("SELECT 1 FROM code_rel r JOIN code_symbol s ON s.id=r.src JOIN code_file f ON f.id=s.file WHERE f.project=? AND (r.kind IN ('SIMILAR_TO','OVERRIDES') OR (r.kind='TESTS' AND r.receiver='call') OR (r.kind='IMPLEMENTS' AND r.receiver='implicit') OR (r.kind='DATA_FLOWS' AND r.resolution='return_flow')) AND (r.inference IS NOT NULL OR r.inferred_type IS NOT NULL OR r.returned!=0) LIMIT 1")?.exists([project])? { return Ok(false); }
-    Ok(true)
+    Ok(!db.prepare("SELECT 1 FROM code_rel r JOIN code_symbol s ON s.id=r.src JOIN code_file f ON f.id=s.file WHERE f.project=? AND (r.kind IN ('SIMILAR_TO','OVERRIDES') OR (r.kind='TESTS' AND r.receiver='call') OR (r.kind='IMPLEMENTS' AND r.receiver='implicit') OR (r.kind='DATA_FLOWS' AND r.resolution='return_flow')) AND (r.inference IS NOT NULL OR r.inferred_type IS NOT NULL OR r.returned!=0) LIMIT 1")?.exists([project])?)
 }
 
 /// Observe the actual resolved evidence changed by the linker. These TEMP

@@ -335,7 +335,7 @@ fn link_calls(
            OR (s.kind='field' AND f.path LIKE '%.swift')
            OR (s.kind='variable' AND (f.path LIKE '%.ml' OR f.path LIKE '%.mli'))
            OR (s.kind='variable' AND (f.path LIKE '%.fs' OR f.path LIKE '%.fsi' OR f.path LIKE '%.fsx'))
-           OR (s.kind IN ('constructor','field','property','variable') AND f.path LIKE '%.dart'))")?;
+           OR (s.kind IN ('constructor','field','property','variable') AND f.path LIKE '%.dart')) ORDER BY s.id")?;
     let mut rows = stmt.query([project])?;
     while let Some(r) = rows.next()? {
         let path: String = r.get(4)?;

@@ -233,7 +233,7 @@ pub fn link(
     let mut go_interfaces: Vec<GoInterface> = Vec::new();
     let mut stmt = db.prepare(
         "SELECT s.id,s.file,s.name,s.qualified,s.kind,f.path,s.signature,s.first_line FROM code_symbol s
-         JOIN code_file f ON f.id=s.file WHERE f.project=?",
+         JOIN code_file f ON f.id=s.file WHERE f.project=? ORDER BY s.id",
     )?;
     let mut python = crate::lang::python::Classes::default();
     let mut lexical = crate::lang::qualified::Index::default();
@@ -548,7 +548,7 @@ pub fn link(
     if local.is_some() {
         tests.push_str(" AND c.caller IN (SELECT id FROM temp.code_derived_callers)");
     }
-    tests.push_str(" ORDER BY c.rowid");
+    tests.push_str(" ORDER BY c.caller,c.name,c.receiver,c.line,c.col");
     db.execute(&tests, [project])?;
 
     if local.is_none_or(|delta| delta.hierarchy_changed) {
@@ -615,7 +615,7 @@ pub fn link(
     if local.is_some() {
         calls.push_str(" AND c.caller IN (SELECT id FROM temp.code_derived_callers)");
     }
-    calls.push_str(" ORDER BY c.rowid");
+    calls.push_str(" ORDER BY c.caller,c.name,c.receiver,c.line,c.col");
     db.execute(&calls, [project])?;
     let mut awaited = String::from(
         "INSERT OR IGNORE INTO temp.code_next_rel(src,kind,name,receiver,line,target,resolution,confidence)
@@ -628,7 +628,7 @@ pub fn link(
     if local.is_some() {
         awaited.push_str(" AND r.src IN (SELECT id FROM temp.code_derived_callers)");
     }
-    awaited.push_str(" ORDER BY r.rowid");
+    awaited.push_str(" ORDER BY r.src,r.name,r.receiver,r.line");
     db.execute(&awaited, [project])?;
     // Only replace generated edges owned by this project. For a certified
     // local update, test and return-flow edges are staged for affected callers
@@ -852,7 +852,7 @@ fn derive_overrides(db: &Connection, project: &str) -> Result<()> {
     )?;
     let mut symbols = db.prepare(
         "SELECT s.id,s.name,s.qualified,s.kind FROM code_symbol s
-         JOIN code_file f ON f.id=s.file WHERE f.project=?",
+         JOIN code_file f ON f.id=s.file WHERE f.project=? ORDER BY s.id",
     )?;
     let rows = symbols
         .query_map([project], |row| {
@@ -882,7 +882,10 @@ fn derive_overrides(db: &Connection, project: &str) -> Result<()> {
          JOIN code_symbol t ON t.id=r.target
          JOIN code_symbol s ON s.id=r.src
          JOIN code_file f ON f.id=s.file
-         WHERE f.project=? AND r.kind IN ('IMPLEMENTS','EXTENDS','INHERITS') AND r.target IS NOT NULL",
+         WHERE f.project=? AND r.kind IN ('IMPLEMENTS','EXTENDS','INHERITS') AND r.target IS NOT NULL
+         ORDER BY r.src, CASE WHEN r.kind='IMPLEMENTS' AND r.receiver='implicit' THEN 3
+             WHEN r.kind='IMPLEMENTS' THEN 0 WHEN r.kind='EXTENDS' THEN 1 ELSE 2 END,
+             r.name,r.receiver,r.line",
     )?;
     let mut rows_inherited = inherited.query([project])?;
     let mut parents = Vec::new();

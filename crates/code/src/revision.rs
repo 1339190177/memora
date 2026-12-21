@@ -1548,6 +1548,73 @@ mod index_parse_tests {
     }
 
     #[test]
+    fn derived_test_target_ignores_legacy_call_rowid_order() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        fs::write(
+            root.join("lib.rs"),
+            "mod left; mod right;\n#[test] fn test_both() { left::run(); right::run(); }\n",
+        )?;
+        fs::write(root.join("left.rs"), "pub fn run() {}\n")?;
+        fs::write(root.join("right.rs"), "pub fn run() {}\n")?;
+        init_repo(&root)?;
+        let project = root.to_str().unwrap();
+        let db = Connection::open_in_memory()?;
+        crate::CodeIndex::new(&db, project).refresh()?;
+        let target = || -> Result<String> {
+            Ok(db.query_row("SELECT f.path FROM code_rel r JOIN code_symbol t ON t.id=r.target JOIN code_file f ON f.id=t.file WHERE r.kind='TESTS' AND r.receiver='call' AND r.name='run'", [], |row|row.get(0))?)
+        };
+        let canonical = target()?;
+        assert_eq!(canonical, "left.rs");
+        // A legacy migration may preserve all parser-owned call fields while
+        // changing their SQLite rowids. Same-line competing derived keys must
+        // still use the same winner as a clean transient link.
+        assert_eq!(db.execute("UPDATE code_call SET rowid=1000000-rowid WHERE caller IN (SELECT id FROM code_symbol WHERE name='test_both') AND name='run'", [])?, 2);
+        graph::link(&db, project, &PathDeps::default())?;
+        assert_eq!(target()?, canonical);
+        let repo = GitRepo::open(project)?;
+        let rev = repo.resolve("HEAD")?;
+        let selected = crate::RevisionPathRules::default().select(&repo, &rev)?;
+        let expected =
+            RevisionGraph::load_selected(&repo, &rev, None, &selected, RevisionDepth::Resolved)?;
+        assert!(
+            expected
+                .try_certify_existing(&db, &repo, &selected)
+                .is_some()
+        );
+        // Updating just the losing callee must still stage every competing
+        // call of the unchanged test, not replace its edge with the loser.
+        fs::write(root.join("right.rs"), "pub fn run() { let _ = 1; }\n")?;
+        anyhow::ensure!(
+            Command::new("git")
+                .current_dir(&root)
+                .args(["-c", "commit.gpgsign=false", "commit", "-qam", "body edit"])
+                .status()?
+                .success(),
+            "commit body edit"
+        );
+        let report = crate::CodeIndex::new(&db, project).refresh()?;
+        assert_eq!(report.parsed, 1);
+        assert_eq!(target()?, canonical);
+        let rev = repo.resolve("HEAD")?;
+        let selected = crate::RevisionPathRules::default().select(&repo, &rev)?;
+        let expected =
+            RevisionGraph::load_selected(&repo, &rev, None, &selected, RevisionDepth::Resolved)?;
+        assert!(crate::revision_reuse::can_reuse(
+            &db, &repo, &expected, &selected
+        )?);
+        let actual = RevisionGraph::load_selected(
+            &repo,
+            &rev,
+            Some(&db),
+            &selected,
+            RevisionDepth::Resolved,
+        )?;
+        assert_eq!(actual.relations, expected.relations);
+        Ok(())
+    }
+
+    #[test]
     fn legacy_index_certificate_requires_exact_projection_and_raw_evidence() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
