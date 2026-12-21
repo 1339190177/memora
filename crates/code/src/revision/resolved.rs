@@ -134,6 +134,15 @@ pub(super) struct Endpoints<'a> {
 }
 impl<'a> Endpoints<'a> {
     pub(super) fn new(symbols: &'a [RevSymbol], sources: &'a [ProjectedSource]) -> Result<Self> {
+        let symbol_ids: HashMap<_, _> = symbols
+            .iter()
+            .enumerate()
+            .map(|(i, symbol)| (symbol.id.as_str(), i))
+            .collect();
+        ensure!(
+            symbol_ids.len() == symbols.len(),
+            "ambiguous projected symbol IDs"
+        );
         let files: HashMap<_, _> = sources
             .iter()
             .enumerate()
@@ -149,11 +158,7 @@ impl<'a> Endpoints<'a> {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
-            symbols: symbols
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (s.id.as_str(), i))
-                .collect(),
+            symbols: symbol_ids,
             files,
             symbol_files,
         })
