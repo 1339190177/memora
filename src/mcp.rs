@@ -1307,14 +1307,34 @@ impl Server {
         description = "Search Domain IR nodes for the bound project. Pending candidates are omitted unless include_candidates is true."
     )]
     fn knowledge_query(&self, Parameters(p): Parameters<KnowledgeQuery>) -> Reply {
-        self.call(|db| {
-            db.knowledge_query(
-                &p.query,
-                p.include_candidates,
-                p.limit.unwrap_or(12).min(50),
-                now(),
-            )
-        })
+        let limit = p.limit.unwrap_or(12).min(50);
+        if self.profile == ToolProfile::Guided
+            && let Some(key) = p.query.trim().strip_prefix("memory:")
+        {
+            return self.call(|db| {
+                ensure!(
+                    !p.include_candidates,
+                    "memory selectors only return approved nodes"
+                );
+                let id = match key {
+                    "*" => None,
+                    _ => Some(key.parse::<i64>().map_err(|_| {
+                        anyhow::anyhow!("use memory:* or memory:<positive integer>")
+                    })?),
+                };
+                let nodes = db.knowledge()?.memory_nodes(id, limit, now())?;
+                Ok(nodes
+                    .into_iter()
+                    .map(|n| {
+                        serde_json::json!({
+                            "id": n.id, "memory_id": n.memory_id, "summary": n.summary,
+                            "source": n.provenance.source, "aliases": n.aliases,
+                        })
+                    })
+                    .collect::<Vec<_>>())
+            });
+        }
+        self.call(|db| db.knowledge_query(&p.query, p.include_candidates, limit, now()))
     }
 
     #[tool(

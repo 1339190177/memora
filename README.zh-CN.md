@@ -167,6 +167,7 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 - 配置 `--tool-embedding-port` 后可加 `--tool-rrf` 对比倒数排名融合与默认加权评分。见[完整性与开销实测](eval/toolsearch/completeness.md)。
 - `--tool-feedback` 根据近期调用成败和连续重复搜索调整单页内有歧义的只读候选。计数和最近一次查询摘要只保留在当前连接。
 - 可用 `--tool-profile guided` 补充字段和失败恢复提示，或用 `lean` 缩短提示。两者均配合 `--tool-task` 规划至多三项读取，压缩定义并省略部分只读结果中值为 null 的对象字段。默认 `standard` 保留原始返回结构。见[实测报告](eval/toolsearch/efficiency.md)。
+- 在 `guided` 下，向 `knowledge.query` 传入 `memory:*` 可浏览已批准的记忆来源，传入 `memory:42` 可精确查找记忆 42 对应的知识节点。查贡献者时，将整数 `memory_id` 传给 `memory.explain`。查溯源详情时，将节点 `id` 传给 `knowledge.inspect`。
 - `--tool-history PATH` 启用反馈并将成功的读取工具转移次数存入独立 SQLite 文件。按项目和客户端隔离时请使用不同路径。该文件不保存查询、参数和结果文本。
 - `tool.search` 返回的完整定义附带中英文任务示例。普通和紧凑模式都会用示例在识别出的领域内排序。首轮列表保持不变。
 - 可选的 `--tool-embedding-port PORT` 将已启用的只读工具说明、示例和低置信度查询（含任务提示）发给可信的本机 Memora 嵌入服务（Qwen3-Embedding-0.6B-Q8_0，1024 维）。精确查询、目录浏览、动作明确或首屏包含写操作时跳过向量检索。服务出错时保留词项排序。需自行启动嵌入服务。
