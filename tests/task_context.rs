@@ -606,3 +606,63 @@ fn compact_shows_both_owners_for_an_ambiguous_python_call() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn asserted_property_precedes_setup_and_allows_follow_up() -> Result<()> {
+    use memora::code::{Budget, NavigationOptions};
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    git(path, &["init", "-q"]);
+    fs::create_dir(path.join("tests"))?;
+    fs::write(
+        path.join("tests/test_window.py"),
+        "class TestWindow:\n    def test_default_width(self):\n        view = Window.open()\n        assert isinstance(view.width, int)\n",
+    )?;
+    fs::write(
+        path.join("window.py"),
+        "class Window:\n    @classmethod\n    def open(cls):\n        return cls()\n    @property\n    def width(self):\n        return 42\n",
+    )?;
+    fs::write(
+        path.join("other.py"),
+        "class Other:\n    @property\n    def width(self):\n        return 99\n",
+    )?;
+    git(path, &["add", "."]);
+    let db = MemoraService::open(":memory:", path)?;
+    let engine = db.engine();
+    engine.code_index().refresh()?;
+    let mut session = NavigationSession::default();
+    let page = session.compact(
+        engine.code_index(),
+        "Which property is under test in tests.test_window.TestWindow.test_default_width?",
+        NavigationOptions {
+            semantic: false,
+            ..Default::default()
+        },
+        Budget::new(Some(4096), None)?,
+    )?;
+    let text = serde_json::to_string(&page)?;
+    assert!(
+        text.contains("assert isinstance(view.width")
+            && text.contains("@property")
+            && text.contains("return 42")
+    );
+    assert!(!text.contains("def open") && !text.contains("return 99"));
+    let more = session.additional(
+        &engine.code_index(),
+        &page.context_id,
+        Budget::new(Some(4096), None)?,
+    )?;
+    let text = serde_json::to_string(&more)?;
+    assert!(text.contains("def open") && !text.contains("return 42"));
+    fs::write(path.join("window.py"), "class Window: pass\n")?;
+    assert!(
+        session
+            .additional(
+                &engine.code_index(),
+                &page.context_id,
+                Budget::new(Some(4096), None)?
+            )
+            .is_err()
+    );
+    Ok(())
+}

@@ -25,14 +25,18 @@ impl Plan {
         index: &CodeIndex<'_>,
         allowed: &HashSet<String>,
         query: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<(usize, usize)>> {
         if !self.files.iter().any(|f| f.path.ends_with(".py")) && !query.contains(".test_") {
-            return Ok(());
+            return Ok(vec![]);
         }
         let lower = query.to_ascii_lowercase();
         if lower.contains("default") || query.contains("默认") {
             self.python_defaults(&lower);
         }
+        let focus = self.limit >= 2
+            && (lower.contains("under test") || lower.contains("被测"))
+            && !self.items.iter().any(|e| e.origin == Origin::Explicit);
+        let mut named = vec![];
         for word in query
             .split(|c: char| !c.is_ascii_alphanumeric() && !"_.".contains(c))
             .map(|w| w.trim_matches('.'))
@@ -89,9 +93,13 @@ impl Plan {
                 };
                 self.offer(&seed, start, end, seed.score);
                 self.python_calls(index, allowed, row.get(0)?, owner, &seed)?;
+                named.push(seed);
             }
         }
-        Ok(())
+        if focus && let [test] = named.as_slice() {
+            return self.property_pair(index, allowed, test);
+        }
+        Ok(vec![])
     }
 
     fn python_calls(
