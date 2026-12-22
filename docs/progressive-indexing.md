@@ -101,6 +101,8 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 | `items_per_sec`, `tokens_per_sec` | 已测到的有效吞吐。没有样本时是 0 |
 | `eta_seconds` | 剩余摘要的估计秒数。没有样本时省略 |
 | `tail_eta_seconds` | 目标阶段之后的尾部秒数 |
+| `wall_eta` | 是否按实际提交时间校准 ETA。吞吐字段仍按模型请求计量 |
+| `work` | 按 `brief`、`module`、`body` 统计唯一输入、剩余输入、已复用行、新覆盖行、重试与丢弃 |
 | `dispatch_paused` | 前台查询正在阻止新批次 |
 | `cpu_reserved` | CPU 辅助通道因最近的查询而不领后台批次 |
 | `overhead_ms`, `batch_budget_ms`, `batch_tokens` | 当前开销、预算和主服务的 token 上限 |
@@ -117,6 +119,7 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 | --- | --- | --- |
 | `MEMORA_INDEX_READY_STAGE` | `file_coverage` | 长尾时提前打开搜索的阶段 |
 | `MEMORA_INDEX_FAST_COMPLETE_SECS` | `300` | 尾部不超过这个秒数就写完再打开 |
+| `MEMORA_INDEX_ETA` | `legacy` | `wall` 试用[按提交时间校准的估计](../eval/indexing/eta/README.md)，恢复 `legacy` 即回退。批次策略与门槛独立配置 |
 | `MEMORA_INDEX_BATCH_BUDGET_MS` | `250` | 默认调度器单批目标延迟，允许 20 到 5000 |
 | `MEMORA_INDEX_BATCH` | `scheduled` | 可切到实验性 `time` 或历史 `legacy` 组批策略 |
 | `MEMORA_INDEX_TAIL` | `file` | `graph` 试用符号轮转，`hybrid` 试用分阶段混合调度 |

@@ -23,6 +23,14 @@ enum Kind {
 }
 
 impl Kind {
+    fn counts(self, work: &mut schedule::IndexWork) -> &mut schedule::InputCounts {
+        match self {
+            Self::Brief => &mut work.brief,
+            Self::Module => &mut work.module,
+            Self::Body => &mut work.body,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Brief => "brief",
@@ -104,6 +112,7 @@ fn tokens(text: &str) -> usize {
 }
 
 pub struct AutoQueue<'a> {
+    counts: schedule::IndexWork,
     db: &'a Connection,
     project: &'a str,
     namespace: Option<[u8; 32]>,
@@ -214,6 +223,10 @@ impl CodeIndex<'_> {
         let mut unique = HashMap::<i64, usize>::new();
         let mut bulk = VecDeque::<Work>::new();
         let mut queued = QueueDepths::default();
+        let mut counts = schedule::IndexWork::default();
+        counts.brief.reused_rows = progress.covered_symbols;
+        counts.module.reused_rows = progress.module_vectors;
+        counts.body.reused_rows = progress.chunk_vectors;
         for w in work {
             if let Some(&i) = unique.get(&w.input) {
                 bulk[i].copies += 1;
@@ -222,10 +235,12 @@ impl CodeIndex<'_> {
                     unique.insert(w.input, bulk.len());
                 }
                 account(&mut queued, w.priority, 1);
+                w.kind.counts(&mut counts).admit();
                 bulk.push_back(w);
             }
         }
         let mut queue = AutoQueue {
+            counts,
             db: self.db,
             project: self.project,
             namespace: self.namespace()?,
@@ -280,6 +295,10 @@ impl AutoQueue<'_> {
     /// Summary work that still blocks a coverage stage. Demand is excluded.
     pub fn blocking_priority(&self) -> Option<Priority> {
         self.bulk.front().map(|w| w.priority)
+    }
+
+    pub fn work(&self) -> schedule::IndexWork {
+        self.counts
     }
 
     pub fn progress(&self) -> VectorProgress {
@@ -389,6 +408,7 @@ impl AutoQueue<'_> {
         while let Some(r) = rows.next()? {
             let input = r.get(2)?;
             if self.requested.insert(input) {
+                self.counts.body.admit();
                 account(&mut self.queued, Priority::Demand, 1);
                 self.live.push_back(Work {
                     priority: Priority::Demand,
@@ -495,6 +515,9 @@ impl AutoQueue<'_> {
     }
 
     fn discard_unembeddable(&mut self, work: Work) -> Result<()> {
+        let counts = work.kind.counts(&mut self.counts);
+        counts.remaining -= 1;
+        counts.discarded += 1;
         account(&mut self.queued, work.priority, -1);
         if work.kind == Kind::Body {
             self.db.execute(
@@ -509,6 +532,7 @@ impl AutoQueue<'_> {
 
     pub fn retry(&mut self, batch: Batch) {
         for item in batch.0.into_iter().rev() {
+            item.work.kind.counts(&mut self.counts).retries += 1;
             account(&mut self.inflight, item.work.priority, -1);
             account(&mut self.queued, item.work.priority, 1);
             let queue = if item.work.kind == Kind::Body {
@@ -577,7 +601,12 @@ impl AutoQueue<'_> {
         ensure!(active(), "indexing job revoked");
         tx.commit()?;
         timer.lap("batch.commit", batch.0.len());
+        self.counts.brief.committed_rows +=
+            progress.covered_symbols - self.progress.covered_symbols;
+        self.counts.module.committed_rows += progress.module_vectors - self.progress.module_vectors;
+        self.counts.body.committed_rows += progress.chunk_vectors - self.progress.chunk_vectors;
         for item in batch.0 {
+            item.work.kind.counts(&mut self.counts).remaining -= 1;
             account(&mut self.inflight, item.work.priority, -1);
             self.requested.remove(&item.work.input);
         }
@@ -734,6 +763,8 @@ mod tests {
         let batch = queue.take(false, 32, 8_192)?.unwrap();
         assert_eq!(batch.kind(), "module");
         assert!(batch.texts().iter().all(|text| text.len() < 8_191));
+        assert_eq!(queue.work().module.discarded, 1);
+        assert_eq!(queue.work().module.remaining, queue.depths().modules);
         Ok(())
     }
 
@@ -877,6 +908,26 @@ mod tests {
     }
 
     #[test]
+    fn shared_summary_input_is_charged_once_and_covers_both_rows() -> Result<()> {
+        let (tmp, db) = project(&[("a.rs", "fn a() {}"), ("b.rs", "fn b() {}")])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        db.execute(
+            "UPDATE code_ref SET input=(SELECT input FROM code_ref WHERE symbol IS NOT NULL ORDER BY symbol LIMIT 1)
+             WHERE symbol IS NOT NULL", [],
+        )?;
+        let mut queue = index.automatic_queue(&[], &[])?;
+        assert_eq!(queue.work().brief.unique, 1);
+        let batch = queue.take(false, 32, 8192)?.unwrap();
+        assert_eq!(batch.copies(), 2);
+        let vectors = fake(&batch.texts())?;
+        queue.commit(batch, vectors)?;
+        assert_eq!(queue.work().brief.committed_rows, 2);
+        assert_eq!(queue.work().brief.remaining, 0);
+        Ok(())
+    }
+
+    #[test]
     fn demand_body_commit_does_not_advance_hybrid_partial() -> Result<()> {
         let (tmp, db) = project(&[("a.rs", "fn a() { let value = 1; }\n")])?;
         let root = tmp.path().canonicalize()?;
@@ -890,6 +941,12 @@ mod tests {
         let vectors = fake(&batch.texts())?;
         queue.commit(batch, vectors)?;
         assert!(queue.progress().chunk_vectors > 0);
+        assert_eq!(
+            queue.work().body.committed_rows,
+            queue.progress().chunk_vectors
+        );
+        assert_eq!(queue.work().body.remaining, 0);
+        assert_eq!(queue.work().brief.committed_rows, 0);
         assert_eq!(queue.progress().symbol_vectors, 0);
         assert_eq!(queue.stage(), Readiness::LexicalReady);
         Ok(())
@@ -922,13 +979,21 @@ mod tests {
         let held = queue.stage();
         assert!(held < Readiness::FileCoverageReady);
         assert!(held >= before);
+        let before_retry = queue.work().brief;
         queue.retry(last);
+        let after = queue.work().brief;
+        assert_eq!(after.remaining, before_retry.remaining);
+        assert_eq!(after.unique, before_retry.unique);
+        assert_eq!(after.retries, 1);
         assert_eq!(queue.stage(), before);
         assert_eq!(queue.depths().file_open(), 1);
         let last = queue.take_limited(false, one)?.unwrap();
         let vectors = fake(&last.texts())?;
         queue.commit(last, vectors)?;
         assert_eq!(queue.depths().file_open(), 0);
+        assert_eq!(queue.work().brief.remaining + 1, after.remaining);
+        assert_eq!(queue.work().brief.committed_rows, 2);
+        assert_eq!(index.automatic_queue(&[], &[])?.work().brief.reused_rows, 2);
         assert!(queue.stage() >= Readiness::FileCoverageReady);
         Ok(())
     }

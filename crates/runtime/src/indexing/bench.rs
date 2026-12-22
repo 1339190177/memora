@@ -131,6 +131,83 @@ fn replay() -> Result<()> {
         let (tx, rx) = mpsc::channel();
         let mut lane = Lane::start(false, true, tx)?;
         let mut queue = index.automatic_queue(&[], &[])?;
+        if let Ok(seconds) = var("MEMORA_BENCH_ETA_SECS") {
+            let duration = Duration::from_secs(seconds.parse()?);
+            let ceiling = var("MEMORA_BENCH_CEILING").map_or(Ok(32), |s| s.parse::<usize>())?;
+            ensure!((1..=32).contains(&ceiling));
+            lane.budget = Budget::new(policy, true, false);
+            let start = Instant::now();
+            let mut next = start;
+            let mut first = true;
+            let mut tail = false;
+            let mut questions = cases.iter().cycle();
+            while start.elapsed() < duration {
+                let mut foreground_ms = 0.;
+                if Instant::now() >= next {
+                    let t = Instant::now();
+                    if first {
+                        let encode = |port, text: &str| router.encode(&host, port, text);
+                        let r = CodeIndex::new(&read, &root)
+                            .with_query_encoder(&encode)
+                            .search("AppChatScope", 12, true, &[])?;
+                        ensure!(
+                            r.hits.first().is_some_and(
+                                |h| h.location.path == "crates/pero-contracts/src/app_chat.rs"
+                            ),
+                            "wrong probe top hit"
+                        );
+                        println!("FIRST {}", ms(start.elapsed()));
+                        first = false;
+                    } else {
+                        let r = measure_search(
+                            &read,
+                            &root,
+                            &router,
+                            &host,
+                            questions.next().unwrap(),
+                        )?;
+                        ensure!(
+                            r["ok"] == true && r["semantic"] == true,
+                            "query failed: {r}"
+                        );
+                    }
+                    foreground_ms = ms(t.elapsed());
+                    next = t + Duration::from_millis(1000);
+                }
+                if !tail && queue.depths().file_open() == 0 {
+                    queue.order_background_tail(&[])?;
+                    tail = true;
+                }
+                let Some((batch, plan)) = lane.take(
+                    &mut queue,
+                    false,
+                    router.interactive(),
+                    schedule::DEFAULT_BATCH_BUDGET,
+                    ceiling,
+                )?
+                else {
+                    break;
+                };
+                let kind = batch.kind();
+                let n = batch.texts().len();
+                let copies = batch.copies();
+                let bytes = batch.bytes();
+                let permit = router.primary.background(epoch, || true).unwrap();
+                lane.send(endpoint, batch, permit, plan)?;
+                let done = rx.recv_timeout(Duration::from_secs(20))?;
+                let (vectors, tokens) = done.result?;
+                let actual = tokens.unwrap_or_else(|| done.batch.tokens());
+                lane.model.observe(n, actual, done.elapsed);
+                lane.budget.observe(kind, bytes, tokens, done.elapsed);
+                queue.commit(done.batch, vectors)?;
+                println!(
+                    "ETA {} {kind} {n} {copies} {actual} {} {foreground_ms}",
+                    ms(start.elapsed()),
+                    ms(done.elapsed)
+                );
+            }
+            continue;
+        }
         // Fixed source windows, identical across policies. In the mixed
         // replay the reader starts at the selected offset into each window.
         let (blocks, width, spacing) = if mixed {

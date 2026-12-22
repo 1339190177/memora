@@ -2,6 +2,9 @@
 //! independently committed vector batches survive a switch or process exit.
 mod budget;
 mod changes;
+mod eta;
+#[cfg(test)]
+mod eta_replay;
 mod pool;
 mod router;
 mod scheduler;
@@ -129,6 +132,8 @@ struct ScheduleReport {
     batch_budget_ms: u64,
     batch_tokens: usize,
     queue: QueueDepths,
+    work: schedule::IndexWork,
+    wall_eta: bool,
     foreground_active: bool,
     foreground_waits: u64,
     foreground_wait_ms: u64,
@@ -475,6 +480,7 @@ fn watch(
         None
     };
     let policy = schedule::IndexPolicy::from_env();
+    let wall_eta = std::env::var("MEMORA_INDEX_ETA").as_deref() == Ok("wall");
     let mut checks = memora_context::code::FileChecks::default();
     let mut foreground_waits = 0u64;
     let mut foreground_wait_ms = 0u64;
@@ -628,8 +634,14 @@ fn watch(
                 pool.set_paused(foreground_busy && depths.summary_open() + depths.demand > 0);
                 let throughput = pool.throughput();
                 let route = job.router.metrics();
-                let tail = throughput.tail_seconds(&queue.depths(), policy.target);
-                let eta = throughput.eta_seconds(&queue.depths());
+                let (eta, tail) = if wall_eta {
+                    pool.wall_eta(&queue, policy.target)
+                } else {
+                    (
+                        throughput.eta_seconds(&depths),
+                        throughput.tail_seconds(&depths, policy.target),
+                    )
+                };
                 let search_ready = schedule::hold_search(released, &policy, stage, tail);
                 if search_ready {
                     released = true;
@@ -706,6 +718,8 @@ fn watch(
                     batch_budget_ms: policy.batch_budget.as_millis() as u64,
                     batch_tokens: throughput.batch_tokens,
                     queue: queue.depths(),
+                    work: queue.work(),
+                    wall_eta,
                     foreground_active: foreground_busy,
                     foreground_waits,
                     foreground_wait_ms,

@@ -64,6 +64,32 @@ pub struct QueueDepths {
     pub brief: usize,
 }
 
+/// Counts for one queue lifetime. An input can cover multiple logical rows.
+/// Returning a batch for retry never admits the same input again.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct InputCounts {
+    pub unique: usize,
+    pub remaining: usize,
+    pub reused_rows: usize,
+    pub committed_rows: usize,
+    pub retries: usize,
+    pub discarded: usize,
+}
+
+impl InputCounts {
+    pub(crate) fn admit(&mut self) {
+        self.unique += 1;
+        self.remaining += 1;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct IndexWork {
+    pub brief: InputCounts,
+    pub module: InputCounts,
+    pub body: InputCounts,
+}
+
 impl QueueDepths {
     pub fn saturating_add(self, other: Self) -> Self {
         Self {
