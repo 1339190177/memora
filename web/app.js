@@ -124,20 +124,33 @@ if (key) {
   history.replaceState(null, '', '/');
 }
 async function api(op, data = {}) {
-  const r = await fetch('/api', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Memora': key || '',
-      ...(Number.isInteger(projectId) ? { 'X-Memora-Project': String(projectId) } : {}),
-    },
-    body: JSON.stringify({ op, ...data }),
-  });
-  if (r.status === 403) throw Error('请使用当前 Memora 窗口提供的本地链接重新打开。');
-  const result = await r.json();
-  if (!r.ok)
-    throw Error(result.error === 'no searchable words' ? '请输入文字或数字作为关键词。' : result.error);
-  return result;
+  const send = async (timeoutMs) => {
+    const r = await fetch('/api', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Memora': key || '',
+        ...(Number.isInteger(projectId) ? { 'X-Memora-Project': String(projectId) } : {}),
+      },
+      body: JSON.stringify({ op, ...data }),
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+    });
+    if (r.status === 403) throw Error('请使用当前 Memora 窗口提供的本地链接重新打开。');
+    const result = await r.json();
+    if (!r.ok)
+      throw Error(result.error === 'no searchable words' ? '请输入文字或数字作为关键词。' : result.error);
+    return result;
+  };
+  // Startup reads should finish quickly. A lost loopback response otherwise
+  // leaves the project card empty until the page is reloaded.
+  const retry = ['brief', 'timeline', 'projects', 'progress', 'model_status', 'code_status'].includes(op);
+  if (!retry) return send();
+  try {
+    return await send(4000);
+  } catch (e) {
+    if (e.name !== 'TimeoutError' && e.name !== 'AbortError') throw e;
+    return send(4000);
+  }
 }
 let toastTimer;
 function toast(text) {
