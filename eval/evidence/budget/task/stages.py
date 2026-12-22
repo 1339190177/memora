@@ -16,7 +16,14 @@ TREES = {"py": "6420a51cbbf16c35196bb8c4570356dd450776be",
 def evaluate(args):
     env = dict(os.environ, MEMORA_CODE_DICTIONARY="1", MEMORA_EVIDENCE_STRUCTURAL="0",
                MEMORA_EVIDENCE_ROUTES="0", MEMORA_TASK_TRACE=str(int(args.trace)))
-    options = dict(variants=LIMITS, env=env, audit=True, trace=args.trace)
+    options = dict(semantic=args.semantic, variants=LIMITS, env=env, audit=True, trace=args.trace)
+    if args.match_auggie:
+        if args.suite != "holdout":
+            raise ValueError("matched budgets require the holdout suite")
+        # Only lengths cross the evaluation boundary, never source or labels.
+        caps = {r["key"]: int(r["auggie_tokens"]) for r in check.read(check.HERE / "auggie.tsv")
+                if r["source"] == "live"}
+        options.update(variants=["task-8192"], token_caps=caps)
     binary = args.binary.resolve()
     project = args.project.resolve()
     if args.suite == "rust":
@@ -33,6 +40,9 @@ def evaluate(args):
                  for i, (q, r) in enumerate(zip(questions, labels, strict=True))]
         rows.extend(check.capture(project / lang, binary, cases, prefix=lang,
                                   languages=("en",), tree=tree, **options))
+    if args.match_auggie:
+        for row in rows:
+            row.update(variant="matched", cap=caps[row["key"]])
     return rows
 
 
@@ -43,14 +53,20 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--semantic", action="store_true")
+    parser.add_argument("--match-auggie", action="store_true")
     args = parser.parse_args()
     with args.output.open("x", newline="") as stream:
         rows = evaluate(args)
         writer = csv.DictWriter(stream, fieldnames=rows[0].keys(), delimiter="\t", lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-    report(rows)
+    if args.match_auggie:
+        print("matched", sum(set(r["hits"]) == {"1"} for r in rows), len(rows),
+              "tokens", sum(r["tokens"] for r in rows))
+    else:
+        report(rows)
     if args.trace:
-        for limit in LIMITS:
+        for limit in (["matched"] if args.match_auggie else LIMITS):
             bits = "".join(r["stages"] for r in rows if r["variant"] == limit)
             print(limit, {k: bits.count(k) for k in "+CRB"})
