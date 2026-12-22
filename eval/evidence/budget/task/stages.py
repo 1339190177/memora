@@ -39,6 +39,9 @@ def evaluate(args):
     if args.suite == "negative":
         cases = [c for c in check.read(check.HERE.parent / "cases.tsv") if not c["refs"]]
         return check.capture(project, binary, cases, **options)
+    if args.suite == "base64":
+        return check.capture(project, binary, check.read(check.HERE / "base64.tsv"),
+                             prefix="base64", tree="fc10d7aa1af519619cca7f081e7d8fb4c20a3d6b", **options)
     if args.suite == "semver":
         return check.capture(project, binary, check.read(check.HERE / "semver.tsv"),
                              prefix="semver", tree="0327a3ca1172b175670c11f781a2ed7c90e8efa1", **options)
@@ -65,7 +68,7 @@ def evaluate(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=["rust", "tiny", "holdout", "probes", "negative", "semver"])
+    parser.add_argument("suite", choices=["rust", "tiny", "holdout", "probes", "negative", "semver", "base64"])
     parser.add_argument("project", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
