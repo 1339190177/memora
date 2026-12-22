@@ -91,10 +91,10 @@ impl Request {
         events.sort_by_key(|&(line, column, kind, _)| (line, column, kind != "guard"));
         let mut guard = None;
         let mut failure = 0;
-        // Smallest query position ending each length of ordered call sequence.
-        // One call can advance at most one step, even for compound names.
-        let mut ends = [usize::MAX; 3];
-        let mut seen_calls = HashSet::new();
+        // Keep the earliest query position per distinct prefix. A later
+        // occurrence of the same callee can still extend a different prefix.
+        let mut singles = HashMap::<&str, usize>::new();
+        let mut pairs = HashMap::<(&str, &str), usize>::new();
         let mut missing = self.identifiers.clone();
 
         for (line, _, kind, names) in events {
@@ -106,7 +106,19 @@ impl Request {
                     .iter()
                     .all(|id| names.split_whitespace().any(|n| n.eq_ignore_ascii_case(id)))
             {
-                return 6;
+                // Allow one unspoken operation (the condition or failure
+                // itself). An identifier alone cannot explain a sequence.
+                let parts = terms(names);
+                let covered = parts.split_whitespace().collect::<HashSet<_>>();
+                if self
+                    .words
+                    .keys()
+                    .filter(|w| !covered.contains(w.as_str()))
+                    .nth(1)
+                    .is_none()
+                {
+                    return 6;
+                }
             }
             match kind {
                 "guard" => {
@@ -131,25 +143,26 @@ impl Request {
                     let Some(callee) = names.split_whitespace().last() else {
                         continue;
                     };
-                    if !seen_calls.insert(callee) {
-                        continue;
-                    }
                     let parts = terms(callee);
-                    let positions = parts
+                    for position in parts
                         .split_whitespace()
-                        .filter_map(|w| self.words.get(w).copied());
-                    for step in (0..ends.len()).rev() {
-                        if step == ends.len() - 1 && !missing.is_empty() {
-                            continue;
+                        .filter_map(|w| self.words.get(w).copied())
+                    {
+                        if missing.is_empty()
+                            && pairs
+                                .iter()
+                                .any(|(&(a, b), &end)| a != callee && b != callee && end < position)
+                        {
+                            return 3;
                         }
-                        for position in positions.clone() {
-                            if step == 0 || ends[step - 1] < position {
-                                ends[step] = ends[step].min(position);
+                        for (&first, &start) in &singles {
+                            if first != callee && start < position {
+                                let end = pairs.entry((first, callee)).or_insert(position);
+                                *end = (*end).min(position);
                             }
                         }
-                    }
-                    if ends[2] != usize::MAX {
-                        return 3;
+                        let start = singles.entry(callee).or_insert(position);
+                        *start = (*start).min(position);
                     }
                 }
                 _ => {}
@@ -271,6 +284,7 @@ mod tests {
         ] {
             for (calls, expected) in [
                 ("read(); decode(); store();", 3),
+                ("decode(); read(); decode(); store();", 3),
                 ("store(); decode(); read();", 0),
                 ("read().decode().store();", 3),
                 ("store().decode().read();", 0),
@@ -338,6 +352,22 @@ mod tests {
         assert_eq!(
             write.strength("1:1 call decode\n2:1 call decode\n3:1 call store\n"),
             0
+        );
+    }
+
+    #[test]
+    fn matching_a_variable_alone_does_not_outrank_ordered_calls() {
+        let request = Request::parse("Where do we read, decode and store accountId?").unwrap();
+        assert_eq!(request.strength("1:1 guard accountId"), 0);
+        assert_eq!(
+            request.strength("1:1 call accountId read\n2:1 call decode\n3:1 call store"),
+            3
+        );
+        assert_eq!(
+            request.strength(
+                "1:1 call read\n2:1 call decode\n3:1 call store\n4:1 call accountId store"
+            ),
+            3
         );
     }
 
