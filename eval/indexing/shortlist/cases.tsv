@@ -1,0 +1,15 @@
+path	line	symbol	query
+crates/pero-agent-ui/src/trace_waterfall_view.rs	608	folded_marks	瀑布图中折叠父行以后，子步骤的运行标记在哪一层汇总绘制？
+crates/pero-ui/src/paper_workspace/tex.rs	531	tex_file_list	Where does the TeX navigation list handle loading and file lookup failures?
+crates/pero-ui/src/paper_workspace/research.rs	73	add_to_matrix	在阅读工作台，把批注加入证据矩阵之前如何阻止重复提交和空列名？
+crates/pero-host/src/local_repo.rs	170	path_tokens	Where are escaped slashes normalized when extracting possible repository file paths from text?
+crates/pero-agent-ui/src/decision_tree.rs	904	outcome_face	决策树里用户已经回复时，结果卡片的阴影在哪里变化？
+crates/pero-ui/src/paper_workspace/model/literature.rs	275	import_card_links	Which literature import logic avoids showing the original URL twice when it matches the paper URL?
+crates/pero-ui/src/paper_workspace/result_index.rs	165	result_caption	检索结果说明里关联论文的标题从哪些记录取出，如何避免重复？
+crates/pero-agent-ui/src/components/tool_call_card/marks.rs	149	card_shadow	How does clean mode layer the drop shadows under a tool call card?
+crates/pero-ui/src/settings_shortcuts.rs	103	apply_shortcut_edit	用户在设置中录完按键组合后，哪里将 edits 应用到当前平台并更新快捷键偏好？
+crates/pero-contracts/src/context.rs	91	validate_all	Where is the limit of sixteen attached context references enforced alongside text and image budgets?
+crates/pero-chat-ui/src/session_artifacts.rs	303	save_reply_artifact	会话中选一条助手回复另存为产物时，如何按线程和消息位置找到内容？
+crates/pero-agent-ui/src/agent_overview.rs	166	sync_charts	How are the agent overview budget and latency charts updated together as the demo advances?
+crates/pero-chat-ui/src/tool_ui.rs	351	embedded_preview	浏览器和代码解释器的工具结果图片在哪个内嵌预览组件里展示？
+crates/pero-host/src/mcp_session.rs	21	dispatch_mcp_session_to	Where does the host distinguish mcp.message from a normal session request when choosing the reply channel?

@@ -33,6 +33,8 @@ impl Fusion {
         // completion. The dense vote already converges to the full score.
         let mode = if eligible && coverage > 0. {
             match setting {
+                #[cfg(feature = "partial-bench")]
+                Some("shortlist") => Mode::Continuous,
                 Some("continuous" | "files") => Mode::Continuous,
                 _ if coverage >= 1. => Mode::Legacy,
                 Some("stable") => Mode::Stable,
@@ -47,6 +49,12 @@ impl Fusion {
             Mode::Legacy
         };
         Self { coverage, mode }
+    }
+
+    #[cfg(feature = "partial-bench")]
+    pub fn shortlist_enabled(&self) -> bool {
+        self.mode == Mode::Continuous
+            && std::env::var("MEMORA_PARTIAL_FUSION").as_deref() == Ok("shortlist")
     }
 
     pub fn disable(&mut self) {

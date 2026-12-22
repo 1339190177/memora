@@ -1171,6 +1171,15 @@ impl CodeIndex<'_> {
                 limit,
             );
         }
+        #[cfg(feature = "partial-bench")]
+        if preferred.is_none()
+            && behavior.is_none()
+            && self.expand
+            && fusion.shortlist_enabled()
+            && !scores.values().any(|c| c.named)
+        {
+            file_rank::shortlist(&mut ranked, &scores, &ranks, limit);
+        }
         timer.lap("search.shortlist", ranked.len());
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
@@ -1402,7 +1411,9 @@ impl CodeIndex<'_> {
             && behavior.is_none()
             && !matches!(intent, Intent::Tests | Intent::Impact)
             && !scores.values().any(|c| c.named)
-            && std::env::var("MEMORA_PARTIAL_FUSION").as_deref() == Ok("files")
+            && (std::env::var("MEMORA_PARTIAL_FUSION").as_deref() == Ok("files")
+                || (cfg!(feature = "partial-bench")
+                    && std::env::var("MEMORA_PARTIAL_FUSION").as_deref() == Ok("shortlist")))
         {
             let width = limit.min(hits.len());
             file_rank::rank(task, &mut hits[..width]);
