@@ -9,7 +9,10 @@ use crate::{CodeIndex, IndexTimer, Priority, VectorProgress};
 use anyhow::{Result, ensure};
 use memora_model::{DIM, MODEL, Unit};
 use rusqlite::{Connection, params};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet, VecDeque},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -95,7 +98,10 @@ pub struct AutoQueue<'a> {
     live: VecDeque<Work>,
     requested: HashSet<i64>,
     progress: VectorProgress,
-    depths: QueueDepths,
+    /// Still sitting in `bulk` or `live`.
+    queued: QueueDepths,
+    /// Taken by a worker and not yet committed or returned by `retry`.
+    inflight: QueueDepths,
     tail_sorted: bool,
     seen_queries: Vec<String>,
     file_paths: HashMap<i64, String>,
@@ -193,7 +199,7 @@ impl CodeIndex<'_> {
         // Identical representations within a worktree share one request too.
         let mut unique = HashMap::<i64, usize>::new();
         let mut bulk = VecDeque::<Work>::new();
-        let mut depths = QueueDepths::default();
+        let mut queued = QueueDepths::default();
         for w in work {
             if let Some(&i) = unique.get(&w.input) {
                 bulk[i].copies += 1;
@@ -201,7 +207,7 @@ impl CodeIndex<'_> {
                 if w.input != 0 {
                     unique.insert(w.input, bulk.len());
                 }
-                account(&mut depths, w.priority, 1);
+                account(&mut queued, w.priority, 1);
                 bulk.push_back(w);
             }
         }
@@ -213,7 +219,8 @@ impl CodeIndex<'_> {
             bulk,
             live: VecDeque::new(),
             requested: HashSet::new(),
-            depths,
+            queued,
+            inflight: QueueDepths::default(),
             tail_sorted: false,
             seen_queries: Vec::new(),
             file_paths: HashMap::new(),
@@ -257,8 +264,13 @@ impl AutoQueue<'_> {
         self.progress
     }
 
+    /// Queued plus in-flight work. A stage advances only after `commit`.
     pub fn depths(&self) -> QueueDepths {
-        self.depths
+        self.queued.saturating_add(self.inflight)
+    }
+
+    pub fn queued(&self) -> QueueDepths {
+        self.queued
     }
 
     pub fn stage(&self) -> Readiness {
@@ -267,7 +279,7 @@ impl AutoQueue<'_> {
             + self.progress.module_vectors
             + self.progress.chunk_vectors
             > 0;
-        schedule::stage(true, semantic, &self.depths)
+        schedule::stage(true, semantic, &self.depths())
     }
 
     pub fn backlog(&self) -> usize {
@@ -278,7 +290,7 @@ impl AutoQueue<'_> {
     /// generated or bundled paths. The first symbol of each file stays in
     /// scan order so cold start does not wait on the graph.
     pub fn order_background_tail(&mut self, query_paths: &[String]) -> Result<()> {
-        if self.depths.brief == 0 {
+        if self.queued.brief == 0 {
             return Ok(());
         }
         if self.tail_sorted && self.seen_queries == query_paths {
@@ -307,7 +319,8 @@ impl AutoQueue<'_> {
         items.sort_by(|a, b| {
             a.priority.cmp(&b.priority).then_with(|| {
                 if a.priority != Priority::Brief {
-                    return a.row.cmp(&b.row);
+                    // Stable for modules and any other band still in the queue.
+                    return Ordering::Equal;
                 }
                 let band = |w: &Work| {
                     let path = paths.get(&w.file).map(String::as_str).unwrap_or("");
@@ -334,7 +347,7 @@ impl AutoQueue<'_> {
         while let Some(r) = rows.next()? {
             let input = r.get(2)?;
             if self.requested.insert(input) {
-                account(&mut self.depths, Priority::Demand, 1);
+                account(&mut self.queued, Priority::Demand, 1);
                 self.live.push_back(Work {
                     priority: Priority::Demand,
                     kind: Kind::Body,
@@ -403,7 +416,9 @@ impl AutoQueue<'_> {
             priority
         };
         if !items.is_empty() {
-            account(&mut self.depths, priority, -(items.len() as isize));
+            let n = -(items.len() as isize);
+            account(&mut self.queued, priority, n);
+            account(&mut self.inflight, priority, items.len() as isize);
         }
         if let Some(batch) = (!items.is_empty()).then_some(Batch(items)) {
             timer.record(
@@ -422,7 +437,8 @@ impl AutoQueue<'_> {
 
     pub fn retry(&mut self, batch: Batch) {
         for item in batch.0.into_iter().rev() {
-            account(&mut self.depths, item.work.priority, 1);
+            account(&mut self.inflight, item.work.priority, -1);
+            account(&mut self.queued, item.work.priority, 1);
             let queue = if item.work.kind == Kind::Body {
                 &mut self.live
             } else {
@@ -478,6 +494,7 @@ impl AutoQueue<'_> {
         tx.commit()?;
         timer.lap("batch.commit", batch.0.len());
         for item in batch.0 {
+            account(&mut self.inflight, item.work.priority, -1);
             self.requested.remove(&item.work.input);
         }
         progress.pending_chunks = self.requested.len();
@@ -562,11 +579,14 @@ mod tests {
         assert!(queue.depths().brief >= 5);
         assert_eq!(queue.depths().demand, 0);
         let first = queue
-            .take_limited(false, BatchBudget {
-                items: 1,
-                bytes: 8_192,
-                tokens: usize::MAX,
-            })?
+            .take_limited(
+                false,
+                BatchBudget {
+                    items: 1,
+                    bytes: 8_192,
+                    tokens: usize::MAX,
+                },
+            )?
             .unwrap();
         assert_eq!(first.texts().len(), 1);
         let vectors = fake(&first.texts())?;
@@ -616,16 +636,19 @@ mod tests {
         skip(&mut open)?;
         assert_eq!(limited.priority(), Some(Priority::Brief));
         let tight = limited
-            .take_limited(false, BatchBudget {
-                items: 32,
-                bytes: 8_192,
-                tokens: 1,
-            })?
+            .take_limited(
+                false,
+                BatchBudget {
+                    items: 32,
+                    bytes: 8_192,
+                    tokens: 1,
+                },
+            )?
             .unwrap();
         let wide = open.take(false, 32, 8_192)?.unwrap();
         assert_eq!(tight.texts().len(), 1);
         assert!(wide.texts().len() > tight.texts().len());
-        assert!(limited.depths().brief > open.depths().brief);
+        assert!(limited.queued().brief > open.queued().brief);
         Ok(())
     }
 
@@ -657,6 +680,81 @@ mod tests {
         let generated = texts.iter().position(|t| t.contains("gen_second")).unwrap();
         assert!(hot < plain);
         assert!(plain < generated);
+        Ok(())
+    }
+
+    #[test]
+    fn last_overview_stays_below_file_coverage_until_commit() -> Result<()> {
+        let (tmp, db) = project(&[("a.rs", "fn a() {}\n"), ("b.rs", "fn b() {}\n")])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut queue = index.automatic_queue(&[], &[])?;
+        let one = BatchBudget {
+            items: 1,
+            bytes: 8_192,
+            tokens: usize::MAX,
+        };
+        while queue.depths().file_open() > 1 {
+            let batch = queue.take_limited(false, one)?.unwrap();
+            assert!(matches!(
+                batch.priority(),
+                Priority::Changed | Priority::Recent | Priority::Overview
+            ));
+            let vectors = fake(&batch.texts())?;
+            queue.commit(batch, vectors)?;
+        }
+        assert_eq!(queue.depths().file_open(), 1);
+        let before = queue.stage();
+        assert!(before < Readiness::FileCoverageReady);
+        let last = queue.take_limited(false, one)?.unwrap();
+        let held = queue.stage();
+        assert!(held < Readiness::FileCoverageReady);
+        assert!(held >= before);
+        queue.retry(last);
+        assert_eq!(queue.stage(), before);
+        assert_eq!(queue.depths().file_open(), 1);
+        let last = queue.take_limited(false, one)?.unwrap();
+        let vectors = fake(&last.texts())?;
+        queue.commit(last, vectors)?;
+        assert_eq!(queue.depths().file_open(), 0);
+        assert!(queue.stage() >= Readiness::FileCoverageReady);
+        Ok(())
+    }
+
+    #[test]
+    fn tail_reorder_keeps_module_scan_order() -> Result<()> {
+        let (tmp, db) = project(&[
+            ("a.rs", "fn a_first() {}\nfn a_second() {}\n"),
+            ("b.rs", "fn b_first() {}\nfn b_second() {}\n"),
+        ])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut baseline = index.automatic_queue(&[], &[])?;
+        let mut ordered = index.automatic_queue(&[], &[])?;
+        let skip = |queue: &mut AutoQueue<'_>| -> Result<()> {
+            while matches!(queue.blocking_priority(), Some(priority) if priority < Priority::Modules)
+            {
+                if queue.take(false, 32, 8_192)?.is_none() {
+                    break;
+                }
+            }
+            Ok(())
+        };
+        skip(&mut baseline)?;
+        skip(&mut ordered)?;
+        ordered.order_background_tail(&["b.rs".into()])?;
+        let modules = |queue: &mut AutoQueue<'_>| -> Result<Vec<String>> {
+            let mut texts = Vec::new();
+            while queue.blocking_priority() == Some(Priority::Modules) {
+                let batch = queue.take(false, 1, 8_192)?.unwrap();
+                texts.push(batch.texts()[0].to_owned());
+            }
+            Ok(texts)
+        };
+        let before = modules(&mut baseline)?;
+        let after = modules(&mut ordered)?;
+        assert_eq!(before, after);
+        assert!(!before.is_empty());
         Ok(())
     }
 }

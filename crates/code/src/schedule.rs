@@ -58,6 +58,17 @@ pub struct QueueDepths {
 }
 
 impl QueueDepths {
+    pub fn saturating_add(self, other: Self) -> Self {
+        Self {
+            demand: self.demand.saturating_add(other.demand),
+            changed: self.changed.saturating_add(other.changed),
+            recent: self.recent.saturating_add(other.recent),
+            overview: self.overview.saturating_add(other.overview),
+            modules: self.modules.saturating_add(other.modules),
+            brief: self.brief.saturating_add(other.brief),
+        }
+    }
+
     pub fn file_open(&self) -> usize {
         self.changed
             .saturating_add(self.recent)
@@ -243,8 +254,11 @@ pub struct Throughput {
 }
 
 impl Throughput {
+    /// `helper` is omitted when that process has stopped. A retained sample
+    /// must not keep counting capacity that can no longer take batches.
     pub fn from_lanes(
-        lanes: [&RateModel; 2],
+        primary: &RateModel,
+        helper: Option<&RateModel>,
         kinds: &KindTokens,
         paused: bool,
         budget: Duration,
@@ -254,7 +268,7 @@ impl Throughput {
         let mut samples = 0u32;
         let mut overhead = Duration::ZERO;
         let mut measured = 0u32;
-        for lane in lanes {
+        for lane in std::iter::once(primary).chain(helper) {
             samples = samples.saturating_add(lane.samples);
             if lane.samples == 0 {
                 continue;
@@ -265,7 +279,7 @@ impl Throughput {
             measured = measured.saturating_add(1);
         }
         let overhead = if measured == 0 {
-            lanes[0].overhead
+            primary.overhead
         } else {
             overhead / measured
         };
@@ -274,7 +288,7 @@ impl Throughput {
             tokens_per_sec: tokens,
             overhead,
             samples,
-            batch_tokens: lanes[0].token_limit(budget),
+            batch_tokens: primary.token_limit(budget),
             kinds: kinds.clone(),
             paused,
         }
@@ -383,6 +397,17 @@ pub fn stage(lexical: bool, semantic: bool, depths: &QueueDepths) -> Readiness {
     } else {
         Readiness::LexicalReady
     }
+}
+
+/// Keep an already opened search open for this queue. A shrinking tail or a
+/// noisier throughput sample must not move `phase` back to embedding.
+pub fn hold_search(
+    already: bool,
+    policy: &IndexPolicy,
+    stage: Readiness,
+    tail_secs: Option<f64>,
+) -> bool {
+    already || release_search(policy, stage, tail_secs)
 }
 
 /// Open interactive search before the summary tail finishes.
@@ -550,21 +575,11 @@ mod tests {
     fn eta_uses_measured_throughput_and_kind_priors_until_observed() {
         let mut kinds = KindTokens::default();
         let mut lane = RateModel::prior(false);
-        let idle = Throughput::from_lanes(
-            [&lane, &RateModel::prior(false)],
-            &kinds,
-            false,
-            DEFAULT_BATCH_BUDGET,
-        );
+        let idle = Throughput::from_lanes(&lane, None, &kinds, false, DEFAULT_BATCH_BUDGET);
         let backlog = depths(0, 10, 100);
         assert!(idle.eta_seconds(&backlog).is_none());
         lane.observe(10, 140, Duration::from_millis(1_000));
-        let live = Throughput::from_lanes(
-            [&lane, &RateModel::prior(false)],
-            &kinds,
-            false,
-            DEFAULT_BATCH_BUDGET,
-        );
+        let live = Throughput::from_lanes(&lane, None, &kinds, false, DEFAULT_BATCH_BUDGET);
         let eta = live.eta_seconds(&backlog).unwrap();
         let expected =
             (100.0 * BRIEF_TOKEN_PRIOR + 10.0 * MODULE_TOKEN_PRIOR) / lane.effective_tokens_per_sec;
@@ -588,7 +603,8 @@ mod tests {
         primary.observe(32, 448, Duration::from_millis(80));
         cpu.observe(4, 56, Duration::from_millis(200));
         let both = Throughput::from_lanes(
-            [&primary, &cpu],
+            &primary,
+            Some(&cpu),
             &KindTokens::default(),
             false,
             DEFAULT_BATCH_BUDGET,
@@ -600,7 +616,8 @@ mod tests {
         );
         assert_eq!(both.samples, 2);
         let paused = Throughput::from_lanes(
-            [&primary, &cpu],
+            &primary,
+            Some(&cpu),
             &KindTokens::default(),
             true,
             DEFAULT_BATCH_BUDGET,
@@ -608,6 +625,22 @@ mod tests {
         assert!(paused.paused);
         assert!(!admit_batch(true));
         assert!(admit_batch(false));
+        let stopped = RateModel::prior(false);
+        let alone = Throughput::from_lanes(
+            &primary,
+            None,
+            &KindTokens::default(),
+            false,
+            DEFAULT_BATCH_BUDGET,
+        );
+        assert!((alone.items_per_sec - primary.effective_items_per_sec).abs() < 1e-6);
+        assert!(alone.items_per_sec < both.items_per_sec);
+        assert_eq!(stopped.samples, 0);
+        let policy = IndexPolicy::default();
+        let file = Readiness::FileCoverageReady;
+        assert!(hold_search(false, &policy, file, Some(400.0)));
+        assert!(hold_search(true, &policy, file, Some(10.0)));
+        assert!(!hold_search(false, &policy, file, Some(10.0)));
     }
 
     #[test]

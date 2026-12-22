@@ -146,8 +146,12 @@ impl Pool {
     }
 
     pub fn throughput(&self) -> Throughput {
+        // A stopped helper keeps its old samples on the lane. Leave them out
+        // until a live helper process exists again.
+        let helper = self.helper.is_some().then_some(&self.cpu.model);
         Throughput::from_lanes(
-            [&self.primary.model, &self.cpu.model],
+            &self.primary.model,
+            helper,
             &self.kinds,
             self.paused,
             self.batch_budget,
@@ -163,11 +167,11 @@ impl Pool {
     }
 
     fn stop_helper(&mut self) {
-        if self.router.retire()
-            && self.helper.take().is_some()
-            && let Some(host) = self.host.upgrade()
-        {
-            host.lock().unwrap().stop_helper();
+        if self.router.retire() && self.helper.take().is_some() {
+            self.cpu.model = RateModel::prior(false);
+            if let Some(host) = self.host.upgrade() {
+                host.lock().unwrap().stop_helper();
+            }
         }
     }
 

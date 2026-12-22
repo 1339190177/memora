@@ -550,7 +550,13 @@ fn watch(
                 policy.batch_budget,
             )?;
             let mut verified = false;
-            let mut warmed = false;
+            // `warm` syncs whatever is already committed. Search-ready loads
+            // the partial matrix; summary completion loads the tail. Queries
+            // also sync, but the second warm keeps that cost off the first
+            // request after the queue drains.
+            let mut warmed_search = false;
+            let mut warmed_complete = false;
+            let mut released = false;
             let mut next_demand = Instant::now();
             while job.active() {
                 if Instant::now() >= changes.next(next_scan) {
@@ -564,6 +570,7 @@ fn watch(
                     if current != seen && pid.is_none() && queue.priority().is_some() {
                         seen = current;
                         queue = index.automatic_queue(&report.changed_paths, &recent)?;
+                        released = false;
                     }
                     next_scan = Instant::now() + POLL;
                 }
@@ -594,21 +601,24 @@ fn watch(
                 let route = job.router.metrics();
                 let tail = throughput.tail_seconds(&queue.depths(), policy.target);
                 let eta = throughput.eta_seconds(&queue.depths());
-                let search_ready = schedule::release_search(&policy, stage, tail);
+                let search_ready = schedule::hold_search(released, &policy, stage, tail);
+                if search_ready {
+                    released = true;
+                }
                 let pending = queue.priority().or_else(|| pool.active());
                 let background = search_ready && stage < Readiness::SummaryIndexComplete;
                 if pending.is_none() {
                     pool.idle();
                     if let Some(mut timer) = initial.take() {
                         timer.lap("model.ready", queue.progress().covered_symbols);
-                        if job.active() && !foreground_busy && !warmed {
-                            warmed = true;
-                            // Optional acceleration. A failed warmup must not fail indexing.
-                            let _ = job.matrix.warm(&index);
-                        }
                     }
-                } else if search_ready && !warmed && !foreground_busy {
-                    warmed = true;
+                    if job.active() && !foreground_busy && !warmed_complete {
+                        warmed_complete = true;
+                        // Optional acceleration. A failed warmup must not fail indexing.
+                        let _ = job.matrix.warm(&index);
+                    }
+                } else if search_ready && !warmed_search && !foreground_busy {
+                    warmed_search = true;
                     let mut timer = IndexTimer::start();
                     timer.lap("model.search_ready", queue.progress().covered_symbols);
                     let _ = job.matrix.warm(&index);
@@ -650,7 +660,11 @@ fn watch(
                     _ => Duration::from_millis(400),
                 };
                 let report = ScheduleReport {
-                    mode: schedule::index_mode(&policy, stage, tail),
+                    mode: if search_ready && stage < Readiness::SummaryIndexComplete {
+                        schedule::IndexMode::Progressive
+                    } else {
+                        schedule::IndexMode::FastFull
+                    },
                     target: policy.target,
                     items_per_sec: round1(throughput.items_per_sec),
                     tokens_per_sec: round1(throughput.tokens_per_sec),
