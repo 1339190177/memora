@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS saved_chat(
 CREATE TABLE IF NOT EXISTS embedding(
  memory_id INTEGER PRIMARY KEY REFERENCES memory, model TEXT NOT NULL,
  digest TEXT NOT NULL, vector BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS memory_passage_embedding(
+ memory_id INTEGER NOT NULL REFERENCES memory ON DELETE CASCADE,
+ start_byte INTEGER NOT NULL, end_byte INTEGER NOT NULL,
+ digest TEXT NOT NULL, vector BLOB NOT NULL,
+ PRIMARY KEY(memory_id,start_byte), CHECK(start_byte>=0 AND end_byte>start_byte));
 CREATE TABLE IF NOT EXISTS english_summary(
  memory_id INTEGER PRIMARY KEY REFERENCES memory ON DELETE CASCADE,
  digest TEXT NOT NULL, translation TEXT NOT NULL);

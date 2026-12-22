@@ -3,6 +3,7 @@ use anyhow::Result;
 use memora_memory::{
     Memory,
     domain::query,
+    passage,
     store::{READ, SCOPED, memory},
 };
 use rusqlite::{Connection, params};
@@ -78,6 +79,10 @@ pub(crate) const MIN_SIMILARITY: f32 = 0.44;
 // Protect both semantic routes before the bounded cross-encoder pass.
 const SUMMARY_FLOOR: f32 = 0.40;
 const PER_ROUTE: usize = 4;
+// Preserve the established leading order before promoting protected semantic candidates.
+// This is a first-stage ordering boundary, independent of the returned memory count.
+#[cfg(feature = "local-model")]
+const PRESERVED_LEADERS: usize = 3;
 pub struct Neighbors {
     pub ids: Vec<i64>,
     protected: BTreeSet<i64>,
@@ -153,7 +158,7 @@ fn is_zero(value: &i32) -> bool {
     *value == 0
 }
 
-fn anchors(text: &str, request: &crate::ContextRequest) -> (bool, bool) {
+pub(crate) fn anchors(text: &str, request: &crate::ContextRequest) -> (bool, bool) {
     let mut file = false;
     let mut symbol = false;
     if !request.files.is_empty() {
@@ -277,8 +282,15 @@ pub(crate) fn blend(
         let (title, aliases, feedback): (String, String, i32) =
             hints.query_row([m.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         let lexical = order.get(&m.id);
-        let text = terms(&format!("{title} {aliases} {}", m.content));
-        let overlap = keys.intersection(&text).count();
+        let overlap = passage::split(&m.content)
+            .iter()
+            .filter_map(|span| span.text(&m.content))
+            .map(|text| {
+                let words = terms(&format!("{title} {aliases} {text}"));
+                keys.intersection(&words).count()
+            })
+            .max()
+            .unwrap_or_default();
         let cosine = scores.get(&m.id).copied().unwrap_or_default();
         let (file, symbol) = anchors(&m.content, request);
         let (locus_file, locus_symbol) = locus_hit(db, m.id, request)?;
@@ -336,7 +348,7 @@ pub(crate) fn blend(
     hits.sort_by_key(|(score, m)| std::cmp::Reverse((*score, m.memory.id)));
     // Preserve offline fallback order. Promote each semantic hit only once.
     #[cfg(feature = "local-model")]
-    if let Some(tail) = hits.get_mut(crate::rerank::LIMIT..)
+    if let Some(tail) = hits.get_mut(PRESERVED_LEADERS..)
         && !top.protected.is_empty()
     {
         tail.sort_by_key(|(_, m)| !top.protected.contains(&m.memory.id));

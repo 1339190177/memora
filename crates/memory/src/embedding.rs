@@ -1,5 +1,10 @@
 //! Local Qwen3 retrieval. Only explicit indexing sends record text to loopback.
-use crate::{MemoryStore, domain::sensitive, store::SCOPED};
+use crate::{
+    MemoryStore,
+    domain::sensitive,
+    passage::{self, Passage},
+    store::SCOPED,
+};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -7,12 +12,46 @@ use std::collections::HashMap;
 
 pub use memora_model::{Client, DIM, MODEL, Unit, client, client_with_timeout, encode};
 
+const LEGACY_PREFIX_CHARS: usize = 640;
+const EMBED_BATCH_SIZE: usize = 8;
+const MAX_DENSE_PASSAGE_MATCHES: usize = 4;
+
 #[derive(Serialize, Default)]
 pub struct Coverage {
     pub indexed: usize,
     pub reused: usize,
     pub skipped: usize,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub struct PassageMatch {
+    pub passage: Passage,
+    pub similarity: f32,
+}
+
+#[derive(Default)]
+pub struct Matches {
+    pub scores: HashMap<i64, f32>,
+    pub passages: HashMap<i64, Vec<PassageMatch>>,
+}
+
+fn digest(content: &str) -> String {
+    let hash = blake3::hash(content.as_bytes()).to_hex().to_string();
+    // Existing short-record vectors were already computed over the full text.
+    if content.chars().take(LEGACY_PREFIX_CHARS + 1).count() <= LEGACY_PREFIX_CHARS {
+        hash
+    } else {
+        format!("passage-v1:{hash}")
+    }
+}
+
+struct Pending {
+    id: i64,
+    digest: String,
+    passages: Vec<Passage>,
+    content: String,
+}
+
 impl MemoryStore {
     pub fn embed(
         &mut self,
@@ -31,32 +70,70 @@ impl MemoryStore {
                     report.skipped += 1;
                     continue;
                 }
-                let text = content.chars().take(640).collect::<String>();
-                let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
+                let digest = digest(&content);
                 if r.get::<_, Option<String>>(2)?.as_ref() == Some(&digest) {
                     report.reused += 1;
                     continue;
                 }
-                pending.push((r.get::<_, i64>(0)?, text, digest));
+                pending.push(Pending {
+                    id: r.get(0)?,
+                    digest,
+                    passages: passage::split(&content),
+                    content,
+                });
             }
         }
         let port = crate::models::Settings::read(&self.db)?.embedding;
         let agent = client(90);
         progress(0, pending.len());
-        for chunk in pending.chunks(8) {
-            let texts = chunk.iter().map(|(_, s, _)| s.as_str()).collect::<Vec<_>>();
-            let vectors = encode(&agent, port, &texts)?;
+        for records in pending.chunks(EMBED_BATCH_SIZE) {
+            let texts = records
+                .iter()
+                .flat_map(|r| {
+                    r.passages
+                        .iter()
+                        .map(|p| passage::scoring_text(&r.content, *p))
+                })
+                .collect::<Vec<_>>();
+            let mut vectors = Vec::with_capacity(texts.len());
+            for batch in texts.chunks(EMBED_BATCH_SIZE) {
+                let texts = batch.iter().map(String::as_str).collect::<Vec<_>>();
+                vectors.extend(encode(&agent, port, &texts)?);
+            }
+            let mut vectors = vectors.into_iter();
+            // Publish only complete parent indexes. A failed inference leaves
+            // the old index readable and completed batches reusable.
             let tx = self.db.transaction()?;
-            for ((id, _, digest), vector) in chunk.iter().zip(vectors) {
-                tx.execute("INSERT OR REPLACE INTO embedding(memory_id,model,digest,vector) VALUES(?,?,?,?)",params![id,MODEL,digest,vector.bytes()])?;
+            for record in records {
+                let vectors = vectors
+                    .by_ref()
+                    .take(record.passages.len())
+                    .collect::<Vec<_>>();
+                anyhow::ensure!(
+                    vectors.len() == record.passages.len() && !vectors.is_empty(),
+                    "incomplete memory embeddings"
+                );
+                tx.execute(
+                    "DELETE FROM memory_passage_embedding WHERE memory_id=?",
+                    [record.id],
+                )?;
+                tx.execute("INSERT OR REPLACE INTO embedding(memory_id,model,digest,vector) VALUES(?,?,?,?)",params![record.id, MODEL, record.digest, vectors[0].bytes()])?;
+                if record.passages.len() > 1 {
+                    for (span, vector) in record.passages.iter().zip(vectors) {
+                        tx.execute("INSERT INTO memory_passage_embedding(memory_id,start_byte,end_byte,digest,vector) VALUES(?,?,?,?,?)",params![record.id,span.start as i64,span.end as i64,record.digest,vector.bytes()])?;
+                    }
+                }
                 report.indexed += 1;
             }
+            anyhow::ensure!(vectors.next().is_none(), "unexpected memory embeddings");
             tx.commit()?;
             progress(report.indexed, pending.len());
         }
         Ok(report)
     }
 }
+
+/// Legacy callers (history browsing, inbox) retain parent-level scores.
 pub fn scores(
     db: &Connection,
     project: &str,
@@ -64,17 +141,23 @@ pub fn scores(
     now: i64,
     mixed: bool,
 ) -> Result<HashMap<i64, f32>> {
-    // Start with the optional index so an empty index never triggers a
-    // support check for every message. Release the cursor during inference.
-    let filter = format!(
-        "{SCOPED} SELECT s.id,e.vector FROM embedding e CROSS JOIN scoped s ON s.id=e.memory_id
-         WHERE e.model=?3 AND (s.state='active' OR ?4)
-           AND (s.status='active' OR (?4 AND s.status='pending'))"
-    );
-    let mut stmt = db.prepare(&filter)?;
+    Ok(matches(db, project, task, now, mixed)?.scores)
+}
+
+/// Use the best matching passage as the parent score and retain the most
+/// relevant ranges for source-grounded context construction. Older databases
+/// continue to use their original single record vectors until explicitly indexed.
+pub fn matches(
+    db: &Connection,
+    project: &str,
+    task: &str,
+    now: i64,
+    mixed: bool,
+) -> Result<Matches> {
+    let mut stmt = db.prepare(&matches_sql())?;
     let args = params![project, now, MODEL, mixed];
     if sensitive(task) || !stmt.exists(args)? {
-        return Ok(HashMap::new());
+        return Ok(Matches::default());
     }
     let prompt = format!(
         "Instruct: Given a task, retrieve relevant coding project memories and decisions.\nQuery: {}",
@@ -86,14 +169,141 @@ pub fn scores(
         &[&prompt],
     )?
     .remove(0);
-    // A history index can contain many thousands of 4 KiB vectors. Borrow
-    // one row at a time and keep only the scores.
-    let mut scores = HashMap::new();
-    let mut rows = stmt.query(args)?;
+    score_rows(stmt.query(args)?, &q)
+}
+
+fn matches_sql() -> String {
+    format!(
+        "{SCOPED} SELECT s.id,p.start_byte,p.end_byte,coalesce(p.vector,e.vector)
+         FROM embedding e CROSS JOIN scoped s ON s.id=e.memory_id
+         LEFT JOIN memory_passage_embedding p ON p.memory_id=e.memory_id AND p.digest=e.digest
+         WHERE e.model=?3 AND (s.state='active' OR ?4)
+           AND (s.status='active' OR (?4 AND s.status='pending'))"
+    )
+}
+
+fn score_rows(mut rows: rusqlite::Rows<'_>, q: &Unit) -> Result<Matches> {
+    let mut result = Matches::default();
     while let Some(row) = rows.next()? {
-        if let Some(score) = q.similarity(row.get_ref(1)?.as_blob()?) {
-            scores.insert(row.get(0)?, score);
+        let id = row.get::<_, i64>(0)?;
+        let Some(similarity) = q.similarity(row.get_ref(3)?.as_blob()?) else {
+            continue;
+        };
+        result
+            .scores
+            .entry(id)
+            .and_modify(|best| *best = best.max(similarity))
+            .or_insert(similarity);
+        if let (Some(start), Some(end)) =
+            (row.get::<_, Option<i64>>(1)?, row.get::<_, Option<i64>>(2)?)
+        {
+            let passages = result.passages.entry(id).or_default();
+            passages.push(PassageMatch {
+                passage: Passage {
+                    start: usize::try_from(start)?,
+                    end: usize::try_from(end)?,
+                },
+                similarity,
+            });
+            passages.sort_by(|a, b| {
+                b.similarity
+                    .total_cmp(&a.similarity)
+                    .then(a.passage.start.cmp(&b.passage.start))
+            });
+            passages.truncate(MAX_DENSE_PASSAGE_MATCHES);
         }
     }
-    Ok(scores)
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Kind, Proposal, Review};
+
+    fn vector(first: f32) -> Unit {
+        let mut v = vec![0.; DIM];
+        v[0] = first;
+        Unit::new(v).unwrap()
+    }
+
+    fn add(store: &mut MemoryStore, content: &str, approve: bool) -> Result<i64> {
+        let id = store.propose(
+            "test",
+            Proposal {
+                kind: Kind::Episodic,
+                content: content.into(),
+                topic: None,
+                replaces: None,
+                valid_until: None,
+            },
+            1,
+        )?;
+        if approve {
+            store.review(id, Review::Approve, "test", 2)?;
+        }
+        Ok(id)
+    }
+
+    fn stored(db: &Connection, project: &str, mixed: bool) -> Result<Matches> {
+        let mut stmt = db.prepare(&matches_sql())?;
+        score_rows(stmt.query(params![project, 3, MODEL, mixed])?, &vector(1.))
+    }
+
+    #[test]
+    fn passage_scores_respect_review_scope_and_legacy_vectors() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = MemoryStore::open(":memory:", directory.path())?;
+        let long = format!("{} target", "archival notes ".repeat(250));
+        let active = add(&mut store, &long, true)?;
+        let pending = add(&mut store, "pending target", false)?;
+        let legacy = add(&mut store, "previously indexed target", true)?;
+        let db = store.connection();
+        for (id, digest) in [
+            (active, "current"),
+            (pending, "current"),
+            (legacy, "legacy"),
+        ] {
+            db.execute(
+                "INSERT INTO embedding VALUES(?,?,?,?)",
+                params![id, MODEL, digest, vector(-1.).bytes()],
+            )?;
+        }
+        let span = *passage::split(&long).last().unwrap();
+        db.execute(
+            "INSERT INTO memory_passage_embedding VALUES(?,?,?,?,?)",
+            params![
+                active,
+                span.start as i64,
+                span.end as i64,
+                "current",
+                vector(1.).bytes()
+            ],
+        )?;
+        db.execute(
+            "INSERT INTO memory_passage_embedding VALUES(?,?,?,?,?)",
+            params![legacy, 0_i64, 1_i64, "obsolete", vector(1.).bytes()],
+        )?;
+        let actual = stored(db, store.project(), false)?;
+        assert_eq!(actual.scores[&active], 1.);
+        assert_eq!(actual.passages[&active][0].passage, span);
+        assert_eq!(actual.scores[&legacy], -1.);
+        assert!(!actual.passages.contains_key(&legacy));
+        assert!(!actual.scores.contains_key(&pending));
+        assert!(
+            stored(db, store.project(), true)?
+                .scores
+                .contains_key(&pending)
+        );
+        assert!(stored(db, "other-project", true)?.scores.is_empty());
+        store.review(active, Review::Revoke, "test", 3)?;
+        assert!(
+            !stored(store.connection(), store.project(), false)?
+                .scores
+                .contains_key(&active)
+        );
+        assert_eq!(digest("short"), blake3::hash(b"short").to_hex().as_str());
+        assert!(digest(&long).starts_with("passage-v1:"));
+        Ok(())
+    }
 }

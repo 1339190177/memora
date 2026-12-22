@@ -336,7 +336,7 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
                 |r| r.get(0),
             )?;
             let sql=format!("{SCOPED}
-                    SELECT id,kind,substr(content,1,480),topic,status,observed_at,valid_from,valid_until,replaces,sources,
+                    SELECT id,kind,content,topic,status,observed_at,valid_from,valid_until,replaces,sources,
                     (SELECT group_concat(DISTINCT agent) FROM evidence e WHERE e.memory_id=scoped.id
                        OR e.memory_id IN (SELECT observation FROM support WHERE summary=scoped.id)),
                     (SELECT max(event_time) FROM evidence e WHERE e.memory_id=scoped.id),
@@ -366,7 +366,7 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
             let mut rerank = memora_context::rerank::Rerank::default();
             let ranked_search = matches!(state, None | Some(State::Active | State::Pending));
             if ranked_search && embedding_offline {
-                items.truncate(memora_context::rerank::LIMIT);
+                items.truncate(memora_context::rerank::POOL);
                 total = items.len() as i64;
             } else if ranked_search && !scores.is_empty() {
                 let candidates = items
@@ -388,7 +388,7 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
                 entry.item.content = entry.item.content.chars().take(240).collect();
             }
             let metric = if rerank.offline() {
-                "重排离线 · 前三条"
+                "重排离线 · 候选排序"
             } else if rerank.relevance.is_empty() {
                 metric
             } else {
@@ -495,7 +495,7 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
                 RetrievalMode::Lexical => "词项检索",
                 RetrievalMode::Hybrid => "本机重排",
                 RetrievalMode::EmbeddingOffline => "向量服务离线 · 词项检索",
-                RetrievalMode::RerankOffline => "重排离线 · 前三条",
+                RetrievalMode::RerankOffline => "重排离线 · 候选排序",
             };
             let mut results = inspection.results;
             let mut sources = store.connection().prepare(
@@ -509,7 +509,15 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
                     .query_map([m.id], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 agents.insert(m.id, names);
-                cost.insert(m.id, m.context_line().len());
+                let bytes = inspection
+                    .preview
+                    .memory_content(m.id, &m.content)
+                    .or_else(|| inspection.actual.context.memory_content(m.id, &m.content))
+                    .map_or_else(
+                        || m.context_line().len(),
+                        |content| format!("[#{}] {}\n", m.id, content).len(),
+                    );
+                cost.insert(m.id, bytes);
                 m.content = m.content.chars().take(200).collect()
             }
             json!({"metric":metric,"relevance":inspection.relevance,"similarity":inspection.similarity,

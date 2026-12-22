@@ -3,6 +3,7 @@ mod collect;
 pub mod domain;
 pub mod lifecycle;
 mod locus;
+pub mod passage;
 pub mod store;
 mod strength;
 mod vitality;

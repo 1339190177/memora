@@ -281,6 +281,22 @@ impl MemoraService {
         now: i64,
     ) -> Result<bool> {
         match (id.as_i64(), item["summary"].as_str()) {
+            (Some(id), Some(summary)) if item.get("passages").is_some() => {
+                use memora_memory::passage::{Passage, render};
+                let Ok(ranges) = serde_json::from_value::<Vec<Passage>>(item["passages"].clone())
+                else {
+                    return Ok(false);
+                };
+                let Ok(parent) = self.explain(id, now) else {
+                    return Ok(false);
+                };
+                let source = &parent.memory.content;
+                let digest = format!("blake3:{}", blake3::hash(source.as_bytes()).to_hex());
+                Ok(!ranges.is_empty()
+                    && item["content_digest"] == digest
+                    && render(source, &ranges).as_deref() == Some(summary)
+                    && self.store.matches_active(id, source, now)?)
+            }
             (Some(id), Some(summary)) => self.store.matches_active(id, summary, now),
             _ => Ok(false),
         }

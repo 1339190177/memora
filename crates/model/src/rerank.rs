@@ -72,3 +72,27 @@ impl Rerank for LlamaRerank {
         Ok(scores)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn response_must_cover_each_candidate_once() {
+        for (ids, expected) in [([1, 0], true), ([0, 0], false), ([0, 2], false)] {
+            let response = Response {
+                model: RERANK_MODEL.into(),
+                results: ids
+                    .into_iter()
+                    .map(|index| Row {
+                        index,
+                        relevance_score: index as f32,
+                    })
+                    .collect(),
+            };
+            assert_eq!(
+                response.ordered(2, RERANK_MODEL).ok(),
+                expected.then_some(vec![0., 1.])
+            );
+        }
+    }
+}

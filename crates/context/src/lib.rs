@@ -2,12 +2,13 @@
 //! No workspace discovery or model lifecycle.
 mod context;
 mod pack;
+mod passages;
 #[cfg(feature = "local-model")]
 pub mod rerank;
 pub mod retrieval;
 pub mod session;
 use anyhow::{Result, ensure};
-pub use context::Context;
+pub use context::{Context, MemoryExcerpt};
 use memora_memory::{Memory, State};
 pub use pack::{ContextPack, MemoryProvenance, PackRequest};
 use rusqlite::Connection;
@@ -126,18 +127,29 @@ impl<'a> ContextEngine<'a> {
             .into_iter()
             .map(|r| r.memory)
             .collect();
+        scoring.prepare_passages(&mixed, q);
         #[cfg(feature = "local-model")]
         let mixed = if !scoring.scores.is_empty() {
             let mut mixed = mixed;
             mixed.retain(|m| m.state == State::Pending || results.iter().any(|e| e.id == m.id));
-            scoring.ranker.select(self.db, &scoring.query, mixed)
+            scoring
+                .ranker
+                .rank(self.db, &scoring.query, mixed, &scoring.passages)
         } else {
             mixed
         };
         let preview = if trial.is_empty() {
             actual.context.clone()
         } else {
-            Context::trial(&results, &mixed, trial, q.budget, q.limit)
+            Context::trial(
+                &results,
+                &mixed,
+                trial,
+                q.budget,
+                q.limit,
+                &scoring.passages,
+                q,
+            )
         };
         results.extend(mixed.into_iter().filter(|m| m.state != State::Active));
         // Keep eligible records even when only pending records are indexed.
@@ -168,6 +180,8 @@ impl<'a> ContextEngine<'a> {
     ) -> Result<(RecallTrace, Vec<Memory>)> {
         let scores = scoring.active.as_ref().unwrap_or(&scoring.scores);
         let ranked = retrieval::blend(self.db, self.project, q, now, false, scores)?;
+        #[cfg(feature = "local-model")]
+        let has_scores = !scores.is_empty();
         let (signals, hits): (Vec<_>, Vec<_>) = ranked
             .into_iter()
             .map(|r| {
@@ -177,16 +191,16 @@ impl<'a> ContextEngine<'a> {
                 )
             })
             .unzip();
+        scoring.prepare_passages(&hits, q);
         #[cfg(feature = "local-model")]
         let (mode, eligible) = if scoring.active_offline {
-            (
-                RetrievalMode::EmbeddingOffline,
-                hits.into_iter().take(rerank::LIMIT).collect(),
-            )
-        } else if scores.is_empty() {
+            (RetrievalMode::EmbeddingOffline, hits)
+        } else if !has_scores {
             (RetrievalMode::Lexical, hits)
         } else {
-            let hits = scoring.ranker.select(self.db, &scoring.query, hits);
+            let hits = scoring
+                .ranker
+                .rank(self.db, &scoring.query, hits, &scoring.passages);
             let mode = if scoring.ranker.offline() {
                 RetrievalMode::RerankOffline
             } else {
@@ -196,7 +210,7 @@ impl<'a> ContextEngine<'a> {
         };
         #[cfg(not(feature = "local-model"))]
         let (mode, eligible) = (RetrievalMode::Lexical, hits);
-        let context = Context::bounded(&eligible, q.budget, q.limit);
+        let context = Context::bounded(&eligible, q.budget, q.limit, &scoring.passages, q);
         let candidates = signals
             .into_iter()
             .map(|(id, bytes, signals)| {
@@ -205,10 +219,6 @@ impl<'a> ContextEngine<'a> {
                     Outcome::Selected
                 } else if context.over_budget.contains(&id) {
                     Outcome::OverBudget
-                } else if relevance.is_some_and(|s| s < MIN_RELEVANCE)
-                    && mode == RetrievalMode::Hybrid
-                {
-                    Outcome::BelowThreshold
                 } else {
                     Outcome::RankLimit
                 };
@@ -232,13 +242,13 @@ impl<'a> ContextEngine<'a> {
     }
 }
 
-const MIN_RELEVANCE: f32 = -2.;
-
 /// Query-local scores shared by the actual and trial passes. No cache can
 /// outlive a review action or a change of project.
 #[derive(Default)]
 struct Scoring {
     scores: HashMap<i64, f32>,
+    passages: passages::Selections,
+    dense_passages: passages::Selections,
     active: Option<HashMap<i64, f32>>,
     #[cfg(feature = "local-model")]
     query: String,
@@ -248,6 +258,20 @@ struct Scoring {
     ranker: rerank::Rerank,
 }
 impl Scoring {
+    fn prepare_passages(&mut self, hits: &[Memory], q: &ContextRequest) {
+        for memory in hits {
+            self.passages.entry(memory.id).or_insert_with(|| {
+                passages::rank(
+                    memory,
+                    q,
+                    self.dense_passages
+                        .get(&memory.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                )
+            });
+        }
+    }
     fn relevance(&self, id: i64) -> Option<f32> {
         #[cfg(feature = "local-model")]
         {
@@ -277,11 +301,17 @@ impl Scoring {
         {
             use memora_memory::{embedding, store::SCOPED};
             let query = q.model_query();
-            let scores = embedding::scores(engine.db, engine.project, &query, now, lab);
-            let offline = scores.is_err();
+            let matches = embedding::matches(engine.db, engine.project, &query, now, lab);
+            let offline = matches.is_err();
+            let matches = matches.unwrap_or_default();
             let mut state = Self {
                 query,
-                scores: scores.unwrap_or_default(),
+                scores: matches.scores,
+                dense_passages: matches
+                    .passages
+                    .into_iter()
+                    .map(|(id, spans)| (id, spans.into_iter().map(|span| span.passage).collect()))
+                    .collect(),
                 active_offline: offline,
                 ..Self::default()
             };
