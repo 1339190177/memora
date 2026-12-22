@@ -1,0 +1,17 @@
+id	kind	en	zh	refs
+1	X	Trace VersionReq::matches through the comparator loop to prerelease compatibility.	从 VersionReq::matches 跟踪比较器循环和预发布兼容性检查。	src/lib.rs:514 src/eval.rs:5 src/eval.rs:18
+2	X	How does Comparator::matches delegate and check the prerelease tag?	Comparator::matches 委托给谁，怎样检查预发布标签？	src/lib.rs:531 src/eval.rs:26 src/eval.rs:27
+3	X	Where does parsing a version reject a leading zero in the major number?	解析版本时在哪里拒绝带前导零的主版本号？	src/lib.rs:423 src/parse.rs:34 src/parse.rs:165
+4	X	How does VersionReq::parse handle a standalone wildcard?	VersionReq::parse 如何处理单独的通配符？	src/lib.rs:508 src/parse.rs:89 src/parse.rs:92
+5	X	Trace build metadata parsing to the inline storage length cutoff.	从构建元数据解析跟踪到内联存储的长度上限。	src/parse.rs:216 src/identifier.rs:104 src/identifier.rs:109
+6	X	How does Prerelease::is_empty check the internal representation?	Prerelease::is_empty 如何检查内部表示？	src/lib.rs:549 src/identifier.rs:167 src/identifier.rs:170
+7	X	Where does BuildMetadata::as_str choose between inline and heap data?	BuildMetadata::as_str 在哪里选择内联或堆上的数据？	src/lib.rs:563 src/identifier.rs:193 src/identifier.rs:196
+8	X	Trace the public version requirement check to the caret operator dispatch.	从公开的版本要求检查入口跟踪到脱字符运算符分派。	src/lib.rs:514 src/eval.rs:5 src/eval.rs:38
+9	N	Which built-in SQLite migration updates the schema version?	哪个内置 SQLite 迁移更新数据库模式版本？	""
+10	N	Where does the package registry download client retry an HTTP timeout?	包仓库下载客户端在哪里重试 HTTP 超时请求？	""
+11	N	How is GPU memory allocated for image rendering?	渲染图片时如何分配显存？	""
+12	N	Which method evicts entries from the distributed cache?	哪个方法清除分布式缓存条目？	""
+13	N	Where does the dependency solver backtrack after a version conflict?	版本冲突后依赖求解器在哪里回溯？	""
+14	N	Show the function that rotates OAuth refresh tokens.	找出轮换 OAuth 刷新令牌的函数。	""
+15	N	How does the server parse uploaded CSV attachments?	服务器如何解析上传的 CSV 附件？	""
+16	N	Which code sends notifications on a new release?	发布新版本时哪段代码发送通知？	""

@@ -63,7 +63,9 @@ impl Plan {
           UNION ALL SELECT * FROM (SELECT target,line,0,confidence FROM code_call WHERE caller=?1 AND target IS NOT NULL ORDER BY rowid LIMIT 5)
           UNION ALL SELECT * FROM (SELECT src,line,1,confidence FROM code_rel WHERE target=?1 ORDER BY rowid LIMIT 3)
           UNION ALL SELECT * FROM (SELECT target,line,0,confidence FROM code_rel WHERE src=?1 AND target IS NOT NULL ORDER BY kind,name,receiver,line LIMIT 3))
-          SELECT s.id,f.path,f.digest,s.name,s.first_line,s.last_line,a.line,a.incoming,coalesce(a.confidence,0.55)
+          SELECT s.id,f.path,f.digest,
+                 CASE WHEN a.incoming THEN (SELECT name FROM code_symbol WHERE id=?1) ELSE s.name END,
+                 s.first_line,s.last_line,a.line,a.incoming,coalesce(a.confidence,0.55)
           FROM adjacent a JOIN code_symbol s ON s.id=a.dst JOIN code_file f ON f.id=s.file
           WHERE f.project=?2 AND s.id!=?1 ORDER BY 9 DESC,s.id,a.line,a.incoming LIMIT 6")?;
         let mut links = vec![];
@@ -92,23 +94,17 @@ impl Plan {
                 let confidence = r.get::<_, f32>(8)?.clamp(0., 1.);
                 let score = node.score * 0.8 + confidence * 7.;
                 let k = links.len();
-                let symbol = r.get::<_, String>(3)?;
-                let line = self.files[site].lines[n - 1].trim();
-                let control = if ["if ", "return ", "defer ", "await "]
-                    .iter()
-                    .any(|p| line.contains(p))
-                {
-                    6.
-                } else {
-                    0.
-                };
+                // The site references the target in either traversal direction.
+                // Match the unqualified key used by direct definition seeds.
+                let target = r.get_ref(3)?.as_str()?;
+                let symbol = target.rsplit("::").next().unwrap_or(target).to_owned();
                 links.push(Seed {
                     file: site,
                     start: n.saturating_sub(1).max(1),
                     end: n + 2,
                     symbol: symbol.clone(),
                     origin: Origin::Graph,
-                    score: score + control,
+                    score,
                     confidence,
                     role: Role::Call,
                 });
@@ -156,6 +152,69 @@ impl Plan {
             links[k].score += 12. * links[k].confidence;
         }
         seeds.extend(links);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_directions_pair_the_site_with_its_target() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        std::fs::write(
+            root.join("a.py"),
+            "from b import scale_value\ndef render(x):\n    return scale_value(x)\n",
+        )?;
+        std::fs::write(root.join("b.py"), "def scale_value(x):\n    return x * 2\n")?;
+        for args in [&["init", "-q"][..], &["add", "-f", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        index.refresh()?;
+        let allowed = HashSet::from(["a.py".to_owned(), "b.py".to_owned()]);
+        for (path, start, symbol) in [("a.py", 2, "render"), ("b.py", 1, "scale_value")] {
+            let mut plan = Plan {
+                head: None,
+                id: String::new(),
+                project: index.project.into(),
+                files: vec![],
+                items: vec![],
+                limit: 2,
+                semantic: false,
+                offline: false,
+            };
+            let mut seeds = vec![Seed {
+                file: plan.file(&allowed, path, None)?.unwrap(),
+                start,
+                end: start + 1,
+                symbol: symbol.into(),
+                origin: Origin::Search,
+                score: 100.,
+                confidence: 1.,
+                role: Role::Definition,
+            }];
+            plan.expand(&index, &allowed, &mut seeds)?;
+            let sites: Vec<_> = seeds
+                .iter()
+                .filter(|s| {
+                    s.role == Role::Call
+                        && plan.files[s.file].path == "a.py"
+                        && (s.start..=s.end).contains(&3)
+                })
+                .collect();
+            assert!(!sites.is_empty(), "{path}");
+            assert!(sites.iter().all(|s| s.symbol == "scale_value"), "{path}");
+        }
         Ok(())
     }
 }

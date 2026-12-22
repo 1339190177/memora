@@ -1,0 +1,190 @@
+suite	variant	key	before_stages	after_stages	before_ranges	after_ranges	before_tokens	after_tokens
+rust	task-2048	rust72zh	+++C	CCCC	21	0	2045	81
+rust	task-4096	rust72zh	+++C	CCCC	34	0	4095	81
+rust	task-8192	rust72zh	+++C	CCCC	60	0	8188	81
+semver	task-2048	semver10en			21	0	2047	80
+semver	task-2048	semver10zh			16	0	2042	80
+semver	task-2048	semver11en			10	0	2003	80
+semver	task-2048	semver11zh			14	0	2046	80
+semver	task-2048	semver12en			16	0	2048	333
+semver	task-2048	semver12zh			17	0	2048	80
+semver	task-2048	semver13en			13	0	2024	319
+semver	task-2048	semver13zh			15	0	2044	80
+semver	task-2048	semver14en			16	0	2007	80
+semver	task-2048	semver14zh			16	0	2045	80
+semver	task-2048	semver15en			16	0	2041	333
+semver	task-2048	semver15zh			15	15	2047	2047
+semver	task-2048	semver16en			16	0	2037	331
+semver	task-2048	semver16zh			16	0	2040	80
+semver	task-2048	semver1en	+++	+++	13	13	2044	2044
+semver	task-2048	semver1zh	+++	+++	14	14	2046	2046
+semver	task-2048	semver2en	+++	+++	13	13	2047	2047
+semver	task-2048	semver2zh	+++	+++	10	10	2046	2046
+semver	task-2048	semver3en	B++	B++	15	15	2012	2012
+semver	task-2048	semver3zh	++B	++B	11	11	2009	2009
+semver	task-2048	semver4en	+++	+++	15	15	2048	2048
+semver	task-2048	semver4zh	+++	+++	12	12	2040	2040
+semver	task-2048	semver5en	+BB	+BB	14	14	2043	2043
+semver	task-2048	semver5zh	BBB	BBB	16	16	2046	2046
+semver	task-2048	semver6en	+++	+++	15	15	2047	2047
+semver	task-2048	semver6zh	+++	+++	15	15	1974	1974
+semver	task-2048	semver7en	+++	+++	12	12	2000	2000
+semver	task-2048	semver7zh	+++	+++	12	12	2046	2046
+semver	task-2048	semver8en	+B+	+B+	12	12	2045	2045
+semver	task-2048	semver8zh	B+B	B+B	18	18	2039	2039
+semver	task-2048	semver9en			15	0	2002	319
+semver	task-2048	semver9zh			15	0	2008	80
+semver	task-4096	semver10en			26	0	3076	80
+semver	task-4096	semver10zh			40	0	4096	80
+semver	task-4096	semver11en			27	0	4096	80
+semver	task-4096	semver11zh			30	0	4096	80
+semver	task-4096	semver12en			20	0	3913	333
+semver	task-4096	semver12zh			28	0	4012	80
+semver	task-4096	semver13en			34	0	4096	319
+semver	task-4096	semver13zh			32	0	4096	80
+semver	task-4096	semver14en			28	0	4045	80
+semver	task-4096	semver14zh			30	0	4084	80
+semver	task-4096	semver15en			24	0	4090	333
+semver	task-4096	semver15zh			23	23	4059	4059
+semver	task-4096	semver16en			45	0	4093	331
+semver	task-4096	semver16zh			35	0	4090	80
+semver	task-4096	semver1en	+++	+++	27	27	3950	3950
+semver	task-4096	semver1zh	+++	+++	31	31	4095	4095
+semver	task-4096	semver2en	+++	+++	28	28	4065	4065
+semver	task-4096	semver2zh	+++	+++	18	18	4095	4095
+semver	task-4096	semver3en	+++	+++	30	30	4059	4059
+semver	task-4096	semver3zh	+++	+++	24	24	4094	4094
+semver	task-4096	semver4en	+++	+++	37	37	4092	4092
+semver	task-4096	semver4zh	+++	+++	30	30	4034	4034
+semver	task-4096	semver5en	+BB	+BB	34	34	4092	4092
+semver	task-4096	semver5zh	BBB	BBB	39	39	4057	4057
+semver	task-4096	semver6en	+++	+++	32	32	4093	4093
+semver	task-4096	semver6zh	+++	+++	29	29	4095	4095
+semver	task-4096	semver7en	+++	+++	32	32	4088	4088
+semver	task-4096	semver7zh	+++	+++	34	34	4091	4091
+semver	task-4096	semver8en	+++	+++	32	32	4020	4020
+semver	task-4096	semver8zh	++B	++B	37	37	4095	4095
+semver	task-4096	semver9en			37	0	4020	319
+semver	task-4096	semver9zh			33	0	4096	80
+semver	task-8192	semver10en			26	0	3076	80
+semver	task-8192	semver10zh			54	0	6596	80
+semver	task-8192	semver11en			38	0	7734	80
+semver	task-8192	semver11zh			33	0	6201	80
+semver	task-8192	semver12en			20	0	3913	333
+semver	task-8192	semver12zh			32	0	5358	80
+semver	task-8192	semver13en			45	0	8186	319
+semver	task-8192	semver13zh			51	0	8148	80
+semver	task-8192	semver14en			32	0	4815	80
+semver	task-8192	semver14zh			33	0	4507	80
+semver	task-8192	semver15en			37	0	7186	333
+semver	task-8192	semver15zh			19	19	5435	5435
+semver	task-8192	semver16en			52	0	8152	331
+semver	task-8192	semver16zh			49	0	8186	80
+semver	task-8192	semver1en	+++	+++	48	48	8048	8048
+semver	task-8192	semver1zh	+++	+++	37	37	7291	7291
+semver	task-8192	semver2en	+++	+++	42	42	8099	8099
+semver	task-8192	semver2zh	+++	+++	43	43	8131	8131
+semver	task-8192	semver3en	+++	+++	52	52	8153	8153
+semver	task-8192	semver3zh	+++	+++	43	43	8119	8119
+semver	task-8192	semver4en	+++	+++	51	51	8154	8154
+semver	task-8192	semver4zh	+++	+++	33	33	7799	7799
+semver	task-8192	semver5en	+++	+++	52	52	8192	8192
+semver	task-8192	semver5zh	+++	+++	58	58	8161	8161
+semver	task-8192	semver6en	+++	+++	40	40	7744	7744
+semver	task-8192	semver6zh	+++	+++	36	36	7215	7215
+semver	task-8192	semver7en	+++	+++	44	44	8154	8154
+semver	task-8192	semver7zh	+++	+++	36	36	6977	6977
+semver	task-8192	semver8en	+++	+++	48	48	8102	8102
+semver	task-8192	semver8zh	+++	+++	62	62	8189	8189
+semver	task-8192	semver9en			49	0	8159	319
+semver	task-8192	semver9zh			52	0	8183	80
+negative	task-2048	rust76en			17	0	2048	81
+negative	task-2048	rust76zh			16	0	2047	81
+negative	task-2048	rust77en			18	0	2047	312
+negative	task-2048	rust77zh			19	0	2040	81
+negative	task-2048	rust78en			18	0	2047	81
+negative	task-2048	rust78zh			14	0	2039	81
+negative	task-2048	rust79en			16	0	2041	81
+negative	task-2048	rust79zh			20	0	2043	81
+negative	task-2048	rust80en			17	0	2043	81
+negative	task-2048	rust80zh			16	0	2036	81
+negative	task-4096	rust76en			41	0	4092	81
+negative	task-4096	rust76zh			40	0	4094	81
+negative	task-4096	rust77en			37	0	4094	312
+negative	task-4096	rust77zh			38	0	4096	81
+negative	task-4096	rust78en			27	0	4087	81
+negative	task-4096	rust78zh			30	0	4095	81
+negative	task-4096	rust79en			38	0	4069	81
+negative	task-4096	rust79zh			41	0	4092	81
+negative	task-4096	rust80en			38	0	4086	81
+negative	task-4096	rust80zh			39	0	4091	81
+negative	task-8192	rust76en			71	0	8153	81
+negative	task-8192	rust76zh			63	0	8161	81
+negative	task-8192	rust77en			81	0	8192	312
+negative	task-8192	rust77zh			83	0	8191	81
+negative	task-8192	rust78en			72	0	8184	81
+negative	task-8192	rust78zh			69	0	8183	81
+negative	task-8192	rust79en			75	0	8081	81
+negative	task-8192	rust79zh			55	0	7447	81
+negative	task-8192	rust80en			77	0	8187	81
+negative	task-8192	rust80zh			67	0	8152	81
+base64	task-2048	base6410en			14	14	2048	2048
+base64	task-2048	base6410zh			17	17	1984	1984
+base64	task-2048	base641en	+++	+++	12	12	2039	2039
+base64	task-2048	base641zh	++B	++B	11	11	2039	2039
+base64	task-2048	base642en	++B	++B	13	13	2040	2040
+base64	task-2048	base642zh	+++	+++	14	14	2045	2045
+base64	task-2048	base643en	+BB	+BB	15	15	2047	2047
+base64	task-2048	base643zh	+BB	+BB	14	14	2041	2041
+base64	task-2048	base644en	+++	+++	17	17	2047	2047
+base64	task-2048	base644zh	B++	B++	18	18	2044	2044
+base64	task-2048	base645en			11	0	2005	79
+base64	task-2048	base645zh			15	0	2025	79
+base64	task-2048	base646en			11	11	2037	2037
+base64	task-2048	base646zh			18	18	2048	2048
+base64	task-2048	base647en			13	0	2043	79
+base64	task-2048	base647zh			17	0	2045	79
+base64	task-2048	base648en			18	0	2038	79
+base64	task-2048	base648zh			14	0	2046	79
+base64	task-2048	base649en			15	0	2047	79
+base64	task-2048	base649zh			15	0	2013	79
+base64	task-4096	base6410en			31	31	4081	4081
+base64	task-4096	base6410zh			33	33	4095	4095
+base64	task-4096	base641en	+++	+++	30	30	4096	4096
+base64	task-4096	base641zh	+++	+++	25	25	4079	4079
+base64	task-4096	base642en	+++	+++	32	32	4087	4087
+base64	task-4096	base642zh	+++	+++	38	38	4056	4056
+base64	task-4096	base643en	+++	+++	33	33	4043	4043
+base64	task-4096	base643zh	+++	+++	31	31	4094	4094
+base64	task-4096	base644en	+++	+++	33	33	4094	4094
+base64	task-4096	base644zh	+++	+++	32	32	4029	4029
+base64	task-4096	base645en			36	0	4087	79
+base64	task-4096	base645zh			33	0	4055	79
+base64	task-4096	base646en			26	26	4094	4094
+base64	task-4096	base646zh			34	34	4092	4092
+base64	task-4096	base647en			23	0	4096	79
+base64	task-4096	base647zh			34	0	4055	79
+base64	task-4096	base648en			36	0	4054	79
+base64	task-4096	base648zh			33	0	4059	79
+base64	task-4096	base649en			29	0	4093	79
+base64	task-4096	base649zh			34	0	4091	79
+base64	task-8192	base6410en			60	60	8187	8187
+base64	task-8192	base6410zh			67	67	8180	8180
+base64	task-8192	base641en	+++	+++	52	52	8187	8187
+base64	task-8192	base641zh	+++	+++	48	48	8192	8192
+base64	task-8192	base642en	+++	+++	62	62	8191	8191
+base64	task-8192	base642zh	+++	+++	47	47	6753	6753
+base64	task-8192	base643en	+++	+++	64	64	8188	8188
+base64	task-8192	base643zh	+++	+++	51	51	8142	8142
+base64	task-8192	base644en	+++	+++	60	60	8191	8191
+base64	task-8192	base644zh	+++	+++	65	65	8146	8146
+base64	task-8192	base645en			59	0	8188	79
+base64	task-8192	base645zh			58	0	8191	79
+base64	task-8192	base646en			56	56	8187	8187
+base64	task-8192	base646zh			52	52	6541	6541
+base64	task-8192	base647en			48	0	8145	79
+base64	task-8192	base647zh			39	0	6082	79
+base64	task-8192	base648en			60	0	7921	79
+base64	task-8192	base648zh			67	0	8191	79
+base64	task-8192	base649en			38	0	5418	79
+base64	task-8192	base649zh			50	0	6167	79
