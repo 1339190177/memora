@@ -1,9 +1,10 @@
 mod behavior;
 mod value_flow;
-pub(crate) use value_flow::ValueFlow;
+pub(crate) use value_flow::{ValueFlow, function_boundary};
 mod boundaries;
 mod facts;
 mod http;
+mod rust_assertions;
 mod rust_fields;
 pub(crate) mod shadow;
 mod types;
@@ -481,6 +482,7 @@ fn extract_with(
         (mode == ExtractMode::Fast || (python && mode.relations())).then(shadow::Bindings::default);
     let mut script_owners =
         (mode.deep() && lang::script_fields::supports(family)).then(std::collections::HashMap::new);
+    let mut assertions = rust_assertions::Assertions::default();
     // An explicit stack also handles very deeply nested generated expressions.
     let mut stack = vec![(tree.root_node(), String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
@@ -497,6 +499,9 @@ fn extract_with(
             && let Some(i) = parent
             && let Some(mut call) = called(node, src, semantic.as_ref(), &symbols[i].qualified)
         {
+            if family == Family::Rust && node.kind() == "macro_invocation" {
+                assertions.observe(node, src, i);
+            }
             let relation = mode.call_kind(node);
             call.returned = matches!(relation, "CALLS" | "ASYNC_CALLS")
                 && returns.as_ref().is_some_and(|flows| flows[i].returns(node));
@@ -697,6 +702,7 @@ fn extract_with(
             }
         }
     }
+    assertions.attach(&mut parser, src, &mut symbols, semantic.as_ref());
     if let Some(bindings) = bindings {
         bindings.prune_sites(&mut symbols, mode == ExtractMode::Fast);
     }

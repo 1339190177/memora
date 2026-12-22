@@ -1,5 +1,7 @@
 # Graph P0 独立评测
 
+Markdown 与代码联合建图、Graphify 对照、自然语言起点和路径验证见[统一证据图验收记录](evidence.md)。下文保留原来的代码检索评测。
+
 2026-12-18 在 [Memora 公开快照 28c6552](https://github.com/phodal/memora/tree/28c65525a1a5b6b5b3aa36e4d41d48457d60a171) 上，**新图比旧图多命中 2 道符号首位题，前八覆盖率和文件首位持平**。新旧图都比关图多命中 2 道文件首位题。旧开发集前八从 24 提到 25，未达到 28 的目标。新题的关图基线已有 29 道，不能把两套题之间的差异算作优化收益。
 
 [预注册](protocol.md) · [固定抽样](sample.py) · [新题与定义坐标](cases.tsv) · [本机逐题结果](results.tsv) · [Auggie 逐题结果](auggie.tsv) · [调用边样本](edges.tsv)

@@ -18,7 +18,7 @@ memora code "在哪里处理应用更新失败后的回滚？" --limit 12 --rera
 memora code "Where does an interrupted update roll back?" --limit 12 --rerank=gar
 ```
 
-服务只监听 `127.0.0.1:18887`。问题和候选代码片段会发送到这个端口，请在可信本机确认端口由本服务占用。按 Ctrl+C 停止。客户端不使用代理或重定向。快照摘要用于核对返回结果与请求匹配，不能用于认证服务。端口不可用、响应不完整或超出 900 ms 推理预算时保留原排名。源码或 Git 可见性变化时拒绝返回失效结果。
+服务默认监听 `127.0.0.1:18887`。可用第二个参数或 `MEMORA_LAYA_PORT` 改端口，并与工作台保存的 Laya 端口保持一致。问题和候选代码片段会发送到这个端口，请在可信本机确认端口由本服务占用。按 Ctrl+C 停止。客户端不使用代理或重定向。快照摘要用于核对返回结果与请求匹配，不能用于认证服务。端口不可用、响应不完整或超出 900 ms 推理预算时保留原排名。源码或 Git 可见性变化时拒绝返回失效结果。
 
 - 模型来自 [tindang/laya-code 的固定 R2 版本](https://huggingface.co/tindang/laya-code/tree/831fa8321213ab66a8085d39f0014c5f9f8b5f91)。下载器校验固定清单及运行需要的五个数据文件，不执行远端 Python。权重和许可证保存在仓库外的 `~/.cache/memora/laya-code-r2/`。
 - 推理使用 [laya-codex 的 laya-model](https://github.com/pilotspace/laya-codex/tree/39e9739baa3e699a3ddb9f374fff227cdfe4d624/crates/laya-model)，模型与引擎均采用 Apache-2.0。服务使用上游 Noul 问题模板，按路径、行号、代码拼接，每条截取前 128 个状态 token。

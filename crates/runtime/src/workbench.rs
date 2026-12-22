@@ -71,7 +71,7 @@ pub enum Command {
         minutes: Option<i64>,
     },
     ModelStatus {
-        settings: Option<memora_memory::models::Settings>,
+        settings: Option<Value>,
     },
     ScanAndOrganize,
     AutoSettings {
@@ -688,7 +688,15 @@ impl Workbench {
                 return Ok(json!({"folders":library::recent_projects(&self.library.home)}));
             }
             Command::ModelStatus { settings } => {
-                if let Some(settings) = settings {
+                if let Some(patch) = settings {
+                    let mut merged = serde_json::to_value(memora_memory::models::Settings::read(
+                        &self.library.db,
+                    )?)?;
+                    let fields = patch.as_object().context("请检查模型设置")?;
+                    for (key, value) in fields {
+                        merged[key] = value.clone();
+                    }
+                    let settings: memora_memory::models::Settings = serde_json::from_value(merged)?;
                     settings.save(&self.library.db)?;
                 }
                 let settings = memora_memory::models::Settings::read(&self.library.db)?;
@@ -830,6 +838,7 @@ impl Workbench {
                     };
                     let progress = progress.clone();
                     let writes = self.indexing.writes.clone();
+                    let models = self.models.clone();
                     let inference = (!matches!(cmd, Command::Scan)).then(indexing::foreground);
                     std::thread::spawn(move || {
                         let _foreground = inference;
@@ -882,8 +891,18 @@ impl Workbench {
                                     }
                                     progress.lock().unwrap().scanning = false;
                                 }
-                                // Automatic jobs only use the server managed by the workbench.
-                                let port = automatic.then_some(18884);
+                                // Automatic jobs stay on the managed listener that passed the gate.
+                                let port = if automatic {
+                                    Some(
+                                        models
+                                            .lock()
+                                            .unwrap()
+                                            .managed_chat_port(c.connection())
+                                            .context("自动整理需要 Memora 启动的对话服务")?,
+                                    )
+                                } else {
+                                    None
+                                };
                                 let organized = c.consolidate_with_port(port, |done, total| {
                                     let mut state = progress.lock().unwrap();
                                     state.done = done;

@@ -97,3 +97,24 @@ flowchart TB
 详见[宿主架构](../../docs/architecture.md)和[分阶段实测](../../eval/indexing/scheduling.md)。
 
 各方案的实测收益、退化与选择依据见 [Pero 索引与检索算法复盘](../../docs/pero-indexing-retrospective.md)。
+
+## 架构分析与社区演进
+
+Graph Studio、CLI 和 MCP 共用 `memora_code::architecture`。架构分析基于指定提交的解析关系，将已解析的跨目录调用和导入投影为带权图。Louvain 式聚类可调整 resolution、歧义关系权重和高连接节点排除百分位。目录依赖计数、代表目录和循环依赖证据均来自原始有向关系。
+
+同一提交、路径策略和分析参数可直接读取 SQLite 中的架构投影。打开新提交时，沿有界的第一父提交历史寻找已有分析，拓扑相同则复用社区划分，拓扑变化则重新聚类，并根据目录成员重叠进行一对一社区 ID 继承。缓存由解析器版本、分析实现、路径策略、参数和 Git 树标识约束，损坏缓存会重新计算。未经缓存的历史修订无需提前构建。
+
+```sh
+memora code architecture --head HEAD --format summary
+memora code architecture --head HEAD --format markdown --output architecture.md
+memora code architecture --head HEAD --wiki ./architecture-wiki --format summary
+memora code architecture --head HEAD --resolution 1.2 --ambiguous-scale 0.3 --exclude-hubs-percentile 99
+memora code path Caller Callee --head HEAD
+memora code outline src/main.rs --head HEAD
+memora code callers SYMBOL --head HEAD
+memora code pr-overlap --base MAIN_SHA --head PR_1_SHA --head PR_2_SHA
+```
+
+Wiki 导出在指定目录下按提交和拓扑指纹创建索引及社区页面，包含跨社区依赖图和目录循环证据。MCP 的 `code.architecture` 返回有界概览，也接受 community ID 查看成员和边界关系。其他新增工具为 `code.path`、`code.outline`、`code.callers` 和 `code.pr_overlap`，均通过 `mcp --code` 的现有发现流程启用。
+
+路径查询默认沿调用方向，允许显式指定其他关系或双向搜索，返回每跳真实来源与最弱置信度。路径、文件大纲和调用点复核共用修订导航索引，首次缺失索引时从完整修订图构建，后续查询按需读取 SQLite。Caller 查询提供 AST 未解析的同名调用点供复核。PR 对照要求共同的本地 Git base，依据语义 diff、文件变更、社区和直接依赖交集生成风险证据。社区 ID 继承和 PR 重叠不代表已确认的业务边界或 Git 合并结果。

@@ -7,14 +7,15 @@ use crate::{
 use anyhow::{Result, ensure};
 #[cfg(feature = "maxscore")]
 pub use memora_code::MaxScoreCache;
+pub use memora_code::architecture;
 #[cfg(feature = "local-model")]
 pub use memora_code::{AutoQueue, Batch, IndexTimer, Priority, VectorCache, VectorProgress};
 pub use memora_code::{
     Budget, Capabilities, ChangeSet, CommitInfo, Compact, CompactSnapshotMatches,
     CompactSnapshotQuery, DefResult, ExplainResult, FileChecks, GitRepo, HealthReport, Hit,
     ImpactReport, IndexProfile, Location, Navigation, NavigationOptions, NavigationSession,
-    NeighborResult, Report, Results as CodeResults, RevisionPathRules, SymbolCard, TrackedTree,
-    fingerprint, query_compact_snapshot, token_count,
+    NeighborResult, Report, Results as CodeResults, RevisionGraph, RevisionPathRules, SymbolCard,
+    TrackedTree, fingerprint, query_compact_snapshot, token_count,
 };
 use memora_code::{CodeIndex, Hint, Results};
 use serde::Serialize;
@@ -127,6 +128,9 @@ impl ContextEngine<'_> {
     }
     pub fn code_snapshot_head(&self, revision: &str) -> Result<String> {
         self.code_index().snapshot_revision_ndjson(revision)
+    }
+    pub fn code_revision_graph(&self, revision: &str) -> Result<RevisionGraph> {
+        self.code_index().load_revision(revision)
     }
     pub fn code_snapshot_head_profile(
         &self,

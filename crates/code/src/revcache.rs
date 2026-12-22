@@ -70,8 +70,22 @@ pub(crate) fn store(
     db: &Connection,
     lang: &str,
     blob_sha256: &str,
-    parsed: &CachedParse,
+    parsed: &parse::Extracted,
 ) -> Result<()> {
+    #[derive(Serialize)]
+    struct BorrowedParse<'a> {
+        symbols: &'a [parse::Symbol],
+        imports: &'a [crate::imports::Import],
+        impls: &'a [parse::TraitImpl],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        package: Option<&'a str>,
+    }
+    let payload = BorrowedParse {
+        symbols: &parsed.symbols,
+        imports: &parsed.imports,
+        impls: &parsed.impls,
+        package: parsed.package.as_deref(),
+    };
     db.prepare_cached(
         "INSERT OR REPLACE INTO code_rev_parse(parser_version,lang,blob_sha256,payload,used_at)
          VALUES(?,?,?,?,?)",
@@ -80,7 +94,7 @@ pub(crate) fn store(
         parser_version(),
         lang,
         blob_sha256,
-        serde_json::to_vec(parsed)?,
+        serde_json::to_vec(&payload)?,
         now()
     ])?;
     Ok(())

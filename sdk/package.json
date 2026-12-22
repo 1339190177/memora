@@ -1,0 +1,27 @@
+{
+  "name": "memora-sdk-build",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "context",
+    "connectors"
+  ],
+  "scripts": {
+    "build": "tsc && node prepare.mjs",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:install": "node test/install.mjs",
+    "pack:release": "npm run build && node pack.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  },
+  "optionalDependencies": {
+    "@phodal/memora-sdk-darwin-arm64": "file:native/darwin-arm64",
+    "@phodal/memora-sdk-darwin-x64": "file:native/darwin-x64",
+    "@phodal/memora-sdk-linux-arm64": "file:native/linux-arm64",
+    "@phodal/memora-sdk-linux-x64": "file:native/linux-x64",
+    "@phodal/memora-sdk-win32-arm64": "file:native/win32-arm64",
+    "@phodal/memora-sdk-win32-x64": "file:native/win32-x64"
+  }
+}

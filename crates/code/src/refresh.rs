@@ -12,6 +12,8 @@ pub(super) struct Plan {
     pub file: i64,
     pub edits: Vec<Edit>,
     pub declarations_unchanged: bool,
+    pub hierarchy_unchanged: bool,
+    pub clone_inputs_unchanged: bool,
 }
 
 impl Plan {
@@ -66,6 +68,8 @@ impl Plan {
         )?;
         let mut edits = Vec::with_capacity(rows.len());
         let mut declarations_unchanged = true;
+        let mut hierarchy_unchanged = true;
+        let mut clone_inputs_unchanged = true;
         for (((id, _), old), next) in rows.into_iter().zip(old.symbols).zip(&next.symbols) {
             if old == *next {
                 edits.push(Edit::Keep);
@@ -83,6 +87,11 @@ impl Plan {
                     && old.signature == next.signature
                     && old.start == next.start
                     && old.is_test == next.is_test;
+                hierarchy_unchanged &= old.implements == next.implements
+                    && old.extends == next.extends
+                    && old.inherits == next.inherits;
+                clone_inputs_unchanged &= old.body_hash == next.body_hash
+                    && old.similarity_sketch == next.similarity_sketch;
                 edits.push(Edit::Replace(id));
             }
         }
@@ -90,6 +99,8 @@ impl Plan {
             file,
             edits,
             declarations_unchanged,
+            hierarchy_unchanged,
+            clone_inputs_unchanged,
         }))
     }
 }

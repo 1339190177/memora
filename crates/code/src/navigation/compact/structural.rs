@@ -1,0 +1,322 @@
+//! BM25 over the request's verified block corpus. No repository-specific
+//! vocabulary, stemming rules, or intent-dependent line weights.
+use super::{candidates::Seed, *};
+mod anchors;
+mod blocks;
+mod dictionary;
+mod flow;
+mod rank;
+pub(in crate::navigation) use blocks::Layouts;
+
+pub(super) fn expand(index: &CodeIndex<'_>, result: Results, q: &str) -> Result<(Results, String)> {
+    let t = dictionary::translate(q, result.semantic && !result.offline);
+    let result = if let Some(branch) = &t.branch {
+        index.expand_task_lexical(result, branch, 32)?
+    } else {
+        result
+    };
+    Ok((result, t.prompt(q)))
+}
+
+fn compact_tests(lower: &str) -> bool {
+    supplement::wants_tests(lower)
+        || lower.contains("assert")
+        || lower.split_whitespace().any(|s| {
+            let s = s.trim_matches(|c: char| !c.is_alphanumeric());
+            s.contains('.') && !s.contains('/') && Path::new(s).extension().is_some()
+        })
+}
+
+pub(super) fn enabled(stage: &str) -> bool {
+    std::env::var(format!("MEMORA_EVIDENCE_{stage}")).as_deref() != Ok("0")
+}
+
+fn tokens(text: &str) -> String {
+    let mut result = crate::search::terms(text);
+    // Keep the exact spelling of compound identifiers alongside their parts.
+    for word in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if word.contains('_') || word.chars().skip(1).any(char::is_uppercase) {
+            result.push(' ');
+            result.push_str(&word.to_ascii_lowercase());
+        }
+    }
+    result
+}
+
+struct Block {
+    pub evidence: Evidence,
+    pub matched: u128,
+    counts: Vec<(usize, usize)>,
+    length: usize,
+}
+
+#[derive(Default)]
+struct Corpus {
+    query: HashMap<String, usize>,
+    df: Vec<usize>,
+    blocks: Vec<Block>,
+    links: Vec<(usize, usize)>,
+    total: usize,
+}
+
+impl Corpus {
+    fn new(q: &str) -> Self {
+        let mut corpus = Self::default();
+        for term in tokens(q).split_whitespace().filter(|t| t.len() <= 128) {
+            let i = corpus.query.len();
+            if i == 128 {
+                break;
+            }
+            corpus.query.entry(term.to_owned()).or_insert(i);
+        }
+        corpus.df.resize(corpus.query.len(), 0);
+        corpus
+    }
+    fn add(&mut self, evidence: Evidence, body: &[String]) {
+        let mut counts = [0usize; 128];
+        let mut length = 0;
+        let mut matched = 0;
+        for term in tokens(&body.join("\n")).split_whitespace() {
+            length += 1;
+            if let Some(&i) = self.query.get(term) {
+                matched |= 1u128 << i;
+                counts[i] += 1;
+            }
+        }
+        let counts = counts[..self.df.len()]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &n)| {
+                if n == 0 {
+                    return None;
+                }
+                self.df[i] += 1;
+                Some((i, n))
+            })
+            .collect();
+        self.total += length;
+        self.blocks.push(Block {
+            evidence,
+            matched,
+            counts,
+            length,
+        });
+    }
+
+    fn finish(mut self, tests: bool) -> Vec<Block> {
+        let n = self.blocks.len() as f32;
+        let average = self.total.max(1) as f32 / n.max(1.);
+        let idf = self
+            .df
+            .iter()
+            .map(|&df| ((n + 1.) / (df as f32 + 0.5)).ln())
+            .collect::<Vec<_>>();
+        let mut scores = vec![];
+        for b in &self.blocks {
+            let norm = 1.2 * (0.25 + 0.75 * b.length as f32 / average);
+            scores.push(
+                b.counts
+                    .iter()
+                    .map(|&(i, tf)| idf[i] * 2.2 * tf as f32 / (tf as f32 + norm))
+                    .sum::<f32>(),
+            );
+        }
+        let peak = scores
+            .iter()
+            .copied()
+            .fold(0f32, f32::max)
+            .max(f32::EPSILON);
+        let test_fraction = self
+            .blocks
+            .iter()
+            .filter(|b| b.evidence.role == Role::Test)
+            .count() as f32
+            / n.max(1.);
+        for (b, score) in self.blocks.iter_mut().zip(scores) {
+            b.evidence.score += score / peak;
+            if !tests && b.evidence.role == Role::Test {
+                // Test bodies also reference production identifiers. Discount
+                // their frequency in proportion to the size of that partition.
+                b.evidence.score *= test_fraction.sqrt();
+            }
+        }
+        // Freeze the frontier: an edge can transfer relevance only once.
+        let base = self
+            .blocks
+            .iter()
+            .map(|b| b.evidence.score)
+            .collect::<Vec<_>>();
+        for (a, b) in self.links {
+            for (x, y) in [(a, b), (b, a)] {
+                self.blocks[x].evidence.score = self.blocks[x].evidence.score.max(base[y] / 2.);
+            }
+        }
+        self.blocks.retain(|b| b.evidence.score > 0.);
+        self.blocks
+            .sort_by(|a, b| b.evidence.score.total_cmp(&a.evidence.score));
+        self.blocks.truncate(256);
+        self.blocks
+    }
+}
+
+impl Plan {
+    pub(super) fn structural_order(
+        &mut self,
+        index: &CodeIndex<'_>,
+        cache: &Layouts,
+        seeds: &[Seed],
+        query: (&str, &str),
+        rerank: bool,
+        boundaries: &mut Vec<usize>,
+    ) -> Vec<(usize, usize)> {
+        let mut blocks = self.structural_blocks(cache, query.1, seeds);
+        #[cfg(feature = "local-model")]
+        if rerank
+            && std::env::var("MEMORA_EVIDENCE_RERANK").as_deref() == Ok("1")
+            && let Ok(settings) = memora_model::Settings::read(index.db)
+        {
+            let model = memora_model::LlamaRerank::new(memora_model::client(5), settings.rerank);
+            self.rerank_blocks(query.0, &mut blocks, &model);
+        }
+        #[cfg(not(feature = "local-model"))]
+        let _ = (index, rerank);
+        self.select_blocks(&mut blocks, boundaries, enabled("MMR"))
+    }
+
+    fn structural_blocks(&self, cache: &Layouts, q: &str, seeds: &[Seed]) -> Vec<Block> {
+        let mut corpus = Corpus::new(q);
+        let ast = enabled("AST");
+        let flow = enabled("FLOW");
+        let mut budget = 2 * 1024 * 1024;
+        for (file, f) in self.files.iter().enumerate() {
+            let size = f.lines.iter().map(|l| l.len() + 1).sum::<usize>();
+            if size > budget {
+                continue;
+            }
+            budget -= size;
+            let layout = cache.get(f);
+            let mut at = vec![None; f.lines.len() + 1];
+            let single;
+            let chunks = if ast {
+                &layout.chunks
+            } else {
+                single = (1..=f.lines.len()).map(|i| (i, i)).collect();
+                &single
+            };
+            let mut local = seeds.iter().filter(|s| s.file == file).collect::<Vec<_>>();
+            let mut tests = vec![false; f.lines.len() + 1];
+            for seed in &local {
+                if seed.role == Role::Test && seed.origin == Origin::Companion {
+                    tests[seed.start..=seed.end].fill(true);
+                }
+            }
+            local.retain(|s| s.score > 0.);
+            for &(start, end) in chunks {
+                let body = &f.lines[start - 1..end];
+                if layout.comments[start - 1..end].iter().all(|&c| c)
+                    || body.iter().all(|s| s.trim().is_empty())
+                    || body.iter().any(|s| s.len() > 2048)
+                {
+                    continue;
+                }
+                let seed = local
+                    .iter()
+                    .copied()
+                    .filter(|s| s.start <= end && start <= s.end)
+                    .max_by(|a, b| a.score.total_cmp(&b.score));
+                let prior = seed.map_or(0., |s| {
+                    // Distribute a symbol's vote across its constituent blocks.
+                    let size = layout.cost(s.start.max(1), s.end.min(f.lines.len()));
+                    s.score / (size.div_ceil(blocks::TARGET).max(1) as f32).sqrt()
+                });
+                let e = Evidence {
+                    file,
+                    start,
+                    end,
+                    score: prior,
+                    cost: layout.cost(start, end),
+                    origin: seed.map_or(Origin::Companion, |s| s.origin),
+                    role: if tests[start] {
+                        Role::Test
+                    } else {
+                        seed.map_or(Role::Use, |s| s.role)
+                    },
+                    confidence: seed.map_or(1., |s| s.confidence),
+                    symbol: seed.map_or_else(String::new, |s| s.symbol.clone()),
+                };
+                at[start..=end].fill(Some(corpus.blocks.len()));
+                corpus.add(e, body);
+            }
+            if flow {
+                for &(a, b) in &layout.links {
+                    if let (Some(&Some(x)), Some(&Some(y))) = (at.get(a), at.get(b))
+                        && x != y
+                    {
+                        corpus.links.push((x, y));
+                    }
+                }
+            }
+        }
+        corpus.finish(compact_tests(q))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shares_segmentation_and_preserves_compound_names() {
+        let c = Corpus::new("读取缓存 loadRecord record_id");
+        for key in [
+            "读取",
+            "缓存",
+            "load",
+            "record",
+            "id",
+            "loadrecord",
+            "record_id",
+        ] {
+            assert!(c.query.contains_key(key), "{key}");
+        }
+    }
+
+    #[cfg(feature = "local-model")]
+    #[test]
+    fn block_reranker_uses_original_query_and_rejects_partial_or_invalid_scores() {
+        struct Fake(Vec<f32>);
+        impl memora_model::Rerank for Fake {
+            fn rerank(&self, q: &str, docs: &[String]) -> Result<Vec<f32>> {
+                assert_eq!(q, "查询");
+                assert_eq!(docs, ["a.rs\nfn first() {}", "a.rs\nfn second() {}"]);
+                Ok(self.0.clone())
+            }
+        }
+        let p = Plan {
+            head: None,
+            id: String::new(),
+            project: ".".into(),
+            files: vec![File {
+                path: "a.rs".into(),
+                hash: "a".into(),
+                lines: vec!["fn first() {}".into(), "fn second() {}".into()],
+            }],
+            items: vec![],
+            limit: 1,
+            semantic: false,
+            offline: false,
+        };
+        let mut blocks = p.structural_blocks(&Layouts::default(), "first second", &[]);
+        let scores = |blocks: &[Block]| blocks.iter().map(|b| b.evidence.score).collect::<Vec<_>>();
+        let initial = scores(&blocks);
+        for scores_in in [vec![0.], vec![f32::NAN, 1.], vec![1., 1.]] {
+            p.rerank_blocks("查询", &mut blocks, &Fake(scores_in));
+            assert_eq!(scores(&blocks), initial);
+        }
+        p.rerank_blocks("查询", &mut blocks, &Fake(vec![0., 1.]));
+        assert_eq!(
+            p.select_blocks(&mut blocks, &mut vec![], false),
+            [(0, 2), (0, 1)]
+        );
+    }
+}

@@ -9,10 +9,16 @@ use rusqlite::{Connection, params};
 use std::collections::{BTreeSet, HashMap};
 
 pub fn terms(s: &str) -> BTreeSet<String> {
+    terms_from_chars(s.chars().take(4096))
+}
+
+/// Tokenize an already bounded input. Memory retrieval keeps its original
+/// prefix limit while graph sections use the index's file size bound.
+pub fn terms_from_chars(chars: impl Iterator<Item = char>) -> BTreeSet<String> {
     let mut words = BTreeSet::new();
     let mut latin = String::new();
     let mut prev = None;
-    for c in s.chars().take(4096).chain([' ']) {
+    for c in chars.chain([' ']) {
         let han = ('\u{3400}'..='\u{9fff}').contains(&c);
         if !han && c.is_alphanumeric() {
             latin.push(c.to_ascii_lowercase())

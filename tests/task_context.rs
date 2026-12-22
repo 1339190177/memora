@@ -516,3 +516,153 @@ fn task_records_vitality_only_for_returned_memories() -> Result<()> {
     assert_eq!(db.vitality(id)?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn compact_pairs_named_python_test_with_visible_method() -> Result<()> {
+    use memora::code::{Budget, NavigationOptions};
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    git(path, &["init", "-q"]);
+    fs::create_dir(path.join("tests"))?;
+    fs::write(
+        path.join("tests/test_records.py"),
+        "class TestReader:\n    def test_value(self):\n        assert self.reader.decode() == 7\n",
+    )?;
+    fs::write(
+        path.join("records.py"),
+        "class Reader:\n    def decode(self):\n        return 7\n",
+    )?;
+    fs::write(
+        path.join("other.py"),
+        "class Other:\n    def decode(self):\n        return 9\n",
+    )?;
+    git(path, &["add", "."]);
+    let db = MemoraService::open(":memory:", path)?;
+    let engine = db.engine();
+    engine.code_index().refresh()?;
+    let query = "Which method is under test in tests.test_records.TestReader.test_value and what does it assert?";
+    let page = || {
+        NavigationSession::default().compact(
+            engine.code_index(),
+            query,
+            NavigationOptions {
+                semantic: false,
+                ..Default::default()
+            },
+            Budget::new(Some(1024), None)?,
+        )
+    };
+    let result = page()?;
+    let rendered = serde_json::to_string(&result)?;
+    assert!(rendered.contains("assert self.reader.decode()"));
+    assert!(rendered.contains("records.py") && rendered.contains("return 7"));
+    fs::write(
+        path.join("records.py"),
+        "class Reader:\n    def decode(self):\n        return 8\n",
+    )?;
+    assert!(!page()?.entries.iter().any(|e| e.path == "records.py"));
+    Ok(())
+}
+
+#[test]
+fn compact_shows_both_owners_for_an_ambiguous_python_call() -> Result<()> {
+    use memora::code::{Budget, NavigationOptions};
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    git(path, &["init", "-q"]);
+    fs::create_dir(path.join("tests"))?;
+    fs::write(
+        path.join("tests/test_views.py"),
+        "class TestView:\n    def test_layout(self):\n        assert self.widget.layout(4) == 2\n",
+    )?;
+    for name in ["Grid", "List"] {
+        let gap = "    # unrelated\n".repeat(75);
+        fs::write(
+            path.join(format!("{name}.py")),
+            format!("class {name}:\n{gap}    def layout(self, size):\n        return size // 2\n"),
+        )?;
+    }
+    git(path, &["add", "."]);
+    let db = MemoraService::open(":memory:", path)?;
+    let engine = db.engine();
+    engine.code_index().refresh()?;
+    let result = NavigationSession::default().compact(
+        engine.code_index(),
+        "What method does test tests.test_views.TestView.test_layout assert?",
+        NavigationOptions {
+            semantic: false,
+            ..Default::default()
+        },
+        Budget::new(Some(1024), None)?,
+    )?;
+    for name in ["Grid", "List"] {
+        let entry = result
+            .entries
+            .iter()
+            .find(|f| f.path == format!("{name}.py"))
+            .unwrap();
+        assert!(entry.ranges.iter().any(|r| r.start == 1));
+        assert!(entry.ranges.iter().any(|r| r.text.contains("def layout")));
+    }
+    Ok(())
+}
+
+#[test]
+fn asserted_property_precedes_setup_and_allows_follow_up() -> Result<()> {
+    use memora::code::{Budget, NavigationOptions};
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    git(path, &["init", "-q"]);
+    fs::create_dir(path.join("tests"))?;
+    fs::write(
+        path.join("tests/test_window.py"),
+        "class TestWindow:\n    def test_default_width(self):\n        view = Window.open()\n        assert isinstance(view.width, int)\n",
+    )?;
+    fs::write(
+        path.join("window.py"),
+        "class Window:\n    @classmethod\n    def open(cls):\n        return cls()\n    @property\n    def width(self):\n        return 42\n",
+    )?;
+    fs::write(
+        path.join("other.py"),
+        "class Other:\n    @property\n    def width(self):\n        return 99\n",
+    )?;
+    git(path, &["add", "."]);
+    let db = MemoraService::open(":memory:", path)?;
+    let engine = db.engine();
+    engine.code_index().refresh()?;
+    let mut session = NavigationSession::default();
+    let page = session.compact(
+        engine.code_index(),
+        "Which property is under test in tests.test_window.TestWindow.test_default_width?",
+        NavigationOptions {
+            semantic: false,
+            ..Default::default()
+        },
+        Budget::new(Some(4096), None)?,
+    )?;
+    let text = serde_json::to_string(&page)?;
+    assert!(
+        text.contains("assert isinstance(view.width")
+            && text.contains("@property")
+            && text.contains("return 42")
+    );
+    assert!(!text.contains("def open") && !text.contains("return 99"));
+    let more = session.additional(
+        &engine.code_index(),
+        &page.context_id,
+        Budget::new(Some(4096), None)?,
+    )?;
+    let text = serde_json::to_string(&more)?;
+    assert!(text.contains("def open") && !text.contains("return 42"));
+    fs::write(path.join("window.py"), "class Window: pass\n")?;
+    assert!(
+        session
+            .additional(
+                &engine.code_index(),
+                &page.context_id,
+                Budget::new(Some(4096), None)?
+            )
+            .is_err()
+    );
+    Ok(())
+}

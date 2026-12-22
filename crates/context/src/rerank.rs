@@ -60,12 +60,15 @@ fn infer(db: &rusqlite::Connection, task: &str, hits: &mut [Memory]) -> Result<V
         }
     }
     let agent = memora_memory::embedding::client(3);
+    let port = memora_memory::models::Settings::read(db)
+        .map(|settings| settings.rerank)
+        .unwrap_or(memora_model::DEFAULT_RERANK_PORT);
     let query = task.chars().take(256).collect::<String>();
     let documents = hits
         .iter()
         .map(|m| m.content.chars().take(480).collect::<String>())
         .collect::<Vec<_>>();
-    let mut scores = score(&agent, &query, &documents)?;
+    let mut scores = score(&agent, port, &query, &documents)?;
     if task
         .split_whitespace()
         .filter(|word| word.bytes().any(|b| b.is_ascii_alphabetic()))
@@ -75,7 +78,7 @@ fn infer(db: &rusqlite::Connection, task: &str, hits: &mut [Memory]) -> Result<V
         let (indices, translated) = english_documents(db, hits)?;
         // Losing the optional second pass must not discard successful original scores.
         if !translated.is_empty()
-            && let Ok(extra) = score(&agent, &query, &translated)
+            && let Ok(extra) = score(&agent, port, &query, &translated)
         {
             for (i, english) in indices.into_iter().zip(extra) {
                 scores[i] = scores[i].max(english);
@@ -107,13 +110,14 @@ fn english_documents(
 
 fn score(
     agent: &memora_memory::embedding::Client,
+    port: u16,
     query: &str,
     documents: &[String],
 ) -> Result<Vec<f32>> {
     let mut scores = Vec::with_capacity(documents.len());
     for batch in documents.chunks(8) {
         let response: Response = agent.post_json(
-            "http://127.0.0.1:18886/v1/rerank",
+            &memora_model::loopback_url(port, "/v1/rerank"),
             serde_json::json!({"model":MODEL,"query":query,"documents":batch}),
         )?;
         scores.extend(response.ordered(batch.len())?);

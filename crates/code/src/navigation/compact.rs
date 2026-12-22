@@ -2,9 +2,12 @@
 //! Only the final serialized page is authoritative for either budget.
 use super::*;
 use std::{collections::BTreeSet, sync::LazyLock};
+mod assertion_paths;
 mod blocks;
 mod candidates;
 mod chains;
+mod continuity;
+mod edit;
 mod flow;
 mod focus;
 mod intent;
@@ -13,11 +16,16 @@ mod repair;
 mod rewrite;
 mod routes;
 mod slice;
+mod structural;
+mod suites;
+pub(super) use structural::Layouts;
 mod task;
 mod tests_and_code;
 pub use task::{TaskPlan, token_count};
 mod graph;
 mod packing;
+mod property;
+mod python;
 mod rank;
 pub(super) mod session;
 
@@ -184,16 +192,18 @@ impl Plan {
                     end += 1
                 }
                 let text = file.lines[start - 1..end].join("\n");
-                let handle = blake3::hash(&serde_json::to_vec(&(
+                let digest = blake3::hash(&serde_json::to_vec(&(
                     &self.project,
                     &self.head,
                     &file.path,
                     &file.hash,
                     start,
                     end,
-                ))?)
-                .to_hex()[..32]
-                    .to_owned();
+                ))?);
+                // cl100k_base packs three decimal digits per token. Keep all
+                // 128 bits and a distinct namespace from legacy hex handles.
+                let key = u128::from_be_bytes(digest.as_bytes()[..16].try_into().unwrap());
+                let handle = format!("r{key:039}");
                 ranges.push(Span {
                     start,
                     end,
@@ -270,8 +280,17 @@ impl NavigationSession {
         let head = crate::GitRepo::open(index.project)?.head()?;
         let allowed = visible(index.project)?;
         index.evidence_pool = true;
+        let test_query = o.supplement && focus::compact_tests(&q.to_ascii_lowercase());
+        let expanded = if test_query {
+            rewrite::expanded(q)
+        } else {
+            q.to_owned()
+        };
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
             let mut result = index.search(q, 32, o.semantic, &[])?;
+            if expanded != q && !result.literal_only {
+                result = index.expand_bilingual(result, &expanded, 32)?;
+            }
             result.prefer_source(q);
             Some(result)
         } else {
@@ -288,8 +307,23 @@ impl NavigationSession {
             semantic: result.as_ref().is_some_and(|r| r.semantic),
             offline: result.as_ref().is_some_and(|r| r.offline),
         };
-        plan.collect(&index, q, q, &allowed, result.as_ref(), o.supplement)?;
-        self.start(plan, budget)
+        plan.collect(
+            &index,
+            &expanded,
+            q,
+            &allowed,
+            result.as_ref(),
+            o.supplement,
+        )?;
+        let mut pair = vec![];
+        let order = if test_query && result.as_ref().is_some_and(|r| !r.literal_only) {
+            plan.focus_tests(&expanded);
+            pair = plan.python_pairs(&index, &allowed, q)?;
+            plan.continuous_order(&index, &expanded.to_ascii_lowercase())?
+        } else {
+            plan.order()
+        };
+        self.start(plan, budget, order, &pair)
     }
 }
 

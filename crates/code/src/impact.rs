@@ -206,7 +206,29 @@ impl CodeIndex<'_> {
         file: Option<&str>,
         depth: usize,
     ) -> Result<ImpactReport> {
-        let graph = self.load_revision(revision)?;
+        let graph = crate::revision_cache::load_projected(
+            self.db,
+            &GitRepo::open(self.project)?,
+            revision,
+            &self.revision_paths,
+            crate::revision::RevisionDepth::Resolved,
+            // Keep all edges traversed below, including external route targets.
+            Some(|edge| {
+                !edge.to_id.starts_with("unresolved:")
+                    && matches!(
+                        edge.kind.as_str(),
+                        "CALLS"
+                            | "USES_TYPE"
+                            | "IMPLEMENTS"
+                            | "READS_FIELD"
+                            | "WRITES_FIELD"
+                            | "TESTS"
+                            | "HANDLES_ROUTE"
+                            | "IMPORTS"
+                    )
+            }),
+            false,
+        )?;
         let depth = if depth == 0 { 2 } else { depth.min(4) };
         let definitions = revision_lookup(&graph, name, file)?;
         let mut report = ImpactReport {

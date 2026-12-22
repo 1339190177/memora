@@ -115,3 +115,178 @@ fn a_failed_export_preserves_the_destination() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn evidence_graph_exports_and_queries_are_interoperable() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    fixture(root)?;
+    fs::write(
+        root.join("guide.md"),
+        "# Workflow\n\n1. Run `caller()`.\n2. Check `target()`.\n",
+    )?;
+    assert!(
+        Command::new("git")
+            .current_dir(root)
+            .args(["add", "guide.md"])
+            .status()?
+            .success()
+    );
+    let run = |args: &[&str]| -> Result<Output> {
+        Ok(Command::new(env!("CARGO_BIN_EXE_memora"))
+            .current_dir(root)
+            .args(["--db", "state.db", "--home", "home", "graph"])
+            .args(args)
+            .output()?)
+    };
+    let call = |args: &[&str]| -> Result<serde_json::Value> {
+        let output = run(args)?;
+        assert!(output.status.success(), "{args:?} {output:?}");
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let report = call(&["build", "--output", "native.json"])?;
+    let snapshot = call(&["export"])?;
+    assert_eq!(
+        snapshot,
+        serde_json::from_slice::<serde_json::Value>(&fs::read(root.join("native.json"))?)?
+    );
+    assert_eq!(report["nodes"], snapshot["nodes"].as_array().unwrap().len());
+    assert_eq!(report["hyperedges"], 1);
+    assert_eq!(call(&["build"])?["coverage"]["markdown_reused"], 1);
+    let compatible = call(&["export", "--format", "graphify"])?;
+    call(&["build", "--format", "graphify", "--output", "graph.json"])?;
+    assert_eq!(
+        compatible,
+        serde_json::from_slice::<serde_json::Value>(&fs::read(root.join("graph.json"))?)?
+    );
+    assert_eq!(compatible["graph"]["hyperedges"], compatible["hyperedges"]);
+    assert_eq!(
+        compatible["hyperedges"][0]["nodes"],
+        snapshot["hyperedges"][0]["members"]
+    );
+    for (native, other) in snapshot["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(compatible["nodes"].as_array().unwrap())
+    {
+        assert_eq!(native["id"], other["id"]);
+        assert!(other["file_type"].is_string() && other["community"].is_number());
+    }
+    let links = compatible["links"].as_array().unwrap();
+    assert_eq!(report["edges"], links.len());
+    for (index, link) in links.iter().enumerate() {
+        assert_eq!(link["key"], index);
+        assert_eq!(link["source"], snapshot["links"][index]["source"]);
+        assert_eq!(link["target"], snapshot["links"][index]["target"]);
+        assert_eq!(
+            link["confidence_score"],
+            snapshot["links"][index]["confidence"]
+        );
+        assert!(matches!(
+            link["confidence"].as_str(),
+            Some("EXTRACTED" | "INFERRED" | "AMBIGUOUS")
+        ));
+    }
+    assert!(
+        links
+            .iter()
+            .any(|e| e["relation"] == "calls" && e["source_location"] == "L2")
+    );
+    let path = call(&["path", "Workflow", "caller", "--weighted"])?;
+    assert_eq!(path["hops"], 2);
+    assert_eq!(path["edges"][1]["source_file"], "guide.md");
+    assert_eq!(call(&["path", "target", "Workflow"])?["found"], false);
+    assert_eq!(
+        call(&["path", "target", "Workflow", "--undirected"])?["found"],
+        true
+    );
+    assert_eq!(call(&["chain", "caller", "target"])?["hops"], 1);
+    assert_eq!(
+        call(&["query", "--seed", "Workflow", "--dfs"])?["strategy"],
+        "dfs"
+    );
+    assert!(
+        !run(&[
+            "path",
+            "Workflow",
+            "target",
+            "--direction",
+            "in",
+            "--undirected"
+        ])?
+        .status
+        .success()
+    );
+    assert!(!run(&["build", "--scope", "docs"])?.status.success());
+    assert!(!run(&["build", "--format", "graphify"])?.status.success());
+    assert!(!run(&["chain", "Workflow", "caller"])?.status.success());
+    #[cfg(unix)]
+    {
+        let link = root.join("unsafe.json");
+        std::os::unix::fs::symlink(root.join("guide.md"), link)?;
+        assert!(
+            !run(&["export", "--output", "unsafe.json"])?
+                .status
+                .success()
+        );
+        assert!(fs::read_to_string(root.join("guide.md"))?.starts_with("# Workflow"));
+    }
+    Ok(())
+}
+
+#[test]
+fn offline_view_keeps_untrusted_evidence_as_data_and_source_is_opt_in() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    fixture(root)?;
+    let comment = "</script><script>untrusted()</script><!--DATA-->";
+    fs::write(
+        root.join("lib.rs"),
+        format!("fn target() {{}} // Out of scope\nfn caller() {{ target(); }} // {comment}\n"),
+    )?;
+    let run = |args: &[&str]| -> Result<Output> {
+        Ok(Command::new(env!("CARGO_BIN_EXE_memora"))
+            .current_dir(root)
+            .args([
+                "--db", "state.db", "--home", "home", "graph", "chain", "caller", "target",
+            ])
+            .args(args)
+            .output()?)
+    };
+    assert!(!run(&["--with-source"])?.status.success());
+    for source in [false, true] {
+        let mut args = vec!["--html", "path.html"];
+        if source {
+            args.push("--with-source");
+        }
+        let result = run(&args)?;
+        assert!(result.status.success(), "{result:?}");
+        let stdout: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        let html = fs::read_to_string(root.join("path.html"))?;
+        assert!(html.contains("default-src 'none'"));
+        assert_eq!(html.matches("</script>").count(), 2);
+        assert!(!html.contains("Out of scope"));
+        assert!(!html.contains(comment));
+        let (_, body) = html
+            .split_once("<script id=\"payload\" type=\"application/json\">")
+            .unwrap();
+        let (payload, _) = body.split_once("</script>").unwrap();
+        let data: serde_json::Value = serde_json::from_str(payload)?;
+        assert_eq!(data["report"], stdout);
+        assert_eq!(stdout["calls_only"], true);
+        assert_eq!(stdout["hops"], 1);
+        if source {
+            assert!(
+                data["lines"]["lib.rs"]["2"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(comment)
+            );
+        } else {
+            assert!(data["lines"].is_null());
+            assert!(!html.contains("untrusted()"));
+        }
+    }
+    Ok(())
+}

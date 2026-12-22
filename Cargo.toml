@@ -4,6 +4,7 @@ members = [
     "crates/context",
     "crates/code",
     "crates/maxscore",
+    "crates/tool-retrieval",
     "crates/knowledge",
     "crates/decision",
     "crates/storage",
@@ -19,7 +20,7 @@ resolver = "3"
 
 [package]
 name = "memora"
-version = "0.0.2"
+version = "0.0.3"
 description = "Local-first context engine for coding agents. Explore code, tests and Git history, and recall approved project decisions through the CLI or MCP."
 edition = "2024"
 license = "MIT"
@@ -36,7 +37,7 @@ local-model = ["memora-context/local-model", "dep:memora-model"]
 # Code index and graph search through memora-context.
 code = ["memora-context/code", "memora-runtime/code"]
 # MCP stdio server. Independent of clap so library hosts can enable it alone.
-mcp = ["code", "local-model", "dep:rmcp", "dep:tokio", "dep:schemars"]
+mcp = ["dep:tool-retrieval", "code", "local-model", "dep:rmcp", "dep:tokio", "dep:schemars"]
 # CLI binary, including the MCP subcommand.
 mcp-cli = ["mcp", "dep:clap"]
 cli = ["mcp-cli", "dep:tempfile"]
@@ -58,6 +59,7 @@ name = "acp_cli"
 required-features = ["acp"]
 
 [dependencies]
+tool-retrieval = { path = "crates/tool-retrieval", optional = true }
 ureq = { version="3.5", default-features=false, features=["json","rustls"], optional=true }
 memora-decision = { path = "crates/decision", optional=true }
 memora-memory = { path = "crates/memory" }

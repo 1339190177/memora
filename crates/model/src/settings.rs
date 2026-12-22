@@ -3,19 +3,33 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+fn default_rerank_port() -> u16 {
+    crate::DEFAULT_RERANK_PORT
+}
+
+fn default_laya_port() -> u16 {
+    crate::DEFAULT_LAYA_PORT
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub chat: u16,
     pub embedding: u16,
+    #[serde(default = "default_rerank_port")]
+    pub rerank: u16,
+    #[serde(default = "default_laya_port")]
+    pub laya: u16,
     pub model: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            chat: 18884,
-            embedding: 18885,
+            chat: crate::DEFAULT_CHAT_PORT,
+            embedding: crate::DEFAULT_EMBEDDING_PORT,
+            rerank: crate::DEFAULT_RERANK_PORT,
+            laya: crate::DEFAULT_LAYA_PORT,
             model: String::new(),
         }
     }
@@ -36,7 +50,7 @@ impl Settings {
 
     pub fn save(&self, db: &Connection) -> Result<()> {
         ensure!(
-            self.chat != 0 && self.embedding != 0,
+            self.chat != 0 && self.embedding != 0 && self.rerank != 0 && self.laya != 0,
             "端口范围为 1 到 65535"
         );
         ensure!(
@@ -73,7 +87,7 @@ impl Settings {
                 "schema":{"type":"object","additionalProperties":false,"required":["id"],
                     "properties":{"id":{"type":"integer","enum":(1..=documents.len()).collect::<Vec<_>>()}}}}}});
         let reply: serde_json::Value = crate::client(20).post_json_auth(
-            &format!("http://127.0.0.1:{}/v1/chat/completions", self.chat),
+            &crate::loopback_url(self.chat, "/v1/chat/completions"),
             body,
             key.as_deref(),
             32 * 1024,
@@ -146,6 +160,19 @@ mod tests {
         assert!(config.save(&db).is_err());
         assert_eq!(Settings::read(&db)?.chat, 8000);
         assert_eq!(Settings::read(&settings_db()?)?, Settings::default());
+        Ok(())
+    }
+
+    #[test]
+    fn settings_fill_rerank_and_laya_ports_for_legacy_rows() -> Result<()> {
+        let db = settings_db()?;
+        db.execute(
+            "INSERT INTO local_models VALUES(1,?)",
+            [r#"{"chat":18884,"embedding":18885,"model":""}"#],
+        )?;
+        let settings = Settings::read(&db)?;
+        assert_eq!(settings.rerank, crate::DEFAULT_RERANK_PORT);
+        assert_eq!(settings.laya, crate::DEFAULT_LAYA_PORT);
         Ok(())
     }
 

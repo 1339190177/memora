@@ -98,7 +98,11 @@ impl Router {
         text: &str,
     ) -> Result<embedding::Unit> {
         let mut timer = IndexTimer::start();
-        let endpoint = if primary == Models::embedding_port() {
+        let managed = models
+            .try_lock()
+            .ok()
+            .and_then(|mut host| host.managed_embed_port());
+        let endpoint = if managed == Some(primary) {
             self.0.lock().unwrap().choose(Instant::now())
         } else {
             None

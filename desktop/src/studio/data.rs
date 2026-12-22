@@ -313,16 +313,34 @@ impl Studio {
         let Some(settings) = self.model_status.get("settings").cloned() else {
             return;
         };
-        let chat = settings["chat"].as_u64().unwrap_or(18884).to_string();
-        let embedding = settings["embedding"].as_u64().unwrap_or(18885).to_string();
+        let chat = settings["chat"]
+            .as_u64()
+            .unwrap_or(memora::model::DEFAULT_CHAT_PORT as u64)
+            .to_string();
+        let embedding = settings["embedding"]
+            .as_u64()
+            .unwrap_or(memora::model::DEFAULT_EMBEDDING_PORT as u64)
+            .to_string();
+        let rerank = settings["rerank"]
+            .as_u64()
+            .unwrap_or(memora::model::DEFAULT_RERANK_PORT as u64)
+            .to_string();
+        let laya = settings["laya"]
+            .as_u64()
+            .unwrap_or(memora::model::DEFAULT_LAYA_PORT as u64)
+            .to_string();
         let model = settings["model"].as_str().unwrap_or("").to_string();
         let chat_input = self.chat_port.clone();
         let embed_input = self.embed_port.clone();
+        let rerank_input = self.rerank_port.clone();
+        let laya_input = self.laya_port.clone();
         let model_input = self.model_id.clone();
         let id = cx.entity_id();
         cx.with_window(id, |window, app| {
             chat_input.update(app, |state, cx| state.set_value(chat, window, cx));
             embed_input.update(app, |state, cx| state.set_value(embedding, window, cx));
+            rerank_input.update(app, |state, cx| state.set_value(rerank, window, cx));
+            laya_input.update(app, |state, cx| state.set_value(laya, window, cx));
             model_input.update(app, |state, cx| state.set_value(model, window, cx));
         });
     }
@@ -780,9 +798,16 @@ impl Studio {
             Dialog::Settings { .. } => {
                 let chat = self.chat_port.read(cx).value().parse::<u16>().unwrap_or(0);
                 let embedding = self.embed_port.read(cx).value().parse::<u16>().unwrap_or(0);
+                let rerank = self
+                    .rerank_port
+                    .read(cx)
+                    .value()
+                    .parse::<u16>()
+                    .unwrap_or(0);
+                let laya = self.laya_port.read(cx).value().parse::<u16>().unwrap_or(0);
                 let model = self.model_id.read(cx).value().trim().to_string();
                 self.check_models(
-                    Some(json!({"chat": chat, "embedding": embedding, "model": model})),
+                    Some(json!({"chat": chat, "embedding": embedding, "rerank": rerank, "laya": laya, "model": model})),
                     cx,
                 );
             }

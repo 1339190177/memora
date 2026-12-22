@@ -3,6 +3,7 @@
 
 mod chat;
 mod client;
+mod defaults;
 mod embed;
 mod rerank;
 mod settings;
@@ -10,6 +11,10 @@ mod unit;
 
 pub use chat::{Chat, ChatMessage, LlamaChat, catalog};
 pub use client::{Client, client, client_with_timeout};
+pub use defaults::{
+    DEFAULT_CHAT_PORT, DEFAULT_EMBEDDING_PORT, DEFAULT_LAYA_PORT, DEFAULT_RERANK_PORT, LOOPBACK,
+    loopback_url,
+};
 pub use embed::{EMBEDDING_MODEL, Embed, LlamaEmbed};
 pub use rerank::{LlamaRerank, RERANK_MODEL, RERANK_PORT, Rerank};
 pub use settings::{Settings, chat_key};

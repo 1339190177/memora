@@ -229,6 +229,19 @@ impl GitRepo {
         Ok(self.commit(rev)?.parents.into_iter().next())
     }
 
+    /// A bounded first-parent lineage, including the selected commit.
+    pub(crate) fn first_parent_history(&self, rev: &str, limit: usize) -> Result<Vec<String>> {
+        let rev = self.resolve(rev)?;
+        let limit = limit.clamp(1, 512).to_string();
+        Ok(text(
+            &self.root,
+            &["rev-list", "--first-parent", "-n", &limit, &rev],
+        )?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+    }
+
     pub fn changed_files(&self, base: &str, head: &str) -> Result<Vec<ChangedFile>> {
         let base = self.resolve(base)?;
         let head = self.resolve(head)?;
@@ -408,6 +421,28 @@ impl GitRepo {
             .into_iter()
             .map(|(path, src)| (PathBuf::from(path), src))
             .collect())
+    }
+
+    /// Regular source and project files for an isolated language server workspace.
+    pub fn analysis_files(&self, rev: &str) -> Result<Vec<String>> {
+        let rev = self.resolve(rev)?;
+        self.regular_tree_paths(&rev, |path| {
+            let file = Path::new(path);
+            !skip_revision_path(path)
+                && (crate::parse::supports(file)
+                    || matches!(
+                        file.file_name().and_then(|s| s.to_str()),
+                        Some(
+                            "Cargo.toml"
+                                | "Cargo.lock"
+                                | "go.mod"
+                                | "go.sum"
+                                | "package.json"
+                                | "tsconfig.json"
+                                | "jsconfig.json"
+                        )
+                    ))
+        })
     }
 
     pub fn source_files(&self, rev: &str) -> Result<Vec<String>> {

@@ -161,6 +161,10 @@ impl Plan {
             self.chains(&seeds, &lower, tests);
             if result.is_some_and(|r| !r.literal_only) {
                 self.repair(index, q, report, &seeds, allowed)?;
+                if focus::compact_tests(&lower) {
+                    self.assertion_paths(index, allowed, &lower)?;
+                    self.diagnostics(&lower);
+                }
             }
         }
         for seed in &seeds {

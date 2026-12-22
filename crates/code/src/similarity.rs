@@ -147,7 +147,19 @@ pub(crate) fn sketch(node: Node<'_>, source: &str) -> Option<Sketch> {
     Some(Sketch(bands))
 }
 
-pub(crate) fn pairs(sketches: &[Sketch]) -> impl Iterator<Item = (usize, usize, f64)> + '_ {
+pub(crate) fn pairs(
+    sketches: &[Sketch],
+) -> (usize, impl Iterator<Item = (usize, usize, f64)> + '_) {
+    let candidates = candidate_pairs(sketches);
+    (
+        candidates.len(),
+        candidates.into_iter().filter_map(move |(left, right)| {
+            score(&sketches[left], &sketches[right]).map(|score| (left, right, score))
+        }),
+    )
+}
+
+fn candidate_pairs(sketches: &[Sketch]) -> BTreeSet<(usize, usize)> {
     let mut candidates = BTreeSet::new();
     'bands: for band in 0..BANDS {
         let mut buckets: BTreeMap<[u64; ROWS], Vec<usize>> = BTreeMap::new();
@@ -171,15 +183,21 @@ pub(crate) fn pairs(sketches: &[Sketch]) -> impl Iterator<Item = (usize, usize, 
             }
         }
     }
-    candidates.into_iter().filter_map(move |(left, right)| {
-        let equal = sketches[left]
-            .0
-            .iter()
-            .flatten()
-            .zip(sketches[right].0.iter().flatten())
-            .filter(|(left, right)| left == right)
-            .count();
-        let score = equal as f64 / (BANDS * ROWS) as f64;
-        (score >= SIMILARITY_THRESHOLD).then_some((left, right, (score * 100.0).round() / 100.0))
-    })
+    candidates
 }
+
+fn score(left: &Sketch, right: &Sketch) -> Option<f64> {
+    let equal = left
+        .0
+        .iter()
+        .flatten()
+        .zip(right.0.iter().flatten())
+        .filter(|(left, right)| left == right)
+        .count();
+    let score = equal as f64 / (BANDS * ROWS) as f64;
+    (score >= SIMILARITY_THRESHOLD).then_some((score * 100.0).round() / 100.0)
+}
+
+mod incremental;
+pub(crate) mod index;
+pub(crate) use incremental::near_delta;

@@ -1,0 +1,9 @@
+suite	arm	tasks	tasks_with_candidates	attempts	tasks_with_reference	faster	lower_input	wall_total	wall_median	skill_read	first_mcp_nonempty	mcp_nonempty	mcp_errors	reference_reads	reference_errors	calls	input	cache_read	output
+cases	m	6	6	15	1	6	5	360.91	68.405	6	6	15	0	2	1	126	194383	1517568	18727
+cases	g	6	6	10	0	0	1	401.56	75.535	6	3	7	3	0	0	138	241203	2325504	21982
+blind	m	6	6	7	0	5	6	303.81	50.230	6	6	7	0	0	0	79	138875	628736	14975
+blind	g	6	6	14	0	1	0	363.60	56.290	6	2	6	7	0	0	95	211509	1405056	19044
+complex	m	6	6	13	0	4	4	494.15	75.810	6	6	13	0	0	0	150	197554	1813120	30375
+complex	g	6	6	14	0	2	2	533.59	84.145	6	2	7	7	0	0	148	295312	2261248	33168
+all	m	18	18	35	1	15	15	1158.87	64.190	18	18	35	0	2	1	355	530812	3959424	64077
+all	g	18	18	38	0	3	3	1298.75	75.000	18	7	20	17	0	0	381	748024	5991808	74194

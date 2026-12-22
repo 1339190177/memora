@@ -1,0 +1,96 @@
+//! Task-only workflow planning. Never expand discovery results or execute tools.
+use super::super::reads;
+use super::{Index, SHORTLIST, before_exclusions, literal, split_steps, without_assignments};
+use rmcp::model::Tool;
+use std::collections::{HashMap, HashSet};
+
+pub(super) struct Planner {
+    pub reads: HashSet<String>,
+    pub paths: HashMap<String, reads::ReadPath>,
+}
+
+impl Planner {
+    pub fn new(tools: &[Tool]) -> Self {
+        Self {
+            reads: tools
+                .iter()
+                .filter(|t| reads::is_read(t))
+                .map(|t| t.name.to_string())
+                .collect(),
+            paths: reads::paths(tools),
+        }
+    }
+}
+
+impl Index {
+    pub fn preload(&self, query: &str) -> Vec<&str> {
+        let lower = query.to_ascii_lowercase();
+        let clean = without_assignments(&lower, &self.numeric);
+        let task = before_exclusions(&clean);
+        let mut names = self.lookup(&clean).names;
+        let Some(&first) = names.first() else {
+            return names;
+        };
+        let planner = &self.planner;
+        if let Some((head, _)) = split_steps(task) {
+            if planner.reads.contains(first)
+                && let Some(&prior) = self.lookup(head).names.first()
+                && prior != first
+                && planner.reads.contains(prior)
+            {
+                names.retain(|n| *n != prior);
+                names.insert(1, prior);
+            }
+        } else if let Some(path) = planner.paths.get(first)
+            && !task.split_whitespace().any(|t| literal(t) == Some(first))
+            && !path.available(before_exclusions(&lower))
+            && !(task.ends_with('.') && !task.contains(char::is_whitespace))
+        {
+            names.retain(|n| *n != path.provider);
+            names.insert(1, path.provider.as_str());
+        }
+        names.truncate(SHORTLIST);
+        names
+    }
+    // Guided profiles load dependencies before their consumers. Explicit
+    // read sequences can fill all slots, but never add an earlier mutation.
+    pub fn plan(&self, query: &str) -> Vec<&str> {
+        let lower = query.to_ascii_lowercase();
+        let task = before_exclusions(&lower);
+        let clean = without_assignments(task, &self.numeric);
+        if clean.ends_with('.') && !clean.contains(' ') {
+            return self.preload(query);
+        }
+        let mut named = Vec::new();
+        for key in clean.split_whitespace().filter_map(literal) {
+            if let Some(name) = self.planner.reads.get(key)
+                && !named.contains(&name.as_str())
+            {
+                named.push(name.as_str());
+            } else {
+                return self.preload(query);
+            }
+        }
+        if named.len() == SHORTLIST && split_steps(&clean).is_some() {
+            return named;
+        }
+        let fallback = self.preload(query);
+        if !named.is_empty() || !fallback.iter().all(|n| self.planner.reads.contains(*n)) {
+            return fallback;
+        }
+        let mut plan = Vec::new();
+        for name in fallback {
+            if let Some(path) = self.planner.paths.get(name)
+                && !path.available(task)
+                && !plan.contains(&path.provider.as_str())
+            {
+                plan.push(path.provider.as_str());
+            }
+            if !plan.contains(&name) {
+                plan.push(name);
+            }
+        }
+        plan.truncate(SHORTLIST);
+        plan
+    }
+}
