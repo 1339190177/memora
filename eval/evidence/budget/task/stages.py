@@ -36,6 +36,12 @@ def evaluate(args):
         options.update(variants=["task-8192"], token_caps=caps)
     binary = args.binary.resolve()
     project = args.project.resolve()
+    if args.suite == "negative":
+        cases = [c for c in check.read(check.HERE.parent / "cases.tsv") if not c["refs"]]
+        return check.capture(project, binary, cases, **options)
+    if args.suite == "semver":
+        return check.capture(project, binary, check.read(check.HERE / "semver.tsv"),
+                             prefix="semver", tree="0327a3ca1172b175670c11f781a2ed7c90e8efa1", **options)
     if args.suite == "rust":
         cases = [c for c in check.read(check.HERE.parent / "cases.tsv") if c["refs"]]
         return check.capture(project, binary, cases, **options)
@@ -59,7 +65,7 @@ def evaluate(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=["rust", "tiny", "holdout", "probes"])
+    parser.add_argument("suite", choices=["rust", "tiny", "holdout", "probes", "negative", "semver"])
     parser.add_argument("project", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
@@ -76,7 +82,15 @@ if __name__ == "__main__":
         print("matched", sum(set(r["hits"]) == {"1"} for r in rows), len(rows),
               "tokens", sum(r["tokens"] for r in rows))
     else:
-        report(rows)
+        positives = [r for r in rows if r["hits"]]
+        if positives:
+            report(positives)
+        for limit in LIMITS:
+            group = [r for r in rows if r["variant"] == limit]
+            for label, expected in (("rejected", False), ("false rejection", True)):
+                subset = [r for r in group if bool(r["hits"]) == expected]
+                if subset:
+                    print(limit, label, sum(r["ranges"] == 0 for r in subset), len(subset))
         if args.suite == "rust":
             report_scope(rows, check.read(check.HERE.parent / "cases.tsv"))
     if args.trace:
