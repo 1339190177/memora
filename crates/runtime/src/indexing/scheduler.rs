@@ -147,6 +147,13 @@ impl Scheduler {
         let state = self.state.lock().unwrap();
         (state.endpoint, state.epoch)
     }
+    #[cfg(test)]
+    fn hold_quarantine(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.blocked {
+            state.blocked_until = Some(Instant::now() + Duration::from_secs(3600));
+        }
+    }
     fn acquire(self: &Arc<Self>, state: &mut State) -> Permit {
         state.busy = true;
         Permit {
@@ -452,6 +459,7 @@ mod lifecycle {
         let slot = scheduler.background(epoch, || true).unwrap();
         let client = memora_model::client_with_timeout(Duration::from_secs(1));
         assert!(slot.infer(&client, &["abc"]).is_err());
+        scheduler.hold_quarantine();
         assert!(scheduler.blocked());
         assert_eq!(scheduler.bind(endpoint), epoch);
         assert!(scheduler.background(epoch, || true).is_none());

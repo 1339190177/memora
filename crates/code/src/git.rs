@@ -159,7 +159,7 @@ impl GitRepo {
 
     pub fn worktree_root(&self) -> Result<PathBuf> {
         let top = text(&self.root, &["rev-parse", "--show-toplevel"])?;
-        Path::new(top.trim())
+        Path::new(&top)
             .canonicalize()
             .context("Git worktree root is unavailable")
     }
@@ -775,5 +775,26 @@ impl GitRepo {
             .chars()
             .take(240)
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worktree_root_keeps_trailing_space() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo ");
+        std::fs::create_dir(&root).unwrap();
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let canonical = root.canonicalize().unwrap();
+        let repo = GitRepo::open(canonical.to_str().unwrap()).unwrap();
+        assert_eq!(repo.worktree_root().unwrap(), canonical);
     }
 }

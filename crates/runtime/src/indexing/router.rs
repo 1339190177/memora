@@ -8,7 +8,7 @@ use anyhow::{Result, ensure};
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -20,6 +20,7 @@ pub(crate) struct Router {
     pub(super) primary: Arc<Scheduler>,
     pub(super) cpu: Arc<Scheduler>,
     cancelled: Arc<AtomicBool>,
+    embed_life: Mutex<Option<(Arc<AtomicU64>, u64)>>,
 }
 
 #[derive(Default)]
@@ -43,6 +44,7 @@ impl Router {
         Self {
             primary: self.primary.clone(),
             cpu: self.cpu.clone(),
+            embed_life: Mutex::new(self.embed_life.lock().unwrap().clone()),
             ..Default::default()
         }
     }
@@ -102,7 +104,16 @@ impl Router {
     pub fn bind(&self, host: &mut Models, port: u16) -> Result<(Endpoint, u64)> {
         let (launch, pid) = host.embedding_identity(port)?;
         let endpoint = Endpoint { launch, pid, port };
-        Ok((endpoint, self.primary.bind(endpoint)))
+        let epoch = self.primary.bind(endpoint);
+        *self.embed_life.lock().unwrap() = Some((host.embed_life(), host.embed_generation()));
+        Ok((endpoint, epoch))
+    }
+    fn same_embed_life(&self) -> bool {
+        self.embed_life
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|(life, generation)| life.load(Ordering::Acquire) == *generation)
     }
 
     fn model_guard(
@@ -280,7 +291,7 @@ impl Router {
             // Do not restart the 250 ms lock wait while holding a permit.
             // A busy host lock is not evidence that the bound instance changed.
             Err(std::sync::TryLockError::WouldBlock) => {
-                self.primary.current(epoch) && endpoint.port == primary
+                self.primary.current(epoch) && endpoint.port == primary && self.same_embed_life()
             }
             Err(_) => false,
         };
@@ -486,6 +497,25 @@ mod tests {
         assert_eq!(router.primary.current_endpoint().1, managed_epoch);
         assert_eq!(router.primary.current_endpoint().0.port, managed_port);
         drop(managed);
+        Ok(())
+    }
+
+    #[test]
+    fn busy_lock_rejects_a_replaced_embedding_generation() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        serve_vector(listener);
+        let router = Router::default();
+        let models = Mutex::new(Models::default());
+        router.bind(&mut models.lock().unwrap(), port)?;
+        let held = models.lock().unwrap();
+        held.bump_embed_life_for_test();
+        let error = match router.encode(&models, port, "query") {
+            Ok(_) => panic!("expected embedding instance changed"),
+            Err(error) => error.to_string(),
+        };
+        drop(held);
+        assert!(error.contains("embedding instance changed"), "{error}");
         Ok(())
     }
 }

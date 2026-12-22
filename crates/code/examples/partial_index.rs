@@ -203,10 +203,8 @@ fn main() -> Result<()> {
                 "invalid search in {arm} case {}",
                 i + 1
             );
-            if matches!(arm, "E" | "EW") {
-                db.execute_batch("ROLLBACK TO question; RELEASE question;")?;
-            }
-            // Only grading sees the expected path, name and line.
+            // Only grading sees the expected path, name and line. Capture
+            // target visibility before rolling back on-demand references.
             let mut target = db.prepare_cached(
                 "SELECT s.id,s.name,s.first_line
                 FROM code_symbol s JOIN code_file f ON f.id=s.file
@@ -234,6 +232,9 @@ fn main() -> Result<()> {
                     )?;
                     dense = dense.into_iter().chain(result.dense_rank(id)).min();
                 }
+            }
+            if matches!(arm, "E" | "EW") {
+                db.execute_batch("ROLLBACK TO question; RELEASE question;")?;
             }
             let shortlist = result
                 .shortlist()

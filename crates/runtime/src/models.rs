@@ -14,6 +14,10 @@ use std::{
     net::TcpStream,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -97,6 +101,7 @@ pub struct Models {
     failed: HashMap<Role, String>,
     embedding: Option<std::sync::Arc<workers::Embedding>>,
     cpu: Option<(Child, u16)>,
+    embed_life: Arc<AtomicU64>,
     #[cfg(test)]
     test_managed_embed_port: Option<u16>,
 }
@@ -206,12 +211,26 @@ impl Models {
             .context("无法启动 llama-server，请检查执行权限")?;
         if role == Role::Embed {
             self.embedding = embedding;
+            self.bump_embed_life();
         }
         self.owned.insert(role, child);
         self.listen.insert(role, port);
         self.failed.remove(&role);
 
         Ok(())
+    }
+    pub(crate) fn embed_life(&self) -> Arc<AtomicU64> {
+        self.embed_life.clone()
+    }
+    pub(crate) fn embed_generation(&self) -> u64 {
+        self.embed_life.load(Ordering::Acquire)
+    }
+    fn bump_embed_life(&self) {
+        self.embed_life.fetch_add(1, Ordering::Release);
+    }
+    #[cfg(test)]
+    pub(crate) fn bump_embed_life_for_test(&self) {
+        self.bump_embed_life();
     }
     pub fn select_server(&mut self, path: &Path) -> Result<()> {
         ensure!(
@@ -260,6 +279,7 @@ impl Models {
             })
     }
     fn reap(&mut self) {
+        let had_embed = self.owned.contains_key(&Role::Embed);
         self.owned.retain(|role, child| {
             if let Ok(Some(_)) = child.try_wait() {
                 self.failed.insert(
@@ -272,12 +292,19 @@ impl Models {
                 true
             }
         });
-        if !self.owned.contains_key(&Role::Embed) {
+        if had_embed && !self.owned.contains_key(&Role::Embed) {
+            self.bump_embed_life();
+            self.stop_helper();
+            self.embedding = None;
+        } else if !self.owned.contains_key(&Role::Embed) {
             self.stop_helper();
             self.embedding = None;
         }
     }
     pub fn stop_all(&mut self) {
+        if self.owned.contains_key(&Role::Embed) {
+            self.bump_embed_life();
+        }
         self.stop_helper();
         self.embedding = None;
         self.listen.clear();
@@ -361,6 +388,7 @@ impl Models {
                     .context("只能停止 Memora 启动的服务")?;
                 self.listen.remove(&role);
                 if role == Role::Embed {
+                    self.bump_embed_life();
                     self.stop_helper();
                     self.embedding = None;
                 }
