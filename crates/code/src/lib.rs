@@ -42,6 +42,7 @@ mod revision_cache;
 mod revision_navigation;
 mod revision_paths;
 mod revision_reuse;
+pub mod schedule;
 mod search;
 mod similarity;
 mod tree;

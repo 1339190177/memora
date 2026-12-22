@@ -1,7 +1,9 @@
 //! Only the controller touches SQLite. Workers have at most one outstanding
-//! batch each. A slow CPU completion never imposes a barrier on Metal.
+//! batch each. Batch size follows a latency budget, and a pause drops the
+//! next batch before it is dispatched.
 use super::{Models, Request};
 use anyhow::Result;
+use memora_code::schedule::{self, KindTokens, RateModel, Throughput};
 use memora_context::code::{AutoQueue, Batch, IndexTimer, Priority};
 use memora_memory::{embedding, models};
 use std::{
@@ -23,10 +25,11 @@ struct Lane {
     tx: mpsc::SyncSender<(u16, Batch)>,
     active: Option<Priority>,
     sent: Option<Instant>,
+    model: RateModel,
 }
 
 impl Lane {
-    fn start(helper: bool, tx: mpsc::Sender<Completed>) -> Result<Self> {
+    fn start(helper: bool, accelerated: bool, tx: mpsc::Sender<Completed>) -> Result<Self> {
         let (sender, rx) = mpsc::sync_channel::<(u16, Batch)>(1);
         thread::Builder::new()
             .name(
@@ -76,6 +79,7 @@ impl Lane {
             tx: sender,
             active: None,
             sent: None,
+            model: RateModel::prior(!helper && accelerated),
         })
     }
 
@@ -94,12 +98,13 @@ pub(crate) struct Pool {
     primary: Lane,
     cpu: Lane,
     rx: mpsc::Receiver<Completed>,
-    parallel: bool,
     cpu_enabled: bool,
     helper: Option<(u32, u16)>,
     check_helper: Instant,
-    limit: usize,
-    bytes: usize,
+    item_ceiling: usize,
+    batch_budget: Duration,
+    paused: bool,
+    kinds: KindTokens,
     retry: Option<Instant>,
 }
 
@@ -116,22 +121,43 @@ impl Pool {
         parallel: bool,
         cpu_enabled: bool,
         router: std::sync::Arc<super::router::Router>,
+        batch_budget: Duration,
     ) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         Ok(Self {
             host: host.clone(),
             router,
-            primary: Lane::start(false, tx.clone())?,
-            cpu: Lane::start(true, tx)?,
+            primary: Lane::start(false, parallel, tx.clone())?,
+            cpu: Lane::start(true, false, tx)?,
             rx,
-            parallel,
             cpu_enabled,
             helper: None,
             check_helper: Instant::now(),
-            limit: if parallel { 32 } else { 4 },
-            bytes: 3000,
+            item_ceiling: if parallel { 32 } else { 8 },
+            batch_budget,
+            paused: false,
+            kinds: KindTokens::default(),
             retry: None,
         })
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    pub fn throughput(&self) -> Throughput {
+        // A stopped helper keeps its old samples on the lane. Leave them out
+        // until a live helper process exists again.
+        // `cpu_enabled` drops on a helper error even if `retire` cannot clear
+        // `helper` while a query still holds the CPU route.
+        let helper = (self.cpu_enabled && self.helper.is_some()).then_some(&self.cpu.model);
+        Throughput::from_lanes(
+            &self.primary.model,
+            helper,
+            &self.kinds,
+            self.paused,
+            self.batch_budget,
+        )
     }
 
     pub fn active(&self) -> Option<Priority> {
@@ -143,11 +169,11 @@ impl Pool {
     }
 
     fn stop_helper(&mut self) {
-        if self.router.retire()
-            && self.helper.take().is_some()
-            && let Some(host) = self.host.upgrade()
-        {
-            host.lock().unwrap().stop_helper();
+        if self.router.retire() && self.helper.take().is_some() {
+            self.cpu.model = RateModel::prior(false);
+            if let Some(host) = self.host.upgrade() {
+                host.lock().unwrap().stop_helper();
+            }
         }
     }
 
@@ -176,11 +202,20 @@ impl Pool {
     }
 
     pub fn dispatch(&mut self, pid: u32, port: u16, queue: &mut AutoQueue<'_>) -> Result<()> {
-        if self.primary.active.is_none()
-            && let Some(batch) = queue.take(false, self.limit, self.bytes)?
-        {
-            self.primary.send(port, batch)?;
-            self.router.primary(true);
+        // A pause is applied before take(), so the batch is never encoded
+        // only to be discarded. Each lane already holds at most one batch.
+        if !schedule::admit_batch(self.paused) {
+            return Ok(());
+        }
+        if self.primary.active.is_none() {
+            let budget = self
+                .primary
+                .model
+                .batch(self.batch_budget, self.item_ceiling);
+            if let Some(batch) = queue.take_limited(false, budget)? {
+                self.primary.send(port, batch)?;
+                self.router.primary(true);
+            }
         }
         if self.cpu.active.is_none()
             && queue.backlog() > 320
@@ -188,7 +223,8 @@ impl Pool {
             && let Some((child, _)) = self.helper
             && self.router.claim_bulk(pid, child, port)
         {
-            if let Some(batch) = queue.take(true, 32, 3000)? {
+            let budget = self.cpu.model.batch(self.batch_budget, 32);
+            if let Some(batch) = queue.take_limited(true, budget)? {
                 self.cpu.send(port, batch)?;
             } else {
                 self.router.complete();
@@ -232,20 +268,16 @@ impl Pool {
         match done.result {
             Ok(vectors) => {
                 let n = vectors.len();
-                if !done.helper {
+                let items = done.batch.texts().len();
+                let tokens = done.batch.tokens();
+                let kind = done.batch.kind();
+                if done.helper {
+                    self.cpu.model.observe(items, tokens, done.elapsed);
+                } else {
                     self.retry = None;
-                    if self.parallel {
-                        // Bound long requests without penalizing the next run
-                        // of short summaries on a fast accelerator.
-                        self.bytes = match done.elapsed.as_millis() {
-                            0..=80 => (self.bytes + 256).min(3000),
-                            150.. => (self.bytes * 3 / 4).max(768),
-                            _ => self.bytes,
-                        };
-                    } else {
-                        self.limit = super::next_batch(self.limit, done.elapsed);
-                    }
+                    self.primary.model.observe(items, tokens, done.elapsed);
                 }
+                self.kinds.observe(kind, items, tokens);
                 queue.commit(done.batch, vectors)?;
                 job.update(|s| {
                     if done.helper {
@@ -270,7 +302,8 @@ impl Pool {
                     self.stop_helper();
                 } else {
                     self.retry = Some(Instant::now() + Duration::from_secs(10));
-                    self.limit = (self.limit / 2).max(1);
+                    self.primary.model.infer_tokens_per_sec =
+                        (self.primary.model.infer_tokens_per_sec / 2.0).max(1.0);
                 }
             }
         }
