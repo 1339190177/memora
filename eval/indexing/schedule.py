@@ -121,6 +121,7 @@ def run(args, folder):
                     in (
                         "failed",
                         "retry",
+                        "model_paused",
                         "unavailable",
                         "custom_port",
                         "waiting_model",

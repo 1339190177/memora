@@ -1,5 +1,19 @@
 # Pero 项目自动索引与查询
 
+[部分索引的候选融合与排序稳定性](stability/README.md)跟踪目标向量从可用到最终返回的各阶段名次，比较相同预算下的逐题得失。
+
+[分阶段混合调度](hybrid/README.md)用 Pero 两套题逐题对比文件优先、Graph 和混合策略，检查中段收益和末段回退。
+
+[符号优先级和双留出集回放](priority/README.md)在相同追加时间和 token 预算下比较文件 PageRank、跨文件轮转和符号级排序。
+
+[常驻向量矩阵的容量与回退](matrix.md)对比 macOS 和 Docker CPU 跨过 65,536 行时的查询 P95、峰值 RSS 和有序结果。
+
+[Pero 双留出集的部分索引消融](partial/README.md)记录文件与精确符号的召回曲线、候选缺失、排序损失和逐题差异。
+
+[Docker CPU 下的组批对照](embedding-budget.md)比较真实 llama-server 的前台检索 P95、后台吞吐与积压清空时间。
+
+[SDK 在 Docker 中的预热、持久恢复与 40 题回放](sdk-readiness.md)记录无模型路径，并说明工作台主端点调度的验证范围。
+
 [Tantivy 与 SQLite FTS5 对齐实验](tantivy/ALIGNMENT.md)记录分词、整行 BM25、Block-Max WAND 和逐题消融结果。
 
 [函数行为摘要与检索评测](behavior/README.md)对照同一批 Pero、RepoQA 和 ContextBench 查询的文件排名、符号定位、延迟与索引体积。

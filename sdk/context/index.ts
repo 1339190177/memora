@@ -1,3 +1,4 @@
+import { resolve } from "node:path"
 import { realpath } from "node:fs/promises"
 import { ContextError, Engine, type LocalResult, verifyRepository } from "./native.js"
 import {
@@ -29,7 +30,33 @@ export type {
 
 type Loaded = Awaited<ReturnType<ContextSource["load"]>> & { generation: string }
 type SearchQuery = Query & { limit?: number }
+export interface LocalSearchStatus {
+  state: "not_ready" | "ready" | "stale"
+  refreshing: boolean
+  generation: string | null
+  lexical: boolean
+  graph: boolean
+  queryEncoder: "disabled"
+  pendingBodies: 0
+  scanned: number
+  total: number
+  reason: "head_changed" | "refresh_failed" | "cancelled" | null
+  coverage: {
+    files: number
+    skipped: number
+    parsed: number
+    updated: number
+    reused: number
+    removed: number
+  } | null
+}
+interface Preparation {
+  controller: AbortController
+  work: Promise<LocalSearchStatus>
+  waiters: number
+}
 export interface WorkspaceOptions {
+  index?: { directory: string; scope?: string }
   root: string
   sources?: Record<string, ContextSource>
   signal?: AbortSignal
@@ -67,12 +94,25 @@ export class WorkspaceContext {
   readonly #handles = new Map<string, Saved>()
   readonly #localId: string
   #closed = false
+  #preparing?: Preparation
   #queue: Promise<unknown> = Promise.resolve()
   readonly reader: ContextReader
 
-  private constructor(root: string) {
+  private constructor(root: string, index?: WorkspaceOptions["index"]) {
     this.#localId = "worktree:" + digest(root)
-    this.#engine = new Engine(root)
+    if (
+      index && (typeof index.directory !== "string" || !index.directory.trim() ||
+        (index.scope !== undefined && (typeof index.scope !== "string" || !index.scope.trim())))
+    ) {
+      fail("Invalid index directory or scope")
+    }
+    this.#engine = new Engine(
+      root,
+      index && {
+        directory: resolve(index.directory),
+        scope: digest(index.scope ?? "local"),
+      },
+    )
     this.reader = Object.freeze({
       search: this.search.bind(this),
       assemble: this.assemble.bind(this),
@@ -82,11 +122,11 @@ export class WorkspaceContext {
   }
 
   static async open(
-    { root, sources = {}, signal = AbortSignal.timeout(120000) }: WorkspaceOptions,
+    { root, index, sources = {}, signal = AbortSignal.timeout(120000) }: WorkspaceOptions,
   ) {
     signal.throwIfAborted()
     const path = await realpath(root)
-    const ctx = new WorkspaceContext(path)
+    const ctx = new WorkspaceContext(path, index)
     try {
       await ctx.status()
       const ids = new Set<string>()
@@ -146,7 +186,60 @@ export class WorkspaceContext {
   }
 
   async status() {
-    return { snapshot: await this.#snapshot(["local", ...this.#sources.keys()]), ready: true }
+    this.#active()
+    const local = await this.#engine.request<{
+      head: string | null
+      search: LocalSearchStatus
+      protocol?: number
+    }>("status")
+    if (local.protocol !== 1) {
+      throw new ContextError(
+        "ENGINE_VERSION",
+        "The SDK and native Memora package must match version. This SDK requires protocol 1 with id-correlated responses.",
+      )
+    }
+    const snapshot: Snapshot = {
+      local: { sourceId: this.#localId, head: local.head },
+      ...await this.#snapshot([...this.#sources.keys()]),
+    }
+    return { snapshot, ready: true, sources: { local: { search: local.search } } }
+  }
+
+  // The host owns warmup. Dropping one caller must not cancel another caller's work.
+  async prepare(
+    { until = "LEXICAL_READY", signal }: { until?: "LEXICAL_READY"; signal?: AbortSignal } = {},
+  ): Promise<LocalSearchStatus> {
+    this.#active()
+    if (until !== "LEXICAL_READY") fail("Unsupported search capability")
+    signal?.throwIfAborted()
+    if (!this.#preparing) {
+      const controller = new AbortController()
+      const work = this.#engine.request<LocalSearchStatus>("prepare", {}, controller.signal)
+      this.#preparing = {
+        controller,
+        waiters: 0,
+        work: work.finally(() => {
+          if (this.#preparing?.controller === controller) this.#preparing = undefined
+        }),
+      }
+    }
+    const group = this.#preparing
+    group.waiters++
+    let cancel: (() => void) | undefined
+    try {
+      if (!signal) return await group.work
+      return await new Promise<LocalSearchStatus>((resolve, reject) => {
+        cancel = () => reject(signal.reason)
+        signal.addEventListener("abort", cancel, { once: true })
+        group.work.then(resolve, reject)
+      })
+    } finally {
+      if (cancel) signal?.removeEventListener("abort", cancel)
+      if (--group.waiters === 0 && group === this.#preparing) {
+        this.#preparing = undefined
+        group.controller.abort()
+      }
+    }
   }
 
   // Keep handle issuance and final budget selection ordered across async clients.
@@ -164,7 +257,7 @@ export class WorkspaceContext {
       const version = snapshot[name]
       if (
         name === "local"
-          ? !("head" in expected && version.head === expected.head)
+          ? ("head" in expected ? version.head !== expected.head : !("generation" in expected))
           : !("generation" in expected && version.generation === expected.generation)
       ) {
         throw new ContextError("STALE_VERSION", "Version mismatch: " + name, name)
@@ -194,6 +287,12 @@ export class WorkspaceContext {
       if (result.head !== snapshot.local.head) {
         throw new ContextError("STALE_VERSION", "HEAD changed")
       }
+      // Compare the actual verified inputs, including same-HEAD working-tree edits.
+      const expected = query.expectedVersion?.local
+      if (expected && "generation" in expected && expected.generation !== result.generation) {
+        throw new ContextError("STALE_VERSION", "Index generation changed", "local")
+      }
+      snapshot.local.generation = result.generation
       limited = result.limited || hints.length > additions.length
       pool.push(...local(this.#localId, result, keys, new Set(query.files ?? [])))
     }
@@ -275,6 +374,7 @@ export class WorkspaceContext {
 
   async close() {
     this.#closed = true
+    this.#preparing?.controller.abort()
     this.#handles.clear()
     this.#sources.clear()
     await this.#engine.close()

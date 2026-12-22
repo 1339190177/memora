@@ -13,6 +13,7 @@ use std::{
 };
 
 pub(crate) struct Embedding {
+    pub launch: u64,
     server: PathBuf,
     weights: Vec<Weight>,
     digest: OnceLock<[u8; 32]>,
@@ -137,7 +138,10 @@ impl Embedding {
         } else {
             0
         };
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LAUNCH: AtomicU64 = AtomicU64::new(1);
         Ok(Self {
+            launch: LAUNCH.fetch_add(1, Ordering::Relaxed),
             server,
             weights,
             parallel,
@@ -223,6 +227,28 @@ impl Models {
     pub(crate) fn managed_embedding(&mut self) -> Option<(u32, Arc<Embedding>)> {
         self.reap();
         Some((self.owned.get(&Role::Embed)?.id(), self.embedding.clone()?))
+    }
+
+    pub(crate) fn embedding_identity(&mut self, port: u16) -> Result<(u64, u32)> {
+        // A saved embedding port can differ from the still-running managed
+        // listener. Treat that configured port as an external server.
+        if self
+            .managed_embed_port()
+            .is_some_and(|managed| managed != port)
+        {
+            return Ok((0, 0));
+        }
+        let Some((pid, config)) = self.managed_embedding() else {
+            return Ok((0, 0));
+        };
+        ensure!(
+            self.managed_embed_port() == Some(port),
+            "embedding port changed"
+        );
+        for w in &config.weights {
+            w.check()?;
+        }
+        Ok((config.launch, pid))
     }
 
     pub(crate) fn helper(&mut self, pid: u32) -> Result<(u32, u16)> {

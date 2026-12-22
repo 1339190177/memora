@@ -21,6 +21,13 @@ pub const MAX_BATCH_BYTES: usize = 8_192;
 pub const DEFAULT_FAST_COMPLETE_SECS: f64 = 300.0;
 pub const DEFAULT_BATCH_BUDGET: Duration = Duration::from_millis(250);
 
+/// The managed Qwen tokenizer needs at most one token per UTF-8 byte
+/// plus two boundary tokens per input. Check the same hard context bound
+/// during batch formation and immediately before submission.
+pub fn fits_embedding_context(items: usize, bytes: usize) -> bool {
+    (1..=32).contains(&items) && bytes <= MAX_BATCH_BYTES - 2 * items
+}
+
 /// How far semantic coverage has progressed. Lexical search is available from
 /// [`Readiness::LexicalReady`] onward. On-demand body chunks never move this.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -543,6 +550,17 @@ mod tests {
             Some(Readiness::HybridPartial)
         );
         assert_eq!(parse_stage("gpu"), None);
+    }
+
+    #[test]
+    fn embedding_context_includes_every_input_boundary() {
+        for items in [1, 8, 32] {
+            let bytes = 8192 - 2 * items;
+            assert!(fits_embedding_context(items, bytes));
+            assert!(!fits_embedding_context(items, bytes + 1));
+        }
+        assert!(!fits_embedding_context(0, 0));
+        assert!(!fits_embedding_context(33, 1));
     }
 
     #[test]

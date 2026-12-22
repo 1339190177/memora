@@ -2,6 +2,7 @@
 //! workers. Bulk work is recoverable from empty vector slots. Search requests
 //! are durable flags on exact, project-owned body bindings.
 mod cache;
+mod graph;
 mod pagerank;
 
 use crate::schedule::{self, BatchBudget, QueueDepths, Readiness};
@@ -42,6 +43,13 @@ struct Work {
     low_value: bool,
 }
 
+impl Work {
+    fn file_key(&self, hit: bool, ranks: &HashMap<i64, usize>) -> (schedule::TailBand, i64) {
+        let rank = ranks.get(&self.file).copied().unwrap_or(usize::MAX);
+        (schedule::tail_band(hit, self.low_value, rank), self.row)
+    }
+}
+
 struct Item {
     work: Work,
     key: [u8; 32],
@@ -51,6 +59,11 @@ struct Item {
 pub struct Batch(Vec<Item>);
 
 impl Batch {
+    #[cfg(feature = "partial-bench")]
+    pub fn input_ids(&self) -> Vec<i64> {
+        self.0.iter().map(|i| i.work.input).collect()
+    }
+
     pub fn texts(&self) -> Vec<&str> {
         self.0.iter().map(|i| i.text.as_str()).collect()
     }
@@ -103,6 +116,7 @@ pub struct AutoQueue<'a> {
     /// Taken by a worker and not yet committed or returned by `retry`.
     inflight: QueueDepths,
     tail_sorted: bool,
+    graph: Option<graph::Graph>,
     seen_queries: Vec<String>,
     file_paths: HashMap<i64, String>,
     file_rank: HashMap<i64, usize>,
@@ -222,6 +236,7 @@ impl CodeIndex<'_> {
             queued,
             inflight: QueueDepths::default(),
             tail_sorted: false,
+            graph: None,
             seen_queries: Vec::new(),
             file_paths: HashMap::new(),
             file_rank: HashMap::new(),
@@ -248,6 +263,13 @@ fn account(depths: &mut QueueDepths, priority: Priority, delta: isize) {
 }
 
 impl AutoQueue<'_> {
+    pub fn next_kind(&self) -> Option<&'static str> {
+        self.live
+            .front()
+            .or_else(|| self.bulk.front())
+            .map(|w| w.kind.label())
+    }
+
     pub fn priority(&self) -> Option<Priority> {
         self.live
             .front()
@@ -286,9 +308,8 @@ impl AutoQueue<'_> {
         self.bulk.len()
     }
 
-    /// Reorder only the brief tail. Query-hit files, then centrality, then
-    /// generated or bundled paths. The first symbol of each file stays in
-    /// scan order so cold start does not wait on the graph.
+    /// Reorder only the brief tail. File coverage stays off the graph path.
+    /// Pin the policy and static signals on first use, then update only hints.
     pub fn order_background_tail(&mut self, query_paths: &[String]) -> Result<()> {
         if self.queued.brief == 0 {
             return Ok(());
@@ -296,6 +317,10 @@ impl AutoQueue<'_> {
         if self.tail_sorted && self.seen_queries == query_paths {
             return Ok(());
         }
+        self.order_tail(query_paths, graph::Policy::configured())
+    }
+
+    fn order_tail(&mut self, query_paths: &[String], policy: Option<graph::Policy>) -> Result<()> {
         if self.file_rank.is_empty() {
             self.file_rank = pagerank::rank(self.db, self.project)?;
             let mut stmt = self
@@ -306,6 +331,16 @@ impl AutoQueue<'_> {
                 self.file_paths.insert(row.get(0)?, row.get(1)?);
             }
         }
+        if !self.tail_sorted
+            && let Some(policy) = policy
+        {
+            self.graph = Some(graph::Graph::load(
+                self.db,
+                self.project,
+                &self.bulk,
+                policy,
+            )?);
+        }
         self.seen_queries = query_paths.to_vec();
         self.tail_sorted = true;
         let query = self
@@ -313,6 +348,15 @@ impl AutoQueue<'_> {
             .iter()
             .map(String::as_str)
             .collect::<HashSet<_>>();
+        if let Some(graph) = &self.graph {
+            let hits = self
+                .file_paths
+                .iter()
+                .filter_map(|(&id, path)| query.contains(path.as_str()).then_some(id))
+                .collect();
+            graph.sort(self.bulk.make_contiguous(), &hits, &self.file_rank);
+            return Ok(());
+        }
         let mut items = self.bulk.drain(..).collect::<Vec<_>>();
         let paths = &self.file_paths;
         let ranks = &self.file_rank;
@@ -324,9 +368,7 @@ impl AutoQueue<'_> {
                 }
                 let band = |w: &Work| {
                     let path = paths.get(&w.file).map(String::as_str).unwrap_or("");
-                    let rank = ranks.get(&w.file).copied().unwrap_or(usize::MAX);
-                    let key = schedule::tail_band(query.contains(path), w.low_value, rank);
-                    (key.band, key.rank, w.row)
+                    w.file_key(query.contains(path), ranks)
                 };
                 band(a).cmp(&band(b))
             })
@@ -378,6 +420,7 @@ impl AutoQueue<'_> {
             return Ok(None);
         };
         let mut items = Vec::new();
+        let mut discarded = Vec::new();
         let mut size = 0;
         let mut token_size = 0;
         let priority = {
@@ -390,17 +433,30 @@ impl AutoQueue<'_> {
                 return Ok(None);
             };
             let priority = first.priority;
+            let kind = first.kind;
             if helper && matches!(priority, Priority::Demand | Priority::Changed) {
                 return Ok(None);
             }
             while let Some(w) = pending.front() {
-                if w.priority != priority || items.len() >= limit.items.clamp(1, 32) {
+                if w.priority != priority
+                    || w.kind != kind
+                    || items.len() >= limit.items.clamp(1, 32)
+                {
                     break;
                 }
                 let text = w.kind.input(self.db, self.project, w.row)?;
+                // The first-item exception keeps a long summary from stalling
+                // the token budget. It must not admit a text the endpoint will
+                // reject, or that item stays at the front of the queue.
+                if !schedule::fits_embedding_context(1, text.len()) {
+                    discarded.push(pending.pop_front().unwrap());
+                    continue;
+                }
                 let cost = tokens(&text);
-                let over_budget =
-                    size + text.len() > limit.bytes || token_size + cost > limit.tokens;
+                let bytes = size + text.len();
+                let over_budget = bytes > limit.bytes
+                    || token_size + cost > limit.tokens
+                    || !schedule::fits_embedding_context(items.len() + 1, bytes);
                 if (over_budget && !items.is_empty()) || (helper && text.len() > 1024) {
                     break;
                 }
@@ -415,6 +471,9 @@ impl AutoQueue<'_> {
             }
             priority
         };
+        for work in discarded {
+            self.discard_unembeddable(work)?;
+        }
         if !items.is_empty() {
             let n = -(items.len() as isize);
             account(&mut self.queued, priority, n);
@@ -435,6 +494,19 @@ impl AutoQueue<'_> {
         }
     }
 
+    fn discard_unembeddable(&mut self, work: Work) -> Result<()> {
+        account(&mut self.queued, work.priority, -1);
+        if work.kind == Kind::Body {
+            self.db.execute(
+                "UPDATE code_ref SET wanted=0 WHERE input=? AND wanted=1",
+                [work.input],
+            )?;
+            self.requested.remove(&work.input);
+            self.progress.pending_chunks = self.requested.len();
+        }
+        Ok(())
+    }
+
     pub fn retry(&mut self, batch: Batch) {
         for item in batch.0.into_iter().rev() {
             account(&mut self.inflight, item.work.priority, -1);
@@ -451,6 +523,17 @@ impl AutoQueue<'_> {
     /// A stale response invalidates the whole transaction, including a
     /// batch for a file whose SQLite row numbers were recycled mid-flight.
     pub fn commit(&mut self, batch: Batch, vectors: Vec<Unit>) -> Result<()> {
+        self.commit_if(batch, vectors, || true)
+    }
+
+    /// The owning workbench can revoke a job while it waits for SQLite.
+    /// Keep this check nonblocking as it runs inside the write transaction.
+    pub fn commit_if(
+        &mut self,
+        batch: Batch,
+        vectors: Vec<Unit>,
+        active: impl FnOnce() -> bool,
+    ) -> Result<()> {
         let mut timer = IndexTimer::start();
         ensure!(batch.0.len() == vectors.len(), "missing code vectors");
         let tx = self.db.unchecked_transaction()?;
@@ -491,6 +574,7 @@ impl AutoQueue<'_> {
                 }
             }
         }
+        ensure!(active(), "indexing job revoked");
         tx.commit()?;
         timer.lap("batch.commit", batch.0.len());
         for item in batch.0 {
@@ -615,6 +699,45 @@ mod tests {
     }
 
     #[test]
+    fn batch_leaves_room_for_each_module_boundary() -> Result<()> {
+        let (tmp, db) = project(&[("a.rs", "fn a() {}"), ("b.rs", "fn b() {}")])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut queue = index.automatic_queue(&[], &[])?;
+        drain_until(&mut queue, |p| p == Some(Priority::Modules))?;
+        // Two texts of 4096 bytes fit the raw byte budget but require
+        // 8196 tokens under the conservative check at the endpoint.
+        db.execute(
+            "UPDATE code_module SET summary=substr(?, 1, 4096-length(path)-?)",
+            params!["module ".repeat(600), "\nResponsibilities: ".len() as i64],
+        )?;
+        for _ in 0..2 {
+            let batch = queue.take(false, 32, 8192)?.unwrap();
+            assert_eq!(batch.kind(), "module");
+            assert_eq!(batch.texts().len(), 1);
+            assert_eq!(batch.bytes(), 4096);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn oversize_first_item_is_dropped_instead_of_stalling_the_queue() -> Result<()> {
+        let (tmp, db) = project(&[("a.rs", "fn a() {}"), ("b.rs", "fn b() {}")])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut queue = index.automatic_queue(&[], &[])?;
+        drain_until(&mut queue, |p| p == Some(Priority::Modules))?;
+        db.execute(
+            "UPDATE code_module SET summary=? WHERE id=(SELECT min(id) FROM code_module)",
+            params!["x".repeat(8_191)],
+        )?;
+        let batch = queue.take(false, 32, 8_192)?.unwrap();
+        assert_eq!(batch.kind(), "module");
+        assert!(batch.texts().iter().all(|text| text.len() < 8_191));
+        Ok(())
+    }
+
+    #[test]
     fn token_budget_stops_before_the_byte_cap() -> Result<()> {
         let body = (0..24)
             .map(|i| format!("fn short_name_{i}() {{}}\n"))
@@ -649,6 +772,76 @@ mod tests {
         assert_eq!(tight.texts().len(), 1);
         assert!(wide.texts().len() > tight.texts().len());
         assert!(limited.queued().brief > open.queued().brief);
+        Ok(())
+    }
+
+    #[test]
+    fn graph_and_hybrid_keep_modules_and_finish_despite_repeated_query_hints() -> Result<()> {
+        for policy in [graph::Policy::Graph, graph::Policy::Hybrid] {
+            exercise_tail(policy)?;
+        }
+        Ok(())
+    }
+
+    fn exercise_tail(policy: graph::Policy) -> Result<()> {
+        let big = (0..20)
+            .map(|i| format!("fn large_{i}() {{}}\n"))
+            .collect::<String>();
+        let (tmp, db) = project(&[
+            ("large.rs", &big),
+            (
+                "small.rs",
+                "fn start() {}\nfn small_one() {}\npub fn public_api() {}\n",
+            ),
+        ])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut queue = index.automatic_queue(&[], &[])?;
+        drain_until(&mut queue, |p| p == Some(Priority::Modules))?;
+        let ids = |q: &AutoQueue<'_>| {
+            q.bulk
+                .iter()
+                .filter(|w| w.priority == Priority::Modules)
+                .map(|w| w.input)
+                .collect::<Vec<_>>()
+        };
+        let modules = ids(&queue);
+        assert!(!modules.is_empty());
+        let before = queue.depths();
+        let hot = ["large.rs".to_owned()];
+        queue.order_tail(&hot, Some(policy))?;
+        assert_eq!(queue.depths(), before);
+        assert_eq!(ids(&queue), modules);
+        drain_until(&mut queue, |p| p == Some(Priority::Brief))?;
+        let order = |q: &AutoQueue<'_>| q.bulk.iter().map(|w| w.row).collect::<Vec<_>>();
+        let initial = order(&queue);
+        queue.order_background_tail(&["small.rs".into()])?;
+        assert_ne!(initial, order(&queue));
+        queue.order_background_tail(&hot)?;
+        assert_eq!(initial, order(&queue));
+
+        let mut names = Vec::new();
+        let mut retried = false;
+        while let Some(batch) = queue.take(false, 1, 8192)? {
+            assert_eq!(batch.0[0].work.row, initial[names.len()]);
+            if !retried && names.len() == initial.len().div_ceil(2) {
+                queue.retry(batch);
+                queue.order_background_tail(&hot)?;
+                retried = true;
+                continue;
+            }
+            names.push(batch.texts()[0].to_owned());
+            let vectors = fake(&batch.texts())?;
+            queue.commit(batch, vectors)?;
+            let mut hints = hot.to_vec();
+            hints.push(format!("other-{}.rs", names.len()));
+            queue.order_background_tail(&hints)?;
+        }
+        assert_eq!(names.len(), initial.len());
+        // Four bonus rounds plus the ordinary first round, then small.rs.
+        assert!(names[5].contains("public_api"), "{names:?}");
+        assert!(names[7].contains("small_one"));
+        assert_eq!(queue.stage(), Readiness::SummaryIndexComplete);
         Ok(())
     }
 

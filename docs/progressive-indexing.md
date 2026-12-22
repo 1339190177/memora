@@ -58,11 +58,23 @@ T_batch ≈ T_overhead + N_tokens / R_infer
 N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 ```
 
-`T_budget` 默认 250 ms。开销取该通道上见过的较短请求，推理速率来自 `token / (耗时 - 开销)`。预算比开销还短时仍派出一条，避免长摘要把队列卡住。条数上限在主服务支持统一 KV 时是 32，否则是 8。字节上限 8,192，只作为保护。CPU 辅助通道使用自己的速率，不沿用主服务的批次。
+`T_budget` 默认 250 ms。开销取该通道上见过的较短请求，推理速率来自 `token / (耗时 - 开销)`。预算比开销还短时仍派出一条，避免长摘要把队列卡住。条数上限在主服务支持统一 KV 时是 32，否则是 8。组批与发送共用 8,192 token 的保守保护上限，要求 UTF-8 字节总数加上每条输入预留的两个边界 token 不超过 8,192。CPU 辅助通道使用自己的速率，不沿用主服务的批次。
 
 前台查询会在 `take` 之前暂停新的后台批次。已经发出的那一批会跑完，所以批次必须先被预算限制住，而不是等它变成数秒后再让出。每条通道同时只有一批在途。CPU 辅助通道在查询后的 650 ms 内也不会领新的后台批次，主服务可以继续。
 
-文件覆盖提交完成之前不跑 PageRank。其后只重排剩余符号，模块摘要保持原来的扫描顺序：查询命中的文件、按图中心性排列的普通文件、最后是路径中含 `generated`、`__generated__`、`dist` 或 `bundles` 的文件。
+文件覆盖提交完成之前不跑 PageRank。其后只重排剩余符号，模块摘要保持原来的扫描顺序。默认优先查询命中的文件，再按 PageRank 处理普通文件，最后处理路径中含 `generated`、`__generated__`、`dist` 或 `bundles` 的文件。
+
+设置 `MEMORA_INDEX_TAIL=graph` 可试用跨文件轮转。文件内先看公共接口和已解析的独立调用者数量。最近一次 Git 提交涉及的文件最多提前两轮，查询命中的文件最多提前四轮。新查询只重排尚未领取的任务。设置 `file` 或移除变量后，下一次创建的队列恢复默认顺序。详见 [Pero 相同时间与 token 预算的双留出集回放](../eval/indexing/priority/README.md)。
+
+设置 `MEMORA_INDEX_TAIL=hybrid` 可试用[分阶段混合调度](../eval/indexing/hybrid/README.md)。第一次排序时记录未领取的去重符号摘要数量。前一半沿用 Graph，接下来四分之一按文件、文件、文件、Graph 轮转，最后四分之一按默认文件顺序取剩余项。两个顺序都跳过已选输入。新的查询提示可以改变未领取项的先后，阶段进度仍以本轮队列的初始数量为准。重建队列时按剩余工作量重新分段。阶段切换不依赖设备速度或 token 估算。
+
+### 部分索引的候选融合
+
+`MEMORA_PARTIAL_FUSION=stable` 可独立试用[语义名次校准和短名单保护](../eval/indexing/stability/README.md)，可搭配任意尾部索引顺序。仅在自动索引仍有部分符号缺少向量时，对普通描述和实现类问题启用。精确名称、显式文件、外部提示、测试或调用关系查询保持原有策略。全部符号就绪后自动使用原来的分数和排序。
+
+设符号向量覆盖率为 c，候选语义名次为 r。原策略把语义票乘以 c，试验策略先把 r 估为 r/c 再计算倒数排名分。前者会把已经排名靠前的候选与末尾候选一起压低。后者假定已覆盖符号近似均匀抽样。实际调度有优先级，估计可能偏高。
+
+短名单保护仅用于至少六条的结果页。语义前两名可在重排后补回后半页的较弱位置。纯词法命中、受保护的融合前半页候选和语义前一页均不能被这一步替换。正常的可见性、内容摘要校验和返回数量限制始终生效。所有操作复用本次查询的分数，无需新增嵌入请求。
 
 ## 状态里能看到什么
 
@@ -91,7 +103,12 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 | --- | --- | --- |
 | `MEMORA_INDEX_READY_STAGE` | `file_coverage` | 长尾时提前打开搜索的阶段 |
 | `MEMORA_INDEX_FAST_COMPLETE_SECS` | `300` | 尾部不超过这个秒数就写完再打开 |
-| `MEMORA_INDEX_BATCH_BUDGET_MS` | `250` | 单批目标延迟，允许 20 到 5000 |
+| `MEMORA_INDEX_BATCH_BUDGET_MS` | `250` | 默认调度器单批目标延迟，允许 20 到 5000 |
+| `MEMORA_INDEX_BATCH` | `scheduled` | 可切到实验性 `time` 或历史 `legacy` 组批策略 |
+| `MEMORA_INDEX_TAIL` | `file` | `graph` 试用符号轮转，`hybrid` 试用分阶段混合调度 |
+| `MEMORA_PARTIAL_FUSION` | `legacy` | `stable` 试用部分索引的语义名次校准和短名单保护 |
+| `MEMORA_INDEX_MATRIX_MIB` | 自动 | 限制每个常驻读取端的 FP32 向量容量，单位 MiB，只能下调 |
+| `MEMORA_INDEX_MATRIX` | 开启 | 设为 `0` 可强制使用流式扫描 |
 
 阶段还接受 `module_coverage`、`summary_complete`、`lexical`、`hybrid_partial`，以及同名的 `*_ready` 形式。无法解析的值会落回默认。
 
@@ -103,8 +120,8 @@ MEMORA_INDEX_READY_STAGE=summary_complete
 
 或者把 `MEMORA_INDEX_FAST_COMPLETE_SECS` 设得高于任何实际构建，例如 `100000`。把后者设为 `0` 会在到达目标阶段后，只要尾部仍大于 0 秒就打开搜索。`MEMORA_INDEX_ROUTE=fixed` 仍然只关闭查询期间的 CPU 辅助路由，不改变就绪阶段。
 
-## 还没有测到的部分
+## 验证范围
 
-这次没有 llama-server，也没有 Pero 留出题。因此没有 CPU 或 GPU 的 items/s、tokens/s，也没有 `file_coverage_ready`、`module_coverage_ready` 和 `summary_index_complete` 的召回差。Linux 上主服务是否把层放到 GPU，是另一件事：`Embedding::configure` 不传 `-ngl`，带 `-ngl 0` 的 CPU 辅助进程只在 macOS aarch64 且至少 8 核时启用。本变更不改这些标志。
+原始就绪状态测试未测量推理吞吐。后续独立实验覆盖了 [Pero 双留出集消融](../eval/indexing/partial/README.md)和[常驻读取端的 macOS 与 Docker CPU 回归](../eval/indexing/matrix.md)。冻结快照上的消融不包含后台竞争。Linux 上主服务是否把层放到 GPU，是另一件事：`Embedding::configure` 不传 `-ngl`，带 `-ngl 0` 的 CPU 辅助进程只在 macOS aarch64 且至少 8 核时启用。本变更不改这些标志。
 
 消融计划见 [eval/indexing/progressive.md](../eval/indexing/progressive.md)。

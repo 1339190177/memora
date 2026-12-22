@@ -11,6 +11,7 @@ mod focus;
 mod frames;
 #[cfg(feature = "local-model")]
 mod frontier;
+mod fusion;
 mod heading;
 mod importers;
 mod language;
@@ -19,6 +20,10 @@ mod literal;
 mod matrix;
 #[cfg(feature = "local-model")]
 pub use matrix::VectorCache;
+#[cfg(feature = "partial-bench")]
+mod partial;
+#[cfg(feature = "partial-bench")]
+pub use partial::PartialBench;
 mod recall;
 #[cfg(feature = "local-model")]
 mod refine;
@@ -110,6 +115,9 @@ pub struct Results {
     pub(super) scored_symbols: Vec<i64>,
     #[serde(skip)]
     pub(super) ranked_symbols: Vec<i64>,
+    #[cfg(feature = "partial-bench")]
+    #[serde(skip)]
+    dense_ranks: HashMap<i64, usize>,
 }
 
 #[cfg(feature = "lexical-bench")]
@@ -987,11 +995,31 @@ impl CodeIndex<'_> {
             self.purposes(&q, &routes, &ranks, &mut scores)?;
         }
         timer.lap("search.routing", ranks.len());
-        self.fuse(task, &mut scores, &ranks, precise, confidence)?;
-        timer.lap("search.merge", scores.len());
+        #[cfg(feature = "partial-bench")]
+        let confidence = if semantic && self.partial.layered {
+            confidence.max(0.5)
+        } else {
+            confidence
+        };
         let prose = (!literal::identifier(task) || task.chars().any(han))
             && hints.is_empty()
             && !scores.values().any(|c| c.exact);
+        let mut fusion = fusion::Fusion::new(
+            confidence,
+            automatic
+                && semantic
+                && prose
+                && matches!(intent, Intent::General | Intent::Implementation)
+                && goal.anchor.is_none(),
+        );
+        self.fuse(task, &mut scores, &ranks, precise, &mut fusion)?;
+        #[cfg(feature = "partial-bench")]
+        if self.partial.direct
+            && let Some(q) = &vector
+        {
+            self.recall_modules(q, &mut scores, &mut verified)?;
+        }
+        timer.lap("search.merge", scores.len());
         if prose {
             self.support_enclosing_functions(&mut scores)?;
         }
@@ -1021,6 +1049,7 @@ impl CodeIndex<'_> {
         } else {
             Vec::new()
         };
+        let guards = fusion.guards(&ranked, &ranks, &scores, limit);
         timer.lap("search.sort", ranked.len());
         let mut preferred = None;
         let mut behavior = None;
@@ -1111,6 +1140,9 @@ impl CodeIndex<'_> {
         {
             recall::balance_tests(&mut ranked, &scores, limit);
         }
+        if preferred.is_none() && behavior.is_none() && self.expand {
+            fusion::restore(&mut ranked, &guards, &ranks, limit);
+        }
         timer.lap("search.shortlist", ranked.len());
         let mut stmt = self.db.prepare(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,s.calls
@@ -1138,6 +1170,7 @@ impl CodeIndex<'_> {
         let mut refs = Vec::new();
         let root = Path::new(self.project);
         let mut hits = Vec::new();
+        let mut protected = Vec::new();
         let ranked_symbols = if self.trace_ranks {
             ranked.iter().map(|&(_, id)| id).collect()
         } else {
@@ -1155,6 +1188,9 @@ impl CodeIndex<'_> {
             }
             if !verify(&mut verified, root, &location.path, row.get(5)?)? {
                 continue;
+            }
+            if guards.contains(&id) {
+                protected.push(location.clone());
             }
             // Fusion always retains the original copy of a duplicate.
             // Preserve its position in both file votes without fetching the
@@ -1326,7 +1362,7 @@ impl CodeIndex<'_> {
         {
             // The evidence planner ranks additions together with all original hits.
             let capacity = if self.evidence_pool { limit + 2 } else { limit };
-            self.companions(task, &mut hits, &mut verified, capacity)?;
+            self.companions(task, &mut hits, &mut verified, capacity, &protected)?;
         }
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]
@@ -1351,6 +1387,8 @@ impl CodeIndex<'_> {
             checked: verified.checked,
             scored_symbols,
             ranked_symbols,
+            #[cfg(feature = "partial-bench")]
+            dense_ranks: ranks,
         })
     }
 }

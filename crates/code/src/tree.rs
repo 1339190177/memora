@@ -15,6 +15,39 @@ fn git(root: &Path) -> Command {
     git_command(root, visibility::search_git())
 }
 
+/// Optional tail signal. A shallow checkout, detached root commit or missing
+/// Git history simply contributes no changed paths. Never fetch missing objects.
+#[cfg(feature = "local-model")]
+pub(crate) fn last_change(project: &str) -> HashSet<String> {
+    let Ok(out) = git(Path::new(project))
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--relative",
+            "--name-only",
+            "-z",
+            "HEAD^",
+            "HEAD",
+            "--",
+            ".",
+        ])
+        .output()
+    else {
+        return HashSet::new();
+    };
+    if !out.status.success() {
+        return HashSet::new();
+    }
+    out.stdout
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| std::str::from_utf8(p).ok().map(str::to_owned))
+        .collect()
+}
+
 fn git_command(root: &Path, program: &Path) -> Command {
     let mut git = Command::new(program);
     for name in [
