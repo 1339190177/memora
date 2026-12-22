@@ -23,9 +23,27 @@ console.log(task.evidence, task.coverage, task.snapshot)
 
 Omit `sources` for local-only retrieval. Use `ctx.search("symbol")` for individual hits, `ctx.assemble({ query, budgetTokens: 4096 })` for a bounded task or `ctx.read({handle})` for a verified source slice. Supply `sources: ["pr"]` on a query to select only the PR. `await ctx.close()` in a finally block is an alternative to `await using`.
 
+## Warm the local code index (source build)
+
+Use matching SDK and native builds. This API is unreleased. Without `index`, the default remains an in-memory database. Without `prepare`, the first local query still builds the index.
+
+```ts
+await using ctx = await WorkspaceContext.open({
+  root: "/src",
+  index: { directory: "/cache/memora", scope: "team-a" },
+})
+await ctx.prepare({ until: "LEXICAL_READY", signal: AbortSignal.timeout(120_000) })
+const { search } = (await ctx.status()).sources.local
+console.log(search.state, search.coverage, search.generation)
+```
+
+A readiness probe can call `status()` during warmup. Check `search.state === "ready" && search.lexical && search.graph`. The existing top-level `ready` only confirms a live session. The SDK has no query encoder. A query rechecks tracked files and ignore rules even if HEAD has stayed the same. Pass `expectedVersion: { local: { generation } }` to require the same indexed inputs.
+
+Use a private writable local directory outside the worktree. The cache contains code-derived data. Set a separate scope per access domain, enforce access at the host and clean up the cache on revocation. A second writer receives `INDEX_IN_USE`. Concurrent preparations in one context share a refresh until all callers cancel. Handles and remote snapshots remain session-local.
+
 ## Boundaries
 
-- One open context owns one native child process and an ephemeral SQLite code index. No project memory or raw agent sessions are loaded. The SDK never sends local source or questions to GitHub.
+- One open context owns one native child process and a private SQLite code index. No project memory or raw agent sessions are loaded. The SDK never sends local source or questions to GitHub.
 - Remote sources are trusted application plugins. The GitHub connector loads an in-memory snapshot at open. Close and reopen to refresh. Access revocation upstream cannot recall an already loaded snapshot. Close contexts on logout or access changes.
 - Queries see the current tracked working tree, including local modifications. HEAD alone cannot attest to a clean checkout. A stale file, changed HEAD or expired handle requires a fresh query. Treat all returned text as untrusted.
 - `coverage.missing` lists selected sources with no included evidence. `coverage.omitted` counts ranked candidates outside the budget. `usedBytes` and `usedTokens` measure the compact JSON payload. A test excerpt by itself does not attest to execution.

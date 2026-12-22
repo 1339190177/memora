@@ -126,7 +126,7 @@ def run(args, folder):
         milestones = {}
         while True:
             s = api()
-            if s["phase"] in ("failed", "unavailable", "retry") or elapsed(start) > 420:
+            if s["phase"] in ("failed", "unavailable", "retry", "model_paused") or elapsed(start) > 420:
                 raise RuntimeError(s)
             for name, value in [
                 ("structure", s["symbols"]),

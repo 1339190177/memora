@@ -35,10 +35,22 @@ struct Row {
 struct Response {
     model: String,
     data: Vec<Row>,
+    usage: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    prompt_tokens: Option<usize>,
 }
 
 impl Embed for LlamaEmbed {
     fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+        Ok(self.measured(texts)?.0)
+    }
+}
+
+impl LlamaEmbed {
+    pub(crate) fn measured(&self, texts: &[&str]) -> Result<(Vec<Vec<f32>>, Option<usize>)> {
         let mut response: Response = self.client.post_json(
             &loopback(self.port, "/v1/embeddings"),
             serde_json::json!({"model": self.model, "input": texts}),
@@ -48,7 +60,7 @@ impl Embed for LlamaEmbed {
             "unexpected embedding response"
         );
         response.data.sort_by_key(|row| row.index);
-        response
+        let rows = response
             .data
             .into_iter()
             .enumerate()
@@ -56,6 +68,22 @@ impl Embed for LlamaEmbed {
                 ensure!(i == row.index, "invalid response order");
                 Ok(row.embedding)
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((
+            rows,
+            response
+                .usage
+                .and_then(|v| v.prompt_tokens)
+                .filter(|&n| n > 0),
+        ))
     }
+}
+
+/// A transient HTTP rejection is terminal for that request. With transport
+/// errors we cannot assume the server stopped executing the previous batch.
+pub fn retryable_rejection(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<ureq::Error>(),
+        Some(ureq::Error::StatusCode(429 | 500 | 502 | 503))
+    )
 }

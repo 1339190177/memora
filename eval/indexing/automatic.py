@@ -69,7 +69,7 @@ def ready(status, check=lambda s: True, timeout=30):
     while True:
         s = status()
         if (
-            s["phase"] in ("unavailable", "retry", "failed", "inactive")
+            s["phase"] in ("unavailable", "retry", "model_paused", "failed", "inactive")
             or elapsed(start) > timeout
         ):
             raise RuntimeError(s)
@@ -95,7 +95,7 @@ def measure(base, start, status, cold, probes_only=False):
         now = elapsed(start)
         phase = s["phase"]
         if (
-            phase in ("unavailable", "failed", "retry", "custom_port", "waiting_model")
+            phase in ("unavailable", "failed", "retry", "model_paused", "custom_port", "waiting_model")
             or now > 3600
         ):
             raise RuntimeError(s)
@@ -388,7 +388,7 @@ def during_open(args, folder):
         while True:
             s = api()
             if (
-                s["phase"] in ("failed", "retry", "waiting_model")
+                s["phase"] in ("failed", "retry", "model_paused", "waiting_model")
                 or elapsed(start) > 60
             ):
                 raise RuntimeError(s)

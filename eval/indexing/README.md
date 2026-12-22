@@ -1,5 +1,9 @@
 # Pero 项目自动索引与查询
 
+[Docker CPU 下的组批对照](embedding-budget.md)比较真实 llama-server 的前台检索 P95、后台吞吐与积压清空时间。
+
+[SDK 在 Docker 中的预热、持久恢复与 40 题回放](sdk-readiness.md)记录无模型路径，并说明工作台主端点调度的验证范围。
+
 [Tantivy 与 SQLite FTS5 对齐实验](tantivy/ALIGNMENT.md)记录分词、整行 BM25、Block-Max WAND 和逐题消融结果。
 
 [函数行为摘要与检索评测](behavior/README.md)对照同一批 Pero、RepoQA 和 ContextBench 查询的文件排名、符号定位、延迟与索引体积。

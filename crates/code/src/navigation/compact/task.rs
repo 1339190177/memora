@@ -7,6 +7,39 @@ struct Snapshot {
     tree: TrackedTree,
     allowed: HashSet<String>,
     checks: crate::FileChecks,
+    report: crate::Report,
+}
+
+impl Snapshot {
+    fn refresh(
+        session: &mut NavigationSession,
+        repo: &crate::GitRepo,
+        index: &CodeIndex<'_>,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<(Self, Option<String>)> {
+        let (tree, allowed) = TrackedTree::task_tree(index.project)?;
+        let head = repo.head()?;
+        let mut checks = std::mem::take(&mut session.task_checks);
+        let report = index.refresh_inner(&tree, Some(&mut checks), progress, false, false)?;
+        Ok((
+            Self {
+                tree,
+                allowed,
+                checks,
+                report,
+            },
+            head,
+        ))
+    }
+
+    fn verify(&self, root: &str, head: Option<&str>) -> Result<()> {
+        let (tree, allowed) = TrackedTree::task_tree(root)?;
+        ensure!(
+            tree == self.tree && allowed == self.allowed,
+            "workspace changed during retrieval, retry"
+        );
+        verify_head(root, head)
+    }
 }
 
 pub struct TaskPlan {
@@ -90,24 +123,30 @@ impl TaskPlan {
     }
 
     pub fn issue(self, session: &mut NavigationSession, selection: Range<usize>) -> Result<()> {
+        self.issue_with_report(session, selection).map(|_| ())
+    }
+
+    /// Return refresh statistics only after source visibility and HEAD checks.
+    pub fn issue_with_report(
+        self,
+        session: &mut NavigationSession,
+        selection: Range<usize>,
+    ) -> Result<Option<crate::Report>> {
         let page = self.page(selection)?;
         ensure!(
             page.entries.iter().map(|f| f.ranges.len()).sum::<usize>() <= 256,
             "too many source intervals"
         );
-        if let Some(snapshot) = self.snapshot {
-            let (tree, allowed) = TrackedTree::task_tree(&self.plan.project)?;
-            ensure!(
-                tree == snapshot.tree && allowed == snapshot.allowed,
-                "workspace changed during retrieval, retry"
-            );
-            verify_head(&self.plan.project, self.plan.head.as_deref())?;
+        let report = if let Some(snapshot) = self.snapshot {
+            snapshot.verify(&self.plan.project, self.plan.head.as_deref())?;
             session.task_checks = snapshot.checks;
+            Some(snapshot.report)
         } else {
             verify_head(&self.plan.project, self.plan.head.as_deref())?;
-        }
+            None
+        };
         session.issue(&self.plan, &page);
-        Ok(())
+        Ok(report)
     }
 }
 
@@ -118,6 +157,34 @@ impl FileRanges {
 }
 
 impl NavigationSession {
+    /// Warm the same verified index used by prepare_task, without issuing handles.
+    pub fn prepare_index(
+        &mut self,
+        index: CodeIndex<'_>,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<(Option<String>, crate::Report)> {
+        let repo = crate::GitRepo::open(index.project)?;
+        let (snapshot, head) = Snapshot::refresh(self, &repo, &index, progress)?;
+        snapshot.verify(index.project, head.as_deref())?;
+        self.task_checks = snapshot.checks;
+        Ok((head, snapshot.report))
+    }
+
+    /// The SDK only consumes working-tree spans. Avoid materializing unrelated
+    /// commit summaries or storing Git history in its persistent cache.
+    pub fn prepare_local_task(
+        &mut self,
+        index: CodeIndex<'_>,
+        query: &str,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<TaskPlan> {
+        let repo = crate::GitRepo::open(index.project)?;
+        let (snapshot, head) = Snapshot::refresh(self, &repo, &index, progress)?;
+        let mut plan = self.plan_visible(index, query, false, None, head, &snapshot.allowed)?;
+        plan.snapshot = Some(snapshot);
+        Ok(plan)
+    }
+
     /// Reuse index digests only inside this live session. Every task enumerates
     /// tracked and ignored paths again and re-reads all selected source bytes.
     /// A failed request drops its pending checks before returning.
@@ -128,23 +195,16 @@ impl NavigationSession {
         semantic: bool,
         history_path: impl FnOnce(&mut [crate::Lineage]) -> Option<String>,
     ) -> Result<(TaskPlan, Vec<crate::Lineage>)> {
-        let (tree, allowed) = TrackedTree::task_tree(index.project)?;
         let repo = crate::GitRepo::open(index.project)?;
-        let head = repo.head()?;
-        let mut checks = std::mem::take(&mut self.task_checks);
-        index.refresh_inner(&tree, Some(&mut checks), |_, _| Ok(()), false, false)?;
+        let (snapshot, head) = Snapshot::refresh(self, &repo, &index, |_, _| Ok(()))?;
+        let allowed = &snapshot.allowed;
         let mut history = match &head {
-            Some(id) => index.visible_lineage(&repo, id, &allowed)?,
+            Some(id) => index.visible_lineage(&repo, id, allowed)?,
             None => Vec::new(),
         };
         let path = history_path(&mut history);
-        let mut plan =
-            self.plan_visible(index, query, semantic, path.as_deref(), head, &allowed)?;
-        plan.snapshot = Some(Snapshot {
-            tree,
-            allowed,
-            checks,
-        });
+        let mut plan = self.plan_visible(index, query, semantic, path.as_deref(), head, allowed)?;
+        plan.snapshot = Some(snapshot);
         Ok((plan, history))
     }
 

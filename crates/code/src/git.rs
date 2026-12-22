@@ -157,6 +157,19 @@ impl GitRepo {
         &self.root
     }
 
+    /// Private SDK cache identity. Linked worktrees share Git objects but
+    /// must never acquire one another's writable index.
+    pub fn index_namespace(&self, scope: &str) -> Result<String> {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"memora-sdk-lexical-v1");
+        hash.update(&repository_key(&self.root)?);
+        hash.update(&crate::blob::version());
+        hash.update(self.root.as_os_str().as_encoded_bytes());
+        hash.update(&[0]);
+        hash.update(scope.as_bytes());
+        Ok(hash.finalize().to_hex().to_string())
+    }
+
     /// An unborn branch is a valid snapshot distinct from every commit.
     pub fn head(&self) -> Result<Option<String>> {
         let out = git(&self.root)

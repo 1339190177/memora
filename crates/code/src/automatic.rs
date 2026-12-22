@@ -221,6 +221,13 @@ impl CodeIndex<'_> {
 }
 
 impl AutoQueue<'_> {
+    pub fn next_kind(&self) -> Option<&'static str> {
+        self.live
+            .front()
+            .or_else(|| self.bulk.front())
+            .map(|w| w.kind.label())
+    }
+
     pub fn priority(&self) -> Option<Priority> {
         self.live
             .front()
@@ -276,13 +283,14 @@ impl AutoQueue<'_> {
             return Ok(None);
         };
         let priority = first.priority;
+        let kind = first.kind;
         if helper && matches!(priority, Priority::Demand | Priority::Changed) {
             return Ok(None);
         }
         let mut items = Vec::new();
         let mut size = 0;
         while let Some(w) = pending.front() {
-            if w.priority != priority || items.len() >= limit.clamp(1, 32) {
+            if w.priority != priority || w.kind != kind || items.len() >= limit.clamp(1, 32) {
                 break;
             }
             let text = w.kind.input(self.db, self.project, w.row)?;
@@ -325,6 +333,17 @@ impl AutoQueue<'_> {
     /// A stale response invalidates the whole transaction, including a
     /// batch for a file whose SQLite row numbers were recycled mid-flight.
     pub fn commit(&mut self, batch: Batch, vectors: Vec<Unit>) -> Result<()> {
+        self.commit_if(batch, vectors, || true)
+    }
+
+    /// The owning workbench can revoke a job while it waits for SQLite.
+    /// Keep this check nonblocking as it runs inside the write transaction.
+    pub fn commit_if(
+        &mut self,
+        batch: Batch,
+        vectors: Vec<Unit>,
+        active: impl FnOnce() -> bool,
+    ) -> Result<()> {
         let mut timer = IndexTimer::start();
         ensure!(batch.0.len() == vectors.len(), "missing code vectors");
         let tx = self.db.unchecked_transaction()?;
@@ -365,6 +384,7 @@ impl AutoQueue<'_> {
                 }
             }
         }
+        ensure!(active(), "indexing job revoked");
         tx.commit()?;
         timer.lap("batch.commit", batch.0.len());
         for item in batch.0 {

@@ -1,11 +1,15 @@
 //! Only the controller touches SQLite. Workers have at most one outstanding
 //! batch each. A slow CPU completion never imposes a barrier on Metal.
-use super::{Models, Request};
-use anyhow::Result;
+use super::{
+    FOREGROUND, Models, Request,
+    budget::{Budget, Plan, Policy},
+    scheduler::{Endpoint, Permit},
+};
+use anyhow::{Result, ensure};
 use memora_context::code::{AutoQueue, Batch, IndexTimer, Priority};
 use memora_memory::{embedding, models};
 use std::{
-    sync::{Mutex, Weak, mpsc},
+    sync::{Mutex, Weak, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -16,18 +20,20 @@ struct Completed {
     batch: Batch,
     helper: bool,
     elapsed: Duration,
-    result: Result<Vec<embedding::Unit>>,
+    endpoint: Endpoint,
+    result: Result<(Vec<embedding::Unit>, Option<usize>)>,
 }
 
 struct Lane {
-    tx: mpsc::SyncSender<(u16, Batch)>,
+    tx: mpsc::SyncSender<(Endpoint, Batch, Permit, Plan, Option<f64>)>,
+    budget: Budget,
     active: Option<Priority>,
     sent: Option<Instant>,
 }
 
 impl Lane {
-    fn start(helper: bool, tx: mpsc::Sender<Completed>) -> Result<Self> {
-        let (sender, rx) = mpsc::sync_channel::<(u16, Batch)>(1);
+    fn start(helper: bool, parallel: bool, tx: mpsc::Sender<Completed>) -> Result<Self> {
+        let (sender, rx) = mpsc::sync_channel::<(Endpoint, Batch, Permit, Plan, Option<f64>)>(1);
         thread::Builder::new()
             .name(
                 if helper {
@@ -39,11 +45,11 @@ impl Lane {
             )
             .spawn(move || {
                 let client = embedding::client(15);
-                for (port, batch) in rx {
+                for (endpoint, batch, permit, plan, predicted) in rx {
                     let mut timer = IndexTimer::start();
                     let start = Instant::now();
                     let texts = batch.texts();
-                    let result = embedding::encode(&client, port, &texts);
+                    let result = permit.infer(&client, &texts);
                     let elapsed = start.elapsed();
                     let device = if helper { "cpu" } else { "primary" };
                     timer.record(
@@ -59,9 +65,38 @@ impl Lane {
                         texts.len(),
                         elapsed.as_millis() as usize,
                     );
+                    if let Ok((_, tokens)) = &result {
+                        timer.record(
+                            if tokens.is_some() {
+                                "batch.prompt_tokens"
+                            } else {
+                                "batch.estimated_tokens"
+                            },
+                            batch.kind(),
+                            tokens.unwrap_or_else(|| batch.tokens()),
+                            batch.bytes(),
+                        );
+                        if let Some(target) = plan.target_ms {
+                            timer.record(
+                                "batch.budget_ms",
+                                batch.kind(),
+                                target as usize,
+                                elapsed.as_millis() as usize,
+                            );
+                            if let Some(ms) = predicted {
+                                timer.record(
+                                    "batch.prediction_us",
+                                    batch.kind(),
+                                    (ms * 1000.) as usize,
+                                    elapsed.as_micros() as usize,
+                                );
+                            }
+                        }
+                    }
                     if tx
                         .send(Completed {
                             batch,
+                            endpoint,
                             helper,
                             elapsed,
                             result,
@@ -74,16 +109,18 @@ impl Lane {
             })?;
         Ok(Self {
             tx: sender,
+            budget: Budget::new(Policy::configured(), parallel, helper),
             active: None,
             sent: None,
         })
     }
 
-    fn send(&mut self, port: u16, batch: Batch) -> Result<()> {
+    fn send(&mut self, endpoint: Endpoint, batch: Batch, permit: Permit, plan: Plan) -> Result<()> {
         self.active = Some(batch.priority());
         self.sent = Some(Instant::now());
+        let prediction = self.budget.predict(batch.kind(), batch.bytes());
         self.tx
-            .send((port, batch))
+            .send((endpoint, batch, permit, plan, prediction))
             .map_err(|_| anyhow::anyhow!("code worker stopped"))
     }
 }
@@ -94,18 +131,16 @@ pub(crate) struct Pool {
     primary: Lane,
     cpu: Lane,
     rx: mpsc::Receiver<Completed>,
-    parallel: bool,
+    endpoint: Option<Endpoint>,
     cpu_enabled: bool,
     helper: Option<(u32, u16)>,
     check_helper: Instant,
-    limit: usize,
-    bytes: usize,
+    failures: u32,
     retry: Option<Instant>,
 }
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        self.router.reset();
         self.stop_helper();
     }
 }
@@ -113,23 +148,31 @@ impl Drop for Pool {
 impl Pool {
     pub fn new(
         host: &Host,
+        endpoint: Option<Endpoint>,
         parallel: bool,
         cpu_enabled: bool,
         router: std::sync::Arc<super::router::Router>,
     ) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
+        if let Some(expected) = endpoint {
+            let models = host
+                .upgrade()
+                .ok_or_else(|| anyhow::anyhow!("model host stopped"))?;
+            let mut guard = models.lock().unwrap();
+            let (current, _) = router.bind(&mut guard, expected.port)?;
+            ensure!(expected == current, "embedding instance changed");
+        }
         Ok(Self {
             host: host.clone(),
             router,
-            primary: Lane::start(false, tx.clone())?,
-            cpu: Lane::start(true, tx)?,
+            primary: Lane::start(false, parallel, tx.clone())?,
+            cpu: Lane::start(true, parallel, tx)?,
             rx,
-            parallel,
+            endpoint,
             cpu_enabled,
             helper: None,
             check_helper: Instant::now(),
-            limit: if parallel { 32 } else { 4 },
-            bytes: 3000,
+            failures: 0,
             retry: None,
         })
     }
@@ -138,16 +181,24 @@ impl Pool {
         self.primary.active.or(self.cpu.active)
     }
 
+    pub fn paused(&self) -> bool {
+        self.failures >= 3 || self.router.primary.blocked()
+    }
+
     pub fn retrying(&self) -> bool {
         self.retry.is_some_and(|at| Instant::now() < at)
     }
 
     fn stop_helper(&mut self) {
         if self.router.retire()
-            && self.helper.take().is_some()
+            && let Some((child, port)) = self.helper.take()
             && let Some(host) = self.host.upgrade()
+            && let Some(endpoint) = self.endpoint
         {
-            host.lock().unwrap().stop_helper();
+            let mut models = host.lock().unwrap();
+            if models.helper_matches(endpoint.pid, child, port) {
+                models.stop_helper()
+            }
         }
     }
 
@@ -175,23 +226,76 @@ impl Pool {
         None
     }
 
-    pub fn dispatch(&mut self, pid: u32, port: u16, queue: &mut AutoQueue<'_>) -> Result<()> {
+    fn valid(&self, endpoint: Endpoint, helper: bool) -> bool {
+        let (Some(host), Some(primary)) = (self.host.upgrade(), self.endpoint) else {
+            return false;
+        };
+        let mut host = host.lock().unwrap();
+        host.embedding_identity(primary.port).ok() == Some((primary.launch, primary.pid))
+            && if helper {
+                host.helper_matches(primary.pid, endpoint.pid, endpoint.port)
+            } else {
+                endpoint == primary
+            }
+    }
+
+    pub fn dispatch(&mut self, queue: &mut AutoQueue<'_>, job: &Request) -> Result<()> {
+        let Some(primary) = self.endpoint else {
+            return Ok(());
+        };
+        let allowed = || job.active() && FOREGROUND.load(Ordering::Acquire) == 0;
         if self.primary.active.is_none()
-            && let Some(batch) = queue.take(false, self.limit, self.bytes)?
+            && !self.router.primary.busy()
+            && let Some(kind) = queue.next_kind()
         {
-            self.primary.send(port, batch)?;
-            self.router.primary(true);
+            let plan = self.primary.budget.plan(kind, self.router.interactive());
+            if let Some(batch) = queue.take(false, plan.count, plan.bytes)? {
+                let Some(models) = self.host.upgrade() else {
+                    queue.retry(batch);
+                    return Ok(());
+                };
+                let mut host = models.lock().unwrap();
+                let (current, epoch) = self.router.bind(&mut host, primary.port)?;
+                let Some(permit) = self
+                    .router
+                    .primary
+                    .background(epoch, || current == primary && allowed())
+                else {
+                    queue.retry(batch);
+                    return Ok(());
+                };
+                self.primary.send(primary, batch, permit, plan)?;
+            }
         }
         if self.cpu.active.is_none()
             && queue.backlog() > 320
-            && let Some(port) = self.helper_port(pid)
+            && let Some(port) = self.helper_port(primary.pid)
             && let Some((child, _)) = self.helper
-            && self.router.claim_bulk(pid, child, port)
         {
-            if let Some(batch) = queue.take(true, 32, 3000)? {
-                self.cpu.send(port, batch)?;
-            } else {
-                self.router.complete();
+            let endpoint = Endpoint {
+                launch: primary.launch,
+                pid: child,
+                port,
+            };
+            if !self.valid(endpoint, true) {
+                return Ok(());
+            }
+            let version = self.router.set_helper(primary.pid, endpoint);
+            if self.router.reserve_helper() || self.router.cpu.busy() || self.router.cpu.blocked() {
+                return Ok(());
+            }
+            let plan = self
+                .cpu
+                .budget
+                .plan(queue.next_kind().unwrap_or("brief"), false);
+            if let Some(batch) = queue.take(true, plan.count, plan.bytes)? {
+                if self.valid(endpoint, true)
+                    && let Some(permit) = self.router.cpu.background(version, allowed)
+                {
+                    self.cpu.send(endpoint, batch, permit, plan)?;
+                } else {
+                    queue.retry(batch)
+                }
             }
         }
         Ok(())
@@ -210,10 +314,8 @@ impl Pool {
             Err(e) => return Err(e.into()),
         };
         let lane = if done.helper {
-            self.router.complete();
             &mut self.cpu
         } else {
-            self.router.primary(false);
             &mut self.primary
         };
         lane.active = None;
@@ -229,24 +331,30 @@ impl Pool {
         if !job.active() {
             return Ok(());
         }
+        if !self.valid(done.endpoint, done.helper) {
+            queue.retry(done.batch);
+            if done.helper {
+                self.cpu_enabled = false;
+                self.stop_helper();
+            }
+            return Ok(());
+        }
         match done.result {
-            Ok(vectors) => {
+            Ok((vectors, tokens)) => {
                 let n = vectors.len();
-                if !done.helper {
+                let lane = if done.helper {
+                    &mut self.cpu
+                } else {
                     self.retry = None;
-                    if self.parallel {
-                        // Bound long requests without penalizing the next run
-                        // of short summaries on a fast accelerator.
-                        self.bytes = match done.elapsed.as_millis() {
-                            0..=80 => (self.bytes + 256).min(3000),
-                            150.. => (self.bytes * 3 / 4).max(768),
-                            _ => self.bytes,
-                        };
-                    } else {
-                        self.limit = super::next_batch(self.limit, done.elapsed);
-                    }
+                    self.failures = 0;
+                    &mut self.primary
+                };
+                lane.budget
+                    .observe(done.batch.kind(), done.batch.bytes(), tokens, done.elapsed);
+                if !job.active() {
+                    return Ok(());
                 }
-                queue.commit(done.batch, vectors)?;
+                queue.commit_if(done.batch, vectors, || job.active())?;
                 job.update(|s| {
                     if done.helper {
                         s.cpu_vectors += n;
@@ -269,11 +377,17 @@ impl Pool {
                     self.cpu_enabled = false;
                     self.stop_helper();
                 } else {
-                    self.retry = Some(Instant::now() + Duration::from_secs(10));
-                    self.limit = (self.limit / 2).max(1);
+                    self.failures += 1;
+                    self.retry =
+                        Some(Instant::now() + Duration::from_secs(1 << self.failures.min(4)));
+                    self.primary.budget.backoff();
                 }
             }
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "bench.rs"]
+mod bench;

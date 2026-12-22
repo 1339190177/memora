@@ -15,10 +15,10 @@ pub use defaults::{
     DEFAULT_CHAT_PORT, DEFAULT_EMBEDDING_PORT, DEFAULT_LAYA_PORT, DEFAULT_RERANK_PORT, LOOPBACK,
     loopback_url,
 };
-pub use embed::{EMBEDDING_MODEL, Embed, LlamaEmbed};
+pub use embed::{EMBEDDING_MODEL, Embed, LlamaEmbed, retryable_rejection};
 pub use rerank::{LlamaRerank, RERANK_MODEL, RERANK_PORT, Rerank};
 pub use settings::{Settings, chat_key};
-pub use unit::{DIM, MODEL, Unit, encode};
+pub use unit::{DIM, MODEL, Unit, encode, encode_measured};
 
 use anyhow::Result;
 

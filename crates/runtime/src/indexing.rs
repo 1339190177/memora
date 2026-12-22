@@ -1,8 +1,10 @@
 //! One SQLite writer per workbench. A project switch supersedes queued work;
 //! independently committed vector batches survive a switch or process exit.
+mod budget;
 mod changes;
 mod pool;
 mod router;
+mod scheduler;
 pub(crate) mod translate;
 use crate::library::Library;
 use crate::models::Models;
@@ -59,6 +61,7 @@ enum Phase {
     Preparing,
     WaitingModel,
     LoadingModel,
+    ModelPaused,
     CustomPort,
     Yielding,
     Embedding,
@@ -107,6 +110,7 @@ impl Status {
                 format!("代码可查 · {files} 文件\n语义覆盖 {done}/{total} · 等待模型")
             }
             Phase::WaitingModel => format!("代码可查 · {files} 文件\n请在 Memora 中启动向量模型"),
+            Phase::ModelPaused => "代码可查 · 向量服务已暂停，请重启向量模型".into(),
             Phase::LoadingModel => format!("代码可查 · {files} 文件\n向量模型加载中…"),
             Phase::CustomPort => format!("代码可查 · {files} 文件\n自定义向量端口仅供手动使用"),
             Phase::Yielding => format!("代码可查 · {files} 文件\n向量等待前台任务"),
@@ -155,7 +159,7 @@ struct Request {
 
 impl Request {
     fn active(&self) -> bool {
-        self.status.strong_count() > 0
+        !self.router.cancelled() && self.status.strong_count() > 0
     }
     fn update(&self, f: impl FnOnce(&mut Status)) {
         if let Some(s) = self.status.upgrade() {
@@ -259,7 +263,7 @@ impl Indexing {
         }
         self.matrix = Arc::default();
         let status = Arc::new(Mutex::new(Status::default()));
-        self.router = Arc::default();
+        self.router = Arc::new(self.router.next_project());
         self.tx.send(Request {
             matrix: self.matrix.clone(),
             router: self.router.clone(),
@@ -298,6 +302,7 @@ impl Indexing {
 
 impl Drop for Indexing {
     fn drop(&mut self) {
+        self.router.cancel();
         self.current = None;
         self.thread.unpark();
     }
@@ -432,7 +437,16 @@ fn watch(
             let mut queue = index.automatic_queue(&report.changed_paths, &recent)?;
             timer.lap("model.queue", queue.backlog());
             let mut initial = Some(timer);
-            let mut pool = pool::Pool::new(models, parallel, threads != 0, job.router.clone())?;
+            let endpoint = managed
+                .as_ref()
+                .zip(embed_port)
+                .map(|((pid, model), port)| scheduler::Endpoint {
+                    pid: *pid,
+                    port,
+                    launch: model.launch,
+                });
+            let mut pool =
+                pool::Pool::new(models, endpoint, parallel, threads != 0, job.router.clone())?;
             let mut verified = false;
             let mut next_demand = Instant::now();
             while job.active() {
@@ -450,7 +464,11 @@ fn watch(
                     }
                     next_scan = Instant::now() + POLL;
                 }
-                if custom()? != external || (!external && service().map(|(id, _)| id) != pid) {
+                if custom()? != external
+                    || (!external
+                        && service().map(|(id, model)| (id, model.launch))
+                            != managed.as_ref().map(|(id, model)| (*id, model.launch)))
+                {
                     continue 'model;
                 }
                 if Instant::now() >= next_demand {
@@ -472,8 +490,10 @@ fn watch(
                     Phase::Yielding
                 } else if external {
                     Phase::CustomPort
-                } else if let (Some(pid), Some(port)) = (pid, embed_port) {
-                    if pool.retrying() {
+                } else if let Some(port) = embed_port {
+                    if pool.paused() {
+                        Phase::ModelPaused
+                    } else if pool.retrying() {
                         verified = false;
                         Phase::Retry
                     } else if verified || models::catalog(port, None, embedding::MODEL).is_ok() {
@@ -481,7 +501,7 @@ fn watch(
                         if !job.active() || FOREGROUND.load(Ordering::Acquire) > 0 {
                             continue;
                         }
-                        pool.dispatch(pid, port, &mut queue)?;
+                        pool.dispatch(&mut queue, job)?;
                         Phase::Embedding
                     } else {
                         Phase::LoadingModel

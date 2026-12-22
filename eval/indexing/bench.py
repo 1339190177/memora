@@ -132,7 +132,7 @@ def measure(base, start, status, cold):
         state = status()
         phase, priority = state["phase"], state["priority"]
         now = elapsed(start)
-        if phase in ("unavailable", "failed", "retry") or now > 3600:
+        if phase in ("unavailable", "failed", "retry", "model_paused") or now > 3600:
             raise RuntimeError(state)
         done = state["chunk_vectors"] + state["module_vectors"]
         if now > 60 and not done:

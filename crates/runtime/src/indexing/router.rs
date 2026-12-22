@@ -1,94 +1,149 @@
-//! Only the workbench that owns the two processes may route between them.
-//! No query starts a helper or waits for its current bulk batch to finish.
-use super::{IndexTimer, Models, embedding, foreground};
-use anyhow::Result;
+//! Route queries only to live, compatible instances. The worker keeps its
+//! permit after the caller's deadline until the actual HTTP operation ends.
+use super::{
+    IndexTimer, Models, embedding, foreground,
+    scheduler::{Endpoint, Permit, Scheduler},
+};
+use anyhow::{Result, ensure};
 use std::{
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
-fn query_tokens(text: &str) -> usize {
-    let mut n = 0;
-    let mut in_word = false;
-    for c in text.chars() {
-        if ('\u{3400}'..='\u{9fff}').contains(&c) {
-            n += 1;
-            in_word = false;
-        } else if c.is_alphanumeric() || c == '_' {
-            if !in_word {
-                n += 1;
-                in_word = true;
-            }
-        } else {
-            in_word = false;
-        }
-    }
-    n
-}
-
 #[derive(Default)]
-pub(crate) struct Router(Mutex<State>);
+pub(crate) struct Router {
+    state: Mutex<State>,
+    pub(super) primary: Arc<Scheduler>,
+    pub(super) cpu: Arc<Scheduler>,
+    cancelled: Arc<AtomicBool>,
+}
 
 #[derive(Default)]
 struct State {
-    primary_busy: bool,
-    helper: Option<(u32, u32, u16)>,
-    cpu_busy: bool,
+    helper: Option<(u32, Endpoint, u64)>,
     last_query: Option<Instant>,
-    querying: bool,
-}
-
-impl State {
-    fn reserved(&self, now: Instant) -> bool {
-        self.querying
-            || self
-                .last_query
-                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(650))
-    }
-
-    fn choose(&mut self, now: Instant) -> Option<(u32, u32, u16)> {
-        self.last_query = Some(now);
-        if !self.primary_busy || self.cpu_busy || self.querying {
-            return None;
-        }
-        let endpoint = self.helper?;
-        self.querying = true;
-        Some(endpoint)
-    }
 }
 
 impl Router {
-    pub fn primary(&self, active: bool) {
-        self.0.lock().unwrap().primary_busy = active;
-    }
-
-    // Publish only an already verified process. Claim the CPU under the same
-    // short lock as a query, then release it before SQLite or model I/O.
-    pub fn claim_bulk(&self, primary: u32, child: u32, port: u16) -> bool {
-        let mut state = self.0.lock().unwrap();
-        state.helper = Some((primary, child, port));
-        if state.reserved(Instant::now()) {
-            return false;
+    pub fn next_project(&self) -> Self {
+        self.cancel();
+        Self {
+            primary: self.primary.clone(),
+            cpu: self.cpu.clone(),
+            ..Default::default()
         }
-        state.cpu_busy = true;
-        true
     }
 
-    pub fn complete(&self) {
-        self.0.lock().unwrap().cpu_busy = false;
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn interactive(&self) -> bool {
+        self.recent(Duration::from_secs(2))
+    }
+    pub fn reserve_helper(&self) -> bool {
+        self.recent(Duration::from_millis(650))
+    }
+
+    fn recent(&self, window: Duration) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .last_query
+            .is_some_and(|t| t.elapsed() < window)
+    }
+
+    pub fn set_helper(&self, primary: u32, endpoint: Endpoint) -> u64 {
+        let epoch = self.cpu.bind(endpoint);
+        self.state.lock().unwrap().helper = Some((primary, endpoint, epoch));
+        epoch
     }
 
     pub fn retire(&self) -> bool {
-        let mut state = self.0.lock().unwrap();
-        if state.querying {
-            return false;
-        }
-        state.helper = None;
-        true
+        self.state.lock().unwrap().helper = None;
+        !self.cpu.busy()
     }
 
-    pub fn reset(&self) {
-        *self.0.lock().unwrap() = State::default();
+    pub fn bind(&self, host: &mut Models, port: u16) -> Result<(Endpoint, u64)> {
+        let (launch, pid) = host.embedding_identity(port)?;
+        let endpoint = Endpoint { launch, pid, port };
+        Ok((endpoint, self.primary.bind(endpoint)))
+    }
+
+    fn model_guard(
+        models: &Mutex<Models>,
+        deadline: Instant,
+    ) -> Result<std::sync::MutexGuard<'_, Models>> {
+        // A simultaneous background identity check is a short critical section.
+        // A stalled model launch should not consume the whole search deadline.
+        let until = deadline.min(Instant::now() + Duration::from_millis(40));
+        loop {
+            match models.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(1))
+                }
+                _ => anyhow::bail!("model host busy"),
+            }
+        }
+    }
+
+    fn request(&self, permit: Permit, text: &str, deadline: Instant) -> Result<embedding::Unit> {
+        let (send, recv) = mpsc::sync_channel(1);
+        let cancelled = self.cancelled.clone();
+        let input = text.to_owned();
+        std::thread::Builder::new()
+            .name("memora-query-http".into())
+            .spawn(move || {
+                if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    return;
+                }
+                let mut timer = IndexTimer::start();
+                let result =
+                    permit
+                        .infer(&embedding::client(15), &[&input])
+                        .map(|(mut values, tokens)| {
+                            timer.record(
+                                "query.tokens",
+                                if tokens.is_some() {
+                                    "measured"
+                                } else {
+                                    "estimated"
+                                },
+                                tokens.unwrap_or_else(|| input.split_whitespace().count()),
+                                input.len(),
+                            );
+                            values.remove(0)
+                        });
+                let _ = send.send(result);
+            })?;
+        loop {
+            ensure!(
+                !self.cancelled.load(Ordering::Acquire),
+                "embedding query cancelled"
+            );
+            let left = deadline.saturating_duration_since(Instant::now());
+            ensure!(!left.is_zero(), "embedding query deadline exceeded");
+            match recv.recv_timeout(left.min(Duration::from_millis(10))) {
+                Ok(result) => {
+                    ensure!(
+                        Instant::now() < deadline && !self.cancelled.load(Ordering::Acquire),
+                        "embedding query expired"
+                    );
+                    return result;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => anyhow::bail!("embedding query stopped"),
+            }
+        }
     }
 
     pub fn encode(
@@ -97,93 +152,155 @@ impl Router {
         primary: u16,
         text: &str,
     ) -> Result<embedding::Unit> {
+        let _guard = foreground();
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(5);
         let mut timer = IndexTimer::start();
-        let managed = models
-            .try_lock()
-            .ok()
-            .and_then(|mut host| host.managed_embed_port());
-        let endpoint = if managed == Some(primary) {
-            self.0.lock().unwrap().choose(Instant::now())
-        } else {
-            None
-        };
         let mut lane = "primary";
-        if let Some((pid, child, port)) = endpoint {
-            let valid = models
-                .try_lock()
-                .is_ok_and(|mut m| m.helper_matches(pid, child, port));
-            if valid {
-                timer.record("query.route", "cpu", 1, 0);
-                let result = embedding::encode(
-                    &embedding::client_with_timeout(Duration::from_millis(180)),
-                    port,
-                    &[text],
-                );
-                self.0.lock().unwrap().querying = false;
-                if let Ok(mut values) = result {
-                    timer.record("query.encode", "cpu", 1, text.len());
-                    timer.record("query.tokens", "cpu", query_tokens(text), 0);
-                    return Ok(values.remove(0));
-                }
-                timer.record("query.failed", "cpu", 1, 0);
-            } else {
-                self.0.lock().unwrap().querying = false;
+        let (endpoint, epoch, helper) = {
+            let mut host = Self::model_guard(models, deadline)?;
+            let (endpoint, epoch) = self.bind(&mut host, primary)?;
+            let mut state = self.state.lock().unwrap();
+            state.last_query = Some(start);
+            let helper = state
+                .helper
+                .filter(|&(pid, cpu, _)| {
+                    pid == endpoint.pid
+                        && cpu.launch == endpoint.launch
+                        && (self.primary.busy() || self.primary.blocked())
+                        && host.helper_matches(pid, cpu.pid, cpu.port)
+                })
+                .and_then(|(_, cpu, version)| {
+                    self.cpu
+                        .background(version, || !self.cancelled())
+                        .map(|permit| (cpu, version, permit))
+                });
+            (endpoint, epoch, helper)
+        };
+        if let Some((cpu, version, permit)) = helper {
+            timer.record("query.route", "cpu", 1, 0);
+            let result = self.request(permit, text, start + Duration::from_millis(180));
+            if let Ok(value) = result
+                && self.cpu.current(version)
+                && models
+                    .try_lock()
+                    .is_ok_and(|mut host| host.helper_matches(endpoint.pid, cpu.pid, cpu.port))
+            {
+                timer.record("query.encode", "cpu", 1, text.len());
+                return Ok(value);
             }
+            timer.record("query.failed", "cpu", 1, 0);
             lane = "fallback";
         }
-        let _guard = foreground();
         timer.record("query.route", lane, 1, 0);
-        let mut values = embedding::encode(&embedding::client(5), primary, &[text])?;
+        let permit = self.primary.query(epoch, deadline, &self.cancelled)?;
+        timer.record("query.queue", lane, 1, 0);
+        let valid = || {
+            Self::model_guard(models, deadline).is_ok_and(|mut host| {
+                host.embedding_identity(primary).ok() == Some((endpoint.launch, endpoint.pid))
+            })
+        };
+        ensure!(valid(), "embedding instance changed");
+        let value = self.request(permit, text, deadline)?;
+        ensure!(
+            self.primary.current(epoch) && valid(),
+            "embedding instance changed"
+        );
         timer.record("query.encode", lane, 1, text.len());
-        timer.record("query.tokens", lane, query_tokens(text), 0);
-        Ok(values.remove(0))
+        Ok(value)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
 
     #[test]
-    fn prefer_an_idle_validated_helper_only_during_primary_work() {
-        let now = Instant::now();
-        let mut state = State::default();
-        assert!(state.choose(now).is_none());
-        state.primary_busy = true;
-        assert!(state.choose(now).is_none());
-        state.helper = Some((1, 2, 3));
-        state.cpu_busy = true;
-        assert!(state.choose(now).is_none());
-        state.cpu_busy = false;
-        assert_eq!(state.choose(now), Some((1, 2, 3)));
-        assert!(state.choose(now).is_none());
-        assert!(state.reserved(now + Duration::from_secs(2)));
-        state.querying = false;
-        assert!(state.reserved(now + Duration::from_millis(260)));
-        assert!(!state.reserved(now + Duration::from_secs(1)));
-        state.primary_busy = false;
-        assert!(state.choose(now).is_none());
+    fn caller_leaves_before_http_finishes_and_late_reply_is_discarded() -> Result<()> {
+        for cancel in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let router = Router::default();
+            let endpoint = Endpoint {
+                port: listener.local_addr()?.port(),
+                ..Default::default()
+            };
+            let version = router.primary.bind(endpoint);
+            let permit = router.primary.background(version, || true).unwrap();
+            thread::scope(|scope| -> Result<()> {
+                let request = scope.spawn(|| {
+                    router.request(
+                        permit,
+                        "abc",
+                        Instant::now()
+                            + if cancel {
+                                Duration::from_secs(3)
+                            } else {
+                                Duration::from_millis(150)
+                            },
+                    )
+                });
+                listener.set_nonblocking(true)?;
+                let limit = Instant::now() + Duration::from_secs(2);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((s, _)) => break s,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < limit =>
+                        {
+                            thread::sleep(Duration::from_millis(1))
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                };
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+                let mut buf = [0; 1024];
+                assert!(stream.read(&mut buf)? > 0);
+                if cancel {
+                    let _next = router.next_project();
+                }
+                assert!(request.join().unwrap().is_err());
+                assert!(router.primary.busy());
+                assert!(router.primary.background(version, || true).is_none());
+                let body=serde_json::json!({"model":embedding::MODEL,"data":[{"index":0,"embedding":vec![1.;embedding::DIM]}]}).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )?;
+                while router.primary.busy() && Instant::now() < limit {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                assert!(router.primary.background(version, || true).is_some());
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
-}
 
-#[cfg(test)]
-mod ownership {
-    use super::*;
     #[test]
-    fn no_stale_endpoint_after_shutdown_or_project_switch() {
+    fn helper_has_its_own_slot_and_is_not_retired_while_busy() {
         let router = Router::default();
-        router.primary(true);
-        assert!(router.claim_bulk(1, 2, 3));
-        router.complete();
-        assert_eq!(
-            router.0.lock().unwrap().choose(Instant::now()),
-            Some((1, 2, 3))
+        let version = router.set_helper(
+            1,
+            Endpoint {
+                port: 2,
+                pid: 2,
+                launch: 1,
+            },
         );
+        let slot = router.cpu.background(version, || true).unwrap();
         assert!(!router.retire());
-        assert!(!router.claim_bulk(1, 2, 3));
-        router.reset();
+        assert!(router.primary.background(0, || true).is_some());
+        assert!(router.next_project().cpu.busy());
+        drop(slot);
         assert!(router.retire());
-        router.primary(true);
-        assert!(router.0.lock().unwrap().choose(Instant::now()).is_none());
     }
 }
