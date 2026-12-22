@@ -1050,7 +1050,13 @@ impl CodeIndex<'_> {
         timer.lap("search.allowlist", verified.allowed.len());
         let mut previews = HashMap::new();
         if self.expand {
-            self.expand_calls(&mut scores, &mut verified, intent, &mut previews)?;
+            self.expand_calls(
+                &mut scores,
+                &mut verified,
+                intent,
+                &mut previews,
+                prose.then_some(task),
+            )?;
         }
         timer.lap("search.expand", scores.len());
         let dispatches = if self.expand {

@@ -302,3 +302,75 @@ fn source_beats_distribution_unless_explicitly_requested() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn forward_expansion_follows_verified_aliases_but_not_unused_imports() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "types.py",
+            "class PayloadRecord:\n    pass\n\nclass UnusedRecord:\n    pass\n",
+        ),
+        (
+            "handler.py",
+            "from types import PayloadRecord as Entry, UnusedRecord\n\ndef handle(item: Entry):\n    # handle record update submission\n    return item\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let lookup = || index.search("handle record update submission", 12, false, &[]);
+    let result = lookup()?;
+    let deps = result
+        .hits
+        .iter()
+        .filter_map(|hit| {
+            hit.imported_from
+                .as_ref()
+                .filter(|edge| edge.target == hit.location.path)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(deps.len(), 1, "{result:?}");
+    assert_eq!(deps[0].local, "Entry");
+    assert_eq!(deps[0].original, "PayloadRecord");
+    // Neither unresolved alias collisions nor stale targets are usable evidence.
+    db.execute(
+        "INSERT INTO code_import(file,local,module,original,line)
+        SELECT file,local,'unresolved',original,2 FROM code_import WHERE local='Entry'",
+        [],
+    )?;
+    assert!(lookup()?.hits.iter().all(|h| h.imported_from.is_none()));
+    db.execute("DELETE FROM code_import WHERE module='unresolved'", [])?;
+    let target = root.join("types.py");
+    let original = fs::read(&target)?;
+    fs::write(&target, "class Replacement: pass\n")?;
+    assert!(lookup()?.hits.iter().all(|h| h.imported_from.is_none()));
+    fs::write(target, original)?;
+    fs::write(root.join("handler.py"), "def handle(): pass\n")?;
+    assert!(lookup()?.hits.iter().all(|h| h.imported_from.is_none()));
+    Ok(())
+}
+
+#[test]
+fn implementation_query_follows_test_out_to_production() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "src/lib.rs",
+        "fn flush() {}\n#[test]\nfn test_delayed_delivery() { flush(); }\n",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let exact = index.search("test_delayed_delivery", 8, false, &[])?;
+    assert_eq!(exact.hits[0].location.name, "test_delayed_delivery");
+    assert!(exact.hits[0].expanded_from.is_none());
+    assert!(exact.hits.iter().any(|h| h.location.name == "flush"));
+    let query = "how is delayed delivery implemented";
+    let results = index.search(query, 8, false, &[])?;
+    assert!(
+        results.hits.iter().any(|hit| hit.location.name == "flush"
+            && hit.expanded_from.as_ref().is_some_and(
+                |link| link.name == "test_delayed_delivery" && link.direction == "callee"
+            )),
+        "{results:?}"
+    );
+    Ok(())
+}

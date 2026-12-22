@@ -1,0 +1,39 @@
+id	key	path	symbol	line	query
+test0	C26	src/index.js	dayjs	31	Where is the factory that wraps moment-style formatted dates before reading their epoch value implemented?
+test1	C27	openlibrary/catalog/utils/__init__.py	remove_trailing_dot	94	Where is removal of trailing dots from catalog strings implemented?
+test2	C27	openlibrary/accounts/model.py	generate_hash	80	How does the account model generate the salted digest used by hash verification?
+test3	C27	openlibrary/utils/isbn.py	normalize_isbn	79	ISBN 归一化时传入空值返回空值的逻辑在哪里？
+import5	C27	openlibrary/core/imports.py	ImportItem	105	Which class represents the import queue item looked up by identifier when importing OCAIDs?
+import6	C27	openlibrary/catalog/merge/normalize.py	normalize	9	在比对 Amazon 和 MARC 的书名时，处理完整书名的归一化函数定义在哪里？
+test7	C40	xarray/core/utils.py	equivalent	148	How does the utility layer decide equivalence of arrays and lists?
+test8	C40	xarray/core/duck_array_ops.py	datetime_to_numeric	367	Where is the implementation converting datetimes to numeric offsets without overflow?
+test9	C40	xarray/coding/cftime_offsets.py	_days_in_month	191	How is the length of a calendar month calculated for the month end offset?
+import10	C40	xarray/backends/common.py	robust_getitem	43	Which helper implements retrying array reads for runtime errors from the NetCDF backend?
+import11	C40	xarray/core/variable.py	Variable	259	编码布尔数组时用维度、数据、属性和编码重建的变量类型定义在哪里？
+import12	C40	xarray/core/utils.py	peek_at	178	How does the groupby combination logic inspect the first applied result without consuming the iterable?
+test13	C45	packages/svelte/src/internal/client/runtime.js	source	1208	Where is the reactive primitive initialized with zero for effects combining state and derived values defined?
+import14	C45	packages/svelte/src/internal/client/each.js	get_first_element	685	How does an animated each block locate its first DOM element?
+import15	C45	packages/svelte/src/compiler/utils/ast.js	extract_identifiers	62	How does the compiler extract identifiers from an exported variable declaration pattern?
+import16	C45	packages/svelte/src/internal/client/runtime.js	is_lazy_property	1455	Which helper checks whether the value in an each item block is a lazy property?
+test17	C49	tracing-subscriber/src/fmt/fmt_layer.rs	sanitize_timings	974	Which function cleans up the timing text before synthesized active span output is compared?
+test18	C49	tracing-subscriber/src/filter/env/directive.rs	parse_directives	721	Where is parsing a list of environment filter directives for multiple trace targets implemented in the fixture helpers?
+test19	C49	tracing-subscriber/src/fmt/mod.rs	builder	409	关闭 span 的输出场景中，创建格式化 subscriber 构建器的入口在哪里？
+import21	C49	tracing-core/src/subscriber.rs	Subscriber	70	Which core trait defines the subscriber contract used to obtain the current span through a layer?
+import22	C49	tracing-error/src/layer.rs	WithContext	32	Where is the context wrapper used for downcasting while capturing span backtraces defined?
+test23	R07	lib/helpers/isAbsoluteURL.js	isAbsoluteURL	10	How is a relative URL distinguished from an absolute URL?
+test24	R07	lib/core/mergeConfig.js	mergeConfig	17	How does the config merging logic handle headers overridden with a string?
+test25	R07	lib/helpers/toFormData.js	toFormData	86	How is an array key ending in brackets appended to form data as separate values?
+import26	R07	bin/helpers/colorize.js	colorize	3	Which helper formats colored diagnostic messages when notifying published pull requests?
+import27	R07	bin/helpers/parser.js	parseVersion	12	How does the GitHub release lookup distinguish a version tag from a release ID?
+test28	R09	helix-view/src/base64.rs	compare_encode	91	Where is the comparison helper used for RFC 4648 encoding examples implemented?
+test29	R09	helix-core/src/surround.rs	rope_with_selections_and_expectations	408	Which helper builds the rope and selection expectations for overlapping surround characters?
+test30	R09	helix-core/src/selection.rs	point	72	Where is a zero width selection range created from a cursor position for horizontal movement?
+import31	R09	helix-core/src/movement.rs	Direction	23	Which enum defines the directions supported by picker movement?
+import32	R09	helix-view/src/input.rs	KeyEvent	65	Which keyboard event type is used as a key in the deserialized keymap trie?
+import33	R09	helix-view/src/document.rs	DEFAULT_LANGUAGE_NAME	47	语言命令无法获得文档语言时，默认语言名常量定义在哪里？
+test34	P	crates/pero-chat-ui/src/usage.rs	fmt_tokens	227	压缩进度里百万级 token 数按一位小数显示的逻辑在哪里？
+test35	P	packages/notebook/src/sample-intake.ts	bindIntake	79	How are bounded CSV intake results bound to a notebook record after plate mapping?
+test36	P	crates/pero-theme/src/motion.rs	spring	11	Where is the spring motion curve that overshoots before settling implemented?
+import37	P	crates/pero-agent-ui/convert/src/facts.rs	JsFile	144	Where is the JavaScript file type accepted as a slice when assembling the conversion program defined?
+import38	P	crates/pero-contracts/src/workspace_session.rs	SourceKey	301	工作区保存草稿时用来匹配文档头的来源键类型定义在哪里？
+import39	P	packages/app-sdk/src/ui/ui-styles.ts	ensureUiStyles	9	Which helper installs shared UI styles on the owner document of a native select?

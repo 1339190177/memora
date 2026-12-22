@@ -275,12 +275,20 @@ impl CodeIndex<'_> {
         verified: &mut Verified,
         intent: Intent,
         previews: &mut HashMap<i64, Vec<Neighbor>>,
+        prose: Option<&str>,
     ) -> Result<()> {
         let mut seeds = scores
             .iter()
             .map(|(&id, c)| (c.score, id))
             .collect::<Vec<_>>();
         seeds.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        if let Some(task) = prose
+            && !matches!(intent, Intent::Callers | Intent::Tests)
+        {
+            self.expand_dependencies(task, &seeds, scores, verified)?;
+        }
+        // Test seeds have a separate budget so they never evict production seeds.
+        let mut test_budget = 4usize;
         let seed_limit = 24;
         #[cfg(feature = "partial-bench")]
         let seed_limit = if self.partial.wide_graph {
@@ -325,13 +333,24 @@ impl CodeIndex<'_> {
                     self.expand_importers(id, &path, score, scores, verified)?;
                 }
                 timer.lap("expand.importers", 1);
-                if test && intent == Intent::Implementation {
-                    continue;
+                let from_test = test && intent == Intent::Implementation;
+                if from_test {
+                    if prose.is_none() || test_budget == 0 {
+                        continue;
+                    }
+                    test_budget -= 1;
                 }
-                let links = self.neighbors(id, verified, scores, intent)?;
+                let mut links = self.neighbors(id, verified, scores, intent)?;
+                if from_test {
+                    links.retain(|link| {
+                        !link.incoming
+                            && !link.test
+                            && link.loc.confidence.is_some_and(|v| v >= 0.8)
+                    });
+                }
                 timer.lap("expand.neighbors", links.len());
                 let seed = &scores[&id];
-                let strength = if seed.exact || seed.identifier.is_some() {
+                let strength = if from_test || seed.exact || seed.identifier.is_some() {
                     0.65
                 } else if seed.similarity.is_some() {
                     0.32
@@ -379,8 +398,12 @@ impl CodeIndex<'_> {
                     }
                     preview.push(link);
                 }
-                previews.insert(id, preview);
-                count += 1;
+                // The restricted set above is only for scoring. Materialize
+                // the full verified caller/callee preview if this test is returned.
+                if !from_test {
+                    previews.insert(id, preview);
+                }
+                count += usize::from(!from_test);
                 if count == seed_limit {
                     return Ok(());
                 }
