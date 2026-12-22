@@ -36,6 +36,17 @@ struct State {
     cpu_busy: bool,
     last_query: Option<Instant>,
     querying: bool,
+    queries: u64,
+    query_ms: u64,
+    reserve_denials: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RouterMetrics {
+    pub queries: u64,
+    pub query_wait_ms: u64,
+    pub reserve_denials: u64,
+    pub cpu_reserved: bool,
 }
 
 impl State {
@@ -68,6 +79,7 @@ impl Router {
         let mut state = self.0.lock().unwrap();
         state.helper = Some((primary, child, port));
         if state.reserved(Instant::now()) {
+            state.reserve_denials = state.reserve_denials.saturating_add(1);
             return false;
         }
         state.cpu_busy = true;
@@ -89,6 +101,22 @@ impl Router {
 
     pub fn reset(&self) {
         *self.0.lock().unwrap() = State::default();
+    }
+
+    pub fn metrics(&self) -> RouterMetrics {
+        let state = self.0.lock().unwrap();
+        RouterMetrics {
+            queries: state.queries,
+            query_wait_ms: state.query_ms,
+            reserve_denials: state.reserve_denials,
+            cpu_reserved: state.helper.is_some() && state.reserved(Instant::now()),
+        }
+    }
+
+    fn record_query(&self, elapsed: Duration) {
+        let mut state = self.0.lock().unwrap();
+        state.queries = state.queries.saturating_add(1);
+        state.query_ms = state.query_ms.saturating_add(elapsed.as_millis() as u64);
     }
 
     pub fn encode(
@@ -114,11 +142,13 @@ impl Router {
                 .is_ok_and(|mut m| m.helper_matches(pid, child, port));
             if valid {
                 timer.record("query.route", "cpu", 1, 0);
+                let started = Instant::now();
                 let result = embedding::encode(
                     &embedding::client_with_timeout(Duration::from_millis(180)),
                     port,
                     &[text],
                 );
+                self.record_query(started.elapsed());
                 self.0.lock().unwrap().querying = false;
                 if let Ok(mut values) = result {
                     timer.record("query.encode", "cpu", 1, text.len());
@@ -133,7 +163,9 @@ impl Router {
         }
         let _guard = foreground();
         timer.record("query.route", lane, 1, 0);
+        let started = Instant::now();
         let mut values = embedding::encode(&embedding::client(5), primary, &[text])?;
+        self.record_query(started.elapsed());
         timer.record("query.encode", lane, 1, text.len());
         timer.record("query.tokens", lane, query_tokens(text), 0);
         Ok(values.remove(0))

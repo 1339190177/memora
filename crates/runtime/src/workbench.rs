@@ -779,6 +779,8 @@ impl Workbench {
                 None
             };
             let results = index.search(&query, limit, !lexical, &[])?;
+            self.indexing
+                .note_paths(results.hits.iter().map(|hit| hit.location.path.as_str()));
             let mut data = serde_json::to_value(&results)?;
             if let (Some(mt), Some(ticket)) = (&mut self.translator, ticket)
                 && !results.literal_only

@@ -170,11 +170,15 @@ impl Studio {
                     }
                     cx.notify();
                 }
-                let delay = match state["phase"].as_str() {
-                    Some("inactive" | "unavailable") => return,
-                    Some("scanning" | "preparing" | "loading_model") => 400,
-                    Some("embedding") => 1000,
-                    _ => 3000,
+                let delay = if state["background"] == true {
+                    1000
+                } else {
+                    match state["phase"].as_str() {
+                        Some("inactive" | "unavailable") => return,
+                        Some("scanning" | "preparing" | "loading_model") => 400,
+                        Some("embedding") => 1000,
+                        _ => 3000,
+                    }
                 };
                 this.later(delay, cx, move |this, cx| {
                     if this.code_seq == seq {

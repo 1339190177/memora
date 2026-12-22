@@ -7,11 +7,13 @@ pub(crate) mod translate;
 use crate::library::Library;
 use crate::models::Models;
 use anyhow::{Result, ensure};
+use memora_code::schedule::{self, IndexMode, QueueDepths, Readiness};
 use memora_context::code::{IndexTimer, Priority, TrackedTree, VectorProgress};
 use memora_memory::{MemoryStore, embedding, models};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -23,8 +25,10 @@ use std::{
 
 const POLL: Duration = Duration::from_secs(2);
 
-// Aim for a foreground hand-off around 100 ms. Long passages and slower
-// devices shrink the next batch. Short summaries can fill a larger one.
+// Historical item-count curve. Dispatch now uses the latency budget in
+// `memora_code::schedule` instead of this count. The curve stays so the
+// 100 ms hand-off it encoded can still be checked on its own.
+#[cfg_attr(not(test), allow(dead_code))]
 fn next_batch(size: usize, elapsed: Duration) -> usize {
     match elapsed.as_millis() {
         0..=65 => (size + 1).min(8),
@@ -51,7 +55,7 @@ impl Drop for Foreground {
     }
 }
 
-#[derive(Default, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
     #[default]
@@ -68,7 +72,91 @@ enum Phase {
     Retry,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    External,
+    Retry,
+    Loading,
+    Missing,
+    Ready,
+}
+
+/// `phase` stays the host activity. `search_ready` is the interactive gate and
+/// stays set while a foreground query temporarily reports [`Phase::Yielding`].
+fn decide_phase(pending: bool, foreground: bool, search_ready: bool, gate: Gate) -> Phase {
+    if !pending {
+        Phase::Ready
+    } else if foreground {
+        Phase::Yielding
+    } else {
+        match gate {
+            Gate::External => Phase::CustomPort,
+            Gate::Retry => Phase::Retry,
+            Gate::Loading => Phase::LoadingModel,
+            Gate::Missing => Phase::WaitingModel,
+            Gate::Ready if search_ready => Phase::Ready,
+            Gate::Ready => Phase::Embedding,
+        }
+    }
+}
+
+fn round1(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+fn whole_seconds(value: Option<f64>) -> Option<u64> {
+    value.map(|secs| secs.max(0.0).round() as u64)
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct ScheduleReport {
+    mode: IndexMode,
+    target: Readiness,
+    items_per_sec: f64,
+    tokens_per_sec: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eta_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tail_eta_seconds: Option<u64>,
+    dispatch_paused: bool,
+    cpu_reserved: bool,
+    overhead_ms: u64,
+    batch_budget_ms: u64,
+    batch_tokens: usize,
+    queue: QueueDepths,
+    foreground_active: bool,
+    foreground_waits: u64,
+    foreground_wait_ms: u64,
+    queries: u64,
+    query_wait_ms: u64,
+    reserve_denials: u64,
+}
+
+#[derive(Default)]
+struct QueryHints {
+    paths: Mutex<VecDeque<String>>,
+}
+
+impl QueryHints {
+    fn note<'a>(&self, paths: impl Iterator<Item = &'a str>) {
+        let mut queued = self.paths.lock().unwrap();
+        for path in paths {
+            if path.is_empty() || queued.iter().any(|seen| seen == path) {
+                continue;
+            }
+            if queued.len() >= 32 {
+                queued.pop_front();
+            }
+            queued.push_back(path.to_owned());
+        }
+    }
+
+    fn snapshot(&self) -> Vec<String> {
+        self.paths.lock().unwrap().iter().cloned().collect()
+    }
+}
+
+#[derive(Clone, Default, Serialize)]
 struct Status {
     phase: Phase,
     scanned: usize,
@@ -90,6 +178,10 @@ struct Status {
     #[serde(flatten)]
     vectors: VectorProgress,
     priority: Option<Priority>,
+    readiness: Readiness,
+    search_ready: bool,
+    background: bool,
+    schedule: ScheduleReport,
 }
 
 impl Status {
@@ -122,6 +214,9 @@ impl Status {
                 };
                 format!("代码可查 · {files} 文件\n语义覆盖 {done}/{total}{devices}")
             }
+            Phase::Ready if self.background => {
+                format!("搜索就绪 · {files} 文件\n后台补齐语义 {done}/{total}")
+            }
             Phase::Ready if files == 0 => "没有支持的已跟踪源码".into(),
             Phase::Ready if self.symbols == 0 => format!("已检查 {files} 文件 · 未找到代码定义"),
             Phase::Ready if v.skipped > 0 => format!(
@@ -149,6 +244,7 @@ impl Status {
 struct Request {
     matrix: Arc<memora_context::code::VectorCache>,
     router: Arc<router::Router>,
+    hints: Arc<QueryHints>,
     project: String,
     status: Weak<Mutex<Status>>,
 }
@@ -201,6 +297,7 @@ pub(crate) struct Indexing {
     tx: mpsc::Sender<Request>,
     thread: thread::Thread,
     current: Option<(i64, Arc<Mutex<Status>>)>,
+    hints: Arc<QueryHints>,
 }
 
 impl Indexing {
@@ -240,6 +337,7 @@ impl Indexing {
             tx,
             thread: worker.thread().clone(),
             current: None,
+            hints: Arc::default(),
         };
         if let Some(id) = library.initial {
             indexing.activate(id, library.path(id)?)?;
@@ -260,9 +358,11 @@ impl Indexing {
         self.matrix = Arc::default();
         let status = Arc::new(Mutex::new(Status::default()));
         self.router = Arc::default();
+        self.hints = Arc::default();
         self.tx.send(Request {
             matrix: self.matrix.clone(),
             router: self.router.clone(),
+            hints: self.hints.clone(),
             project,
             status: Arc::downgrade(&status),
         })?;
@@ -285,12 +385,18 @@ impl Indexing {
         Ok(&self.matrix)
     }
 
+    pub fn note_paths<'a>(&self, paths: impl Iterator<Item = &'a str>) {
+        self.hints.note(paths);
+    }
+
     pub fn status(&self, id: i64) -> Result<Value> {
         let Some((_, status)) = self.current.as_ref().filter(|(active, _)| *active == id) else {
             return Ok(json!({"phase":"inactive","label":""}));
         };
-        let status = status.lock().unwrap();
-        let mut value = serde_json::to_value(&*status)?;
+        // Copy under the lock, then serialize. Status polls should not wait
+        // on the indexer thread's next write.
+        let status = status.lock().unwrap().clone();
+        let mut value = serde_json::to_value(&status)?;
         value["label"] = json!(status.label());
         Ok(value)
     }
@@ -353,7 +459,11 @@ fn watch(
     } else {
         None
     };
+    let policy = schedule::IndexPolicy::from_env();
     let mut checks = memora_context::code::FileChecks::default();
+    let mut foreground_waits = 0u64;
+    let mut foreground_wait_ms = 0u64;
+    let mut yield_since: Option<Instant> = None;
     'scan: while job.active() {
         waiting.store(false, Ordering::Release);
         let check = || {
@@ -432,8 +542,15 @@ fn watch(
             let mut queue = index.automatic_queue(&report.changed_paths, &recent)?;
             timer.lap("model.queue", queue.backlog());
             let mut initial = Some(timer);
-            let mut pool = pool::Pool::new(models, parallel, threads != 0, job.router.clone())?;
+            let mut pool = pool::Pool::new(
+                models,
+                parallel,
+                threads != 0,
+                job.router.clone(),
+                policy.batch_budget,
+            )?;
             let mut verified = false;
+            let mut warmed = false;
             let mut next_demand = Instant::now();
             while job.active() {
                 if Instant::now() >= changes.next(next_scan) {
@@ -457,43 +574,100 @@ fn watch(
                     queue.poll_requests()?;
                     next_demand = Instant::now() + Duration::from_millis(100);
                 }
+                let foreground_busy = FOREGROUND.load(Ordering::Acquire) > 0;
+                if foreground_busy {
+                    if yield_since.is_none() {
+                        yield_since = Some(Instant::now());
+                        foreground_waits = foreground_waits.saturating_add(1);
+                    }
+                } else if let Some(started) = yield_since.take() {
+                    foreground_wait_ms =
+                        foreground_wait_ms.saturating_add(started.elapsed().as_millis() as u64);
+                }
+                let depths = queue.depths();
+                if !foreground_busy && depths.file_open() == 0 && depths.brief > 0 {
+                    let hinted = job.hints.snapshot();
+                    queue.order_background_tail(&hinted)?;
+                }
+                let stage = queue.stage();
+                let throughput = pool.throughput();
+                let route = job.router.metrics();
+                let tail = throughput.tail_seconds(&queue.depths(), policy.target);
+                let eta = throughput.eta_seconds(&queue.depths());
+                let search_ready = schedule::release_search(&policy, stage, tail);
                 let pending = queue.priority().or_else(|| pool.active());
-                let phase = if pending.is_none() {
+                let background = search_ready && stage < Readiness::SummaryIndexComplete;
+                if pending.is_none() {
                     pool.idle();
                     if let Some(mut timer) = initial.take() {
                         timer.lap("model.ready", queue.progress().covered_symbols);
-                        if job.active() && FOREGROUND.load(Ordering::Acquire) == 0 {
+                        if job.active() && !foreground_busy && !warmed {
+                            warmed = true;
                             // Optional acceleration. A failed warmup must not fail indexing.
                             let _ = job.matrix.warm(&index);
                         }
                     }
-                    Phase::Ready
-                } else if FOREGROUND.load(Ordering::Acquire) > 0 {
-                    Phase::Yielding
-                } else if external {
-                    Phase::CustomPort
-                } else if let (Some(pid), Some(port)) = (pid, embed_port) {
-                    if pool.retrying() {
-                        verified = false;
-                        Phase::Retry
-                    } else if verified || models::catalog(port, None, embedding::MODEL).is_ok() {
-                        verified = true;
-                        if !job.active() || FOREGROUND.load(Ordering::Acquire) > 0 {
-                            continue;
+                } else if search_ready && !warmed && !foreground_busy {
+                    warmed = true;
+                    let mut timer = IndexTimer::start();
+                    timer.lap("model.search_ready", queue.progress().covered_symbols);
+                    let _ = job.matrix.warm(&index);
+                }
+                let gate = if pending.is_some() && !foreground_busy {
+                    if external {
+                        Gate::External
+                    } else if let (Some(_pid), Some(port)) = (pid, embed_port) {
+                        if pool.retrying() {
+                            verified = false;
+                            Gate::Retry
+                        } else if verified || models::catalog(port, None, embedding::MODEL).is_ok()
+                        {
+                            verified = true;
+                            Gate::Ready
+                        } else {
+                            Gate::Loading
                         }
-                        pool.dispatch(pid, port, &mut queue)?;
-                        Phase::Embedding
                     } else {
-                        Phase::LoadingModel
+                        Gate::Missing
                     }
                 } else {
-                    Phase::WaitingModel
+                    Gate::Ready
                 };
+                pool.set_paused(foreground_busy && pending.is_some());
+                if matches!(gate, Gate::Ready)
+                    && pending.is_some()
+                    && !foreground_busy
+                    && let (Some(active_pid), Some(port)) = (pid, embed_port)
+                {
+                    pool.dispatch(active_pid, port, &mut queue)?;
+                }
+                let phase = decide_phase(pending.is_some(), foreground_busy, search_ready, gate);
                 let delay = match phase {
                     Phase::Yielding => Duration::from_millis(50),
+                    Phase::Ready if background => Duration::from_millis(20),
                     Phase::Ready if pid.is_some() => Duration::from_millis(100),
                     Phase::WaitingModel | Phase::Ready | Phase::CustomPort => POLL,
                     _ => Duration::from_millis(400),
+                };
+                let report = ScheduleReport {
+                    mode: schedule::index_mode(&policy, stage, tail),
+                    target: policy.target,
+                    items_per_sec: round1(throughput.items_per_sec),
+                    tokens_per_sec: round1(throughput.tokens_per_sec),
+                    eta_seconds: whole_seconds(eta),
+                    tail_eta_seconds: whole_seconds(tail),
+                    dispatch_paused: foreground_busy && pending.is_some(),
+                    cpu_reserved: route.cpu_reserved,
+                    overhead_ms: throughput.overhead.as_millis() as u64,
+                    batch_budget_ms: policy.batch_budget.as_millis() as u64,
+                    batch_tokens: throughput.batch_tokens,
+                    queue: queue.depths(),
+                    foreground_active: foreground_busy,
+                    foreground_waits,
+                    foreground_wait_ms,
+                    queries: route.queries,
+                    query_wait_ms: route.query_wait_ms,
+                    reserve_denials: route.reserve_denials,
                 };
                 job.update(|s| {
                     s.phase = phase;
@@ -501,6 +675,10 @@ fn watch(
                     s.priority = pending;
                     s.parallel = parallel;
                     s.cpu_threads = threads;
+                    s.readiness = stage;
+                    s.search_ready = search_ready;
+                    s.background = background;
+                    s.schedule = report;
                 });
                 if pool.active().is_some() {
                     pool.collect(&mut queue, job)?;
@@ -533,6 +711,31 @@ mod tests {
         assert_eq!(tick(4, 100), 4);
         assert_eq!(tick(4, 180), 2);
         assert_eq!(tick(1, 500), 1);
+    }
+
+    #[test]
+    fn search_ready_opens_while_a_background_tail_is_still_embedding() {
+        use super::{Gate, Phase, decide_phase};
+        assert_eq!(decide_phase(true, false, true, Gate::Ready), Phase::Ready);
+        assert_eq!(
+            decide_phase(true, false, false, Gate::Ready),
+            Phase::Embedding
+        );
+        assert_eq!(decide_phase(true, true, true, Gate::Ready), Phase::Yielding);
+        assert_eq!(decide_phase(false, true, true, Gate::Missing), Phase::Ready);
+        assert_eq!(
+            decide_phase(true, false, true, Gate::Missing),
+            Phase::WaitingModel
+        );
+        assert_eq!(
+            decide_phase(true, false, false, Gate::Loading),
+            Phase::LoadingModel
+        );
+        assert_eq!(
+            decide_phase(true, false, true, Gate::External),
+            Phase::CustomPort
+        );
+        assert_eq!(decide_phase(true, false, true, Gate::Retry), Phase::Retry);
     }
 
     fn fixture(root: &Path, count: usize) -> Result<()> {
@@ -596,6 +799,20 @@ mod tests {
             (s["files"].as_u64(), s["chunk_vectors"].as_u64()),
             (Some(4), Some(0))
         );
+        assert_eq!(s["readiness"], "lexical_ready");
+        assert_eq!(s["search_ready"], false);
+        assert_eq!(s["background"], false);
+        assert_eq!(s["schedule"]["mode"], "fast_full");
+        assert_eq!(s["schedule"]["target"], "file_coverage_ready");
+        let queued = &s["schedule"]["queue"];
+        let file_open = queued["changed"].as_u64().unwrap_or(0)
+            + queued["recent"].as_u64().unwrap_or(0)
+            + queued["overview"].as_u64().unwrap_or(0);
+        assert!(
+            file_open > 0,
+            "file coverage should still be queued: {queued}"
+        );
+        assert_eq!(s["schedule"]["dispatch_paused"], false);
         assert_eq!(app.library.projects()?["projects"][0]["records"], 0);
         let a_center = MemoryStore::open(&db, &first)?;
         let search = |query| {
@@ -613,6 +830,8 @@ mod tests {
         let changed = wait_until(&mut app, a, "yielding", |s| s["removed"] == 1)?;
         assert_eq!(changed["files"], 3);
         assert_eq!(changed["priority"], "changed");
+        assert_eq!(changed["schedule"]["dispatch_paused"], true);
+        assert_eq!(changed["schedule"]["foreground_active"], true);
         assert_eq!(
             search("different_name")?.hits[0].location.path,
             "source1.rs"
@@ -681,6 +900,11 @@ mod tests {
         let s = wait(&mut app, id, "ready")?;
         assert_eq!(s["chunk_vectors"], 2);
         assert_eq!(s["module_vectors"], 2);
+        assert_eq!(s["readiness"], "summary_index_complete");
+        assert_eq!(s["search_ready"], true);
+        assert_eq!(s["background"], false);
+        assert_eq!(s["schedule"]["queue"]["brief"], 0);
+        assert_eq!(s["schedule"]["queue"]["modules"], 0);
         Ok(())
     }
 

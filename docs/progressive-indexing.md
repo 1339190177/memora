@@ -1,0 +1,110 @@
+# 渐进就绪与延迟预算
+
+打开大仓库时，词项检索和每个文件的首个符号向量可以先用。其余符号摘要继续在后台写完。按需正文从来不属于这条队列，也不推动下面任何一个阶段。
+
+工作台状态仍使用原来的 `phase`。`ready` 表示交互搜索可以开始。它不再隐含“队列里的摘要已经全部嵌入”。下面的字段把这两件事分开。
+
+| 字段 | 含义 |
+| --- | --- |
+| `readiness` | 当前覆盖阶段 |
+| `search_ready` | 交互搜索是否已经打开。前台查询把 `phase` 暂时打成 `yielding` 时，这个字段保持不变 |
+| `background` | `search_ready` 已经为真，摘要尾部仍在写 |
+| `schedule` | 吞吐、剩余时间、队列深度、暂停和前台等待 |
+
+`phase=ready` 且 `background=false` 才是摘要索引写完。Web 进度条和桌面端轮询在 `background=true` 时继续更新。
+
+## 阶段
+
+阶段只看还没派出的摘要，不看在途批次，也不看 `demand` 正文。
+
+| `readiness` | 条件 |
+| --- | --- |
+| `pending` | 全文和结构索引还没建好 |
+| `lexical_ready` | 可以做 BM25 和结构检索，还没有向量 |
+| `hybrid_partial` | 已经有一部分向量，文件覆盖还没完成 |
+| `file_coverage_ready` | 变更文件、最近 8 个文件，以及每个其余文件的首个符号都已派出 |
+| `module_coverage_ready` | 模块摘要也已派出 |
+| `summary_index_complete` | 符号和模块摘要都已派出 |
+
+变更文件里的全部符号、以及最近 8 个文件里的全部符号，都算在文件覆盖里。冷启动没有“变更文件”，所以文件覆盖就是每个有符号的文件先嵌入一个符号。
+
+## 什么时候提前打开搜索
+
+用已经测到的有效 token 吞吐估计尾部还要多久：
+
+```text
+tail_seconds ≈ 剩余 token / 有效 tokens/s
+```
+
+有效吞吐是各条推理通道上 `token / 批次耗时` 之和。两条通道同时在跑时相加。还没有任何批次返回时不估计，搜索保持关闭，避免把冷启动先验当成测量值。
+
+默认策略：
+
+| 估计 | 行为 |
+| --- | --- |
+| 尾部不超过 300 秒，或还没有样本 | 写完所有摘要再把 `phase` 设为 `ready` |
+| 尾部超过 300 秒，且已经到达目标阶段 | `search_ready=true`，`background=true`，摘要继续写 |
+
+默认目标阶段是 `file_coverage_ready`。GPU、热重启、少量增量编辑和单次查询因此仍走完整构建：它们的尾部通常落在 300 秒以内，或者队列本来就是空的。慢设备上的大仓库会在文件覆盖后打开搜索。这个判断看的是测到的剩余时间，不是“有没有 GPU”这个开关。
+
+第一批的大小仍要用一个先验，否则无法组出第一批。CPU 形态用 40 ms 固定开销和 800 token/s，加速器形态用 25 ms 和 6,000 token/s。模块摘要在被测到之前按每条 47 token 估计，符号摘要按 14 token。这些数只用于第一批和尚未观测的种类，第一批返回后就被替换。它们不是本次变更测到的吞吐，也不是召回结果。
+
+## 批次延迟
+
+下一批的 token 上限是：
+
+```text
+T_batch ≈ T_overhead + N_tokens / R_infer
+N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
+```
+
+`T_budget` 默认 250 ms。开销取该通道上见过的较短请求，推理速率来自 `token / (耗时 - 开销)`。预算比开销还短时仍派出一条，避免长摘要把队列卡住。条数上限在主服务支持统一 KV 时是 32，否则是 8。字节上限 8,192，只作为保护。CPU 辅助通道使用自己的速率，不沿用主服务的批次。
+
+前台查询会在 `take` 之前暂停新的后台批次。已经发出的那一批会跑完，所以批次必须先被预算限制住，而不是等它变成数秒后再让出。每条通道同时只有一批在途。CPU 辅助通道在查询后的 650 ms 内也不会领新的后台批次，主服务可以继续。
+
+文件覆盖完成之前不跑 PageRank。其后只重排剩余符号：查询命中的文件、按图中心性排列的普通文件、最后是路径中含 `generated`、`__generated__`、`dist` 或 `bundles` 的文件。
+
+## 状态里能看到什么
+
+`schedule` 对象：
+
+| 字段 | 含义 |
+| --- | --- |
+| `mode` | `fast_full` 或 `progressive` |
+| `target` | 配置的提前打开阶段 |
+| `items_per_sec`, `tokens_per_sec` | 已测到的有效吞吐。没有样本时是 0 |
+| `eta_seconds` | 剩余摘要的估计秒数。没有样本时省略 |
+| `tail_eta_seconds` | 目标阶段之后的尾部秒数 |
+| `dispatch_paused` | 前台查询正在阻止新批次 |
+| `cpu_reserved` | CPU 辅助通道因最近的查询而不领后台批次 |
+| `overhead_ms`, `batch_budget_ms`, `batch_tokens` | 当前开销、预算和主服务的 token 上限 |
+| `queue` | `changed`、`recent`、`overview`、`modules`、`brief`、`demand` |
+| `foreground_active`, `foreground_waits`, `foreground_wait_ms` | 索引线程因前台让出的次数和累计时间 |
+| `queries`, `query_wait_ms` | 查询编码次数和编码耗时 |
+| `reserve_denials` | CPU 辅助通道因查询保留而拒绝领批次的次数 |
+
+`MEMORA_INDEX_PROFILE=1` 仍记录 `model.search_ready` 和原来的 `model.ready`。前者是交互搜索打开，后者是摘要队列排空。
+
+## 配置与回退
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `MEMORA_INDEX_READY_STAGE` | `file_coverage` | 长尾时提前打开搜索的阶段 |
+| `MEMORA_INDEX_FAST_COMPLETE_SECS` | `300` | 尾部不超过这个秒数就写完再打开 |
+| `MEMORA_INDEX_BATCH_BUDGET_MS` | `250` | 单批目标延迟，允许 20 到 5000 |
+
+阶段还接受 `module_coverage`、`summary_complete`、`lexical`、`hybrid_partial`，以及同名的 `*_ready` 形式。无法解析的值会落回默认。
+
+恢复“`phase=ready` 表示摘要全部写完”：
+
+```sh
+MEMORA_INDEX_READY_STAGE=summary_complete
+```
+
+或者把 `MEMORA_INDEX_FAST_COMPLETE_SECS` 设得高于任何实际构建，例如 `100000`。把后者设为 `0` 会在到达目标阶段后，只要尾部仍大于 0 秒就打开搜索。`MEMORA_INDEX_ROUTE=fixed` 仍然只关闭查询期间的 CPU 辅助路由，不改变就绪阶段。
+
+## 还没有测到的部分
+
+这次没有 llama-server，也没有 Pero 留出题。因此没有 CPU 或 GPU 的 items/s、tokens/s，也没有 `file_coverage_ready`、`module_coverage_ready` 和 `summary_index_complete` 的召回差。Linux 上主服务是否把层放到 GPU，是另一件事：`Embedding::configure` 不传 `-ngl`，带 `-ngl 0` 的 CPU 辅助进程只在 macOS aarch64 且至少 8 核时启用。本变更不改这些标志。
+
+消融计划见 [eval/indexing/progressive.md](../eval/indexing/progressive.md)。
