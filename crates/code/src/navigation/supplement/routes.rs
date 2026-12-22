@@ -202,7 +202,7 @@ fn roles(q: &str, seeds: &[&str], allowed: &HashSet<String>, out: &mut Paths) {
         let kind = role(path);
         if wanted.contains(&kind)
             && (explicit
-                || modules.contains(&name)
+                || (modules.contains(&name) && (kind != "config" || needs_config))
                 || (needs_config && kind == "config" && !text_path(Path::new(path))))
         {
             out.entry(path.clone()).or_default().role = Some(kind);

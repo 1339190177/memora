@@ -164,7 +164,7 @@ fn linked_end(lines: &[String], anchor: usize) -> usize {
             && lines.get(i + 1).is_some_and(|next| {
                 next.trim_start().starts_with('}') && indent(next) < indent(line)
             });
-        if guard(&c) && !c.contains('}') {
+        if guard(&c) && !c.contains('}') && !consumes(&c, subject) {
             in_guard = true;
             continue;
         }
@@ -185,11 +185,15 @@ fn linked_end(lines: &[String], anchor: usize) -> usize {
             continue;
         }
         // A standalone call may separate a mutation from a consumer.
-        // Only cross it when the next line directly uses the same subject.
+        // Only cross it when the next statement uses the same subject.
         if call
             && lines
-                .get(i + 1)
-                .is_some_and(|next| consumes(&visible(next), subject))
+                .iter()
+                .skip(i + 1)
+                .take(anchor + 5 - i)
+                .map(|next| visible(next))
+                .find(|next| !next.is_empty())
+                .is_some_and(|next| consumes(&next, subject))
         {
             continue;
         }
@@ -271,6 +275,12 @@ mod tests {
     }
     #[test]
     fn links_state_to_effect_across_calls_and_guards() {
+        assert_eq!(end("q.push(x);\nif ready(q) {\n    break;\n}"), 1);
+        assert_eq!(end("q.push(x);\nrelease(g);\n// signal\n\nupdate(q);"), 4);
+        assert_eq!(
+            end("q.push(x);\nrelease(g);\n// signal\n\n\n\nupdate(q);"),
+            0
+        );
         assert_eq!(
             end(
                 "node.done = true;\nnode.items = vec![];\ndrop(guard);\nwaiters.notify_all(node.done);"

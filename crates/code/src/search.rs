@@ -1089,7 +1089,7 @@ impl CodeIndex<'_> {
                     first::promote(&mut ranked, seed);
                     first::promote(&mut ranked, target);
                 }
-            } else if intent == Intent::Implementation || goal.action.is_some() {
+            } else if prose && (intent == Intent::Implementation || goal.action.is_some()) {
                 // Only a verified dispatch path can nominate an endpoint.
                 let shortlist = ranked.iter().take(8).map(|(_, id)| (*id, &scores[id]));
                 let route = shortlist.clone().find(|(_, c)| {

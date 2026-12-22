@@ -21,7 +21,7 @@ impl Request {
         // A bug report or procedure may mention many checks incidentally.
         // Only let this signal override the rank for a direct location question.
         let lead = lower.lines().map(str::trim).find(|line| !line.is_empty())?;
-        let asks_for_location = [
+        let location_phrases = [
             "which function",
             "which method",
             "which file",
@@ -36,9 +36,8 @@ impl Request {
             "什么地方",
             "什么位置",
             "代码位置",
-        ]
-        .iter()
-        .any(|word| lead.contains(word))
+        ];
+        let asks_for_location = location_phrases.iter().any(|word| lead.contains(word))
             || lead
                 .split([',', '?', ':', '.', '!'])
                 .any(|clause| clause.trim_start().starts_with("where "))
@@ -50,7 +49,16 @@ impl Request {
         }
         // Match only terms supplied by the caller. The bilingual search
         // branch owns translation, so this pass never injects synonyms.
-        let normalized = terms(task);
+        let body = location_phrases
+            .iter()
+            .find_map(|prefix| {
+                lower
+                    .trim_start()
+                    .starts_with(prefix)
+                    .then(|| &task.trim_start()[prefix.len()..])
+            })
+            .unwrap_or(task);
+        let normalized = terms(body);
         let mut words = HashMap::new();
         for (i, word) in super::query_terms(&normalized).enumerate() {
             words.entry(word.to_owned()).or_insert(i);
@@ -208,7 +216,7 @@ impl CodeIndex<'_> {
              LEFT JOIN code_behavior b ON b.symbol=s.id
              JOIN code_file f ON s.file=f.id WHERE s.id=? AND f.project=?",
         )?;
-        let mut best = 0;
+        let mut best = (false, false, 0);
         let mut winner = None;
         let mut first_test = false;
         let mut file_leads = HashMap::new();
@@ -244,7 +252,9 @@ impl CodeIndex<'_> {
                 cache.insert(summary.to_owned(), value);
                 value
             };
-            if strength <= best
+            // Prefer an ordered sequence over a generic guard and failure.
+            let priority = (strength == 6, strength == 3, strength);
+            if priority <= best
                 || (strength == 2 && (!first_test || pos > 3))
                 || (strength == 3 && pos > 24)
             {
@@ -253,7 +263,7 @@ impl CodeIndex<'_> {
             if !verify(verified, Path::new(self.project), path, row.get(1)?)? {
                 continue;
             }
-            best = strength;
+            best = priority;
             // Weak behavior matches corroborate a file. Preserve its
             // existing best symbol unless the request names a specific guard.
             winner = Some(if strength == 6 { id } else { lead });
@@ -471,6 +481,7 @@ mod tests {
             index.prefer_behavior(task, &mut ranked, &mut verified)
         };
         let query = "Where is accountId validated?";
+        assert_eq!(run(3, "Which function validates accountId?")?, Some(3));
         assert_eq!(run(3, query)?, Some(3));
         db.execute("INSERT INTO code_symbol(id,file,name,qualified,kind,first_line,last_line,snippet,calls)
                     VALUES(4,1,'validate','validate','function',2,2,'','[]')", [])?;
@@ -487,6 +498,22 @@ mod tests {
         assert_eq!(same_file[0].1, 4);
         assert_eq!(run(2, query)?, None);
         assert_eq!(run(3, "Where is `validate(accountId)` called?")?, None);
+        db.execute(
+            "UPDATE code_behavior SET summary=? WHERE symbol=1",
+            ["1:1 guard client data\n2:1 throw Error"],
+        )?;
+        db.execute(
+            "UPDATE code_behavior SET summary=? WHERE symbol=3",
+            ["1:1 call read\n2:1 call decode\n3:1 call save"],
+        )?;
+        assert_eq!(
+            run(3, "Where does the client read, decode and save data?")?,
+            Some(3)
+        );
+        db.execute(
+            "UPDATE code_behavior SET summary='2:1 guard accountId' WHERE symbol=3",
+            [],
+        )?;
         std::fs::write(root.join("logic.ts"), "changed")?;
         assert_eq!(run(3, query)?, None);
         Ok(())

@@ -4,6 +4,28 @@ use super::{Family, Symbol, identifier_token, text};
 
 use tree_sitter::Node;
 
+// A bare abort can also be an application function. Require an explicit
+// standard-library import in the enclosing block or module.
+fn imports_abort(mut node: Node, src: &str) -> bool {
+    while let Some(parent) = node.parent() {
+        if matches!(parent.kind(), "block" | "declaration_list" | "source_file")
+            && parent.named_children(&mut parent.walk()).any(|item| {
+                item.kind() == "use_declaration"
+                    && item.child_by_field_name("argument").is_some_and(|arg| {
+                        text(arg, src).trim_start_matches("::") == "std::process::abort"
+                    })
+            })
+        {
+            return true;
+        }
+        if parent.kind() == "mod_item" {
+            break;
+        }
+        node = parent;
+    }
+    false
+}
+
 impl Symbol {
     pub(crate) fn observe_behavior(&mut self, family: Family, node: Node, src: &str) {
         if self.kind != "function" || self.behavior.len() >= 1024 {
@@ -31,6 +53,10 @@ impl Symbol {
                 // failure primitives in the languages that define them.
                 let event = match (family, callee.map(|n| text(n, src))) {
                     (Family::Go, Some("panic")) | (Family::Rust, Some("Err")) => "throw",
+                    (Family::Rust, Some("std::process::abort" | "::std::process::abort")) => {
+                        "throw"
+                    }
+                    (Family::Rust, Some("abort")) if imports_abort(node, src) => "throw",
                     (Family::Rust, Some("panic")) if node.kind() == "macro_invocation" => "throw",
                     _ => "call",
                 };
@@ -92,6 +118,19 @@ impl Symbol {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    #[test]
+    fn rust_abort_requires_standard_library_evidence() {
+        for (src, event) in [
+            ("fn run(){ std::process::abort(); }", " throw "),
+            ("use std::process::abort; fn run(){ abort(); }", " throw "),
+            ("fn abort(){} fn run(){ abort(); }", " call "),
+        ] {
+            let (syms, _, _) = crate::parse::extract_path(Path::new("a.rs"), src).unwrap();
+            let summary = &syms.iter().find(|s| s.name == "run").unwrap().behavior;
+            assert!(summary.contains(event), "{src} {summary}");
+        }
+    }
+
     #[test]
     fn ordinary_call_names_do_not_imply_exceptions() {
         let src = "function run() { reject(); fail(); abort(); Err(); panic(); }";
