@@ -6,6 +6,7 @@ pub use context::{CodeContext, ContextExcerpt};
 mod dispatch;
 mod documents;
 mod expand;
+mod file_rank;
 mod first;
 mod focus;
 mod frames;
@@ -1012,7 +1013,7 @@ impl CodeIndex<'_> {
                 && matches!(intent, Intent::General | Intent::Implementation)
                 && goal.anchor.is_none(),
         );
-        self.fuse(task, &mut scores, &ranks, precise, &mut fusion)?;
+        let pending_phrases = self.fuse(task, &mut scores, &ranks, precise, &mut fusion, limit)?;
         #[cfg(feature = "partial-bench")]
         if self.partial.direct
             && let Some(q) = &vector
@@ -1049,7 +1050,7 @@ impl CodeIndex<'_> {
         } else {
             Vec::new()
         };
-        let guards = fusion.guards(&ranked, &ranks, &scores, limit);
+        let mut guards = fusion.guards(&ranked, &ranks, &scores, limit);
         timer.lap("search.sort", ranked.len());
         let mut preferred = None;
         let mut behavior = None;
@@ -1141,7 +1142,15 @@ impl CodeIndex<'_> {
             recall::balance_tests(&mut ranked, &scores, limit);
         }
         if preferred.is_none() && behavior.is_none() && self.expand {
-            fusion::restore(&mut ranked, &guards, &ranks, limit);
+            fusion::restore(&mut ranked, &guards, &ranks, &pending_phrases, limit);
+            fusion.retain_evidence(
+                &mut ranked,
+                &mut guards,
+                &ranks,
+                &pending_phrases,
+                &scores,
+                limit,
+            );
         }
         timer.lap("search.shortlist", ranked.len());
         let mut stmt = self.db.prepare(
@@ -1363,6 +1372,21 @@ impl CodeIndex<'_> {
             // The evidence planner ranks additions together with all original hits.
             let capacity = if self.evidence_pool { limit + 2 } else { limit };
             self.companions(task, &mut hits, &mut verified, capacity, &protected)?;
+        }
+        // Only reorder verified hits, after all membership decisions.
+        if automatic
+            && semantic
+            && self.expand
+            && prose
+            && !scoped
+            && preferred.is_none()
+            && behavior.is_none()
+            && !matches!(intent, Intent::Tests | Intent::Impact)
+            && !scores.values().any(|c| c.named)
+            && std::env::var("MEMORA_PARTIAL_FUSION").as_deref() == Ok("files")
+        {
+            let width = limit.min(hits.len());
+            file_rank::rank(task, &mut hits[..width]);
         }
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]

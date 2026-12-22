@@ -79,9 +79,9 @@ def digest(path):
     return h.hexdigest()
 
 
-def questions():
+def questions(suites=SUITES):
     cases = []
-    for name, n, sha in SUITES:
+    for name, n, sha in suites:
         path = HERE / name
         require(digest(path) == sha, f"suite changed: {name}")
         with path.open(encoding="utf-8") as f:
