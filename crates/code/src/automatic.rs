@@ -279,6 +279,25 @@ fn account(depths: &mut QueueDepths, priority: Priority, delta: isize) {
 }
 
 impl AutoQueue<'_> {
+    /// Benchmark-only replay of a frozen fill order or a query's missing inputs.
+    /// Keep all unselected work at the back in its previous order.
+    #[cfg(feature = "partial-bench")]
+    pub fn replay_first(&mut self, ids: &[i64]) -> Result<()> {
+        let positions: HashMap<_, _> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        self.bulk
+            .make_contiguous()
+            .sort_by_key(|w| positions.get(&w.input).copied().unwrap_or(usize::MAX));
+        ensure!(
+            self.bulk
+                .iter()
+                .take(ids.len())
+                .map(|w| w.input)
+                .eq(ids.iter().copied()),
+            "missing or duplicate replay input"
+        );
+        Ok(())
+    }
+
     pub fn next_kind(&self) -> Option<&'static str> {
         self.live
             .front()

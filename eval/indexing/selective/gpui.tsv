@@ -1,0 +1,25 @@
+path	symbol	query	line
+crates/base/src/animation.rs	unclamped_cubic_bezier	Where is an easing curve evaluated without clipping overshoot in the output?	23
+examples/system_monitor/src/main.rs	sort_processes	CPU 与内存列切换后，哪里会按照方向重新排列进程列表？	128
+crates/base/src/color_picker.rs	parse_hex	Which parser rejects signed values before slicing the hex components of a color?	33
+examples/large-text/src/main.rs	go_to_line	在大文本示例里，怎样把编辑器定位到用户指定的行？	51
+crates/base/src/input/base/element.rs	displayed_line_number	Where is the gutter's visible line number capped for huge documents?	98
+crates/story/src/stories/message_scroller_story.rs	prepend_history	演示聊天记录时，向已有内容前面插入五条旧消息的逻辑在哪里？	166
+crates/base/src/auto_scroll.rs	compute_delta	Where is drag scrolling speed computed from distance to the top or bottom edge?	36
+examples/markdown/src/main.rs	ticker_symbol	Markdown 示例里如何判断美元符号后的文字是否是带点的股票代码？	152
+crates/base/src/questionnaire/keyboard.rs	focused_answer_is_filled	Before advancing with the keyboard, how does a questionnaire tell whether the current answer is filled?	92
+website/src/lib/github.ts	formatStarCount	网站把 GitHub 收藏数显示成一位小数加 k 的逻辑在哪里？	75
+crates/base/src/input/base/tab_stops.rs	next_tab_stop	How does the editor compensate for floating point error when advancing to the next tab position?	81
+crates/story/src/stories/dialog_story.rs	render_focus_return_check	哪个示例控件可以检查关闭模态窗口后键盘焦点是否回到触发按钮？	265
+crates/base/src/scrollbar.rs	clamp_thumb_radius	Where is the thumb corner radius limited to half the smaller dimension?	39
+examples/system_monitor/src/main.rs	format_bytes	系统监控示例怎样把字节数量转换为可读单位？	242
+crates/component/src/color_picker.rs	render_palette_panel	Which component builds the palette panel containing selectable color swatches?	210
+crates/story/src/stories/hover_card_story.rs	render_custom_timing_example	哪个演示展示了悬浮卡片打开和关闭的不同延迟？	115
+crates/shell/src/materialize/components/scrollbar.rs	warn_about_two_scrollers	Where does the shell diagnose a second scroller on the same viewport?	150
+examples/large-text/src/main.rs	toggle_soft_wrap	大文本演示在哪里切换长行是否自动折行？	99
+crates/base/src/slider.rs	is_logarithmic	How can a slider check whether its scale is logarithmic?	169
+crates/story/src/stories/message_scroller_story.rs	scroll_to_unread	消息滚动演示里哪个操作能跳到未读消息处？	209
+crates/component/src/time/calendar.rs	month_name	Where does the date component look up a month name for a calendar heading?	13
+examples/speech/src/main.rs	rebuild_speech	在语音演示中，配置变化后从哪里重新构建语音实例？	242
+crates/base/src/macos_accessibility.rs	install_window_hit_test_forwarder	Where does the macOS accessibility layer install the window hit test forwarder?	16
+website/src/lib/github.ts	requestContributors	网站在哪个函数中实际发起贡献者列表请求？	58
