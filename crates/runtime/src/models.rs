@@ -97,6 +97,8 @@ pub struct Models {
     failed: HashMap<Role, String>,
     embedding: Option<std::sync::Arc<workers::Embedding>>,
     cpu: Option<(Child, u16)>,
+    #[cfg(test)]
+    test_managed_embed_port: Option<u16>,
 }
 
 fn weight(path: &Path, role: Role) -> Result<PathBuf> {
@@ -285,11 +287,20 @@ impl Models {
         }
     }
     pub(crate) fn managed_embed_port(&mut self) -> Option<u16> {
+        #[cfg(test)]
+        if self.test_managed_embed_port.is_some() {
+            return self.test_managed_embed_port;
+        }
         self.reap();
         self.owned
             .contains_key(&Role::Embed)
             .then_some(self.listen.get(&Role::Embed).copied())
             .flatten()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_managed_embed_port_for_test(&mut self, port: Option<u16>) {
+        self.test_managed_embed_port = port;
     }
     pub(crate) fn managed_chat_port(&mut self, db: &Connection) -> Option<u16> {
         self.reap();

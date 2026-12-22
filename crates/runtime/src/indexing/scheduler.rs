@@ -26,9 +26,39 @@ struct State {
     endpoint: Endpoint,
     busy: bool,
     blocked: bool,
+    blocked_until: Option<Instant>,
+    probe_failures: u32,
     epoch: u64,
     sequence: u64,
     waiting: BTreeSet<Ticket>,
+}
+
+fn unmanaged(endpoint: Endpoint) -> bool {
+    endpoint.launch == 0 && endpoint.pid == 0
+}
+
+fn unmanaged_backoff(failures: u32) -> Duration {
+    let start = if cfg!(test) {
+        Duration::from_millis(40)
+    } else {
+        Duration::from_secs(10)
+    };
+    let cap = if cfg!(test) {
+        Duration::from_millis(160)
+    } else {
+        Duration::from_secs(60)
+    };
+    start
+        .saturating_mul(1u32 << failures.saturating_sub(1).min(3))
+        .min(cap)
+}
+
+fn probe_ready(state: &State) -> bool {
+    state.blocked
+        && unmanaged(state.endpoint)
+        && state
+            .blocked_until
+            .is_some_and(|until| Instant::now() >= until)
 }
 
 #[derive(Default)]
@@ -79,7 +109,18 @@ impl Drop for Permit {
         let mut state = self.lane.state.lock().unwrap();
         if self.epoch == state.epoch {
             state.busy = false;
-            state.blocked |= self.uncertain;
+            if self.uncertain {
+                state.blocked = true;
+                if unmanaged(state.endpoint) {
+                    state.probe_failures = state.probe_failures.saturating_add(1);
+                    state.blocked_until =
+                        Some(Instant::now() + unmanaged_backoff(state.probe_failures));
+                }
+            } else if unmanaged(state.endpoint) {
+                state.blocked = false;
+                state.blocked_until = None;
+                state.probe_failures = 0;
+            }
             self.lane.changed.notify_all();
         }
     }
@@ -128,7 +169,7 @@ impl Scheduler {
     ) -> Option<Permit> {
         let mut state = self.state.lock().unwrap();
         if state.epoch != epoch
-            || state.blocked
+            || (state.blocked && !probe_ready(&state))
             || state.busy
             || !state.waiting.is_empty()
             || !allowed()
@@ -157,10 +198,16 @@ impl Scheduler {
             let now = Instant::now();
             // Tickets were cleared on rebind. Never touch a new generation's queue.
             ensure!(epoch == state.epoch, "embedding endpoint replaced");
-            if state.blocked || cancelled.load(Ordering::Acquire) || now >= deadline {
+            if (state.blocked && !probe_ready(&state))
+                || cancelled.load(Ordering::Acquire)
+                || now >= deadline
+            {
                 state.waiting.remove(&ticket);
                 self.changed.notify_all();
-                ensure!(!state.blocked, "embedding endpoint quarantined");
+                ensure!(
+                    !state.blocked || probe_ready(&state),
+                    "embedding endpoint quarantined"
+                );
                 ensure!(
                     !cancelled.load(Ordering::Acquire),
                     "embedding query cancelled"
@@ -428,5 +475,49 @@ mod lifecycle {
             ..endpoint
         });
         assert!(scheduler.background(next, || true).is_some());
+    }
+
+    #[test]
+    fn unmanaged_endpoint_probes_after_quarantine_backoff() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let endpoint = Endpoint {
+            launch: 0,
+            pid: 0,
+            port,
+        };
+        let scheduler = Arc::new(Scheduler::default());
+        let epoch = scheduler.bind(endpoint);
+        let slot = scheduler.background(epoch, || true).unwrap();
+        let client = memora_model::client_with_timeout(Duration::from_secs(1));
+        assert!(slot.infer(&client, &["abc"]).is_err());
+        assert!(scheduler.blocked());
+        assert_eq!(scheduler.bind(endpoint), epoch);
+        assert!(scheduler.background(epoch, || true).is_none());
+
+        let recovered = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = recovered.accept().unwrap();
+            let mut buf = [0; 1024];
+            let _ = stream.read(&mut buf);
+            let body = serde_json::json!({
+                "model": memora_model::MODEL,
+                "data": [{"index": 0, "embedding": vec![1.0; memora_model::DIM]}]
+            })
+            .to_string();
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        });
+        thread::sleep(unmanaged_backoff(1) + Duration::from_millis(20));
+        let slot = scheduler.background(epoch, || true).unwrap();
+        slot.infer(&client, &["abc"]).unwrap();
+        assert!(!scheduler.blocked());
+        assert!(scheduler.background(epoch, || true).is_some());
     }
 }

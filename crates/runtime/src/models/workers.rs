@@ -230,6 +230,14 @@ impl Models {
     }
 
     pub(crate) fn embedding_identity(&mut self, port: u16) -> Result<(u64, u32)> {
+        // A saved embedding port can differ from the still-running managed
+        // listener. Treat that configured port as an external server.
+        if self
+            .managed_embed_port()
+            .is_some_and(|managed| managed != port)
+        {
+            return Ok((0, 0));
+        }
         let Some((pid, config)) = self.managed_embedding() else {
             return Ok((0, 0));
         };

@@ -189,6 +189,19 @@ impl Router {
         result
     }
 
+    fn encode_external(&self, port: u16, text: &str, deadline: Instant) -> Result<embedding::Unit> {
+        ensure!(
+            !self.cancelled.load(Ordering::Acquire),
+            "embedding query cancelled"
+        );
+        let left = deadline.saturating_duration_since(Instant::now());
+        ensure!(!left.is_zero(), "embedding query deadline exceeded");
+        let timeout = left.min(Duration::from_secs(15));
+        let mut values =
+            embedding::encode(&embedding::client_with_timeout(timeout), port, &[text])?;
+        Ok(values.remove(0))
+    }
+
     fn route(&self, models: &Mutex<Models>, primary: u16, text: &str) -> Result<embedding::Unit> {
         let start = Instant::now();
         let deadline = start + Duration::from_secs(5);
@@ -196,6 +209,18 @@ impl Router {
         let mut lane = "primary";
         let (endpoint, epoch, helper) = match Self::model_guard(models, deadline) {
             Ok(mut host) => {
+                // Keep the managed scheduler on its listen port. A settings
+                // change to another server must still encode that endpoint.
+                if host
+                    .managed_embed_port()
+                    .is_some_and(|managed| managed != primary)
+                {
+                    drop(host);
+                    timer.record("query.route", "external", 1, 0);
+                    let value = self.encode_external(primary, text, deadline)?;
+                    timer.record("query.encode", "external", 1, text.len());
+                    return Ok(value);
+                }
                 let (endpoint, epoch) = self.bind(&mut host, primary)?;
                 let mut state = self.state.lock().unwrap();
                 state.last_query = Some(start);
@@ -218,6 +243,12 @@ impl Router {
                 // Helper inspection needs the host lock. A contended lock must
                 // not fail a query that already has a live primary binding.
                 let (endpoint, epoch) = self.primary.current_endpoint();
+                if endpoint.port != 0 && endpoint.port != primary {
+                    timer.record("query.route", "external", 1, 0);
+                    let value = self.encode_external(primary, text, deadline)?;
+                    timer.record("query.encode", "external", 1, text.len());
+                    return Ok(value);
+                }
                 ensure!(endpoint.port == primary, "{error}");
                 let mut state = self.state.lock().unwrap();
                 state.last_query = Some(start);
@@ -430,5 +461,27 @@ mod tests {
         drop(held);
         assert!(started.elapsed() < Duration::from_secs(2));
         assert!(error.contains("model host busy"), "{error}");
+    }
+
+    #[test]
+    fn configured_external_port_encodes_without_rebinding_the_managed_scheduler() -> Result<()> {
+        let managed = TcpListener::bind("127.0.0.1:0")?;
+        let managed_port = managed.local_addr()?.port();
+        let external = TcpListener::bind("127.0.0.1:0")?;
+        let external_port = external.local_addr()?.port();
+        serve_vector(external);
+        let router = Router::default();
+        let managed_epoch = router.primary.bind(Endpoint {
+            launch: 7,
+            pid: 7,
+            port: managed_port,
+        });
+        let mut models = Models::default();
+        models.set_managed_embed_port_for_test(Some(managed_port));
+        router.encode(&Mutex::new(models), external_port, "query")?;
+        assert_eq!(router.primary.current_endpoint().1, managed_epoch);
+        assert_eq!(router.primary.current_endpoint().0.port, managed_port);
+        drop(managed);
+        Ok(())
     }
 }
