@@ -149,7 +149,6 @@ impl CodeIndex<'_> {
             }
             if let (Some(source), Some(file)) = (&source, scores[id].file)
                 && source.weight(&path) == 1.
-                && !source.matching_hook(&path)
             {
                 evidence
                     .entry(file)

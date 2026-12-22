@@ -84,7 +84,7 @@ pub fn extract_with_facts<'tree>(
             bindings.observe(parent, node, src);
         }
         if with_chunks && let Some(i) = parent {
-            symbols[i].observe_behavior(node, src);
+            symbols[i].observe_behavior(spec.family, node, src);
         }
         if let Some(next) = (spec.owner)(node, src, &owner) {
             owner = next;

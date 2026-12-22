@@ -80,15 +80,7 @@ impl Issue {
         let raw = name.trim_matches('_').to_ascii_lowercase();
         let compact = key(&raw);
         let parts = crate::search::terms(qualified);
-        let mut score = match name {
-            "__eq__" | "__ne__"
-                if self.title.contains("equality") || self.title.contains("equal") =>
-            {
-                16
-            }
-            "__hash__" if self.title.contains("hashing") || self.title.contains("hash") => 16,
-            _ => 0,
-        };
+        let mut score = 0;
         // Splitting write_usage should not promote every unrelated write method.
         if self.heading_words.contains(&raw) || self.heading_words.contains(&compact) {
             score += 12;

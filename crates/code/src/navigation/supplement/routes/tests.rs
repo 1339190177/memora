@@ -108,3 +108,24 @@ fn only_fill_missing_roles() {
     assert_eq!(found["Widget.js"].role, Some("implementation"));
     assert_eq!(found.len(), 1);
 }
+
+#[test]
+fn configuration_evidence_follows_explicit_paths_across_layouts() {
+    let allowed = ["package.json", "deploy/palette.yaml", "Widget.ts"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for seed in ["packages/ui/Widget.ts", "lib/Widget.rs"] {
+        let mut found = Paths::new();
+        roles("fix #42", &[seed], &allowed, &mut found);
+        assert!(!found.contains_key("package.json"));
+        roles(
+            "look in ./deploy/palette.yaml.",
+            &[seed],
+            &allowed,
+            &mut found,
+        );
+        assert_eq!(found["deploy/palette.yaml"].role, Some("config"));
+        assert!(!found.contains_key("package.json"));
+    }
+}

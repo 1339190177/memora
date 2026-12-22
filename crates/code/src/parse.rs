@@ -496,7 +496,7 @@ fn extract_with(
             }
         }
         if with_chunks && let Some(i) = parent {
-            symbols[i].observe_behavior(node, src);
+            symbols[i].observe_behavior(family, node, src);
         }
         if mode.relations()
             && let Some(i) = parent

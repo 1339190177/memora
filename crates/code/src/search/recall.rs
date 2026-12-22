@@ -417,18 +417,10 @@ impl CodeIndex<'_> {
             for (best, value) in pool.iter_mut().zip(evidence) {
                 *best = best.max(value);
             }
-            members.push((
-                id,
-                file,
-                source.weight(path),
-                source.evidence(path),
-                source.matching_hook(path),
-            ));
+            members.push((id, file, source.weight(path), source.evidence(path)));
         }
         timer.lap("fusion.members", members.len());
-        let mut leader = None;
-        let mut max_bonus = 0.0_f32;
-        for (id, file, source_weight, evidence, hook) in members {
+        for (id, file, source_weight, evidence) in members {
             let c = scores.get_mut(&id).unwrap();
             c.file = Some(file);
             if c.named {
@@ -442,19 +434,8 @@ impl CodeIndex<'_> {
                     continue;
                 }
                 c.score *= source_weight;
-                let bonus = evidence * source_weight;
-                max_bonus = max_bonus.max(bonus);
-                let base = c.score + c.link_score.max(c.route_score);
-                if leader.is_none_or(|(best, key, _)| base > best || (base == best && id < key)) {
-                    leader = Some((base, id, hook && source_weight >= 1.));
-                }
-                c.score += bonus;
+                c.score += evidence * source_weight;
             }
-        }
-        // Keep a matching hook that already won on the query body ahead
-        // of the component shell. Never promote a lower-ranked hook.
-        if let Some((_, id, true)) = leader {
-            scores.get_mut(&id).unwrap().score += max_bonus;
         }
         Ok(pending)
     }

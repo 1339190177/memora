@@ -9,21 +9,6 @@ fn identifiers(line: &str) -> impl Iterator<Item = &str> {
         .filter(|s| !s.is_empty())
 }
 
-fn settings(body: &str) -> impl Iterator<Item = &str> {
-    body.lines().filter_map(|line| {
-        let (_, arg) = line.split_once(".get(")?;
-        let quote = arg.chars().next()?;
-        if !matches!(quote, '\'' | '"') {
-            return None;
-        }
-        let (key, _) = arg[1..].split_once(quote)?;
-        (key.contains(' ')
-            && key.len() <= 64
-            && key.chars().all(|c| c.is_alphanumeric() || c == ' '))
-        .then_some(key)
-    })
-}
-
 impl CodeIndex<'_> {
     pub(super) fn companions(
         &self,
@@ -37,35 +22,20 @@ impl CodeIndex<'_> {
         if hits.len() == limit && replaceable(hits, testing, protected).is_none() {
             return Ok(());
         }
-        let defaults = task.contains("默认") || task.to_ascii_lowercase().contains("default");
         let mut clues = Vec::new();
         let mut known = HashSet::new();
-        let mut settings_keys = Vec::new();
-        for (rank, hit) in hits.iter().take(8).enumerate() {
+        for hit in hits.iter().take(4) {
             let loc = &hit.location;
             let name = loc.name.rsplit("::").next().unwrap_or_default();
-            if defaults {
-                settings_keys.extend(settings(&hit.snippet).map(str::to_owned));
-                if let Some(suffix) = name.strip_prefix("compile") {
-                    let key = terms(suffix);
-                    if key.trim().len() >= 3 {
-                        settings_keys.push(key.trim().to_owned());
-                    }
-                }
-            }
-            if rank < 4
-                && matches!(loc.kind.as_str(), "constant" | "field" | "type")
+            if matches!(loc.kind.as_str(), "constant" | "field" | "type")
                 && name.len() >= 5
                 && literal::identifier(name)
             {
-                clues.push((name, false));
+                clues.push(name);
             }
         }
         let mut additions = Vec::new();
-        let mut prioritized = settings_keys
-            .iter()
-            .map(|s| (s.as_str(), true))
-            .collect::<Vec<_>>();
+        let mut prioritized = Vec::new();
         if let Some(first) = hits.first() {
             prioritized.extend(
                 identifiers(&first.snippet)
@@ -75,8 +45,7 @@ impl CodeIndex<'_> {
                             && (s.contains('_')
                                 || s.chars().filter(char::is_ascii_uppercase).count() >= 3)
                     })
-                    .take(2)
-                    .map(|s| (s, false)),
+                    .take(2),
             );
         }
         prioritized.extend(clues);
@@ -89,17 +58,12 @@ impl CodeIndex<'_> {
              WHERE f.project=? AND c.id=? AND s.is_test=0 AND s.kind='function'",
         )?;
         let lookup = self.document_lookup()?;
-        for (key, setting) in prioritized.into_iter().filter(|c| known.insert(*c)).take(5) {
+        for key in prioritized.into_iter().filter(|c| known.insert(*c)).take(5) {
             let phrase = terms(key);
             if phrase.trim().is_empty() {
                 continue;
             }
-            let query = if setting {
-                format!("body:\"set {}\"", phrase.trim())
-            } else {
-                format!("body:\"{}\"", phrase.trim())
-            };
-            let setters = [format!(".set('{key}'"), format!(".set(\"{key}\"")];
+            let query = format!("body:\"{}\"", phrase.trim());
             let mut best = None;
             for row in self
                 .passage_rows(lookup, &query, true)?
@@ -111,9 +75,6 @@ impl CodeIndex<'_> {
                     let t = line.trim_start();
                     if t.starts_with("//") || t.starts_with('#') || t.starts_with('*') {
                         return false;
-                    }
-                    if setting {
-                        return setters.iter().any(|setter| line.contains(setter));
                     }
                     identifiers(line).any(|s| s == key)
                 });

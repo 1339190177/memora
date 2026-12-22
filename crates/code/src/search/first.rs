@@ -6,7 +6,6 @@ use super::*;
 pub(super) struct Goal<'a> {
     pub anchor: Option<&'a str>,
     pub action: Option<&'a str>,
-    pub backend: bool,
 }
 
 impl<'a> Goal<'a> {
@@ -58,41 +57,12 @@ impl<'a> Goal<'a> {
                     return Self {
                         anchor: Some(anchor),
                         action: Some(action),
-                        backend: false,
                     };
                 }
             }
             return Self::default();
         }
         if matches!(intent, Intent::Callers | Intent::Impact) {
-            return Self::default();
-        }
-        let server = has(&[
-            "后端",
-            "服务端",
-            "服务器端",
-            "backend",
-            "server-side",
-            "on the server",
-        ]);
-        if has(&["谁发起", "哪个前端", "which client", "which frontend"])
-            || !server
-                && has(&[
-                    "桌面",
-                    "desktop",
-                    "浏览器",
-                    "browser",
-                    "前端",
-                    "渲染",
-                    "客户端",
-                    "界面上",
-                    "frontend",
-                    "front-end",
-                    "client-side",
-                    "render",
-                    "发起请求",
-                ])
-        {
             return Self::default();
         }
         let action = ["在哪里", "在哪", "哪里", "where does ", "where is "]
@@ -105,7 +75,6 @@ impl<'a> Goal<'a> {
         Self {
             anchor: None,
             action,
-            backend: server,
         }
     }
 }
@@ -348,7 +317,9 @@ mod tests {
 
     #[test]
     fn distinguish_anchor_and_destination() {
-        let parse = |s| Goal::parse(s, Intent::detect(s));
+        fn parse(s: &str) -> Goal<'_> {
+            Goal::parse(s, Intent::detect(s))
+        }
         let q = parse("支付测试调用哪个方法保存账单记录？");
         assert_eq!(q.anchor, Some("支付测试"));
         assert_eq!(q.action, Some("保存账单记录？"));
@@ -363,9 +334,13 @@ mod tests {
                 .is_none()
         );
         assert!(parse("哪些测试调用哪个函数？").anchor.is_none());
-        assert!(!parse("Who calls the backend?").backend);
-        assert!(parse("浏览器在哪里渲染项目列表？").action.is_none());
-        assert!(parse("From the browser, where does the backend store invoices?").backend);
+        assert!(parse("Who calls the backend?").action.is_none());
+        for prefix in ["浏览器", "服务器", "任意模块"] {
+            assert_eq!(
+                parse(&format!("{prefix}在哪里渲染项目列表？")).action,
+                Some("渲染项目列表？")
+            );
+        }
         assert_eq!(
             parse("提交表单后，在哪里处理新请求？").action,
             Some("处理新请求？")

@@ -1,11 +1,11 @@
 //! Bounded syntax evidence, with source positions. This records co-occurrence,
 //! not control-flow reachability. Never copy comments or literal payloads.
-use super::{Symbol, identifier_token, text};
+use super::{Family, Symbol, identifier_token, text};
 
 use tree_sitter::Node;
 
 impl Symbol {
-    pub(crate) fn observe_behavior(&mut self, node: Node, src: &str) {
+    pub(crate) fn observe_behavior(&mut self, family: Family, node: Node, src: &str) {
         if self.kind != "function" || self.behavior.len() >= 1024 {
             return;
         }
@@ -27,8 +27,11 @@ impl Symbol {
                             )
                         })
                     });
-                let event = match callee.map(|n| text(n, src)) {
-                    Some("Err" | "panic" | "reject" | "fail" | "abort") => "throw",
+                // Use syntax for exceptions. Only recognize conventional
+                // failure primitives in the languages that define them.
+                let event = match (family, callee.map(|n| text(n, src))) {
+                    (Family::Go, Some("panic")) | (Family::Rust, Some("Err")) => "throw",
+                    (Family::Rust, Some("panic")) if node.kind() == "macro_invocation" => "throw",
                     _ => "call",
                 };
                 (event, callee)
@@ -89,6 +92,15 @@ impl Symbol {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    #[test]
+    fn ordinary_call_names_do_not_imply_exceptions() {
+        let src = "function run() { reject(); fail(); abort(); Err(); panic(); }";
+        let (syms, _, _) = crate::parse::extract_path(Path::new("a.ts"), src).unwrap();
+        let summary = &syms.iter().find(|s| s.name == "run").unwrap().behavior;
+        assert_eq!(summary.matches(" call ").count(), 5);
+        assert!(!summary.contains(" throw "));
+    }
+
     #[test]
     fn shared_walker_records_conditions_and_calls() {
         for (path, src) in [

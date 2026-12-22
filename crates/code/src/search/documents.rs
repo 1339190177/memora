@@ -135,17 +135,24 @@ impl CodeIndex<'_> {
             return Ok(None);
         }
         let source = super::source::SourcePreference::new(task);
-        let paths = verified.allowed.matching(
-            |p| {
-                p.strip_suffix(".py")
-                    .and_then(|s| s.rsplit(['/', '_']).next())
-                    .is_some_and(|s| matches!(s, "config" | "settings" | "defaults"))
-                    && source.weight(p) == 1.
-            },
+        // Prefer indexed definitions regardless of filename. For small
+        // projects, also check top-level assignments outside parsed symbols.
+        let mut paths = verified.allowed.matching(
+            |p| crate::parse::supports(Path::new(p)) && source.weight(p) == 1.,
             9,
         )?;
         if paths.len() > 8 {
-            return Ok(None);
+            let mut stmt = self.db.prepare_cached(
+                "SELECT DISTINCT f.path FROM code_symbol s JOIN code_file f ON f.id=s.file
+                 WHERE s.name=?1 AND f.project=?2 LIMIT 9",
+            )?;
+            paths = stmt
+                .query_map(params![key, self.project], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if paths.len() > 8 {
+                return Ok(None);
+            }
+            paths.retain(|path| source.weight(path) == 1.);
         }
         let mut lookup = self
             .db
@@ -197,7 +204,7 @@ mod tests {
         assert_eq!(default_key("Read LOG_LEVEL"), None);
         assert_eq!(default_key("default LOG_LEVEL and LOG_PATH"), None);
         let find = |paths: Vec<String>| index.default_assignment(task, &mut Verified::new(paths));
-        for path in ["settings.py", "defaults.py"] {
+        for path in ["palette.py", "defaults.py"] {
             let src = "LOG_LEVEL == 2\nLOG_LEVEL_MAX = 3\nLOG_LEVEL = 1";
             std::fs::write(root.join(path), src)?;
             db.execute(
@@ -206,10 +213,20 @@ mod tests {
             )?;
         }
         assert!(find(vec![])?.is_none());
-        assert!(find(vec!["settings.py".into(), "defaults.py".into()])?.is_none());
-        assert_eq!(find(vec!["settings.py".into()])?.unwrap().location.start, 3);
-        std::fs::write(root.join("settings.py"), "LOG_LEVEL = 2")?;
-        assert!(find(vec!["settings.py".into()])?.is_none());
+        assert!(find(vec!["palette.py".into(), "defaults.py".into()])?.is_none());
+        assert_eq!(find(vec!["palette.py".into()])?.unwrap().location.start, 3);
+        db.execute(
+            "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls)
+             SELECT id,'LOG_LEVEL','LOG_LEVEL','constant',3,3,'','[]' FROM code_file WHERE path='palette.py'",
+            [],
+        )?;
+        let mut paths = (0..10).map(|n| format!("file{n}.py")).collect::<Vec<_>>();
+        assert!(find(paths.clone())?.is_none());
+        paths.push("palette.py".into());
+        assert_eq!(find(paths.clone())?.unwrap().location.start, 3);
+        std::fs::write(root.join("palette.py"), "LOG_LEVEL = 2")?;
+        assert!(find(paths)?.is_none());
+        assert!(find(vec!["palette.py".into()])?.is_none());
         Ok(())
     }
 }
