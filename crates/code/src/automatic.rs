@@ -410,8 +410,10 @@ impl AutoQueue<'_> {
                 }
                 let text = w.kind.input(self.db, self.project, w.row)?;
                 let cost = tokens(&text);
-                let over_budget =
-                    size + text.len() > limit.bytes || token_size + cost > limit.tokens;
+                let bytes = size + text.len();
+                let over_budget = bytes > limit.bytes
+                    || token_size + cost > limit.tokens
+                    || !schedule::fits_embedding_context(items.len() + 1, bytes);
                 if (over_budget && !items.is_empty()) || (helper && text.len() > 1024) {
                     break;
                 }
@@ -634,6 +636,28 @@ mod tests {
         assert_eq!(queue.stage(), Readiness::SummaryIndexComplete);
         assert!(queue.depths().demand > 0);
         assert!(queue.blocking_priority().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn batch_leaves_room_for_each_module_boundary() -> Result<()> {
+        let (tmp, db) = project(&[("a.rs", "fn a() {}"), ("b.rs", "fn b() {}")])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut queue = index.automatic_queue(&[], &[])?;
+        drain_until(&mut queue, |p| p == Some(Priority::Modules))?;
+        // Two texts of 4096 bytes fit the raw byte budget but require
+        // 8196 tokens under the conservative check at the endpoint.
+        db.execute(
+            "UPDATE code_module SET summary=substr(?, 1, 4096-length(path)-?)",
+            params!["module ".repeat(600), "\nResponsibilities: ".len() as i64],
+        )?;
+        for _ in 0..2 {
+            let batch = queue.take(false, 32, 8192)?.unwrap();
+            assert_eq!(batch.kind(), "module");
+            assert_eq!(batch.texts().len(), 1);
+            assert_eq!(batch.bytes(), 4096);
+        }
         Ok(())
     }
 

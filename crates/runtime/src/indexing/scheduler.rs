@@ -56,9 +56,10 @@ impl Permit {
         // per UTF-8 byte plus boundary tokens. Reject oversize single inputs
         // rather than silently truncating them to the 8192 token context.
         ensure!(
-            !texts.is_empty()
-                && texts.len() <= 32
-                && texts.iter().map(|text| text.len() + 2).sum::<usize>() <= 8192,
+            memora_code::schedule::fits_embedding_context(
+                texts.len(),
+                texts.iter().map(|text| text.len()).sum(),
+            ),
             "embedding input exceeds conservative 8192-token context bound"
         );
         self.uncertain = true;
