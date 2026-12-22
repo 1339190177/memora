@@ -204,3 +204,109 @@ test("public connector, pagination, query reuse and exact PR patch matching", as
   )
   assert.equal(requests, count)
 })
+
+test("two roots with identical paths keep distinct reads, budgets and versions", async (t) => {
+  const { root } = fixture(t)
+  const other = fixture(t)
+  other.write("fee.ts", code.replace("17", "81"))
+  await using ctx = await WorkspaceContext.open({ root, repositories: { lib: other.root } })
+  const task = await ctx.assemble({ query: "refundFee", budgetTokens: 900, budgetBytes: 3400 })
+  assert.equal(task.budget.usedBytes, Buffer.byteLength(JSON.stringify(task)))
+  assert.ok(task.budget.usedTokens <= 900 && task.budget.usedBytes <= 3400)
+  assert.deepEqual(task.coverage.missing, [])
+  assert.notEqual(task.snapshot.local.sourceId, task.snapshot.lib.sourceId)
+  for (const [alias, n] of [["local", 17], ["lib", 81]]) {
+    const hit = task.evidence.find((e) => e.sourceAlias === alias)
+    assert.equal(hit.ref.recordId, "fee.ts")
+    assert.ok((await ctx.read(hit)).text.includes(String(n)))
+  }
+  const hits = await ctx.search({ query, sources: ["lib"] })
+  assert.deepEqual(Object.keys(hits.snapshot), ["lib"])
+  assert.ok(hits.hits.length && hits.hits.every((h) => h.sourceAlias === "lib"))
+  await assert.rejects(ctx.assemble({ query, expectedVersion: { lib: { head: "bad" } } }), {
+    code: "STALE_VERSION",
+  })
+  await assert.rejects(WorkspaceContext.open({ root, repositories: { copy: root } }), {
+    code: "INVALID_ARGUMENT",
+  })
+})
+
+test("disk resume applies cursors and tombstones, rejects revoked reads and purges cache", async (t) => {
+  const { readdirSync, statSync } = await import("node:fs")
+  const { root } = fixture(t)
+  const cacheDir = mkdtempSync(join(tmpdir(), "memora sync "))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  let allowed = true, loads = 0
+  const cursors = []
+  const feed = {
+    cacheKey: "account:a",
+    authorize: async () => allowed,
+    async load() {
+      loads++
+      return { sourceId: "feed", cursor: "0", records: [record] }
+    },
+    async sync(signal, previous) {
+      cursors.push(previous.cursor)
+      return {
+        sourceId: "feed",
+        cursor: String(Number(previous.cursor) + 1),
+        deleted: ["note/1"],
+        records: [{ ...record, recordId: "note/2", text: "refundFee revised" }],
+      }
+    },
+  }
+  const config = { root, cacheDir, sources: { feed } }
+  const first = await WorkspaceContext.open(config)
+  const q = { query: "refundFee", sources: ["feed"] }
+  const old = (await first.search(q)).hits[0]
+  const [_, result] = await Promise.all([first.sync("feed"), first.search(q)])
+  assert.deepEqual(result.hits.map((h) => h.ref.recordId), ["note/2"])
+  await assert.rejects(first.read(old), { code: "HANDLE_EXPIRED" })
+  await first.close()
+  const [file] = readdirSync(cacheDir)
+  if (process.platform !== "win32") assert.equal(statSync(join(cacheDir, file)).mode & 0o777, 0o600)
+  await using ctx = await WorkspaceContext.open(config)
+  assert.equal(loads, 1)
+  assert.deepEqual(cursors, ["0", "1"])
+  const current = (await ctx.search(q)).hits[0]
+  assert.equal(current.ref.recordId, "note/2")
+  allowed = false
+  await assert.rejects(ctx.read(current), { code: "ACCESS_DENIED" })
+  assert.deepEqual(readdirSync(cacheDir), [])
+  await assert.rejects(ctx.read(current), { code: "HANDLE_EXPIRED" })
+  await assert.rejects(ctx.search(q), { code: "SOURCE_UNAVAILABLE" })
+  assert.ok((await ctx.search({ query, sources: ["local"] })).hits.length)
+  allowed = true
+  await ctx.sync("feed")
+  assert.equal(loads, 2)
+})
+
+test("authenticated PR sync reuses only unchanged pages and rejects denied handles", async (t) => {
+  const { root } = fixture(t)
+  let allowed = true, reused = 0
+  const item = { id: 7, html_url: "https://github.com/example/refunds/pull/7", body: "refundFee" }
+  t.mock.method(globalThis, "fetch", async (url, { headers }) => {
+    if (!allowed) return new Response(null, { status: 403 })
+    if (url.includes("/reviews?")) {
+      if (headers["If-None-Match"] === '"v1"') {
+        reused++
+        return new Response(null, { status: 304 })
+      }
+      return Response.json([item], { headers: { etag: '"v1"' } })
+    }
+    return Response.json({
+      ...item, head: { sha: "head" }, base: { sha: "base", repo: { id: 2 } },
+      comments: 0, review_comments: 0, changed_files: 0,
+    })
+  })
+  const pr = githubPullRequest({
+    owner: "example", repo: "refunds", number: 7, token: "fixture", include: ["reviews"],
+  })
+  await using ctx = await WorkspaceContext.open({ root, sources: { pr } })
+  await ctx.sync("pr")
+  assert.equal(reused, 1)
+  const { hits } = await ctx.search({ query, sources: ["pr"], kinds: ["review"] })
+  assert.equal(hits.length, 1)
+  allowed = false
+  await assert.rejects(ctx.read(hits[0]), { code: "ACCESS_DENIED" })
+})

@@ -91,23 +91,18 @@ fn assignment(s: &str) -> bool {
     false
 }
 
-fn fifo(s: &str) -> bool {
-    [".pop(", ".popleft(", ".pop_front(", ".shift(", ".remove("]
-        .iter()
-        .any(|p| s.contains(p))
+fn receiver_call(s: &str) -> bool {
+    s.match_indices('.').any(|(i, _)| {
+        let tail = &s[i + 1..];
+        tail.split_once('(')
+            .is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(ident))
+    })
 }
 
 fn mutation(s: &str) -> bool {
-    if s.is_empty() || binding(s) {
-        return false;
-    }
-    assignment(s)
-        || fifo(s)
-        || [
-            "+=", "-=", "*=", "/=", ".push(", ".insert(", ".set(", ".append(", ".extend(",
-        ]
-        .iter()
-        .any(|p| s.contains(p))
+    !s.is_empty()
+        && !binding(s)
+        && (assignment(s) || (receiver_call(s) && !s.starts_with('.') && !s.contains(' ')))
 }
 
 fn cleanup(s: &str) -> bool {
@@ -136,14 +131,9 @@ fn named_call(s: &str) -> bool {
 }
 
 fn effect(s: &str) -> bool {
-    let ret = s
-        .strip_prefix("return")
-        .is_some_and(|r| r.is_empty() || !ident(r.as_bytes()[0]));
-    ret || s.starts_with("Ok(")
-        || fifo(s)
-        || s.contains(".set()")
-        || s.contains(".ack(")
-        || s.contains(".run_") && s.contains('(')
+    keyword(s, "return")
+        || keyword(s, "yield")
+        || (receiver_call(s) && assignment(s) && !binding(s))
         || named_call(s)
 }
 
@@ -171,7 +161,14 @@ fn linked_end(lines: &[String], anchor: usize) -> usize {
             in_guard = false;
             continue;
         }
-        if effect(&c) {
+        // A call used as the final expression of a braced block returns its
+        // value without a return keyword. Check the boundary, not the callee.
+        let tail = c.ends_with(')')
+            && c.contains('(')
+            && lines.get(i + 1).is_some_and(|next| {
+                next.trim_start().starts_with('}') && indent(next) < indent(line)
+            });
+        if tail || effect(&c) || (in_guard && receiver_call(&c)) {
             return i;
         }
         if cleanup(&c) || mutation(&c) {
@@ -275,6 +272,12 @@ mod tests {
         assert_eq!(end("done = true;\nif ready { wake(); }"), 1);
         assert_eq!(end("self.n = 1\nfor cb in pending:\n    cb.run_once()"), 2);
     }
+    #[test]
+    fn links_an_unnamed_tail_expression() {
+        assert_eq!(end("    state.slot = next;\n    wrap(state)\n}"), 1);
+        assert_eq!(end("    state.slot = next;\n    wrap(state);\n}"), 0);
+    }
+
     #[test]
     fn respects_scope_distance_and_local_bindings() {
         assert_eq!(end("    obj.ready = true\nnotify()"), 0);

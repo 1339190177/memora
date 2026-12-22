@@ -1,0 +1,209 @@
+//! Local slices augment the regular MMR pool. Never carry a name or an
+//! inferred binding between files. Each offer is checked like a search hit.
+use super::*;
+use tree_sitter::Node;
+
+pub(super) struct Statement {
+    pub(super) start: usize,
+    end: usize,
+    owner: usize,
+    role: Role,
+}
+
+impl Statement {
+    pub(super) fn read(node: Node<'_>, owner: usize) -> Option<Self> {
+        let role = match node.kind() {
+            "return_statement" | "return_expression" | "yield" | "yield_expression"
+            | "throw_statement" | "raise_statement" | "break_expression" => Role::Use,
+            "assert_statement" => Role::Test,
+            "assignment"
+            | "assignment_expression"
+            | "assignment_statement"
+            | "let_declaration"
+            | "variable_declarator"
+            | "short_var_declaration" => Role::Write,
+            "call_expression" | "call" | "macro_invocation" | "method_invocation" => Role::Call,
+            "for_statement" | "for_expression" | "match_expression" | "switch_statement" => {
+                Role::Read
+            }
+            _ if node.child_by_field_name("condition").is_some() => Role::Read,
+            _ => return None,
+        };
+        let start = node.start_position().row + 1;
+        let last = node.end_position().row + 1;
+        let end = if role == Role::Read || last > start + 5 {
+            start
+        } else {
+            last
+        };
+        Some(Self {
+            start,
+            end,
+            owner,
+            role,
+        })
+    }
+}
+
+impl blocks::Layout {
+    fn terminal(&self, line: usize) -> bool {
+        let i = self.statements.partition_point(|s| s.start < line);
+        self.statements[i..]
+            .iter()
+            .take_while(|s| s.start == line)
+            .any(|s| matches!(s.role, Role::Use | Role::Test))
+    }
+
+    // Backward edges recover definitions and enclosing guards. Forward
+    // edges only reach terminal consumers, avoiding expansion of entire loops.
+    fn slice(&self, anchor: usize, lines: &[String]) -> BTreeSet<usize> {
+        let mut seen = BTreeSet::from([anchor]);
+        let mut frontier = seen.clone();
+        for _ in 0..2 {
+            let mut next = BTreeSet::new();
+            for &(from, to) in &self.links {
+                if frontier.contains(&to) {
+                    next.insert(from);
+                }
+                if frontier.contains(&from)
+                    && to <= lines.len()
+                    && (supplement::assertion(&lines[to - 1]) || self.terminal(to))
+                {
+                    next.insert(to);
+                }
+                if next.len() >= 6 {
+                    break;
+                }
+            }
+            next.retain(|n| !seen.contains(n));
+            if next.is_empty() {
+                break;
+            }
+            seen.extend(&next);
+            frontier = next;
+        }
+        seen.remove(&anchor);
+        seen
+    }
+}
+
+impl Plan {
+    pub(in crate::navigation::compact) fn statements(&mut self, cache: &Layouts, q: &str) {
+        let lower = q.to_ascii_lowercase();
+        let query = focus::query_terms(&lower);
+        let mut anchors: Vec<_> = self
+            .items
+            .iter()
+            .filter(|e| {
+                e.origin == Origin::Companion && e.start == e.end && e.score >= 90.
+                    || e.origin == Origin::Search && e.score >= 70.
+            })
+            .collect();
+        anchors.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let mut additions = Vec::new();
+        let mut seen = HashSet::new();
+        let mut layouts = HashMap::new();
+        let mut budget = 1024 * 1024;
+        let flow = enabled("FLOW");
+        for e in anchors.into_iter().take(36) {
+            let f = &self.files[e.file];
+            if !layouts.contains_key(&e.file) {
+                let size = f.lines.iter().map(|l| l.len() + 1).sum::<usize>();
+                if size > budget || layouts.len() >= 8 {
+                    continue;
+                }
+                budget -= size;
+            }
+            let layout = layouts.entry(e.file).or_insert_with(|| cache.get(f));
+            if layout.comments[e.start - 1] {
+                continue;
+            }
+            let mut add = |start, end, role, score| {
+                if seen.insert((e.file, start)) {
+                    additions.push(Seed {
+                        file: e.file,
+                        start,
+                        end,
+                        role,
+                        score,
+                        origin: Origin::Companion,
+                        symbol: e.symbol.clone(),
+                        confidence: 1.,
+                    });
+                }
+            };
+            if flow {
+                for n in layout.slice(e.start, &f.lines) {
+                    let test = supplement::assertion(&f.lines[n - 1]);
+                    let role = if test { Role::Test } else { Role::Use };
+                    let score = e.score.min(125.) - if test { 2. } else { 28. };
+                    add(n, n, role, score);
+                }
+            }
+            if e.role != Role::Definition && e.origin != Origin::Search {
+                continue;
+            }
+            let named = query.contains(e.symbol.to_ascii_lowercase().as_str());
+            let i = layout.statements.partition_point(|s| s.start < e.start);
+            for s in layout.statements[i..].iter().take(64) {
+                if s.start > e.end && s.owner > e.start {
+                    break;
+                }
+                if s.owner != e.start {
+                    continue;
+                }
+                let line = &f.lines[s.start - 1];
+                let test = supplement::assertion(line);
+                let matched = crate::search::terms(line)
+                    .split_whitespace()
+                    .filter(|w| query.contains(w))
+                    .take(3)
+                    .count();
+                if matched == 0 && !test && !matches!(s.role, Role::Use | Role::Read) {
+                    continue;
+                }
+                let score = e.score.min(118.) - 18.
+                    + 8. * matched as f32
+                    + if test || named { 16. } else { 0. };
+                add(
+                    s.start,
+                    s.end,
+                    if test { Role::Test } else { s.role },
+                    score,
+                );
+            }
+        }
+        additions.sort_by(|a, b| b.score.total_cmp(&a.score));
+        for seed in additions.iter().take(48) {
+            self.offer(seed, seed.start, seed.end, seed.score);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sliced(path: &str, src: &str, anchor: usize) -> BTreeSet<usize> {
+        let file = File {
+            path: path.to_owned(),
+            hash: "fixture".into(),
+            lines: src.lines().map(str::to_owned).collect(),
+        };
+        Layouts::default().get(&file).slice(anchor, &file.lines)
+    }
+
+    #[test]
+    fn links_two_hops_guards_and_assertions_but_not_another_function() {
+        let src = "def f(a):\n    x = a + 1\n    if x:\n        y = x * 2\n        assert y\ndef g():\n    assert y";
+        assert_eq!(sliced("a.py", src, 4), BTreeSet::from([2, 3, 5]));
+        assert_eq!(sliced("a.py", src, 5), BTreeSet::from([2, 3, 4]));
+    }
+
+    #[test]
+    fn handles_go_expression_lists_and_nested_js_scopes() {
+        let src = "package a\nfunc f() int {\n x := 2\n if x > 0 {\n  return x\n }\n return 0\n}";
+        assert_eq!(sliced("a.go", src, 5), BTreeSet::from([3, 4]));
+        let src = "function f() {\n const x = 0;\n {\n const x = 1;\n return x;\n }\n}";
+        assert_eq!(sliced("a.js", src, 5), BTreeSet::from([4]));
+    }
+}

@@ -44,7 +44,7 @@ memora --db ~/.memora.db --project /work/api mcp --code \
   --pin-tool code.task
 ```
 
-主项目别名为 `default`。额外路径可以是其他 Git 仓库或关联工作树。别名由宿主启动时指定，仅允许 ASCII 字母、数字、连字符和下划线，最长 64 字符。路径与别名必须在宿主上受信任。每次请求选择一个项目，普通记忆工具和其他代码工具仍使用主项目。去掉 `--pin-tool` 后先通过 `tool.search` 查找 `code.task`。精简的 `--code-only` 模式不暴露此工具。
+主项目别名为 `default`。额外路径可以是其他 Git 仓库或关联工作树。别名由宿主启动时指定，仅允许 ASCII 字母、数字、连字符和下划线，最长 64 字符。路径与别名必须在宿主上受信任。默认查询主项目，普通记忆工具和其他代码工具仍使用主项目。去掉 `--pin-tool` 后先通过 `tool.search` 查找 `code.task`。精简的 `--code-only` 模式不暴露此工具。
 
 ```json
 {"name":"code.task","arguments":{"query":"why retry_payment","workspace":"release","budget_bytes":16384,"budget_tokens":4096,"lexical":true}}
@@ -55,6 +55,20 @@ memora --db ~/.memora.db --project /work/api mcp --code \
 ```
 
 在同一连接里用相同别名回读，下一页传入返回的 `next_offset`。句柄绑定项目、HEAD、文件摘要和行区间。普通导航、紧凑分页和任务查询都会检查版本。空提交、首次提交、路径被忽略或目标文件变化都会使旧定位失效。过期后重新发起原查询。CLI 进程退出时会话结束。MCP 的任务接口不提供原始会话开关。
+
+### 跨仓任务
+
+```json
+{"name":"code.task","arguments":{"query":"retry_payment","workspaces":["default","web"],"budget_tokens":4096,"lexical":true}}
+```
+
+`workspaces` 接受 1 到 8 个不同的已授权项目，与单仓 `workspace` 互斥。逐仓召回后结合仓内顺序和词项覆盖率排序，每仓先尝试放入一项，再按相关性填充。所有项目共享最终 JSON 字节和 token 上限。跨仓响应使用 `heads` 标明各仓版本，每条证据都有 `workspace`。即使路径相同也要按该别名调用 `code.read`。多仓复核期间发现已选文件失效或 HEAD 改变会拒绝本次结果。各仓独立刷新，无法提供跨仓事务快照。
+
+### 语句切片和遗漏诊断
+
+常规任务复用按源码摘要缓存的语法树布局。候选包含函数内部的条件、赋值、调用和返回语句，最多沿局部定义、控制依赖和返回或断言消费关系走两跳。仅处理有界的高分候选，不保证追踪别名、动态调用或所有分支汇合。设置 `MEMORA_EVIDENCE_SLICES=0` 可关闭新增语句候选，`MEMORA_EVIDENCE_FLOW=0` 可单独关闭依赖扩展。
+
+宿主显式设置 `MEMORA_TASK_TRACE=1` 后，每次任务完成时 stderr 会记录候选区间、打包后的行顺序及选中范围。只在可信环境启用，记录含项目相对路径。单仓评测通过 `eval/evidence/budget/task/stages.py` 离线比对行号。多仓日志描述各仓汇总前的候选页。
 
 ## 索引与证据边界
 

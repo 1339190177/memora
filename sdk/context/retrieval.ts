@@ -9,13 +9,25 @@ export interface SourceRecord {
   metadata?: Record<string, string | number | null>
 }
 
+export interface SourceSnapshot {
+  sourceId: string
+  records: SourceRecord[]
+  additions?: [string, string][]
+  cursor?: string
+}
+
+export interface SourceDelta extends SourceSnapshot {
+  /** IDs removed since the supplied cursor. Records are upserts. */
+  deleted: string[]
+}
+
 export interface ContextSource {
   readonly repository?: string
-  load(signal: AbortSignal): Promise<{
-    sourceId: string
-    records: SourceRecord[]
-    additions?: [string, string][]
-  }>
+  /** Stable identity including account, scope and filters. Required for disk caching. */
+  readonly cacheKey?: string
+  authorize?(signal: AbortSignal): Promise<boolean>
+  load(signal: AbortSignal): Promise<SourceSnapshot>
+  sync?(signal: AbortSignal, previous: SourceSnapshot): Promise<SourceSnapshot | SourceDelta>
 }
 
 export interface Evidence {
@@ -143,6 +155,7 @@ export function external(
 }
 
 export function local(
+  alias: string,
   sourceId: string,
   result: LocalResult,
   keys: string[],
@@ -156,7 +169,7 @@ export function local(
       score,
       locator: { native: span.handle },
       item: {
-        sourceAlias: "local",
+        sourceAlias: alias,
         kind,
         via: addition ? "matched_change" : "worktree",
         handle: randomUUID(),
@@ -190,10 +203,11 @@ export function rank(pool: Candidate[], query: Query, intent?: string) {
     const { ref, sourceAlias, kind } = candidate.item
     if (ref.anchor) {
       const span = ref.anchor
-      const seen = intervals.get(ref.recordId) ?? []
+      const path = JSON.stringify([ref.sourceId, ref.recordId])
+      const seen = intervals.get(path) ?? []
       if (seen.some((r) => r.start <= span.end && r.end >= span.start)) continue
       seen.push(span)
-      intervals.set(ref.recordId, seen)
+      intervals.set(path, seen)
     }
     const key = kind === "test_change" && /测试|回归|\btests?\b|regression/i.test(query.query)
       ? sourceAlias + "/changes"
@@ -204,7 +218,7 @@ export function rank(pool: Candidate[], query: Query, intent?: string) {
   const order = [...promoted.values()].sort((a, b) => {
     const change = Number(a.item.kind === "test_change") - Number(b.item.kind === "test_change")
     if (change) return change
-    const local = Number(b.item.sourceAlias === "local") - Number(a.item.sourceAlias === "local")
+    const local = Number("native" in b.locator) - Number("native" in a.locator)
     return intent === "why" ? -local : local
   })
   return [...order, ...rest]

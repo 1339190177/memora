@@ -44,9 +44,8 @@ if (hit?.handle) console.log((await ctx.read({ handle: hit.handle })).text)
 ### 打开时会发生什么
 
 - **一次打开，准备两种来源。** GitHub.com PR 必须对应本地工作树的某个 Git remote。默认同步 PR 描述、评审、行评论、普通讨论，外加前 100 个变更文件可用的补丁线索。私有仓库可用 `githubPullRequest({ token, owner, repo, number })`，通过宿主的密钥管理提供令牌。
-- **同步失败会显式报错。** 这里的两种来源都必需。PR 不可访问或同步失败时，`open` 报出来源和原因，不会悄悄只查本地。之后每次查询检查工作树，沿用已同步的 PR 版本，不重新抓取 GitHub。需要更新 PR 时重新打开。
-- **本地单用户。** 代码索引和 PR 快照只保留在会话内。关闭会话后重新打开会重新加载。查询时不会核实 GitHub 权限变化，登出或权限变化时宿主须关闭会话。返回文本始终视为外部证据。
-- **用完自动关闭。** `await using` 在离开作用域时释放会话。也可以使用普通 `const`，在 `finally` 里调用 `await ctx.close()`。需要回读原文时，请在会话关闭前使用句柄。
+- **刷新与权限。** `await ctx.sync("pr")` 刷新单个外部源，`await ctx.sync()` 按顺序刷新所有源。刷新、读取与查询串行执行。一个源失败时该源失效，已完成的其他源保留。使用 token 的 GitHub 连接器在查询和回读前重新检查权限。匿名连接器默认沿用会话快照，可设置 `live: true` 启用远程检查。已交付给调用方的副本无法撤回。
+- **本地单用户。** 代码索引按仓独立，随会话关闭释放。显式传入受信任的私有 `cacheDir` 后，同时提供 `cacheKey`、`authorize` 和 `sync` 的连接器才会持久化记录与游标。缓存为明文，放在工作树外。授权或同步失败会清除该源的当前缓存和句柄。关闭上下文不会删除磁盘快照，登出时宿主应清理对应用户的缓存目录。
 
 ## 2. 怎么判断联合检索答对了
 
@@ -74,6 +73,25 @@ console.log(review.snapshot, review.coverage, review.evidence)
 | 测试断言在哪里 | `pr` 的 `test_change`，对照[回归测试 617–655 行](https://github.com/phodal/memora/blob/0381206cfa46227bd9f59cab57d14ed5f7a71e1b/crates/code/tests/navigation.rs#L617-L655) | 构造 36 次重复日志调用，验证解析出的日志调用超过 32 次，并断言检索内容仍包含目标方法和余额判断 |
 
 只有评审意见时，结论止于“有人提出了这个问题”。只有测试源码时，可以说明断言验证什么。要声称某个提交的测试实际通过，还需要对应运行记录。若预算未装入关键断言，应报告缺口，或用 `sources: ["local"]` 和测试名继续查找。
+
+## 多仓检索与增量连接器
+
+```ts
+await using ctx = await WorkspaceContext.open({
+  root: "/work/service",
+  repositories: { web: "/work/web" },
+  sources: { pr: githubPullRequest({ owner, repo, number, token }) },
+  cacheDir: "/private/user/memora-cache",
+})
+await ctx.sync("pr")
+const task = await ctx.assemble({
+  query: "retry_payment", sources: ["local", "web", "pr"], budgetTokens: 4096,
+})
+```
+
+`repositories` 最多添加 15 个仓库，与外部源共用别名空间。结果按来源身份和路径去重。每个 Git 根可以通过 `expectedVersion` 指定 HEAD，外部源校验 generation。PR 补丁提示只用于主仓。只读 `ctx.reader` 无权同步。
+
+自定义来源可在首次 `load` 返回字符串 `cursor`。后续 `sync(signal, previous)` 可返回完整快照，或用 `deleted` 列出删除 ID 并在 `records` 提供新增与更新。补丁提示 `additions` 每次整体替换。内容变化后旧句柄失效。缓存键须区分账号、权限范围及过滤条件。重新打开会先授权，再使用已保存的游标同步。GitHub 使用逐页 ETag 复用未变的评论和评审，每次刷新仍读取 PR 元数据及补丁。
 
 ## 3. 后续接口草案（0.1.1 未提供）
 

@@ -48,7 +48,7 @@ def measure(text, project, case, limit, tokenizer):
 
 
 def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
-            variants=None, env=None, audit=False):
+            variants=None, env=None, audit=False, trace=False, languages=("en", "zh")):
     import tiktoken
 
     def git(*args):
@@ -63,7 +63,9 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
                "mcp", "--code", "--pin-tool", "code.task"]
         if semantic:
             subprocess.run(cmd[:-4] + ["code-index", "--embed"], check=True, env=env)
-        with subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        log = Path(tmp) / "trace"
+        with log.open("w") as err, subprocess.Popen(
+                cmd, env=env, stderr=err if trace else None, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
             sequence = 0
 
             def rpc(method, **params):
@@ -100,7 +102,7 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
             for variant in variants:
                 query("Describe source layout", limits[variant])
             for case in cases:
-                for lang in ("en", "zh"):
+                for lang in languages:
                     for variant in variants:
                         limit = limits[variant]
                         text, ms = query(case[lang], limit)
@@ -117,7 +119,38 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
                 if int(case["id"]) % 10 == 0:
                     print("Completed", case["id"], flush=True)
             proc.stdin.close()
+        if trace:
+            with log.open() as stream:
+                pages = (json.loads(line.removeprefix("memora.task ")) for line in stream if line.startswith("memora.task "))
+                for _ in variants:
+                    next(pages)
+                labels = {prefix + c["id"] + lang: c["refs"] for c in cases for lang in languages}
+                for row, page in zip(rows, pages, strict=True):
+                    row["stages"] = diagnose(page, labels[row["key"]], row["hits"])
     return rows
+
+
+def diagnose(page, refs, hits):
+    """Attribute each absent line to the first stage where it was lost."""
+    paths = page["paths"]
+    candidates = page["candidates"]
+    ranked = [(paths[i], n) for i, n in page["packed"]]
+    first, last = page["selected"]
+    visible = set(ranked[first:last])
+    stages = ""
+    for ref, hit in zip(refs.split(), hits, strict=True):
+        path, n = ref.rsplit(":", 1)
+        coord = (path, int(n))
+        assert (coord in visible) == (hit == "1")
+        if coord in visible:
+            stages += "+"
+        elif coord in ranked:
+            stages += "B"
+        elif any(paths[i] == path and a <= int(n) <= b for i, a, b in candidates):
+            stages += "R"
+        else:
+            stages += "C"
+    return stages
 
 
 def check(rows, cases):

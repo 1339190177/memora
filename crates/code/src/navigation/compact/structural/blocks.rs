@@ -7,6 +7,7 @@ use tree_sitter::{Node, Parser};
 pub(super) const TARGET: usize = 72;
 type Span = (usize, usize);
 pub(in crate::navigation) struct Layout {
+    pub(super) statements: Vec<statements::Statement>,
     pub(super) chunks: Vec<Span>,
     pub(super) links: Vec<(usize, usize)>,
     pub(super) prefix: Vec<usize>,
@@ -31,7 +32,7 @@ impl Layouts {
         cache.push_front((f.path.clone(), f.hash.clone(), layout.clone()));
         let mut units = 0;
         cache.retain(|(_, _, l)| {
-            units += l.prefix.len() + 2 * (l.chunks.len() + l.links.len());
+            units += 4 * l.statements.len() + l.prefix.len() + 2 * (l.chunks.len() + l.links.len());
             units <= 512 * 1024
         });
         cache.truncate(64);
@@ -42,6 +43,7 @@ impl Layouts {
 impl Layout {
     fn new(f: &File) -> Self {
         let mut out = Self {
+            statements: vec![],
             chunks: vec![],
             links: vec![],
             prefix: vec![0],
@@ -64,8 +66,18 @@ impl Layout {
             && let Some(tree) = parser.parse(&src, None)
         {
             let root = tree.root_node();
-            let mut nodes = vec![root];
-            while let Some(n) = nodes.pop() {
+            let mut nodes = vec![(root, 0)];
+            while let Some((n, parent)) = nodes.pop() {
+                let owner = if crate::parse::function_boundary(n) {
+                    n.start_position().row + 1
+                } else {
+                    parent
+                };
+                if owner != 0
+                    && let Some(stmt) = statements::Statement::read(n, owner)
+                {
+                    out.statements.push(stmt);
+                }
                 if n.kind().contains("comment") {
                     let a = n.start_position().row;
                     let pos = n.end_position();
@@ -83,9 +95,10 @@ impl Layout {
                         out.comments[a..=b].fill(true);
                     }
                 } else {
-                    nodes.extend(n.named_children(&mut n.walk()));
+                    nodes.extend(n.named_children(&mut n.walk()).map(|c| (c, owner)));
                 }
             }
+            out.statements.sort_by_key(|s| s.start);
             out.split(root, 1, f.lines.len(), 0);
             out.links = flow::dependencies(root, &src);
         } else {

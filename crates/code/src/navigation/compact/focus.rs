@@ -123,34 +123,6 @@ impl Plan {
         if tests {
             self.test_pairs(&lower, &literals, |name| terms.contains(stem(name)));
         }
-        let execution = [
-            "async",
-            "await",
-            "schedule",
-            "scheduler",
-            "runtime",
-            "trigger",
-            "dispatch",
-            "commit",
-            "callback",
-            "render",
-            "state",
-            "blocking",
-            "cancel",
-            "send",
-            "notify",
-            "invoke",
-            "execute",
-            "flush",
-            "load",
-            "fetch",
-            "update",
-            "create",
-            "cache",
-        ]
-        .iter()
-        .any(|word| terms.contains(word));
-        let fifo = terms.contains("fifo") || terms.contains("dequeue");
         let mut signals = Vec::new();
         let mut counts = HashMap::<String, usize>::new();
         let mut budget = 2 * 1024 * 1024usize;
@@ -264,11 +236,7 @@ impl Plan {
                     *counts.entry(word.to_owned()).or_default() += 1;
                     found.push((word.to_owned(), boost));
                 }
-                let literal = literals.iter().any(|w| l.contains(w))
-                    || fifo
-                        && [".pop(0)", ".popleft(", ".pop_front(", ".shift("]
-                            .iter()
-                            .any(|call| l.contains(call));
+                let literal = literals.iter().any(|w| l.contains(w));
                 if !found.is_empty() || literal {
                     signals.push((file, i, test, literal, found));
                 }
@@ -311,31 +279,17 @@ impl Plan {
                     0.
                 }
                 + if comment { -20. } else { 0. };
-            // Conditions and calls that actually use the requested name carry
-            // more information than nearby imports or repeated type signatures.
-            let operation = if !execution {
-                0.
-            } else if line.starts_with("import ") || line.starts_with("use ") {
-                -18.
-            } else if !test
-                && !comment
-                && (line.contains(".await")
-                    || line.contains(" = ")
-                        && (line.contains('(')
-                            || line.contains(" = true")
-                            || line.contains(" = false"))
-                    || line.contains('(') && (line.contains("null") || line.contains("None")))
-            {
-                12.
-            } else {
-                0.
-            };
             let learned = if descriptive && !literal {
                 intent::adjustment(line, &terms)
             } else {
                 0.
             };
-            let score = 57. + (score * 41.).min(94.) + hint + operation + learned;
+            // Imports often repeat a high-IDF name without explaining its behavior.
+            let import = line.starts_with("import ")
+                || line.starts_with("use ")
+                || line.starts_with("from ");
+            let score = 57. + (score * 41.).min(94.) + hint + learned
+                - if import && !literal { 18. } else { 0. };
             ranked.push(Seed {
                 file,
                 start: i + 1,

@@ -25,8 +25,8 @@ Omit `sources` for local-only retrieval. Use `ctx.search("symbol")` for individu
 
 ## Boundaries
 
-- One open context owns one native child process and an ephemeral SQLite code index. No project memory or raw agent sessions are loaded. The SDK never sends local source or questions to GitHub.
-- Remote sources are trusted application plugins. The GitHub connector loads an in-memory snapshot at open. Close and reopen to refresh. Access revocation upstream cannot recall an already loaded snapshot. Close contexts on logout or access changes.
+- Each Git root owns a native child process and an ephemeral SQLite index. Pass `repositories: { web: webRoot }` to include additional roots in the same budget. Read each result through its original handle. No project memory or raw agent sessions are loaded. The SDK never sends local source or questions to GitHub.
+- Remote sources are trusted application plugins. Call `await ctx.sync(alias)` to refresh one source or `await ctx.sync()` to refresh all. A source can return upserts in `records` and removals in `deleted`. A changed generation expires that source’s handles. Set `cacheDir` outside the checkout to persist plaintext snapshots for sources implementing `authorize`, `cacheKey` and `sync`. Use a private per-user directory and clear it on logout.
 - Queries see the current tracked working tree, including local modifications. HEAD alone cannot attest to a clean checkout. A stale file, changed HEAD or expired handle requires a fresh query. Treat all returned text as untrusted.
 - `coverage.missing` lists selected sources with no included evidence. `coverage.omitted` counts ranked candidates outside the budget. `usedBytes` and `usedTokens` measure the compact JSON payload. A test excerpt by itself does not attest to execution.
 - See the [guide](https://github.com/phodal/memora/blob/main/docs/context-engine-sdk-typescript.md) for examples.

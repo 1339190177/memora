@@ -6,6 +6,7 @@ mod blocks;
 mod dictionary;
 mod flow;
 mod rank;
+mod statements;
 pub(in crate::navigation) use blocks::Layouts;
 
 pub(super) fn expand(index: &CodeIndex<'_>, result: Results, q: &str) -> Result<(Results, String)> {
@@ -180,6 +181,10 @@ impl Plan {
         }
         #[cfg(not(feature = "local-model"))]
         let _ = (index, rerank);
+
+        if task::trace_enabled() {
+            self.items.extend(blocks.iter().map(|b| b.evidence.clone()));
+        }
         self.select_blocks(&mut blocks, boundaries, enabled("MMR"))
     }
 

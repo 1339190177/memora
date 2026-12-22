@@ -106,8 +106,14 @@ impl<'a> Dependencies<'a> {
                 depth + 1,
             );
         }
-        if let Some(name) = lhs.and_then(|l| key(l, src))
-            && let Some(local) = self.scopes.last_mut()
+        if let Some(name) = lhs.and_then(|l| {
+            // Go wraps even a single assignment target in an expression list.
+            if l.kind() == "expression_list" && l.named_child_count() == 1 {
+                key(l.named_child(0)?, src)
+            } else {
+                key(l, src)
+            }
+        }) && let Some(local) = self.scopes.last_mut()
         {
             local.insert(name, line);
         }
