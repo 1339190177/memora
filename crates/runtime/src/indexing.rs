@@ -868,11 +868,13 @@ mod tests {
         assert!(search("private_copy")?.hits.is_empty());
         assert_eq!(search("Run all tests")?.hits[0].location.path, "AGENTS.md");
         let foreground = foreground();
-        fs::write(first.join("source1.rs"), "fn different_name() {}\n")?;
-        fs::remove_file(first.join("source0.rs"))?;
-        // A wakeup can publish Yielding before the coalesced scan commits.
-        let changed = wait_until(&mut app, a, "yielding", |s| s["removed"] == 1)?;
-        assert_eq!(changed["files"], 3);
+        // Priority describes the latest scan. A deletion-only scan has no
+        // remaining symbol to queue as changed, so observe the edit first.
+        let replacement = home.join("replacement.rs");
+        fs::write(&replacement, "fn different_name() {}\n")?;
+        fs::rename(replacement, first.join("source1.rs"))?;
+        let changed = wait_until(&mut app, a, "yielding", |s| s["updated"] == 1)?;
+        assert_eq!(changed["files"], 4);
         assert_eq!(changed["priority"], "changed");
         assert_eq!(changed["schedule"]["dispatch_paused"], true);
         assert_eq!(changed["schedule"]["foreground_active"], true);
@@ -880,6 +882,10 @@ mod tests {
             search("different_name")?.hits[0].location.path,
             "source1.rs"
         );
+        fs::remove_file(first.join("source0.rs"))?;
+        let removed = wait_until(&mut app, a, "yielding", |s| s["removed"] == 1)?;
+        assert_eq!(removed["files"], 3);
+        assert!(search("item0")?.hits.is_empty());
         drop(foreground);
         wait(&mut app, a, "waiting_model")?;
         let b = app.dispatch(
