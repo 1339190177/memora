@@ -62,7 +62,9 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 
 前台查询会在 `take` 之前暂停新的后台批次。已经发出的那一批会跑完，所以批次必须先被预算限制住，而不是等它变成数秒后再让出。每条通道同时只有一批在途。CPU 辅助通道在查询后的 650 ms 内也不会领新的后台批次，主服务可以继续。
 
-文件覆盖提交完成之前不跑 PageRank。其后只重排剩余符号，模块摘要保持原来的扫描顺序：查询命中的文件、按图中心性排列的普通文件、最后是路径中含 `generated`、`__generated__`、`dist` 或 `bundles` 的文件。
+文件覆盖提交完成之前不跑 PageRank。其后只重排剩余符号，模块摘要保持原来的扫描顺序。默认优先查询命中的文件，再按 PageRank 处理普通文件，最后处理路径中含 `generated`、`__generated__`、`dist` 或 `bundles` 的文件。
+
+设置 `MEMORA_INDEX_TAIL=graph` 可试用跨文件轮转。文件内先看公共接口和已解析的独立调用者数量。最近一次 Git 提交涉及的文件最多提前两轮，查询命中的文件最多提前四轮。新查询只重排尚未领取的任务。设置 `file` 或移除变量后，下一次创建的队列恢复默认顺序。详见 [Pero 相同时间与 token 预算的双留出集回放](../eval/indexing/priority/README.md)。
 
 ## 状态里能看到什么
 
@@ -93,6 +95,7 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 | `MEMORA_INDEX_FAST_COMPLETE_SECS` | `300` | 尾部不超过这个秒数就写完再打开 |
 | `MEMORA_INDEX_BATCH_BUDGET_MS` | `250` | 默认调度器单批目标延迟，允许 20 到 5000 |
 | `MEMORA_INDEX_BATCH` | `scheduled` | 可切到实验性 `time` 或历史 `legacy` 组批策略 |
+| `MEMORA_INDEX_TAIL` | `file` | 设为 `graph` 启用实验性符号级排序 |
 | `MEMORA_INDEX_MATRIX_MIB` | 自动 | 限制每个常驻读取端的 FP32 向量容量，单位 MiB，只能下调 |
 | `MEMORA_INDEX_MATRIX` | 开启 | 设为 `0` 可强制使用流式扫描 |
 
