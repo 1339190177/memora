@@ -196,6 +196,7 @@ fn symbol(mode: ExtractMode, spec: SymbolSpec) -> Symbol {
         resource_depends_on,
         tests: BTreeSet::new(),
         signature,
+        docstring_bytes: 0,
         body_hash: hash_body(&body),
         similarity_sketch: None,
     }

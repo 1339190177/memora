@@ -71,6 +71,21 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         ",
         )?;
     }
+    // The parser fingerprint invalidates earlier blobs on the first refresh.
+    // Keep a shared document alive until its last checkout drops the symbol.
+    db.execute_batch(
+        "
+        CREATE VIRTUAL TABLE IF NOT EXISTS code_functions USING fts5(
+            signature,implementation,calls,documentation,
+            content='',contentless_delete=1,tokenize='porter unicode61');
+        CREATE TRIGGER IF NOT EXISTS remove_function_fields AFTER DELETE ON code_symbol
+        WHEN old.kind='function' AND NOT EXISTS(
+            SELECT 1 FROM code_symbol WHERE coalesce(fts,id)=coalesce(old.fts,old.id))
+        BEGIN
+            DELETE FROM code_functions WHERE rowid=coalesce(old.fts,old.id);
+        END;
+    ",
+    )?;
     Ok(())
 }
 

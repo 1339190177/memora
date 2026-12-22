@@ -3,6 +3,8 @@ mod bilingual;
 mod companions;
 mod context;
 pub use context::{CodeContext, ContextExcerpt};
+#[cfg(feature = "local-model")]
+mod dense;
 mod dispatch;
 mod documents;
 mod expand;
@@ -23,6 +25,7 @@ mod recall;
 #[cfg(feature = "local-model")]
 mod refine;
 mod related;
+mod rerank;
 mod routing;
 mod source;
 mod substring;
@@ -351,6 +354,7 @@ struct Candidate {
     via: Option<Expansion>,
     lexical: Option<usize>,
     passage: Option<usize>,
+    fields: rerank::Fields,
     purpose: f32,
     /// Passage rank of a more specific phrase inside the query.
     anchor_rank: Option<usize>,
@@ -369,19 +373,6 @@ struct Candidate {
 }
 
 type Scores = HashMap<i64, Candidate>;
-#[cfg(feature = "local-model")]
-fn merge_score(scores: &mut Scores, symbol: i64, chunk: Option<i64>, sim: f32) {
-    let candidate = scores.entry(symbol).or_default();
-    if candidate.similarity.is_none_or(|best| {
-        sim > best
-            || (sim == best
-                && chunk.is_some_and(|id| candidate.semantic_chunk.is_none_or(|old| id < old)))
-    }) {
-        candidate.similarity = Some(sim);
-        candidate.semantic_chunk = chunk;
-    }
-}
-
 #[cfg(feature = "local-model")]
 type Pending<'a> = std::thread::ScopedJoinHandle<'a, Result<memora_model::Unit>>;
 
@@ -504,10 +495,11 @@ impl CodeIndex<'_> {
             unit
         };
         let mut briefs = 0;
+        let mut dense = dense::Dense::default();
         let matrix_used = automatic
             && self
                 .cache
-                .and_then(|cache| cache.scan(self, &q, scores))
+                .and_then(|cache| cache.scan(self, &q, &mut dense))
                 .inspect(|&n| briefs = n)
                 .is_some();
         if matrix_used {
@@ -518,14 +510,20 @@ impl CodeIndex<'_> {
         let mut rows = stmt.query(args)?;
         while let Some(r) = rows.next()? {
             briefs += usize::from(matches!(r.get_ref(2)?, rusqlite::types::ValueRef::Null));
-            if let Some(s) = q.similarity(r.get_ref(1)?.as_blob()?)
-                && s >= 0.3
-            {
-                merge_score(scores, r.get(0)?, r.get(2)?, s);
+            if let Some(s) = q.similarity(r.get_ref(1)?.as_blob()?) {
+                dense.push(r.get(0)?, r.get(2)?, s);
             }
         }
         drop(rows);
         drop(stmt);
+        dense.merge(
+            scores,
+            if self.modules || self.refine {
+                usize::MAX
+            } else {
+                1536
+            },
+        );
         let has_action = goal.action.is_some();
         let has_anchor = goal.anchor.is_some();
         if has_action || has_anchor {
@@ -930,6 +928,13 @@ impl CodeIndex<'_> {
         }
         timer.lap("search.hints", hints.len());
         let intent = Intent::detect(task);
+        let prose = (!literal::identifier(task) || task.chars().any(han))
+            && hints.is_empty()
+            && !scores.values().any(|c| c.exact);
+        if prose {
+            self.function_fields(&q, &mut scores)?;
+            timer.lap("search.fields", scores.len());
+        }
         let goal = if self.expand && hints.is_empty() && !scores.values().any(|c| c.exact) {
             Goal::parse(task, intent)
         } else {
@@ -989,9 +994,6 @@ impl CodeIndex<'_> {
         timer.lap("search.routing", ranks.len());
         self.fuse(task, &mut scores, &ranks, precise, confidence)?;
         timer.lap("search.merge", scores.len());
-        let prose = (!literal::identifier(task) || task.chars().any(han))
-            && hints.is_empty()
-            && !scores.values().any(|c| c.exact);
         if prose {
             self.support_enclosing_functions(&mut scores)?;
         }

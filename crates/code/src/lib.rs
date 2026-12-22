@@ -9,6 +9,7 @@ pub use compact::{CompactSnapshotMatches, CompactSnapshotQuery, query_compact_sn
 mod diff;
 mod drift;
 mod fast;
+mod functions;
 mod git;
 mod go;
 mod graph;
@@ -760,7 +761,8 @@ impl<'a> CodeIndex<'a> {
         {
             tx.execute_batch(
                 "INSERT INTO code_terms(code_terms) VALUES('optimize');
-                 INSERT INTO code_passages(code_passages) VALUES('optimize');",
+                 INSERT INTO code_passages(code_passages) VALUES('optimize');
+                 INSERT INTO code_functions(code_functions) VALUES('optimize');",
             )?;
             timer.lap("refresh.fts_optimize", report.chunks);
             progress(total, total)?;
@@ -931,6 +933,7 @@ impl<'a> CodeIndex<'a> {
                     ])?;
             }
             if doc.is_none() {
+                functions::insert(self.db, id, &sym)?;
                 // Keep FTS writes out of nested trigger savepoints.
                 self.db
                     .prepare_cached("INSERT INTO code_names3(rowid,qualified) VALUES(?,?)")?

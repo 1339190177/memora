@@ -238,6 +238,7 @@ pub fn extract_with_facts<'tree>(
                         resource_depends_on: BTreeSet::new(),
                         tests: BTreeSet::new(),
                         signature,
+                        docstring_bytes: 0,
                         body_hash,
                         similarity_sketch: if mode.deep() && def.kind == "function" {
                             crate::similarity::sketch(node, src)
