@@ -5147,6 +5147,7 @@ dependencies = [
 name = "memora-code"
 version = "0.0.2"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "arborium-cobol",
  "blake3",

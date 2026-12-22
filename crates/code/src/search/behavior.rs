@@ -1,6 +1,7 @@
 //! Rerank existing candidates only. A guard, exception or sequence of calls
 //! provides evidence for an implementation, not proof of runtime control flow.
 use super::{CodeIndex, Query, Verified, first, language::Language, terms, verify};
+use aho_corasick::AhoCorasick;
 use anyhow::Result;
 use rusqlite::params;
 use std::{
@@ -145,6 +146,47 @@ impl Request {
         })
     }
 
+    fn matcher(&self) -> Option<AhoCorasick> {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build(self.words.keys())
+            .ok()
+    }
+
+    // An admissible upper bound in the same order as Evidence. Each
+    // call event can cover at most one distinct request position. Extra
+    // separators or malformed rows can overestimate but never add a vote.
+    fn ceiling(&self, summary: &str, matcher: Option<&AhoCorasick>) -> Evidence {
+        // Every normalized token is a contiguous substring of the input
+        // modulo ASCII case. A positive result still needs syntax checks.
+        // When building the matcher fails, keep the structural bound alone.
+        let mut distinct = self.words.len();
+        if let Some(matcher) = matcher {
+            let mut matches = matcher.find_overlapping_iter(summary);
+            let Some(first) = matches.next() else {
+                return Evidence::Absent;
+            };
+            // Distinct words are required for an ordered pair. A single
+            // pattern can still support a guard or a failure.
+            if !matches.any(|m| m.pattern() != first.pattern()) {
+                distinct = 1;
+            }
+        }
+        let guard = summary.contains(" guard ");
+        let throw = summary.contains(" throw ");
+        if !self.identifiers.is_empty() && (guard || throw) {
+            return Evidence::NamedGuard;
+        }
+        let calls = summary.matches(" call ").count().min(distinct);
+        if calls > 1 {
+            Evidence::Calls(calls)
+        } else if guard && throw && self.identifiers.is_empty() {
+            Evidence::Failure(distinct)
+        } else {
+            Evidence::Absent
+        }
+    }
+
     fn strength(&self, summary: &str) -> Evidence {
         // Stack traversal reverses siblings. Use both coordinates and skip
         // old line-only records until the parser fingerprint refreshes them.
@@ -256,7 +298,7 @@ impl CodeIndex<'_> {
         let Some(request) = Request::from_query(query) else {
             return Ok(None);
         };
-        if query.quoted_call {
+        if query.quoted_call || request.words.is_empty() || ranked.len() < 2 {
             return Ok(None);
         }
         // Pre-refresh databases do not have the optional behavior table.
@@ -269,56 +311,79 @@ impl CodeIndex<'_> {
         }
         let source = &query.source;
         let language = query.language;
+        let matcher = request.matcher();
+        let ids = serde_json::to_string(&ranked.iter().map(|&(_, id)| id).collect::<Vec<_>>())?;
+        // Stream only summaries. A sparse list of survivors restores input order
+        // without asking SQLite to sort the full text of every summary.
         let mut stmt = self.db.prepare_cached(
-            "SELECT f.path,f.digest,coalesce(b.summary,''),s.is_test FROM code_symbol s
-             LEFT JOIN code_behavior b ON b.symbol=s.id
+            "SELECT j.key,b.summary FROM json_each(?1) j
+             CROSS JOIN code_behavior b ON b.symbol=j.value
+             CROSS JOIN code_symbol s ON s.id=b.symbol
+             CROSS JOIN code_file f ON f.id=s.file
+             WHERE f.project=?2 AND s.is_test=0",
+        )?;
+        let mut rows = stmt.query(params![ids, self.project])?;
+        let mut candidates = Vec::new();
+        while let Some(row) = rows.next()? {
+            let summary = row.get_ref(1)?.as_str()?;
+            let ceiling = request.ceiling(summary, matcher.as_ref());
+            if ceiling > Evidence::Absent {
+                let pos = row.get::<_, i64>(0)? as usize;
+                candidates.push((pos, ceiling, summary.to_owned()));
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        candidates.sort_unstable_by_key(|c| c.0);
+        let mut metadata = self.db.prepare_cached(
+            "SELECT f.path,f.digest,s.is_test,s.file FROM code_symbol s
              JOIN code_file f ON s.file=f.id WHERE s.id=? AND f.project=?",
         )?;
         let mut best = Evidence::Absent;
         let mut winner = None;
-        let mut first_test = false;
-        // One shared work bound for database probes and score calibration.
-        let shortlist = &ranked[..ranked.len().min(48)];
+        let mut first_test = None;
         let upper = std::cell::OnceCell::new();
-        let mut file_leads = HashMap::new();
         let mut cache = HashMap::new();
-        for (pos, &(_, id)) in shortlist.iter().enumerate() {
-            let mut rows = stmt.query(params![id, self.project])?;
+        for (pos, ceiling, summary) in candidates {
+            if ceiling <= best {
+                continue;
+            }
+            let (score, id) = ranked[pos];
+            let strength = *cache
+                .entry(summary)
+                .or_insert_with_key(|s| request.strength(s));
+            if strength <= best {
+                continue;
+            }
+            // A generic guard needs both a verified leading test and
+            // independent support from the full retrieval distribution.
+            if strength == Evidence::Failure(1) {
+                if first_test.is_none() {
+                    let mut rows = metadata.query(params![ranked[0].1, self.project])?;
+                    first_test = Some(if let Some(first) = rows.next()? {
+                        let path = first.get_ref(0)?.as_str()?;
+                        (first.get::<_, bool>(2)? || super::source::test_path(path))
+                            && verify(verified, Path::new(self.project), path, first.get(1)?)?
+                    } else {
+                        false
+                    });
+                }
+                if first_test != Some(true)
+                    || !upper
+                        .get_or_init(|| first::upper_class(ranked.iter().map(|v| v.0)))
+                        .contains(Some(score))
+                {
+                    continue;
+                }
+            }
+            let mut rows = metadata.query(params![id, self.project])?;
             let Some(row) = rows.next()? else { continue };
             let path = row.get_ref(0)?.as_str()?;
-            let test = row.get::<_, bool>(3)? || super::source::test_path(path);
-            if pos == 0 && test {
-                first_test = verify(verified, Path::new(self.project), path, row.get(1)?)?;
-            }
+            let test = row.get::<_, bool>(2)? || super::source::test_path(path);
             if test
                 || !source.preferred(path, false)
                 || language.is_some_and(|lang| Language::of(Path::new(path)) != Some(lang))
-            {
-                continue;
-            }
-            let lead = *file_leads.entry(path.to_owned()).or_insert(id);
-            // Score duplicate summaries only once, preserving the original
-            // file paths and verifying each proposed winner independently.
-            let summary = row.get_ref(2)?.as_str()?;
-            if summary.is_empty() {
-                continue;
-            }
-            let strength = if let Some(&value) = cache.get(summary) {
-                value
-            } else {
-                let value = request.strength(summary);
-                cache.insert(summary.to_owned(), value);
-                value
-            };
-            // A single generic guard term is ambiguous. Only corroborate
-            // it when a verified test leads and retrieval independently
-            // places the implementation in the upper score cluster.
-            if strength <= best
-                || (strength == Evidence::Failure(1)
-                    && (!first_test
-                        || !upper
-                            .get_or_init(|| first::upper_class(shortlist.iter().map(|v| v.0)))
-                            .contains(Some(shortlist[pos].0))))
             {
                 continue;
             }
@@ -326,17 +391,30 @@ impl CodeIndex<'_> {
                 continue;
             }
             best = strength;
-            // Weak behavior matches corroborate a file. Preserve its
-            // existing best symbol unless the request names a specific guard.
-            winner = Some(if strength == Evidence::NamedGuard {
-                id
-            } else {
-                lead
-            });
+            winner = Some((id, row.get::<_, i64>(3)?));
+            // Only a named guard can outrank complete call coverage.
+            if best == Evidence::NamedGuard
+                || (request.identifiers.is_empty() && best == Evidence::Calls(request.words.len()))
+            {
+                break;
+            }
         }
-        if let Some(id) = winner
-            && ranked[0].1 != id
-        {
+        let Some((id, file)) = winner else {
+            return Ok(None);
+        };
+        // Calls and failures corroborate a file. Its first production
+        // symbol can lack a behavior summary. Resolve it only on demand.
+        let id = if best == Evidence::NamedGuard {
+            id
+        } else {
+            self.db.query_row(
+                "SELECT s.id FROM json_each(?1) j CROSS JOIN code_symbol s ON s.id=j.value
+                 WHERE s.file=?2 AND s.is_test=0 ORDER BY j.key LIMIT 1",
+                params![ids, file],
+                |r| r.get(0),
+            )?
+        };
+        if ranked[0].1 != id {
             first::promote(ranked, id);
             return Ok(Some(id));
         }
@@ -642,6 +720,111 @@ mod tests {
             query.strength("1:1 guard digest manifest\n2:1 throw Error"),
             Absent
         );
+    }
+
+    #[test]
+    fn pruning_never_underestimates_behavior_evidence() {
+        let events = [
+            "1:1 guard tenantId revision",
+            "1:8@1:1 throw Error",
+            "2:1 call tenantId fold",
+            "3:1 call stamp",
+            "4:1 call fold",
+            "5:1 call stamp",
+            "6 call stamp",
+            "7:1 throw tenantId",
+        ];
+        for task in [
+            "Where is tenantId validated?",
+            "Where is tenant revision checked?",
+            "Trace fold and stamp",
+            "Trace tenantId fold and stamp",
+            "追踪 stamp、fold",
+        ] {
+            let request = Request::parse(task).unwrap();
+            let matcher = request.matcher().unwrap();
+            for mask in 0..1 << events.len() {
+                let summary = events
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &event)| (mask & (1 << i) != 0).then_some(event))
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(
+                    request.strength(&summary) <= request.ceiling(&summary, Some(&matcher)),
+                    "{task} {summary}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_patterns_keep_compound_and_non_ascii_evidence() {
+        for (task, summary) in [
+            (
+                "Trace fold and folder",
+                "1:1 call FOLD\n2:1 call makeFolder",
+            ),
+            ("Trace map and remap", "1:1 call map\n2:1 call REMAP"),
+            ("Trace café and fold", "1:1 call café\n2:1 call fold"),
+        ] {
+            let request = Request::parse(task).unwrap();
+            let matcher = request.matcher().unwrap();
+            assert_eq!(request.strength(summary), Calls(2), "{task}");
+            assert!(request.ceiling(summary, Some(&matcher)) >= Calls(2));
+            assert!(request.ceiling(summary, None) >= Calls(2));
+        }
+    }
+
+    #[test]
+    fn late_evidence_survives_unrelated_candidates_and_preserves_ties() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let project = root.to_str().unwrap();
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        let paths = ["other.rs", "first.rs", "second.rs", "test/mock.rs"];
+        for (i, path) in paths.iter().enumerate() {
+            std::fs::create_dir_all(root.join(path).parent().unwrap())?;
+            std::fs::write(root.join(path), path)?;
+            db.execute(
+                "INSERT INTO code_file(id,project,path,digest) VALUES(?,?,?,?)",
+                params![i as i64 + 1, project, path, digest(path)],
+            )?;
+        }
+        // Use distinct ids and reverse the two matching ids in retrieval
+        // order. Equal evidence must not be broken by database row order.
+        db.execute_batch(
+            "
+            WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<128)
+            INSERT INTO code_symbol(id,file,name,qualified,kind,first_line,last_line,snippet,calls)
+              SELECT i,1,'other','other','function',i,i,'','[]' FROM ids;
+            UPDATE code_symbol SET file=4 WHERE id=1;
+            UPDATE code_symbol SET file=2 WHERE id IN (126,128);
+            UPDATE code_symbol SET file=3 WHERE id=127;
+            INSERT INTO code_behavior SELECT id,'1:1 guard tenantId' FROM code_symbol
+              WHERE id IN (1,127,128);
+        ",
+        )?;
+        let index = CodeIndex::new(&db, project);
+        let run = |task: &str| {
+            let mut ranked = (1..=128).map(|i| (1. / i as f32, i)).collect::<Vec<_>>();
+            ranked.swap(126, 127);
+            let mut verified = Verified::new(paths.iter().map(|p| p.to_string()).collect());
+            index.prefer_behavior(&Query::parse(task), &mut ranked, &mut verified)
+        };
+        assert_eq!(run("Where is tenantId checked?")?, Some(128));
+        db.execute(
+            "UPDATE code_behavior SET summary=?",
+            ["1:1 call fold\n2:1 call stamp"],
+        )?;
+        // A sequence corroborates its file, including a lead without a summary.
+        assert_eq!(run("Trace fold and stamp")?, Some(126));
+        std::fs::write(root.join("first.rs"), "stale")?;
+        assert_eq!(run("Trace fold and stamp")?, Some(127));
+        assert_eq!(run("Trace stamp and fold")?, None);
+        Ok(())
     }
 
     #[test]

@@ -19,6 +19,7 @@ memora-maxscore = { path = "../maxscore", optional = true }
 memora-storage = { path = "../storage" }
 memora-model = { path = "../model", optional = true }
 anyhow = "1"
+aho-corasick = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
 sha1_smol = "1"
 blake3 = "1"
