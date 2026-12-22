@@ -54,6 +54,7 @@
 
 ```sh
 set -eu
+SNAP="${SNAP:-$work/frozen}"  # work 沿用部分索引建库步骤，或提前设置 SNAP
 cargo build --release --locked -p memora --bin memora
 cargo build --release --locked -p memora-code --features partial-bench --example priority_trace --example partial_index
 export WORK="$(mktemp -d)" SERVER MODEL

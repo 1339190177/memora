@@ -89,9 +89,9 @@ def coverage(rows, files, low):
     return {
         "low": len(times),
         "total_low": len(low),
-        "max_low_ms": round(max(times), 2) if len(times) == len(low) else "-",
+        "max_low_ms": round(max(times), 2) if times and len(times) == len(low) else "-",
         "max_file_ms": round(max(first.values()), 2)
-        if len(first) == len(set().union(*files.values()))
+        if first and len(first) == len(set().union(*files.values()))
         else "-",
     }
 
@@ -132,6 +132,37 @@ def summarize(repo, ranks):
     return comparisons
 
 
+def budget_cost(done, files, low):
+    last = done[-1] if done else {"ms": 0, "tokens": 0}
+    return {
+        "inputs": sum(len(r["inputs"]) for r in done),
+        "ms": round(last["ms"], 3),
+        "tokens": last["tokens"],
+        **coverage(done, files, low),
+    }
+
+
+def valid_cost(row, key, cap):
+    inputs, elapsed, tokens, low = (
+        int(row["inputs"]),
+        float(row["ms"]),
+        int(row["tokens"]),
+        int(row["low"]),
+    )
+    if inputs == 0:
+        return (
+            elapsed == tokens == low == 0
+            and row["max_low_ms"] == row["max_file_ms"] == "-"
+        )
+    return (
+        inputs > 0
+        and elapsed > 0
+        and tokens > 0
+        and 0 <= low <= int(row["total_low"])
+        and float(row[key]) <= cap
+    )
+
+
 def grade(db, out, repo):
     files, low = priority.universe(db)
     plans, costs, runs, timings = [], [], [], []
@@ -143,16 +174,7 @@ def grade(db, out, repo):
             done = priority.cut(batches, field, limit)
             ids = [i for row in done for i in row["inputs"]]
             plans.append((f"tail-{arm}-{label}", ids))
-            costs.append(
-                dict(
-                    arm=arm,
-                    budget=label,
-                    inputs=len(ids),
-                    ms=round(done[-1]["ms"], 3),
-                    tokens=done[-1]["tokens"],
-                    **coverage(done, files, low),
-                )
-            )
+            costs.append({"arm": arm, "budget": label, **budget_cost(done, files, low)})
         if not full:
             continue
         orders[arm] = [i for r in batches for i in r["inputs"]]
@@ -238,21 +260,31 @@ def check(repo, folder):
         {k: v if k == "arm" else int(v) for k, v in row.items()}
         for row in read("ranks")
     ]
+    require(
+        {r["arm"] for r in ranks}
+        == {f"tail-{a}-{b}" for a in ARMS for b in cuts(repo, a)},
+        "unexpected ranking arm",
+    )
     rows = summarize(repo, ranks)
     require(
         [{k: str(v) for k, v in r.items()} for r in rows] == read("pairs"),
         "paired results differ",
     )
     pairs = {(r["arm"], r["budget"]): r for r in rows if r["baseline"] == "file"}
-    costs = {(r["arm"], r["budget"]): r for r in read("costs")}
+    cost_rows = read("costs")
+    costs = {(r["arm"], r["budget"]): r for r in cost_rows}
+    require(len(costs) == len(cost_rows), "duplicate cost")
     require(costs.keys() == pairs.keys(), "missing cost")
-    runs = {r["arm"]: r for r in read("live")}
+    live_rows = read("live")
+    runs = {r["arm"]: r for r in live_rows}
+    require(len(runs) == len(live_rows), "duplicate live run")
     require(set(runs) == set(priority.TRIO), "missing live run")
     require(
         len({(r["inputs"], r["tokens"], r["total_low"]) for r in runs.values()}) == 1,
         "different workloads",
     )
     queries = read("queries")
+    require(all(q["arm"] in runs for q in queries), "unknown query arm")
     for arm, run in runs.items():
         samples = [r for r in queries if r["arm"] == arm]
         stride = 32 if repo == "pero" else 4
@@ -282,7 +314,7 @@ def check(repo, folder):
     for (arm, label), cost in costs.items():
         key, cap = cuts(repo, arm)[label]
         require(
-            0 < float(cost[key]) <= cap
+            valid_cost(cost, key, cap)
             and cost["total_low"] == runs["file"]["total_low"],
             "invalid budget",
         )
@@ -291,7 +323,6 @@ def check(repo, folder):
 
 
 def main():
-
     if sys.argv[1:] == ["check"]:
         for repo in COMMITS:
             check(repo, HERE / repo)

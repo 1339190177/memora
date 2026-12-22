@@ -1,9 +1,50 @@
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 
-from fairness import ARMS, coverage, cuts, decision, summarize
+from fairness import (
+    ARMS,
+    HERE,
+    budget_cost,
+    check,
+    coverage,
+    cuts,
+    decision,
+    summarize,
+    valid_cost,
+)
 
 
 class FairnessTest(unittest.TestCase):
+    def test_empty_cut_has_zero_cost(self):
+        files = {1: {2}}
+        row = budget_cost([], files, {2})
+        self.assertTrue(valid_cost(row, "ms", 1000))
+        self.assertFalse(valid_cost({**row, "tokens": 1}, "ms", 1000))
+        batch = {"inputs": [1], "tokens": 15, "ms": 1001}
+        row = budget_cost([batch], files, {2})
+        self.assertFalse(valid_cost(row, "ms", 1000))
+        self.assertTrue(valid_cost(row, "tokens", 15))
+
+    def test_reject_extra_records(self):
+        for name, error in [
+            ("costs", "duplicate cost"),
+            ("live", "duplicate live run"),
+            ("queries", "unknown query arm"),
+        ]:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp) / "data"
+                shutil.copytree(HERE / "memora", folder)
+                table = folder / (name + ".tsv")
+                extra = table.read_text().splitlines()[1]
+                if name == "queries":
+                    extra = "unexpected\t" + extra.split("\t", 1)[1]
+                with table.open("a") as f:
+                    print(extra, file=f)
+                with self.assertRaisesRegex(ValueError, error):
+                    check("memora", folder)
+
     def test_alias_and_unreached_file(self):
         files = {1: {2, 3}, 2: {3, 4}}
         rows = [{"inputs": [1], "ms": 12}]
