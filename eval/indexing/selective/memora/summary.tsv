@@ -1,0 +1,4 @@
+arm	inputs	added	reused	wait_ms	fill_infer_ms	infer_ms	p95_ms	tokens	total_ms	blockers
+full	15192	0	0	0.0	0.0	28342.71	73.82	240230	29453.13	-
+cut	13751	0	0	0.0	0.0	25790.78	68.99	217608	26712.74	empty@deferred,empty@low
+online	13773	22	6	76.2	72.65	25907.42	94.91	218146	26932.79	empty@deferred,empty@low,p95

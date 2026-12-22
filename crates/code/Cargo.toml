@@ -88,3 +88,7 @@ required-features = ["local-model"]
 [[example]]
 name = "priority_trace"
 required-features = ["partial-bench"]
+
+[[example]]
+name = "selective"
+required-features = ["partial-bench"]
