@@ -133,6 +133,7 @@ async function check() {
     await page.keyboard.press('Escape');
     await page.locator('#dialog').waitFor({ state: 'hidden' });
     assert.equal(embedded, false);
+    await visible('#import');
     await page.locator('#import').click();
     await visible('#firstRun');
     await click('模型设置');
@@ -254,6 +255,7 @@ async function check() {
     await page.locator('#openFolder').click();
     await page.getByLabel('项目文件夹').fill(third);
     await click('打开');
+    await visible('#import');
     await page.locator('#import').click();
     await click('浏览资料库');
     await click('历史会话');

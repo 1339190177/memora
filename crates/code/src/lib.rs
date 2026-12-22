@@ -43,7 +43,10 @@ mod revision_cache;
 mod revision_navigation;
 mod revision_paths;
 mod revision_reuse;
+pub mod schedule;
 mod search;
+#[cfg(feature = "partial-bench")]
+pub use search::PartialBench;
 mod similarity;
 mod tree;
 mod trigram;
@@ -149,6 +152,8 @@ pub struct CodeIndex<'a> {
     project: &'a str,
     expand: bool,
     trace_ranks: bool,
+    #[cfg(feature = "partial-bench")]
+    partial: PartialBench,
     evidence_pool: bool,
     modules: bool,
     revision_paths: RevisionPathRules,
@@ -325,6 +330,8 @@ impl<'a> CodeIndex<'a> {
             maxscore: None,
             expand: true,
             trace_ranks: false,
+            #[cfg(feature = "partial-bench")]
+            partial: PartialBench::default(),
             evidence_pool: false,
             modules: false,
             revision_paths: RevisionPathRules::default(),

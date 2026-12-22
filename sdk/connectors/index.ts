@@ -137,7 +137,9 @@ export function githubPullRequest(input: PullOptions | string): GitHubPullReques
       }
       if (!response.ok || !response.body) {
         await response.body?.cancel()
-        throw new Error(`GitHub HTTP ${response.status} while reading ${route}`)
+        throw Object.assign(new Error(`GitHub HTTP ${response.status} while reading ${route}`), {
+          status: response.status,
+        })
       }
       const chunks: Uint8Array[] = []
       for await (const chunk of response.body) {
@@ -253,7 +255,11 @@ export function githubPullRequest(input: PullOptions | string): GitHubPullReques
     authorize: token || live ? async (signal: AbortSignal) => {
       const response = await fetch(root + endpoint, { headers, redirect: "error", signal })
       await response.body?.cancel()
-      return response.ok
+      if (response.status === 401 || response.status === 403 || response.status === 404) return false
+      if (!response.ok) {
+        throw Object.assign(new Error(`GitHub HTTP ${response.status}`), { status: response.status })
+      }
+      return true
     } : undefined,
     load: (signal: AbortSignal) => load(signal),
     sync: load,

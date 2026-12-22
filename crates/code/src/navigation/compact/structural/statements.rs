@@ -47,6 +47,9 @@ impl Statement {
 
 impl blocks::Layout {
     fn terminal(&self, line: usize) -> bool {
+        if line == 0 {
+            return false;
+        }
         let i = self.statements.partition_point(|s| s.start < line);
         self.statements[i..]
             .iter()
@@ -66,6 +69,7 @@ impl blocks::Layout {
                     next.insert(from);
                 }
                 if frontier.contains(&from)
+                    && to > 0
                     && to <= lines.len()
                     && (supplement::assertion(&lines[to - 1]) || self.terminal(to))
                 {
@@ -115,7 +119,7 @@ impl Plan {
                 budget -= size;
             }
             let layout = layouts.entry(e.file).or_insert_with(|| cache.get(f));
-            if layout.comments[e.start - 1] {
+            if e.start == 0 || e.start > f.lines.len() || layout.comments[e.start - 1] {
                 continue;
             }
             let mut add = |start, end, role, score| {
@@ -150,6 +154,9 @@ impl Plan {
                     break;
                 }
                 if s.owner != e.start {
+                    continue;
+                }
+                if s.start == 0 || s.start > f.lines.len() {
                     continue;
                 }
                 let line = &f.lines[s.start - 1];
@@ -205,5 +212,19 @@ mod tests {
         assert_eq!(sliced("a.go", src, 5), BTreeSet::from([3, 4]));
         let src = "function f() {\n const x = 0;\n {\n const x = 1;\n return x;\n }\n}";
         assert_eq!(sliced("a.js", src, 5), BTreeSet::from([4]));
+    }
+
+    #[test]
+    fn start_zero_cannot_underflow_or_index_before_the_first_line() {
+        let src = "def f(a):\n    return a\n";
+        let file = File {
+            path: "a.py".into(),
+            hash: "fixture".into(),
+            lines: src.lines().map(str::to_owned).collect(),
+        };
+        let layout = Layouts::default().get(&file);
+        assert!(!layout.terminal(0));
+        let _ = layout.slice(0, &file.lines);
+        assert_eq!(0usize.checked_sub(1), None);
     }
 }

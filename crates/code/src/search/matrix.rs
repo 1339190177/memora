@@ -7,7 +7,13 @@ use memora_model::{DIM, Unit};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::sync::Mutex;
 
-const MAX_ROWS: usize = (256 << 20) / (DIM * size_of::<f32>());
+mod capacity;
+use capacity::Capacity;
+
+const ROW_BYTES: usize = DIM * size_of::<f32>();
+// The established small-index search uses a shortlist. Larger snapshots
+// previously streamed every candidate. Capacity must not opt them into pruning.
+const SHORTLIST_MAX_ROWS: usize = (256 << 20) / ROW_BYTES;
 
 #[derive(Default)]
 pub struct VectorCache(Mutex<Option<Snapshot>>);
@@ -29,7 +35,8 @@ struct Snapshot {
     generations: Vec<(i64, i64)>,
     rows: Vec<(i64, Option<i64>)>,
     vectors: Vec<[f32; DIM]>,
-    oversized: bool,
+    // Remember a rejected snapshot without keeping any vector storage.
+    required: Option<usize>,
     briefs: usize,
 }
 
@@ -43,11 +50,7 @@ impl VectorCache {
         let Ok(mut slot) = self.0.try_lock() else {
             return Ok(None);
         };
-        let result = Snapshot::sync(index, &mut slot);
-        if result.is_err() {
-            *slot = None;
-        }
-        result
+        Snapshot::sync(index, &mut slot)
     }
 
     pub fn clear(&self) {
@@ -64,16 +67,7 @@ impl VectorCache {
             return None;
         };
         let mut timer = IndexTimer::start();
-        let loaded = match Snapshot::sync(index, &mut guard) {
-            Ok(Some(n)) => n,
-            Ok(None) => return None,
-            Err(_) => {
-                // An interrupted or incompatible load must never publish
-                // partial results. Fall back to SQLite for this request.
-                *guard = None;
-                return None;
-            }
-        };
+        let loaded = Snapshot::sync(index, &mut guard).ok()??;
         timer.lap("matrix.sync", loaded);
         let matrix = guard.as_ref()?;
         let dots = multiply(&matrix.vectors, q.values());
@@ -84,6 +78,16 @@ impl VectorCache {
             }
         }
         Some(matrix.briefs)
+    }
+
+    /// Large resident snapshots previously streamed every candidate.
+    /// Capacity must not opt them into the 1,536-row shortlist.
+    pub(super) fn exceeds_shortlist_rows(&self) -> bool {
+        self.0.lock().ok().is_some_and(|guard| {
+            guard
+                .as_ref()
+                .is_some_and(|matrix| matrix.rows.len() > SHORTLIST_MAX_ROWS)
+        })
     }
 
     /// Score every resident row for action/anchor evidence. Unlike the primary
@@ -105,14 +109,7 @@ impl VectorCache {
             return None;
         };
         let mut timer = IndexTimer::start();
-        match Snapshot::sync(index, &mut guard) {
-            Ok(Some(_)) => {}
-            Ok(None) => return None,
-            Err(_) => {
-                *guard = None;
-                return None;
-            }
-        }
+        Snapshot::sync(index, &mut guard).ok()??;
         let matrix = guard.as_ref()?;
         let action_dots = action.map(|query| multiply(&matrix.vectors, query.values()));
         let anchor_dots = anchor.map(|query| multiply(&matrix.vectors, query.values()));
@@ -144,6 +141,33 @@ impl VectorCache {
 
 impl Snapshot {
     fn sync(index: &CodeIndex<'_>, slot: &mut Option<Self>) -> Result<Option<usize>> {
+        let held = slot
+            .as_ref()
+            .map_or(0, |m| m.vectors.capacity() * ROW_BYTES);
+        let limit = Capacity::detect(held);
+        let result = Self::sync_bounded(index, slot, limit);
+        if result.is_err() {
+            *slot = None;
+            IndexTimer::start().record("matrix.fallback", "load_error", 0, limit.rows * ROW_BYTES);
+        }
+        result
+    }
+
+    fn reject(&mut self, need: usize, cap: Capacity) -> Result<Option<usize>> {
+        self.required = Some(need);
+        self.rows = Vec::new();
+        self.generations = Vec::new();
+        self.vectors = Vec::new();
+        self.briefs = 0;
+        IndexTimer::start().record("matrix.fallback", cap.reason, need, cap.rows * ROW_BYTES);
+        Ok(None)
+    }
+
+    fn sync_bounded(
+        index: &CodeIndex<'_>,
+        slot: &mut Option<Self>,
+        cap: Capacity,
+    ) -> Result<Option<usize>> {
         let db = index.db;
         let Some(path) = db.path().filter(|p| !p.is_empty()) else {
             return Ok(None);
@@ -177,8 +201,21 @@ impl Snapshot {
             *slot = None;
             return Ok(None);
         };
+        if let Some(m) = slot.as_mut()
+            && m.key == key
+        {
+            if let Some(need) = m.required
+                && need > cap.rows
+            {
+                return m.reject(need, cap);
+            }
+            if m.rows.len() > cap.rows {
+                return m.reject(m.rows.len(), cap);
+            }
+        }
         let reload = slot.as_ref().is_none_or(|m| {
-            m.oversized && m.key != key
+            m.required.is_some()
+                || m.vectors.capacity() > cap.rows
                 || m.key.project != key.project
                 || m.key.scope != key.scope
                 || m.key.database != key.database
@@ -201,9 +238,9 @@ impl Snapshot {
             let mut rows = stmt.query([key.scope])?;
             while let Some(row) = rows.next()? {
                 live.insert((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
-                if live.len() > MAX_ROWS {
-                    *slot = None;
-                    return Ok(None);
+                if live.len() > cap.rows {
+                    previous.key = key;
+                    return previous.reject(live.len(), cap);
                 }
             }
             for i in (0..previous.rows.len()).rev() {
@@ -226,17 +263,36 @@ impl Snapshot {
                 generations: Vec::new(),
                 rows: Vec::new(),
                 vectors: Vec::new(),
-                oversized: false,
+                required: None,
                 briefs: 0,
             });
         }
         let matrix = slot.as_mut().unwrap();
-        if matrix.oversized {
-            return Ok(None);
+        if reload {
+            // Check the narrow fill ledger before reading large BLOBs. A
+            // constrained reader should not allocate its entire budget only
+            // to discover the index is too big. The append loop also checks
+            // untracked/legacy vectors and bodies added after warmup.
+            let count = tx.query_row(
+                "SELECT count(*) FROM code_ref r JOIN code_filled d ON d.input=r.input
+                WHERE r.scope=? AND (r.symbol IS NOT NULL OR r.chunk IS NOT NULL)",
+                [matrix.key.scope],
+                |r| r.get::<_, i64>(0),
+            )? as usize;
+            if count > cap.rows {
+                return matrix.reject(count, cap);
+            }
+            matrix.vectors.try_reserve_exact(count)?;
         }
         if !reload && delta.is_none() && through <= matrix.through {
             return Ok(Some(0));
         }
+        IndexTimer::start().record(
+            "matrix.capacity",
+            cap.reason,
+            cap.rows,
+            cap.rows * ROW_BYTES,
+        );
         let before = matrix.rows.len();
         let sql = if delta.is_some() {
             "SELECT coalesce(r.symbol,c.symbol),r.chunk,v.vector,r.id,coalesce(d.seq,0)
@@ -273,18 +329,13 @@ impl Snapshot {
             if data.len() != DIM * 4 {
                 continue;
             }
-            if matrix.rows.len() == MAX_ROWS {
-                // A huge repository uses streaming until its next revision.
-                matrix.oversized = true;
-                matrix.rows = Vec::new();
-                matrix.generations = Vec::new();
-                matrix.vectors = Vec::new();
-                return Ok(None);
+            if matrix.rows.len() == cap.rows {
+                return matrix.reject(matrix.rows.len() + 1, cap);
             }
             if matrix.vectors.len() == matrix.vectors.capacity() {
                 matrix
                     .vectors
-                    .try_reserve_exact(4096.min(MAX_ROWS - matrix.rows.len()))?;
+                    .try_reserve_exact(4096.min(cap.rows - matrix.rows.len()))?;
             }
             let values = data.as_chunks::<4>().0;
             matrix
@@ -307,10 +358,36 @@ impl Snapshot {
     }
 }
 
+// The streaming path accumulates dimensions in order. Process independent
+// rows together to keep that exact order (including ties and the 0.3 cutoff)
+// without serializing the entire dot-product loop on one add dependency.
+fn ordered_dots(rows: &[[f32; DIM]], query: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(rows.len());
+    let (blocks, tail) = rows.as_chunks::<8>();
+    for block in blocks {
+        let mut dots = [0.0; 8];
+        for (column, &q) in query.iter().enumerate() {
+            for (dot, row) in dots.iter_mut().zip(block) {
+                *dot += q * row[column];
+            }
+        }
+        out.extend(dots);
+    }
+    out.extend(
+        tail.iter()
+            .map(|row| row.iter().zip(query).map(|(a, b)| a * b).sum::<f32>()),
+    );
+    out
+}
+
 fn multiply(rows: &[[f32; DIM]], query: &[f32]) -> Vec<f32> {
     assert_eq!(query.len(), DIM);
     if rows.is_empty() {
         return Vec::new();
+    }
+    #[cfg(target_os = "macos")]
+    if rows.len() > SHORTLIST_MAX_ROWS {
+        return ordered_dots(rows, query);
     }
     #[cfg(target_os = "macos")]
     {
@@ -357,14 +434,24 @@ fn multiply(rows: &[[f32; DIM]], query: &[f32]) -> Vec<f32> {
         out
     }
     #[cfg(not(target_os = "macos"))]
-    rows.iter()
-        .map(|row| row.iter().zip(query).map(|(a, b)| a * b).sum())
-        .collect()
+    ordered_dots(rows, query)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn blocks_and_remainder_preserve_streaming_rounding() {
+        let query = Unit::new((0..DIM).map(|i| (i as f32).sin()).collect()).unwrap();
+        let rows = (0..19)
+            .map(|i| std::array::from_fn(|j| ((i + 3 * j) as f32).cos() / 32.))
+            .collect::<Vec<_>>();
+        for (row, score) in rows.iter().zip(ordered_dots(&rows, query.values())) {
+            let bytes = row.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+            assert_eq!(query.similarity(&bytes), Some(score));
+        }
+    }
+
     #[test]
     fn row_major_scores_do_not_mix_neighbours() {
         let mut q = [0.; DIM];
@@ -376,6 +463,76 @@ mod tests {
         rows[2][1] = 1.;
         assert!(multiply(&[], &q).is_empty());
         assert_eq!(multiply(&rows, &q), [0.25, -0.75, 0.]);
+    }
+
+    #[test]
+    fn capacity_rejection_drops_all_rows_and_recovers_on_growth_or_revision() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let db = rusqlite::Connection::open(file.path())?;
+        db.execute_batch(
+            "CREATE TABLE code_scope(id,project,namespace);
+            INSERT INTO code_scope VALUES(1,'fixture',zeroblob(32));
+            CREATE TABLE code_revision(scope,token);
+            INSERT INTO code_revision VALUES(1,zeroblob(16));
+            CREATE TABLE code_vector(id,vector);
+            INSERT INTO code_vector VALUES(1,zeroblob(4096)),(2,zeroblob(4096));
+            CREATE TABLE code_filled(seq,input);
+            INSERT INTO code_filled VALUES(1,1);
+            CREATE TABLE code_chunk(id,symbol);
+            INSERT INTO code_chunk VALUES(3,10);
+            CREATE TABLE code_ref(id,scope,input,symbol,chunk);
+            INSERT INTO code_ref VALUES(1,1,1,10,NULL),(2,1,1,11,NULL),(3,1,2,NULL,3);",
+        )?;
+        let index = CodeIndex::new(&db, "fixture");
+        let capacity = |rows| Capacity {
+            rows,
+            reason: "test",
+        };
+        let mut slot = None;
+        // Two aliases are two resident rows, even though they share one input.
+        db.execute("UPDATE code_vector SET vector=NULL WHERE id=2", [])?;
+        assert_eq!(
+            Snapshot::sync_bounded(&index, &mut slot, capacity(1))?,
+            None
+        );
+        assert_eq!(slot.as_ref().unwrap().vectors.capacity(), 0);
+        assert_eq!(
+            Snapshot::sync_bounded(&index, &mut slot, capacity(2))?,
+            Some(2)
+        );
+        // Incremental fill without a revision change must also enforce the cap.
+        db.execute_batch(
+            "UPDATE code_vector SET vector=zeroblob(4096) WHERE id=2;
+            INSERT INTO code_filled VALUES (2,2);",
+        )?;
+        assert_eq!(
+            Snapshot::sync_bounded(&index, &mut slot, capacity(2))?,
+            None
+        );
+        let rejected = slot.as_ref().unwrap();
+        assert!(
+            rejected.rows.is_empty()
+                && rejected.generations.is_empty()
+                && rejected.vectors.is_empty()
+        );
+        assert_eq!(rejected.briefs, 0);
+        assert_eq!(
+            Snapshot::sync_bounded(&index, &mut slot, capacity(3))?,
+            Some(3)
+        );
+        assert_eq!(
+            Snapshot::sync_bounded(&index, &mut slot, capacity(1))?,
+            None
+        );
+        db.execute_batch(
+            "DELETE FROM code_ref WHERE id>1;UPDATE code_revision SET token=randomblob(16);",
+        )?;
+        assert_eq!(
+            Snapshot::sync_bounded(&index, &mut slot, capacity(1))?,
+            Some(1)
+        );
+        assert_eq!(slot.unwrap().rows, [(10, None)]);
+        Ok(())
     }
 
     #[test]

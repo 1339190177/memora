@@ -22,6 +22,7 @@ from bench import (
     device_utilization,
     elapsed,
     event,
+    index_complete,
     prepare,
     workbench,
 )
@@ -69,11 +70,11 @@ def ready(status, check=lambda s: True, timeout=30):
     while True:
         s = status()
         if (
-            s["phase"] in ("unavailable", "retry", "failed", "inactive")
+            s["phase"] in ("unavailable", "retry", "model_paused", "failed", "inactive")
             or elapsed(start) > timeout
         ):
             raise RuntimeError(s)
-        if s["phase"] == "ready" and check(s):
+        if index_complete(s) and check(s):
             return s
         sleep(0.025)
 
@@ -95,7 +96,7 @@ def measure(base, start, status, cold, probes_only=False):
         now = elapsed(start)
         phase = s["phase"]
         if (
-            phase in ("unavailable", "failed", "retry", "custom_port", "waiting_model")
+            phase in ("unavailable", "failed", "retry", "model_paused", "custom_port", "waiting_model")
             or now > 3600
         ):
             raise RuntimeError(s)
@@ -124,7 +125,7 @@ def measure(base, start, status, cold, probes_only=False):
         if cold and s["chunk_vectors"] and not detail:
             event("first_demand", seconds=now, bodies=s["chunk_vectors"])
             detail = True
-        if phase == "ready":
+        if index_complete(s):
             if (s["files"], s["symbol_vectors"], s["module_vectors"], s["chunks"]) != (
                 3336,
                 40675,
@@ -388,7 +389,7 @@ def during_open(args, folder):
         while True:
             s = api()
             if (
-                s["phase"] in ("failed", "retry", "waiting_model")
+                s["phase"] in ("failed", "retry", "model_paused", "waiting_model")
                 or elapsed(start) > 60
             ):
                 raise RuntimeError(s)

@@ -384,8 +384,15 @@ impl CodeIndex<'_> {
     // Let FTS5 score all matches with one cursor. Reopening MATCH per
     // candidate repeats phrase statistics for every row, even with LIMIT.
     pub(super) fn definition_ids(&self, lookup: Lookup, query: &str) -> Result<Vec<i64>> {
+        let limit = DEFINITION_LIMIT;
+        #[cfg(feature = "partial-bench")]
+        let limit = if self.partial.wide_lexical {
+            4 * limit
+        } else {
+            limit
+        };
         #[cfg(any(feature = "lexical-bench", feature = "maxscore"))]
-        if let Some(ids) = self.ranked_ids(lookup, false, query, DEFINITION_LIMIT)? {
+        if let Some(ids) = self.ranked_ids(lookup, false, query, limit)? {
             let mut timer = crate::IndexTimer::start();
             let sql = if self.covered()? {
                 "SELECT s.id FROM json_each(?1) j CROSS JOIN code_symbol s INDEXED BY code_max_owners ON s.id=j.value
@@ -405,7 +412,7 @@ impl CodeIndex<'_> {
             return Ok(checked);
         }
         let mut stmt = self.db.prepare_cached(self.definition_sql(lookup))?;
-        let mut rows = stmt.query(params![self.project, query, DEFINITION_LIMIT as i64])?;
+        let mut rows = stmt.query(params![self.project, query, limit as i64])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             if lookup == Lookup::Single && row.get_ref(0)? == rusqlite::types::ValueRef::Null {
@@ -422,8 +429,15 @@ impl CodeIndex<'_> {
         query: &str,
         with_body: bool,
     ) -> Result<Vec<PassageRow>> {
+        let limit = PASSAGE_LIMIT;
+        #[cfg(feature = "partial-bench")]
+        let limit = if self.partial.wide_lexical {
+            4 * limit
+        } else {
+            limit
+        };
         #[cfg(any(feature = "lexical-bench", feature = "maxscore"))]
-        if let Some(ids) = self.ranked_ids(lookup, true, query, PASSAGE_LIMIT)? {
+        if let Some(ids) = self.ranked_ids(lookup, true, query, limit)? {
             let mut timer = crate::IndexTimer::start();
             let sql = match (self.covered()?, with_body) {
                 (true, false) => "SELECT c.symbol,c.id,NULL
@@ -460,12 +474,7 @@ impl CodeIndex<'_> {
             return Ok(rows);
         }
         let mut stmt = self.db.prepare_cached(self.passage_sql(lookup))?;
-        let mut rows = stmt.query(params![
-            self.project,
-            query,
-            PASSAGE_LIMIT as i64,
-            with_body
-        ])?;
+        let mut rows = stmt.query(params![self.project, query, limit as i64, with_body])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             if lookup == Lookup::Single && row.get_ref(0)? == rusqlite::types::ValueRef::Null {

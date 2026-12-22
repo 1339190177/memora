@@ -267,9 +267,9 @@ def score(reports):
         has("memory", "Memory::transition", "mapping", action, f"Ok({state})")
     has("memory", "Memory::transition", "branch_check", "Approve", "current == self.replaces")
     has("memory", "MemoryStore::propose", "branch_check", "prev.topic == p.topic")
-    has("code", "AutoQueue::commit", "conditional_write", "wanted=1")
-    has("code", "AutoQueue::commit", "checks", "batch.0.len() == vectors.len()", diagnostic=True)
-    has("code", "AutoQueue::commit", "branch_check", "n == 1", diagnostic=True)
+    has("code", "AutoQueue::commit_if", "conditional_write", "wanted=1")
+    has("code", "AutoQueue::commit_if", "checks", "batch.0.len() == vectors.len()", "active()")
+    has("code", "AutoQueue::commit_if", "branch_check", "n == 1", diagnostic=True)
     has("code", "CodeIndex::dependencies", "branch", "verify", "edge.source", "edge.target", diagnostic=True)
     print("PASS: regression expectations evaluated after discovery")
 

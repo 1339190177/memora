@@ -12,7 +12,7 @@ from pathlib import Path
 from time import perf_counter, sleep
 
 from automatic import ready
-from bench import FILE, elapsed, event, prepare, workbench
+from bench import FILE, elapsed, event, index_complete, prepare, workbench
 from schedule import groups, ranks
 
 
@@ -126,7 +126,7 @@ def run(args, folder):
         milestones = {}
         while True:
             s = api()
-            if s["phase"] in ("failed", "unavailable", "retry") or elapsed(start) > 420:
+            if s["phase"] in ("failed", "unavailable", "retry", "model_paused") or elapsed(start) > 420:
                 raise RuntimeError(s)
             for name, value in [
                 ("structure", s["symbols"]),
@@ -134,7 +134,7 @@ def run(args, folder):
             ]:
                 if value and name not in milestones:
                     milestones[name] = elapsed(start)
-            if s["phase"] == "ready":
+            if index_complete(s):
                 assert s["symbol_vectors"] > 0
                 event(
                     "ready",
