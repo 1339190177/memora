@@ -224,7 +224,7 @@ impl CodeIndex<'_> {
         ensure!(!memora_storage::sensitive(query), "sensitive query");
         let port = Settings::read(self.db)?.embedding;
         if !self.live_backend_matches_scope()? {
-            return Ok(vec![0.; commits.len()]);
+            anyhow::bail!("embedding backend unavailable");
         }
         let namespace: Option<Vec<u8>> = self
             .db

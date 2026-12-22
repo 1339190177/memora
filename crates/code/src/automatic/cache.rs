@@ -187,6 +187,13 @@ impl CodeIndex<'_> {
     }
 
     pub(super) fn namespace(&self) -> Result<Option<[u8; 32]>> {
+        if !self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='code_scope')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
         Ok(self
             .db
             .query_row(
@@ -215,7 +222,8 @@ impl CodeIndex<'_> {
     }
 
     /// Skip automatic dense comparison when the live endpoint is a different
-    /// runtime from the bound index. Injected test encoders still run when the
+    /// runtime from the bound index. A probe failure is an error so callers can
+    /// report the encoder as offline. Injected test encoders still run when the
     /// port cannot be probed.
     pub(crate) fn live_backend_matches_scope(&self) -> Result<bool> {
         if self.namespace()?.is_none() {
@@ -225,7 +233,8 @@ impl CodeIndex<'_> {
         let port = embedding::Settings::read(self.db)?.embedding;
         match embedding::identify_backend(&embedding::client(2), port) {
             Ok(live) => Ok(embedding::same_backend(&stored, live.kind())),
-            Err(_) => Ok(self.encoder.is_some()),
+            Err(_) if self.encoder.is_some() => Ok(true),
+            Err(error) => Err(error),
         }
     }
 
@@ -283,7 +292,18 @@ impl CodeIndex<'_> {
                 [],
             )?;
         }
-        self.db.execute("DELETE FROM code_released", [])?;
+        // Keep release markers for retained inactive-backend vectors so a later
+        // switch-back can still collect inputs that disappeared meanwhile.
+        if memora_storage::column_exists(self.db, "code_vector", "namespace")? {
+            self.db.execute(
+                "DELETE FROM code_released WHERE input NOT IN (SELECT id FROM code_vector)
+                 OR input IN (SELECT input FROM code_ref WHERE input IS NOT NULL)
+                 OR input IN (SELECT id FROM code_vector WHERE vector IS NULL OR namespace=?1 OR namespace IS NULL)",
+                params![current],
+            )?;
+        } else {
+            self.db.execute("DELETE FROM code_released", [])?;
+        }
         Ok(())
     }
 

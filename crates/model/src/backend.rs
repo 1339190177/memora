@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::{
     fs::File,
     io::{BufReader, Read},
+    path::{Path, PathBuf},
 };
 
 /// Token stored for indexes produced by the managed llama.cpp GGUF path.
@@ -126,7 +127,7 @@ fn kind_of(token: &str) -> &str {
 pub fn resolve_embedding_space(client: &Client, port: u16) -> Result<EmbeddingSpace> {
     let probe = inspect(client, port)?;
     if probe.identity.is_llama_cpp() {
-        if let Some(weights) = probe.model_path.as_deref().and_then(fingerprint_file) {
+        if let Some(weights) = probe.model_path.as_deref().and_then(fingerprint_weights) {
             return Ok(EmbeddingSpace::managed_llama(weights));
         }
         return Ok(EmbeddingSpace {
@@ -168,16 +169,19 @@ fn inspect(client: &Client, port: u16) -> Result<Probe> {
         || owned
             .iter()
             .any(|owner| owner.contains("llamacpp") || owner.contains("llama.cpp"));
+    // Explicit llama.cpp markers win over path/alias/id substrings such as
+    // `/models/onnx-comparison/model.gguf`. owned_by containing onnx still counts.
     let onnx = owned.iter().any(|owner| owner.contains("onnx"))
-        || ids.iter().any(|id| id.contains("onnx"))
-        || props.as_ref().is_some_and(|props| {
-            format!(
-                "{} {} {}",
-                props.model_path, props.model_alias, props.build_info
-            )
-            .to_ascii_lowercase()
-            .contains("onnx")
-        });
+        || (!llama
+            && (ids.iter().any(|id| id.contains("onnx"))
+                || props.as_ref().is_some_and(|props| {
+                    format!(
+                        "{} {} {}",
+                        props.model_path, props.model_alias, props.build_info
+                    )
+                    .to_ascii_lowercase()
+                    .contains("onnx")
+                })));
     let model_path = props
         .as_ref()
         .map(|props| props.model_path.clone())
@@ -230,19 +234,51 @@ fn unverified_weights(token: &str) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-fn fingerprint_file(path: &str) -> Option<[u8; 32]> {
-    let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
+fn fingerprint_weights(path: &str) -> Option<[u8; 32]> {
+    let parts = gguf_parts(Path::new(path))?;
     let mut hash = blake3::Hasher::new();
-    let mut buf = [0; 64 * 1024];
-    loop {
-        let n = reader.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
+    for part in &parts {
+        if parts.len() > 1 {
+            let size = part.metadata().ok()?.len();
+            hash.update(&size.to_le_bytes());
         }
-        hash.update(&buf[..n]);
+        let file = File::open(part).ok()?;
+        let mut reader = BufReader::new(file);
+        let mut buf = [0; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+        }
     }
     Some(*hash.finalize().as_bytes())
+}
+
+fn gguf_parts(first: &Path) -> Option<Vec<PathBuf>> {
+    let split = first
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.rsplit_once("-00001-of-"));
+    let mut paths = vec![first.to_owned()];
+    if let Some((prefix, count)) = split {
+        if count.len() != 5 || !count.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let total = count.parse::<usize>().ok()?;
+        if total == 0 {
+            return None;
+        }
+        for i in 2..=total {
+            paths.push(first.with_file_name(format!("{prefix}-{i:05}-of-{count}.gguf")));
+        }
+    }
+    if paths.iter().all(|path| path.is_file()) {
+        Some(paths)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -365,6 +401,74 @@ mod tests {
         assert_eq!(space.backend.token, LEGACY_LLAMA_BACKEND);
         assert!(space.legacy_llama);
         assert_eq!(space.weights, *blake3::hash(b"gguf-bytes").as_bytes());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn llama_markers_override_onnx_substrings_in_paths() {
+        let llama = serve(|path| {
+            match path {
+            "/v1/models" => (
+                200,
+                r#"{"data":[{"id":"Qwen3-Embedding-0.6B-Q8_0","owned_by":"llamacpp"}]}"#.into(),
+            ),
+            "/props" => (
+                200,
+                r#"{"model_path":"/models/onnx-comparison/model.gguf","model_alias":"Qwen3-Embedding-0.6B-Q8_0","build_info":"b1","total_slots":1}"#
+                    .into(),
+            ),
+            _ => (404, "{}".into()),
+        }
+        });
+        let id = identify_backend(&client(2), llama).unwrap();
+        assert_eq!(id.token, LEGACY_LLAMA_BACKEND);
+        let onnx = serve(|path| match path {
+            "/v1/models" => (
+                200,
+                r#"{"data":[{"id":"Qwen3-Embedding-0.6B-Q8_0","owned_by":"onnxruntime"}]}"#.into(),
+            ),
+            _ => (404, "{}".into()),
+        });
+        assert_eq!(
+            identify_backend(&client(2), onnx).unwrap().token,
+            ONNX_BACKEND
+        );
+    }
+
+    #[test]
+    fn split_gguf_fingerprint_covers_every_shard() {
+        let dir = tempfile_path();
+        let first = dir.join("model-00001-of-00002.gguf");
+        let second = dir.join("model-00002-of-00002.gguf");
+        std::fs::write(&first, b"shard-one").unwrap();
+        std::fs::write(&second, b"shard-two").unwrap();
+        let path = first.to_str().unwrap().to_string();
+        let port = serve({
+            let path = path.clone();
+            move |req| match req {
+                "/v1/models" => (
+                    200,
+                    r#"{"data":[{"id":"Qwen3-Embedding-0.6B-Q8_0","owned_by":"llamacpp"}]}"#.into(),
+                ),
+                "/props" => (
+                    200,
+                    format!(
+                        r#"{{"model_path":"{path}","model_alias":"Qwen3-Embedding-0.6B-Q8_0","build_info":"b1","total_slots":1}}"#
+                    ),
+                ),
+                _ => (404, "{}".into()),
+            }
+        });
+        let space = resolve_embedding_space(&client(2), port).unwrap();
+        let mut expected = blake3::Hasher::new();
+        expected.update(&(b"shard-one".len() as u64).to_le_bytes());
+        expected.update(b"shard-one");
+        expected.update(&(b"shard-two".len() as u64).to_le_bytes());
+        expected.update(b"shard-two");
+        assert_eq!(space.weights, *expected.finalize().as_bytes());
+        std::fs::write(&second, b"shard-two-changed").unwrap();
+        let changed = resolve_embedding_space(&client(2), port).unwrap();
+        assert_ne!(space.weights, changed.weights);
         let _ = std::fs::remove_dir_all(dir);
     }
 

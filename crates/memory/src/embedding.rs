@@ -163,10 +163,13 @@ pub fn matches(
     now: i64,
     mixed: bool,
 ) -> Result<Matches> {
+    if sensitive(task) {
+        return Ok(Matches::default());
+    }
     let backend = current_backend(db)?;
     let mut stmt = db.prepare(&matches_sql())?;
     let args = params![project, now, MODEL, mixed, backend];
-    if sensitive(task) || !stmt.exists(args)? {
+    if !stmt.exists(args)? {
         return Ok(Matches::default());
     }
     let prompt = format!(
@@ -349,6 +352,21 @@ mod tests {
             stored(store.connection(), store.project(), false)?.scores[&id],
             -1.
         );
+        Ok(())
+    }
+
+    #[test]
+    fn sensitive_queries_skip_backend_probe() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = MemoryStore::open(":memory:", directory.path())?;
+        let matches = matches(
+            store.connection(),
+            store.project(),
+            "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            3,
+            false,
+        )?;
+        assert!(matches.scores.is_empty());
         Ok(())
     }
 }

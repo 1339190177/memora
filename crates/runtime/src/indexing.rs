@@ -435,18 +435,20 @@ fn bind_current_space(
     managed_weights: Option<[u8; 32]>,
     port: u16,
     check: impl FnMut() -> anyhow::Result<()>,
-) -> Result<usize> {
+) -> Result<(usize, String)> {
     if let Some(weights) = managed_weights {
-        return index.bind_worktree(tree, &weights, check);
+        let hits = index.bind_worktree(tree, &weights, check)?;
+        return Ok((hits, memora_model::LEGACY_LLAMA_BACKEND.into()));
     }
     let space = memora_model::resolve_embedding_space(&memora_model::client(2), port)?;
-    index.bind_worktree_backend(
+    let hits = index.bind_worktree_backend(
         tree,
         &space.weights,
         space.namespace_backend(),
         space.legacy_llama,
         check,
-    )
+    )?;
+    Ok((hits, space.backend.kind().to_owned()))
 }
 
 fn bound_backend_token(managed: bool, port: u16) -> Option<String> {
@@ -596,15 +598,15 @@ fn watch(
             }
             // An unreachable external port leaves the previous namespace in
             // place; search still refuses to mix backends.
-            match bind {
-                Ok(hits) => {
+            let mut bound_backend = match bind {
+                Ok((hits, backend)) => {
                     timer.lap("model.bind", hits);
                     job.update(|s| s.cache_hits += hits);
+                    Some(backend)
                 }
                 Err(error) if managed_weights.is_some() => return Err(error),
-                Err(_) => {}
-            }
-            let mut bound_backend = bound_backend_token(managed_weights.is_some(), settings_port);
+                Err(_) => None,
+            };
             let mut next_identity = Instant::now() + POLL;
             let recent = tree.recent(8);
             let mut seen = version()?;
@@ -659,8 +661,15 @@ fn watch(
                 {
                     continue 'model;
                 }
+                let current_port = models::Settings::read(center.connection())?.embedding;
+                if current_port != settings_port {
+                    continue 'model;
+                }
                 if Instant::now() >= next_identity {
-                    let current = bound_backend_token(managed_weights.is_some(), settings_port);
+                    if bound_backend.is_none() {
+                        continue 'model;
+                    }
+                    let current = bound_backend_token(managed_weights.is_some(), current_port);
                     if current != bound_backend {
                         continue 'model;
                     }
