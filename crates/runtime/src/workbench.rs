@@ -510,9 +510,9 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 agents.insert(m.id, names);
                 let bytes = inspection
-                    .actual
-                    .context
+                    .preview
                     .memory_content(m.id, &m.content)
+                    .or_else(|| inspection.actual.context.memory_content(m.id, &m.content))
                     .map_or_else(
                         || m.context_line().len(),
                         |content| format!("[#{}] {}\n", m.id, content).len(),

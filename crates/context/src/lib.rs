@@ -27,6 +27,7 @@ pub struct ContextRequest {
 impl ContextRequest {
     // The ranker should see the same hints that nominated a candidate.
     // Use the same sensitivity check on the full query before any inference.
+    #[cfg(feature = "local-model")]
     fn model_query(&self) -> String {
         let mut task = self.task.clone();
         for hint in self.files.iter().chain(&self.symbols) {
@@ -126,7 +127,7 @@ impl<'a> ContextEngine<'a> {
             .into_iter()
             .map(|r| r.memory)
             .collect();
-        scoring.prepare_passages(&mixed);
+        scoring.prepare_passages(&mixed, q);
         #[cfg(feature = "local-model")]
         let mixed = if !scoring.scores.is_empty() {
             let mut mixed = mixed;
@@ -147,7 +148,7 @@ impl<'a> ContextEngine<'a> {
                 q.budget,
                 q.limit,
                 &scoring.passages,
-                &scoring.query,
+                q,
             )
         };
         results.extend(mixed.into_iter().filter(|m| m.state != State::Active));
@@ -190,7 +191,7 @@ impl<'a> ContextEngine<'a> {
                 )
             })
             .unzip();
-        scoring.prepare_passages(&hits);
+        scoring.prepare_passages(&hits, q);
         #[cfg(feature = "local-model")]
         let (mode, eligible) = if scoring.active_offline {
             (RetrievalMode::EmbeddingOffline, hits)
@@ -209,13 +210,7 @@ impl<'a> ContextEngine<'a> {
         };
         #[cfg(not(feature = "local-model"))]
         let (mode, eligible) = (RetrievalMode::Lexical, hits);
-        let context = Context::bounded(
-            &eligible,
-            q.budget,
-            q.limit,
-            &scoring.passages,
-            &scoring.query,
-        );
+        let context = Context::bounded(&eligible, q.budget, q.limit, &scoring.passages, q);
         let candidates = signals
             .into_iter()
             .map(|(id, bytes, signals)| {
@@ -255,6 +250,7 @@ struct Scoring {
     passages: passages::Selections,
     dense_passages: passages::Selections,
     active: Option<HashMap<i64, f32>>,
+    #[cfg(feature = "local-model")]
     query: String,
     #[cfg(feature = "local-model")]
     active_offline: bool,
@@ -262,12 +258,12 @@ struct Scoring {
     ranker: rerank::Rerank,
 }
 impl Scoring {
-    fn prepare_passages(&mut self, hits: &[Memory]) {
+    fn prepare_passages(&mut self, hits: &[Memory], q: &ContextRequest) {
         for memory in hits {
             self.passages.entry(memory.id).or_insert_with(|| {
                 passages::rank(
                     memory,
-                    &self.query,
+                    q,
                     self.dense_passages
                         .get(&memory.id)
                         .map(Vec::as_slice)
@@ -299,10 +295,7 @@ impl Scoring {
         #[cfg(not(feature = "local-model"))]
         {
             let _ = (engine, now, lab);
-            Ok(Self {
-                query: q.model_query(),
-                ..Self::default()
-            })
+            Ok(Self::default())
         }
         #[cfg(feature = "local-model")]
         {

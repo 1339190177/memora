@@ -30,3 +30,7 @@ The LOCOMO blind questions share the same ten conversations as the original samp
 ## Results
 
 See [RESULTS.md](RESULTS.md), [paired per-question scores](scores.tsv), [summary](summary.json), [cold index timings](index-scores.tsv) and [answer-bearing turn diagnostic](marked-turn-summary.json). `marked_turns.py` reproduces the diagnostic against the original LongMemEval annotations.
+
+## Index rollback
+
+After passage indexing, the parent vector represents the first passage. Before serving semantic queries with a pre-passage release, run `memora embed` with that older binary for each affected project. Its indexer replaces the versioned long-record vectors with legacy 640-character prefix vectors. Rebuild again after upgrading to restore passage retrieval. Short records keep their original vectors.

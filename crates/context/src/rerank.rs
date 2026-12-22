@@ -126,9 +126,10 @@ impl Rerank {
         task: &str,
         hits: Vec<Memory>,
     ) -> Vec<Memory> {
+        let request = crate::ContextRequest::new(task, 0);
         let passages = hits
             .iter()
-            .map(|m| (m.id, crate::passages::rank(m, task, &[])))
+            .map(|m| (m.id, crate::passages::rank(m, &request, &[])))
             .collect();
         self.rank(db, task, hits, &passages)
     }

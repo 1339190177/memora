@@ -282,3 +282,37 @@ fn long_approved_memory_recall_uses_source_ranges_within_budget() -> Result<()> 
     assert!(center.engine().recall(&request, 4)?.selected.is_empty());
     Ok(())
 }
+
+#[test]
+fn passage_selection_preserves_exact_hints_with_a_tight_budget() -> Result<()> {
+    use memora::{Kind, Proposal};
+    let tmp = tempfile::tempdir()?;
+    let mut center = Center::open(":memory:", tmp.path())?;
+    let id = center.propose(
+        "test",
+        Proposal {
+            kind: Kind::Episodic,
+            content: format!(
+                "{}\nOnly src/mcp.rs contains start_server.\n{}",
+                "src mcp rs start server archive. ".repeat(170),
+                "archive ".repeat(140)
+            ),
+            topic: None,
+            valid_until: None,
+            replaces: None,
+        },
+        1,
+    )?;
+    center.review(id, Review::Approve, "owner", 2)?;
+    let mut request = ContextRequest::new("archive", 700);
+    request.files.push("src/mcp.rs".into());
+    request.symbols.push("start_server".into());
+    let result = center.engine().recall(&request, 3)?;
+    assert!(
+        result.text.contains("src/mcp.rs contains start_server"),
+        "{}",
+        result.text
+    );
+    assert!(result.bytes <= 700);
+    Ok(())
+}

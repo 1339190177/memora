@@ -133,6 +133,50 @@ fn approved_memory_enters_pack_and_pending_does_not() -> Result<()> {
 }
 
 #[test]
+fn handoff_validates_approved_excerpts_and_rejects_revocation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = service.propose(
+        "agent",
+        Proposal {
+            kind: Kind::Decision,
+            content: format!(
+                "{}Approved payment retry uses the original key.",
+                "Archived context. ".repeat(280)
+            ),
+            topic: None,
+            valid_until: None,
+            replaces: None,
+        },
+        1,
+    )?;
+    service.review(id, Review::Approve, "owner", 2)?;
+    let mut request = prepare_request("excerpt");
+    request.context_request.include_domain = false;
+    let pack = service.work_handoff_prepare("agent", &request, false, 3)?;
+    let read = |service: &MemoraService, section, now| {
+        service.work_handoff_context(&pack.handoff_id, Some(section), None, None, now)
+    };
+    let page = read(&service, "memory_context", 4)?.content.to_string();
+    assert!(
+        page.contains("passages") && page.contains("Approved payment retry"),
+        "{page}"
+    );
+    read(&service, "evidence", 4)?;
+    read(&service, "all", 4)?;
+    service.review(id, Review::Revoke, "owner", 5)?;
+    for section in ["memory_context", "evidence", "all"] {
+        assert!(
+            read(&service, section, 6)
+                .unwrap_err()
+                .to_string()
+                .contains("stale_memory")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn revoked_memory_cannot_be_replayed_from_handoff_sections() -> Result<()> {
     for built in [false, true] {
         let dir = tempfile::tempdir()?;

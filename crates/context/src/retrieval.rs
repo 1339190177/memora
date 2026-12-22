@@ -158,7 +158,7 @@ fn is_zero(value: &i32) -> bool {
     *value == 0
 }
 
-fn anchors(text: &str, request: &crate::ContextRequest) -> (bool, bool) {
+pub(crate) fn anchors(text: &str, request: &crate::ContextRequest) -> (bool, bool) {
     let mut file = false;
     let mut symbol = false;
     if !request.files.is_empty() {

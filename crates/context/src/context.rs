@@ -70,7 +70,7 @@ impl Context {
         budget: usize,
         limit: Option<usize>,
         passages: &Selections,
-        query: &str,
+        query: &crate::ContextRequest,
     ) -> Self {
         let mut simulation = Vec::new();
         for hit in mixed {
@@ -92,7 +92,13 @@ impl Context {
     }
 
     pub fn assemble(hits: &[Memory], budget: usize) -> Self {
-        Self::bounded(hits, budget, None, &Selections::new(), "")
+        Self::bounded(
+            hits,
+            budget,
+            None,
+            &Selections::new(),
+            &crate::ContextRequest::new("", budget),
+        )
     }
 
     pub(crate) fn bounded(
@@ -100,7 +106,7 @@ impl Context {
         budget: usize,
         limit: Option<usize>,
         passages: &Selections,
-        query: &str,
+        query: &crate::ContextRequest,
     ) -> Self {
         let mut included = Vec::new();
         let mut over_budget = Vec::new();

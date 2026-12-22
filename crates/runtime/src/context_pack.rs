@@ -258,6 +258,7 @@ impl MemoraService {
             let passages = context.passages_for(id);
             if !passages.is_empty() {
                 item["passages"] = json!(passages);
+                item["content_digest"] = json!(digest);
             }
             items.push(item);
             let first = explained.evidence.iter().find(|item| item.live);
