@@ -87,3 +87,90 @@ pub fn retryable_rejection(error: &anyhow::Error) -> bool {
         Some(ureq::Error::StatusCode(429 | 500 | 502 | 503))
     )
 }
+
+/// True when the embedding server is unreachable or the socket is dead.
+/// Read timeouts, HTTP rejections, and response decode or schema errors stay
+/// off this path so a live server is not quarantined.
+pub fn unreachable_endpoint(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        if let Some(error) = cause.downcast_ref::<ureq::Error>() {
+            return match error {
+                ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => true,
+                ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve) => true,
+                ureq::Error::Io(io) => dead_socket(io.kind()),
+                _ => false,
+            };
+        }
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| dead_socket(io.kind()))
+    })
+}
+
+fn dead_socket(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::AddrNotAvailable
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::client_with_timeout;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+        time::Duration,
+    };
+
+    #[test]
+    fn classifies_timeouts_decode_errors_and_dead_sockets() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 1024];
+            let _ = stream.read(&mut buf);
+            thread::sleep(Duration::from_millis(80));
+        });
+        let timeout = LlamaEmbed::new(client_with_timeout(Duration::from_millis(20)), port)
+            .measured(&["abc"])
+            .unwrap_err();
+        assert!(!unreachable_endpoint(&timeout), "{timeout}");
+        assert!(!retryable_rejection(&timeout), "{timeout}");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 1024];
+            let _ = stream.read(&mut buf);
+            let body = "not-json";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        let decode = LlamaEmbed::new(client_with_timeout(Duration::from_secs(1)), port)
+            .measured(&["abc"])
+            .unwrap_err();
+        assert!(!unreachable_endpoint(&decode), "{decode}");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let refused = LlamaEmbed::new(client_with_timeout(Duration::from_secs(1)), port)
+            .measured(&["abc"])
+            .unwrap_err();
+        assert!(unreachable_endpoint(&refused), "{refused}");
+    }
+}

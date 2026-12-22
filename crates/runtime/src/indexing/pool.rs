@@ -165,6 +165,33 @@ pub(crate) struct Pool {
     paused: bool,
     kinds: KindTokens,
     retry: Option<Instant>,
+    paused_until: Option<Instant>,
+}
+
+const PAUSE_AFTER: u32 = 3;
+
+fn retry_delay(failures: u32) -> Duration {
+    if failures < PAUSE_AFTER {
+        Duration::from_secs(1 << failures.min(4))
+    } else {
+        primary_pause(failures)
+    }
+}
+
+fn primary_pause(failures: u32) -> Duration {
+    let start = if cfg!(test) {
+        Duration::from_millis(40)
+    } else {
+        Duration::from_secs(10)
+    };
+    let cap = if cfg!(test) {
+        Duration::from_millis(160)
+    } else {
+        Duration::from_secs(60)
+    };
+    start
+        .saturating_mul(1u32 << failures.saturating_sub(PAUSE_AFTER).min(3))
+        .min(cap)
 }
 
 impl Drop for Pool {
@@ -207,6 +234,7 @@ impl Pool {
             paused: false,
             kinds: KindTokens::default(),
             retry: None,
+            paused_until: None,
         })
     }
 
@@ -234,7 +262,9 @@ impl Pool {
     }
 
     pub fn paused(&self) -> bool {
-        self.failures >= 3 || self.router.primary.blocked()
+        self.paused_until
+            .is_some_and(|until| Instant::now() < until)
+            || self.router.primary.blocked()
     }
 
     pub fn retrying(&self) -> bool {
@@ -294,6 +324,7 @@ impl Pool {
 
     pub fn dispatch(&mut self, queue: &mut AutoQueue<'_>, job: &Request) -> Result<()> {
         if !schedule::admit_batch(self.paused)
+            || self.paused()
             || !job.active()
             || FOREGROUND.load(Ordering::Acquire) > 0
         {
@@ -329,7 +360,8 @@ impl Pool {
             };
             self.primary.send(primary, batch, permit, plan)?;
         }
-        if self.cpu.active.is_none()
+        if self.failures < PAUSE_AFTER
+            && self.cpu.active.is_none()
             && queue.backlog() > 320
             && let Some(port) = self.helper_port(primary.pid)
             && let Some((child, _)) = self.helper
@@ -403,8 +435,7 @@ impl Pool {
                 let lane = if done.helper {
                     &mut self.cpu
                 } else {
-                    self.retry = None;
-                    self.failures = 0;
+                    self.record_primary_success();
                     &mut self.primary
                 };
                 let actual = tokens.unwrap_or_else(|| done.batch.tokens());
@@ -438,19 +469,90 @@ impl Pool {
                     self.cpu_enabled = false;
                     self.stop_helper();
                 } else {
-                    self.failures += 1;
-                    self.retry =
-                        Some(Instant::now() + Duration::from_secs(1 << self.failures.min(4)));
-                    self.primary.budget.backoff();
-                    self.primary.model.infer_tokens_per_sec =
-                        (self.primary.model.infer_tokens_per_sec / 2.).max(1.);
+                    self.record_primary_failure();
                 }
             }
         }
         Ok(())
+    }
+
+    fn record_primary_success(&mut self) {
+        self.retry = None;
+        self.failures = 0;
+        self.paused_until = None;
+    }
+
+    fn record_primary_failure(&mut self) {
+        self.failures += 1;
+        let delay = retry_delay(self.failures);
+        let until = Instant::now() + delay;
+        self.retry = Some(until);
+        if self.failures >= PAUSE_AFTER {
+            self.paused_until = Some(until);
+        }
+        self.primary.budget.backoff();
+        self.primary.model.infer_tokens_per_sec =
+            (self.primary.model.infer_tokens_per_sec / 2.).max(1.);
     }
 }
 
 #[cfg(test)]
 #[path = "bench.rs"]
 mod bench;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::Models;
+    use std::sync::Arc;
+
+    fn pool() -> (Arc<Mutex<Models>>, Pool) {
+        let host = Arc::new(Mutex::new(Models::default()));
+        let pool = Pool::new(
+            &Arc::downgrade(&host),
+            None,
+            false,
+            false,
+            std::sync::Arc::new(super::super::router::Router::default()),
+            Duration::from_millis(250),
+        )
+        .unwrap();
+        (host, pool)
+    }
+
+    #[test]
+    fn consecutive_primary_failures_pause_then_probe_and_recover() {
+        let (_host, mut pool) = pool();
+        pool.record_primary_failure();
+        pool.record_primary_failure();
+        assert!(!pool.paused());
+        assert!(pool.retrying());
+
+        pool.record_primary_failure();
+        assert!(pool.paused());
+        assert!(pool.retrying());
+        thread::sleep(primary_pause(3) + Duration::from_millis(20));
+        assert!(!pool.paused());
+        assert!(!pool.retrying());
+
+        pool.record_primary_failure();
+        assert!(pool.paused());
+        thread::sleep(primary_pause(3) + Duration::from_millis(20));
+        assert!(pool.paused());
+        thread::sleep(primary_pause(4));
+        assert!(!pool.paused());
+
+        pool.record_primary_success();
+        assert!(!pool.paused());
+        assert!(!pool.retrying());
+        assert_eq!(pool.failures, 0);
+        pool.record_primary_failure();
+        pool.record_primary_failure();
+        pool.record_primary_failure();
+        assert!(pool.paused());
+        thread::sleep(primary_pause(3) + Duration::from_millis(20));
+        pool.record_primary_success();
+        assert!(!pool.paused());
+        assert_eq!(pool.failures, 0);
+    }
+}

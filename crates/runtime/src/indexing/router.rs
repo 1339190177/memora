@@ -110,8 +110,9 @@ impl Router {
         deadline: Instant,
     ) -> Result<std::sync::MutexGuard<'_, Models>> {
         // A simultaneous background identity check is a short critical section.
-        // A stalled model launch should not consume the whole search deadline.
-        let until = deadline.min(Instant::now() + Duration::from_millis(40));
+        // Fingerprinting or model startup can hold the lock longer than a few
+        // dozen milliseconds; wait a bounded interval before giving up.
+        let until = deadline.min(Instant::now() + Duration::from_millis(250));
         loop {
             match models.try_lock() {
                 Ok(guard) => return Ok(guard),
@@ -193,25 +194,35 @@ impl Router {
         let deadline = start + Duration::from_secs(5);
         let mut timer = IndexTimer::start();
         let mut lane = "primary";
-        let (endpoint, epoch, helper) = {
-            let mut host = Self::model_guard(models, deadline)?;
-            let (endpoint, epoch) = self.bind(&mut host, primary)?;
-            let mut state = self.state.lock().unwrap();
-            state.last_query = Some(start);
-            let helper = state
-                .helper
-                .filter(|&(pid, cpu, _)| {
-                    pid == endpoint.pid
-                        && cpu.launch == endpoint.launch
-                        && (self.primary.busy() || self.primary.blocked())
-                        && host.helper_matches(pid, cpu.pid, cpu.port)
-                })
-                .and_then(|(_, cpu, version)| {
-                    self.cpu
-                        .background(version, || !self.cancelled())
-                        .map(|permit| (cpu, version, permit))
-                });
-            (endpoint, epoch, helper)
+        let (endpoint, epoch, helper) = match Self::model_guard(models, deadline) {
+            Ok(mut host) => {
+                let (endpoint, epoch) = self.bind(&mut host, primary)?;
+                let mut state = self.state.lock().unwrap();
+                state.last_query = Some(start);
+                let helper = state
+                    .helper
+                    .filter(|&(pid, cpu, _)| {
+                        pid == endpoint.pid
+                            && cpu.launch == endpoint.launch
+                            && (self.primary.busy() || self.primary.blocked())
+                            && host.helper_matches(pid, cpu.pid, cpu.port)
+                    })
+                    .and_then(|(_, cpu, version)| {
+                        self.cpu
+                            .background(version, || !self.cancelled())
+                            .map(|permit| (cpu, version, permit))
+                    });
+                (endpoint, epoch, helper)
+            }
+            Err(error) => {
+                // Helper inspection needs the host lock. A contended lock must
+                // not fail a query that already has a live primary binding.
+                let (endpoint, epoch) = self.primary.current_endpoint();
+                ensure!(endpoint.port == primary, "{error}");
+                let mut state = self.state.lock().unwrap();
+                state.last_query = Some(start);
+                (endpoint, epoch, None)
+            }
         };
         if let Some((cpu, version, permit)) = helper {
             timer.record("query.route", "cpu", 1, 0);
@@ -231,10 +242,12 @@ impl Router {
         timer.record("query.route", lane, 1, 0);
         let permit = self.primary.query(epoch, deadline, &self.cancelled)?;
         timer.record("query.queue", lane, 1, 0);
-        let valid = || {
-            Self::model_guard(models, deadline).is_ok_and(|mut host| {
+        let valid = || match Self::model_guard(models, deadline) {
+            Ok(mut host) => {
                 host.embedding_identity(primary).ok() == Some((endpoint.launch, endpoint.pid))
-            })
+            }
+            // A busy host lock is not evidence that the bound instance changed.
+            Err(_) => self.primary.current(epoch) && endpoint.port == primary,
         };
         ensure!(valid(), "embedding instance changed");
         let value = self.request(permit, text, deadline)?;
@@ -250,6 +263,7 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::Models;
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -358,5 +372,63 @@ mod tests {
         assert!(router.next_project().cpu.busy());
         drop(slot);
         assert!(router.retire());
+    }
+
+    fn serve_vector(listener: TcpListener) {
+        thread::spawn(move || {
+            for stream in listener.incoming().take(4) {
+                let mut stream = stream.unwrap();
+                let mut buf = [0; 1024];
+                let _ = stream.read(&mut buf);
+                let body = serde_json::json!({
+                    "model": embedding::MODEL,
+                    "data": [{"index": 0, "embedding": vec![1.; embedding::DIM]}]
+                })
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn contended_model_lock_falls_back_to_the_bound_primary() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        serve_vector(listener);
+        let router = Router::default();
+        router.primary.bind(Endpoint {
+            port,
+            ..Default::default()
+        });
+        let models = Mutex::new(Models::default());
+        let held = models.lock().unwrap();
+        thread::scope(|scope| {
+            let query = scope.spawn(|| router.encode(&models, port, "query"));
+            // Hold past the 250 ms lock wait so routing must use the bound primary.
+            thread::sleep(Duration::from_millis(400));
+            drop(held);
+            query.join().unwrap()
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn contended_model_lock_fails_when_no_primary_is_bound() {
+        let router = Router::default();
+        let models = Mutex::new(Models::default());
+        let held = models.lock().unwrap();
+        let started = Instant::now();
+        let error = match router.encode(&models, 9, "query") {
+            Ok(_) => panic!("expected model host busy"),
+            Err(error) => error.to_string(),
+        };
+        drop(held);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(error.contains("model host busy"), "{error}");
     }
 }

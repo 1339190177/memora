@@ -64,9 +64,11 @@ impl Permit {
         );
         self.uncertain = true;
         let result = memora_model::encode_measured(client, self.port, texts);
+        // Quarantine only when the socket is dead. Parse errors, dimension
+        // mismatches and read timeouts leave a live instance available.
         self.uncertain = result
             .as_ref()
-            .is_err_and(|e| !memora_model::retryable_rejection(e));
+            .is_err_and(memora_model::unreachable_endpoint);
         ensure!(self.lane.current(self.epoch), "embedding endpoint replaced");
         result
     }
@@ -105,6 +107,10 @@ impl Scheduler {
     }
     pub fn blocked(&self) -> bool {
         self.state.lock().unwrap().blocked
+    }
+    pub fn current_endpoint(&self) -> (Endpoint, u64) {
+        let state = self.state.lock().unwrap();
+        (state.endpoint, state.epoch)
     }
     fn acquire(self: &Arc<Self>, state: &mut State) -> Permit {
         state.busy = true;
@@ -293,6 +299,10 @@ mod tests {
 #[cfg(test)]
 mod lifecycle {
     use super::*;
+    use std::{
+        io::{Read, Write},
+        thread,
+    };
 
     #[test]
     fn invalidated_instance_cannot_release_or_quarantine_its_replacement() {
@@ -312,8 +322,63 @@ mod lifecycle {
         assert!(scheduler.background(epoch, || true).is_some());
     }
 
+    fn serve_embedding(reply: impl Fn() -> String + Send + 'static) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in listener.incoming().take(4) {
+                let mut stream = stream.unwrap();
+                let mut buf = [0; 1024];
+                let _ = stream.read(&mut buf);
+                let body = reply();
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        port
+    }
+
+    fn infer_once(port: u16, timeout: Duration) -> (Arc<Scheduler>, u64, anyhow::Result<()>) {
+        let scheduler = Arc::new(Scheduler::default());
+        let epoch = scheduler.bind(Endpoint {
+            launch: 1,
+            port,
+            pid: 99,
+        });
+        let slot = scheduler.background(epoch, || true).unwrap();
+        let client = memora_model::client_with_timeout(timeout);
+        let result = slot.infer(&client, &["abc"]).map(|_| ());
+        (scheduler, epoch, result)
+    }
+
     #[test]
-    fn transport_loss_blocks_new_admissions_until_a_new_instance() {
+    fn parse_or_dimension_error_does_not_quarantine_the_endpoint() {
+        let port = serve_embedding(|| {
+            serde_json::json!({
+                "model": memora_model::MODEL,
+                "data": [{"index": 0, "embedding": [1.0, 0.0]}]
+            })
+            .to_string()
+        });
+        let (scheduler, epoch, result) = infer_once(port, Duration::from_secs(1));
+        assert!(result.is_err());
+        assert!(!scheduler.blocked());
+        assert!(scheduler.background(epoch, || true).is_some());
+
+        let port = serve_embedding(|| "not-json".into());
+        let (scheduler, epoch, result) = infer_once(port, Duration::from_secs(1));
+        assert!(result.is_err());
+        assert!(!scheduler.blocked());
+        assert!(scheduler.background(epoch, || true).is_some());
+    }
+
+    #[test]
+    fn read_timeout_does_not_permanently_isolate_a_live_endpoint() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = Endpoint {
             launch: 1,
@@ -322,9 +387,29 @@ mod lifecycle {
         };
         let scheduler = Arc::new(Scheduler::default());
         let epoch = scheduler.bind(endpoint);
-        // Keep the socket open with no reply to force a transport timeout.
+        // Keep the socket open with no reply to force a read timeout.
         let slot = scheduler.background(epoch, || true).unwrap();
         let client = memora_model::client_with_timeout(Duration::from_millis(35));
+        assert!(slot.infer(&client, &["abc"]).is_err());
+        assert!(!scheduler.blocked());
+        assert_eq!(scheduler.bind(endpoint), epoch);
+        assert!(scheduler.background(epoch, || true).is_some());
+        drop(listener);
+    }
+
+    #[test]
+    fn connection_error_blocks_new_admissions_until_a_new_instance() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = Endpoint {
+            launch: 1,
+            port: listener.local_addr().unwrap().port(),
+            pid: 99,
+        };
+        drop(listener);
+        let scheduler = Arc::new(Scheduler::default());
+        let epoch = scheduler.bind(endpoint);
+        let slot = scheduler.background(epoch, || true).unwrap();
+        let client = memora_model::client_with_timeout(Duration::from_secs(1));
         assert!(slot.infer(&client, &["abc"]).is_err());
         assert!(scheduler.blocked());
         assert_eq!(scheduler.bind(endpoint), epoch);

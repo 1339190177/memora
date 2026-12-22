@@ -1,5 +1,7 @@
 //! Private line protocol for the Node SDK. A process owns exactly one worktree,
 //! one code index and one bounded set of verified read handles.
+//! Responses echo the request `id`. Protocol 1 requires a matching SDK and
+//! native package; older engines that omit `id` are incompatible.
 #[path = "context/index.rs"]
 mod index;
 

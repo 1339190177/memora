@@ -103,6 +103,13 @@ export class Engine {
     createInterface({ input: child.stdout }).on("line", (line) => {
       try {
         const result = JSON.parse(line)
+        if (result.id == null) {
+          this.fail(new ContextError(
+            "ENGINE_VERSION",
+            "The installed native Memora package uses an older protocol without request IDs. The SDK and native package must match version; upgrade both together.",
+          ))
+          return
+        }
         const next = this.pending.get(result.id)
         if (!next) {
           this.fail(new ContextError("ENGINE_VERSION", "Unexpected Memora response ID"))

@@ -187,9 +187,17 @@ export class WorkspaceContext {
 
   async status() {
     this.#active()
-    const local = await this.#engine.request<{ head: string | null; search: LocalSearchStatus }>(
-      "status",
-    )
+    const local = await this.#engine.request<{
+      head: string | null
+      search: LocalSearchStatus
+      protocol?: number
+    }>("status")
+    if (local.protocol !== 1) {
+      throw new ContextError(
+        "ENGINE_VERSION",
+        "The SDK and native Memora package must match version. This SDK requires protocol 1 with id-correlated responses.",
+      )
+    }
     const snapshot: Snapshot = {
       local: { sourceId: this.#localId, head: local.head },
       ...await this.#snapshot([...this.#sources.keys()]),

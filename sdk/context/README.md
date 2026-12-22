@@ -23,6 +23,10 @@ console.log(task.evidence, task.coverage, task.snapshot)
 
 Omit `sources` for local-only retrieval. Use `ctx.search("symbol")` for individual hits, `ctx.assemble({ query, budgetTokens: 4096 })` for a bounded task or `ctx.read({handle})` for a verified source slice. Supply `sources: ["pr"]` on a query to select only the PR. `await ctx.close()` in a finally block is an alternative to `await using`.
 
+## Protocol compatibility
+
+The SDK and native package must match version. This SDK speaks protocol 1: every native response echoes the request `id`, and `status` reports `"protocol": 1`. An older engine that replies without `id` fails with `ENGINE_VERSION` and an upgrade message. Do not mix SDK and native packages from different versions.
+
 ## Warm the local code index (source build)
 
 Use matching SDK and native builds. This API is unreleased. Without `index`, the default remains an in-memory database. Without `prepare`, the first local query still builds the index.
