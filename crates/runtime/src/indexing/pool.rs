@@ -132,7 +132,19 @@ impl Lane {
         let mut plan = self.budget.plan(kind, interactive);
         let batch = if self.budget.scheduled() {
             plan.target_ms = Some(duration.as_millis() as u64);
-            queue.take_limited(helper, self.model.batch(duration, ceiling))?
+            let limits = self.model.batch(duration, ceiling);
+            #[cfg(test)]
+            let limits = {
+                let mut limits = limits;
+                if let Some((ms, bytes)) =
+                    self.budget.interactive_limit(kind, duration, interactive)
+                {
+                    plan.target_ms = Some(ms);
+                    limits.bytes = limits.bytes.min(bytes);
+                }
+                limits
+            };
+            queue.take_limited(helper, limits)?
         } else {
             queue.take(helper, plan.count, plan.bytes)?
         };

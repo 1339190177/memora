@@ -448,3 +448,10 @@ fn weights_are_role_checked_and_external_services_cannot_be_stopped() -> Result<
     assert!(weight(&part, Role::Chat).is_err());
     Ok(())
 }
+
+#[cfg(test)]
+impl Models {
+    pub(crate) fn start_embedding_for_bench(&mut self, db: &Connection, path: &str) -> Result<()> {
+        self.start(db, Role::Embed, Path::new(path))
+    }
+}

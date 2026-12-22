@@ -233,6 +233,8 @@ impl Router {
                     return Ok(value);
                 }
                 let (endpoint, epoch) = self.bind(&mut host, primary)?;
+                #[cfg(test)]
+                println!("HOST {}", start.elapsed().as_secs_f64() * 1000.);
                 let mut state = self.state.lock().unwrap();
                 state.last_query = Some(start);
                 let helper = state
@@ -261,6 +263,8 @@ impl Router {
                     return Ok(value);
                 }
                 ensure!(endpoint.port == primary, "{error}");
+                #[cfg(test)]
+                println!("HOST {}", start.elapsed().as_secs_f64() * 1000.);
                 let mut state = self.state.lock().unwrap();
                 state.last_query = Some(start);
                 (endpoint, epoch, None)
@@ -275,6 +279,8 @@ impl Router {
                     .try_lock()
                     .is_ok_and(|mut host| host.helper_matches(endpoint.pid, cpu.pid, cpu.port))
             {
+                #[cfg(test)]
+                println!("QUEUE cpu 0");
                 timer.record("query.encode", "cpu", 1, text.len());
                 return Ok(value);
             }
@@ -282,7 +288,11 @@ impl Router {
             lane = "fallback";
         }
         timer.record("query.route", lane, 1, 0);
+        #[cfg(test)]
+        let tq = Instant::now();
         let permit = self.primary.query(epoch, deadline, &self.cancelled)?;
+        #[cfg(test)]
+        println!("QUEUE {} {}", lane, tq.elapsed().as_secs_f64() * 1000.);
         timer.record("query.queue", lane, 1, 0);
         let valid = || match models.try_lock() {
             Ok(mut host) => {
@@ -424,8 +434,26 @@ mod tests {
         thread::spawn(move || {
             for stream in listener.incoming().take(4) {
                 let mut stream = stream.unwrap();
-                let mut buf = [0; 1024];
-                let _ = stream.read(&mut buf);
+                // A TCP read may stop at the headers. Closing with an unread
+                // request body resets the connection on macOS.
+                use std::io::{BufRead, BufReader};
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = BufReader::new(&stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if request.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((key, value)) = line.split_once(':')
+                        && key.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+                request.read_exact(&mut vec![0; length]).unwrap();
                 let body = serde_json::json!({
                     "model": embedding::MODEL,
                     "data": [{"index": 0, "embedding": vec![1.; embedding::DIM]}]

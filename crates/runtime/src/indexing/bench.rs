@@ -62,13 +62,49 @@ fn replay() -> Result<()> {
         .map(|l| l.split('\t').nth(2).unwrap())
         .collect::<Vec<_>>();
     let modes = var("MEMORA_BENCH_MODES").unwrap_or_else(|_| "legacy,time,256,768,3000".into());
+    let host = Mutex::new(Models::default());
+    let delay_ms = var("MEMORA_BENCH_OFFSET_MS").map_or(Ok(15), |s| s.parse::<u64>())?;
+    let dual = var("MEMORA_BENCH_DUAL").as_deref() == Ok("1");
+    if dual {
+        let db = rusqlite::Connection::open_with_flags(
+            &fixture,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut h = host.lock().unwrap();
+        h.start_embedding_for_bench(&db, &var("MEMORA_BENCH_MODEL")?)?;
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let (pid, _) = h
+            .managed_embedding()
+            .ok_or_else(|| anyhow::anyhow!("managed model exited"))?;
+        let (_, aux) = h.helper(pid)?;
+        for p in [port, aux] {
+            for _ in 0..100 {
+                if embedding::encode(&embedding::client(5), p, &["hello"]).is_ok() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            embedding::encode(&embedding::client(5), p, &["hello"])?;
+        }
+    }
     for mode in modes.split(',') {
         let policy = match mode {
             "legacy" => Policy::Legacy,
+            "scheduled" => Policy::Scheduled,
+            "interactive" => Policy::Interactive,
             "time" => Policy::Time,
             b => Policy::Fixed(b.parse()?),
         };
         let mixed = var("MEMORA_BENCH_MIXED").as_deref() == Ok("1");
+        ensure!(
+            mixed || !matches!(policy, Policy::Scheduled | Policy::Interactive),
+            "scheduled and interactive require MEMORA_BENCH_MIXED=1"
+        );
         let dir = tempfile::tempdir()?;
         let copy = dir.path().join("replay.db");
         std::fs::copy(&fixture, &copy)?;
@@ -79,13 +115,24 @@ fn replay() -> Result<()> {
         )?;
         let index = CodeIndex::new(&db, &root);
         let router = Router::default();
-        let host = Mutex::new(Models::default());
+
         let (endpoint, epoch) = router.bind(&mut host.lock().unwrap(), port)?;
+        if dual {
+            let (pid, port) = host.lock().unwrap().helper(endpoint.pid)?;
+            router.set_helper(
+                endpoint.pid,
+                Endpoint {
+                    pid,
+                    port,
+                    launch: endpoint.launch,
+                },
+            );
+        }
         let (tx, rx) = mpsc::channel();
         let mut lane = Lane::start(false, true, tx)?;
         let mut queue = index.automatic_queue(&[], &[])?;
         // Fixed source windows, identical across policies. In the mixed
-        // replay the reader starts 15 ms into the first batch of each window.
+        // replay the reader starts at the selected offset into each window.
         let (blocks, width, spacing) = if mixed {
             (20, 16, [200, 3600])
         } else {
@@ -111,12 +158,25 @@ fn replay() -> Result<()> {
                 let mut remaining = width;
                 while remaining > 0 {
                     let start = Instant::now();
-                    let plan = lane
-                        .budget
-                        .plan(queue.next_kind().unwrap(), router.interactive());
-                    let batch = queue
-                        .take(false, remaining.min(plan.count), plan.bytes)?
-                        .unwrap();
+                    let interactive = router.interactive();
+                    let (batch, plan) = if lane.budget.scheduled() {
+                        lane.take(
+                            &mut queue,
+                            false,
+                            interactive,
+                            schedule::DEFAULT_BATCH_BUDGET,
+                            remaining.min(32),
+                        )?
+                        .unwrap()
+                    } else {
+                        let plan = lane.budget.plan(queue.next_kind().unwrap(), interactive);
+                        (
+                            queue
+                                .take(false, remaining.min(plan.count), plan.bytes)?
+                                .unwrap(),
+                            plan,
+                        )
+                    };
                     assert_eq!(batch.priority(), priority);
                     let kind = batch.kind();
                     let n = batch.texts().len();
@@ -137,12 +197,17 @@ fn replay() -> Result<()> {
                         let (read, root, router, host) = (&mut read, &root, &router, &host);
                         let query = question.map(|(id, q)| {
                             scope.spawn(move || {
-                                thread::sleep(Duration::from_millis(15));
+                                thread::sleep(Duration::from_millis(delay_ms));
                                 measure_search(read, root, router, host, q).map(|row| (id, row))
                             })
                         });
                         let done = rx.recv_timeout(Duration::from_secs(20))?;
                         let (vectors, tokens) = done.result?;
+                        lane.model.observe(
+                            n,
+                            tokens.unwrap_or_else(|| done.batch.tokens()),
+                            done.elapsed,
+                        );
                         lane.budget.observe(kind, bytes, tokens, done.elapsed);
                         queue.commit(done.batch, vectors)?;
                         Ok((
@@ -174,7 +239,7 @@ fn replay() -> Result<()> {
             );
         }
         // A separate read snapshot avoids changing semantic coverage across
-        // policies. Inject the same queries 15ms into identical input windows.
+        // policies. Inject the same queries into identical input windows.
         if mixed {
             continue;
         }
@@ -195,7 +260,7 @@ fn replay() -> Result<()> {
             let predicted = lane.budget.predict("brief", bytes);
             let permit = router.primary.background(epoch, || true).unwrap();
             lane.send(endpoint, batch, permit, plan)?;
-            thread::sleep(Duration::from_millis(15));
+            thread::sleep(Duration::from_millis(delay_ms));
             let mut row = measure_search(&read, &root, &router, &host, q)?;
             let done = rx.recv_timeout(Duration::from_secs(20))?;
             let (_, tokens) = done.result?;
