@@ -15,9 +15,12 @@ impl Intent {
 
 // One weighted random-walk step. Include the self-loop before
 // truncating previews, so fan-out cannot multiply the seed score.
-fn transition_scale(seed: f32, weights: impl Iterator<Item = f32>) -> f32 {
+fn transition_scale(seed: f32, anchored: bool, weights: impl Iterator<Item = f32>) -> f32 {
     let seed = seed.max(0.);
-    seed / (1. + seed + weights.sum::<f32>())
+    // Named anchors already retain their direct lexical score. A unit
+    // self-loop avoids counting that score again against their dependencies.
+    let retained = if anchored { 1. } else { 1. + seed };
+    seed / (retained + weights.sum::<f32>())
 }
 
 pub(super) struct Neighbor {
@@ -143,6 +146,7 @@ impl CodeIndex<'_> {
         LEFT JOIN code_file b ON b.id=a.forwarded LEFT JOIN code_file d ON d.id=a.declared
         WHERE f.project=(SELECT ?2) AND s.id!=?1 ORDER BY a.confidence DESC,a.line,a.resolution,a.col")?;
         let mut rows = stmt.query(params![id, self.project])?;
+        let anchored = scores.get(&id).is_some_and(|c| c.identifier.is_some());
         let mut links: Vec<Neighbor> = Vec::new();
         let mut positions = HashMap::<(i64, bool), usize>::new();
         let root = Path::new(self.project);
@@ -177,7 +181,14 @@ impl CodeIndex<'_> {
             let test = r.get::<_, bool>(11)? || super::source::test_path(&loc.path);
             let direct = scores.get(&next).map_or(0., |c| c.score.max(0.));
             let support = intent.supports(incoming, test, typed_receiver(&loc));
-            let relevance = confidence * (direct + f32::from(support));
+            // When a question names a symbol, callers often have a strong
+            // lexical match solely because they spell its name. Keep their
+            // direct rank, but route the seed only along requested edges.
+            let relevance = if anchored && !support {
+                0.
+            } else {
+                confidence * (direct + f32::from(support))
+            };
             links.push(Neighbor {
                 id: next,
                 file: r.get(16)?,
@@ -278,7 +289,9 @@ impl CodeIndex<'_> {
                     });
                 }
                 timer.lap("expand.neighbors", links.len());
-                let scale = transition_scale(score, links.iter().map(|link| link.relevance));
+                let anchored = scores[&id].identifier.is_some() && intent != Intent::GENERAL;
+                let scale =
+                    transition_scale(score, anchored, links.iter().map(|link| link.relevance));
                 // The result loop needs these same first eight verified sites
                 // per direction. The ordering uses only frozen seed scores.
                 let mut preview = Vec::new();
@@ -290,15 +303,23 @@ impl CodeIndex<'_> {
                     }
                     used[side] += 1;
                     let bonus = scale * link.relevance;
-                    // A preview alone must not insert an unrelated symbol
-                    // into the query results when the walk gives it no mass.
-                    if bonus <= 0. {
+                    // A resolved dependency of an explicitly named symbol
+                    // remains inspectable during caller and impact searches.
+                    // It gets no directional vote and ranks after scored hits.
+                    let context = intent.incoming()
+                        && !link.incoming
+                        && !link.test
+                        && anchored
+                        && link.loc.resolution.as_deref().is_some_and(first::resolved);
+                    if bonus <= 0. && !context {
                         preview.push(link);
                         continue;
                     }
-                    let c = scores.entry(link.id).or_default();
+                    let entry = scores.entry(link.id);
+                    let new = matches!(entry, std::collections::hash_map::Entry::Vacant(_));
+                    let c = entry.or_default();
                     c.file = Some(link.file);
-                    if !c.exact && c.link_score < bonus {
+                    if !c.exact && (c.link_score < bonus || new) {
                         c.link_score = bonus;
                         c.imported_from = None;
                         c.via = Some(Expansion {
@@ -385,17 +406,19 @@ mod tests {
         for seed in [0., 0.01, 1., 20.] {
             for degree in [0, 1, 8, 100] {
                 let weights = (0..degree).map(|i| 1. / (i + 1) as f32);
-                let scale = transition_scale(seed, weights.clone());
-                let transfer = weights.map(|w| w * scale).sum::<f32>();
-                let retained = (1. + seed) * scale;
-                assert!(transfer <= seed);
-                assert!((retained + transfer - seed).abs() <= 1e-5);
+                for anchored in [false, true] {
+                    let scale = transition_scale(seed, anchored, weights.clone());
+                    let transfer = weights.clone().map(|w| w * scale).sum::<f32>();
+                    let retained = if anchored { scale } else { (1. + seed) * scale };
+                    assert!(transfer <= seed);
+                    assert!((retained + transfer - seed).abs() <= 1e-5);
+                }
             }
         }
-        let single = transition_scale(1., [1.].into_iter());
-        let multiple = transition_scale(1., [1., 1.].into_iter());
+        let single = transition_scale(1., false, [1.].into_iter());
+        let multiple = transition_scale(1., false, [1., 1.].into_iter());
         assert!(single > multiple);
-        assert_eq!(single, transition_scale(1., [0., 1.].into_iter()));
+        assert_eq!(single, transition_scale(1., false, [0., 1.].into_iter()));
     }
 
     #[test]
