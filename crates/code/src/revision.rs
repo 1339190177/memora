@@ -511,6 +511,30 @@ impl RevisionGraph {
         Ok(Some(graph))
     }
 
+    pub(crate) fn symbols_selected(
+        repo: &GitRepo,
+        rev: &str,
+        db: &Connection,
+        paths: &[String],
+        depth: RevisionDepth,
+    ) -> Result<Vec<RevSymbol>> {
+        let blobs = repo.tree_blobs(rev, paths)?;
+        let repository = git::repository_key(repo.root()).ok();
+        let parse = |db| parse_many(&blobs, db, repository.as_ref(), depth.extract_mode());
+        let units = parse(Some(db)).or_else(|_| parse(None))?;
+        let mut symbols = Vec::new();
+        for (path, unit) in units {
+            let ids = assign_ids(&path, &unit.symbols);
+            symbols.extend(
+                unit.symbols
+                    .iter()
+                    .zip(ids)
+                    .map(|(symbol, id)| revision_symbol(&path, symbol, id)),
+            );
+        }
+        Ok(symbols)
+    }
+
     pub(crate) fn working_light(
         tree: &crate::tree::TrackedTree,
         mode: ExtractMode,
@@ -750,19 +774,7 @@ impl RevisionGraph {
     fn record_source_symbols(&mut self, path: &str, symbols: &[parse::Symbol]) {
         let ids = assign_ids(path, symbols);
         for (symbol, id) in symbols.iter().zip(ids) {
-            self.symbols.push(RevSymbol {
-                id,
-                path: path.to_owned(),
-                name: symbol.name.clone(),
-                qualified: symbol.qualified.clone(),
-                kind: symbol.kind.clone(),
-                start: symbol.start,
-                end: symbol.end,
-                signature: symbol.signature.clone(),
-                body_hash: symbol.body_hash.clone(),
-                is_test: symbol.is_test,
-                language: identity::language(path).into(),
-            });
+            self.symbols.push(revision_symbol(path, symbol, id));
         }
     }
 
@@ -2865,6 +2877,22 @@ impl<'a> IndexedParseBatch<'a> {
         self.keys.clear();
         self.bytes = 0;
         hits
+    }
+}
+
+fn revision_symbol(path: &str, symbol: &crate::parse::Symbol, id: String) -> RevSymbol {
+    RevSymbol {
+        id,
+        path: path.to_owned(),
+        name: symbol.name.clone(),
+        qualified: symbol.qualified.clone(),
+        kind: symbol.kind.clone(),
+        start: symbol.start,
+        end: symbol.end,
+        signature: symbol.signature.clone(),
+        body_hash: symbol.body_hash.clone(),
+        is_test: symbol.is_test,
+        language: identity::language(path).into(),
     }
 }
 

@@ -306,6 +306,7 @@ fn migrate(db: &Connection) -> Result<()> {
             trait_name TEXT NOT NULL, type_name TEXT NOT NULL, line INTEGER NOT NULL,
             PRIMARY KEY(file,trait_name,type_name,line));
          CREATE INDEX IF NOT EXISTS code_impl_by_trait ON code_impl(trait_name);
+         CREATE INDEX IF NOT EXISTS code_by_stable_id ON code_symbol(stable_id);
          CREATE INDEX IF NOT EXISTS code_forwarded_file ON code_call(forwarded) WHERE forwarded IS NOT NULL;
          CREATE INDEX IF NOT EXISTS code_declared_file ON code_call(declared) WHERE declared IS NOT NULL;"
     )?;

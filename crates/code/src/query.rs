@@ -1,6 +1,6 @@
 //! Working-tree definition, explanation, neighbor and snapshot queries.
 use crate::{
-    CodeIndex,
+    CodeIndex, RevRelation,
     git::GitRepo,
     identity::{self, STABLE_ID_VERSION},
     profile::IndexProfile,
@@ -679,16 +679,13 @@ impl CodeIndex<'_> {
             };
             let resolution: Option<String> = row.get(9)?;
             let confidence: Option<f64> = row.get(10)?;
-            emit(serde_json::json!({
-                "record_type": "relation",
-                "from_id": from_id,
-                "to_id": to_id,
-                "type": "CALLS",
-                "line": row.get::<_, i64>(8)?,
-                "resolution": resolution,
-                "confidence": confidence,
-                "provenance": provenance::from_resolution(resolution.as_deref(), confidence),
-            }))?;
+            emit(working_call_record(
+                &from_id,
+                &to_id,
+                row.get(8)?,
+                resolution.as_deref(),
+                confidence,
+            ))?;
         }
         let mut import_edges = self.db.prepare(
             "SELECT f.path,i.module,t.path,i.line FROM code_import i
@@ -1050,12 +1047,15 @@ impl CodeIndex<'_> {
         profile: IndexProfile,
     ) -> Result<String> {
         if profile != IndexProfile::Full || self.revision_paths.has_explicit_rules() {
-            return filter_snapshot_records(&self.snapshot_ndjson_profile(profile)?, |record| {
-                record.get("record_type").and_then(|value| value.as_str()) == Some("symbol")
-                    && file.is_none_or(|path| {
-                        record.get("path").and_then(|value| value.as_str()) == Some(path)
-                    })
-            });
+            return Ok(filter_snapshot_records(
+                self.worktree_snapshot_records(profile)?,
+                |record| {
+                    record.get("record_type").and_then(|value| value.as_str()) == Some("symbol")
+                        && file.is_none_or(|path| {
+                            record.get("path").and_then(|value| value.as_str()) == Some(path)
+                        })
+                },
+            ));
         }
         self.symbols_ndjson_full(file)
     }
@@ -1063,21 +1063,25 @@ impl CodeIndex<'_> {
     fn symbols_ndjson_full(&self, file: Option<&str>) -> Result<String> {
         self.refresh()?;
         let mut lines = Vec::new();
-        let mut symbols = self.db.prepare(
-            "SELECT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.snippet,s.is_test,
+        let mut sql = String::from(
+            "SELECT f.path,s.name,s.qualified,s.kind,s.first_line,s.last_line,s.is_test,
                     COALESCE(s.signature,''), COALESCE(s.stable_id,'')
              FROM code_symbol s JOIN code_file f ON f.id=s.file
-             WHERE f.project=? ORDER BY f.path,s.first_line,s.qualified",
-        )?;
-        let mut rows = symbols.query([self.project])?;
+             WHERE f.project=?1",
+        );
+        let mut values = vec![self.project];
+        if let Some(file) = file {
+            sql.push_str(" AND f.path=?2");
+            values.push(file);
+        }
+        sql.push_str(" ORDER BY f.path,s.first_line,s.qualified");
+        let mut symbols = self.db.prepare(&sql)?;
+        let mut rows = symbols.query(rusqlite::params_from_iter(values))?;
         while let Some(row) = rows.next()? {
             let path: String = row.get(0)?;
-            if file.is_some_and(|want| want != path) {
-                continue;
-            }
             let kind: String = row.get(3)?;
             let qualified: String = row.get(2)?;
-            let stored: String = row.get(9)?;
+            let stored: String = row.get(8)?;
             let id = if stored.is_empty() {
                 identity::stable_id(&path, &kind, &qualified)
             } else {
@@ -1093,8 +1097,8 @@ impl CodeIndex<'_> {
                     "path": path,
                     "start": row.get::<_, i64>(4)?,
                     "end": row.get::<_, i64>(5)?,
-                    "signature": row.get::<_, String>(8)?,
-                    "is_test": row.get::<_, i64>(7)? != 0,
+                    "signature": row.get::<_, String>(7)?,
+                    "is_test": row.get::<_, i64>(6)? != 0,
                     "language": identity::language(&path),
                 })
                 .to_string(),
@@ -1116,15 +1120,21 @@ impl CodeIndex<'_> {
         file: Option<&str>,
         profile: IndexProfile,
     ) -> Result<String> {
-        filter_snapshot_records(
-            &self.snapshot_revision_ndjson_profile(revision, profile)?,
-            |record| {
-                record.get("record_type").and_then(|value| value.as_str()) == Some("symbol")
-                    && file.is_none_or(|path| {
-                        record.get("path").and_then(|value| value.as_str()) == Some(path)
-                    })
-            },
-        )
+        let depth = RevisionDepth::for_profile(profile);
+        let symbols = if let Some(file) = file {
+            let repo = GitRepo::open(self.project)?;
+            let commit = repo.resolve(revision)?;
+            let mut paths = self.revision_paths.select(&repo, &commit)?.source;
+            paths.retain(|path| path == file);
+            RevisionGraph::symbols_selected(&repo, &commit, self.db, &paths, depth)?
+        } else {
+            self.load_revision_at_depth(revision, depth)?.symbols
+        };
+        Ok(snapshot_ndjson(
+            symbols
+                .iter()
+                .map(|symbol| revision_symbol_record(symbol, true)),
+        ))
     }
 
     pub fn edges_ndjson(
@@ -1143,31 +1153,68 @@ impl CodeIndex<'_> {
         relation: Option<&str>,
         profile: IndexProfile,
     ) -> Result<String> {
-        let snapshot = self.snapshot_ndjson_profile(profile)?;
-        let mut lines = Vec::new();
-        for line in snapshot.lines() {
-            let record: serde_json::Value = serde_json::from_str(line)?;
-            if record.get("record_type").and_then(|v| v.as_str()) != Some("relation") {
-                continue;
-            }
-            if relation
-                .is_some_and(|want| record.get("type").and_then(|v| v.as_str()) != Some(want))
-            {
-                continue;
-            }
-            if from.is_some_and(|want| record.get("from_id").and_then(|v| v.as_str()) != Some(want))
-            {
-                continue;
-            }
-            if to.is_some_and(|want| record.get("to_id").and_then(|v| v.as_str()) != Some(want)) {
-                continue;
-            }
-            lines.push(record.to_string());
+        if profile == IndexProfile::Full
+            && !self.revision_paths.has_explicit_rules()
+            && relation == Some("CALLS")
+            && (from.is_some() || to.is_some())
+        {
+            return self.working_call_edges(from, to);
         }
-        if lines.is_empty() {
-            return Ok(String::new());
+        Ok(filter_snapshot_records(
+            self.worktree_snapshot_records(profile)?,
+            |record| match_edge_record(record, from, to, relation),
+        ))
+    }
+
+    fn working_call_edges(&self, from: Option<&str>, to: Option<&str>) -> Result<String> {
+        self.refresh()?;
+        let (endpoint, column) = match (from, to) {
+            (Some(id), _) => (id, "caller"),
+            (None, Some(id)) => (id, "target"),
+            (None, None) => unreachable!("filtered call export requires an endpoint"),
+        };
+        // The stable ID index also finds empty IDs in migrated indexes. Rebuild
+        // those IDs with the same formula as the snapshot.
+        let sql = format!(
+            "WITH focus(id) AS (
+                SELECT s.id FROM code_symbol s INDEXED BY code_by_stable_id
+                JOIN code_file f ON f.id=s.file
+                WHERE s.stable_id=?2 AND f.project=?1
+                UNION
+                SELECT s.id FROM code_symbol s INDEXED BY code_by_stable_id
+                JOIN code_file f ON f.id=s.file
+                WHERE s.stable_id='' AND f.project=?1
+                  AND ?3 || ':' || f.path || ':' || s.kind || ':' || s.qualified = ?2
+             )
+             SELECT COALESCE(NULLIF(s.stable_id,''),?3 || ':' || f.path || ':' || s.kind || ':' || s.qualified),
+                    COALESCE(NULLIF(t.stable_id,''),?3 || ':' || tf.path || ':' || t.kind || ':' || t.qualified),
+                    c.line,c.resolution,c.confidence
+             FROM focus CROSS JOIN code_call c ON c.{column}=focus.id
+             JOIN code_symbol s ON s.id=c.caller
+             JOIN code_file f ON f.id=s.file AND f.project=?1
+             JOIN code_symbol t ON t.id=c.target
+             JOIN code_file tf ON tf.id=t.file
+             ORDER BY f.path,c.line,s.id,c.name,c.receiver,c.col",
+        );
+        let mut statement = self.db.prepare(&sql)?;
+        let mut rows = statement.query(params![self.project, endpoint, STABLE_ID_VERSION])?;
+        let mut output = String::new();
+        while let Some(row) = rows.next()? {
+            let source = row.get_ref(0)?.as_str()?;
+            let target = row.get_ref(1)?.as_str()?;
+            if from.is_some_and(|id| id != source) || to.is_some_and(|id| id != target) {
+                continue;
+            }
+            let record = working_call_record(
+                source,
+                target,
+                row.get(2)?,
+                row.get_ref(3)?.as_str_or_null()?,
+                row.get(4)?,
+            );
+            append_ndjson_line(&mut output, &record);
         }
-        Ok(lines.join("\n") + "\n")
+        Ok(output)
     }
 
     pub fn edges_revision_ndjson(
@@ -1188,21 +1235,46 @@ impl CodeIndex<'_> {
         relation: Option<&str>,
         profile: IndexProfile,
     ) -> Result<String> {
-        filter_snapshot_records(
-            &self.snapshot_revision_ndjson_profile(revision, profile)?,
-            |record| {
-                record.get("record_type").and_then(|value| value.as_str()) == Some("relation")
-                    && relation.is_none_or(|want| {
-                        record.get("type").and_then(|value| value.as_str()) == Some(want)
-                    })
-                    && from.is_none_or(|want| {
-                        record.get("from_id").and_then(|value| value.as_str()) == Some(want)
-                    })
-                    && to.is_none_or(|want| {
-                        record.get("to_id").and_then(|value| value.as_str()) == Some(want)
-                    })
-            },
-        )
+        if profile == IndexProfile::Full
+            && let Some(kind) = relation
+            && kind != "FILE_CHANGES_WITH"
+            && crate::relations::RELATION_TYPES.contains(&kind)
+            && let Some(endpoint) = from.or(to)
+        {
+            let repo = GitRepo::open(self.project)?;
+            return revision_cache::navigate(
+                self.db,
+                &repo,
+                revision,
+                &self.revision_paths,
+                |_, index| {
+                    let mut result = String::new();
+                    for edge in index.edges(endpoint, from.is_some(), kind)? {
+                        if from.is_some_and(|want| want != edge.from_id)
+                            || to.is_some_and(|want| want != edge.to_id)
+                        {
+                            continue;
+                        }
+                        let (source, target) = match (kind, edge.resolution.as_str()) {
+                            ("DATA_FLOWS", "argument_flow") => (index.symbol(&edge.from_id)?, None),
+                            ("DATA_FLOWS", "return_flow") => (None, index.symbol(&edge.to_id)?),
+                            _ => (None, None),
+                        };
+                        let record = revision_relation_record(
+                            &edge,
+                            source.as_ref().map(|symbol| symbol.path.as_str()),
+                            target.as_ref().map(|symbol| symbol.path.as_str()),
+                        );
+                        append_ndjson_line(&mut result, &record);
+                    }
+                    Ok(result)
+                },
+            );
+        }
+        Ok(filter_snapshot_records(
+            self.snapshot_records(Some(revision), profile)?,
+            |record| match_edge_record(record, from, to, relation),
+        ))
     }
 
     pub fn health(&self) -> Result<HealthReport> {
@@ -1976,23 +2048,7 @@ fn visit_graph_records(
         }))?;
     }
     for symbol in &graph.symbols {
-        let mut record = serde_json::json!({
-            "record_type": "symbol",
-            "id": symbol.id,
-            "kind": symbol.kind,
-            "name": symbol.name,
-            "qualified": symbol.qualified,
-            "path": symbol.path,
-            "start": symbol.start,
-            "end": symbol.end,
-            "signature": symbol.signature,
-            "is_test": symbol.is_test,
-            "language": symbol.language,
-        });
-        if body_hash {
-            record["body_hash"] = serde_json::json!(symbol.body_hash);
-        }
-        emit(record)?;
+        emit(revision_symbol_record(symbol, body_hash))?;
     }
     let symbol_paths: std::collections::HashMap<_, _> = graph
         .symbols
@@ -2003,18 +2059,8 @@ fn visit_graph_records(
         if !include(&relation.kind) {
             continue;
         }
-        let mut record = serde_json::json!({
-            "record_type": "relation",
-            "from_id": relation.from_id,
-            "to_id": relation.to_id,
-            "type": relation.kind,
-            "line": relation.line,
-            "resolution": relation.resolution,
-            "confidence": relation.confidence,
-            "provenance": relation.provenance,
-        });
-        attach_flow_evidence(
-            &mut record,
+        let mut record = revision_relation_record(
+            relation,
             symbol_paths.get(relation.from_id.as_str()).copied(),
             symbol_paths.get(relation.to_id.as_str()).copied(),
         );
@@ -2024,6 +2070,64 @@ fn visit_graph_records(
         emit(record)?;
     }
     Ok(())
+}
+
+fn revision_symbol_record(symbol: &RevSymbol, body_hash: bool) -> serde_json::Value {
+    let mut record = serde_json::json!({
+        "record_type": "symbol",
+        "id": symbol.id,
+        "kind": symbol.kind,
+        "name": symbol.name,
+        "qualified": symbol.qualified,
+        "path": symbol.path,
+        "start": symbol.start,
+        "end": symbol.end,
+        "signature": symbol.signature,
+        "is_test": symbol.is_test,
+        "language": symbol.language,
+    });
+    if body_hash {
+        record["body_hash"] = serde_json::json!(symbol.body_hash);
+    }
+    record
+}
+
+fn revision_relation_record(
+    relation: &RevRelation,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> serde_json::Value {
+    let mut record = serde_json::json!({
+        "record_type": "relation",
+        "from_id": relation.from_id,
+        "to_id": relation.to_id,
+        "type": relation.kind,
+        "line": relation.line,
+        "resolution": relation.resolution,
+        "confidence": relation.confidence,
+        "provenance": relation.provenance,
+    });
+    attach_flow_evidence(&mut record, from, to);
+    record
+}
+
+fn working_call_record(
+    from: &str,
+    to: &str,
+    line: i64,
+    resolution: Option<&str>,
+    confidence: Option<f64>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "record_type": "relation",
+        "from_id": from,
+        "to_id": to,
+        "type": "CALLS",
+        "line": line,
+        "resolution": resolution,
+        "confidence": confidence,
+        "provenance": provenance::from_resolution(resolution, confidence),
+    })
 }
 
 fn attach_flow_evidence(record: &mut serde_json::Value, from: Option<&str>, to: Option<&str>) {
@@ -2297,14 +2401,17 @@ fn write_snapshot_record(output: &mut impl Write, record: &serde_json::Value) ->
     Ok(())
 }
 
-fn snapshot_ndjson(values: Vec<serde_json::Value>) -> String {
-    values
-        .into_iter()
-        .fold(String::new(), |mut snapshot, record| {
-            use std::fmt::Write;
-            writeln!(&mut snapshot, "{record}").expect("writing to a String");
-            snapshot
-        })
+fn append_ndjson_line(output: &mut String, record: &serde_json::Value) {
+    use std::fmt::Write;
+    writeln!(output, "{record}").expect("writing to a String");
+}
+
+fn snapshot_ndjson(values: impl IntoIterator<Item = serde_json::Value>) -> String {
+    let mut snapshot = String::new();
+    for record in values {
+        append_ndjson_line(&mut snapshot, &record);
+    }
+    snapshot
 }
 
 fn profile_limits(profile: IndexProfile) -> serde_json::Value {
@@ -2326,20 +2433,22 @@ fn profile_limits(profile: IndexProfile) -> serde_json::Value {
 }
 
 fn filter_snapshot_records(
-    snapshot: &str,
+    records: Vec<serde_json::Value>,
     mut keep: impl FnMut(&serde_json::Value) -> bool,
-) -> Result<String> {
-    let mut lines = Vec::new();
-    for line in snapshot.lines() {
-        let record: serde_json::Value = serde_json::from_str(line)?;
-        if keep(&record) {
-            lines.push(record.to_string());
-        }
-    }
-    if lines.is_empty() {
-        return Ok(String::new());
-    }
-    Ok(lines.join("\n") + "\n")
+) -> String {
+    snapshot_ndjson(records.into_iter().filter(|record| keep(record)))
+}
+
+fn match_edge_record(
+    record: &serde_json::Value,
+    from: Option<&str>,
+    to: Option<&str>,
+    relation: Option<&str>,
+) -> bool {
+    record["record_type"] == "relation"
+        && relation.is_none_or(|want| record["type"].as_str() == Some(want))
+        && from.is_none_or(|want| record["from_id"].as_str() == Some(want))
+        && to.is_none_or(|want| record["to_id"].as_str() == Some(want))
 }
 
 fn neighbor_sql(relation: &str, direction: &str) -> &'static str {

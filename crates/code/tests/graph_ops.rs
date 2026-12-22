@@ -52,6 +52,97 @@ fn git_reader_commit_diff_blob_and_history() -> Result<()> {
 }
 
 #[test]
+fn filtered_exports_preserve_snapshot_records_and_order() -> Result<()> {
+    use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
+    let (tmp, db) = project(&[
+        (
+            "src.py",
+            "def beta(): return 1\ndef alpha(): return 2\ndef entry(): return beta() + alpha() + beta() + missing()\ndef also(): return alpha()\n",
+        ),
+        ("other.py", "def other(): pass\n"),
+        (
+            "lib.rs",
+            "fn compute() -> i32 { 1 }\nfn consume() -> i32 { compute() }\n",
+        ),
+        (".graphignore", "ignored.py\n"),
+        ("ignored.py", "def hidden(): pass\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let expected = |snapshot: &str, keep: &dyn Fn(&serde_json::Value) -> bool| -> String {
+        snapshot
+            .lines()
+            .filter_map(|line| {
+                let record = serde_json::from_str(line).expect("snapshot record");
+                keep(&record).then(|| format!("{line}\n"))
+            })
+            .collect()
+    };
+    let from_id = "compound-v1:src.py:function:entry";
+    let to_id = "compound-v1:src.py:function:alpha";
+    let worktree = index.snapshot_ndjson()?;
+    let committed = index.snapshot_revision_ndjson("HEAD")?;
+    assert_eq!(
+        index.symbols_ndjson(Some("src.py"))?,
+        expected(&worktree, &|row| {
+            row["record_type"] == "symbol" && row["path"] == "src.py"
+        })
+    );
+    assert_eq!(
+        index
+            .edges_ndjson(Some(from_id), None, Some("CALLS"))?
+            .lines()
+            .count(),
+        3
+    );
+    for (from, to) in [
+        (Some(from_id), None),
+        (None, Some(to_id)),
+        (Some(from_id), Some(to_id)),
+        (Some("compound-v1:src.py:function:absent"), None),
+    ] {
+        let matches = |row: &serde_json::Value| {
+            row["type"] == "CALLS"
+                && from.is_none_or(|id| row["from_id"] == id)
+                && to.is_none_or(|id| row["to_id"] == id)
+        };
+        assert_eq!(
+            index.edges_ndjson(from, to, Some("CALLS"))?,
+            expected(&worktree, &matches)
+        );
+        assert_eq!(
+            index.edges_revision_ndjson("HEAD", from, to, Some("CALLS"))?,
+            expected(&committed, &matches)
+        );
+    }
+    for profile in [Full, Fast, SyntaxOnly] {
+        let snapshot = index.snapshot_revision_ndjson_profile("HEAD", profile)?;
+        let selected = expected(&snapshot, &|row| {
+            row["record_type"] == "symbol" && row["path"] == "src.py"
+        });
+        assert!(!selected.is_empty() && selected.contains("body_hash"));
+        assert_eq!(
+            index.symbols_revision_ndjson_profile("HEAD", Some("src.py"), profile)?,
+            selected
+        );
+        assert!(
+            index
+                .symbols_revision_ndjson_profile("HEAD", Some("ignored.py"), profile)?
+                .is_empty()
+        );
+    }
+    let consumer = "compound-v1:lib.rs:function:consume";
+    let matches = |row: &serde_json::Value| row["type"] == "DATA_FLOWS" && row["to_id"] == consumer;
+    let flow = expected(&committed, &matches);
+    assert!(flow.contains("evidence"), "{flow}");
+    assert_eq!(
+        index.edges_revision_ndjson("HEAD", None, Some(consumer), Some("DATA_FLOWS"))?,
+        flow
+    );
+    Ok(())
+}
+
+#[test]
 fn stable_ids_survive_line_shifts_and_body_edits() -> Result<()> {
     let (tmp, db) = project(&[("lib.rs", "fn greet() {\n    1;\n}\n")])?;
     let root = tmp.path().canonicalize()?;
