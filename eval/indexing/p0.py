@@ -12,7 +12,7 @@ from pathlib import Path
 from time import perf_counter, sleep
 
 from automatic import ready
-from bench import FILE, elapsed, event, prepare, workbench
+from bench import FILE, elapsed, event, index_complete, prepare, workbench
 from schedule import groups, ranks
 
 
@@ -134,7 +134,7 @@ def run(args, folder):
             ]:
                 if value and name not in milestones:
                     milestones[name] = elapsed(start)
-            if s["phase"] == "ready":
+            if index_complete(s):
                 assert s["symbol_vectors"] > 0
                 event(
                     "ready",

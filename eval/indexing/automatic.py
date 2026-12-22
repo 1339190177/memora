@@ -22,6 +22,7 @@ from bench import (
     device_utilization,
     elapsed,
     event,
+    index_complete,
     prepare,
     workbench,
 )
@@ -73,7 +74,7 @@ def ready(status, check=lambda s: True, timeout=30):
             or elapsed(start) > timeout
         ):
             raise RuntimeError(s)
-        if s["phase"] == "ready" and check(s):
+        if index_complete(s) and check(s):
             return s
         sleep(0.025)
 
@@ -124,7 +125,7 @@ def measure(base, start, status, cold, probes_only=False):
         if cold and s["chunk_vectors"] and not detail:
             event("first_demand", seconds=now, bodies=s["chunk_vectors"])
             detail = True
-        if phase == "ready":
+        if index_complete(s):
             if (s["files"], s["symbol_vectors"], s["module_vectors"], s["chunks"]) != (
                 3336,
                 40675,

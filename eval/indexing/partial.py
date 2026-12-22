@@ -104,7 +104,7 @@ def build(args):
             if (phase, state["priority"]) != previous:
                 previous = phase, state["priority"]
                 bench.event("stage", seconds=elapsed, state=state)
-            if phase == "ready":
+            if bench.index_complete(state):
                 return
             require(
                 phase not in ("failed", "unavailable", "retry", "model_paused")
