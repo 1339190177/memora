@@ -3,7 +3,7 @@
 use super::{CodeIndex, Scores, han, terms};
 use anyhow::Result;
 use rusqlite::params;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) fn rr(rank: usize) -> f32 {
     10. / (9. + rank as f32)
@@ -305,7 +305,8 @@ impl CodeIndex<'_> {
         ranks: &HashMap<i64, usize>,
         precise: bool,
         fusion: &mut super::fusion::Fusion,
-    ) -> Result<()> {
+        limit: usize,
+    ) -> Result<HashSet<i64>> {
         let mut timer = crate::IndexTimer::start();
         if self.named_files(task, scores)? {
             fusion.disable();
@@ -333,6 +334,7 @@ impl CodeIndex<'_> {
             .collect::<HashMap<_, _>>();
         // Pool the best evidence in each channel across definitions. Files
         // with many near-identical definitions get no extra votes.
+        let pending = fusion.pending_phrases(self.db, scores, limit)?;
         let mut shortlist = HashMap::new();
         let source = super::source::SourcePreference::new(task);
         for (&id, c) in scores.iter_mut() {
@@ -341,7 +343,7 @@ impl CodeIndex<'_> {
                 c.passage.map_or(0., rr) * 0.20,
                 weight
                     * (c.anchor_rank.map_or(0., rr) * 0.55
-                        + local.get(&id).map_or(0., |&r| fusion.vote(0.45, r))),
+                        + fusion.phrase_vote(c, local.get(&id).copied(), pending.contains(&id))),
                 ranks.get(&id).map_or(0., |&r| fusion.vote(1.5, r)),
             ];
             c.score = if c.exact { 10. } else { 0. }
@@ -443,7 +445,7 @@ impl CodeIndex<'_> {
         if let Some((_, id, true)) = leader {
             scores.get_mut(&id).unwrap().score += max_bonus;
         }
-        Ok(())
+        Ok(pending)
     }
 }
 

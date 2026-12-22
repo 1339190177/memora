@@ -13,6 +13,7 @@ from partial import require
 REFERENCE = partial.HERE / "hybrid"
 FIELDS = [*partial.FIELDS, "embedded", "dense", "shortlist"]
 MODES = ("legacy", "calibrated", "stable")
+LEXICAL = ("stable", "fading", "balanced")
 
 
 def read(path):
@@ -38,7 +39,7 @@ def validate(baseline, trial):
             require(a == b, "full control drift")
 
 
-def stats(base, trial):
+def stats(base, trial, lexical=False):
     row = partial.metrics(trial)
     row.pop("extra")
     for label, key, k in [("file5", "file", 5), ("symbol12", "symbol", 12)]:
@@ -53,25 +54,39 @@ def stats(base, trial):
         dense12_missed=sum(0 < r["dense"] <= 12 for r in missing),
         fused12_missed=sum(0 < r["symbol_pre"] <= 12 for r in missing),
     )
+    if lexical:
+        pending = [
+            (a, b) for a, b in zip(base, trial, strict=True) if not a["embedded"]
+        ]
+        row.update(
+            pending=len(pending),
+            pending_hits=sum(bool(b["symbol"]) for _, b in pending),
+            pending_gain=sum(not a["symbol"] and bool(b["symbol"]) for a, b in pending),
+            pending_loss=sum(bool(a["symbol"]) and not b["symbol"] for a, b in pending),
+        )
     return row
 
 
-def transitions(rows, axis):
-    # Compare adjacent budgets on one axis only. Both endpoints must
-    # already expose the target embedding. Repeated questions stay paired.
+def adjacent(rows, axis):
+    # Compare adjacent budgets on one axis only. Repeated questions stay paired.
     budgets = priority.SMALL | priority.LARGE | priority.LATE
     ordered = sorted(
         (cap, name) for name, (field, cap) in budgets.items() if field == axis
     )
-    pairs = []
     for (_, left), (_, right) in itertools.pairwise(ordered):
         for a, b in zip(rows[left], rows[right], strict=True):
             require(
                 a["id"] == b["id"] and a["embedded"] <= b["embedded"],
                 "non-monotone trace",
             )
-            if a["embedded"]:
-                pairs.append((a, b))
+            yield a, b
+
+
+def transitions(rows, axis):
+    return counts([(a, b) for a, b in adjacent(rows, axis) if a["embedded"]])
+
+
+def counts(pairs):
     return {
         "pairs": len(pairs),
         "losses": sum(bool(a["symbol"]) and not b["symbol"] for a, b in pairs),
@@ -85,17 +100,58 @@ def transitions(rows, axis):
     }
 
 
-def summarize(output):
-    reference = read(REFERENCE / "ranks.tsv")
+def stages(rows, axis, reference):
+    pairs = list(zip(adjacent(reference, axis), adjacent(rows, axis), strict=True))
+    for state, group in [
+        ("pending", [p for p in pairs if not p[1][1]["embedded"]]),
+        (
+            "added",
+            [p for p in pairs if not p[1][0]["embedded"] and p[1][1]["embedded"]],
+        ),
+        ("visible", [p for p in pairs if p[1][0]["embedded"]]),
+        ("all", pairs),
+    ]:
+        # Only compare movement when both modes return the target at both ends.
+        # Zero denotes a miss, so including it would reward losing a hit.
+        common = [
+            (before, after)
+            for before, after in group
+            if all(r["symbol"] for r in (*before, *after))
+        ]
+        yield dict(
+            state=state,
+            **counts([trial for _, trial in group]),
+            common=len(common),
+            base_movement=sum(abs(a["symbol"] - b["symbol"]) for (a, b), _ in common),
+            trial_movement=sum(abs(a["symbol"] - b["symbol"]) for _, (a, b) in common),
+        )
+
+
+def by_budget(rows, arm):
+    groups = {}
+    for r in rows:
+        if r["arm"].startswith(f"tail-{arm}-"):
+            groups.setdefault(r["arm"].split("-")[-1], []).append(r)
+    return groups
+
+
+def summarize(output, lexical=False):
     costs = read_costs()
-    base = read(output / "legacy.tsv")
-    require(
-        [{k: r[k] for k in partial.FIELDS} for r in base] == reference,
-        "P1.1 baseline drift",
-    )
+    modes = LEXICAL if lexical else MODES
+    base = read(output / (modes[0] + ".tsv"))
+    if lexical:
+        require(
+            base == read(partial.HERE / "stability/stable.tsv"), "stable control drift"
+        )
+    else:
+        require(
+            [{k: r[k] for k in partial.FIELDS} for r in base]
+            == read(REFERENCE / "ranks.tsv"),
+            "P1.1 baseline drift",
+        )
     summary = []
     changes = []
-    for mode in MODES:
+    for mode in modes:
         trial = read(output / (mode + ".tsv"))
         validate(base, trial)
         priority.validate_costs(trial, costs, priority.TRIO)
@@ -109,17 +165,20 @@ def summarize(output):
                         arm=base[i]["arm"],
                         suite=suite,
                         mode=mode,
-                        **stats(base[part], trial[part]),
+                        **stats(base[part], trial[part], lexical),
                     )
                 )
         for arm in priority.TRIO:
-            by_budget = {}
-            for r in trial:
-                if r["arm"].startswith(f"tail-{arm}-"):
-                    by_budget.setdefault(r["arm"].split("-")[-1], []).append(r)
+            budgets = by_budget(trial, arm)
+            control = by_budget(base, arm)
             for axis in ("tokens", "ms"):
-                changes.append(
-                    dict(arm=arm, mode=mode, axis=axis, **transitions(by_budget, axis))
+                measurements = (
+                    stages(budgets, axis, control)
+                    if lexical
+                    else [transitions(budgets, axis)]
+                )
+                changes.extend(
+                    dict(arm=arm, mode=mode, axis=axis, **m) for m in measurements
                 )
     return {"summary.tsv": summary, "transitions.tsv": changes}
 
@@ -138,9 +197,14 @@ def main():
     parser.add_argument("--server", type=Path)
     parser.add_argument("--model", type=Path)
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=6)
+    parser.add_argument(
+        "--lexical",
+        action="store_true",
+        help="compare stable, global fade and per-symbol evidence",
+    )
     args = parser.parse_args()
     if args.action == "check":
-        for name, rows in summarize(args.output).items():
+        for name, rows in summarize(args.output, args.lexical).items():
             expected = [{k: str(v) for k, v in row.items()} for row in rows]
             with (args.output / name).open() as f:
                 require(
@@ -163,7 +227,7 @@ def main():
     )
     args.output.mkdir(parents=True, exist_ok=False)
     with partial.serve(args):
-        for mode in MODES:
+        for mode in LEXICAL if args.lexical else MODES:
             rows = priority.grade(
                 db,
                 plans,
@@ -172,7 +236,7 @@ def main():
                 env=dict(os.environ, MEMORA_PARTIAL_FUSION=mode),
             )
             priority.write(args.output / (mode + ".tsv"), rows)
-    for name, rows in summarize(args.output).items():
+    for name, rows in summarize(args.output, args.lexical).items():
         priority.write(args.output / name, rows)
 
 

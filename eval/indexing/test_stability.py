@@ -24,6 +24,26 @@ class TestStability(unittest.TestCase):
         with self.assertRaises(ValueError):
             stability.transitions(masks, "ms")
 
+    def test_separate_new_embeddings_and_measure_rank_changes_only_on_hits(self):
+        masks = {
+            name: [{"id": 1, "embedded": int(i >= 2), "symbol": rank, "file": rank}]
+            for i, (name, rank) in enumerate(
+                zip(("3s", "15s", "40s", "80s", "110s"), (1, 0, 7, 5, 0), strict=True)
+            )
+        }
+        baseline = {k: [v[0].copy()] for k, v in masks.items()}
+        baseline["80s"][0]["symbol"] = 2
+        baseline["110s"][0]["symbol"] = 1
+        groups = {r["state"]: r for r in stability.stages(masks, "ms", baseline)}
+        self.assertEqual(groups["pending"]["losses"], 1)
+        self.assertEqual(groups["added"]["gains"], 1)
+        self.assertEqual(groups["visible"]["pairs"], 2)
+        self.assertEqual(groups["visible"]["losses"], 1)
+        self.assertEqual(groups["all"]["common"], 1)
+        self.assertEqual(groups["all"]["trial_movement"], 2)
+        self.assertEqual(groups["all"]["base_movement"], 5)
+        self.assertEqual(groups["all"]["pairs"], 4)
+
     def test_reject_unpaired_vectors_or_full_control_changes(self):
         row = {
             "arm": "F",

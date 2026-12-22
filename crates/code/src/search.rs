@@ -1012,7 +1012,7 @@ impl CodeIndex<'_> {
                 && matches!(intent, Intent::General | Intent::Implementation)
                 && goal.anchor.is_none(),
         );
-        self.fuse(task, &mut scores, &ranks, precise, &mut fusion)?;
+        let pending_phrases = self.fuse(task, &mut scores, &ranks, precise, &mut fusion, limit)?;
         #[cfg(feature = "partial-bench")]
         if self.partial.direct
             && let Some(q) = &vector
@@ -1141,7 +1141,7 @@ impl CodeIndex<'_> {
             recall::balance_tests(&mut ranked, &scores, limit);
         }
         if preferred.is_none() && behavior.is_none() && self.expand {
-            fusion::restore(&mut ranked, &guards, &ranks, limit);
+            fusion::restore(&mut ranked, &guards, &ranks, &pending_phrases, limit);
         }
         timer.lap("search.shortlist", ranked.len());
         let mut stmt = self.db.prepare(
