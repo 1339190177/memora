@@ -274,10 +274,10 @@ impl AutoQueue<'_> {
     }
 
     pub fn stage(&self) -> Readiness {
+        // On-demand body vectors are not summary coverage.
         let semantic = self.progress.covered_symbols
             + self.progress.symbol_vectors
             + self.progress.module_vectors
-            + self.progress.chunk_vectors
             > 0;
         schedule::stage(true, semantic, &self.depths())
     }
@@ -680,6 +680,25 @@ mod tests {
         let generated = texts.iter().position(|t| t.contains("gen_second")).unwrap();
         assert!(hot < plain);
         assert!(plain < generated);
+        Ok(())
+    }
+
+    #[test]
+    fn demand_body_commit_does_not_advance_hybrid_partial() -> Result<()> {
+        let (tmp, db) = project(&[("a.rs", "fn a() { let value = 1; }\n")])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut queue = index.automatic_queue(&[], &[])?;
+        assert_eq!(queue.stage(), Readiness::LexicalReady);
+        db.execute("UPDATE code_ref SET wanted=1 WHERE chunk IS NOT NULL", [])?;
+        queue.poll_requests()?;
+        assert_eq!(queue.priority(), Some(Priority::Demand));
+        let batch = queue.take(false, 32, 8_192)?.unwrap();
+        let vectors = fake(&batch.texts())?;
+        queue.commit(batch, vectors)?;
+        assert!(queue.progress().chunk_vectors > 0);
+        assert_eq!(queue.progress().symbol_vectors, 0);
+        assert_eq!(queue.stage(), Readiness::LexicalReady);
         Ok(())
     }
 

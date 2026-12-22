@@ -239,6 +239,14 @@ impl Status {
             Phase::Retry => format!("代码可查 · {files} 文件\n向量服务异常，稍后重试"),
         }
     }
+
+    fn stop(&mut self, phase: Phase) {
+        self.phase = phase;
+        self.background = false;
+        self.search_ready = false;
+        self.schedule.dispatch_paused = false;
+        self.schedule.foreground_active = false;
+    }
 }
 
 struct Request {
@@ -320,11 +328,11 @@ impl Indexing {
                             break;
                         }
                         if !std::path::Path::new(&request.project).is_dir() {
-                            request.update(|s| s.phase = Phase::Unavailable);
+                            request.update(|s| s.stop(Phase::Unavailable));
                             break;
                         }
                         eprintln!("Memora code index: {e}");
-                        request.update(|s| s.phase = Phase::Failed);
+                        request.update(|s| s.stop(Phase::Failed));
                         thread::park_timeout(Duration::from_secs(10));
                     }
                 }
@@ -417,7 +425,7 @@ fn watch(
 ) -> Result<()> {
     let mut changes = changes::Changes::new(&job.project);
     let Some(mut tree) = TrackedTree::discover(&job.project)? else {
-        job.update(|s| s.phase = Phase::Unavailable);
+        job.update(|s| s.stop(Phase::Unavailable));
         return Ok(());
     };
     ensure!(!db.is_empty(), "code indexing needs a persistent database");

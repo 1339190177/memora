@@ -164,8 +164,9 @@ impl Router {
         let _guard = foreground();
         timer.record("query.route", lane, 1, 0);
         let started = Instant::now();
-        let mut values = embedding::encode(&embedding::client(5), primary, &[text])?;
+        let result = embedding::encode(&embedding::client(5), primary, &[text]);
         self.record_query(started.elapsed());
+        let mut values = result?;
         timer.record("query.encode", lane, 1, text.len());
         timer.record("query.tokens", lane, query_tokens(text), 0);
         Ok(values.remove(0))

@@ -148,7 +148,9 @@ impl Pool {
     pub fn throughput(&self) -> Throughput {
         // A stopped helper keeps its old samples on the lane. Leave them out
         // until a live helper process exists again.
-        let helper = self.helper.is_some().then_some(&self.cpu.model);
+        // `cpu_enabled` drops on a helper error even if `retire` cannot clear
+        // `helper` while a query still holds the CPU route.
+        let helper = (self.cpu_enabled && self.helper.is_some()).then_some(&self.cpu.model);
         Throughput::from_lanes(
             &self.primary.model,
             helper,
