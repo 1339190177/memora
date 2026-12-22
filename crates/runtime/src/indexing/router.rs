@@ -26,6 +26,15 @@ pub(crate) struct Router {
 struct State {
     helper: Option<(u32, Endpoint, u64)>,
     last_query: Option<Instant>,
+    metrics: RouterMetrics,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RouterMetrics {
+    pub queries: u64,
+    pub query_wait_ms: u64,
+    pub reserve_denials: u64,
+    pub cpu_reserved: bool,
 }
 
 impl Router {
@@ -50,7 +59,25 @@ impl Router {
         self.recent(Duration::from_secs(2))
     }
     pub fn reserve_helper(&self) -> bool {
-        self.recent(Duration::from_millis(650))
+        let mut state = self.state.lock().unwrap();
+        let reserved = state
+            .last_query
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(650));
+        if reserved {
+            state.metrics.reserve_denials += 1;
+        }
+        reserved
+    }
+
+    pub fn metrics(&self) -> RouterMetrics {
+        let state = self.state.lock().unwrap();
+        RouterMetrics {
+            cpu_reserved: state.helper.is_some()
+                && state
+                    .last_query
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(650)),
+            ..state.metrics
+        }
     }
 
     fn recent(&self, window: Duration) -> bool {
@@ -153,6 +180,15 @@ impl Router {
         text: &str,
     ) -> Result<embedding::Unit> {
         let _guard = foreground();
+        let started = Instant::now();
+        let result = self.route(models, primary, text);
+        let mut state = self.state.lock().unwrap();
+        state.metrics.queries += 1;
+        state.metrics.query_wait_ms += started.elapsed().as_millis() as u64;
+        result
+    }
+
+    fn route(&self, models: &Mutex<Models>, primary: u16, text: &str) -> Result<embedding::Unit> {
         let start = Instant::now();
         let deadline = start + Duration::from_secs(5);
         let mut timer = IndexTimer::start();
@@ -283,6 +319,26 @@ mod tests {
             })?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn reservations_and_metrics_are_scoped_to_the_active_project() {
+        let router = Router::default();
+        router.set_helper(
+            1,
+            Endpoint {
+                port: 2,
+                pid: 2,
+                launch: 1,
+            },
+        );
+        router.state.lock().unwrap().last_query = Some(Instant::now());
+        assert!(router.reserve_helper());
+        assert!(router.metrics().cpu_reserved);
+        assert_eq!(router.metrics().reserve_denials, 1);
+        let next = router.next_project();
+        assert!(!next.reserve_helper());
+        assert_eq!(next.metrics().reserve_denials, 0);
     }
 
     #[test]

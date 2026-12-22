@@ -21,6 +21,7 @@
 - [双路检索共享、工作树复用、Trigram 分段和调用表索引对照](shared/README.md)
 - [四项优化的工作台对照、增量一致性与子串检索](combined/README.md)
 - [按覆盖率对比查询、召回和总索引耗时](scheduling.md)
+- [渐进就绪与延迟预算的消融计划](progressive.md)。这里没有新的召回或吞吐实测。
 - [性能剖析、SQL 与常驻矩阵](performance.md)
 - [按需正文精排对照](refinement.md)
 - [此前全量正文工作台](legacy.md)和 [Auggie 冷启动](auggie/README.md)是独立的历史实验。本次未调用 Auggie。

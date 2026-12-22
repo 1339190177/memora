@@ -4,6 +4,7 @@ use std::{collections::HashMap, time::Duration};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Policy {
+    Scheduled,
     Legacy,
     Time,
     #[cfg(test)]
@@ -14,7 +15,8 @@ impl Policy {
     pub fn configured() -> Self {
         match std::env::var("MEMORA_INDEX_BATCH").as_deref() {
             Ok("time") => Self::Time,
-            _ => Self::Legacy,
+            Ok("legacy") => Self::Legacy,
+            _ => Self::Scheduled,
         }
     }
 }
@@ -91,6 +93,9 @@ impl Budget {
             rates: HashMap::new(),
         }
     }
+    pub fn scheduled(&self) -> bool {
+        matches!(self.policy, Policy::Scheduled)
+    }
     pub fn plan(&self, kind: &str, interactive: bool) -> Plan {
         let mut plan = Plan {
             count: self.count,
@@ -98,7 +103,7 @@ impl Budget {
             target_ms: None,
         };
         match self.policy {
-            Policy::Legacy => {}
+            Policy::Legacy | Policy::Scheduled => {}
             #[cfg(test)]
             Policy::Fixed(bytes) => plan.bytes = bytes,
             Policy::Time => {

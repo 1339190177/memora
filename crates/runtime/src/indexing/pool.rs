@@ -6,6 +6,7 @@ use super::{
     scheduler::{Endpoint, Permit},
 };
 use anyhow::{Result, ensure};
+use memora_code::schedule::{self, KindTokens, RateModel, Throughput};
 use memora_context::code::{AutoQueue, Batch, IndexTimer, Priority};
 use memora_memory::{embedding, models};
 use std::{
@@ -29,6 +30,7 @@ struct Lane {
     budget: Budget,
     active: Option<Priority>,
     sent: Option<Instant>,
+    model: RateModel,
 }
 
 impl Lane {
@@ -112,7 +114,29 @@ impl Lane {
             budget: Budget::new(Policy::configured(), parallel, helper),
             active: None,
             sent: None,
+            model: RateModel::prior(!helper && parallel),
         })
+    }
+
+    fn take(
+        &self,
+        queue: &mut AutoQueue<'_>,
+        helper: bool,
+        interactive: bool,
+        duration: Duration,
+        ceiling: usize,
+    ) -> Result<Option<(Batch, Plan)>> {
+        let Some(kind) = queue.next_kind() else {
+            return Ok(None);
+        };
+        let mut plan = self.budget.plan(kind, interactive);
+        let batch = if self.budget.scheduled() {
+            plan.target_ms = Some(duration.as_millis() as u64);
+            queue.take_limited(helper, self.model.batch(duration, ceiling))?
+        } else {
+            queue.take(helper, plan.count, plan.bytes)?
+        };
+        Ok(batch.map(|b| (b, plan)))
     }
 
     fn send(&mut self, endpoint: Endpoint, batch: Batch, permit: Permit, plan: Plan) -> Result<()> {
@@ -136,6 +160,10 @@ pub(crate) struct Pool {
     helper: Option<(u32, u16)>,
     check_helper: Instant,
     failures: u32,
+    item_ceiling: usize,
+    batch_budget: Duration,
+    paused: bool,
+    kinds: KindTokens,
     retry: Option<Instant>,
 }
 
@@ -152,6 +180,7 @@ impl Pool {
         parallel: bool,
         cpu_enabled: bool,
         router: std::sync::Arc<super::router::Router>,
+        batch_budget: Duration,
     ) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         if let Some(expected) = endpoint {
@@ -173,8 +202,31 @@ impl Pool {
             helper: None,
             check_helper: Instant::now(),
             failures: 0,
+            item_ceiling: if parallel { 32 } else { 8 },
+            batch_budget,
+            paused: false,
+            kinds: KindTokens::default(),
             retry: None,
         })
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    pub fn throughput(&self) -> Throughput {
+        // A stopped helper keeps its old samples on the lane. Leave them out
+        // until a live helper process exists again.
+        // `cpu_enabled` drops on a helper error even if `retire` cannot clear
+        // `helper` while a query still holds the CPU route.
+        let helper = (self.cpu_enabled && self.helper.is_some()).then_some(&self.cpu.model);
+        Throughput::from_lanes(
+            &self.primary.model,
+            helper,
+            &self.kinds,
+            self.paused,
+            self.batch_budget,
+        )
     }
 
     pub fn active(&self) -> Option<Priority> {
@@ -195,6 +247,7 @@ impl Pool {
             && let Some(host) = self.host.upgrade()
             && let Some(endpoint) = self.endpoint
         {
+            self.cpu.model = RateModel::prior(false);
             let mut models = host.lock().unwrap();
             if models.helper_matches(endpoint.pid, child, port) {
                 models.stop_helper()
@@ -240,32 +293,41 @@ impl Pool {
     }
 
     pub fn dispatch(&mut self, queue: &mut AutoQueue<'_>, job: &Request) -> Result<()> {
+        if !schedule::admit_batch(self.paused)
+            || !job.active()
+            || FOREGROUND.load(Ordering::Acquire) > 0
+        {
+            return Ok(());
+        }
         let Some(primary) = self.endpoint else {
             return Ok(());
         };
         let allowed = || job.active() && FOREGROUND.load(Ordering::Acquire) == 0;
         if self.primary.active.is_none()
             && !self.router.primary.busy()
-            && let Some(kind) = queue.next_kind()
+            && let Some((batch, plan)) = self.primary.take(
+                queue,
+                false,
+                self.router.interactive(),
+                self.batch_budget,
+                self.item_ceiling,
+            )?
         {
-            let plan = self.primary.budget.plan(kind, self.router.interactive());
-            if let Some(batch) = queue.take(false, plan.count, plan.bytes)? {
-                let Some(models) = self.host.upgrade() else {
-                    queue.retry(batch);
-                    return Ok(());
-                };
-                let mut host = models.lock().unwrap();
-                let (current, epoch) = self.router.bind(&mut host, primary.port)?;
-                let Some(permit) = self
-                    .router
-                    .primary
-                    .background(epoch, || current == primary && allowed())
-                else {
-                    queue.retry(batch);
-                    return Ok(());
-                };
-                self.primary.send(primary, batch, permit, plan)?;
-            }
+            let Some(models) = self.host.upgrade() else {
+                queue.retry(batch);
+                return Ok(());
+            };
+            let mut host = models.lock().unwrap();
+            let (current, epoch) = self.router.bind(&mut host, primary.port)?;
+            let Some(permit) = self
+                .router
+                .primary
+                .background(epoch, || current == primary && allowed())
+            else {
+                queue.retry(batch);
+                return Ok(());
+            };
+            self.primary.send(primary, batch, permit, plan)?;
         }
         if self.cpu.active.is_none()
             && queue.backlog() > 320
@@ -284,11 +346,7 @@ impl Pool {
             if self.router.reserve_helper() || self.router.cpu.busy() || self.router.cpu.blocked() {
                 return Ok(());
             }
-            let plan = self
-                .cpu
-                .budget
-                .plan(queue.next_kind().unwrap_or("brief"), false);
-            if let Some(batch) = queue.take(true, plan.count, plan.bytes)? {
+            if let Some((batch, plan)) = self.cpu.take(queue, true, false, self.batch_budget, 32)? {
                 if self.valid(endpoint, true)
                     && let Some(permit) = self.router.cpu.background(version, allowed)
                 {
@@ -349,6 +407,9 @@ impl Pool {
                     self.failures = 0;
                     &mut self.primary
                 };
+                let actual = tokens.unwrap_or_else(|| done.batch.tokens());
+                lane.model.observe(n, actual, done.elapsed);
+                self.kinds.observe(done.batch.kind(), n, actual);
                 lane.budget
                     .observe(done.batch.kind(), done.batch.bytes(), tokens, done.elapsed);
                 if !job.active() {
@@ -381,6 +442,8 @@ impl Pool {
                     self.retry =
                         Some(Instant::now() + Duration::from_secs(1 << self.failures.min(4)));
                     self.primary.budget.backoff();
+                    self.primary.model.infer_tokens_per_sec =
+                        (self.primary.model.infer_tokens_per_sec / 2.).max(1.);
                 }
             }
         }
