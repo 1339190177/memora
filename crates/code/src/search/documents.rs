@@ -146,7 +146,7 @@ impl CodeIndex<'_> {
         let mut checked = 0;
         while let Some(row) = rows.next()? {
             let path = row.get_ref(0)?.as_str()?;
-            if source.weight(path) != 1. || !verified.allowed.contains(path)? {
+            if !source.preferred(path, false) || !verified.allowed.contains(path)? {
                 continue;
             }
             checked += 1;

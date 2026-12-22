@@ -2507,6 +2507,7 @@ dependencies = [
  "memora-model",
  "memora-storage",
  "protobuf",
+ "pulldown-cmark",
  "rscue-parser",
  "rusqlite",
  "scip",

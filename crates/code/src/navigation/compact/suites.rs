@@ -39,22 +39,57 @@ fn end(lines: &[String], start: usize) -> Option<usize> {
     (python && lines.len() - start <= 96).then_some(lines.len())
 }
 
+// Single-digit aliases come from the pinned ECDICT and Unicode numeric data.
+// Only use complete words or a final digit at the end of a Han phrase.
+// Do not match part of an identifier or a sequence of adjacent digits.
+fn numeric_inputs(query: &str) -> HashSet<&str> {
+    let mut numbers = HashSet::new();
+    let aliases = include_str!("../../../data/digits.tsv");
+    let digits: String = aliases
+        .lines()
+        .filter_map(|line| line.chars().last())
+        .collect();
+    for token in query.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if token.is_empty() {
+            continue;
+        }
+        if token.bytes().all(|b| b.is_ascii_digit()) {
+            numbers.insert(token);
+            continue;
+        }
+        // Keep Arabic decimal runs adjacent to Han prose intact.
+        for run in token.split(crate::search::han) {
+            if !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()) {
+                numbers.insert(run);
+            }
+        }
+        for row in aliases.lines() {
+            let mut fields = row.split_whitespace();
+            let (Some(number), Some(word), Some(glyph)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if token == word
+                || token.strip_suffix(glyph).is_some_and(|prefix| {
+                    prefix.chars().next_back().is_none_or(|c| {
+                        crate::search::han(c) && !digits.contains(c) && !c.is_numeric()
+                    })
+                })
+            {
+                numbers.insert(number);
+            }
+        }
+    }
+    numbers
+}
+
 impl Plan {
     pub(super) fn focus_tests(&mut self, query: &str) {
         let first = self.items.len();
         self.focus(query);
         let lower = query.to_ascii_lowercase();
-        let mut numbers = lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
-            .collect::<HashSet<_>>();
-        if lower.contains('零')
-            || lower
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|w| w == "zero")
-        {
-            numbers.insert("0");
-        }
+        let numbers = numeric_inputs(&lower);
         let mut suites = vec![];
         let mut bytes = 1024 * 1024usize;
         for (file, f) in self.files.iter().enumerate().take(24) {
@@ -368,6 +403,23 @@ mod tests {
         assert!(
             plan.order().len() < 4096,
             "ranking dropped remaining budget evidence"
+        );
+    }
+
+    #[test]
+    fn numeric_aliases_require_word_boundaries() {
+        for (i, row) in include_str!("../../../data/digits.tsv").lines().enumerate() {
+            for token in row.split_whitespace() {
+                assert_eq!(
+                    numeric_inputs(token),
+                    HashSet::from([i.to_string().as_str()])
+                );
+            }
+        }
+        assert!(numeric_inputs("someone zeroed eight_bit 一些 一二").is_empty());
+        assert_eq!(
+            numeric_inputs("three 数值为17时 为七"),
+            HashSet::from(["3", "17", "7"])
         );
     }
 

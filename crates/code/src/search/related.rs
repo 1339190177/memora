@@ -210,7 +210,7 @@ impl CodeIndex<'_> {
                 (source, from, hit)
             };
             let Some(id) = hit else { continue };
-            if preference.weight(path) < 1.
+            if !preference.preferred(path, false)
                 || !verify(verified, Path::new(self.project), source, r.get(6)?)?
                 || !verify(verified, Path::new(self.project), target, r.get(7)?)?
             {
@@ -243,12 +243,7 @@ impl CodeIndex<'_> {
             return Ok(false);
         };
         // Incidental wording in reproduction steps should not change the heading's intent.
-        if title.len() > 240
-            || !matches!(
-                super::Intent::detect(title),
-                super::Intent::General | super::Intent::Implementation
-            )
-        {
+        if title.len() > 240 || !super::Intent::detect(title).implementation_only_or_general() {
             return Ok(false);
         }
         let top = ranked
@@ -295,7 +290,7 @@ impl CodeIndex<'_> {
                     continue;
                 }
                 let path = row.get_ref(0)?.as_str()?;
-                if preference.weight(path) < 1.
+                if !preference.preferred(path, false)
                     || !verify(verified, Path::new(self.project), path, row.get(1)?)?
                 {
                     break;
@@ -320,7 +315,7 @@ impl CodeIndex<'_> {
         let mut rows = stmt.query(params![target, self.project, name])?;
         if let Some(row) = rows.next()? {
             let path = row.get_ref(1)?.as_str()?;
-            if preference.weight(path) == 1.
+            if preference.preferred(path, false)
                 && verify(verified, Path::new(self.project), path, row.get(2)?)?
             {
                 let id = row.get(0)?;

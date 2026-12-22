@@ -18,7 +18,7 @@ impl CodeIndex<'_> {
         limit: usize,
         protected: &[Location],
     ) -> Result<()> {
-        let testing = Intent::detect(task) == Intent::Tests;
+        let testing = Intent::detect(task).has(Intent::TESTS);
         if hits.len() == limit && replaceable(hits, testing, protected).is_none() {
             return Ok(());
         }

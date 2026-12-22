@@ -29,13 +29,12 @@ impl Plan {
         if !self.files.iter().any(|f| f.path.ends_with(".py")) && !query.contains(".test_") {
             return Ok(vec![]);
         }
-        let lower = query.to_ascii_lowercase();
-        if lower.contains("default") || query.contains("默认") {
-            self.python_defaults(&lower);
+        // A test can describe a property or class attribute in any language.
+        // Gate on an indexed consumer plus a field name or matching assertion.
+        let focus = self.limit >= 2 && !self.items.iter().any(|e| e.origin == Origin::Explicit);
+        if focus {
+            self.python_defaults(&query.to_ascii_lowercase());
         }
-        let focus = self.limit >= 2
-            && (lower.contains("under test") || lower.contains("被测"))
-            && !self.items.iter().any(|e| e.origin == Origin::Explicit);
         let mut named = vec![];
         for word in query
             .split(|c: char| !c.is_ascii_alphanumeric() && !"_.".contains(c))
@@ -359,6 +358,13 @@ fn asserts_override(body: &[String], field: &str) -> bool {
 
 impl Plan {
     fn python_defaults(&mut self, query: &str) {
+        let terms = query
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|s| !s.is_empty())
+            .collect::<HashSet<_>>();
+        if terms.is_empty() {
+            return;
+        }
         let mut assertions = Vec::new();
         let mut scan = 512 * 1024usize;
         for (file, f) in self.files.iter().enumerate().take(24) {
@@ -380,7 +386,7 @@ impl Plan {
                             n.starts_with("test_")
                                 && n.split('_')
                                     .skip(1)
-                                    .any(|w| w.len() >= 4 && query.contains(w))
+                                    .any(|w| w.len() >= 4 && terms.contains(w))
                         })
                         .map(|name| (name, i + 1));
                 } else if let Some((name, start)) = matched
@@ -433,11 +439,7 @@ impl Plan {
                             asserts_override(&self.files[*f].lines[*start..*n], &name),
                         )
                     });
-                if matching.is_none()
-                    && !query
-                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                        .any(|word| word == name)
-                {
+                if matching.is_none() && !terms.contains(name.as_str()) {
                     continue;
                 }
                 if let Some(&(f, n, _, start)) = matching {
@@ -547,6 +549,36 @@ class Other:
             semantic: false,
             offline: false,
         }
+    }
+
+    #[test]
+    fn verified_property_needs_no_instruction_phrase() -> Result<()> {
+        let (_tmp, db, project) = indexed(&[
+            (
+                "tests/test_reader.py",
+                "class TestReader:\n    def test_value(self):\n        x = Reader()\n        assert x.value == 1\n",
+            ),
+            (
+                "reader.py",
+                "class Reader:\n    @property\n    def value(self):\n        return 1\n",
+            ),
+        ])?;
+        let index = CodeIndex::new(&db, &project);
+        let allowed = visible(&project)?;
+        for query in [
+            "TestReader.test_value",
+            "查看 TestReader.test_value",
+            "verificar TestReader.test_value",
+        ] {
+            let mut p = plan(&project);
+            let pair = p.python_pairs(&index, &allowed, query)?;
+            assert!(
+                pair.iter()
+                    .any(|&(f, n)| p.files[f].path == "reader.py" && n == 4),
+                "{query}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

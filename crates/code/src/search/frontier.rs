@@ -88,7 +88,7 @@ impl CodeIndex<'_> {
                 id,
                 &mut verified,
                 &super::Scores::new(),
-                super::Intent::General,
+                super::Intent::GENERAL,
             )? {
                 let (other, incoming) = (link.loc, link.incoming);
                 if incoming {

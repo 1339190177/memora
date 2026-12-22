@@ -1,0 +1,3 @@
+artifact	dist/	bundles/	generated/	__generated__/	.min.js	.bundle.js
+documentation	docs/	examples/	demos/	tutorials/
+declaration	.d.ts	.d.mts	.d.cts	.pyi

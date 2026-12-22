@@ -1,8 +1,6 @@
 //! Rerank existing candidates only. A guard, exception or sequence of calls
 //! provides evidence for an implementation, not proof of runtime control flow.
-use super::{
-    CodeIndex, Verified, first, language::Language, source::SourcePreference, terms, verify,
-};
+use super::{CodeIndex, Query, Verified, first, language::Language, terms, verify};
 use anyhow::Result;
 use rusqlite::params;
 use std::{
@@ -10,82 +8,153 @@ use std::{
     path::Path,
 };
 
+// A named guard can locate a symbol. Other evidence corroborates a file.
+// Within a class, compare actual coverage, preserving rank on ties.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Evidence {
+    Absent,
+    Failure(usize),
+    Calls(usize),
+    NamedGuard,
+}
+
+#[derive(Default)]
+struct Order {
+    tails: Vec<usize>,
+    seen: HashSet<usize>,
+    completed: usize,
+}
+
+impl Order {
+    // Patience sorting on query positions. Each callee maps to one position,
+    // so repeating a compound name cannot corroborate its own other terms.
+    // Keep the smallest endpoint for each length, allowing a later retry.
+    fn observe(&mut self, position: usize, receiver_seen: bool) {
+        self.seen.insert(position);
+        let i = self.tails.partition_point(|&end| end < position);
+        if i == self.tails.len() {
+            self.tails.push(position);
+        } else {
+            self.tails[i] = position;
+        }
+        if receiver_seen {
+            self.completed = self.completed.max(i + 1);
+        }
+    }
+
+    fn aligned(&self, request: &Request) -> bool {
+        if self.completed != self.seen.len() {
+            return false;
+        }
+        // A verified subsequence supplies one precedence relation per pair.
+        // Compare supported pairs against unresolved pairs in the request.
+        // For an explicit list, surrounding prose is not another operation.
+        let expected = if request.list.is_disjoint(&self.seen) {
+            request.words.len()
+        } else {
+            request.list.union(&self.seen).count()
+        };
+        let pairs = |n: usize| n * n.saturating_sub(1) / 2;
+        let supported = pairs(self.completed);
+        supported > 0 && supported >= pairs(expected) - supported
+    }
+}
+
 struct Request {
     words: HashMap<String, usize>,
     identifiers: HashSet<String>,
+    list: HashSet<usize>,
+}
+
+// A separator must have a query term on each side. Use the same learned
+// conjunction tags as intent parsing. Do not infer action synonyms.
+fn coordinated(line: &str, words: &HashMap<String, usize>) -> HashSet<usize> {
+    let lower = line.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    let mut last = None;
+    let mut joined = false;
+    let mut list = HashSet::new();
+    while !rest.is_empty() {
+        let (n, tag) = super::intent::token(rest);
+        let (word, tail) = rest.split_at(n);
+        rest = tail;
+        if word.trim().is_empty() {
+            continue;
+        }
+        if tag == "cc" || matches!(word, "," | "、" | "，") {
+            joined = true;
+            continue;
+        }
+        let current = match tag {
+            "neg" | "aux" | "adp" | "wh" | "wh-det" => None,
+            _ => words.get(word).copied(),
+        };
+        if joined && let (Some(a), Some(b)) = (last, current) {
+            list.extend([a, b]);
+        }
+        last = current;
+        joined = false;
+    }
+    list
 }
 
 impl Request {
+    #[cfg(test)]
     fn parse(task: &str) -> Option<Self> {
-        let lower = task.to_ascii_lowercase();
-        // A bug report or procedure may mention many checks incidentally.
-        // Only let this signal override the rank for a direct location question.
-        let lead = lower.lines().map(str::trim).find(|line| !line.is_empty())?;
-        let location_phrases = [
-            "which function",
-            "which method",
-            "which file",
-            "locate ",
-            "find the ",
-            "在哪",
-            "哪里",
-            "何处",
-            "定位",
-            "哪个",
-            "哪段",
-            "什么地方",
-            "什么位置",
-            "代码位置",
-        ];
-        let asks_for_location = location_phrases.iter().any(|word| lead.contains(word))
-            || lead
-                .split([',', '?', ':', '.', '!'])
-                .any(|clause| clause.trim_start().starts_with("where "))
-            || ["tell me where ", "show me where ", "find where "]
-                .iter()
-                .any(|prefix| lead.starts_with(prefix));
-        if !asks_for_location {
-            return None;
-        }
-        // Match only terms supplied by the caller. The bilingual search
-        // branch owns translation, so this pass never injects synonyms.
-        let body = location_phrases
-            .iter()
-            .find_map(|prefix| {
-                lower
-                    .trim_start()
-                    .starts_with(prefix)
-                    .then(|| &task.trim_start()[prefix.len()..])
-            })
-            .unwrap_or(task);
-        let normalized = terms(body);
+        Self::from_query(&Query::parse(task))
+    }
+
+    fn from_query(query: &Query<'_>) -> Option<Self> {
+        // A question may follow context and may lack terminal punctuation.
+        // Multiple independent lines without a focus are ambiguous.
+        let mut lines = query.prose.lines().filter(|line| !line.trim().is_empty());
+        let first = lines.next()?;
+        let line = if lines.clone().next().is_none() {
+            first
+        } else {
+            let mut questions = std::iter::once(first).chain(lines).filter(|line| {
+                line.trim_end().ends_with(['?', '？'])
+                    || query.question.is_some_and(|(i, _)| {
+                        query
+                            .prose
+                            .substr_range(line)
+                            .is_some_and(|range| range.contains(&i))
+                    })
+            });
+            let line = questions.next()?;
+            if questions.next().is_some() {
+                return None;
+            }
+            line
+        };
+        let normalized = terms(line);
         let mut words = HashMap::new();
         for (i, word) in super::query_terms(&normalized).enumerate() {
             words.entry(word.to_owned()).or_insert(i);
         }
-        let identifiers = task
+        let identifiers = line
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .filter(|s| {
-                s.len() >= 3
-                    && ((s.bytes().any(|b| b.is_ascii_digit())
-                        && s.bytes().any(|b| b.is_ascii_uppercase()))
-                        || s.contains('_')
-                        || s.as_bytes()
-                            .windows(2)
-                            .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase()))
-            })
+            .filter(|s| super::intent::compound_identifier(s))
             .map(str::to_ascii_lowercase)
             .collect();
-        Some(Self { words, identifiers })
+        let list = coordinated(line, &words);
+        Some(Self {
+            words,
+            identifiers,
+            list,
+        })
     }
 
-    fn strength(&self, summary: &str) -> usize {
+    fn strength(&self, summary: &str) -> Evidence {
         // Stack traversal reverses siblings. Use both coordinates and skip
         // old line-only records until the parser fingerprint refreshes them.
         let mut events = summary
             .lines()
             .filter_map(|event| {
                 let (pos, event) = event.split_once(' ')?;
+                let (pos, guard) = pos
+                    .split_once('@')
+                    .map_or((pos, None), |(pos, guard)| (pos, Some(guard)));
                 let (line, column) = pos.split_once(':')?;
                 let (kind, names) = event.split_once(' ')?;
                 Some((
@@ -93,19 +162,18 @@ impl Request {
                     column.parse::<usize>().ok()?,
                     kind,
                     names,
+                    pos,
+                    guard,
                 ))
             })
             .collect::<Vec<_>>();
-        events.sort_by_key(|&(line, column, kind, _)| (line, column, kind != "guard"));
-        let mut guard = None;
+        events.sort_by_key(|&(line, column, kind, ..)| (line, column, kind != "guard"));
+        let mut guards = HashMap::new();
         let mut failure = 0;
-        // Keep the earliest query position per distinct prefix. A later
-        // occurrence of the same callee can still extend a different prefix.
-        let mut singles = HashMap::<&str, usize>::new();
-        let mut pairs = HashMap::<(&str, &str), usize>::new();
+        let mut order = Order::default();
         let mut missing = self.identifiers.clone();
 
-        for (line, _, kind, names) in events {
+        for (_, _, kind, names, at, owner) in events {
             // A list of variables in separate conditions is not a joint guard.
             if !self.identifiers.is_empty()
                 && matches!(kind, "guard" | "throw")
@@ -114,18 +182,18 @@ impl Request {
                     .iter()
                     .all(|id| names.split_whitespace().any(|n| n.eq_ignore_ascii_case(id)))
             {
-                // Allow one unspoken operation (the condition or failure
-                // itself). An identifier alone cannot explain a sequence.
+                // A named guard needs at least as much lexical support
+                // as unexplained context. A variable alone cannot explain
+                // a sequence of operations.
                 let parts = terms(names);
                 let covered = parts.split_whitespace().collect::<HashSet<_>>();
-                if self
+                let matched = self
                     .words
                     .keys()
-                    .filter(|w| !covered.contains(w.as_str()))
-                    .nth(1)
-                    .is_none()
-                {
-                    return 6;
+                    .filter(|w| covered.contains(w.as_str()))
+                    .count();
+                if matched > 0 && matched >= self.words.len() - matched {
+                    return Evidence::NamedGuard;
                 }
             }
             match kind {
@@ -135,13 +203,13 @@ impl Request {
                         .split_whitespace()
                         .filter(|w| self.words.contains_key(*w))
                         .collect::<HashSet<_>>();
-                    guard = Some((line, matched.len()));
+                    guards.insert(at, matched.len());
                 }
                 "throw" => {
-                    if let Some((start, matched)) = guard
-                        && line - start <= 3
-                    {
-                        failure = failure.max(matched);
+                    // Old summaries have no structural link. Never guess
+                    // the owner of an exception from physical proximity.
+                    if let Some(matched) = owner.and_then(|pos| guards.get(pos)) {
+                        failure = failure.max(*matched);
                     }
                 }
                 "call" => {
@@ -151,39 +219,29 @@ impl Request {
                     let Some(callee) = names.split_whitespace().last() else {
                         continue;
                     };
+                    // Prefer an exact token. For compound names use the
+                    // rightmost matching component (usually the operation).
                     let parts = terms(callee);
-                    for position in parts
-                        .split_whitespace()
-                        .filter_map(|w| self.words.get(w).copied())
+                    if let Some(&position) =
+                        self.words.get(&callee.to_ascii_lowercase()).or_else(|| {
+                            parts
+                                .split_whitespace()
+                                .rev()
+                                .find_map(|w| self.words.get(w))
+                        })
                     {
-                        if missing.is_empty()
-                            && pairs
-                                .iter()
-                                .any(|(&(a, b), &end)| a != callee && b != callee && end < position)
-                        {
-                            return 3;
-                        }
-                        for (&first, &start) in &singles {
-                            if first != callee && start < position {
-                                let end = pairs.entry((first, callee)).or_insert(position);
-                                *end = (*end).min(position);
-                            }
-                        }
-                        let start = singles.entry(callee).or_insert(position);
-                        *start = (*start).min(position);
+                        order.observe(position, missing.is_empty());
                     }
                 }
                 _ => {}
             }
         }
-        // Never combine identifiers from separate conditions.
-        if !self.identifiers.is_empty() {
-            return 0;
-        }
-        match failure {
-            0 => 0,
-            1 => 2,
-            _ => 4,
+        if order.aligned(self) {
+            Evidence::Calls(order.completed)
+        } else if self.identifiers.is_empty() && failure > 0 {
+            Evidence::Failure(failure)
+        } else {
+            Evidence::Absent
         }
     }
 }
@@ -191,14 +249,14 @@ impl Request {
 impl CodeIndex<'_> {
     pub(super) fn prefer_behavior(
         &self,
-        task: &str,
+        query: &Query<'_>,
         ranked: &mut [(f32, i64)],
         verified: &mut Verified,
     ) -> Result<Option<i64>> {
-        let Some(request) = Request::parse(task) else {
+        let Some(request) = Request::from_query(query) else {
             return Ok(None);
         };
-        if first::quoted_call(task) || super::recall::describes_test(task) {
+        if query.quoted_call {
             return Ok(None);
         }
         // Pre-refresh databases do not have the optional behavior table.
@@ -209,31 +267,31 @@ impl CodeIndex<'_> {
         )? {
             return Ok(None);
         }
-        let source = SourcePreference::new(task);
-        let language = Language::request(task);
+        let source = &query.source;
+        let language = query.language;
         let mut stmt = self.db.prepare_cached(
             "SELECT f.path,f.digest,coalesce(b.summary,''),s.is_test FROM code_symbol s
              LEFT JOIN code_behavior b ON b.symbol=s.id
              JOIN code_file f ON s.file=f.id WHERE s.id=? AND f.project=?",
         )?;
-        let mut best = (false, false, 0);
+        let mut best = Evidence::Absent;
         let mut winner = None;
         let mut first_test = false;
+        // One shared work bound for database probes and score calibration.
+        let shortlist = &ranked[..ranked.len().min(48)];
+        let upper = std::cell::OnceCell::new();
         let mut file_leads = HashMap::new();
         let mut cache = HashMap::new();
-        for (pos, &(_, id)) in ranked.iter().take(48).enumerate() {
+        for (pos, &(_, id)) in shortlist.iter().enumerate() {
             let mut rows = stmt.query(params![id, self.project])?;
             let Some(row) = rows.next()? else { continue };
             let path = row.get_ref(0)?.as_str()?;
-            let test = row.get::<_, bool>(3)?
-                || path
-                    .split(['/', '.', '_', '-'])
-                    .any(|p| matches!(p, "tests" | "test" | "spec"));
+            let test = row.get::<_, bool>(3)? || super::source::test_path(path);
             if pos == 0 && test {
                 first_test = verify(verified, Path::new(self.project), path, row.get(1)?)?;
             }
             if test
-                || source.weight(path) < 1.
+                || !source.preferred(path, false)
                 || language.is_some_and(|lang| Language::of(Path::new(path)) != Some(lang))
             {
                 continue;
@@ -252,21 +310,29 @@ impl CodeIndex<'_> {
                 cache.insert(summary.to_owned(), value);
                 value
             };
-            // Prefer an ordered sequence over a generic guard and failure.
-            let priority = (strength == 6, strength == 3, strength);
-            if priority <= best
-                || (strength == 2 && (!first_test || pos > 3))
-                || (strength == 3 && pos > 24)
+            // A single generic guard term is ambiguous. Only corroborate
+            // it when a verified test leads and retrieval independently
+            // places the implementation in the upper score cluster.
+            if strength <= best
+                || (strength == Evidence::Failure(1)
+                    && (!first_test
+                        || !upper
+                            .get_or_init(|| first::upper_class(shortlist.iter().map(|v| v.0)))
+                            .contains(Some(shortlist[pos].0))))
             {
                 continue;
             }
             if !verify(verified, Path::new(self.project), path, row.get(1)?)? {
                 continue;
             }
-            best = priority;
+            best = strength;
             // Weak behavior matches corroborate a file. Preserve its
             // existing best symbol unless the request names a specific guard.
-            winner = Some(if strength == 6 { id } else { lead });
+            winner = Some(if strength == Evidence::NamedGuard {
+                id
+            } else {
+                lead
+            });
         }
         if let Some(id) = winner
             && ranked[0].1 != id
@@ -282,6 +348,69 @@ impl CodeIndex<'_> {
 mod tests {
     use super::*;
     use crate::digest;
+    use Evidence::*;
+
+    #[test]
+    fn ordered_pair_survives_context_and_punctuation() {
+        for task in [
+            "Trace decode and store",
+            "Trace decode and store.",
+            "Which module handles decode and store?",
+            "追踪 decode、store 的顺序。",
+            "查看 decode 和 store 的调用顺序",
+            "Storage bug\nWhere do we decode and store",
+        ] {
+            let request = Request::parse(task).unwrap_or_else(|| panic!("{task}"));
+            assert_eq!(
+                request.strength("1:1 call decode\n2:1 call store"),
+                Calls(2),
+                "{task}"
+            );
+            assert_eq!(
+                request.strength("1:1 call store\n2:1 call decode"),
+                Absent,
+                "{task}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_lists_need_more_than_a_fixed_number_of_calls() {
+        let task = "Trace parse, pack, write, read, fetch, decode, store";
+        let request = Request::parse(task).unwrap();
+        assert_eq!(
+            request.strength("1:1 call parse\n2:1 call pack\n3:1 call write"),
+            Absent
+        );
+        assert_eq!(request.strength("1:1 call parse\n2:1 call pack\n3:1 call write\n4:1 call read\n5:1 call fetch\n6:1 call decode"), Calls(6));
+    }
+
+    #[test]
+    fn hidden_or_excluded_language_cannot_supply_actions_or_receivers() {
+        for task in [
+            "Do not read, search for decode and store",
+            "不要 read，追踪 decode、store",
+            "Trace decode and store [link](old_receiver)",
+            "Trace decode and store without oldReceiver",
+            "Trace decode and store `cache.old_receiver`",
+        ] {
+            let request = Request::parse(task).unwrap();
+            assert!(request.identifiers.is_empty(), "{task}");
+            assert_eq!(
+                request.strength("1:1 call read\n2:1 call decode\n3:1 call store"),
+                Calls(2),
+                "{task}"
+            );
+        }
+        for id in ["request_id", "`request_id`", "`requestId`"] {
+            let request = Request::parse(&format!("Where is {id} validated?")).unwrap();
+            assert_eq!(
+                request.strength("1:1 guard request_id requestId"),
+                NamedGuard,
+                "{id}"
+            );
+        }
+    }
 
     #[test]
     fn same_line_calls_follow_source_order_in_both_walkers() {
@@ -293,11 +422,11 @@ mod tests {
             ("task.kt", "fun run()"),
         ] {
             for (calls, expected) in [
-                ("read(); decode(); store();", 3),
-                ("decode(); read(); decode(); store();", 3),
-                ("store(); decode(); read();", 0),
-                ("read().decode().store();", 3),
-                ("store().decode().read();", 0),
+                ("read(); decode(); store();", Calls(3)),
+                ("decode(); read(); decode(); store();", Calls(3)),
+                ("store(); decode(); read();", Absent),
+                ("read().decode().store();", Calls(3)),
+                ("store().decode().read();", Absent),
             ] {
                 let src = format!("{signature} {{ {calls} }}");
                 let (symbols, _, _) = crate::parse::extract_path(Path::new(path), &src).unwrap();
@@ -312,72 +441,130 @@ mod tests {
     }
 
     #[test]
+    fn an_exception_must_belong_to_the_condition() {
+        let query = Request::parse("Where is the tenant revision checked?").unwrap();
+        for (body, expected) in [
+            (
+                "if (tenant.revision) {\n a();\n b();\n c();\n d();\n throw Error(); }",
+                Failure(2),
+            ),
+            ("if (tenant.revision) log(); throw Error();", Absent),
+            ("if (tenant.revision) log(); else throw Error();", Absent),
+            (
+                "if (tenant.revision) later(() => { throw Error(); });",
+                Absent,
+            ),
+            (
+                "if (tenant.revision) { if (other) log(); throw Error(); }",
+                Failure(2),
+            ),
+            ("if (tenant.revision) { if (other) throw Error(); }", Absent),
+        ] {
+            let src = format!("function run() {{ {body} }}");
+            let (symbols, _, _) = crate::parse::extract_path(Path::new("a.ts"), &src).unwrap();
+            let summary = &symbols.iter().find(|s| s.name == "run").unwrap().behavior;
+            assert_eq!(query.strength(summary), expected, "{src}: {summary}");
+        }
+        assert_eq!(
+            query.strength("1:1 guard tenant revision\n1:7 throw Error"),
+            Absent
+        );
+    }
+
+    #[test]
     fn require_multiple_clues_and_ordered_evidence() {
         assert!(
             Request::parse("Merge adjacent strings.\nThe implementation checks each index.")
                 .is_none()
         );
-        assert!(Request::parse("A storage bug\nWhere is the tenantId validated?").is_none());
-        assert!(
-            Request::parse("Fix the bug where accountId validation rejects valid input.").is_none()
-        );
+        assert!(Request::parse("`Which function handles it?`").is_none());
+        assert!(Request::parse("> 在哪里写入？").is_none());
+        let followup = Request::parse("A storage bug\nWhere is the tenantId validated?").unwrap();
+        assert_eq!(followup.strength("1:1 guard tenantId"), NamedGuard);
+        for prompt in [
+            "Trace read, decode and store",
+            "追踪 read、decode、store 的执行顺序",
+        ] {
+            assert_eq!(
+                Request::parse(prompt)
+                    .unwrap()
+                    .strength("1:1 call read\n1:2 call decode\n1:3 call store"),
+                Calls(3)
+            );
+        }
+        let issue =
+            Request::parse("Fix the bug where accountId validation rejects valid input.").unwrap();
+        assert_eq!(issue.strength("1:1 guard accountId"), Absent);
         assert!(Request::parse("In the client, where is accountId validated?").is_some());
+        assert!(Request::parse("Where is accountId validated").is_some());
+        assert!(Request::parse("¿Se valida accountId?").is_some());
+        let quote = Request::parse("Die Methode `where?` ist defekt").unwrap();
+        assert!(!quote.words.contains_key("where"));
+        assert_eq!(
+            Request::parse("Fix `read decode save`")
+                .unwrap()
+                .strength("1:1 call read\n1:3 call decode\n1:5 call save"),
+            Absent
+        );
+        let with_sample =
+            Request::parse("Where is accountId validated?\n\n```\nunrelated_id\n```").unwrap();
+        assert_eq!(with_sample.strength("1:1 guard accountId"), NamedGuard);
         let check =
             Request::parse("Where is the tenant revision check that throws an exception?").unwrap();
         assert_eq!(
-            check.strength("12:1 throw Conflict\n11:1 guard tenant revision\n"),
-            4
+            check.strength("12:1@11:1 throw Conflict\n11:1 guard tenant revision\n"),
+            Failure(2)
         );
         assert_eq!(
             check.strength("10:1 throw Conflict\n11:1 guard tenant revision\n"),
-            0
+            Absent
         );
         assert_eq!(
             check.strength("11:1 guard tenant revision\n40:1 throw Conflict\n"),
-            0
+            Absent
         );
         let multiple = Request::parse("Where are userId and tenantId validated?").unwrap();
         assert_eq!(
             multiple.strength("1:1 guard userId\n2:1 guard tenantId\n3:1 throw Invalid\n"),
-            0
+            Absent
         );
         assert_eq!(
             multiple.strength("1:1 guard userId\n2:1 throw Invalid\n"),
-            0
+            Absent
         );
         assert_eq!(
             multiple.strength("1:1 guard userId tenantId\n2:1 throw Invalid\n"),
-            6
+            NamedGuard
         );
         let write =
             Request::parse("Where does the client read a stream, decode and store it?").unwrap();
         assert_eq!(
             write.strength("5:1 call store\n2:1 call stream read\n3:1 call decode\n"),
-            3
+            Calls(3)
         );
         assert_eq!(
             write.strength("1:1 call store\n2:1 call stream read\n3:1 call decode\n"),
-            0
+            Absent
         );
         assert_eq!(
             write.strength("1:1 call decode\n2:1 call decode\n3:1 call store\n"),
-            0
+            Absent
         );
     }
 
     #[test]
     fn matching_a_variable_alone_does_not_outrank_ordered_calls() {
         let request = Request::parse("Where do we read, decode and store accountId?").unwrap();
-        assert_eq!(request.strength("1:1 guard accountId"), 0);
+        assert_eq!(request.strength("1:1 guard accountId"), Absent);
         assert_eq!(
             request.strength("1:1 call accountId read\n2:1 call decode\n3:1 call store"),
-            3
+            Calls(3)
         );
         assert_eq!(
             request.strength(
                 "1:1 call read\n2:1 call decode\n3:1 call store\n4:1 call accountId store"
             ),
-            3
+            Calls(3)
         );
     }
 
@@ -390,19 +577,34 @@ mod tests {
             let request = Request::parse(query).unwrap();
             assert_eq!(
                 request.strength("1:1 call inputStream read\n2:1 call decode\n3:1 call save"),
-                3
+                Calls(3)
             );
             assert_eq!(
                 request.strength(
                     "1:1 call read\n2:1 call decode\n3:1 call save\n4:1 call inputStream"
                 ),
-                0
+                Absent
             );
             assert_eq!(
                 request.strength("1:1 call inputStream read\n2:1 call save\n3:1 call decode"),
-                0
+                Absent
             );
         }
+    }
+
+    #[test]
+    fn sequence_coverage_includes_late_contradictions_and_retries() {
+        let query = Request::parse("Where are fold and stamp?").unwrap();
+        assert_eq!(query.strength("1:1 call fold\n1:4 call stamp"), Calls(2));
+        let query = Request::parse("Where are fold, stamp, orbit and write?").unwrap();
+        let all = "1:1 call fold\n1:4 call stamp\n1:7 call orbit\n1:9 call write";
+        assert_eq!(query.strength(all), Calls(4));
+        let wrong = "1:1 call fold\n1:4 call stamp\n1:7 call write\n1:9 call orbit";
+        assert_eq!(query.strength(wrong), Absent);
+        assert_eq!(
+            query.strength(&format!("{wrong}\n2:1 call write")),
+            Calls(4)
+        );
     }
 
     #[test]
@@ -424,21 +626,21 @@ mod tests {
             let request = Request::parse(task).unwrap();
             let sequence =
                 |x, y, z| request.strength(&format!("1:1 call {x}\n2:1 call {y}\n3:1 call {z}"));
-            assert_eq!(sequence(a, b, c), 3);
-            assert_eq!(sequence(b, a, c), 0);
-            assert_eq!(sequence(a, b, "persist"), 0);
+            assert_eq!(sequence(a, b, c), Calls(3));
+            assert_eq!(sequence(b, a, c), Absent);
+            assert_eq!(sequence(a, b, "persist"), Absent);
         }
         let repeated = Request::parse("Where do we fold stamp orbit?").unwrap();
         assert_eq!(
             repeated.strength(
                 "1:1 call foldStampOrbit\n2:1 call foldStampOrbit\n3:1 call foldStampOrbit"
             ),
-            0
+            Absent
         );
         let query = Request::parse("在哪里检查摘要和清单？").unwrap();
         assert_eq!(
             query.strength("1:1 guard digest manifest\n2:1 throw Error"),
-            0
+            Absent
         );
     }
 
@@ -478,7 +680,7 @@ mod tests {
                     .map(|(p, _)| p.to_string())
                     .collect(),
             );
-            index.prefer_behavior(task, &mut ranked, &mut verified)
+            index.prefer_behavior(&Query::parse(task), &mut ranked, &mut verified)
         };
         let query = "Where is accountId validated?";
         assert_eq!(run(3, "Which function validates accountId?")?, Some(3));
@@ -492,7 +694,7 @@ mod tests {
         let mut same_file = [(1., 1), (0.8, 4)];
         let mut visible = Verified::new(["definition.ts".to_owned()].into_iter().collect());
         assert_eq!(
-            index.prefer_behavior(query, &mut same_file, &mut visible)?,
+            index.prefer_behavior(&Query::parse(query), &mut same_file, &mut visible)?,
             Some(4)
         );
         assert_eq!(same_file[0].1, 4);
@@ -500,7 +702,7 @@ mod tests {
         assert_eq!(run(3, "Where is `validate(accountId)` called?")?, None);
         db.execute(
             "UPDATE code_behavior SET summary=? WHERE symbol=1",
-            ["1:1 guard client data\n2:1 throw Error"],
+            ["1:1 guard client data\n2:1@1:1 throw Error"],
         )?;
         db.execute(
             "UPDATE code_behavior SET summary=? WHERE symbol=3",

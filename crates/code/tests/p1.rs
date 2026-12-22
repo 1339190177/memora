@@ -295,6 +295,11 @@ fn source_beats_distribution_unless_explicitly_requested() -> Result<()> {
         ("normalizeHeaders", "src/http.js"),
         ("normalize headers", "src/http.js"),
         ("normalize headers dist/app.js", "dist/app.js"),
+        ("normalize headers `dist/app.js`", "dist/app.js"),
+        ("normalize headers without dist/app.js", "src/http.js"),
+        ("normalize headers 不看 `dist/app.js`", "src/http.js"),
+        ("normalize headers [link](dist/app.js)", "src/http.js"),
+        ("normalize headers\n\n> dist/app.js", "src/http.js"),
     ] {
         let r = index.search(q, 6, false, &[])?;
         assert_eq!(r.hits[0].location.path, path, "{q}");
@@ -372,5 +377,59 @@ fn implementation_query_follows_test_out_to_production() -> Result<()> {
             )),
         "{results:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn mixed_requests_keep_implementation_and_requested_test_evidence() -> Result<()> {
+    let (tmp, db) = project(&[
+        (
+            "src/ledger.py",
+            "def persist(value):\n    return value\n\ndef save_invoice(value):\n    return persist(value)\n\ndef submit(value):\n    return save_invoice(value)\n",
+        ),
+        (
+            "tests/unit.py",
+            "from src.ledger import save_invoice\n\ndef test_invoice_unit():\n    assert save_invoice(42) == 42\n",
+        ),
+        (
+            "tests/integration.py",
+            "from src.ledger import save_invoice\n\ndef test_invoice_integration():\n    assert save_invoice(42) == 42\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let names = |q: &str| -> Result<Vec<String>> {
+        Ok(index
+            .search_bilingual(q, 6, false)?
+            .hits
+            .into_iter()
+            .map(|h| h.location.name)
+            .collect())
+    };
+    assert_eq!(names("save_invoice")?[0], "save_invoice");
+    for q in [
+        "Show save_invoice implementation and tests",
+        "save_invoice 实现和测试",
+    ] {
+        let hits = names(q)?;
+        assert!(hits.iter().any(|n| n == "save_invoice"), "{q} {hits:?}");
+        assert!(
+            hits.iter().any(|n| n.starts_with("test_invoice")),
+            "{q} {hits:?}"
+        );
+    }
+    for q in [
+        "save_invoice 看单元测试，不看集成测试",
+        "Show save_invoice unit tests but not integration tests",
+    ] {
+        let hits = names(q)?;
+        let first_test = hits.iter().find(|n| n.starts_with("test_invoice"));
+        assert_eq!(
+            first_test.map(String::as_str),
+            Some("test_invoice_unit"),
+            "{q} {hits:?}"
+        );
+    }
     Ok(())
 }

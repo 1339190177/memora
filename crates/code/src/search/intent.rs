@@ -1,0 +1,576 @@
+//! Separate request language from quoted evidence. Preserve byte offsets
+//! so a detected question can still select its action in the original task.
+use super::{language::Language, source::SourcePreference};
+use pulldown_cmark::{Event, Parser, Tag};
+
+// Graph requests are a set. A second relationship never discards the first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Intent(u8);
+
+impl Intent {
+    pub const GENERAL: Self = Self(0);
+    pub const IMPLEMENTATION: Self = Self(1);
+    pub const CALLERS: Self = Self(2);
+    pub const IMPACT: Self = Self(4);
+    pub const TESTS: Self = Self(8);
+
+    pub fn has(self, role: Self) -> bool {
+        self.0 & role.0 != 0
+    }
+
+    pub fn incoming(self) -> bool {
+        self.has(Self::CALLERS) || self.has(Self::IMPACT)
+    }
+
+    // File-level implementation overrides can displace another requested
+    // relation. Only allow them on an unqualified or implementation-only read.
+    pub fn implementation_only_or_general(self) -> bool {
+        matches!(self, Self::GENERAL | Self::IMPLEMENTATION)
+    }
+
+    pub fn detect(task: &str) -> Self {
+        Analysis::parse(&project(task).text.to_ascii_lowercase()).intent
+    }
+}
+
+#[derive(Default)]
+struct Analysis {
+    intent: Intent,
+    question: Option<(usize, usize)>,
+    anchor_end: Option<usize>,
+    source: SourcePreference,
+    negatives: Vec<std::ops::Range<usize>>,
+}
+
+static GRAMMAR: std::sync::LazyLock<std::collections::HashMap<&str, &str>> =
+    std::sync::LazyLock::new(|| {
+        include_str!("../../data/query-grammar.tsv")
+            .lines()
+            .filter_map(|row| row.split_once('\t'))
+            .collect()
+    });
+
+pub(super) fn token(text: &str) -> (usize, &'static str) {
+    let first = text.chars().next().unwrap();
+    if super::han(first) {
+        // Longest annotated form. Unknown Han characters remain individually
+        // addressable, so an unfamiliar noun cannot swallow the next cue.
+        static MAX: std::sync::LazyLock<usize> =
+            std::sync::LazyLock::new(|| GRAMMAR.keys().map(|word| word.len()).max().unwrap());
+        let mut matched = (first.len_utf8(), "");
+        for (i, c) in text
+            .char_indices()
+            .take_while(|(i, c)| *i < *MAX && super::han(*c))
+        {
+            let end = i + c.len_utf8();
+            if let Some(&tag) = GRAMMAR.get(&text[..end]) {
+                matched = (end, tag);
+            }
+        }
+        return matched;
+    }
+    let end = text
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '\'' | '’')) || super::han(c))
+        .unwrap_or(text.len());
+    if end == 0 {
+        return (first.len_utf8(), "");
+    }
+    let word = &text[..end];
+    let tag = GRAMMAR.get(word).copied().or_else(|| {
+        // UD separates contracted auxiliaries and particles. Recover the
+        // suffix when the writer supplied the original contraction.
+        let split = word.find(['\'', '’'])?;
+        let (start, _) = word[..split].char_indices().next_back()?;
+        GRAMMAR.get(&word[start..]).copied()
+    });
+    (end, tag.unwrap_or(""))
+}
+
+impl Analysis {
+    fn parse(text: &str) -> Self {
+        let mut result = Self::default();
+        let mut negative_start = 0;
+        let mut passive = false;
+        let mut negated = false;
+        let mut test_end = None;
+        let mut test_target = false;
+        let mut nominal = false;
+        let mut adposition = false;
+        let mut modal = false;
+        let mut call = false;
+        let mut i = 0;
+        while i < text.len() {
+            let (len, tag) = token(&text[i..]);
+            let end = i + len;
+            let part = &text[i..end];
+            if tag == "cc"
+                || (tag == "relative" && !modal)
+                || part.starts_with([
+                    ',', '.', ';', ':', '，', '。', '；', '：', '!', '！', '?', '？', '\n',
+                ])
+            {
+                if negated {
+                    result.negatives.push(negative_start..i);
+                }
+                negated = false;
+                modal = false;
+            }
+            if tag == "neg" && !negated {
+                negated = true;
+                negative_start = end;
+            } else if negated && tag == "aux" {
+                modal = true;
+            } else if matches!(tag, "wh" | "wh-det") && !negated && result.question.is_none() {
+                nominal = tag == "wh-det" && !adposition;
+                result.question = Some((i, end));
+            } else if matches!(tag, "aux" | "clf")
+                && let Some((start, after)) = result.question
+                && text[after..i].trim().is_empty()
+            {
+                result.question = Some((start, end));
+            }
+            if !part.trim().is_empty() {
+                adposition = tag == "adp";
+            }
+            let role = match tag {
+                "test" => {
+                    if negated {
+                        let modifier = text[negative_start..i].trim();
+                        if !modifier.is_empty() {
+                            result.source.excluded_test_terms.push(modifier.to_owned());
+                        }
+                    } else {
+                        test_end.get_or_insert(end);
+                        test_target |= result.question.is_some();
+                    }
+                    Intent::TESTS
+                }
+                "definition" | "implementation" => Intent::IMPLEMENTATION,
+                "impact" => Intent::IMPACT,
+                "callee" => Intent::IMPLEMENTATION,
+                "caller" if passive => Intent::IMPLEMENTATION,
+                "caller" => Intent::CALLERS,
+                "call"
+                    if text
+                        .get(end..)
+                        .is_some_and(|tail| !tail.is_empty() && token(tail).1 == "nominalizer") =>
+                {
+                    if passive {
+                        Intent::IMPLEMENTATION
+                    } else {
+                        Intent::CALLERS
+                    }
+                }
+                "call" => {
+                    call |= !negated;
+                    Intent::GENERAL
+                }
+                _ => Intent::GENERAL,
+            };
+            if !part.trim().is_empty() {
+                passive = tag == "passive";
+            }
+            // A negative occurrence supplies no positive vote. It cannot
+            // revoke a separately requested object of the same role.
+            if !negated {
+                result.intent.0 |= role.0;
+                result.source.observe(tag);
+            }
+            i = end;
+        }
+        if negated {
+            result.negatives.push(negative_start..text.len());
+        }
+        // A test already named before the question is a possible starting
+        // point. The later graph walk must still verify the test and callee.
+        if let (Some(stop), Some((pivot, _))) = (test_end, result.question)
+            && stop <= pivot
+            && !test_target
+            && !result.intent.has(Intent::CALLERS)
+        {
+            result.anchor_end = Some(stop);
+            result.intent.0 &= !Intent::TESTS.0;
+            result.intent.0 |= Intent::IMPLEMENTATION.0;
+        } else if call && result.intent == Intent::GENERAL && result.question.is_some() {
+            result.intent = Intent::CALLERS;
+        }
+        // A determiner names a requested object. Without an explicit test
+        // anchor, truncating its modifiers can make an unrelated callee win.
+        if nominal && result.anchor_end.is_none() {
+            result.question = None;
+        }
+        result
+    }
+}
+
+/// The main search pipeline uses one projection for all routing decisions.
+/// Retrieval, identifier extraction and excerpts still see the original task.
+pub(super) struct Query<'a> {
+    pub raw: &'a str,
+    pub prose: String,
+    pub intent: Intent,
+    pub question: Option<(usize, usize)>,
+    pub anchor_end: Option<usize>,
+    pub language: Option<Language>,
+    pub source: SourcePreference,
+    pub quoted_call: bool,
+}
+
+impl<'a> Query<'a> {
+    pub fn parse(raw: &'a str) -> Self {
+        let Projection {
+            text: mut prose,
+            quoted_call,
+            files,
+            identifiers,
+        } = project(raw);
+        let language = Language::request(&prose);
+        let Analysis {
+            intent,
+            question,
+            anchor_end,
+            mut source,
+            negatives,
+        } = Analysis::parse(&prose.to_ascii_lowercase());
+        source.finish(raw, intent);
+        // For long issue reports a path outside the heading can corroborate
+        // a retrieved symbol, but cannot nominate a whole file on its own.
+        let heading =
+            super::focus::Focus::split(raw).and_then(|(title, _)| raw.substr_range(title));
+        for (offset, path) in files {
+            let next = negatives.partition_point(|r| r.end <= offset);
+            if !negatives.get(next).is_some_and(|r| r.contains(&offset)) {
+                let direct = heading.as_ref().is_none_or(|r| r.contains(&offset));
+                *source.files.entry(path).or_default() |= direct;
+            }
+        }
+        // Preserve the spelling of standalone identifiers without
+        // reintroducing link destinations, samples or excluded objects.
+        for span in identifiers {
+            prose.replace_range(span.clone(), &raw[span]);
+        }
+        for span in negatives {
+            prose.replace_range(span.clone(), &" ".repeat(span.len()));
+        }
+        Self {
+            raw,
+            prose,
+            intent,
+            question,
+            anchor_end,
+            language,
+            source,
+            quoted_call,
+        }
+    }
+}
+
+struct Projection {
+    text: String,
+    quoted_call: bool,
+    files: Vec<(usize, String)>,
+    identifiers: Vec<std::ops::Range<usize>>,
+}
+
+pub(super) fn compound_identifier(s: &str) -> bool {
+    s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && s.bytes().any(|b| b.is_ascii_alphabetic())
+        && ((s.bytes().any(|b| b.is_ascii_digit()) && s.bytes().any(|b| b.is_ascii_uppercase()))
+            || s.contains('_')
+            || s.as_bytes()
+                .windows(2)
+                .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase()))
+}
+
+fn file_name(value: &str) -> Option<String> {
+    let path = value.trim_start_matches("./");
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains("..")
+        || !path
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '.' | '_' | '-' | '/'))
+        || !crate::parse::supports(path.as_ref())
+    {
+        return None;
+    }
+    Some(path.to_owned())
+}
+
+fn project(task: &str) -> Projection {
+    let mut files = Vec::new();
+    let mut identifiers = Vec::new();
+    let heading_end = task.len() - task.trim_start().len()
+        + task.trim_start().lines().next().unwrap_or_default().len();
+    let mut quoted_call = false;
+    // Only source-backed Markdown text can express intent. Link destinations,
+    // markup and code are still available in the unmodified retrieval query.
+    let mut text: Vec<_> = task
+        .bytes()
+        .map(|b| if b == b'\n' { b } else { b' ' })
+        .collect();
+    let mut excluded_until = 0;
+    for (event, span) in Parser::new(task).into_offset_iter() {
+        if span.start < excluded_until {
+            continue;
+        }
+        match event {
+            Event::Start(Tag::BlockQuote(_) | Tag::CodeBlock(_) | Tag::HtmlBlock) => {
+                excluded_until = span.end;
+            }
+            Event::Code(code) => {
+                quoted_call |= span.end <= heading_end && code.contains('(');
+                // A single path in backticks is explicit. Do not mine
+                // arbitrary snippets for string literals or comments.
+                if let Some(path) = file_name(&code) {
+                    files.push((span.start, path));
+                } else if compound_identifier(&code)
+                    && let Some(start) = task[span.clone()].find(code.as_ref())
+                {
+                    let start = span.start + start;
+                    identifiers.push(start..start + code.len());
+                }
+            }
+            Event::Text(_) => text[span.clone()].copy_from_slice(&task.as_bytes()[span]),
+            _ => {}
+        }
+    }
+    let inline_count = files.len();
+    let visible = std::str::from_utf8(&text).expect("whole Markdown spans");
+    for value in visible.split(|c: char| {
+        super::han(c) || !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/')
+    }) {
+        let value = value.trim_end_matches('.');
+        if !value.is_empty()
+            && let Some(path) = file_name(value)
+        {
+            let span = visible
+                .substr_range(value)
+                .expect("split returns subslices");
+            files.push((span.end - path.len(), path));
+        }
+    }
+    // Hide the whole filename, including hyphenated components, while
+    // preserving the punctuation that closes a negative clause.
+    for (start, path) in &files[inline_count..] {
+        text[*start..*start + path.len()].fill(b' ');
+    }
+    // Keep code-shaped tokens intact while identifying them. Splitting
+    // punctuation first would turn a path or namespace into separate votes.
+    let mut i = 0;
+    while i < text.len() {
+        let start = i;
+        while i < text.len() && (text[i].is_ascii_alphanumeric() || b"_./\\:".contains(&text[i])) {
+            i += 1;
+        }
+        if i == start {
+            i += 1;
+            continue;
+        }
+        let token = &text[start..i];
+        let qualified = token
+            .windows(2)
+            .any(|p| p == b"::" || (p[0] == b'.' && p[1].is_ascii_alphanumeric()));
+        if qualified || token.iter().any(|b| b"_/\\".contains(b)) || text.get(i) == Some(&b'(') {
+            if compound_identifier(&task[start..i]) && text.get(i) != Some(&b'(') {
+                identifiers.push(start..i);
+            }
+            text[start..i].fill(b' ');
+        }
+    }
+    Projection {
+        text: String::from_utf8(text)
+            .expect("only complete Markdown spans and ASCII bytes were masked"),
+        quoted_call,
+        files,
+        identifiers,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepositions_preserve_polarity() {
+        assert_eq!(
+            Intent::detect("Show implementation without tests"),
+            Intent::IMPLEMENTATION
+        );
+        assert!(Intent::detect("Show implementation with tests").has(Intent::TESTS));
+    }
+
+    #[test]
+    fn contrasting_test_kinds_preserve_the_requested_role() {
+        for task in [
+            "看单元测试，不看集成测试",
+            "Show unit tests but not integration tests",
+            "No integration tests, only unit tests",
+        ] {
+            let query = Query::parse(task);
+            assert_eq!(query.intent, Intent::TESTS, "{task}");
+            assert!(query.source.preferred("tests/unit.rs", true));
+            assert!(!query.source.preferred("tests/integration.rs", true));
+        }
+    }
+
+    #[test]
+    fn declarative_agents_and_patients_have_opposite_directions() {
+        for task in ["查看调用方", "找到调用者", "List callers"] {
+            assert_eq!(Intent::detect(task), Intent::CALLERS, "{task}");
+        }
+        for task in ["查看被调用方", "列出被调用者", "List callees"] {
+            assert_eq!(Intent::detect(task), Intent::IMPLEMENTATION, "{task}");
+        }
+    }
+
+    #[test]
+    fn mixed_incoming_relations_cannot_choose_a_callee() {
+        for task in [
+            "Callers and impact, where does it write?",
+            "调用方和影响，在哪里保存？",
+        ] {
+            let query = Query::parse(task);
+            assert!(query.intent.has(Intent::CALLERS) && query.intent.has(Intent::IMPACT));
+            assert!(super::super::first::Goal::parse(&query).action.is_none());
+        }
+    }
+
+    #[test]
+    fn excluded_tests_do_not_route_to_test_files() {
+        for task in [
+            "只看实现，不要测试。",
+            "Show the implementation, not tests.",
+        ] {
+            let query = Query::parse(task);
+            assert_eq!(query.intent, Intent::IMPLEMENTATION, "{task}");
+            assert!(!query.source.preferred("tests/input.rs", true));
+        }
+    }
+
+    #[test]
+    fn joint_requests_do_not_select_tests_alone() {
+        for task in ["实现和测试", "Show tests and implementation"] {
+            let query = Query::parse(task);
+            assert!(query.intent.has(Intent::TESTS), "{task}");
+            assert!(query.intent.has(Intent::IMPLEMENTATION), "{task}");
+            assert!(query.source.preferred("tests/input.rs", true));
+        }
+    }
+
+    #[test]
+    fn predicate_scope_and_nominal_questions() {
+        let request = Query::parse("不会回写的测试由哪个函数提交账单？");
+        assert!(request.anchor_end.is_some());
+        assert_eq!(request.intent, Intent::IMPLEMENTATION);
+        assert!(!Intent::detect("不要集成层的测试").has(Intent::TESTS));
+        for task in [
+            "消息在哪排队",
+            "On retry, at which stage is the request enqueued?",
+        ] {
+            assert!(Query::parse(task).question.is_some(), "{task}");
+        }
+        for task in [
+            "保存之前，哪个组件检查账单？",
+            "After parsing, which module saves the invoice?",
+        ] {
+            assert!(Query::parse(task).question.is_none(), "{task}");
+        }
+    }
+
+    #[test]
+    fn relations_are_local_to_the_clause_and_question() {
+        for task in ["不要实现，只看测试", "Tests but not implementation"] {
+            assert_eq!(Intent::detect(task), Intent::TESTS, "{task}");
+        }
+        for task in ["Which test calls `save()`?", "哪些测试覆盖 `save()`？"] {
+            let request = Query::parse(task);
+            assert_eq!(request.intent, Intent::TESTS);
+            assert_eq!(request.anchor_end, None);
+        }
+        for task in [
+            "Payment test — what stores the record?",
+            "支付测试由谁保存账单？",
+        ] {
+            let request = Query::parse(task);
+            assert_eq!(request.intent, Intent::IMPLEMENTATION);
+            assert!(request.anchor_end.is_some());
+        }
+        assert_eq!(
+            Intent::detect("请分析 `测试` 和 `implementation`"),
+            Intent::GENERAL
+        );
+        assert_eq!(Intent::detect("No tests. `which test?`"), Intent::GENERAL);
+    }
+
+    #[test]
+    fn code_examples_do_not_choose_the_relation() {
+        for mention in [
+            "src/tests/load.rs",
+            "test-handler.rs",
+            "tests::load",
+            "api.test()",
+            "test_load",
+            "caller_id",
+            "[source](https://example.org/tests?mode=impact)",
+            "[source](src/tests/例.rs)",
+            "\n\n> 追踪测试\n>\n> > nested calls",
+            "foo.impact",
+            "`测试调用方`",
+            "``foo `test` bar``",
+            "\n\n> Which test calls it?",
+            "\n\n~~~rs\n#[test] fn verify() {}\n~~~",
+        ] {
+            let task = format!("How is the cache invalidated? {mention}");
+            assert_eq!(
+                Intent::detect(&task),
+                Intent::detect("How is the cache invalidated?"),
+                "{task}"
+            );
+        }
+        assert_eq!(Intent::detect("Investigate a regression"), Intent::GENERAL);
+        assert_eq!(
+            Intent::detect("Which test checks a regression?"),
+            Intent::TESTS
+        );
+        assert_eq!(Intent::detect("Who calls `test_load`?"), Intent::CALLERS);
+    }
+
+    #[test]
+    fn sentence_after_a_path_starts_a_new_scope() {
+        let query = Query::parse("Not old.rs. Show tests in src/new.rs.");
+        assert_eq!(query.intent, Intent::TESTS);
+        assert_eq!(
+            query.source.files.keys().collect::<Vec<_>>(),
+            ["src/new.rs"]
+        );
+    }
+
+    #[test]
+    fn only_prose_selects_a_language() {
+        for task in [
+            "Go implementation in `Python`?",
+            "Go [example](rust)",
+            "Go\n\n> Python",
+        ] {
+            assert_eq!(Query::parse(task).language, Some(Language::Go), "{task}");
+        }
+        assert_eq!(Query::parse("go to the cache").language, None);
+        assert_eq!(Query::parse("Go and Python").language, None);
+    }
+
+    #[test]
+    fn offsets_survive_unicode_and_markdown() {
+        let inline = Query::parse("查看 `账单.rs`");
+        assert_eq!(inline.source.files.get("账单.rs"), Some(&true));
+        let task = "读取 `测试文件` 后，在哪里实现？";
+        let clean = Query::parse(task).prose;
+        assert_eq!(clean.len(), task.len());
+        assert_eq!(clean.find("在哪里"), task.find("在哪里"));
+        assert_eq!(Analysis::parse(&clean).intent, Intent::IMPLEMENTATION);
+        assert_eq!(
+            Intent::detect("**Which test** checks `a.b`?"),
+            Intent::TESTS
+        );
+    }
+}

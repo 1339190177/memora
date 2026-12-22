@@ -36,7 +36,8 @@ pub(super) fn ranked(plan: &Plan, result: &Results) -> Vec<Definition> {
 }
 
 impl TaskPlan {
-    /// Give whole definitions and fine-grained evidence equal initial shares.
+    /// Balance competing views by marginal cost. A leading statement block
+    /// already included in a complete definition needs no second reservation.
     /// Promote only coordinates that survived verification and ranking.
     pub fn prioritize_functions(
         &mut self,
@@ -47,8 +48,8 @@ impl TaskPlan {
         if self.functions.is_empty() {
             return Ok(());
         }
-        let mut remaining_bytes = bytes / 2;
-        let mut remaining_tokens = tokens.map(|n| n / 2);
+        let mut remaining_bytes = bytes;
+        let mut remaining_tokens = tokens;
         let mut available: HashSet<_> = self.order.iter().copied().collect();
         let mut order = Vec::with_capacity(self.lines());
         let mut boundaries = vec![];
@@ -70,13 +71,31 @@ impl TaskPlan {
             if size > byte_cap || tokens.is_some_and(|n| cost > n / rank) {
                 continue;
             }
-            if let Some(limit) = &mut remaining_tokens {
-                if cost > *limit {
-                    continue;
-                }
-                *limit -= cost;
+            if remaining_tokens.is_some_and(|limit| cost > limit) {
+                continue;
             }
-            remaining_bytes -= size;
+            let after_bytes = remaining_bytes - size;
+            let after_tokens = remaining_tokens.map(|limit| limit - cost);
+            // Match the cumulative wire cost for competing statements. Once
+            // either budget is contested, accept only a whole definition
+            // already leading the remaining statement queue. This may restore
+            // source order but cannot displace a different statement.
+            let competing = after_bytes < bytes - after_bytes
+                || tokens
+                    .zip(after_tokens)
+                    .is_some_and(|(total, left)| left < total - left);
+            if competing
+                && !self
+                    .order
+                    .iter()
+                    .filter(|p| available.contains(*p))
+                    .take(block.len())
+                    .all(|&(f, n)| f == file && (start..=end).contains(&n))
+            {
+                continue;
+            }
+            remaining_tokens = after_tokens;
+            remaining_bytes = after_bytes;
             for coord in block {
                 available.remove(&coord);
                 order.push(coord);
@@ -160,6 +179,40 @@ mod tests {
         assert_eq!(page.boundaries, [3, 6, 7, 8]);
         let after = page.page(0..page.lines())?.entries.remove(0);
         assert_eq!(serde_json::to_value(before)?, serde_json::to_value(after)?);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_definition_can_exceed_a_split_but_not_the_wire_budget() -> Result<()> {
+        for (bytes, tokens, accepted) in [
+            (210, Some(70), true),
+            (210, None, true),
+            (209, None, false),
+            (210, Some(69), false),
+        ] {
+            let mut page = task();
+            page.functions.truncate(1);
+            page.order = [6, 4, 5, 1, 7, 2, 3, 9].map(|n| (0, n)).to_vec();
+            let before = page.order.clone();
+            page.prioritize_functions(bytes, tokens, |_| Ok((210, 70)))?;
+            if accepted {
+                assert_eq!(&page.order[..3], &[(0, 4), (0, 5), (0, 6)]);
+                assert_eq!(&page.order[3..], &before[3..]);
+            } else {
+                assert_eq!(page.order, before);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn partial_agreement_cannot_spend_another_statements_reservation() -> Result<()> {
+        let mut page = task();
+        page.functions.truncate(1);
+        page.order.swap(0, 1);
+        let before = page.order.clone();
+        page.prioritize_functions(419, None, |_| Ok((210, 0)))?;
+        assert_eq!(page.order, before);
         Ok(())
     }
 

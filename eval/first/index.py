@@ -19,6 +19,30 @@ def run(work, binary, *cmd):
         "--project", work / "public", "--db", work / "bench.db", *cmd], timeout=600))
 
 
+def verify_index(db, work):
+    # Compare the pinned archive with the staged snapshot, including blob ids.
+    # The same files can produce different chunk boundaries across parsers.
+    repo = work / "public"
+    archive = subprocess.check_output(
+        ["git", "ls-tree", "-r", "-z", compare.REV], cwd=compare.ROOT, text=True)
+    expected = {}
+    for item in archive.split("\0")[:-1]:
+        meta, path = item.split("\t", 1)
+        mode, kind, blob = meta.split()
+        if mode.startswith("100") and kind == "blob" and Path(path).suffix in compare.SUPPORTED:
+            expected[path] = blob
+    tracked = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=repo, text=True)
+    actual = {item.split("\t", 1)[1]: item.split()[1] for item in tracked.split("\0")[:-1]}
+    if expected != actual or subprocess.check_output(
+            ["git", "status", "--porcelain", "--ignored"], cwd=repo, text=True).splitlines() != [
+                "A  " + path for path in sorted(expected)]:
+        raise RuntimeError("Unexpected benchmark source snapshot")
+    indexed = {row[0] for row in db.execute("SELECT path FROM code_file")}
+    chunks, embedded = db.execute("SELECT count(*), count(vector) FROM code_chunk").fetchone()
+    if indexed != set(expected) or not chunks or embedded != chunks:
+        raise RuntimeError("Incomplete source-only index")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
@@ -35,4 +59,5 @@ if __name__ == "__main__":
         db.execute("INSERT INTO local_models VALUES(1,?)", (json.dumps(settings),))
     r = run(work, args.baseline, "code-index", "--embed")
     print(r)
-    assert (r["updated"], r["symbols"], r["embedded"], r["chunks"]) == (51, 602, 968, 968)
+    with sqlite3.connect(work / "bench.db") as db:
+        verify_index(db, work)

@@ -9,74 +9,71 @@ pub(super) struct Goal<'a> {
 }
 
 impl<'a> Goal<'a> {
-    pub fn parse(task: &'a str, intent: Intent) -> Self {
-        let lower = task.to_ascii_lowercase();
-        let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
-        if intent == Intent::Tests {
-            if has(&[
-                "哪个测试",
-                "哪些测试",
-                "什么测试",
-                "哪条测试",
-                "which test",
-                "what test",
-            ]) {
-                return Self::default();
-            }
-            for word in ["测试", "用例", " test "] {
-                if let Some((left, right)) = lower.split_once(word)
-                    && !left.trim().is_empty()
-                    && [
-                        "调用哪",
-                        "哪个方法",
-                        "哪个函数",
-                        "交给哪",
-                        "依靠哪",
-                        "在哪里",
-                        "calls which",
-                        "invokes which",
-                        "which method",
-                        "which function",
-                        "where does",
-                    ]
-                    .iter()
-                    .any(|s| right.contains(s))
-                {
-                    let (anchor, rest) = task.split_at(left.len() + word.len());
-                    let action = [
-                        "哪个方法",
-                        "哪个函数",
-                        "在哪里",
-                        "which method",
-                        "which function",
-                    ]
-                    .iter()
-                    .filter_map(|s| right.find(s).map(|i| &rest[i + s.len()..]))
-                    .find(|tail| tail.chars().count() >= 5)
-                    .unwrap_or(rest);
-                    return Self {
-                        anchor: Some(anchor),
-                        action: Some(action),
-                    };
-                }
-            }
+    pub fn parse(query: &Query<'a>) -> Self {
+        let task = query.raw;
+        let intent = query.intent;
+        if intent.incoming() {
             return Self::default();
         }
-        if matches!(intent, Intent::Callers | Intent::Impact) {
+        let Some((pivot, end)) = query.question else {
+            return Self::default();
+        };
+        if task[..pivot].trim().is_empty() || intent.has(Intent::TESTS) {
             return Self::default();
         }
-        let action = ["在哪里", "在哪", "哪里", "where does ", "where is "]
-            .iter()
-            .filter_map(|s| lower.find(s).map(|i| (i, s.len())))
-            .filter(|(i, _)| *i > 0)
-            .min_by_key(|(i, len)| (*i, std::cmp::Reverse(*len)))
-            .map(|(i, len)| &task[i + len..])
-            .filter(|s| s.chars().count() >= 5);
+        let anchor = query.anchor_end.map(|stop| task[..stop].trim());
+        let action = task[end..].trim_start();
+        if !action.chars().any(char::is_alphanumeric) {
+            return Self::default();
+        }
         Self {
-            anchor: None,
-            action,
+            anchor,
+            action: Some(action),
         }
     }
+}
+
+// Otsu (1979): maximize between-class variance over the distinct
+// observed scores. Small shortlists need no bins or calibrated cosine floor.
+// Positive singletons can corroborate a verified edge. Flat multi-candidate
+// distributions provide no preference.
+pub(super) struct UpperClass(f32);
+
+impl UpperClass {
+    pub(super) fn contains(&self, s: Option<f32>) -> bool {
+        s.is_some_and(|v| v.is_finite() && v > 0. && v >= self.0)
+    }
+}
+
+pub(super) fn upper_class(scores: impl Iterator<Item = f32>) -> UpperClass {
+    let mut values: Vec<_> = scores.filter(|s| s.is_finite()).collect();
+    values.sort_by(f32::total_cmp);
+    let total: f64 = values.iter().copied().map(f64::from).sum();
+    let mut sum = 0.;
+    let mut best = 0.;
+    let mut floor = if values.len() == 1 {
+        values[0]
+    } else {
+        f32::INFINITY
+    };
+    for (i, pair) in values.windows(2).enumerate() {
+        sum += f64::from(pair[0]);
+        if pair[0] == pair[1] {
+            continue;
+        }
+        let left = (i + 1) as f64;
+        let right = values.len() as f64 - left;
+        let variance = left * right * (sum / left - (total - sum) / right).powi(2);
+        if variance >= best {
+            best = variance;
+            floor = pair[1];
+        }
+    }
+    UpperClass(floor)
+}
+
+pub(super) fn resolved(label: &str) -> bool {
+    crate::relation_provenance(Some(label), None) != crate::Provenance::Ambiguous
 }
 
 impl CodeIndex<'_> {
@@ -89,15 +86,17 @@ impl CodeIndex<'_> {
     ) -> Result<Option<(i64, i64)>> {
         let mut seeds = scores
             .iter()
-            .filter_map(|(&id, c)| Some((id, c.anchor?)))
+            .filter_map(|(&id, c)| Some((id, c.anchor.filter(|v| v.is_finite())?)))
             .collect::<Vec<_>>();
         seeds.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        seeds.truncate(24);
+        let strong_anchor = upper_class(seeds.iter().map(|&(_, sim)| sim));
         let mut lookup = self.db.prepare(
             "SELECT f.path,s.qualified,f.digest,s.is_test FROM code_symbol s
              JOIN code_file f ON s.file=f.id WHERE f.project=? AND s.id=?",
         )?;
-        for (seed, strength) in seeds.into_iter().take(24) {
-            if strength < 0.45 {
+        for (seed, strength) in seeds {
+            if !strong_anchor.contains(Some(strength)) {
                 break;
             }
             let (path, name, hash, test): (String, String, String, bool) = lookup
@@ -107,29 +106,36 @@ impl CodeIndex<'_> {
             if !test || !verify(verified, Path::new(self.project), &path, hash)? {
                 continue;
             }
-            let links = self.neighbors(seed, verified, scores, Intent::Implementation)?;
-            let mut choices = links
+            let links = self.neighbors(seed, verified, scores, Intent::IMPLEMENTATION)?;
+            let mut choices: Vec<_> = links
                 .into_iter()
                 .filter_map(|link| {
-                    if link.incoming || link.test || link.loc.confidence? < 0.6 {
+                    if link.incoming || link.test || !resolved(link.loc.resolution.as_deref()?) {
                         return None;
                     }
-                    let c = scores.get(&link.id)?;
-                    let action = c.action?;
-                    if action < 0.35 {
-                        return None;
-                    }
-                    let typed = matches!(
-                        link.loc.resolution.as_deref(),
-                        Some("local_type" | "parameter_type" | "constructor" | "field_type")
-                    );
-                    Some((action + if typed { 0.04 } else { 0. }, link))
+                    // Resolution establishes eligibility. Its confidence estimates
+                    // binding certainty, not similarity to the requested action.
+                    let evidence = scores.get(&link.id)?.action?;
+                    (evidence.is_finite() && evidence > 0.).then_some((evidence, link))
                 })
-                .collect::<Vec<_>>();
-            choices.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
-            let Some((_, link)) = choices.into_iter().next() else {
+                .collect();
+            // A resolved receiver can distinguish actions in the same
+            // high-scoring group. Never lift one out of the lower group.
+            let high = upper_class(choices.iter().map(|c| c.0));
+            choices.retain(|c| high.contains(Some(c.0)));
+            choices.sort_by(|a, b| {
+                expand::typed_receiver(&b.1.loc)
+                    .cmp(&expand::typed_receiver(&a.1.loc))
+                    .then_with(|| b.0.total_cmp(&a.0))
+            });
+            // Endpoint ids carry no information about an ambiguous call.
+            let mut choices = choices.into_iter();
+            let Some((best, link)) = choices.next() else {
                 return Ok(None);
             };
+            if choices.next().is_some_and(|(next, _)| best == next) {
+                return Ok(None);
+            }
             scores.get_mut(&link.id).unwrap().via = Some(Expansion {
                 path,
                 name,
@@ -148,15 +154,6 @@ pub(super) fn promote(ranked: &mut [(f32, i64)], id: i64) {
     if let Some(pos) = ranked.iter().position(|r| r.1 == id) {
         ranked[..=pos].rotate_right(1);
     }
-}
-
-pub(super) fn quoted_call(task: &str) -> bool {
-    task.trim_start().lines().next().is_some_and(|line| {
-        line.split('`')
-            .skip(1)
-            .step_by(2)
-            .any(|code| code.contains('('))
-    })
 }
 
 // Compare files rather than adjacent symbols. A runner-up can contain the
@@ -197,9 +194,6 @@ pub(super) fn prefer_function(
             break;
         }
         files.push(file);
-        if files.len() == 5 {
-            break;
-        }
     }
     let Some((sim, id, true)) = files
         .iter()
@@ -209,20 +203,39 @@ pub(super) fn prefer_function(
         return;
     };
     let winner = scores[&id].file.unwrap();
-    if files[0] == winner || sim < 0.5 {
+    if files[0] == winner || sim <= 0. || scores[&ranked[0].1].exact {
         return;
     }
-    let Some(next) = files
-        .iter()
-        .filter(|&&f| f != winner)
-        .filter_map(|f| evidence[f].best.map(|x| x.0))
-        .max_by(f32::total_cmp)
-    else {
+    // Measure separation on the already verified shortlist. With only two
+    // scores there is no independent estimate of spread, so require a
+    // second channel. Never promote tied or non-finite observations.
+    let mut n = 0.;
+    let mut mean = 0.;
+    let mut m2 = 0.;
+    let mut next = f32::NEG_INFINITY;
+    for &file in &files {
+        let Some((score, _, _)) = evidence[&file].best else {
+            continue;
+        };
+        if !score.is_finite() {
+            return;
+        }
+        if file != winner {
+            next = next.max(score);
+        }
+        n += 1.;
+        let delta = f64::from(score) - mean;
+        mean += delta / n;
+        m2 += delta * (f64::from(score) - mean);
+    }
+    if n < 2. || sim <= next {
         return;
-    };
+    }
     let lexical = |f| evidence[&f].lexical.unwrap_or(usize::MAX);
-    // Require agreement between independent channels for close calls.
-    if sim - next >= 0.10 || (sim - next >= 0.015 && lexical(winner) < lexical(files[0])) {
+    let corroborated = lexical(winner) < lexical(files[0]);
+    let spread = (m2 / (n - 1.)).sqrt();
+    let margin = f64::from(sim) - f64::from(next);
+    if (corroborated && margin > spread / n.sqrt()) || (n > 2. && margin > spread) {
         promote(ranked, id);
     }
 }
@@ -231,11 +244,29 @@ pub(super) fn prefer_function(
 mod tests {
     use super::*;
     #[test]
+    fn separate_observed_groups_without_an_absolute_cosine_threshold() {
+        for scale in [1., 0.1] {
+            let high = upper_class([0.52, 0.08, 0.5, 0.09, 0.09].into_iter().map(|v| v * scale));
+            assert!(high.contains(Some(0.5 * scale)));
+            assert!(!high.contains(Some(0.09 * scale)));
+            assert!(!high.contains(Some(f32::NAN)));
+            assert!(!high.contains(None));
+        }
+        assert!(!upper_class([0.9, 0.9].into_iter()).contains(Some(0.9)));
+        assert!(!upper_class([f32::NAN].into_iter()).contains(Some(0.9)));
+        assert!(!upper_class([-0.1].into_iter()).contains(Some(-0.1)));
+        assert!(upper_class([0.1].into_iter()).contains(Some(0.1)));
+        assert!(!resolved("heuristic"));
+        assert!(resolved("explicit_import"));
+    }
+
+    #[test]
     fn quoted_call_in_heading_keeps_the_existing_rank() {
-        assert!(quoted_call("Fix `Cache.fetch(key)` on startup"));
-        assert!(!quoted_call(
-            "Index refresh fails\nReproduction: `refresh()`"
-        ));
+        assert!(Query::parse("Fix `Cache.fetch(key)` on startup").quoted_call);
+        assert!(Query::parse("Fix ``Cache.fetch(key)`` on startup").quoted_call);
+        assert!(!Query::parse("> see `fetch()`").quoted_call);
+        assert!(!Query::parse("Fix `fetch()").quoted_call);
+        assert!(!Query::parse("Index refresh fails\nReproduction: `refresh()`").quoted_call);
     }
 
     #[test]
@@ -264,6 +295,17 @@ mod tests {
         assert_eq!(first(&[1, 2, 3]), 3);
         assert_eq!(first(&[1, 2, 3, 4]), 1);
         assert_eq!(first(&[1, 2, 3, 5]), 1);
+        // Rescaling the scores preserves the same evidence.
+        for f in evidence.values_mut() {
+            f.best.as_mut().unwrap().0 *= 0.25;
+        }
+        let mut ranked = [(1., 1), (1., 2), (1., 3)];
+        prefer_function(&mut ranked, &scores, &evidence);
+        assert_eq!(ranked[0].1, 3);
+        scores.get_mut(&1).unwrap().exact = true;
+        ranked = [(1., 1), (1., 2), (1., 3)];
+        prefer_function(&mut ranked, &scores, &evidence);
+        assert_eq!(ranked[0].1, 1);
     }
 
     // Exercise the graph decision without requiring a model service.
@@ -318,11 +360,17 @@ mod tests {
     #[test]
     fn distinguish_anchor_and_destination() {
         fn parse(s: &str) -> Goal<'_> {
-            Goal::parse(s, Intent::detect(s))
+            Goal::parse(&Query::parse(s))
         }
+        let q = parse("阅读 `where 测试` 后，在哪里执行 `save()`？");
+        assert_eq!(q.anchor, None);
+        assert_eq!(q.action, Some("执行 `save()`？"));
+        let q = parse("After `test where`, where does `save()` write?");
+        assert_eq!(q.anchor, None);
+        assert_eq!(q.action, Some("`save()` write?"));
         let q = parse("支付测试调用哪个方法保存账单记录？");
         assert_eq!(q.anchor, Some("支付测试"));
-        assert_eq!(q.action, Some("保存账单记录？"));
+        assert_eq!(q.action, Some("方法保存账单记录？"));
         assert!(
             parse("In the payment test which method saves the invoice?")
                 .anchor
@@ -334,6 +382,16 @@ mod tests {
                 .is_none()
         );
         assert!(parse("哪些测试调用哪个函数？").anchor.is_none());
+        assert!(parse("somewhere inside the parser").action.is_none());
+        assert!(parse("cache_where is lost").action.is_none());
+        assert!(
+            parse("Which test checks where it is stored?")
+                .anchor
+                .is_none()
+        );
+        let q = parse("Payment tests — which adapter writes the receipt?");
+        assert_eq!(q.anchor, Some("Payment tests"));
+        assert_eq!(q.action, Some("adapter writes the receipt?"));
         assert!(parse("Who calls the backend?").action.is_none());
         for prefix in ["浏览器", "服务器", "任意模块"] {
             assert_eq!(

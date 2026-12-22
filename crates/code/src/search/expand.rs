@@ -2,85 +2,22 @@
 //! the original search, never from previously propagated scores.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Intent {
-    Implementation,
-    Callers,
-    Impact,
-    Tests,
-    General,
+impl Intent {
+    // An edge can match the requested relation independently of any
+    // direct match on its endpoint. Opposite edges remain in previews.
+    fn supports(self, incoming: bool, test: bool, typed: bool) -> bool {
+        self == Self::GENERAL
+            || (self.incoming() && incoming)
+            || (self.has(Self::IMPLEMENTATION) && !incoming && !test)
+            || (self.has(Self::TESTS) && (test || (!incoming && typed)))
+    }
 }
 
-impl Intent {
-    pub(super) fn detect(task: &str) -> Self {
-        let text = format!(
-            " {} ",
-            task.to_lowercase()
-                .replace(|c: char| c.is_ascii_punctuation(), " ")
-        );
-        let has = |words: &[&str]| words.iter().any(|s| text.contains(s));
-        if has(&[
-            "测试",
-            "用例",
-            " test ",
-            " tests ",
-            " testing ",
-            " regression ",
-        ]) {
-            Self::Tests
-        } else if has(&[
-            "影响",
-            "改动",
-            "波及",
-            " impact",
-            " affected",
-            " break ",
-            " depends on ",
-        ]) {
-            Self::Impact
-        } else if has(&[
-            "谁调用",
-            "调用方",
-            "哪些地方调用",
-            "哪里调用",
-            "调用者",
-            " caller",
-            " calls ",
-            " invokes ",
-            " used by ",
-            " uses ",
-            " called from ",
-        ]) {
-            Self::Callers
-        } else if has(&[
-            "实现",
-            "定义",
-            "逻辑",
-            "负责",
-            " implement",
-            " definition",
-            " defined",
-            " logic ",
-            " how ",
-        ]) {
-            Self::Implementation
-        } else {
-            Self::General
-        }
-    }
-
-    fn weight(self, incoming: bool, test: bool) -> f32 {
-        let (caller, callee) = match self {
-            Self::Tests if test => (2.0, 0.6),
-            Self::Tests => (0.45, 0.2),
-            Self::Callers => (1.6, 0.1),
-            Self::Impact => (1.4, 0.35),
-            Self::Implementation if test => (0.1, 0.2),
-            Self::Implementation => (0.5, 1.2),
-            Self::General => (0.85, 1.0),
-        };
-        if incoming { caller } else { callee }
-    }
+// One weighted random-walk step. Include the self-loop before
+// truncating previews, so fan-out cannot multiply the seed score.
+fn transition_scale(seed: f32, weights: impl Iterator<Item = f32>) -> f32 {
+    let seed = seed.max(0.);
+    seed / (1. + seed + weights.sum::<f32>())
 }
 
 pub(super) struct Neighbor {
@@ -90,6 +27,13 @@ pub(super) struct Neighbor {
     pub incoming: bool,
     pub test: bool,
     relevance: f32,
+}
+
+pub(super) fn typed_receiver(loc: &Location) -> bool {
+    matches!(
+        loc.resolution.as_deref(),
+        Some("constructor" | "local_type" | "parameter_type" | "field_type")
+    )
 }
 
 impl CodeIndex<'_> {
@@ -122,13 +66,13 @@ impl CodeIndex<'_> {
         ranked: &mut [(f32, i64)],
         scores: &Scores,
         verified: &mut Verified,
-        task: Option<&str>,
+        task: Option<&Query<'_>>,
     ) -> Result<()> {
         // A quoted call in the heading names a specific API. Similarity to
         // the surrounding problem description must not override that signal.
         let source = task
-            .filter(|text| !first::quoted_call(text))
-            .map(source::SourcePreference::new);
+            .filter(|query| !query.quoted_call)
+            .map(|query| &query.source);
         let mut evidence = HashMap::<i64, first::FileEvidence>::new();
         let mut stmt = self.db.prepare(
             "SELECT f.path,f.digest,s.name,s.kind='function' FROM code_symbol s JOIN code_file f ON f.id=s.file
@@ -148,7 +92,7 @@ impl CodeIndex<'_> {
                 continue;
             }
             if let (Some(source), Some(file)) = (&source, scores[id].file)
-                && source.weight(&path) == 1.
+                && source.preferred(&path, false)
             {
                 evidence
                     .entry(file)
@@ -230,26 +174,10 @@ impl CodeIndex<'_> {
             let confidence: f32 = r.get(10)?;
             loc.resolution = Some(r.get(9)?);
             loc.confidence = Some(confidence);
-            let test = r.get::<_, bool>(11)?
-                || loc.path.split('/').any(|part| {
-                    matches!(part, "tests" | "test" | "__tests__")
-                        || part.contains(".test.")
-                        || part.contains(".spec.")
-                });
-            let score = scores.get(&next).map_or(0., |c| c.score.min(2.));
-            let mut weight = intent.weight(incoming, test);
-            // For questions about tests, also expose the implementation
-            // exercised by a statically typed receiver in a test.
-            if !incoming
-                && intent == Intent::Tests
-                && matches!(
-                    loc.resolution.as_deref(),
-                    Some("constructor" | "local_type" | "parameter_type" | "field_type")
-                )
-            {
-                weight = 1.6;
-            }
-            let relevance = weight * confidence * (0.5 + 0.5 * score);
+            let test = r.get::<_, bool>(11)? || super::source::test_path(&loc.path);
+            let direct = scores.get(&next).map_or(0., |c| c.score.max(0.));
+            let support = intent.supports(incoming, test, typed_receiver(&loc));
+            let relevance = confidence * (direct + f32::from(support));
             links.push(Neighbor {
                 id: next,
                 file: r.get(16)?,
@@ -283,7 +211,8 @@ impl CodeIndex<'_> {
             .collect::<Vec<_>>();
         seeds.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         if let Some(task) = prose
-            && !matches!(intent, Intent::Callers | Intent::Tests)
+            && !intent.has(Intent::CALLERS)
+            && !intent.has(Intent::TESTS)
         {
             self.expand_dependencies(task, &seeds, scores, verified)?;
         }
@@ -333,7 +262,7 @@ impl CodeIndex<'_> {
                     self.expand_importers(id, &path, score, scores, verified)?;
                 }
                 timer.lap("expand.importers", 1);
-                let from_test = test && intent == Intent::Implementation;
+                let from_test = test && intent == Intent::IMPLEMENTATION;
                 if from_test {
                     if prose.is_none() || test_budget == 0 {
                         continue;
@@ -345,22 +274,11 @@ impl CodeIndex<'_> {
                     links.retain(|link| {
                         !link.incoming
                             && !link.test
-                            && link.loc.confidence.is_some_and(|v| v >= 0.8)
+                            && link.loc.resolution.as_deref().is_some_and(first::resolved)
                     });
                 }
                 timer.lap("expand.neighbors", links.len());
-                let seed = &scores[&id];
-                let strength = if from_test || seed.exact || seed.identifier.is_some() {
-                    0.65
-                } else if seed.similarity.is_some() {
-                    0.32
-                } else {
-                    0.15
-                };
-                let mut degree = [0usize; 2];
-                for link in &links {
-                    degree[link.incoming as usize] += 1;
-                }
+                let scale = transition_scale(score, links.iter().map(|link| link.relevance));
                 // The result loop needs these same first eight verified sites
                 // per direction. The ordering uses only frozen seed scores.
                 let mut preview = Vec::new();
@@ -371,16 +289,12 @@ impl CodeIndex<'_> {
                         continue;
                     }
                     used[side] += 1;
-                    let mut bonus =
-                        strength * score.min(4.) * link.relevance / (degree[side] as f32).sqrt();
-                    if link.loc.resolution.as_deref() == Some("constructor")
-                        && (link.incoming || test)
-                    {
-                        // An instance created in this function is more specific
-                        // than arbitrary method calls. Keep the fan-out bounded.
-                        bonus = bonus.max(
-                            0.85 * score.min(2.) * link.relevance / (degree[side] as f32).sqrt(),
-                        );
+                    let bonus = scale * link.relevance;
+                    // A preview alone must not insert an unrelated symbol
+                    // into the query results when the walk gives it no mass.
+                    if bonus <= 0. {
+                        preview.push(link);
+                        continue;
                     }
                     let c = scores.entry(link.id).or_default();
                     c.file = Some(link.file);
@@ -410,5 +324,97 @@ impl CodeIndex<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_roles_only_support_verified_edges() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        let files = [
+            ("api.rs", "fn entry() { store(); }"),
+            ("storage.rs", "fn store() {}"),
+            ("suite.rs", "#[test] fn exercise() { entry(); }"),
+        ];
+        for (i, (path, src)) in files.iter().enumerate() {
+            std::fs::write(root.join(path), src)?;
+            db.execute(
+                "INSERT INTO code_file(id,project,path,digest) VALUES(?,?,?,?)",
+                params![i as i64 + 1, root.to_str().unwrap(), path, digest(src)],
+            )?;
+        }
+        db.execute_batch("
+            INSERT INTO code_symbol(id,file,name,qualified,kind,first_line,last_line,snippet,calls,is_test)
+            VALUES (1,1,'entry','entry','function',1,1,'','[]',0),
+                   (2,2,'store','store','function',1,1,'','[]',0),
+                   (3,3,'exercise','exercise','function',1,1,'','[]',1);
+            INSERT INTO code_call(caller,name,receiver,line,target,resolution,confidence)
+            VALUES (1,'store','',1,2,'explicit_import',1.0),
+                   (3,'entry','',1,1,'explicit_import',1.0);")?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let supported = |task: &str| -> Result<Vec<i64>> {
+            let mut verified = Verified::new(files.iter().map(|(p, _)| p.to_string()).collect());
+            let links =
+                index.neighbors(1, &mut verified, &Scores::new(), Query::parse(task).intent)?;
+            Ok(links
+                .into_iter()
+                .filter(|e| e.relevance > 0.)
+                .map(|e| e.id)
+                .collect())
+        };
+        assert_eq!(supported("只看实现，不要测试。")?, [2]);
+        assert_eq!(supported("Show tests, not implementation")?, [3]);
+        assert_eq!(supported("实现和测试")?, [2, 3]);
+        assert_eq!(supported("Implementation and tests")?, [2, 3]);
+        assert_eq!(supported("Callers and impact")?, [3]);
+        assert_eq!(supported("查看调用方和影响")?, [3]);
+        assert_eq!(supported("查看被调用者")?, [2]);
+        std::fs::write(root.join("suite.rs"), "// stale")?;
+        assert_eq!(supported("实现和测试")?, [2]);
+        Ok(())
+    }
+
+    #[test]
+    fn walk_conserves_seed_mass_across_competing_links() {
+        for seed in [0., 0.01, 1., 20.] {
+            for degree in [0, 1, 8, 100] {
+                let weights = (0..degree).map(|i| 1. / (i + 1) as f32);
+                let scale = transition_scale(seed, weights.clone());
+                let transfer = weights.map(|w| w * scale).sum::<f32>();
+                let retained = (1. + seed) * scale;
+                assert!(transfer <= seed);
+                assert!((retained + transfer - seed).abs() <= 1e-5);
+            }
+        }
+        let single = transition_scale(1., [1.].into_iter());
+        let multiple = transition_scale(1., [1., 1.].into_iter());
+        assert!(single > multiple);
+        assert_eq!(single, transition_scale(1., [0., 1.].into_iter()));
+    }
+
+    #[test]
+    fn graph_support_follows_the_direction_of_the_requested_relationship() {
+        for kind in [Intent::CALLERS, Intent::IMPACT] {
+            assert!(kind.supports(true, false, false));
+            assert!(!kind.supports(false, false, false));
+        }
+        assert!(Intent::IMPLEMENTATION.supports(false, false, false));
+        assert!(!Intent::IMPLEMENTATION.supports(false, true, false));
+        assert!(Intent::TESTS.supports(true, true, false));
+        assert!(Intent::TESTS.supports(false, false, true));
+        assert!(!Intent::TESTS.supports(true, false, true));
+        assert!(Intent::GENERAL.supports(false, false, false));
+        assert!(Intent::GENERAL.supports(true, false, false));
+        let mixed = Intent::detect("Callers, implementation and tests");
+        assert!(mixed.supports(true, false, false));
+        assert!(mixed.supports(false, false, false));
+        assert!(mixed.supports(true, true, false));
+        assert!(!Intent::detect("只看实现，不要测试。").supports(true, true, false));
     }
 }

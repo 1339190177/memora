@@ -48,6 +48,14 @@ PROBES = {
 }
 
 
+TRANSFER = {
+    "toolz": ("2c86e3d9a04798ac556793bced838816296a2f085017664e4995cb40a1047a02",
+              "https://files.pythonhosted.org/packages/8a/0b/d80dfa675bf592f636d1ea0b835eab4ec8df6e9415d8cfd766df54456123/toolz-1.0.0.tar.gz"),
+    "pydash": ("7cc44ebfe5d362f4f5f06c74c8684143c5ac481376b059ff02570705523f9e2e",
+               "https://files.pythonhosted.org/packages/2f/24/91c037f47e434172c2112d65c00c84d475a6715425e3315ba2cbb7a87e66/pydash-8.0.5.tar.gz"),
+}
+
+
 def freeze(root, name, spec):
     digest, url = spec
     archive = root / name
@@ -98,7 +106,12 @@ def freeze(root, name, spec):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--probes", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--probes", action="store_true")
+    group.add_argument("--transfer", choices=TRANSFER)
     args = parser.parse_args()
-    for archive, spec in (PROBES if args.probes else ARCHIVES).items():
+    archives = PROBES if args.probes else ARCHIVES
+    if args.transfer:
+        archives = {"py.tar.gz": TRANSFER[args.transfer]}
+    for archive, spec in archives.items():
         freeze(args.root, archive, spec)
