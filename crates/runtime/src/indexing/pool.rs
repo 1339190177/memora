@@ -177,6 +177,7 @@ pub(crate) struct Pool {
     batch_budget: Duration,
     paused: bool,
     kinds: KindTokens,
+    wall: super::eta::WallEta,
     retry: Option<Instant>,
     paused_until: Option<Instant>,
 }
@@ -247,6 +248,7 @@ impl Pool {
             batch_budget,
             paused: false,
             kinds: KindTokens::default(),
+            wall: Default::default(),
             retry: None,
             paused_until: None,
         })
@@ -254,6 +256,25 @@ impl Pool {
 
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+    }
+
+    fn sync_capacity(&mut self) {
+        let helper = self
+            .helper
+            .filter(|_| self.cpu_enabled && self.helper_ready)
+            .map(|h| h.0);
+        self.wall.start(helper, Instant::now());
+    }
+
+    pub fn wall_eta(
+        &mut self,
+        queue: &AutoQueue<'_>,
+        target: schedule::Readiness,
+    ) -> (Option<f64>, Option<f64>) {
+        if queue.depths().summary_open() > 0 {
+            self.sync_capacity();
+        }
+        self.wall.estimate(queue.work(), queue.depths(), target)
     }
 
     pub fn throughput(&self) -> Throughput {
@@ -383,6 +404,7 @@ impl Pool {
             && let Some(port) = self.helper_port(primary.pid)
             && let Some((child, _)) = self.helper
         {
+            self.sync_capacity();
             let endpoint = Endpoint {
                 launch: primary.launch,
                 pid: child,
@@ -463,7 +485,9 @@ impl Pool {
                 if !job.active() {
                     return Ok(());
                 }
+                let kind = done.batch.kind();
                 queue.commit_if(done.batch, vectors, || job.active())?;
+                self.wall.commit(kind, n, Instant::now());
                 job.update(|s| {
                     if done.helper {
                         s.cpu_vectors += n;
