@@ -84,6 +84,10 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 
 若未补位，再从重排后的前八页筛选语义排名在前四页、有词法片段命中的非测试源码，考虑其中语义排名最高的两项。掉出第一页的候选只能替换后半页未受保护、语义名次更低且不在语义第一页的结果。每次搜索独立计算，不保存上次查询的返回列表。
 
+设置 `MEMORA_PARTIAL_FUSION=files` 可在 `continuous` 基础上试用[文件证据聚合](../eval/indexing/files/README.md)。在片段选择和可见性校验之后，按路径汇总返回页中每个文件的标识符和限定名证据。前四个文件不动。后面的文件只有在证据严格多于第五个文件时才能补到第五，证据相同沿用原序。仅移动该文件首次出现的结果，保留页内所有符号。此步骤不补回整页都缺失的文件。
+
+该步骤用于开启扩展的自动语义检索中的描述性查询，包括调用者问题。测试、影响分析、精确符号、文件限定、显式提示以及已有优先实现的查询保持原序。文件和符号两种排位分别统计，某个文件进前五可能使原来第五的文件退到第六。完整索引也采用同一规则。
+
 ## 状态里能看到什么
 
 `schedule` 对象：
@@ -114,7 +118,7 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 | `MEMORA_INDEX_BATCH_BUDGET_MS` | `250` | 默认调度器单批目标延迟，允许 20 到 5000 |
 | `MEMORA_INDEX_BATCH` | `scheduled` | 可切到实验性 `time` 或历史 `legacy` 组批策略 |
 | `MEMORA_INDEX_TAIL` | `file` | `graph` 试用符号轮转，`hybrid` 试用分阶段混合调度 |
-| `MEMORA_PARTIAL_FUSION` | `legacy` | `stable` 试用部分索引的语义名次校准和短名单保护，`balanced` 增加逐符号词法保护，`continuous` 还保护有片段支持的语义候选并延续至全量 |
+| `MEMORA_PARTIAL_FUSION` | `legacy` | `stable` 试用部分索引的语义名次校准和短名单保护，`balanced` 增加逐符号词法保护，`continuous` 还保护有片段支持的语义候选并延续至全量，`files` 进一步按文件聚合返回页证据 |
 | `MEMORA_INDEX_MATRIX_MIB` | 自动 | 限制每个常驻读取端的 FP32 向量容量，单位 MiB，只能下调 |
 | `MEMORA_INDEX_MATRIX` | 开启 | 设为 `0` 可强制使用流式扫描 |
 

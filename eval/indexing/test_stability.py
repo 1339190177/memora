@@ -71,6 +71,29 @@ class TestStability(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(stability.stages(masks, "ms", masks, boundaries=True))
 
+    def test_file_order_preserves_membership_and_head(self):
+        row = {"shortlist": 7, "symbol": 7, "file": 6}
+        stability.check_file_order(row, row | {"symbol": 5, "file": 5})
+        for change in (
+            {"shortlist": 6},
+            {"file": 0},
+            {"symbol": 0},
+            {"file": 8},
+            {"file": 4},
+        ):
+            with self.assertRaises(ValueError):
+                stability.check_file_order(row, row | change)
+        with self.assertRaises(ValueError):
+            stability.check_file_order(row | {"file": 4}, row | {"file": 5})
+
+    def test_frozen_file_suite(self):
+        cases = stability.file_questions()
+        self.assertEqual(len(cases), 112)
+        self.assertEqual(len({q["query"] for q in cases[88:]}), 24)
+        self.assertFalse(
+            {q["path"] for q in cases[:88]} & {q["path"] for q in cases[88:]}
+        )
+
     def test_reject_unpaired_vectors_or_full_control_changes(self):
         row = {
             "arm": "F",

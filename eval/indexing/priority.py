@@ -214,8 +214,8 @@ def snapshots(db, directory, arms=ARMS):
     return plans + [("F", [])], costs
 
 
-def grade(db, plans, jobs, *, fields=partial.FIELDS, env=None):
-    cases = partial.questions()
+def grade(db, plans, jobs, *, fields=partial.FIELDS, env=None, cases=None):
+    cases = partial.questions() if cases is None else cases
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "plans.json"
         path.write_text(json.dumps(plans))
@@ -242,7 +242,7 @@ def grade(db, plans, jobs, *, fields=partial.FIELDS, env=None):
     rows.sort(key=lambda r: (order[r["arm"]], r["id"]))
     require(
         [(r["arm"], r["id"]) for r in rows]
-        == [(a, i) for a, _ in plans for i in range(1, 89)],
+        == [(a, i) for a, _ in plans for i in range(1, len(cases) + 1)],
         "incomplete replay",
     )
     return rows

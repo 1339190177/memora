@@ -6,6 +6,7 @@ pub use context::{CodeContext, ContextExcerpt};
 mod dispatch;
 mod documents;
 mod expand;
+mod file_rank;
 mod first;
 mod focus;
 mod frames;
@@ -1371,6 +1372,21 @@ impl CodeIndex<'_> {
             // The evidence planner ranks additions together with all original hits.
             let capacity = if self.evidence_pool { limit + 2 } else { limit };
             self.companions(task, &mut hits, &mut verified, capacity, &protected)?;
+        }
+        // Only reorder verified hits, after all membership decisions.
+        if automatic
+            && semantic
+            && self.expand
+            && prose
+            && !scoped
+            && preferred.is_none()
+            && behavior.is_none()
+            && !matches!(intent, Intent::Tests | Intent::Impact)
+            && !scores.values().any(|c| c.named)
+            && std::env::var("MEMORA_PARTIAL_FUSION").as_deref() == Ok("files")
+        {
+            let width = limit.min(hits.len());
+            file_rank::rank(task, &mut hits[..width]);
         }
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]

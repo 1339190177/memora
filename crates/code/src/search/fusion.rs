@@ -33,7 +33,7 @@ impl Fusion {
         // completion. The dense vote already converges to the full score.
         let mode = if eligible && coverage > 0. {
             match setting {
-                Some("continuous") => Mode::Continuous,
+                Some("continuous" | "files") => Mode::Continuous,
                 _ if coverage >= 1. => Mode::Legacy,
                 Some("stable") => Mode::Stable,
                 Some("balanced") => Mode::Balanced,

@@ -15,6 +15,30 @@ FIELDS = [*partial.FIELDS, "embedded", "dense", "shortlist"]
 MODES = ("legacy", "calibrated", "stable")
 LEXICAL = ("stable", "fading", "balanced")
 CONTINUITY = ("balanced", "continuous")
+FILES = ("continuous", "files")
+FILE_SUITE = (
+    "files/cases.tsv",
+    24,
+    "427c4bf3e61b19f0b058309661d840942ca99a64bd481acedd85396586d56de3",
+)
+
+
+def file_questions():
+    cases = partial.questions([*partial.SUITES, FILE_SUITE])
+    require(len({c["path"] for c in cases[88:]}) == FILE_SUITE[1], "duplicate new path")
+    return cases
+
+
+def check_file_order(before, after):
+    require(before["shortlist"] == after["shortlist"], "shortlist changed")
+    for key in ("file", "symbol"):
+        require(bool(before[key]) == bool(after[key]), f"{key} membership changed")
+    if 0 < before["file"] <= 4:
+        require(before["file"] == after["file"], "head file moved")
+    require(
+        after["file"] in (5, before["file"], before["file"] + 1),
+        "unexpected file movement",
+    )
 
 
 def read(path):
@@ -110,7 +134,7 @@ def counts(pairs):
     }
 
 
-def stages(rows, axis, reference, boundaries=False):
+def stages(rows, axis, reference, boundaries=False, files=False):
     def paired(edge=None):
         return list(
             zip(
@@ -157,6 +181,17 @@ def stages(rows, axis, reference, boundaries=False):
                     )
                     or "-"
                 )
+        if files:
+            shared = [(a, b) for a, b in group if all(r["file"] for r in (*a, *b))]
+            row.update(
+                file_common=len(shared),
+                base_file_movement=sum(
+                    abs(a["file"] - b["file"]) for (a, b), _ in shared
+                ),
+                trial_file_movement=sum(
+                    abs(a["file"] - b["file"]) for _, (a, b) in shared
+                ),
+            )
         yield row
 
 
@@ -192,17 +227,38 @@ def summarize(output, modes=MODES):
             == read(REFERENCE / "ranks.tsv"),
             "P1.1 baseline drift",
         )
+    suites = [("pero", 0, 40), ("blind", 40, 88)]
+    if modes == FILES:
+        width = len(file_questions())
+        suites.append(("independent", 88, width))
+        reference = read(partial.HERE / "continuity/continuous.tsv")
+        require(
+            [r for r in base if r["id"] <= 88] == reference, "continuous control drift"
+        )
+        require(
+            [(r["arm"], r["id"]) for r in base]
+            == [
+                (r["arm"], i)
+                for r in reference
+                if r["id"] == 1
+                for i in range(1, width + 1)
+            ],
+            "unpaired file suite",
+        )
+    else:
+        width = 88
     summary = []
     changes = []
     for mode in modes:
         trial = base if mode == modes[0] else read(output / (mode + ".tsv"))
-        validate(base, trial, shortlist_only=continuity)
+        validate(base, trial, shortlist_only=continuity or modes == FILES)
+        if modes == FILES:
+            for before, after in zip(base, trial, strict=True):
+                check_file_order(before, after)
         priority.validate_costs(trial, costs, priority.TRIO)
-        for i in range(0, len(base), 88):
-            for suite, part in (
-                ("pero", slice(i, i + 40)),
-                ("blind", slice(i + 40, i + 88)),
-            ):
+        for i in range(0, len(base), width):
+            for suite, start, end in suites:
+                part = slice(i + start, i + end)
                 summary.append(
                     dict(
                         arm=base[i]["arm"],
@@ -212,17 +268,29 @@ def summarize(output, modes=MODES):
                     )
                 )
         for arm in priority.TRIO:
-            budgets = by_budget(trial, arm)
-            control = by_budget(base, arm)
-            for axis in ("tokens", "ms"):
-                measurements = (
-                    stages(budgets, axis, control, boundaries=continuity)
-                    if lexical
-                    else [transitions(budgets, axis)]
-                )
-                changes.extend(
-                    dict(arm=arm, mode=mode, axis=axis, **m) for m in measurements
-                )
+            for suite, start, end in suites if modes == FILES else [("", 0, width)]:
+                budgets = by_budget(trial, arm)
+                control = by_budget(base, arm)
+                if modes == FILES:
+                    for group in (budgets, control):
+                        for k in group:
+                            group[k] = group[k][start:end]
+                for axis in ("tokens", "ms"):
+                    measurements = (
+                        stages(
+                            budgets,
+                            axis,
+                            control,
+                            boundaries=continuity or modes == FILES,
+                            files=modes == FILES,
+                        )
+                        if lexical
+                        else [transitions(budgets, axis)]
+                    )
+                    for m in measurements:
+                        if suite:
+                            m["suite"] = suite
+                        changes.append(dict(arm=arm, mode=mode, axis=axis, **m))
     return {"summary.tsv": summary, "transitions.tsv": changes}
 
 
@@ -241,6 +309,13 @@ def main():
     parser.add_argument("--model", type=Path)
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=6)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--files",
+        action="store_const",
+        const=FILES,
+        dest="modes",
+        help="compare file aggregation on three disjoint Pero suites",
+    )
     group.add_argument(
         "--continuity",
         action="store_const",
@@ -287,6 +362,7 @@ def main():
                 plans,
                 args.jobs,
                 fields=FIELDS,
+                cases=file_questions() if args.modes == FILES else None,
                 env=dict(os.environ, MEMORA_PARTIAL_FUSION=mode),
             )
             priority.write(args.output / (mode + ".tsv"), rows)
