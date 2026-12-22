@@ -1,0 +1,16 @@
+arm	group	n	file	file_gain	file_loss	symbol	symbol_gain	symbol_loss
+full	all	88	63	-	-	60	-	-
+full	kept	88	63	-	-	60	-	-
+full	deferred	0	0	-	-	0	-	-
+full	low	9	5	-	-	5	-	-
+full	other	79	58	-	-	55	-	-
+cut	all	88	63	-	-	60	-	-
+cut	kept	88	63	-	-	60	-	-
+cut	deferred	0	0	-	-	0	-	-
+cut	low	9	5	-	-	5	-	-
+cut	other	79	58	-	-	55	-	-
+online	all	88	63	-	-	60	-	-
+online	kept	88	63	-	-	60	-	-
+online	deferred	0	0	-	-	0	-	-
+online	low	9	5	-	-	5	-	-
+online	other	79	58	-	-	55	-	-
