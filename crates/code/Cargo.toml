@@ -84,3 +84,7 @@ required-features = ["partial-bench"]
 [[example]]
 name = "matrix_replay"
 required-features = ["local-model"]
+
+[[example]]
+name = "priority_trace"
+required-features = ["partial-bench"]

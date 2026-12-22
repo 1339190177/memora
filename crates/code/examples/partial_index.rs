@@ -108,17 +108,48 @@ fn prepare(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+// Priority experiments supply only the completed unique tail inputs. Replay
+// their aliases against the same immutable embeddings used by P0.5.
+fn priority_mask(db: &Connection, inputs: &[i64]) -> Result<i64> {
+    db.execute_batch(
+        "DELETE FROM temp.code_ref;
+         DELETE FROM visible;
+         INSERT INTO visible SELECT input FROM code_filled WHERE seq <=
+            (SELECT max(seq) FROM code_filled JOIN main.code_ref USING(input) WHERE module IS NOT NULL);"
+    )?;
+    db.execute(
+        "INSERT INTO visible SELECT value FROM json_each(?)",
+        [serde_json::to_string(inputs)?],
+    )?;
+    db.execute_batch(
+        "INSERT INTO temp.code_ref SELECT r.* FROM main.code_ref r
+         JOIN visible USING(input) WHERE r.chunk IS NULL;",
+    )?;
+    let n = db.query_row("SELECT count(DISTINCT input) FROM temp.code_ref", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    ensure!(n == db.query_row("SELECT count(*) FROM visible", [], |r| r.get::<_, i64>(0))?);
+    Ok(n)
+}
+
 fn main() -> Result<()> {
     let path = std::env::args().nth(1).expect("index.sqlite");
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     prepare(&db)?;
     let project: String = db.query_row("SELECT project FROM code_scope", [], |r| r.get(0))?;
     let cases: Vec<Case> = serde_json::from_reader(io::stdin())?;
+    // Shards share a server. Keep one request in flight, as in the P0.5
+    // control. Continuous batching changes rounding at the candidate cutoff.
+    let plan_path = std::env::args().nth(2);
     let cache = Mutex::new(HashMap::<String, Vec<f32>>::new());
     let client = memora_model::client(10);
     let encode = |port, text: &str| {
         let mut cache = cache.lock().unwrap();
         if !cache.contains_key(text) {
+            let lock = plan_path.as_ref().map(std::fs::File::open).transpose()?;
+            if let Some(lock) = &lock {
+                lock.lock()?;
+            }
             let raw = LlamaEmbed::new(client.clone(), port)
                 .embed(&[text])?
                 .remove(0);
@@ -127,11 +158,23 @@ fn main() -> Result<()> {
         Unit::new(cache[text].clone())
     };
     let mut prior: Vec<Vec<String>> = Vec::new();
-    for arm in [
-        "A", "L", "B", "C", "D", "T", "TW", "M", "X", "G", "W", "E", "P25", "P50", "P75", "P90",
-        "P95", "F", "R", "H", "EW",
-    ] {
-        let inputs = mask(&db, arm)?;
+    let plans: Vec<(String, Vec<i64>)> = match plan_path.as_ref() {
+        Some(path) => serde_json::from_reader(std::fs::File::open(path)?)?,
+        None => [
+            "A", "L", "B", "C", "D", "T", "TW", "M", "X", "G", "W", "E", "P25", "P50", "P75",
+            "P90", "P95", "F", "R", "H", "EW",
+        ]
+        .into_iter()
+        .map(|arm| (arm.to_owned(), Vec::new()))
+        .collect(),
+    };
+    for (arm, visible) in &plans {
+        let arm = arm.as_str();
+        let inputs = if arm.starts_with("tail-") {
+            priority_mask(&db, visible)?
+        } else {
+            mask(&db, arm)?
+        };
         let semantic = !matches!(arm, "A" | "L");
         ensure!(semantic == (inputs > 0));
         let index = CodeIndex::new(&db, &project)

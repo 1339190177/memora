@@ -2,6 +2,7 @@
 //! workers. Bulk work is recoverable from empty vector slots. Search requests
 //! are durable flags on exact, project-owned body bindings.
 mod cache;
+mod graph;
 mod pagerank;
 
 use crate::schedule::{self, BatchBudget, QueueDepths, Readiness};
@@ -51,6 +52,11 @@ struct Item {
 pub struct Batch(Vec<Item>);
 
 impl Batch {
+    #[cfg(feature = "partial-bench")]
+    pub fn input_ids(&self) -> Vec<i64> {
+        self.0.iter().map(|i| i.work.input).collect()
+    }
+
     pub fn texts(&self) -> Vec<&str> {
         self.0.iter().map(|i| i.text.as_str()).collect()
     }
@@ -103,6 +109,7 @@ pub struct AutoQueue<'a> {
     /// Taken by a worker and not yet committed or returned by `retry`.
     inflight: QueueDepths,
     tail_sorted: bool,
+    graph: Option<graph::Graph>,
     seen_queries: Vec<String>,
     file_paths: HashMap<i64, String>,
     file_rank: HashMap<i64, usize>,
@@ -222,6 +229,7 @@ impl CodeIndex<'_> {
             queued,
             inflight: QueueDepths::default(),
             tail_sorted: false,
+            graph: None,
             seen_queries: Vec::new(),
             file_paths: HashMap::new(),
             file_rank: HashMap::new(),
@@ -293,9 +301,8 @@ impl AutoQueue<'_> {
         self.bulk.len()
     }
 
-    /// Reorder only the brief tail. Query-hit files, then centrality, then
-    /// generated or bundled paths. The first symbol of each file stays in
-    /// scan order so cold start does not wait on the graph.
+    /// Reorder only the brief tail. File coverage stays off the graph path.
+    /// Pin the policy and static signals on first use, then update only hints.
     pub fn order_background_tail(&mut self, query_paths: &[String]) -> Result<()> {
         if self.queued.brief == 0 {
             return Ok(());
@@ -303,6 +310,10 @@ impl AutoQueue<'_> {
         if self.tail_sorted && self.seen_queries == query_paths {
             return Ok(());
         }
+        self.order_tail(query_paths, graph::Policy::configured())
+    }
+
+    fn order_tail(&mut self, query_paths: &[String], policy: Option<graph::Policy>) -> Result<()> {
         if self.file_rank.is_empty() {
             self.file_rank = pagerank::rank(self.db, self.project)?;
             let mut stmt = self
@@ -313,6 +324,16 @@ impl AutoQueue<'_> {
                 self.file_paths.insert(row.get(0)?, row.get(1)?);
             }
         }
+        if !self.tail_sorted
+            && let Some(policy) = policy
+        {
+            self.graph = Some(graph::Graph::load(
+                self.db,
+                self.project,
+                &self.bulk,
+                policy,
+            )?);
+        }
         self.seen_queries = query_paths.to_vec();
         self.tail_sorted = true;
         let query = self
@@ -320,6 +341,15 @@ impl AutoQueue<'_> {
             .iter()
             .map(String::as_str)
             .collect::<HashSet<_>>();
+        if let Some(graph) = &self.graph {
+            let hits = self
+                .file_paths
+                .iter()
+                .filter_map(|(&id, path)| query.contains(path.as_str()).then_some(id))
+                .collect();
+            graph.sort(self.bulk.make_contiguous(), &hits, &self.file_rank);
+            return Ok(());
+        }
         let mut items = self.bulk.drain(..).collect::<Vec<_>>();
         let paths = &self.file_paths;
         let ranks = &self.file_rank;
@@ -696,6 +726,61 @@ mod tests {
         assert_eq!(tight.texts().len(), 1);
         assert!(wide.texts().len() > tight.texts().len());
         assert!(limited.queued().brief > open.queued().brief);
+        Ok(())
+    }
+
+    #[test]
+    fn graph_tail_keeps_modules_and_finishes_despite_repeated_query_hints() -> Result<()> {
+        let big = (0..20)
+            .map(|i| format!("fn large_{i}() {{}}\n"))
+            .collect::<String>();
+        let (tmp, db) = project(&[
+            ("large.rs", &big),
+            (
+                "small.rs",
+                "fn start() {}\nfn small_one() {}\npub fn public_api() {}\n",
+            ),
+        ])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut queue = index.automatic_queue(&[], &[])?;
+        drain_until(&mut queue, |p| p == Some(Priority::Modules))?;
+        let ids = |q: &AutoQueue<'_>| {
+            q.bulk
+                .iter()
+                .filter(|w| w.priority == Priority::Modules)
+                .map(|w| w.input)
+                .collect::<Vec<_>>()
+        };
+        let modules = ids(&queue);
+        assert!(!modules.is_empty());
+        let before = queue.depths();
+        let hot = ["large.rs".to_owned()];
+        queue.order_tail(&hot, Some(graph::Policy::Graph))?;
+        assert_eq!(queue.depths(), before);
+        assert_eq!(ids(&queue), modules);
+        drain_until(&mut queue, |p| p == Some(Priority::Brief))?;
+        let order = |q: &AutoQueue<'_>| q.bulk.iter().map(|w| w.row).collect::<Vec<_>>();
+        let initial = order(&queue);
+        queue.order_background_tail(&["small.rs".into()])?;
+        assert_ne!(initial, order(&queue));
+        queue.order_background_tail(&hot)?;
+        assert_eq!(initial, order(&queue));
+
+        let mut names = Vec::new();
+        while let Some(batch) = queue.take(false, 1, 8192)? {
+            names.push(batch.texts()[0].to_owned());
+            let vectors = fake(&batch.texts())?;
+            queue.commit(batch, vectors)?;
+            let mut hints = hot.to_vec();
+            hints.push(format!("other-{}.rs", names.len()));
+            queue.order_background_tail(&hints)?;
+        }
+        assert_eq!(names.len(), initial.len());
+        // Four bonus rounds plus the ordinary first round, then small.rs.
+        assert!(names[5].contains("public_api"), "{names:?}");
+        assert!(names[7].contains("small_one"));
+        assert_eq!(queue.stage(), Readiness::SummaryIndexComplete);
         Ok(())
     }
 
