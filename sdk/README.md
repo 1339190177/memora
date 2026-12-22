@@ -53,8 +53,12 @@ The [SDK npm release workflow](../.github/workflows/sdk-npm.yml) uses the versio
 in `sdk/context/package.json`. A dry run checks the release against that manifest,
 compares package metadata with the checkout, and tests npm's selection of native engines.
 
-Run the workflow on main with **Publish** enabled for a public release. The
-`NPM_TOKEN` repository secret is available only in the publish step. The release
+Run the workflow on main with **Publish** enabled for a public release. Set up an npm
+Trusted Publisher for each engine, connector and SDK with owner `phodal`,
+repository `memora`, workflow `sdk-npm.yml`, direct publish permission and
+no environment. Only the publish job receives GitHub OIDC permission.
+It checks each package's npm token exchange, including on no-op reruns.
+The npm CLI uses OIDC for uploads without a stored npm token. The release
 job checks the verified files again and compares each public package's SHA-512
 integrity with the archive. It allows up to 15 minutes per batch for npm to make
 new packages visible. If a run fails, wait for accepted uploads to become visible

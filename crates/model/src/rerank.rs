@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use serde::Deserialize;
 
 pub const RERANK_MODEL: &str = "bge-reranker-v2-m3";
-pub const RERANK_PORT: u16 = 18886;
+pub const RERANK_PORT: u16 = crate::DEFAULT_RERANK_PORT;
 
 /// Score a query against candidate documents. Scores are model logits.
 pub trait Rerank {

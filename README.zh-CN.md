@@ -113,7 +113,7 @@ macOS 的 **桌面应用更新** 支持手动检查，默认关闭自动更新�
 
 ## 用本机模型整理
 
-在「项目记忆 → 模型设置」中填写对话端口、对话模型 ID 和向量端口。同一数据库共用这些设置。模型 ID 留空时使用目录中的首个模型。自定义端口用于手动发起的任务。自动整理和代码向量只用 Memora 启动的服务，主端口分别为 `18884` 和 `18885`。代码索引的 CPU 辅助进程使用临时本机回环端口。进入或刷新项目时，工作台仅通过本机回环地址查询 `/v1/models`，检测时不发送记忆正文。未运行自动整理时也能进入知识库、查看时间线或手动提炼。`consolidate --port` 可临时覆盖保存的对话端口。
+在「项目记忆 → 模型设置」中填写对话端口、对话模型 ID、向量端口、重排端口和 Laya 端口。同一数据库共用这些设置。模型 ID 留空时使用目录中的首个模型。Memora 启动的对话、向量和重排服务会绑定这里保存的端口。自动整理和代码向量只用 Memora 启动的服务。没有由 Memora 启动的向量服务、且向量端口不是默认值时，该端口只供手动任务使用。代码索引的 CPU 辅助进程使用临时本机回环端口。进入或刷新项目时，工作台仅通过本机回环地址查询 `/v1/models`，检测时不发送记忆正文。未运行自动整理时也能进入知识库、查看时间线或手动提炼。`consolidate --port` 可临时覆盖保存的对话端口。
 
 对需要认证的本机对话服务（如 oMLX），启动 Memora 前将 `MEMORA_CHAT_KEY_FILE` 设为只存放密钥的私有文件路径，将 `MEMORA_CHAT_KEY_PORT` 设为可信服务的端口。只有匹配的对话端口会收到密钥。密钥不会写入数据库或返回浏览器。配置密钥文件后，本机对话使用内置 Agent，停用本机 OpenCode。向量服务使用单独的免认证接口。
 
@@ -178,6 +178,45 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 ## MCP 与库接入
 
+### Codex 和 Cursor 代码图谱插件
+
+[Memora 插件](plugins/memora)包含 [memora-graph Skill](plugins/memora/skills/memora-graph/SKILL.md) 和 `mcp --code-only` 服务。三个工具分别提供定义、搜索结果和源码片段。Skill 还可以通过 CLI 查调用方、关联测试和版本差异。索引保存在本地，Agent 可能将检索到的代码发给模型服务商。
+
+跨文件调查可按需查阅[查询模式](plugins/memora/skills/memora-graph/references/query-patterns.md)、[架构分析](plugins/memora/skills/memora-graph/references/architecture-analysis.md)、[变更影响](plugins/memora/skills/memora-graph/references/change-impact.md)和[版本比较](plugins/memora/skills/memora-graph/references/revision-analysis.md)。Skill 按问题目标选择主指南。做[反事实验证](plugins/memora/skills/memora-graph/references/counterfactual-verification.md)时，先定位测试采集实际值的时刻，再核对提议的改动能否改变这个值。
+
+在 Memora 仓库根目录执行以下命令。若 Agent 的 PATH 中已有支持 `--code-only` 的 `memora`，可跳过编译和 PATH 设置。
+
+```sh
+cargo build --locked --release --bin memora
+export PATH="$PWD/target/release:$PATH"
+export MEMORA_AGENT="$PWD/scripts/memora_agent.py"
+codex plugin marketplace add "$PWD"
+codex plugin add memora@memora-local
+```
+
+首次查询前，在目标 Git 仓库根目录运行 `memora code-index`。没有使用工作台自动维护索引时，源码变更后再运行一次。未建索引时，字面搜索可能返回空结果。
+
+在目标 Git 仓库根目录启动新的 Codex 会话，试试 `$memora-graph 这个函数有哪些调用方，哪些测试覆盖了它？`。
+
+使用 Cursor Agent 时，跳过两条 Codex 命令，在目标仓库运行 `"$MEMORA_AGENT"`。启动脚本在临时插件副本里解析指南路径，将参数原样传给 `agent`，沿用现有权限。
+
+如需让 Agent 主动选择分析模式，可在目标仓库安装一次 [Cursor 规则](plugins/memora/rules/repository-analysis.mdc)，之后直接提问。
+
+```sh
+"$MEMORA_AGENT" --install-rule
+"$MEMORA_AGENT" --mode ask -p "如果这个接口改成返回空列表，哪些调用方会受影响？哪些断言能发现变化？"
+```
+
+安装命令会在 Git 根目录写入 `.cursor/rules/memora-graph.mdc`，并把 Skill 和指南快照放在 `.cursor/memora/skills/memora-graph/`，供后续会话按固定路径读取。遇到内容冲突时会停止安装。升级时先检查并移走旧规则和快照，再运行安装命令。删除规则即可停用自动选择，快照可以按需删除。单次调查可以跳过安装，在问题里明确指定 memora-graph Skill 和 MCP。
+
+插件以服务启动目录作为项目根。若客户端从其他目录启动服务，请单独配置绝对路径 `--project`。
+
+使用其他客户端时，可以在目标仓库的 `AGENTS.md` 加入下面这句，帮助 Agent 发现 Memora。
+
+> For questions about repository behavior across files, use the memora-graph skill and its local MCP server first. Verify decisive lines in source and tests.
+
+### 项目 MCP 服务
+
 每次连接首轮默认列出三个常用工具和 `tool.search`。默认是 `memory.search`、`memory.recall`、`memory.store`，启用 `--code` 后换成 `code.search`、`code.context`、`code.read`。
 
 向 `tool.search` 传入 `{"query":"handoff."}`、完整工具名或目录中的关键词。命名空间前缀每页最多返回八份定义。自然语言每页最多返回三份定义，例如 `list memories`。可按 `more_names` 提示的全名再次检索，加载对应定义。用 `next_offset` 作为下次的 `offset` 翻页。默认情况下，发现过的工具在当前连接内保持可见。可见工具集合变化时，服务端发送 `notifications/tools/list_changed`。
@@ -186,7 +225,7 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 按任务启动连接时，可以用 `memora mcp --code --tool-task "code.explain" --compact-tools`。宿主提供 1–256 个 UTF-8 字节的简短提示，避免把敏感信息放进命令行。首轮最多预加载三项，占用发现窗口。委托读取仍需显式搜索。
 
-- 可多次传入 `--tool-group` 固定工具组。支持 `code`（需要 `--code`）、`memory`、`session`（可移交会话）、`graph`（领域知识图谱）。同名单项和组内工具自动去重。
+- 可多次传入 `--tool-group` 固定工具组。支持 `code`（需要 `--code`）、`memory`、`session`（可移交会话）、`graph`（领域知识图谱）。启用 `--code` 时，`graph` 还会固定 `graph.query`、`graph.path`、`graph.chain` 和 `graph.communities`。同名单项和组内工具自动去重。
 - `--compact-tools` 去掉重复的 Schema 版本声明，缩短发现说明。没有授权时，两种模式都要求提供 `query`，并隐藏委托参数 `call` 和 `arguments`。服务端仍会校验输入和授权。
 - 调用出错时提示检查输入参数或搜索可用工具。部分成功结果通过 `_meta["memora.dev/nextTools"]` 提供后续只读工具名，宿主决定是否展示。推荐不会加载或调用工具。
 - 同一命名空间内，如果只有一个无需参数的只读工具声明了名称和类型匹配的输出字段，任务规划可补入该前置读取。只返回文本的工具无法通过这种方式建立关联。`--tool-task-tokens N` 配合 `--tool-task` 限制额外预载量，按每份定义的 JSON 字节数除以四向上取整。预算过低可能漏掉前置工具。
@@ -257,6 +296,20 @@ cd memora
 cargo install --path . --locked
 ```
 
+### 从文档追到实现
+
+在 Memora 源码目录运行以下命令，可以从 README 的架构章节找到打开数据库的代码。每条边带有来源文件、行号和置信度。
+
+```sh
+memora graph build --format graphify --output graph.json
+memora graph query --seed 'README.md#architecture' --depth 2 --direction out
+memora graph path 'README.md#architecture' 'crates/memory/src/store.rs::MemoryStore::connection' --relation REFERENCES,CALLS --weighted --html path.html
+memora graph chain 'src/lib.rs::Center::open' 'crates/memory/src/store.rs::MemoryStore::connection'
+memora graph communities --limit 5
+```
+
+查询自动刷新当前项目的工作树索引。用 `--html path.html --with-source` 可以把本次结果的证据行放进离线页面。导出可能含有项目内部信息，请留意文件的分享范围。默认只运行确定性解析，本机模型提出的关系需要审核。详见[统一证据图的设计与使用](docs/evidence-graph.md)和[实测记录](eval/graph/evidence.md)。
+
 ### 接入自己的项目
 
 ```sh
@@ -290,7 +343,7 @@ Web 工作台可从「项目记忆」点击「查找代码」。检索时按已�
 
 首次建库期间可运行 `memora code "AppChatScope"` 查找字面量。返回的 `literal_only: true` 和 `kind: "text"` 表示字面命中。首条声明可以附带局部解析的首段预览。结构索引就绪后，查询会返回符号、正文片段和调用关系。默认查询遇到唯一的非生成代码名称，校验文件可见性和内容后可跳过向量推理。没有启动本机模型时也可以使用这些功能。
 
-在 **本地模型** 中启动 `Qwen3-Embedding-0.6B-Q8_0`，向量端口保留 `18885`。勾选随工作台启动即可自动恢复。工作台默认生成符号和模块的短摘要向量。混合检索会为前 8 个结果中缺少向量的命中片段请求正文向量，后续查询可使用它们。`--lexical` 会跳过模型调用和正文请求。侧栏分开显示语义覆盖和正文片段数。
+在 **本地模型** 中启动 `Qwen3-Embedding-0.6B-Q8_0`，向量端口可保留默认 `18885`，也可改成其他本机端口。勾选随工作台启动即可自动恢复。工作台默认生成符号和模块的短摘要向量。混合检索会为前 8 个结果中缺少向量的命中片段请求正文向量，后续查询可使用它们。`--lexical` 会跳过模型调用和正文请求。侧栏分开显示语义覆盖和正文片段数。
 
 在兼容的 Apple Silicon 机器上，Memora 使用 Metal 批处理，大项目另启最多 6 线程的 CPU 辅助进程。设置 `MEMORA_INDEX_CPU_THREADS=0` 可关闭辅助推理。前台检索和本机对话优先。使用同一私有数据库的 Git 关联工作树可共享相同权重、相同表示和相同模型输入的向量，各自保留文件范围和行号。独立克隆不会共享。详见 [Pero 冷启动和召回实测](eval/indexing/README.md)。
 

@@ -53,3 +53,9 @@ __pycache__/
 /sdk/native/*/memora-context
 /sdk/native/*/memora-context.exe
 /sdk/native/*/LICENSE
+
+# Agent plugin manifests
+!/.agents/plugins/marketplace.json
+!/plugins/memora/.codex-plugin/plugin.json
+!/plugins/memora/.cursor-plugin/plugin.json
+!/plugins/memora/.mcp.json

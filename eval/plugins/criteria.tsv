@@ -1,0 +1,9 @@
+id	branch	test
+waiters	TryAcquire requires empty queue, front cancellation removes it and notifies with spare permits	Capacity-only TestWeightedTryAcquire vs actual queue coordination in TestAllocCancelDoesntStarve, spare capacity remains
+saved	Immediate dispatch throws, late dispatch goes through composed middleware	Test invokes captured dispatch later and asserts forwarded arguments or recursive spy count
+bounds	Verify old project-wide sketch read and new bounded lookup against both committed versions	Old 200000 saturation vs 199990 then crossing, not two full baselines
+router	Root pool lifecycle, child reuses context, middleware wraps routeHTTP	Concrete request assertion and no unproven claim that it checks pool return
+change	Backwards lookup, helper delegation and forward SetPathValue, changed duplicates diverge	Identify actual assertion and whether distinct duplicate values are exercised
+callbacks	Entry to dispatcher, early skips view, finalize response then non-null session saved	Identify a test and its actual observed response, callback sequence or session effect
+clear	Active vs queued promises and distinction between rejecting a promise and stopping execution	Identify direct assertion on active completion, conditional event change vs guaranteed failure
+fallback	Explicit empty falls through to nonempty auto value	Empty value test exercises a single key per case, no simultaneous nonempty auto value

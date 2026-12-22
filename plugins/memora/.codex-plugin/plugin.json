@@ -1,0 +1,30 @@
+{
+  "name": "memora",
+  "version": "0.5.0",
+  "description": "Trace callers, tests and change impact in a Git checkout with Memora's local code index and source excerpts.",
+  "author": {
+    "name": "Phodal Huang"
+  },
+  "repository": "https://github.com/phodal/memora",
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Memora",
+    "shortDescription": "Trace callers, tests and changes to source lines",
+    "developerName": "Phodal Huang",
+    "category": "Developer Tools",
+    "defaultPrompt": [
+      "Trace how this feature reaches storage and show the test that covers it.",
+      "Which callers are affected by the last commit?"
+    ],
+    "longDescription": "Use Memora to locate definitions, follow calls and check tests against source lines. Compare Git revisions with the local CLI. The bundled MCP server exposes only code tools and requires memora on PATH.",
+    "capabilities": [
+      "Interactive",
+      "Read"
+    ],
+    "websiteURL": "https://github.com/phodal/memora",
+    "privacyPolicyURL": "https://github.com/phodal/memora#privacy",
+    "termsOfServiceURL": "https://github.com/phodal/memora/blob/main/LICENSE"
+  }
+}

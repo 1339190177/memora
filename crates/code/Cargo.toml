@@ -21,7 +21,7 @@ sha1_smol = "1"
 blake3 = "1"
 ignore = "0.4.35"
 rusqlite = { version = "0.41", features = ["bundled"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["raw_value"] }
 scip = "0.10"
 protobuf = "3.7.2"

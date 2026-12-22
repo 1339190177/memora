@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use memora::mcp;
 use memora::{Kind, MemoraService, Proposal, Review, State};
 mod agent_guide;
+mod graph_cli;
 #[cfg(feature = "p2p")]
 mod p2p_cli;
 
@@ -208,6 +209,64 @@ enum CodeGraph {
         depth: usize,
         #[command(flatten)]
         revision: GraphSourceArgs,
+    },
+    /// Analyze directory communities, hubs and dependency cycles in a committed revision.
+    Architecture {
+        #[command(flatten)]
+        revision: GraphSourceArgs,
+        #[arg(long, default_value_t = 1.0)]
+        resolution: f64,
+        #[arg(long, default_value_t = 0.5)]
+        ambiguous_scale: f64,
+        #[arg(long)]
+        exclude_hubs_percentile: Option<f64>,
+        #[arg(long, value_parser = ["json", "summary", "markdown"], default_value = "json")]
+        format: String,
+        /// Export the architecture Wiki to a versioned subdirectory here.
+        #[arg(long, value_name = "DIRECTORY")]
+        wiki: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+    },
+    /// Find a directed or explicitly undirected relation path in a committed revision.
+    Path {
+        from: String,
+        to: String,
+        #[arg(long)]
+        from_file: Option<String>,
+        #[arg(long)]
+        to_file: Option<String>,
+        #[arg(long, default_value = "CALLS")]
+        relation: String,
+        #[arg(long)]
+        undirected: bool,
+        #[arg(long, default_value_t = 12)]
+        max_hops: usize,
+        #[command(flatten)]
+        revision: GraphSourceArgs,
+    },
+    /// List the declarations in one committed source file.
+    Outline {
+        file: String,
+        #[command(flatten)]
+        revision: GraphSourceArgs,
+    },
+    /// Show resolved caller sites and possible unresolved AST call sites.
+    Callers {
+        symbol: String,
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[command(flatten)]
+        revision: GraphSourceArgs,
+    },
+    /// Compare two or more locally available PR/branch heads against the same base.
+    PrOverlap {
+        #[arg(long)]
+        base: String,
+        #[arg(long = "head", required = true, num_args = 1)]
+        heads: Vec<String>,
     },
     /// Entity-level semantic diff for a commit against its first parent.
     Commit { rev: String },
@@ -532,7 +591,7 @@ enum Command {
     },
     /// Verify evidence hashes, code loci, and store integrity.
     Verify,
-    /// Project domain tables into the cross-domain graph and walk it.
+    /// Build and query the Markdown and code graph, or traverse project history.
     Graph {
         #[command(subcommand)]
         action: GraphCmd,
@@ -658,6 +717,8 @@ enum PatternsCmd {
 
 #[derive(Subcommand)]
 enum GraphCmd {
+    #[command(flatten)]
+    Evidence(graph_cli::Command),
     /// Rebuild cross-domain nodes and edges from current domain tables.
     Backfill,
     /// Walk the cross-domain graph from a typed node.
@@ -1498,6 +1559,105 @@ fn main() -> Result<()> {
                             };
                         output(result)
                     }
+                    CodeGraph::Architecture {
+                        revision,
+                        resolution,
+                        ambiguous_scale,
+                        exclude_hubs_percentile,
+                        format,
+                        wiki,
+                        output: destination,
+                    } => {
+                        let rules = revision.rules(service.project())?;
+                        let report = index
+                            .with_revision_path_rules(rules)
+                            .architecture_revision(
+                                revision.head.as_deref().unwrap_or("HEAD"),
+                                memora::code::architecture::ArchitectureOptions {
+                                    resolution,
+                                    ambiguous_scale,
+                                    exclude_hubs_percentile,
+                                },
+                            )?;
+                        if let Some(directory) = wiki {
+                            let directory = directory.join(format!(
+                                "{}-{}",
+                                report.revision,
+                                &report.topology_hash[..16]
+                            ));
+                            std::fs::create_dir_all(&directory)?;
+                            for (name, text) in report.wiki_pages() {
+                                write_graph_artifact(Some(&directory.join(name)), |writer| {
+                                    writer.write_all(text.as_bytes())?;
+                                    Ok(())
+                                })?;
+                            }
+                            eprintln!("Architecture Wiki: {}", directory.display());
+                        }
+                        write_graph_artifact(destination.as_deref(), |writer| {
+                            match format.as_str() {
+                                "markdown" => {
+                                    writer.write_all(report.markdown(false).as_bytes())?
+                                }
+                                "summary" => {
+                                    serde_json::to_writer_pretty(&mut *writer, &report.summary(20))?
+                                }
+                                _ => serde_json::to_writer_pretty(&mut *writer, &report)?,
+                            }
+                            writer.write_all(b"\n")?;
+                            Ok(())
+                        })
+                    }
+                    CodeGraph::Path {
+                        from,
+                        to,
+                        from_file,
+                        to_file,
+                        relation,
+                        undirected,
+                        max_hops,
+                        revision,
+                    } => {
+                        let rules = revision.rules(service.project())?;
+                        output(index.with_revision_path_rules(rules).path_revision(
+                            revision.head.as_deref().unwrap_or("HEAD"),
+                            memora::code::architecture::PathQuery {
+                                from: &from,
+                                from_file: from_file.as_deref(),
+                                to: &to,
+                                to_file: to_file.as_deref(),
+                                relation: &relation,
+                                directed: !undirected,
+                                max_hops,
+                            },
+                        )?)
+                    }
+                    CodeGraph::Outline { file, revision } => {
+                        let rules = revision.rules(service.project())?;
+                        output(
+                            index.with_revision_path_rules(rules).outline_revision(
+                                revision.head.as_deref().unwrap_or("HEAD"),
+                                &file,
+                            )?,
+                        )
+                    }
+                    CodeGraph::Callers {
+                        symbol,
+                        file,
+                        limit,
+                        revision,
+                    } => {
+                        let rules = revision.rules(service.project())?;
+                        output(index.with_revision_path_rules(rules).callers_revision(
+                            revision.head.as_deref().unwrap_or("HEAD"),
+                            &symbol,
+                            file.as_deref(),
+                            limit,
+                        )?)
+                    }
+                    CodeGraph::PrOverlap { base, heads } => {
+                        output(index.architecture_change_overlap(&base, &heads)?)
+                    }
                     CodeGraph::Commit { rev } => output(service.code_commit(&rev)?),
                     CodeGraph::Diff { base, head } => output(service.code_diff(&base, &head)?),
                     CodeGraph::SnapshotQuery(_)
@@ -1518,13 +1678,14 @@ fn main() -> Result<()> {
                         let report =
                             write_graph_artifact(output.as_deref(), |writer| match format {
                                 SnapshotFormat::Ndjson => {
-                                    let snapshot = match head {
+                                    match head {
                                         Some(head) => {
-                                            index.snapshot_revision_ndjson_profile(head, profile)?
+                                            index.write_revision_ndjson(head, profile, writer)?
                                         }
-                                        None => index.snapshot_ndjson_profile(profile)?,
-                                    };
-                                    writer.write_all(snapshot.as_bytes())?;
+                                        None => writer.write_all(
+                                            index.snapshot_ndjson_profile(profile)?.as_bytes(),
+                                        )?,
+                                    }
                                     Ok(None)
                                 }
                                 SnapshotFormat::CompactNdjson => {
@@ -2128,6 +2289,7 @@ fn main() -> Result<()> {
             PatternsCmd::List { id } => output(service.distill_candidates(id, t)?),
         },
         Command::Graph { action } => match action {
+            GraphCmd::Evidence(command) => graph_cli::run(&service, command, t),
             GraphCmd::Backfill => output(service.graph_sync(t)?),
             GraphCmd::Traverse {
                 kind,

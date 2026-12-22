@@ -12,6 +12,7 @@ const OUT: u32 = 0x3782d5ff;
 const CHANGE: u32 = 0xe65968ff;
 const AFFECTED: u32 = 0xe78c30ff;
 const TEST: u32 = 0x357de1ff;
+pub(super) const NEIGHBOR_LIMIT: usize = 32;
 
 fn colors(p: Palette, cx: &App) -> GraphColors {
     let mut c = GraphColors::from_theme(cx);
@@ -26,15 +27,6 @@ fn colors(p: Palette, cx: &App) -> GraphColors {
     c
 }
 
-pub(super) fn group(path: &str) -> &str {
-    let mut parts = path.split('/');
-    let first = parts.next().unwrap_or(path);
-    match first {
-        "crates" | "packages" | "apps" => parts.next().unwrap_or(first),
-        _ => first,
-    }
-}
-
 impl Graph {
     pub(super) fn architecture(&self) -> GraphData {
         let mut counts = HashMap::new();
@@ -47,16 +39,20 @@ impl Graph {
             .iter()
             .enumerate()
             .map(|(i, path)| {
-                let count = counts[path.as_str()];
+                let count = counts.get(path.as_str()).copied().unwrap_or_default();
                 for (j, weight) in &self.dependencies[i].outgoing {
                     edges.push(Edge::new(i.to_string(), j.to_string(), weight.to_string()));
                 }
                 let label = path.strip_prefix("crates/").unwrap_or(path);
-                Node::new(i.to_string(), label.to_owned(), group(path).to_owned())
-                    .group(group(path).to_owned())
+                let community = self.community_label(i);
+                let degree = analysis::degree(&self.dependencies[i], i, |_| true).0;
+                Node::new(i.to_string(), label.to_owned(), community.clone())
+                    .group(self.architecture_group(i))
                     .property("目录", path.clone())
+                    .property("社区", community)
+                    .property("邻居目录", degree.to_string())
                     .property("符号", count.to_string())
-                    .size(6. + (count as f32).sqrt().min(24.))
+                    .size(7. + (degree as f32).sqrt().min(22.) * 2.)
             })
             .collect();
         GraphData::new(nodes, edges)
@@ -74,14 +70,19 @@ impl Graph {
         let links = &self.calls[i];
         let mut ids = BTreeSet::from([i]);
         let mut edges = Vec::new();
-        for (&a, &weight) in &links.incoming {
+        let mut incoming: Vec<_> = links.incoming.iter().collect();
+        let mut outgoing: Vec<_> = links
+            .outgoing
+            .iter()
+            .filter(|(target, _)| **target != i)
+            .collect();
+        incoming.sort_by_key(|(node, weight)| (std::cmp::Reverse(**weight), **node));
+        outgoing.sort_by_key(|(node, weight)| (std::cmp::Reverse(**weight), **node));
+        for (&a, &weight) in incoming.into_iter().take(NEIGHBOR_LIMIT) {
             ids.insert(a);
             edges.push(Edge::new(a.to_string(), i.to_string(), weight.to_string()));
         }
-        for (&b, &weight) in &links.outgoing {
-            if b == i {
-                continue;
-            }
+        for (&b, &weight) in outgoing.into_iter().take(NEIGHBOR_LIMIT) {
             ids.insert(b);
             edges.push(Edge::new(i.to_string(), b.to_string(), weight.to_string()));
         }
@@ -146,6 +147,13 @@ impl Studio {
             let (node, activate) = match event {
                 NetworkGraphEvent::SelectionChanged(Selection::Node(n)) => (n, false),
                 NetworkGraphEvent::NodeActivated(n) => (n, true),
+                NetworkGraphEvent::SelectionChanged(Selection::Group(_)) => {
+                    if this.graph.view == View::Architecture {
+                        this.graph.architecture_section = architecture::Section::Community;
+                    }
+                    cx.notify();
+                    return;
+                }
                 NetworkGraphEvent::GroupToggled { .. } | NetworkGraphEvent::SelectionChanged(_) => {
                     cx.notify();
                     return;
@@ -163,12 +171,13 @@ impl Studio {
                         return;
                     }
                     g.selected = Some(i);
+                    g.architecture_section = architecture::Section::Community;
                 }
                 View::Explore => {
                     if i >= d.symbols.len() {
                         return;
                     }
-                    if activate {
+                    if activate && !g.navigation.has_route() {
                         let more = d.neighborhood(i);
                         this.network
                             .update(cx, |net, cx| net.merge(more, Some(&node.id), cx));
@@ -212,9 +221,33 @@ impl Studio {
                 .with_collide_padding(if overview { 31. } else { 18. })
                 .with_settle_ticks(135, 0.001);
             net.set_force_config(config, cx);
-            net.set_edge_labels(self.graph.view == View::Impact && data.edges.len() < 12, cx);
+            net.set_group_hulls(overview, cx);
+            net.set_color_by(
+                if overview {
+                    gpui_graph::ColorBy::Group
+                } else {
+                    gpui_graph::ColorBy::Category
+                },
+                cx,
+            );
+            net.set_edge_labels(
+                self.graph.view == View::Impact && data.edges.len() < 12
+                    || self.graph.view == View::Explore && self.graph.navigation.has_route(),
+                cx,
+            );
             let aggregate = overview && data.nodes.len() > 36;
             net.set_data(data, cx);
+            if overview && let Some(graph) = &self.graph.data {
+                for community in &graph.architecture_analysis.communities {
+                    if !graph.isolated(community.hub) {
+                        net.set_group_label(
+                            &community.id,
+                            graph.community_label(community.hub),
+                            cx,
+                        );
+                    }
+                }
+            }
             if aggregate {
                 net.collapse_all_groups(cx);
             }
@@ -227,8 +260,8 @@ impl Studio {
         let grouped =
             self.graph.view == View::Architecture && net.groups().iter().any(|g| g.collapsed);
         let count = muted(
-            if grouped {
-                format!("{} 个模块", net.groups().len())
+            if self.graph.view == View::Architecture {
+                format!("{} 目录 · {} 聚合组", net.node_count(), net.groups().len())
             } else {
                 format!("{} 节点   /   {} 连线", net.node_count(), net.edge_count())
             },
@@ -248,7 +281,7 @@ impl Studio {
                     .label(if grouped {
                         "全部展开"
                     } else {
-                        "聚合模块"
+                        "聚合社区"
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.network.update(cx, |net, cx| {
@@ -280,6 +313,11 @@ impl Studio {
         let mut legend = h(7.);
         let keys: &[(u32, &str)] = match self.graph.view {
             View::Architecture => &[],
+            View::Explore if self.graph.navigation.has_route() => &[
+                (navigation::PATH_START, "起点"),
+                (navigation::PATH_STEP, "中间节点"),
+                (navigation::PATH_END, "终点"),
+            ],
             View::Explore => &[(FOCUS, "起点"), (IN, "调用者"), (OUT, "被调用者")],
             View::Impact => &[(CHANGE, "变更"), (AFFECTED, "受影响"), (TEST, "关联测试")],
         };

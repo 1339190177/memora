@@ -191,13 +191,13 @@ impl Embedding {
                 "--offline",
                 "--no-ui",
                 "--host",
-                "127.0.0.1",
+                memora_model::LOOPBACK,
                 "--port",
                 &port.to_string(),
                 "-m",
             ])
             .arg(&self.weights[0].path)
-            .args(Role::Embed.config().2);
+            .args(Role::Embed.args());
         self.configure(&mut cmd);
         let child = cmd
             .args([

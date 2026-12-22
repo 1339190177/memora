@@ -2676,9 +2676,13 @@ dependencies = [
  "memora-session",
  "memora-storage",
  "notify",
+ "percent-encoding",
+ "pulldown-cmark",
+ "rune-leiden",
  "rusqlite",
  "serde",
  "serde_json",
+ "strsim",
  "tempfile",
  "toml",
  "walkdir",
@@ -3466,6 +3470,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
 name = "quick-xml"
 version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3743,6 +3758,12 @@ checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "rune-leiden"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4ba62f6cbd0c0524834e1af8856e591319e8a20c5a70859391cce7d0c5264ff"
 
 [[package]]
 name = "rusqlite"
@@ -5336,6 +5357,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-ident"

@@ -1,4 +1,5 @@
 //! Project-bound Git working tree index, search and call graph. Independent of memory.
+pub mod architecture;
 #[cfg(feature = "local-model")]
 mod automatic;
 mod blob;
@@ -40,6 +41,7 @@ mod revision;
 mod revision_cache;
 mod revision_navigation;
 mod revision_paths;
+mod revision_reuse;
 mod search;
 mod similarity;
 mod tree;
@@ -53,14 +55,15 @@ pub use history::{HistoryEvent, HistoryReport};
 pub use identity::STABLE_ID_VERSION;
 pub use impact::{CochangeHit, ImpactReport, RouteHit};
 pub use profile::{IndexProfile, IndexTimer};
-pub use provenance::Provenance;
+pub use provenance::{Provenance, from_resolution as relation_provenance};
 pub use query::{
     Capabilities, DefResult, ExplainResult, HealthDiagnostic, HealthReport, Neighbor,
     NeighborResult, SymbolCard,
 };
-pub use revision::{RevRelation, RevSymbol, RevisionGraph};
+pub use relations::external_descriptor;
+pub use revision::{FilePair, RelationGroups, RevRelation, RevSymbol, RevisionGraph, SymbolPair};
 pub use revision_paths::RevisionPathRules;
-pub use tree::{FileChecks, TrackedTree};
+pub use tree::{FileChecks, MARKDOWN_EXTENSIONS, TrackedTree, text_file as is_markdown};
 #[cfg(feature = "local-model")]
 mod vectors;
 use anyhow::{Result, ensure};
@@ -184,6 +187,53 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
 fn digest(src: &str) -> String {
     // v8 indexes Rust operation facts alongside the call graph.
     format!("v8:{}", blake3::hash(src.as_bytes()).to_hex())
+}
+
+/// Read an indexed document only if it still matches the selected tree snapshot.
+/// Callers obtain the relative path and digest from this project's code_file rows.
+pub fn indexed_markdown(project: &Path, path: &str, expected: &str) -> Result<Option<String>> {
+    ensure!(tree::text_file(Path::new(path)), "expected a Markdown file");
+    Ok(read(project, path)?.filter(|src| digest(src) == expected))
+}
+
+/// Explicit offline previews only. Check visibility again and require the
+/// exact indexed bytes. Do not return a whole file or a sensitive source.
+pub fn indexed_source_lines<'a>(
+    project: &Path,
+    sites: impl Iterator<Item = (&'a str, &'a str, usize)>,
+) -> Result<BTreeMap<String, BTreeMap<usize, String>>> {
+    use std::collections::BTreeSet;
+    let mut files = BTreeMap::new();
+    for (path, digest, line) in sites.take(2048) {
+        files
+            .entry((path, digest))
+            .or_insert_with(BTreeSet::new)
+            .insert(line);
+    }
+    let mut result = BTreeMap::new();
+    let Some((tracked, _)) = tree::visible(project, true)? else {
+        return Ok(result);
+    };
+    let visible = tracked.into_iter().collect::<BTreeSet<_>>();
+    for ((path, expected), lines) in files {
+        if !visible.contains(path) {
+            continue;
+        }
+        let Some(src) = read(project, path)? else {
+            continue;
+        };
+        if digest(&src) != expected || memora_storage::sensitive(&src) {
+            continue;
+        }
+        let preview = src
+            .lines()
+            .enumerate()
+            .filter(|(i, s)| lines.contains(&(i + 1)) && s.len() <= 1024)
+            .map(|(i, s)| (i + 1, s.trim().to_owned()))
+            .collect();
+        result.insert(path.to_owned(), preview);
+    }
+    Ok(result)
 }
 
 fn migrate(db: &Connection) -> Result<()> {
@@ -378,6 +428,8 @@ impl<'a> CodeIndex<'a> {
         let total = tree.file_count();
         progress(0, total)?;
         memora_storage::apply_sql(self.db, include_str!("schema.sql"))?;
+        let projection_active =
+            revision::projection::is_active(self.db, self.project).unwrap_or(false);
         let tx = rusqlite::Transaction::new_unchecked(
             self.db,
             rusqlite::TransactionBehavior::Immediate,
@@ -413,7 +465,27 @@ impl<'a> CodeIndex<'a> {
             }
         }
         let incremental = !previous.is_empty();
+        // Snapshot the proof before the first mutation fires the certificate
+        // invalidation triggers. A trusted proof attests that unchanged rows
+        // still correspond to their parse products, so only changed source
+        // fragments need to be hashed again.
+        let certificate = if incremental {
+            revision_reuse::index_certificate(&tx, self.project, &tree.repository)?
+        } else {
+            None
+        };
+        let trusted_relation_inputs =
+            !incremental || certificate.as_ref().is_some_and(|proof| proof.trusted);
+        let maintain_projection = trusted_relation_inputs && projection_active;
+        let mut projections = revision::projection::Updates::default();
+        let mut lsh_candidates = certificate.as_ref().and_then(|proof| proof.lsh_candidates);
+        let mut relation_inputs = if incremental {
+            certificate.map(|proof| proof.inputs)
+        } else {
+            Some(revision_reuse::Inputs::default())
+        };
         let mut changes = incremental.then(graph::Changes::default);
+        let mut strict_local_relink = true;
         let mut replaced_source = false;
         let mut report = Report {
             skipped: tree.skipped,
@@ -483,6 +555,30 @@ impl<'a> CodeIndex<'a> {
                     if checks.is_some() {
                         hashes.insert(path.to_owned(), parsed.digest.clone());
                     }
+                    let projection = if let Some(inputs) = &mut relation_inputs {
+                        let fragment = inputs.add_source(
+                            path,
+                            &parsed.symbols,
+                            &parsed.imports,
+                            &parsed.impls,
+                            parsed.package.as_deref(),
+                        )?;
+                        if maintain_projection {
+                            revision::projection::PreparedSource::build(
+                                path,
+                                &parsed.digest,
+                                fragment,
+                                &parsed.symbols,
+                                &parsed.imports,
+                            )
+                            .ok()
+                            .flatten()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     let replace = remaining.remove(path);
                     if !(replace
                         && blob::Cache::rebind_equivalent(
@@ -499,10 +595,15 @@ impl<'a> CodeIndex<'a> {
                             changes = None;
                         }
                         let mut write = IndexTimer::start();
-                        report.reused_vectors +=
+                        let (reused, declarations_unchanged) =
                             self.replace_file(path, parsed, replace, blob, changes.as_mut())?;
+                        report.reused_vectors += reused;
+                        strict_local_relink &= declarations_unchanged;
                         write.lap("file.insert", 1);
                         replaced_source = true;
+                    }
+                    if let Some(projection) = projection {
+                        projections.push(path, projection);
                     }
                     if incremental {
                         report.changed_paths.push(path.to_owned());
@@ -542,6 +643,9 @@ impl<'a> CodeIndex<'a> {
         }
         for path in remaining {
             changes = None;
+            if let Some(inputs) = &mut relation_inputs {
+                inputs.remove_source(path);
+            }
             if incremental {
                 report.changed_paths.push(path.to_owned());
             }
@@ -551,6 +655,12 @@ impl<'a> CodeIndex<'a> {
             )?;
         }
         timer.lap("refresh.files", total);
+        if let Some(delta) = changes.as_mut() {
+            delta.trust_derived(
+                trusted_relation_inputs && strict_local_relink,
+                lsh_candidates,
+            );
+        }
         let local = changes.is_some();
         let changed = report.updated > 0 || report.removed > 0;
         if changed && (!local || !report.changed_paths.is_empty()) {
@@ -558,12 +668,38 @@ impl<'a> CodeIndex<'a> {
             // Collect only after the new blobs have linked unchanged segments.
             tx.execute("DELETE FROM code_trigram WHERE NOT EXISTS (SELECT 1 FROM code_trigram_ref WHERE segment=code_trigram.id)",[])?;
         }
-        if changed && (!local || replaced_source) {
+        let relinked = changed && (!local || replaced_source);
+        if relinked {
             let mut paths = resolve::PathDeps::default();
             for (manifest, src) in &manifests {
                 paths.collect(manifest, src);
             }
-            report.relinked_calls = graph::link_scope(&tx, self.project, &paths, changes)?;
+            (report.relinked_calls, lsh_candidates) =
+                graph::link_scope(&tx, self.project, &paths, changes)?;
+        }
+        if changed {
+            // A full link over trusted raw rows establishes fresh evidence.
+            // A local link does so only when all replaced symbols preserved
+            // their declarations, imports and ids (the dependency-filtered
+            // path). The wider name-filtered heuristic is not a proof.
+            // A snapshot-only certificate may survive an equivalent rebind
+            // or inert documentation edit, but not changes requiring linking.
+            let certified_relink = trusted_relation_inputs && (!local || strict_local_relink);
+            if let Some(inputs) = relation_inputs
+                && (!relinked || certified_relink)
+            {
+                revision_reuse::certify_index(
+                    &tx,
+                    self.project,
+                    &tree.repository,
+                    inputs,
+                    &manifests,
+                    trusted_relation_inputs,
+                    lsh_candidates,
+                )?;
+            } else {
+                revision_reuse::revoke(&tx, self.project)?;
+            }
         }
         report.incremental = incremental;
         timer.lap("refresh.graph", report.updated);
@@ -641,6 +777,9 @@ impl<'a> CodeIndex<'a> {
             timer.lap("refresh.maxscore_shards", built.shards);
         }
         tx.commit()?;
+        // A cache write may implicitly roll back a SQLite transaction. Keep
+        // optional projections out of the authoritative index commit.
+        let _ = projections.store(self.db, self.project);
         if let Some(checks) = checks {
             *checks = FileChecks::record(tree, &hashes);
         }
@@ -655,7 +794,7 @@ impl<'a> CodeIndex<'a> {
         replace: bool,
         blob: i64,
         changes: Option<&mut graph::Changes>,
-    ) -> Result<usize> {
+    ) -> Result<(usize, bool)> {
         let mut reused = 0;
         let mut docs = self.documents(blob, path, &parsed)?;
         let assigned = identity::assign_ids(path, &parsed.symbols);
@@ -664,6 +803,9 @@ impl<'a> CodeIndex<'a> {
         } else {
             None
         };
+        let declarations_unchanged = plan
+            .as_ref()
+            .is_some_and(|plan| plan.declarations_unchanged);
         if let Some(changes) = changes {
             changes.capture_dependencies(self.db, plan.as_ref())?;
         }
@@ -860,11 +1002,10 @@ impl<'a> CodeIndex<'a> {
                 ])?;
         }
 
-        Ok(reused)
+        Ok((reused, declarations_unchanged))
     }
 
     pub fn commit_change(&self, rev: &str) -> Result<(CommitInfo, ChangeSet)> {
-        revcache::ensure(self.db)?;
         let repo = GitRepo::open(self.project)?;
         let info = repo.commit(rev)?;
         let parent = info
@@ -881,8 +1022,507 @@ impl<'a> CodeIndex<'a> {
     }
 
     pub fn diff_change(&self, base: &str, head: &str) -> Result<ChangeSet> {
-        revcache::ensure(self.db)?;
         let repo = GitRepo::open(self.project)?;
         diff::diff_refs(Some(self.db), &repo, base, head)
+    }
+}
+
+#[cfg(test)]
+mod incremental_certificate_tests {
+    use super::*;
+    use crate::revision::RevisionDepth;
+    use std::{fs, process::Command};
+
+    fn git(root: &Path, args: &[&str]) -> Result<()> {
+        ensure!(
+            Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .status()?
+                .success(),
+            "git {args:?}"
+        );
+        Ok(())
+    }
+
+    fn commit(root: &Path) -> Result<()> {
+        git(root, &["add", "."])?;
+        git(
+            root,
+            &["-c", "commit.gpgsign=false", "commit", "-qm", "edit"],
+        )
+    }
+
+    fn project(files: &[(&str, &str)]) -> Result<tempfile::TempDir> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        git(root, &["init", "-q"])?;
+        git(root, &["config", "user.email", "test@example.invalid"])?;
+        git(root, &["config", "user.name", "Test"])?;
+        for (path, source) in files {
+            fs::write(root.join(path), source)?;
+        }
+        commit(root)?;
+        Ok(dir)
+    }
+
+    fn assert_certified_snapshot(db: &Connection, repo: &GitRepo) -> Result<()> {
+        let rev = repo.resolve("HEAD")?;
+        let selected = RevisionPathRules::default().select(repo, &rev)?;
+        let expected =
+            RevisionGraph::load_selected(repo, &rev, None, &selected, RevisionDepth::Resolved)?;
+        assert!(revision_reuse::can_reuse(db, repo, &expected, &selected)?);
+        let actual =
+            RevisionGraph::load_selected(repo, &rev, Some(db), &selected, RevisionDepth::Resolved)?;
+        assert_eq!(actual.files, expected.files);
+        assert_eq!(actual.externals, expected.externals);
+        assert_eq!(actual.manifests, expected.manifests);
+        assert_eq!(
+            serde_json::to_value(&actual.symbols)?,
+            serde_json::to_value(&expected.symbols)?
+        );
+        assert_eq!(
+            serde_json::to_value(&actual.relations)?,
+            serde_json::to_value(&expected.relations)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn certified_source_projection_preserves_order_and_repairs_cache() -> Result<()> {
+        let source = "from helper import run as one, run as two\ndef entry():\n    return one() + one() + two()\n";
+        let updated = "from helper import run as one, run as two\ndef entry():\n    return two() + two() + one()\n";
+        let dir = project(&[
+            ("main.py", source),
+            ("helper.py", "def run():\n    return 1\n"),
+            ("README.md", "Docs\n"),
+        ])?;
+        let root = dir.path().canonicalize()?;
+        let project = root.to_str().unwrap();
+        let repo = GitRepo::open(project)?;
+        let store = tempfile::tempdir()?;
+        let path = store.path().join("projection.sqlite3");
+        {
+            let db = Connection::open(&path)?;
+            CodeIndex::new(&db, project).refresh()?;
+        }
+        // Use a new DB connection, rather than relying on in-memory parse state.
+        let db = Connection::open(&path)?;
+        let check = |expect_projection: bool| -> Result<()> {
+            let rev = repo.resolve("HEAD")?;
+            let selected = RevisionPathRules::default().select(&repo, &rev)?;
+            let expected = RevisionGraph::load_selected(
+                &repo,
+                &rev,
+                None,
+                &selected,
+                RevisionDepth::Resolved,
+            )?;
+            let blobs = repo.tree_blobs(&rev, &selected.source)?;
+            let manifests = repo
+                .tree_blobs(&rev, &selected.manifests)?
+                .into_iter()
+                .map(|(path, src)| (std::path::PathBuf::from(path), src))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                RevisionGraph::try_project(&db, &repo, &blobs, &manifests)
+                    .ok()
+                    .flatten()
+                    .is_some(),
+                expect_projection,
+                "unexpected projection path"
+            );
+            let actual = RevisionGraph::load_selected_for_cache(
+                &repo,
+                &rev,
+                Some(&db),
+                &selected,
+                RevisionDepth::Resolved,
+            )?;
+            assert!(actual.parsed.is_empty());
+            assert_eq!(
+                serde_json::to_vec(&actual.unresolved_calls)?,
+                serde_json::to_vec(&expected.unresolved_calls)?
+            );
+            assert_eq!(actual.files, expected.files);
+            assert_eq!(actual.externals, expected.externals);
+            assert_eq!(actual.manifests, expected.manifests);
+            assert_eq!(
+                serde_json::to_vec(&actual.symbols)?,
+                serde_json::to_vec(&expected.symbols)?
+            );
+            assert_eq!(
+                serde_json::to_vec(&actual.relations)?,
+                serde_json::to_vec(&expected.relations)?
+            );
+            // Same-line call sites are distinct in the immutable graph even
+            // though the resolution lookup deliberately coalesces columns.
+            let matching = actual
+                .relations
+                .iter()
+                .filter(|r| {
+                    r.kind == "CALLS" && r.from_id.contains(":entry") && r.call_name == "one"
+                })
+                .count();
+            assert!(matching > 0);
+            Ok(())
+        };
+        check(false)?;
+        check(true)?;
+        // A prior writer's projection and relation certificate versions must
+        // be treated as misses, then renewed from the same Code Graph index.
+        db.execute(
+            "UPDATE code_graph_projection SET version=zeroblob(32) WHERE file IN
+             (SELECT id FROM code_file WHERE project=?)",
+            [project],
+        )?;
+        db.execute(
+            "UPDATE code_relation_certificate SET version=zeroblob(32) WHERE project=?",
+            [project],
+        )?;
+        check(false)?;
+        check(true)?;
+        let projection_checksums = || -> Result<BTreeMap<String, Vec<u8>>> {
+            Ok(db
+                .prepare(
+                    "SELECT f.path,p.checksum FROM code_graph_projection p
+                          JOIN code_file f ON f.id=p.file WHERE f.project=?",
+                )?
+                .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let original_checksums = projection_checksums()?;
+        assert_eq!(original_checksums.len(), 2);
+        fs::write(root.join("main.py"), updated)?;
+        let tree = TrackedTree::read(project)?;
+        let mut completed = 0;
+        let cancelled = CodeIndex::new(&db, project).refresh_tree(&tree, |done, total| {
+            if done == total {
+                completed += 1;
+            }
+            // Cancel after the new projection is prepared and the certificate written.
+            ensure!(completed < 2, "cancelled");
+            Ok(())
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(completed, 2);
+        assert_eq!(projection_checksums()?, original_checksums);
+        check(true)?;
+        let old_helper: Vec<u8> = db.query_row(
+            "SELECT p.checksum FROM code_graph_projection p JOIN code_file f ON f.id=p.file
+             WHERE f.project=? AND f.path='helper.py'",
+            [project],
+            |r| r.get(0),
+        )?;
+        fs::write(root.join("main.py"), updated)?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.parsed, 1);
+        check(true)?;
+        let helper: Vec<u8> = db.query_row(
+            "SELECT p.checksum FROM code_graph_projection p JOIN code_file f ON f.id=p.file
+             WHERE f.project=? AND f.path='helper.py'",
+            [project],
+            |r| r.get(0),
+        )?;
+        assert_eq!(helper, old_helper);
+
+        // SQLite can end an entire transaction on a cache write failure.
+        // An optional projection must never roll back or partly apply the
+        // authoritative index update, including its new trusted certificate.
+        db.execute_batch(
+            "CREATE TRIGGER fail_projection BEFORE INSERT ON code_graph_projection
+             BEGIN SELECT RAISE(ROLLBACK,'projection write failed'); END;",
+        )?;
+        fs::write(root.join("main.py"), source)?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.updated, 1);
+        assert_certified_snapshot(&db, &repo)?;
+        check(false)?;
+        assert!(db.query_row(
+            "SELECT trusted FROM code_relation_certificate WHERE project=?",
+            [project],
+            |r| r.get::<_, bool>(0),
+        )?);
+        db.execute_batch("DROP TRIGGER fail_projection")?;
+        check(false)?;
+        check(true)?;
+        fs::write(root.join("main.py"), updated)?;
+        commit(&root)?;
+        CodeIndex::new(&db, project).refresh()?;
+        check(true)?;
+
+        // A damaged or missing optional projection cannot silently omit
+        // parser sites. The full certified path repairs it for future reads.
+        db.execute(
+            "UPDATE code_graph_projection SET payload=x'00' WHERE file IN
+             (SELECT id FROM code_file WHERE project=? AND path='main.py')",
+            [project],
+        )?;
+        check(false)?;
+        check(true)?;
+        db.execute_batch("DROP TABLE code_graph_projection")?;
+        check(false)?;
+        check(true)?;
+
+        // A valid payload with an obsolete proof binding is also a miss.
+        db.execute(
+            "UPDATE code_graph_projection SET fragment=zeroblob(32) WHERE file IN
+             (SELECT id FROM code_file WHERE project=? AND path='main.py')",
+            [project],
+        )?;
+        check(false)?;
+        check(true)?;
+
+        // A rename removes the old file and its projection and establishes
+        // new path-bound evidence. It must not disturb the unchanged source.
+        fs::rename(root.join("main.py"), root.join("renamed.py"))?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.removed, 1);
+        check(true)?;
+        let renamed = projection_checksums()?;
+        assert_eq!(renamed.len(), 2);
+        assert!(!renamed.contains_key("main.py"));
+        assert_eq!(renamed.get("helper.py"), Some(&old_helper));
+        assert!(renamed.contains_key("renamed.py"));
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM code_graph_projection p LEFT JOIN code_file f
+                 ON f.id=p.file WHERE f.id IS NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?,
+            0
+        );
+        fs::rename(root.join("renamed.py"), root.join("main.py"))?;
+        commit(&root)?;
+        assert_eq!(CodeIndex::new(&db, project).refresh()?.removed, 1);
+        check(true)?;
+
+        // An output-only certificate is insufficient to skip input validation.
+        db.execute(
+            "UPDATE code_relation_certificate SET trusted=0 WHERE project=?",
+            [project],
+        )?;
+        check(false)?;
+
+        // A working-tree edit whose digest differs from HEAD is not a committed
+        // projection, even if the live index has been refreshed.
+        fs::write(root.join("main.py"), source)?;
+        CodeIndex::new(&db, project).refresh()?;
+        check(false)?;
+        Ok(())
+    }
+
+    #[test]
+    fn declaration_stable_edits_keep_the_relation_certificate() -> Result<()> {
+        let dir = project(&[
+            (
+                "lib.rs",
+                "mod worker;\nuse worker::work;\npub fn caller() -> i32 { work() }\n",
+            ),
+            (
+                "worker.rs",
+                "pub fn work() -> i32 { first() }\nfn first() -> i32 { 1 }\nfn other() -> i32 { 2 }\n",
+            ),
+            ("README.md", "Documentation\n"),
+        ])?;
+        let root = dir.path().canonicalize()?;
+        let db = Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let repo = GitRepo::open(root.to_str().unwrap())?;
+        index.refresh()?;
+        assert_certified_snapshot(&db, &repo)?;
+
+        // Change the call and return flow without changing the declaration
+        // index. The locality proof must cover both ends of the new edge.
+        fs::write(
+            root.join("worker.rs"),
+            "pub fn work() -> i32 { other() }\nfn first() -> i32 { 1 }\nfn other() -> i32 { 2 }\n",
+        )?;
+        commit(&root)?;
+        let report = index.refresh()?;
+        assert!(report.incremental);
+        assert_eq!(report.parsed, 1);
+        assert_certified_snapshot(&db, &repo)?;
+
+        fs::write(root.join("README.md"), "Updated documentation\n")?;
+        commit(&root)?;
+        assert_eq!(index.refresh()?.relinked_calls, 0);
+        assert_certified_snapshot(&db, &repo)?;
+
+        // The older certificate survives rollback even if the refresh
+        // reaches writes and its SQL invalidation triggers have fired.
+        fs::write(
+            root.join("worker.rs"),
+            "pub fn work() -> i32 { first() }\nfn first() -> i32 { 1 }\nfn other() -> i32 { 2 }\n",
+        )?;
+        let tree = TrackedTree::read(root.to_str().unwrap())?;
+        let result = index.refresh_tree(&tree, |done, total| {
+            ensure!(done != total, "cancelled");
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_certified_snapshot(&db, &repo)?;
+
+        // A changed declaration requires the wider name-filter path. The
+        // prior proof cannot be extended by that heuristic.
+        fs::write(
+            root.join("worker.rs"),
+            "pub fn work(x: i32) -> i32 { x }\nfn first() -> i32 { 1 }\nfn other() -> i32 { 2 }\n",
+        )?;
+        commit(&root)?;
+        index.refresh()?;
+        let rev = repo.resolve("HEAD")?;
+        let selected = RevisionPathRules::default().select(&repo, &rev)?;
+        let expected =
+            RevisionGraph::load_selected(&repo, &rev, None, &selected, RevisionDepth::Resolved)?;
+        assert!(!revision_reuse::can_reuse(
+            &db, &repo, &expected, &selected
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn lsh_index_and_candidate_proof_survive_reopen_and_rollback() -> Result<()> {
+        let original =
+            "def convert(value):\n    result = normalize(value)\n    return finalize(result)\n";
+        let updated =
+            "def convert(value):\n    result = transform(value + 1)\n    return finalize(result)\n";
+        let other =
+            "def other(value):\n    result = normalize(value)\n    return finalize(result)\n";
+        let dir = project(&[("source.py", original), ("other.py", other)])?;
+        let root = dir.path().canonicalize()?;
+        let project = root.to_str().unwrap();
+        let repo = GitRepo::open(project)?;
+        let repository = crate::git::repository_key(&root)?;
+        let store = tempfile::tempdir()?;
+        let path = store.path().join("index.sqlite3");
+
+        let check_count = |db: &Connection| -> Result<usize> {
+            let proof = revision_reuse::index_certificate(db, project, &repository)?
+                .expect("trusted index proof");
+            assert!(proof.trusted);
+            let count = similarity::index::count_project(db, project)?;
+            assert_eq!(proof.lsh_candidates, Some(count));
+            let indexes: i64 = db.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='index' AND name GLOB 'code_lsh_v1_band_*'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(indexes, 16);
+            Ok(count)
+        };
+        {
+            let db = Connection::open(&path)?;
+            CodeIndex::new(&db, project).refresh()?;
+            assert_eq!(check_count(&db)?, 1);
+            assert_certified_snapshot(&db, &repo)?;
+        }
+
+        let db = Connection::open(&path)?;
+        assert_eq!(check_count(&db)?, 1);
+        let index = CodeIndex::new(&db, project);
+        fs::write(root.join("source.py"), updated)?;
+        let tree = TrackedTree::read(project)?;
+        assert!(
+            index
+                .refresh_tree(&tree, |done, total| {
+                    ensure!(done != total, "cancelled");
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert_eq!(check_count(&db)?, 1);
+        assert_certified_snapshot(&db, &repo)?;
+        commit(&root)?;
+        assert_eq!(index.refresh()?.parsed, 1);
+        let updated_count = check_count(&db)?;
+        assert_certified_snapshot(&db, &repo)?;
+
+        // A missing or altered count must not justify a local candidate proof.
+        // Leave the source proof intact and exercise the full clone fallback.
+        db.execute(
+            "UPDATE code_relation_certificate SET fragments=CAST(json_set(CAST(fragments AS TEXT),'$.lsh_candidates',99999) AS BLOB) WHERE project=?",
+            [project],
+        )?;
+        let proof = revision_reuse::index_certificate(&db, project, &repository)?
+            .expect("source proof still valid");
+        assert!(proof.trusted);
+        assert!(proof.lsh_candidates.is_none());
+
+        fs::write(root.join("source.py"), original)?;
+        commit(&root)?;
+        assert_eq!(index.refresh()?.parsed, 1);
+        assert_eq!(check_count(&db)?, 1);
+        assert_ne!(updated_count, 1);
+        assert_certified_snapshot(&db, &repo)?;
+        Ok(())
+    }
+
+    #[test]
+    fn trusted_relink_recovers_certificate_after_source_inventory_change() -> Result<()> {
+        let dir = project(&[("lib.rs", "pub fn entry() -> i32 { 1 }\n")])?;
+        let root = dir.path().canonicalize()?;
+        let db = Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let repo = GitRepo::open(root.to_str().unwrap())?;
+        index.refresh()?;
+
+        // Appending a source file and removing it both require a full refresh
+        // link. That link can certify the existing trusted rows in-place.
+        fs::write(root.join("z.rs"), "pub fn added() -> i32 { 2 }\n")?;
+        commit(&root)?;
+        assert_eq!(index.refresh()?.parsed, 1);
+        assert_certified_snapshot(&db, &repo)?;
+        fs::remove_file(root.join("z.rs"))?;
+        commit(&root)?;
+        assert_eq!(index.refresh()?.removed, 1);
+        assert_certified_snapshot(&db, &repo)?;
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_only_proof_survives_inert_edits_but_not_relinking() -> Result<()> {
+        let dir = project(&[
+            (
+                "app.py",
+                "from worker import run\ndef main():\n    return run()\n",
+            ),
+            ("worker.py", "def run():\n    return 1\n"),
+            ("README.md", "Documentation\n"),
+        ])?;
+        let root = dir.path().canonicalize()?;
+        let project = root.to_str().unwrap();
+        let db = Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, project);
+        let repo = GitRepo::open(project)?;
+        index.refresh()?;
+        assert_certified_snapshot(&db, &repo)?;
+        db.execute(
+            "UPDATE code_relation_certificate SET trusted=0 WHERE project=?",
+            [project],
+        )?;
+
+        fs::write(root.join("README.md"), "Updated documentation\n")?;
+        commit(&root)?;
+        assert_eq!(index.refresh()?.relinked_calls, 0);
+        assert_certified_snapshot(&db, &repo)?;
+        assert!(!db.query_row(
+            "SELECT trusted FROM code_relation_certificate WHERE project=?",
+            [project],
+            |row| row.get::<_, bool>(0),
+        )?);
+
+        fs::write(root.join("worker.py"), "def run():\n    return 2\n")?;
+        commit(&root)?;
+        assert_eq!(index.refresh()?.parsed, 1);
+        let rev = repo.resolve("HEAD")?;
+        let selected = RevisionPathRules::default().select(&repo, &rev)?;
+        let expected =
+            RevisionGraph::load_selected(&repo, &rev, None, &selected, RevisionDepth::Resolved)?;
+        assert!(!revision_reuse::can_reuse(
+            &db, &repo, &expected, &selected
+        )?);
+        Ok(())
     }
 }

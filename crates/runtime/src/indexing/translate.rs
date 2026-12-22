@@ -79,8 +79,14 @@ impl Translator {
         {
             Self::configured()?
         } else {
-            let cache = PathBuf::from(std::env::var_os("HOME")?).join(".cache/memora");
-            Self::open(cache.join("mt-venv/bin/python"), cache.join("mt"))?
+            let home = std::env::home_dir()?;
+            let cache = memora_storage::cache_dir(&home);
+            let python = if cfg!(windows) {
+                cache.join("mt-venv/Scripts/python.exe")
+            } else {
+                cache.join("mt-venv/bin/python")
+            };
+            Self::open(python, cache.join("mt"))?
         };
         // A one-shot process pays interpreter and model startup.
         let ticket = worker.submit(text, Duration::from_millis(1200))?;

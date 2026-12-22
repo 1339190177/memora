@@ -14,6 +14,16 @@ use std::{
     path::Path,
 };
 
+/// Resolve the receiver and direct table accesses at one syntactic site.
+/// This intentionally excludes transitive paths through other functions.
+pub fn table_accesses(fact: &Fact) -> Option<(&str, Set<(String, bool)>)> {
+    if !matches!(fact.kind.as_str(), "write" | "select") {
+        return None;
+    }
+    let (receiver, sql) = fact.detail.split_once(' ')?;
+    Some((receiver, sql::tables(sql)))
+}
+
 #[derive(Default, Serialize)]
 pub struct Architecture {
     pub symbols: Map<String, Location>,
@@ -338,7 +348,7 @@ impl Walk<'_> {
                 .iter()
                 .filter(|f| matches!(f.kind.as_str(), "write" | "select"))
             {
-                let Some((receiver, sql)) = fact.detail.split_once(' ') else {
+                let Some((receiver, tables)) = table_accesses(fact) else {
                     continue;
                 };
                 let access = Access {
@@ -347,7 +357,7 @@ impl Walk<'_> {
                     transaction: tx(receiver, pos(fact)),
                     conditional: fact.nested || self.steps.iter().any(|s| s.nested),
                 };
-                for (name, write) in sql::tables(sql) {
+                for (name, write) in tables {
                     let entity = self.out.matrix.entry(name).or_default();
                     if write {
                         entity.writes.push(access.clone())

@@ -1,0 +1,11 @@
+id	project	mode	question
+waiters	sync	evidence-verification	容量还有富余时，TryAcquire 能越过一个正在等更多许可的申请吗？取消队首后谁唤醒后面的小请求？哪些测试直接覆盖排队，哪些只验证容量耗尽？
+saved	redux	evidence-verification	A middleware saves dispatch during setup. What happens if it uses it right away versus inside its action handler? Is delayed use exercised by an existing test, and what does the test actually assert?
+bounds	memora	revision-analysis	比较 HEAD^ 与 HEAD，局部刷新时两个版本分别如何读取相似度草图？全局候选阈值相关的两种回退测试分别从什么状态开始？
+router	chi	architecture-analysis	Map the ownership boundaries for routing an HTTP request through a mounted subrouter, including middleware and context lifetime. What does a test establish about this path?
+change	chi	change-impact	准备把 URLParam 的同名参数查找从后者优先改为前者优先。哪些调用方会受影响？与 Go 原生路径参数是否仍然一致？现有测试能抓住这个改变吗？
+callbacks	flask	code-navigation	Trace the call chain from the request entry point to a view that returns an ordinary string, then to a session save. Which hop is skipped on an early response, and what does a relevant test assert?
+clear	p-queue	change-impact	如果把 clear 改成拒绝正在执行的任务，对现有调用者和事件有什么影响？具体哪些断言会失效？区分运行中任务和等待中的任务。
+fallback	click	evidence-verification	An option uses an explicit environment variable and automatic prefix lookup. What if the explicit value is empty while the auto variable is nonempty? Do the tests demonstrate that exact combination?
+lookup	sync	simple	Which file defines NewWeighted? Give just the repository path and line.
+skip	chi	skip	请把这句话翻译成中文，只输出译文。The router calls the next handler.

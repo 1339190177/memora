@@ -153,6 +153,8 @@ pub struct Studio {
     chat_port: Entity<InputState>,
     model_id: Entity<InputState>,
     embed_port: Entity<InputState>,
+    rerank_port: Entity<InputState>,
+    laya_port: Entity<InputState>,
     focus: FocusHandle,
     logo: Arc<Image>,
 }
@@ -190,13 +192,29 @@ impl Studio {
         let model_id =
             cx.new(|cx| InputState::new(window, cx).placeholder("留空使用目录中的首个模型"));
         let embed_port = cx.new(|cx| InputState::new(window, cx));
+        let rerank_port = cx.new(|cx| InputState::new(window, cx));
+        let laya_port = cx.new(|cx| InputState::new(window, cx));
         let task = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("输入要交给 Agent 的任务或关键词…")
         });
         let draft = cx.new(|cx| TextareaState::new(window, cx).placeholder("写一句可复用的经验…"));
         budget_input.update(cx, |state, cx| state.set_value("4096", window, cx));
-        chat_port.update(cx, |state, cx| state.set_value("18884", window, cx));
-        embed_port.update(cx, |state, cx| state.set_value("18885", window, cx));
+        chat_port.update(cx, |state, cx| {
+            state.set_value(memora::model::DEFAULT_CHAT_PORT.to_string(), window, cx)
+        });
+        embed_port.update(cx, |state, cx| {
+            state.set_value(
+                memora::model::DEFAULT_EMBEDDING_PORT.to_string(),
+                window,
+                cx,
+            )
+        });
+        rerank_port.update(cx, |state, cx| {
+            state.set_value(memora::model::DEFAULT_RERANK_PORT.to_string(), window, cx)
+        });
+        laya_port.update(cx, |state, cx| {
+            state.set_value(memora::model::DEFAULT_LAYA_PORT.to_string(), window, cx)
+        });
         cx.subscribe(&find_all, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.queue_browse(cx);
@@ -325,6 +343,8 @@ impl Studio {
             chat_port,
             model_id,
             embed_port,
+            rerank_port,
+            laya_port,
             focus,
             logo: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
@@ -815,6 +835,8 @@ impl Studio {
             || input(&self.chat_port)
             || input(&self.model_id)
             || input(&self.embed_port)
+            || input(&self.rerank_port)
+            || input(&self.laya_port)
             || area(&self.task)
             || area(&self.draft)
     }

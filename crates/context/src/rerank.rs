@@ -2,7 +2,7 @@
 use crate::passages::Selections;
 use anyhow::Result;
 use memora_memory::{Memory, domain::sensitive, passage};
-use memora_model::{LlamaRerank, RERANK_PORT, Rerank as ModelRerank};
+use memora_model::{LlamaRerank, Rerank as ModelRerank};
 use std::collections::HashMap;
 
 pub use memora_model::RERANK_MODEL as MODEL;
@@ -48,7 +48,10 @@ fn infer(
             }
         }
     }
-    let ranker = LlamaRerank::new(memora_memory::embedding::client(3), RERANK_PORT);
+    let port = memora_memory::models::Settings::read(db)
+        .map(|settings| settings.rerank)
+        .unwrap_or(memora_model::DEFAULT_RERANK_PORT);
+    let ranker = LlamaRerank::new(memora_memory::embedding::client(3), port);
     let query = task.chars().take(256).collect::<String>();
     let mut scores = ranker.rerank(&query, &documents)?;
     if task

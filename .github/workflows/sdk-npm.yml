@@ -63,6 +63,9 @@ jobs:
           retention-days: 5
 
   publish:
+    permissions:
+      contents: read
+      id-token: write
     needs: verify
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -75,14 +78,11 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-          registry-url: https://registry.npmjs.org/
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: ${{ needs.verify.outputs.bundle }}
           path: artifacts/sdk-v${{ needs.verify.outputs.version }}
       - name: Publish engines, connector and SDK in order
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         working-directory: sdk
         run: node publish.mjs --publish
       - name: Smoke test a fresh public npm installation

@@ -102,6 +102,7 @@ pub struct NavigationSession {
     #[cfg(feature = "local-model")]
     cache: Option<std::sync::Arc<crate::VectorCache>>,
     task_checks: crate::FileChecks,
+    layouts: compact::Layouts,
     issued: VecDeque<Locator>,
     contexts: VecDeque<compact::session::Cursor>,
 }
@@ -213,6 +214,7 @@ pub(crate) fn test_excerpt(
             start: candidate.start,
             end: candidate.end,
             snippet: section(&src, candidate.start, candidate.end),
+            omitted_ranges: Vec::new(),
         }));
     }
     Ok(None)

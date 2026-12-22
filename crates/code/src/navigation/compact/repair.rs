@@ -18,6 +18,10 @@ pub(super) fn report(q: &str) -> bool {
     q.contains('\n') && q.len() >= 160
 }
 
+pub(super) fn requested(q: &str) -> bool {
+    Issue::new(q).is_some()
+}
+
 impl Issue {
     fn new(q: &str) -> Option<Self> {
         let heading = q.lines().next()?.trim();
