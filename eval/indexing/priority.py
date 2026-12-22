@@ -214,7 +214,7 @@ def snapshots(db, directory, arms=ARMS):
     return plans + [("F", [])], costs
 
 
-def grade(db, plans, jobs):
+def grade(db, plans, jobs, *, fields=partial.FIELDS, env=None):
     cases = partial.questions()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "plans.json"
@@ -224,13 +224,14 @@ def grade(db, plans, jobs):
             raw = subprocess.check_output(
                 [EXAMPLES / "partial_index", db, path],
                 input=json.dumps(cases[i::jobs]),
+                env=env,
                 text=True,
             )
             rows = []
             for line in raw.splitlines():
                 row = json.loads(line)
                 row["id"] = (row["id"] - 1) * jobs + i + 1
-                rows.append({k: row[k] for k in partial.FIELDS})
+                rows.append({k: row[k] for k in fields})
             return rows
 
         with ThreadPoolExecutor(jobs) as pool:

@@ -1,5 +1,7 @@
 # Pero 项目自动索引与查询
 
+[部分索引的候选融合与排序稳定性](stability/README.md)跟踪目标向量从可用到最终返回的各阶段名次，比较相同预算下的逐题得失。
+
 [分阶段混合调度](hybrid/README.md)用 Pero 两套题逐题对比文件优先、Graph 和混合策略，检查中段收益和末段回退。
 
 [符号优先级和双留出集回放](priority/README.md)在相同追加时间和 token 预算下比较文件 PageRank、跨文件轮转和符号级排序。

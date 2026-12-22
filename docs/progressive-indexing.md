@@ -68,6 +68,14 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 
 设置 `MEMORA_INDEX_TAIL=hybrid` 可试用[分阶段混合调度](../eval/indexing/hybrid/README.md)。第一次排序时记录未领取的去重符号摘要数量。前一半沿用 Graph，接下来四分之一按文件、文件、文件、Graph 轮转，最后四分之一按默认文件顺序取剩余项。两个顺序都跳过已选输入。新的查询提示可以改变未领取项的先后，阶段进度仍以本轮队列的初始数量为准。重建队列时按剩余工作量重新分段。阶段切换不依赖设备速度或 token 估算。
 
+### 部分索引的候选融合
+
+`MEMORA_PARTIAL_FUSION=stable` 可独立试用[语义名次校准和短名单保护](../eval/indexing/stability/README.md)，可搭配任意尾部索引顺序。仅在自动索引仍有部分符号缺少向量时，对普通描述和实现类问题启用。精确名称、显式文件、外部提示、测试或调用关系查询保持原有策略。全部符号就绪后自动使用原来的分数和排序。
+
+设符号向量覆盖率为 c，候选语义名次为 r。原策略把语义票乘以 c，试验策略先把 r 估为 r/c 再计算倒数排名分。前者会把已经排名靠前的候选与末尾候选一起压低。后者假定已覆盖符号近似均匀抽样。实际调度有优先级，估计可能偏高。
+
+短名单保护仅用于至少六条的结果页。语义前两名可在重排后补回后半页的较弱位置。纯词法命中、受保护的融合前半页候选和语义前一页均不能被这一步替换。正常的可见性、内容摘要校验和返回数量限制始终生效。所有操作复用本次查询的分数，无需新增嵌入请求。
+
 ## 状态里能看到什么
 
 `schedule` 对象：
@@ -98,6 +106,7 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 | `MEMORA_INDEX_BATCH_BUDGET_MS` | `250` | 默认调度器单批目标延迟，允许 20 到 5000 |
 | `MEMORA_INDEX_BATCH` | `scheduled` | 可切到实验性 `time` 或历史 `legacy` 组批策略 |
 | `MEMORA_INDEX_TAIL` | `file` | `graph` 试用符号轮转，`hybrid` 试用分阶段混合调度 |
+| `MEMORA_PARTIAL_FUSION` | `legacy` | `stable` 试用部分索引的语义名次校准和短名单保护 |
 | `MEMORA_INDEX_MATRIX_MIB` | 自动 | 限制每个常驻读取端的 FP32 向量容量，单位 MiB，只能下调 |
 | `MEMORA_INDEX_MATRIX` | 开启 | 设为 `0` 可强制使用流式扫描 |
 
