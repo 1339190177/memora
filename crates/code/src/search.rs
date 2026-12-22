@@ -108,6 +108,8 @@ pub struct Results {
     #[serde(skip)]
     project: String,
     #[serde(skip)]
+    pub(super) full_semantic_weight: bool,
+    #[serde(skip)]
     pub(super) checked: HashMap<String, Option<String>>,
     #[serde(skip)]
     pub(super) scored_symbols: Vec<i64>,
@@ -296,8 +298,8 @@ pub(crate) fn terms(s: &str) -> String {
     }
     out
 }
-pub(super) fn query(task: &str) -> String {
-    terms(task)
+pub(super) fn query_terms(normalized: &str) -> impl Iterator<Item = &str> {
+    normalized
         .split_whitespace()
         .filter(|t| {
             t.len() > 1
@@ -332,6 +334,10 @@ pub(super) fn query(task: &str) -> String {
                 )
         })
         .take(64)
+}
+
+pub(super) fn query(task: &str) -> String {
+    query_terms(&terms(task))
         .map(|s| format!("\"{s}\""))
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -1350,6 +1356,7 @@ impl CodeIndex<'_> {
             offline,
             stale,
             project: self.project.to_owned(),
+            full_semantic_weight: semantic && confidence >= 1.,
             checked: verified.checked,
             scored_symbols,
             ranked_symbols,

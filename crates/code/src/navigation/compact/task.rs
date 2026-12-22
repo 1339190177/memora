@@ -30,6 +30,7 @@ pub fn token_count(text: &str) -> usize {
 }
 
 mod definitions;
+mod relevance;
 
 impl TaskPlan {
     /// Body text in a detailed issue may include unrelated history, quoted
@@ -224,9 +225,13 @@ impl NavigationSession {
             format!("{q} {extra}")
         };
         let mut symbols = Vec::new();
+        let mut abstained = false;
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
             let mut result = index.search(q, 32, semantic, &[])?;
-            if structural && !result.literal_only {
+            if !structural && history_path.is_none() && relevance::abstain(q, &result, allowed) {
+                result.hits.clear();
+                abstained = true;
+            } else if structural && !result.literal_only {
                 (result, expanded) = structural::expand(&index, result, q)?;
             } else if expanded != q && !result.literal_only {
                 // Keep mixed-language API names, but do not spend the
@@ -276,7 +281,9 @@ impl NavigationSession {
         }
         let mut boundaries = vec![];
         let mut functions = Vec::new();
-        let order = if let Some(result) = result
+        let order = if abstained {
+            Vec::new()
+        } else if let Some(result) = result
             .as_ref()
             .filter(|r| structural && !source_first && !r.literal_only)
         {
