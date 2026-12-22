@@ -1,0 +1,7 @@
+key	test	refs	values
+k4	tests.framework.session.test_session.TestKedroSession.test_default_store	tests/framework/session/test_session.py:479 kedro/framework/session/session.py:228	isinstance store
+k5	tests.pipeline.test_pipeline.TestPipelineFilter.test_namespace_filter	tests/pipeline/test_pipeline.py:786 kedro/pipeline/pipeline.py:686	nodes filter
+k6	tests.framework.cli.test_starters.TestConvertToolNamesToNumbers.test_convert_tool_short_names_to_numbers_with_valid_tools	tests/framework/cli/test_starters.py:1547 kedro/framework/cli/starters.py:624	result _convert_tool_short_names_to_numbers
+k8	tests.pipeline.test_pipeline.TestPipelineFilterHelpers.test_from_nodes	tests/pipeline/test_pipeline.py:853 kedro/pipeline/pipeline.py:627	len from_nodes
+k21	tests.framework.project.test_pipeline_discovery.test_find_pipelines_skips_regular_files_within_the_pipelines_folder	tests/framework/project/test_pipeline_discovery.py:175 kedro/framework/project/__init__.py:347	set find_pipelines
+k23	tests.framework.test_startup.TestGetProjectMetadata.test_source_dir_specified_in_toml	tests/framework/test_startup.py:197 kedro/framework/startup.py:40	source_dir _get_project_metadata

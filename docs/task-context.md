@@ -78,3 +78,18 @@ python3 scripts/check_mcp.py
 ```
 
 测量冷启动和复用时使用独立临时数据库，对同一工作树连续运行两次相同的查询。第一次包含建索引成本，第二次仍需验证工作树。记录构建模式、检索选项和 JSON 大小，并对照两次证据。单次运行时间不能代表其他项目的性能。
+
+## 结构化证据实验
+
+默认使用原有检索与证据排序。设置 `MEMORA_EVIDENCE_STRUCTURAL=1` 可为普通的索引查询启用实验路径，影响 `code.task` 和 `task-context`。修复请求沿用原路径。关闭实验只需去掉这个变量并重新启动进程。实验路径仍存在跨文件证据缺失，见[预算回归对照](../eval/evidence/budget/task/structural.md)。
+
+```sh
+MEMORA_EVIDENCE_STRUCTURAL=1 memora task-context '重试超时配置在哪里读取' --lexical --budget-tokens 4096
+```
+
+实验路径用 Tree-sitter 对校验过的文件分块，按本次候选块的词频计算 BM25。它会扩展一跳的索引关系，查找同一字段的读写位置，并依据局部依赖和 token 成本选择证据。长函数、动态派发和分支合流仍可能丢失关联。会话只缓存结构位置与成本，文件摘要改变后重新解析。
+
+- 设置 `MEMORA_EVIDENCE_AST=0`、`MEMORA_EVIDENCE_GRAPH=0`、`MEMORA_EVIDENCE_FLOW=0` 或 `MEMORA_EVIDENCE_MMR=0` 可分别关闭结构分块、图及测试元数据、局部依赖传播或覆盖率与去重打分。AST 和 FLOW 共用解析缓存。
+- 设置 `MEMORA_EVIDENCE_ROUTES=1` 可在图扩展时加入较长的调用路径。
+- 词法或离线查询默认使用内置 ECDICT 扩展中文词义。设置 `MEMORA_CODE_DICTIONARY=0` 可禁用，设为 1 可在向量召回可用时也同时做词法扩展。
+- 设置 `MEMORA_EVIDENCE_RERANK=1` 可让本地 BGE 模型对最多 12 个候选块重排。需要启用 local-model 和语义检索。默认关闭，调用失败时保留原始分数。

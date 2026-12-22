@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Memora · 证据图</title>
+  <style>/*CSS*/</style>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><!--LOGO-->Memora</div>
+    <span class="crumb">证据图</span>
+    <span class="offline">离线快照</span>
+  </header>
+  <main>
+    <header class="heading">
+      <div><div class="kicker" id="mode"></div><h1 id="title"></h1></div>
+      <div id="stats"></div>
+    </header>
+    <div class="desk">
+      <section class="map">
+        <div class="toolbar">
+          <div class="switch"><button id="diagram" aria-pressed="true">关系图</button><button id="list" aria-pressed="false">证据列表</button></div>
+          <select id="filter" aria-label="筛选关系"><option value="">全部关系</option></select>
+        </div>
+        <div class="viewport" id="viewport" tabindex="0" aria-label="图谱，可滚动">
+          <div id="space"><div id="surface">
+            <svg id="wires" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10Z" fill="#7896a9"/></marker>
+                <marker id="focus" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10Z" fill="#00757e"/></marker>
+              </defs>
+              <g id="arcs"></g>
+            </svg>
+            <div id="entities"></div>
+          </div></div>
+        </div>
+        <div id="rows" hidden></div>
+        <div class="bottom">
+          <span id="notice"></span>
+          <div id="zoom">
+            <button id="less" aria-label="缩小">−</button><button id="fit" title="适应画布" aria-label="适应画布">100%</button><button id="more" aria-label="放大">+</button>
+          </div>
+        </div>
+      </section>
+      <aside>
+        <div class="toolbar">
+          <b id="section">证据详情</b>
+          <div id="pager"><button id="prev" aria-label="上一条证据">‹</button><span id="counter"></span><button id="next" aria-label="下一条证据">›</button></div>
+        </div>
+        <div id="detail" aria-live="polite"></div>
+      </aside>
+    </div>
+  </main>
+  <script id="payload" type="application/json"><!--DATA--></script>
+  <script>/*JS*/</script>
+</body>
+</html>

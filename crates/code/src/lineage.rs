@@ -39,7 +39,20 @@ fn summarize(
     let mut changes = Vec::new();
     if crate::parse::supports(path.as_ref()) && old.len() + new.len() <= 256 * 1024 {
         let diff = diff_sources(&[(path, old)], &[(path, new)])?;
-        for change in diff.files.into_iter().flat_map(|f| f.changes).take(8) {
+        // Semantic diffs use hash maps. Select in source order before
+        // truncating so a cold cache cannot change the remaining task budget.
+        let mut edits = diff
+            .files
+            .into_iter()
+            .flat_map(|f| f.changes)
+            .collect::<Vec<_>>();
+        edits.sort_by(|a, b| {
+            let key = |c: &crate::diff::EntityChange| c.after_start_line.or(c.before_start_line);
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| (&a.name, &a.kind, &a.new_name).cmp(&(&b.name, &b.kind, &b.new_name)))
+        });
+        for change in edits.into_iter().take(8) {
             let mut item = format!("{} {}", change.kind, change.name);
             if let Some(new) = change.new_name.filter(|s| s != &change.name) {
                 item.push_str(&format!(" -> {new}"));
@@ -118,7 +131,7 @@ impl CodeIndex<'_> {
         let commits = repo.history(head, COMMITS)?;
         let mut paths = visible.iter().collect::<Vec<_>>();
         paths.sort_unstable();
-        let policy = blake3::hash(&serde_json::to_vec(&("numstat-v1", &paths))?)
+        let policy = blake3::hash(&serde_json::to_vec(&("numstat-v2", &paths))?)
             .to_hex()
             .to_string();
         self.db.execute_batch(
@@ -282,5 +295,29 @@ impl CodeIndex<'_> {
         }
         let _ = (commits, query);
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summaries_truncate_in_source_order() -> Result<()> {
+        let module = |arg: &str| {
+            (0..16)
+                .rev()
+                .map(|i| format!("def item_{i}({arg}):\n    return {arg}\n"))
+                .collect::<String>()
+        };
+        let changes = summarize("app.py", &module("old"), &module("new"), 16, 16)?.changes;
+        assert_eq!(
+            changes,
+            (8..16)
+                .rev()
+                .map(|i| format!("signature_changed item_{i}"))
+                .collect::<Vec<_>>()
+        );
+        Ok(())
     }
 }

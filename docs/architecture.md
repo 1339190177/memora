@@ -106,6 +106,12 @@ flowchart TD
 
 `memora-runtime` 在 SQLite 中维护 `graph_node` / `graph_edge`。节点种类包括 `code_symbol`、`file`、`doc`、`knowledge_node`、`memory`、`decision`、`session`、`checkpoint`、`commit` 和 `pr`。边携带 `exact` / `extracted` / `inferred` 来源。打开项目时应用幂等 schema。`memory_locus`、`work_checkpoint*`、`knowledge_node` / `knowledge_relation` 与 `FILE_CHANGES_WITH` 共变文件会投影为跨域边；多数领域写入后同步，也可通过 `memora graph backfill` 或 MCP `graph.backfill` 重建。同一数据库里已登记的项目还会写入 `graph_cross_edge`：清单依赖（`Cargo.toml`、`package.json`、`go.mod`、`pyproject.toml`、`pom.xml` / `build.gradle`）、OpenAPI / proto / GraphQL 引用，以及跨项目共享的限定符号、主题和已批准记忆。遍历默认 2 跳、最多 3 跳，按节点种类和边种类过滤，并返回显式路径。默认只走当前项目；CLI `--cross-repo` 或 MCP `graph.traverse` 的 `cross_repo` 才会跨项目，返回带 `project` 的节点和边。其他项目的 pending / rejected / revoked 记忆不会进入遍历。分阶段的 `knowledge discover` 会直接构建知识图，不会自动调用 `graph_sync`；若跨域图已经存在，需要再执行 graph backfill 才能看到新知识节点。`knowledge build` 除 Markdown 外还读取 `docs/`、`adr/`、`rfcs/` 等目录中的 `.txt` / `.rst` / `.adoc`，以及识别为 ticket / spec / ADR 的 `.json` / `.yaml`，还有 `.docx` 与 `.pdf`。每条记录保留路径、格式和 section / page / record 锚点。锁文件、`node_modules` 与构建产物不会入库。损坏、加密或纯图像 PDF 会计入 `skipped_unreadable`，不会中断构建。`code history` 优先使用 `stable_id`、检查点、位点和跨域边；只有没有精确链接时才回退到关键词与 ±1 天时间窗，并用 `exact` / `heuristic` 标记。召回在请求给出文件或符号时提升位点命中的记忆。
 
+### Markdown 与代码的统一证据图
+
+启用 `code` 后，[`MemoraService::evidence_graph`](../crates/runtime/src/graph/evidence.rs) 从当前项目的文件、符号、调用、导入、类型关系、静态 SQL 和已审核的 Domain IR 构建有向多重图。Markdown 先按内容摘要缓存语法，再对完整可见符号表解析引用。新增同名定义可以使旧的唯一名称引用失效。读图事务结束后才按当前摘要写入新缓存，避免并发查询把同一份读快照升级成写事务。
+
+`graph query/path/chain/communities` 和全功能 `mcp --code` 共用这份投影。`graph export` 可以输出原生或 Graphify 格式，交互 HTML 只展示某次查询的结果。模型生成、审核和文件写出留在本地 CLI。跨项目记忆与会话关联仍走 `graph traverse`，提交级代码分析使用 `code path` 和 `code architecture`。见[设计、查询语义与审核流程](evidence-graph.md)。
+
 ### 记忆生命周期闭环
 
 已确认记忆的健康度由三部分确定性合成：`memory_vitality` 的召回回执（最近一次送达与从未使用的陈旧程度）、`memory_locus` 相对当前代码的漂移（文件或符号缺失、重命名、移动、正文或签名变化），以及整理 / 替代 / 同位点冲突信号。健康度写入 `memory_lifecycle`，召回排序按固定权重降低陈旧或漂移记录，但仍保留可解释信号。`memora lifecycle sweep`、MCP `memory.lifecycle_sweep` 以及本机 `consolidate` 会把漂移或严重陈旧的已确认记忆送入 `memory_lifecycle_review` 复查队列，附带原因和证据；重复扫描复用同一指纹，不删除已确认记录。位点重新绑定、再次送达或审核通过后，已恢复的记录会关闭对应复查项。`memora lifecycle status` 与 MCP `memory.lifecycle` 可检查当前健康度和待审项。
@@ -190,7 +196,7 @@ Tree-sitter 提取定义、限定名和调用位置。[分块器](../crates/code
 
 [推理工作线程](../crates/runtime/src/indexing/pool.rs)各有一个有界通道和最多一个在途请求。只有调度器读写 SQLite，模型计算期间没有写事务。记忆检索、本机对话和记忆整理占用模型时，工作台暂停新批次。兼容的 [llama-server](../crates/runtime/src/models/workers.rs) 使用统一 KV 池、32 槽、8,192 上下文，最多 32 条输入，按实际耗时调整约 3,000 UTF-8 字节的组批预算。较长的单条输入独立处理。缺少相应参数时继续用单槽自适应小批次。
 
-macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon 上，积压超过 320 个任务时额外启动回环 CPU 服务，线程上限为核心数的一半且不超过 6。环境变量 `MEMORA_INDEX_CPU_THREADS` 可再降低上限，设为 0 关闭辅助推理。两者共用 GGUF、last pooling、1,024 维和单位化处理。CPU 的后台批次只接短摘要，主服务独立领取下一批。辅助失败时交回待办，清空积压、切换项目或停止模型后释放进程。自动索引仅使用工作台启动、模型目录检查通过的服务，主端口为 `18885`。自定义端口只供手动任务。
+macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon 上，积压超过 320 个任务时额外启动回环 CPU 服务，线程上限为核心数的一半且不超过 6。环境变量 `MEMORA_INDEX_CPU_THREADS` 可再降低上限，设为 0 关闭辅助推理。两者共用 GGUF、last pooling、1,024 维和单位化处理。CPU 的后台批次只接短摘要，主服务独立领取下一批。辅助失败时交回待办，清空积压、切换项目或停止模型后释放进程。自动索引仅使用工作台启动、模型目录检查通过的服务，并连接该进程实际监听的向量端口。没有由工作台启动的向量服务、且保存的向量端口不是默认值时，该端口只供手动任务。
 
 [工作台查询调度](../crates/runtime/src/indexing/router.rs)按当前项目隔离。只有索引主服务正忙，辅助进程已验证、仍存活且未接批次时，查询才可使用 CPU。最近一次查询后的 650 毫秒内暂停辅助进程领取后台批次，GPU 可以继续。CPU 请求预算 180 毫秒，进程缺失、权重文件变化或请求失败时走已配置的主端口。没有积压时释放辅助服务，单次查询不会启动辅助进程。会话和其他记忆查询沿用既有路径。CLI 和独立 MCP 不获得工作台的临时 CPU 端口。
 
@@ -304,9 +310,9 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 | memory.update | id、content | 保留原类型、主题和失效时间的修订候选 |
 | memory.supersede | replaces、kind、content，可选 topic、valid_until | 显式替代候选，不会自行生效 |
 
-[retrieval.rs](../crates/context/src/retrieval.rs) 供 MCP recall、上下文试算与本机项目问答共用。召回结合 FTS5、中文双字与英文词项、核对阶段生成的双语检索词和显式反馈。检索词保存在 recall_hint，仅用于排名，不作为证据或输出。[embedding.rs](../crates/memory/src/embedding.rs) 按模型和内容摘要复用 SQLite 中的 1024 维归一化向量。每条取前 640 个字符，每批 8 条。查询时对范围内向量计算余弦相似度，门槛为 0.44，最多补入 64 个语义候选。当前待审摘要和已生效摘要可以在 0.40 以上单独竞争 4 个位置，与相似度至少 0.44 的前 4 个向量近邻合并去重。保留混合初排前三，随后优先排列上述语义候选，再按原顺序填满重排池。项目资料库按语义候选顺序筛选，Context Lab 的实际注入和 Agent 召回只在已生效记录中分配候选位。向量查询使用本机 IPv4 回环地址，默认端口 18885，超时或响应异常时回退到词项检索。项目问答默认最多附加 8 条、6,000 字节。全局问答只有在显式选择个人收藏时才会附上已收藏且仍有效的摘要。
+[retrieval.rs](../crates/context/src/retrieval.rs) 供 MCP recall、上下文试算与本机项目问答共用。召回结合 FTS5、中文双字与英文词项、核对阶段生成的双语检索词和显式反馈。检索词保存在 recall_hint，仅用于排名，不作为证据或输出。[embedding.rs](../crates/memory/src/embedding.rs) 按模型和内容摘要复用 SQLite 中的 1024 维归一化向量。每条取前 640 个字符，每批 8 条。查询时对范围内向量计算余弦相似度，门槛为 0.44，最多补入 64 个语义候选。当前待审摘要和已生效摘要可以在 0.40 以上单独竞争 4 个位置，与相似度至少 0.44 的前 4 个向量近邻合并去重。保留混合初排前三，随后优先排列上述语义候选，再按原顺序填满重排池。项目资料库按语义候选顺序筛选，Context Lab 的实际注入和 Agent 召回只在已生效记录中分配候选位。向量查询使用本机 IPv4 回环地址和数据库中保存的向量端口（默认 18885），超时或响应异常时回退到词项检索。项目问答默认最多附加 8 条、6,000 字节。全局问答只有在显式选择个人收藏时才会附上已收藏且仍有效的摘要。
 
-[rerank.rs](../crates/context/src/rerank.rs) 在初排后用 BGE 对问题和候选正文联合打分。按每批 8 条请求固定回环端口 18886，问题取前 256 个字符，正文取前 480 个字符。对于含拉丁字母、不超过 8 个空白分词的 ASCII 查询，只在送入重排模型的临时副本末尾追加双语检索词，仍按 480 字符截断。分数是 llama.cpp 返回的原始 logit，不能当作正确率。低于 -2 的候选淘汰，第一名低于 0 时只取一条，否则保留与最高分相差不超过 1 的前三条。切换模型或使用输出概率的服务时需要重新校准。
+[rerank.rs](../crates/context/src/rerank.rs) 在初排后用 BGE 对问题和候选正文联合打分。按每批 8 条请求数据库中保存的回环重排端口（默认 18886），问题取前 256 个字符，正文取前 480 个字符。对于含拉丁字母、不超过 8 个空白分词的 ASCII 查询，只在送入重排模型的临时副本末尾追加双语检索词，仍按 480 字符截断。分数是 llama.cpp 返回的原始 logit，不能当作正确率。低于 -2 的候选淘汰，第一名低于 0 时只取一条，否则保留与最高分相差不超过 1 的前三条。切换模型或使用输出概率的服务时需要重新校准。
 
 对于包含超过 8 个带 ASCII 字母的空白分词的问题，BGE 先给原文打分，再给候选中可用的英文译文打分。每个 ID 取较高的原始分数后统一筛选。翻译不参加初排，也不单独占用返回位置。第二次模型请求失败时保留原文分数。查询不调用翻译模型。
 

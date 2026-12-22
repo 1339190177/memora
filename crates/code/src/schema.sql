@@ -2,6 +2,13 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS code_file(
  id INTEGER PRIMARY KEY, project TEXT NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
  UNIQUE(project,path));
+-- The optional resolved-source cache is populated only by graph readers.
+-- Keep its table available to previously installed invalidation triggers
+-- even if the cache was dropped before a subsequent index refresh.
+CREATE TABLE IF NOT EXISTS code_graph_resolved(
+ file INTEGER PRIMARY KEY REFERENCES code_file ON DELETE CASCADE,
+ version BLOB NOT NULL, inventory BLOB NOT NULL, raw_checksum BLOB NOT NULL,
+ payload BLOB NOT NULL, checksum BLOB NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS code_symbol(
  id INTEGER PRIMARY KEY, file INTEGER NOT NULL REFERENCES code_file ON DELETE CASCADE,
  name TEXT NOT NULL, qualified TEXT NOT NULL, kind TEXT NOT NULL,

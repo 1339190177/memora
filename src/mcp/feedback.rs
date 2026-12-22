@@ -1,19 +1,34 @@
 //! Connection-local outcomes with optional aggregate transition counts. Never retain task text or arguments.
 use super::search::{Matches, SHORTLIST};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct Feedback {
+    reads: HashSet<String>,
     history: Option<rusqlite::Connection>,
     previous_read: Option<String>,
-    suggested: &'static [&'static str],
     transitions: HashMap<String, HashMap<String, u8>>,
     outcomes: HashMap<String, (u8, u8)>,
     last: Option<(blake3::Hash, String)>,
 }
 
 impl Feedback {
-    pub fn open(path: &std::path::Path) -> rusqlite::Result<Self> {
+    pub fn new(
+        tools: Vec<rmcp::model::Tool>,
+        path: Option<&std::path::Path>,
+    ) -> rusqlite::Result<Self> {
+        let reads = tools
+            .into_iter()
+            .filter(super::reads::is_read)
+            .map(|t| t.name.into_owned())
+            .collect();
+        let mut feedback = Self {
+            reads,
+            ..Self::default()
+        };
+        let Some(path) = path else {
+            return Ok(feedback);
+        };
         let db = rusqlite::Connection::open(path)?;
         db.busy_timeout(std::time::Duration::from_millis(100))?;
         db.execute_batch(
@@ -22,16 +37,11 @@ impl Feedback {
             hits INTEGER NOT NULL CHECK(hits BETWEEN 1 AND 255),
             PRIMARY KEY(source,target)) WITHOUT ROWID",
         )?;
-        Ok(Self {
-            history: Some(db),
-            ..Default::default()
-        })
+        feedback.history = Some(db);
+        Ok(feedback)
     }
 
     fn historical(&self, name: &str) -> u8 {
-        if !self.suggested.contains(&name) {
-            return 0;
-        }
         let (Some(db), Some(source)) = (&self.history, &self.previous_read) else {
             return 0;
         };
@@ -43,13 +53,12 @@ impl Feedback {
         .unwrap_or_default()
     }
 
-    pub fn record(&mut self, name: &str, success: bool, suggested: &'static [&'static str]) {
+    pub fn record(&mut self, name: &str, success: bool) {
         self.last = None;
-        let read = success && super::search::rankable_read(name);
+        let read = success && self.reads.contains(name);
         if let Some(previous) = self.previous_read.take()
             && read
             && name != previous
-            && self.suggested.contains(&name)
         {
             // Learn only known, successful continuations. The router bounds
             // the key set and repeated transitions saturate per connection.
@@ -70,7 +79,6 @@ impl Feedback {
             *count = count.saturating_add(1);
         }
         self.previous_read = read.then(|| name.to_owned());
-        self.suggested = if read { suggested } else { &[] };
         let (wins, total) = self.outcomes.entry(name.into()).or_default();
         if *total >= 8 {
             *wins /= 2;
@@ -85,10 +93,7 @@ impl Feedback {
         // Keep multi-page results, exact lookups, and writes in their original order.
         if matches.page_size != SHORTLIST
             || !(2..=SHORTLIST).contains(&matches.names.len())
-            || !matches
-                .names
-                .iter()
-                .all(|n| super::search::rankable_read(n))
+            || !matches.names.iter().all(|n| self.reads.contains(*n))
         {
             return;
         }
@@ -98,7 +103,6 @@ impl Feedback {
             let (wins, total) = self.outcomes.get(name).copied().unwrap_or_default();
             let rate = (u16::from(wins) + 1) * 100 / (u16::from(total) + 2);
             // Only break ties inside the existing read shortlist.
-            let follows = self.suggested.contains(&name);
             let learned = self
                 .previous_read
                 .as_ref()
@@ -111,14 +115,7 @@ impl Feedback {
             } else {
                 0
             };
-            std::cmp::Reverse((
-                rate.saturating_add(if follows { 40 } else { 0 })
-                    .saturating_sub(penalty),
-                follows,
-                learned,
-                self.historical(name),
-                self.suggested.first() == Some(&name),
-            ))
+            std::cmp::Reverse((rate.saturating_sub(penalty), learned, self.historical(name)))
         });
         self.last = Some((hash, matches.names[0].into()));
     }
@@ -127,21 +124,23 @@ impl Feedback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn feedback(path: Option<&std::path::Path>) -> Feedback {
+        Feedback::new(crate::mcp::Server::tool_router().list_all(), path).unwrap()
+    }
     #[test]
     fn history_persists_only_supported_successful_reads() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("history.sqlite");
-        let next = super::super::guidance::read_successors("knowledge.query");
         {
-            let mut f = Feedback::open(&file).unwrap();
-            f.record("knowledge.query", true, next);
-            f.record("knowledge.inspect", false, &[]);
-            f.record("knowledge.query", true, next);
-            f.record("memory.list", true, &[]);
-            f.record("knowledge.query", true, next);
-            f.record("knowledge.expand", true, &[]);
+            let mut f = feedback(Some(&file));
+            f.record("knowledge.query", true);
+            f.record("knowledge.inspect", false);
+            f.record("knowledge.query", true);
+            f.record("memory.store", true);
+            f.record("knowledge.query", true);
+            f.record("knowledge.expand", true);
         }
-        let mut f = Feedback::open(&file).unwrap();
+        let mut f = feedback(Some(&file));
         let count: i64 = f
             .history
             .as_ref()
@@ -150,58 +149,46 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
         assert_eq!(f.historical("knowledge.expand"), 0);
-        f.record("knowledge.query", true, next);
+        f.record("knowledge.query", true);
         let mut m = Matches {
             names: vec!["knowledge.inspect", "knowledge.expand"],
             page_size: SHORTLIST,
         };
         f.rerank("domain", &mut m);
         assert_eq!(m.names[0], "knowledge.expand");
-        assert!(Feedback::default().history.is_none());
+        assert!(feedback(None).history.is_none());
     }
 
     #[test]
-    fn completed_reads_break_ties_for_the_next_step() {
-        let mut f = Feedback::default();
-        f.record(
-            "knowledge.query",
-            true,
-            super::super::guidance::read_successors("knowledge.query"),
-        );
+    fn cold_start_has_no_suggested_successors() {
+        let mut f = feedback(None);
+        f.record("knowledge.query", true);
         let mut m = Matches {
             names: vec!["knowledge.expand", "knowledge.inspect"],
             page_size: SHORTLIST,
         };
         f.rerank("knowledge", &mut m);
-        assert_eq!(m.names[0], "knowledge.inspect");
+        assert_eq!(m.names[0], "knowledge.expand");
     }
 
     #[test]
-    fn successful_read_paths_break_ties_and_empty_results_redirect() {
-        let mut f = Feedback::default();
-        let next = super::super::guidance::read_successors("knowledge.query");
-        f.record("knowledge.inspect", true, &[]);
-        f.record("knowledge.query", true, next);
-        f.record("knowledge.expand", true, &[]);
-        f.record("knowledge.query", true, next);
+    fn observed_read_paths_break_ties() {
+        let mut f = feedback(None);
+        f.record("knowledge.inspect", true);
+        f.record("knowledge.query", true);
+        f.record("knowledge.expand", true);
+        f.record("knowledge.query", true);
         let mut m = Matches {
             names: vec!["knowledge.inspect", "knowledge.expand"],
             page_size: SHORTLIST,
         };
         f.rerank("domain", &mut m);
         assert_eq!(m.names[0], "knowledge.expand");
-        f.record("knowledge.query", true, &["knowledge.recall"]);
-        let mut m = Matches {
-            names: vec!["knowledge.query", "knowledge.recall"],
-            page_size: SHORTLIST,
-        };
-        f.rerank("domain", &mut m);
-        assert_eq!(m.names[0], "knowledge.recall");
     }
 
     #[test]
     fn skips_and_outcomes_only_reorder_ambiguous_reads() {
-        let mut f = Feedback::default();
+        let mut f = feedback(None);
         let rank = |f: &mut Feedback| {
             let mut m = Matches {
                 names: vec!["memory.search", "memory.recall"],
@@ -212,10 +199,10 @@ mod tests {
         };
         assert_eq!(rank(&mut f), "memory.search");
         assert_eq!(rank(&mut f), "memory.recall");
-        f.record("memory.recall", true, &[]);
+        f.record("memory.recall", true);
         assert_eq!(rank(&mut f), "memory.recall");
         for _ in 0..20 {
-            f.record("memory.recall", false, &[]);
+            f.record("memory.recall", false);
         }
         assert_eq!(rank(&mut f), "memory.search");
         let mut m = Matches {

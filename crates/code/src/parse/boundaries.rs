@@ -17,7 +17,35 @@ pub(super) fn attach(src: &str, symbols: &mut [Symbol], mode: ExtractMode) {
         let start = start.min(lines.len());
         lines[start..end.clamp(start, lines.len())].join("\n")
     };
+    // Minified files can have thousands of adjacent symbols on one line.
+    // Borrow the preceding result only when all sites came from this scan
+    // and none used a symbol-specific fallback (even a rejected fallback).
+    let mut previous: Option<&Symbol> = None;
     for symbol in symbols {
+        let clean = symbol.emits.is_empty()
+            && symbol.listens_on.is_empty()
+            && symbol.handles_tool.is_empty()
+            && symbol.handles_grpc.is_empty()
+            && symbol.handles_graphql.is_empty()
+            && symbol.handles_trpc.is_empty()
+            && symbol.configures.is_empty()
+            && symbol.resource_depends_on.is_empty();
+        if clean
+            && let Some(prev) = previous
+            && (prev.start, prev.end) == (symbol.start, symbol.end)
+        {
+            symbol.emits.clone_from(&prev.emits);
+            symbol.listens_on.clone_from(&prev.listens_on);
+            symbol.handles_tool.clone_from(&prev.handles_tool);
+            symbol.handles_grpc.clone_from(&prev.handles_grpc);
+            symbol.handles_graphql.clone_from(&prev.handles_graphql);
+            symbol.handles_trpc.clone_from(&prev.handles_trpc);
+            symbol.configures.clone_from(&prev.configures);
+            symbol
+                .resource_depends_on
+                .clone_from(&prev.resource_depends_on);
+            continue;
+        }
         let text = slice(symbol.start.saturating_sub(1), symbol.end);
         let context_start = symbol.start.saturating_sub(4);
         let context_end = context_start + symbol.end.saturating_sub(symbol.start).saturating_add(5);
@@ -40,30 +68,35 @@ pub(super) fn attach(src: &str, symbols: &mut [Symbol], mode: ExtractMode) {
                 |name| format!("channel:{name}"),
             );
         }
-        let symbol_name = symbol.name.clone();
+        let mut reusable = clean;
+        let mut symbol_name = || {
+            reusable = false;
+            symbol.name.as_str()
+        };
         scan_tool_boundaries(
             &context,
             symbol.start.saturating_sub(4),
-            &symbol_name,
+            &mut symbol_name,
             &mut symbol.handles_tool,
         );
         if mode.deep() {
             scan_grpc_boundaries(
                 &context,
                 symbol.start.saturating_sub(4),
-                &symbol_name,
+                &mut symbol_name,
                 &mut symbol.handles_grpc,
             );
             scan_graphql_boundaries(
                 &context,
                 symbol.start.saturating_sub(4),
-                &symbol_name,
+                &mut symbol_name,
                 &mut symbol.handles_graphql,
             );
             scan_trpc_boundaries(&text, symbol.start, &mut symbol.handles_trpc);
         }
         scan_configurations(&text, symbol.start, &mut symbol.configures);
         scan_dependencies(&text, symbol.start, &mut symbol.resource_depends_on);
+        previous = reusable.then_some(symbol);
     }
 }
 
@@ -228,7 +261,12 @@ fn marker_literal(text: &str, marker: &str, from: usize) -> Option<(String, usiz
     None
 }
 
-fn scan_tool_boundaries(text: &str, base: usize, symbol_name: &str, output: &mut BTreeSet<Site>) {
+fn scan_tool_boundaries<'a>(
+    text: &str,
+    base: usize,
+    symbol_name: &mut impl FnMut() -> &'a str,
+    output: &mut BTreeSet<Site>,
+) {
     for marker in ["@tool", "#[tool", "@mcp.tool", "@server.tool"] {
         if let Some((value, at)) = marker_literal(text, marker, 0) {
             insert(
@@ -236,7 +274,7 @@ fn scan_tool_boundaries(text: &str, base: usize, symbol_name: &str, output: &mut
                 format!(
                     "tool:{}",
                     if value.is_empty() {
-                        symbol_name
+                        symbol_name()
                     } else {
                         &value
                     }
@@ -263,7 +301,12 @@ fn scan_tool_boundaries(text: &str, base: usize, symbol_name: &str, output: &mut
     );
 }
 
-fn scan_grpc_boundaries(text: &str, base: usize, symbol_name: &str, output: &mut BTreeSet<Site>) {
+fn scan_grpc_boundaries<'a>(
+    text: &str,
+    base: usize,
+    symbol_name: &mut impl FnMut() -> &'a str,
+    output: &mut BTreeSet<Site>,
+) {
     for marker in ["@grpcmethod", "@grpc_method", "@rpc"] {
         if let Some((value, at)) = marker_literal(text, marker, 0) {
             insert(
@@ -271,7 +314,7 @@ fn scan_grpc_boundaries(text: &str, base: usize, symbol_name: &str, output: &mut
                 format!(
                     "grpc:{}",
                     if value.is_empty() {
-                        symbol_name
+                        symbol_name()
                     } else {
                         &value
                     }
@@ -300,17 +343,17 @@ fn scan_grpc_boundaries(text: &str, base: usize, symbol_name: &str, output: &mut
     }
 }
 
-fn scan_graphql_boundaries(
+fn scan_graphql_boundaries<'a>(
     text: &str,
     base: usize,
-    symbol_name: &str,
+    symbol_name: &mut impl FnMut() -> &'a str,
     output: &mut BTreeSet<Site>,
 ) {
     for marker in ["@query", "@mutation", "@subscription", "@resolvefield"] {
         if let Some((value, at)) = marker_literal(text, marker, 0) {
             let operation = marker.trim_start_matches('@').to_ascii_lowercase();
             let value = if value.is_empty() {
-                symbol_name.to_owned()
+                symbol_name().to_owned()
             } else {
                 value
             };
@@ -340,8 +383,11 @@ fn scan_graphql_boundaries(
         let name = rest
             .trim_start_matches(|c: char| c.is_ascii_alphabetic())
             .split(['{', '(', ' ', '\t', '\n'])
-            .find(|value| !value.is_empty())
-            .unwrap_or(symbol_name);
+            .find(|value| !value.is_empty());
+        let name = match name {
+            Some(name) => name,
+            None => symbol_name(),
+        };
         if valid_name(name) {
             insert(
                 output,
@@ -447,4 +493,45 @@ fn string_literals(text: &str) -> Vec<(String, usize)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_lines_preserve_sites_and_symbol_specific_names() {
+        for prefix in [
+            "",
+            "@tool('')\n@rpc('')\n@query('')\n",
+            "const op = 'query';\n",
+        ] {
+            let src =
+                format!("{prefix}function first(){{emit('ok')}} function second(){{emit('ok')}}");
+            let mut symbols = crate::parse::extract_path_with(
+                std::path::Path::new("test.js"),
+                &src,
+                ExtractMode::Syntax,
+            )
+            .unwrap()
+            .symbols;
+            assert_eq!(symbols.len(), 2);
+            assert_eq!(symbols[0].start, symbols[1].start);
+            let mut individual = symbols.clone();
+            for symbol in &mut individual {
+                attach(&src, std::slice::from_mut(symbol), ExtractMode::Graph);
+            }
+            attach(&src, &mut symbols, ExtractMode::Graph);
+            assert_eq!(symbols[1].emits.len(), 2);
+            for (actual, expected) in symbols.iter().zip(&individual) {
+                assert_eq!(actual.emits, expected.emits);
+                assert_eq!(actual.handles_tool, expected.handles_tool);
+                assert_eq!(actual.handles_grpc, expected.handles_grpc);
+                assert_eq!(actual.handles_graphql, expected.handles_graphql);
+            }
+            if !prefix.is_empty() {
+                assert_ne!(symbols[0].handles_graphql, symbols[1].handles_graphql);
+            }
+        }
+    }
 }

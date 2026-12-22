@@ -18,6 +18,8 @@ Give Memora a task and a token budget. It follows code relationships across file
 
 Retrieval runs locally through the CLI or MCP. You can start with a Git checkout alone, then use the browser workbench or macOS app to turn project rules and past coding sessions into reviewed project memory.
 
+**TypeScript** · [Query your workspace and a GitHub PR together](sdk/context/README.md) with [one native engine for your platform](sdk/README.md).
+
 ## Context Engine
 
 **Can previewing a pending memory change what an agent receives?** Run this from the root of the Memora checkout. It uses the current branch’s Rust sources and needs no model or imported sessions. The v0.0.2 release predates `task-context`.
@@ -49,6 +51,7 @@ On a [fixed bilingual regression set](eval/evidence/budget/task/README.md), Memo
 - [Workbench](#workbench)
 - [MCP integration](#mcp-integration)
 - [CLI reference](#cli-reference)
+- [Markdown and code graph](#markdown-and-code-graph)
 - [Code search](#code-search)
 - [Code search benchmarks (中文)](docs/code-search-benchmarks.md)
 - [Local models](#local-models)
@@ -141,6 +144,45 @@ The workbench can create project configuration for Codex, Claude Code or Cursor.
 
 ## MCP integration
 
+### Code graph plugin for Codex and Cursor
+
+The [Memora plugin](plugins/memora) bundles the [memora-graph skill](plugins/memora/skills/memora-graph/SKILL.md) and a local `mcp --code-only` server. Its three tools return definitions, search results and source excerpts. The skill uses the CLI for callers, test relationships and revision comparisons. Index data stays on disk. Your agent may send retrieved source to its model provider.
+
+For cross-file questions, the skill links to [query patterns](plugins/memora/skills/memora-graph/references/query-patterns.md), [architecture](plugins/memora/skills/memora-graph/references/architecture-analysis.md), [impact](plugins/memora/skills/memora-graph/references/change-impact.md) and [revision analysis](plugins/memora/skills/memora-graph/references/revision-analysis.md). The skill selects a primary guide based on the question. For [counterfactual checks](plugins/memora/skills/memora-graph/references/counterfactual-verification.md), it traces when a test captures the result and checks whether the proposed change would alter that value.
+
+Build from this checkout or use a compatible `memora` on your agent's PATH. Run the install commands from the Memora repository.
+
+```sh
+cargo build --locked --release --bin memora
+export PATH="$PWD/target/release:$PATH"
+export MEMORA_AGENT="$PWD/scripts/memora_agent.py"
+codex plugin marketplace add "$PWD"
+codex plugin add memora@memora-local
+```
+
+Run `memora code-index` in the target Git root before the first query and after source changes if the workbench is not maintaining the index. An unindexed checkout can return empty, literal-only results.
+
+Start a new Codex session in the target Git root and ask `$memora-graph Which callers and tests depend on this function?`
+
+For Cursor Agent, skip the two Codex commands. From the target repository, run `"$MEMORA_AGENT"`. It resolves guide paths inside a temporary plugin copy and forwards arguments unchanged.
+
+To enable automatic selection for the project, install the [Cursor rule](plugins/memora/rules/repository-analysis.mdc) once, then ask a normal question.
+
+```sh
+"$MEMORA_AGENT" --install-rule
+"$MEMORA_AGENT" --mode ask -p "Which callers would break if this API returned an empty list? Which assertions would catch it?"
+```
+
+The installer adds `.cursor/rules/memora-graph.mdc` and a snapshot of the skill and guides under `.cursor/memora/skills/memora-graph/` at the Git root. These paths stay valid across sessions. The installer stops on conflicting files. To upgrade, review and move aside the previous rule and snapshot, then rerun the installer. Remove the rule to disable automatic selection and delete the snapshot when no longer needed. For a one-off investigation, skip installation and explicitly request the memora-graph skill and MCP.
+
+The plugin resolves the project from the server's working directory. For hosts that start elsewhere, configure the project explicitly as below.
+
+For other hosts, the following optional instruction in the target project’s `AGENTS.md` can help the agent discover Memora.
+
+> For questions about repository behavior across files, use the memora-graph skill and its local MCP server first. Verify decisive lines in source and tests.
+
+### Project MCP server
+
 Configure one stdio server per project. Use an absolute project path and give each client a distinct `--agent` label.
 
 ```json
@@ -156,23 +198,25 @@ Configure one stdio server per project. Use an absolute project path and give ea
 
 By default each new session lists three core tools plus `tool.search`. The default set is `memory.search`, `memory.recall` and `memory.store`. With `--code` the core set becomes `code.search`, `code.context` and `code.read`.
 
-Call `tool.search` with `{"query":"handoff."}`, an exact name or English/Chinese keywords. A namespace prefix returns up to eight definitions per page. Natural-language queries return up to three, with optional `more_names` hints. Search a hint by exact name to load its schema. Pass `next_offset` as `offset` for more. By default, discovered tools stay listed for this connection. Changes to the visible set trigger `notifications/tools/list_changed`.
+Call `tool.search` with `{"query":"handoff."}`, an exact name or keywords from the enabled catalog. A namespace prefix returns up to eight definitions per page. Natural-language queries return up to three, with optional `more_names` hints. Search a hint by exact name to load its schema. Pass `next_offset` as `offset` for more. By default, discovered tools stay listed for this connection. Changes to the visible set trigger `notifications/tools/list_changed`.
 
 If a client caches its initial list, pin frequently used tools by exact name. For example, `memora mcp --code --pin-tool code.def --pin-tool code.impact` starts with six tools. Pins stay visible outside the discovery window. Duplicate names count once. Unknown or disabled names fail at startup. Pinning only changes visibility. Calling a pinned tool through `tool.search` still requires both an explicit grant and a search on that connection.
 
-When the host starts a connection for a specific task, try `memora mcp --code --tool-task "explain function parse_index" --compact-tools`. The host supplies a short hint (1–256 UTF-8 bytes). Keep secrets out of command lines. Up to three results enter the discovery window before the first list. They still require an explicit search for delegated reads.
+When the host starts a connection for a specific task, try `memora mcp --code --tool-task "code.explain" --compact-tools`. The host supplies a short hint (1–256 UTF-8 bytes). Keep secrets out of command lines. Up to three results enter the discovery window before the first list. They still require an explicit search for delegated reads.
 
-- Repeat `--tool-group` to pin curated sets. Choose `code` (requires `--code`), `memory`, `session` (portable handoffs), or `graph` (domain knowledge). Groups and individual pins share one permanent list.
+- Repeat `--tool-group` to pin curated sets. Choose `code` (requires `--code`), `memory`, `session` (portable handoffs), or `graph` (domain knowledge plus four Markdown and code queries when `--code` is enabled). Groups and individual pins share one permanent list.
 - `--compact-tools` drops the repeated schema dialect declaration and shortens discovery help. With no grants, both modes require `query` and hide the delegated inputs `call` and `arguments`. Server validation stays in place.
-- Errors suggest enabled schemas to look up. Selected successful calls include read suggestions in `_meta["memora.dev/nextTools"]`. Clients decide whether to show them. Suggestions never run or load a tool.
-- Task discovery can include a preceding read to obtain a missing ID or handle. Use `--tool-task-tokens N` with `--tool-task` to limit extra schemas. The estimate rounds each four JSON bytes up to one token. A low cap can omit a prerequisite.
-- With `--tool-embedding-port`, add `--tool-rrf` to compare reciprocal rank fusion against the default weighted blend. See [coverage and cost measurements](eval/toolsearch/completeness.md).
+- Errors point to the input schema or tool discovery. Selected successful calls include read suggestions in `_meta["memora.dev/nextTools"]`. Clients decide whether to show them. Suggestions never run or load a tool.
+- Task discovery can add a prerequisite when one read in the same namespace declares a matching output field and type and needs no arguments. Text-only responses do not establish this link. Use `--tool-task-tokens N` with `--tool-task` to limit extra schemas. The estimate rounds each four JSON bytes up to one token. A low cap can omit a prerequisite.
+- Optional query expansion uses `--tool-expansion-cache PATH --tool-expansion-port PORT --tool-expansion-model ID`. A trusted local chat server receives one public tool definition at a time and generates ten search phrases. Add `--tool-expansion-only` for a separate cache build before starting a client. An incomplete build fails explicitly. See the [evaluation and commands](docs/mcp-toolsearch-audit.md).
+- For offline BM25 with Re-Invoke phrases, use only `--tool-expansion-cache PATH --tool-expansion-model ID` after building the cache. This opens an existing SQLite file read-only. Uncached definitions use their native fields. No generation service is contacted.
+- Optional `--tool-rerank-port PORT --tool-rerank-model ID` sends the search text or task hint and up to ten public candidate definitions to a trusted loopback chat model. It may return zero to three candidates. Startup verifies the model ID. A failed request or invalid selection falls back to retrieval. This adds a model call to natural-language discovery and does not grant execution rights.
 - `--tool-feedback` reorders ambiguous single-page reads using recent call outcomes and consecutive repeated searches. Counters and the last query digest expire with the connection.
 - Choose `--tool-profile guided` for clients needing explicit field and retry instructions, or `lean` for shorter hints. Both plan up to three reads with `--tool-task`, compact schemas and omit null object fields in selected read results. The default `standard` keeps the original response shape. [Profile evaluation](eval/toolsearch/efficiency.md)
 - In `guided`, use `knowledge.query` with `memory:*` to browse approved memory sources or `memory:42` to find the node for memory 42. Pass the integer `memory_id` to `memory.explain` for contributors and the node `id` to `knowledge.inspect` for provenance.
 - `--tool-history PATH` enables feedback and saves aggregate successful read transitions in a dedicated SQLite file. Use separate paths to isolate projects and clients. No query, argument or result text is saved there.
-- Full `tool.search` results include English and Chinese task examples. Both full and compact modes use the examples to rank tools within the detected domain. The initial list stays the same.
-- Optional `--tool-embedding-port PORT` sends enabled read-only tool descriptions, examples and ambiguous search text (including task hints) to a trusted loopback Memora embedding server (Qwen3-Embedding-0.6B-Q8_0, 1024 dimensions). Exact lookups, browsing, clear action matches and first pages containing writes skip embeddings. Errors preserve lexical ranking. The server must already be running.
+- `tool.search` uses fielded BM25 over the enabled names, public titles and descriptions, input and output metadata, and any generated phrases. Discovery includes writes. Delegation still requires an explicit grant and prior discovery. Schema dependencies are added only to task plans.
+- Optional `--tool-embedding-port PORT` sends these fields and natural-language searches, including task hints, to a trusted loopback Qwen3-Embedding-0.6B-Q8_0 server. Sparse and dense recall run independently with reciprocal rank fusion. `--tool-rrf` is accepted for compatibility. Exact names and dotted prefix browsing bypass embeddings. Errors preserve lexical ordering. Hybrid searches return at most three tools without pagination. Lowering `--tool-min-cosine` from 0.70 increases recall and false positives.
 
 If the host knows the task before the first model request, it can call `tool.search` with a short task query and then fetch `tools/list` on the same connection. This lets the model start with relevant tools without permanently pinning a whole group.
 
@@ -208,6 +252,7 @@ The server does not scan or approve records. The available operations include th
 | `checkpoint.for_commit`, `checkpoint.for_pr`, `checkpoint.for_symbol` | Open the same graph from a commit SHA, pull request number, or symbol |
 | `checkpoint.export` | Export a redacted evidence packet of confirmed checkpoints |
 | `graph.backfill`, `graph.traverse` | Rebuild and walk persisted cross-domain edges from a symbol, file, checkpoint, or other typed node. `graph.traverse` stays inside the bound project unless `cross_repo` is set |
+| `graph.build`, `graph.query`, `graph.path`, `graph.chain`, `graph.communities` | With `--code`, refresh working-tree evidence, explore multiple hops, follow directed calls, find paths and inspect communities |
 
 ## CLI reference
 
@@ -265,6 +310,20 @@ Checkpoint push and pull use a dedicated Git ref per checkpoint. Publishing requ
 
 Automatic publication is opt-in. The hook waits in the background for the configured push URL to advertise the expected branch tip, then publishes confirmed local checkpoints linked to commits reachable from that tip. A later branch update can retry publication. Use `memora checkpoint push <id> --remote origin` to publish after a push with no branch updates or to retry directly. Background failures are written to `memora-checkpoint-push.log` in the resolved Git hooks directory. `memora checkpoint hook uninstall` removes the managed hook blocks.
 
+## Markdown and code graph
+
+Start with a section in a tracked document and follow its references into the implementation. Run these examples in a Memora checkout.
+
+```sh
+memora graph build --format graphify --output graph.json
+memora graph query --seed 'README.md#architecture' --depth 2 --direction out
+memora graph path 'README.md#architecture' 'crates/memory/src/store.rs::MemoryStore::connection' --relation REFERENCES,CALLS --weighted --html path.html
+memora graph chain 'src/lib.rs::Center::open' 'crates/memory/src/store.rs::MemoryStore::connection'
+memora graph communities --limit 5
+```
+
+Each command refreshes the current project's index. A path reports each edge's source file, line, resolution and confidence. Use `--with-source` to include verified source lines in an offline HTML view. Keep exports private when the project contains sensitive data. The optional local model requires explicit CLI opt-in, and its proposed relations require review. See the [graph guide and implementation plan](docs/evidence-graph.md) and [reproduction checks](eval/graph/evidence.md).
+
 ## Code search
 
 Run `memora code setup` to install project guidance for Graph. Run `memora memory setup` to add Context Pack and memory retrieval to the same guide. Either order produces one guide under `.memora/agent-guide.md` with pointers in `AGENTS.md` and `CLAUDE.md`. Both commands accept `--strict` and `--normal` for the shared repository mode. Use `memora code agent-guide` or `memora memory agent-guide` to preview without writing files.
@@ -300,11 +359,14 @@ The [Pero indexing retrospective](docs/pero-indexing-retrospective.md) compares 
 
 Manual review, full-text search and keyword recall work without inference. Optional loopback services add consolidation, embeddings and reranking.
 
-| Port | Service | Used for |
+| Default port | Service | Used for |
 | --- | --- | --- |
 | `18884` | Chat | Suggestions, consolidation and project chat |
 | `18885` | Qwen3 embeddings | Vector indexing and semantic retrieval |
 | `18886` | BGE reranking | Selecting the best results from a candidate pool |
+| `18887` | Laya Code R2 | Optional local code reranking |
+
+These defaults can be changed in the workbench model settings and are stored with the shared database. Memora-started `llama-server` processes bind the saved chat, embedding and rerank ports. Automatic consolidation and code indexing use those Memora-started services. A custom embedding port with no Memora-started embedding process remains available for manual tasks.
 
 Memora does not download model weights. Configure trusted local `llama-server` instances in the workbench or with environment variables. For an authenticated local server such as oMLX, set `MEMORA_CHAT_KEY_FILE` and `MEMORA_CHAT_KEY_PORT` before launching Memora.
 

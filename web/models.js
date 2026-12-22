@@ -40,10 +40,12 @@ async function setupEndpoints() {
     return;
   }
   fields.innerHTML = `<form id="localModels">
-    <p>同一数据库共用设置。仅连接 127.0.0.1，请使用可信的离线服务。自动整理和代码向量只使用 Memora 启动的服务，端口分别为 18884 和 18885。</p>
+    <p>同一数据库共用设置。仅连接 127.0.0.1，请使用可信的离线服务。自动整理和代码向量只使用 Memora 启动的服务，并绑定这里保存的对话与向量端口。</p>
     <label>对话与整理端口<input type="number" required min="1" max="65535" id="chatPort"></label>
     <label>对话模型 ID<input id="modelId" maxlength="512" placeholder="留空使用目录中的首个模型" autocomplete="off"></label>
     <label>向量端口<input type="number" required min="1" max="65535" id="embeddingPort"></label>
+    <label>重排端口<input type="number" required min="1" max="65535" id="rerankPort"></label>
+    <label>Laya 端口<input type="number" required min="1" max="65535" id="layaPort"></label>
     <p>向量服务需提供 Qwen3-Embedding-0.6B-Q8_0。检测仅读取模型目录。</p>
     <div id="modelReport" role="status"></div>
     <div class="buttons"><button class="primary" id="saveModels">保存并检测</button></div>
@@ -52,6 +54,8 @@ async function setupEndpoints() {
   $('chatPort').value = config.chat;
   $('modelId').value = config.model;
   $('embeddingPort').value = config.embedding;
+  $('rerankPort').value = config.rerank;
+  $('layaPort').value = config.laya;
   $('localModels').onsubmit = (event) => {
     event.preventDefault();
     $('modelReport').textContent = '正在检测模型…';
@@ -59,6 +63,8 @@ async function setupEndpoints() {
       chat: $('chatPort').valueAsNumber,
       model: $('modelId').value.trim(),
       embedding: $('embeddingPort').valueAsNumber,
+      rerank: $('rerankPort').valueAsNumber,
+      laya: $('layaPort').valueAsNumber,
     });
   };
   $('modelReport').textContent = describeModels(modelStatus);

@@ -1,0 +1,27 @@
+{
+  "name": "@phodal/memora-sdk-linux-arm64",
+  "version": "0.1.1",
+  "description": "Memora Context SDK native engine for linux-arm64",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phodal/memora.git",
+    "directory": "sdk/native/linux-arm64"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "files": [
+    "memora-context",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

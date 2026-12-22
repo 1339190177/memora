@@ -347,11 +347,17 @@ pub(super) struct ParsedFile {
     pub package: Option<String>,
 }
 
-pub(super) fn text_file(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("md" | "mdx" | "markdown")
-    )
+pub const MARKDOWN_EXTENSIONS: &[&str] = &["md", "mdx", "markdown", "qmd", "skill"];
+
+/// The index applies its regular size, visibility and text checks to each file.
+pub fn text_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            MARKDOWN_EXTENSIONS
+                .iter()
+                .any(|supported| ext.eq_ignore_ascii_case(supported))
+        })
 }
 
 pub(super) enum Change {

@@ -1,0 +1,15 @@
+case	expected	first_primary	first_match	any_match	skill	candidate
+modes-waiters	evidence-verification	-	0	0	1	1
+modes-saved	evidence-verification	-	0	0	1	0
+modes-bounds	revision-analysis	revision-analysis	1	1	1	1
+modes-router	architecture-analysis	architecture-analysis	1	1	1	1
+modes-change	change-impact	-	0	0	1	1
+modes-callbacks	code-navigation	code-navigation	1	1	1	1
+modes-clear	change-impact	change-impact	1	1	1	1
+modes-fallback	evidence-verification	-	0	0	1	0
+fresh-reserve	change-impact	evidence-verification	0	0	1	0
+fresh-iterate	code-navigation	evidence-verification	0	0	1	1
+fresh-format	evidence-verification	-	0	0	0	0
+fresh-strip	change-impact	-	0	0	0	1
+fresh-stream	architecture-analysis	-	0	0	0	0
+fresh-jar	change-impact	evidence-verification	0	0	0	0

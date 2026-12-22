@@ -1,0 +1,206 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import { ContextError, WorkspaceContext } from "@phodal/memora-sdk"
+import { githubPullRequest } from "@phodal/memora-connectors/github"
+
+const code = "export function refundFee(amount) {\n  return amount + 17\n}"
+const query = "Why refundFee?"
+const record = {
+  recordId: "note/1",
+  kind: "review_comment",
+  text: "退款🙂 refundFee changed because rounding matters.",
+}
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "memora sdk "))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync("git", ["-C", root, ...args])
+  git("init", "-q")
+  git("remote", "add", "origin", "git@github.com:example/refunds.git")
+  const write = (name, text) => writeFileSync(join(root, name), text)
+  write("fee.ts", code)
+  write("private.ts", code + "\n// password=hidden")
+  write("untracked.ts", code)
+  git("add", "fee.ts", "private.ts")
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "init")
+  return { root, write, git }
+}
+const source = {
+  load: async () => ({
+    sourceId: "test:refund",
+    records: [record],
+    additions: [["fee.ts", code], ["private.ts", code], ["untracked.ts", code], [
+      "../outside.ts",
+      code,
+    ]],
+  }),
+}
+const sources = { pr: source }
+
+test("joint assembly, metering, version checks, read boundaries and invalidation", async (t) => {
+  const { root, write } = fixture(t)
+  const ctx = await WorkspaceContext.open({ root, sources })
+  t.after(() => ctx.close())
+  const task = await ctx.assemble({ query, budgetBytes: 3500, budgetTokens: 900 })
+  assert.equal(task.intent, "why")
+  assert.equal(task.budget.usedBytes, Buffer.byteLength(JSON.stringify(task)))
+  assert.ok(task.budget.usedBytes <= 3500 && task.budget.usedTokens <= 900)
+  assert.deepEqual(task.coverage.missing, [])
+  assert.equal(task.evidence[0].sourceAlias, "pr")
+  const local = task.evidence.find((e) => e.sourceAlias === "local")
+  assert.equal(local.via, "matched_change")
+  assert.equal(local.ref.recordId, "fee.ts")
+  assert.equal((await ctx.reader.read(local)).text, code)
+  const comment = task.evidence[0]
+  const first = await ctx.read({ handle: comment.handle, maxBytes: 7 })
+  assert.equal(first.text, "退款")
+  assert.equal(
+    (await ctx.read({ handle: comment.handle, offset: first.nextOffset })).text,
+    "🙂 refundFee changed because rounding matters.",
+  )
+  await assert.rejects(ctx.read({ handle: comment.handle, offset: 7 }), {
+    code: "INVALID_ARGUMENT",
+  })
+  await assert.rejects(ctx.assemble({ query, expectedVersion: { local: { head: "000" } } }), {
+    code: "STALE_VERSION",
+  })
+  await assert.rejects(ctx.assemble({ query, expectedVersion: { pr: { generation: "old" } } }), {
+    code: "STALE_VERSION",
+  })
+  const hits = (await ctx.search(query)).hits
+  assert.ok(hits.every((h) => ["note/1", "fee.ts"].includes(h.ref.recordId)))
+  assert.ok(
+    (await ctx.search({ query, sources: ["local"] })).hits.every((e) => e.sourceAlias === "local"),
+  )
+  write("fee.ts", code.replace("17", "18"))
+  await assert.rejects(ctx.read(local), { code: "STALE_VERSION" })
+  await ctx.close()
+  await assert.rejects(ctx.read(comment), { code: "CLOSED" })
+  await assert.rejects(ctx.reader.search(query), { code: "CLOSED" })
+})
+
+test("the changed code and its exact numeric constraint outrank an example prompt", async (t) => {
+  const { root, write, git } = fixture(t)
+  const prompt = "Why filter before OFFSET 40? Find the implementation and tests."
+  const block = [
+    "// Filter before applying an offset to the query.",
+    ...Array.from({ length: 28 }, (_, i) => "// Exclude archived entries from group " + i),
+    'export const sql = "SELECT id FROM orders OFFSET 40"',
+  ].join("\n")
+  write("fee.ts", block)
+  write("README.md", prompt)
+  git("add", "README.md")
+  const pr = {
+    load: async () => ({
+      sourceId: "test:orders",
+      additions: [["fee.ts", block]],
+      records: [{ ...record, text: "Filter before OFFSET 40 to avoid incorrect pagination." }],
+    }),
+  }
+  await using ctx = await WorkspaceContext.open({ root, sources: { pr } })
+  const task = await ctx.assemble(prompt)
+  const first = task.evidence.find((e) => e.sourceAlias === "local")
+  assert.equal(first.via, "matched_change")
+  assert.match(first.excerpt, /OFFSET 40/)
+})
+
+test("filters and handles cannot cross workspaces or expand scope", async (t) => {
+  const { root } = fixture(t)
+  await using ctx = await WorkspaceContext.open({ root, sources })
+  await using second = await WorkspaceContext.open({ root })
+  const { hits } = await ctx.search({ query, sources: ["pr"] })
+  assert.equal(hits.length, 1)
+  await assert.rejects(second.read(hits[0]), { code: "HANDLE_EXPIRED" })
+  await assert.rejects(ctx.search({ query, sources: [] }), { code: "INVALID_ARGUMENT" })
+  await assert.rejects(ctx.search({ query, sources: ["unknown"] }), { code: "INVALID_ARGUMENT" })
+  assert.deepEqual((await ctx.search({ query, kinds: ["missing"] })).hits, [])
+  assert.deepEqual((await ctx.search("unseenSymbol3915367")).hits, [])
+  assert.ok((await second.search("refundFee")).hits.length)
+  assert.equal(ctx.reader.close, undefined)
+})
+
+test("invalid or unavailable required sources reject open", async (t) => {
+  const { root } = fixture(t)
+  let calls = 0
+  const fail = {
+    load: async () => {
+      calls++
+      throw new Error("not authorized")
+    },
+  }
+  await assert.rejects(WorkspaceContext.open({ root, sources: { pr: fail } }), {
+    code: "SOURCE_UNAVAILABLE",
+    source: "pr",
+  })
+  await assert.rejects(
+    WorkspaceContext.open({
+      root,
+      sources: { pr: { repository: "github.com/test/other", load: fail.load } },
+    }),
+    (err) => err instanceof ContextError && err.code === "REPOSITORY_MISMATCH",
+  )
+  assert.equal(calls, 1)
+  await assert.rejects(WorkspaceContext.open({ root, sources: { local: source } }), {
+    code: "INVALID_ARGUMENT",
+  })
+})
+
+test("public connector, pagination, query reuse and exact PR patch matching", async (t) => {
+  const { root } = fixture(t)
+  let requests = 0
+  t.mock.method(globalThis, "fetch", async (url) => {
+    requests++
+    const item = {
+      id: 1,
+      html_url: "https://github.com/example/refunds/pull/42",
+      body: "refundFee",
+    }
+    if (url.includes("/files?")) {
+      const patch = "+def test_refund():\n+    assert refundFee(0) == 17"
+      return Response.json([
+        { filename: "fee.ts", patch: code.split("\n").map((l) => "+" + l).join("\n") },
+        { filename: "test_refund.py", patch },
+        { filename: "billing/test_refund.py", patch },
+        { filename: "billing/test_data/refund.py", patch },
+      ])
+    }
+    if (url.includes("/comments?")) return Response.json([])
+    if (url.includes("/reviews?")) {
+      return Response.json(
+        Array.from(
+          { length: url.endsWith("page=1") ? 100 : 1 },
+          (_, i) => ({ ...item, id: requests * 100 + i }),
+        ),
+      )
+    }
+    return Response.json({
+      ...item,
+      base: { repo: { id: 1 }, sha: "base" },
+      head: { sha: "head" },
+      comments: 0,
+      review_comments: 0,
+      changed_files: 4,
+    })
+  })
+  await using ctx = await WorkspaceContext.open({
+    root,
+    sources: { pr: githubPullRequest("https://github.com/example/refunds/pull/42") },
+  })
+  const count = requests
+  assert.equal(count, 7)
+  const answer = await ctx.assemble("refundFee")
+  assert.ok(answer.evidence.some((item) => item.via === "matched_change"))
+  const changes = await ctx.search({ query, sources: ["pr"], kinds: ["test_change"] })
+  assert.deepEqual(changes.hits.map((item) => item.metadata.path).sort(), [
+    "billing/test_refund.py",
+    "test_refund.py",
+  ])
+  assert.equal(
+    (await ctx.search({ query, sources: ["pr"], kinds: ["review"], limit: 100 })).hits.length,
+    100,
+  )
+  assert.equal(requests, count)
+})

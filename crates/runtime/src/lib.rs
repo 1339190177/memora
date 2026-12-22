@@ -81,6 +81,8 @@ pub use distill::{
     DistillCandidate, DistillEvidence, DistillReport, redact_pending as redact_pending_candidates,
 };
 pub use drift::{DriftHintView, KnowledgeDrift, RecallDrift};
+#[cfg(feature = "code")]
+pub use graph::evidence;
 pub use graph::{
     AnchoredMemory, GraphEdge, GraphNode, GraphPath, SyncReport, TraverseReport, TraverseRequest,
 };
@@ -524,6 +526,13 @@ impl MemoraService {
     #[cfg(feature = "code")]
     pub fn code_snapshot_head(&self, revision: &str) -> Result<String> {
         self.engine().code_snapshot_head(revision)
+    }
+    #[cfg(feature = "code")]
+    pub fn code_revision_graph(
+        &self,
+        revision: &str,
+    ) -> Result<memora_context::code::RevisionGraph> {
+        self.engine().code_revision_graph(revision)
     }
     #[cfg(feature = "code")]
     pub fn code_snapshot_head_profile(

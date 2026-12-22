@@ -293,6 +293,194 @@ fn committed_snapshot_uses_revision_graph_and_ignores_worktree_edits() -> Result
 }
 
 #[test]
+fn studio_cold_and_cached_views_preserve_complete_export() -> Result<()> {
+    let (tmp, db) = project(&[(
+        "lib.ts",
+        "import {x} from 'pkg';\nfunction caller(){callee();x();}\nfunction callee() {}",
+    )])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let cold = index.load_studio_revision("HEAD")?;
+    let warm = index.load_studio_revision("HEAD")?;
+    assert!(cold.externals.is_empty());
+    assert!(cold.relations.iter().any(|edge| edge.kind == "CALLS"));
+    assert_eq!(
+        serde_json::to_vec(&cold.relations)?,
+        serde_json::to_vec(&warm.relations)?
+    );
+    let full = index.load_revision("HEAD")?;
+    assert!(!full.externals.is_empty());
+    assert_eq!(full.symbols.len(), cold.symbols.len());
+    Ok(())
+}
+
+#[test]
+fn typed_committed_graph_reuses_cache_and_matches_exported_facts() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("lib.rs", "mod util;\nfn caller() { util::callee(); }\n"),
+        ("util.rs", "pub fn callee() {}\n"),
+        ("ignored.rs", "pub fn ignored() {}\n"),
+        (".graphignore", "ignored.rs\n"),
+        ("README.md", "# Example\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    // The project index may contain a different working tree or path policy.
+    fs::write(root.join("lib.rs"), "fn dirty_only() {}\n")?;
+    index.refresh()?;
+    let graph = index.load_revision("HEAD")?;
+    assert!(graph.symbols.iter().any(|symbol| symbol.name == "caller"));
+    assert!(
+        !graph
+            .symbols
+            .iter()
+            .any(|symbol| symbol.name == "dirty_only")
+    );
+    assert!(!graph.files.contains_key("ignored.rs"));
+    assert!(
+        graph
+            .relations
+            .iter()
+            .any(|relation| relation.kind == "CALLS")
+    );
+
+    // A typed read populates exactly the same persistent tree facts used by
+    // exports, so the export can use them without reading/parsing blobs again.
+    db.execute_batch("DROP TABLE IF EXISTS code_rev_parse;")?;
+    let records = snapshot_records(&index.snapshot_revision_ndjson(&graph.rev)?)?;
+    assert_eq!(records[0]["revision"], graph.rev);
+    assert_eq!(
+        graph
+            .files
+            .iter()
+            .map(|(path, digest)| (path.as_str(), digest.as_str()))
+            .collect::<Vec<_>>(),
+        records
+            .iter()
+            .filter(|record| record["record_type"] == "file")
+            .map(|record| (
+                record["path"].as_str().unwrap(),
+                record["digest"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>()
+    );
+    let expected_symbols: Vec<_> = graph
+        .symbols
+        .iter()
+        .map(|symbol| {
+            let mut record = serde_json::to_value(symbol).unwrap();
+            record["record_type"] = serde_json::json!("symbol");
+            record
+        })
+        .collect();
+    assert!(
+        records
+            .iter()
+            .filter(|record| record["record_type"] == "symbol")
+            .eq(expected_symbols.iter())
+    );
+    let expected_relations: Vec<_> = graph
+        .relations
+        .iter()
+        .map(|relation| {
+            serde_json::json!({
+                "record_type": "relation",
+                "from_id": relation.from_id,
+                "to_id": relation.to_id,
+                "type": relation.kind,
+                "line": relation.line,
+                "resolution": relation.resolution,
+                "confidence": relation.confidence,
+                "provenance": relation.provenance,
+            })
+        })
+        .collect();
+    let actual_relations: Vec<_> = records
+        .into_iter()
+        .filter(|record| {
+            record["record_type"] == "relation"
+                && !matches!(
+                    record["type"].as_str(),
+                    Some("FILE_CHANGES_WITH" | "DEFINES" | "CONTAINS")
+                )
+        })
+        .map(|mut record| {
+            record.as_object_mut().unwrap().remove("evidence");
+            record
+        })
+        .collect();
+    assert_eq!(actual_relations, expected_relations);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| row
+            .get::<_, i64>(0))?,
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='code_rev_parse'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        0
+    );
+    let (_, changes) = index.commit_change("HEAD")?;
+    assert!(
+        changes
+            .files
+            .iter()
+            .any(|change| change.path == "ignored.rs"),
+        "the semantic diff includes tracked sources excluded from graph exports"
+    );
+    Ok(())
+}
+
+#[test]
+fn root_diff_reuses_matching_committed_graph_and_preserves_dependents() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("callee.py", "def target():\n    return 1\n"),
+        (
+            "caller.py",
+            "from callee import target\ndef caller():\n    target()\n    target()\n",
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let root_str = root.to_str().unwrap();
+    let repo = GitRepo::open(root_str)?;
+    let graph = CodeIndex::new(&db, root_str).load_revision("HEAD")?;
+    db.execute_batch("DROP TABLE IF EXISTS code_rev_parse;")?;
+    let cached = memora_code::diff_root(Some(&db), &repo, "HEAD")?;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='code_rev_parse'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        0,
+        "the same tree was read without invoking the parser"
+    );
+    let target = cached
+        .files
+        .iter()
+        .flat_map(|file| &file.changes)
+        .find(|change| change.name == "target")
+        .unwrap();
+    let dependencies = graph.dependents(target.stable_id.as_deref().unwrap());
+    assert_eq!(dependencies.len(), 2, "call sites, not distinct callers");
+    assert_eq!(target.dependents_count, dependencies.len());
+    let canonical = |mut set: memora_code::ChangeSet| {
+        for file in &mut set.files {
+            file.changes.sort_by(|a, b| a.stable_id.cmp(&b.stable_id));
+        }
+        serde_json::to_value(set).unwrap()
+    };
+    assert_eq!(
+        canonical(cached),
+        canonical(memora_code::diff_root(None, &repo, "HEAD")?)
+    );
+    Ok(())
+}
+
+#[test]
 fn committed_graph_reuses_tree_facts_and_refreshes_checkout_and_history() -> Result<()> {
     let (tmp, db) = project(&[("a.rs", "fn alpha() {}\n"), ("b.rs", "fn beta() {}\n")])?;
     let root = tmp.path().canonicalize()?;
@@ -385,6 +573,9 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
             .len(),
         1
     );
+    // Navigation warms the full graph. Capture its key before opening
+    // the nested scope so corruption targets the graph we later reload.
+    let key: Vec<u8> = db.query_row("SELECT key FROM code_revision_graph", [], |row| row.get(0))?;
     assert!(
         nested
             .def_revision("HEAD", "root_only", None)?
@@ -394,6 +585,7 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
     let nested_def = nested.def_revision("HEAD", "nested_only", None)?;
     assert_eq!(nested_def.definitions.len(), 1);
     assert_eq!(nested_def.definitions[0].path, "lib.rs");
+    assert_eq!(nested_def.definitions[0].snippet, "fn nested_only() {}");
     let snapshot = snapshot_records(&nested.snapshot_revision_ndjson("HEAD")?)?;
     assert_eq!(cochange_count(&snapshot), Some(1));
     let impact = nested.impact_revision("HEAD", "nested_only", None, 1)?;
@@ -404,12 +596,34 @@ fn committed_graph_separates_scopes_and_rebuilds_damaged_rows() -> Result<()> {
             .get::<_, i64>(0))?,
         2
     );
-    full.snapshot_revision_ndjson("HEAD")?;
+    let full_snapshot = full.snapshot_revision_ndjson("HEAD")?;
     assert_eq!(
         db.query_row("SELECT count(*) FROM code_revision_graph", [], |row| row
             .get::<_, i64>(0))?,
         2
     );
+    // An old packed JSON cache must be rejected even if the entry has a
+    // valid checksum. Rebuild the same graph through the public snapshot API.
+    let legacy = zstd::bulk::compress(
+        br#"{"files":{},"symbols":[],"relations":[],"unresolved_calls":[],"strings":[],"externals":[],"path_selection":{"selected_source_files":0,"excluded_source_files":0},"unreadable_sources":[]}"#,
+        1,
+    )?;
+    let mut hash = blake3::Hasher::new();
+    for bytes in [&key, &legacy] {
+        hash.update(&(bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    db.execute(
+        "UPDATE code_revision_graph SET payload=?1,checksum=?2 WHERE key=?3",
+        rusqlite::params![legacy, hash.finalize().as_bytes().as_slice(), key],
+    )?;
+    assert_eq!(full.snapshot_revision_ndjson("HEAD")?, full_snapshot);
+    let repaired: Vec<u8> = db.query_row(
+        "SELECT payload FROM code_revision_graph WHERE key=?",
+        [&key],
+        |row| row.get(0),
+    )?;
+    assert!(zstd::bulk::decompress(&repaired, 1024 * 1024)?.starts_with(b"MCGFACT3"));
     db.execute("UPDATE code_revision_graph SET payload=X'7B'", [])?;
     assert!(full.snapshot_revision_ndjson("HEAD")?.contains("root_only"));
     assert_eq!(
@@ -645,6 +859,38 @@ fn invalid_committed_path_rules_cannot_be_silently_skipped() -> Result<()> {
         .snapshot_revision_ndjson("HEAD")
         .unwrap_err();
     assert!(error.to_string().contains(".graphignore"), "{error:#}");
+    Ok(())
+}
+
+#[test]
+fn committed_definition_reads_only_the_selected_revision_and_symbol() -> Result<()> {
+    let old = "fn before() {}\nfn choose() {\n    old_branch();\n}\nfn after() {}";
+    let (tmp, db) = project(&[("lib.rs", old), ("other.rs", "fn choose() {}")])?;
+    let root = tmp.path().canonicalize()?;
+    let changed = format!("fn choose() {{\n{}}}", "    new_branch();\n".repeat(60));
+    fs::write(root.join("lib.rs"), changed)?;
+    git(&root, &["commit", "-qam", "change branch"]);
+    fs::write(root.join("lib.rs"), "fn choose() { dirty(); }")?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let ambiguous = index.def_revision("HEAD", "choose", None)?;
+    assert_eq!(ambiguous.definitions.len(), 2);
+    assert!(
+        ambiguous
+            .definitions
+            .iter()
+            .all(|card| card.snippet.is_empty())
+    );
+    for _ in 0..2 {
+        let base = index.def_revision("HEAD^", "choose", Some("lib.rs"))?;
+        let tip = index.def_revision("HEAD", "choose", Some("lib.rs"))?;
+        assert_eq!(
+            base.definitions[0].snippet,
+            "fn choose() {\n    old_branch();\n}"
+        );
+        assert_eq!(tip.definitions[0].snippet.lines().count(), 40);
+        assert!(tip.definitions[0].snippet.contains("new_branch();"));
+        assert!(!tip.definitions[0].snippet.contains("dirty"));
+    }
     Ok(())
 }
 
@@ -1705,5 +1951,107 @@ fn ts_and_tsx_with_the_same_bytes_keep_separate_parses() -> Result<()> {
             .unwrap_or(true),
         "tsx parse was reused for .ts: {ts:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn committed_stream_profiles_have_consistent_counts_and_propagate_write_errors() -> Result<()> {
+    use memora_code::IndexProfile;
+    use serde_json::Value;
+    let (tmp, db) = project(&[
+        (
+            "a.py",
+            "class Outer:\n    def f(self):\n        print('hello')\n",
+        ),
+        ("b.py", "import a\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    for profile in [
+        IndexProfile::Full,
+        IndexProfile::Fast,
+        IndexProfile::SyntaxOnly,
+    ] {
+        let mut output = Vec::new();
+        index.write_revision_ndjson("HEAD", profile, &mut output)?;
+        let text = String::from_utf8(output)?;
+        assert_eq!(
+            text,
+            index.snapshot_revision_ndjson_profile("HEAD", profile)?
+        );
+        let records = text
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        assert_eq!(records[0]["record_type"], "header");
+        let summary = records.last().unwrap();
+        assert_eq!(summary["record_type"], "summary");
+        let mut counts = serde_json::Map::new();
+        for edge in records.iter().filter(|v| v["record_type"] == "relation") {
+            let kind = edge["type"].as_str().unwrap();
+            assert!(profile.relation_set().contains(&kind));
+            assert_eq!(
+                edge.get("provenance").is_none(),
+                profile == IndexProfile::Fast
+            );
+            let count = counts.entry(kind).or_insert(Value::from(0));
+            *count = Value::from(count.as_u64().unwrap() + 1);
+        }
+        assert!(counts.contains_key("CONTAINS"));
+        assert_eq!(records[0]["relation_counts"], Value::Object(counts));
+        assert_eq!(records[0]["relation_counts"], summary["relations"]);
+    }
+    let mut short = [0u8; 256];
+    assert!(
+        index
+            .write_revision_ndjson("HEAD", IndexProfile::Full, &mut short[..])
+            .is_err()
+    );
+    assert!(short.starts_with(b"{"));
+    Ok(())
+}
+
+#[test]
+fn diff_cache_survives_same_tree_commits_and_rebuilds_corruption() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("api.py", "def target():\n    return 1\n"),
+        (
+            "caller.py",
+            "from api import target\ndef caller():\n    target(); target()\n",
+        ),
+        (".graphignore", "api.py\n"),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let repo = GitRepo::open(root.to_str().unwrap())?;
+    let base = repo.resolve("HEAD")?;
+    fs::write(root.join("api.py"), "def target():\n    return 2\n")?;
+    git(&root, &["commit", "-qam", "change"]);
+    // The graph export excludes api.py. Diff still sees tracked sources.
+    CodeIndex::new(&db, root.to_str().unwrap()).load_revision("HEAD")?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    let diff = || index.diff_change(&base, "HEAD");
+    let original = diff()?;
+    assert_eq!(original.files[0].changes[0].dependents_count, 2);
+    db.execute_batch("DROP TABLE IF EXISTS code_rev_parse")?;
+    git(&root, &["commit", "--allow-empty", "-qm", "same tree"]);
+    let warm = diff()?;
+    assert_ne!(original.head, warm.head);
+    assert_eq!(warm.head, repo.resolve("HEAD")?);
+    assert_eq!(
+        serde_json::to_value(original.files)?,
+        serde_json::to_value(&warm.files)?
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='code_rev_parse'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    db.execute_batch(
+        "UPDATE code_revision_graph SET checksum=zeroblob(32); PRAGMA query_only=ON;",
+    )?;
+    assert_eq!(serde_json::to_value(diff()?)?, serde_json::to_value(warm)?);
     Ok(())
 }

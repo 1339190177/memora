@@ -253,7 +253,7 @@ pub struct Updater {
 }
 impl Updater {
     pub fn new(home: &Path) -> Self {
-        let preference = home.join(".local/share/memora/check-updates");
+        let preference = memora::storage::data_dir(home).join("check-updates");
         Self {
             enabled: preference.is_file(),
             preference,

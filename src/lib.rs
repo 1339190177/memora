@@ -75,7 +75,7 @@ pub mod web;
 
 /// Shared default for CLI and desktop. Keep personal databases out of the checkout.
 pub fn default_database(home: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-    let dir = home.join(".local/share/memora");
+    let dir = memora_storage::data_dir(home);
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {

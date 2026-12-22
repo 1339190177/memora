@@ -1,0 +1,105 @@
+//! Generic, offline lexical expansion. See scripts/build_code_dictionary.py.
+use crate::search::han;
+use std::{collections::HashMap, sync::LazyLock};
+
+const DATA: &[u8] = include_bytes!("../../../../data/zh-en.tsv.zst");
+
+static TEXT: LazyLock<String> = LazyLock::new(|| {
+    String::from_utf8(zstd::stream::decode_all(DATA).expect("embedded dictionary"))
+        .expect("UTF-8 dictionary")
+});
+
+static FORWARD: LazyLock<HashMap<&str, &str>> =
+    LazyLock::new(|| TEXT.lines().filter_map(|s| s.split_once('\t')).collect());
+
+#[derive(Default)]
+pub(super) struct Translation {
+    pub branch: Option<String>,
+    extra: String,
+}
+
+impl Translation {
+    pub fn prompt(&self, q: &str) -> String {
+        if self.extra.is_empty() {
+            q.to_owned()
+        } else {
+            format!("{q} {}", self.extra)
+        }
+    }
+}
+
+pub(super) fn translate(q: &str, dense: bool) -> Translation {
+    match std::env::var("MEMORA_CODE_DICTIONARY").as_deref() {
+        Ok("0") => Translation::default(),
+        Ok("1") => lookup(q),
+        _ if dense => Translation::default(),
+        _ => lookup(q),
+    }
+}
+
+fn lookup(q: &str) -> Translation {
+    if !q.chars().any(han) {
+        return Translation::default();
+    }
+    let mut words = Vec::new();
+    for mut run in q.split(|c| !han(c)) {
+        // All characters accepted by han() are three-byte UTF-8.
+        while run.len() >= 6 && words.len() < 24 {
+            let hit = (2..=8.min(run.len() / 3))
+                .rev()
+                .find_map(|n| FORWARD.get(&run[..3 * n]).map(|en| (n, en)));
+            if let Some((n, en)) = hit {
+                for word in en.split_whitespace() {
+                    if words.len() < 24
+                        && !words.contains(&word)
+                        && !crate::search::query(word).is_empty()
+                    {
+                        words.push(word);
+                    }
+                }
+                run = &run[3 * n..];
+            } else {
+                run = &run[3..];
+            }
+        }
+    }
+    let extra = words.join(" ");
+    if extra.is_empty() || q.len() + extra.len() + 1 > 4096 {
+        return Translation::default();
+    }
+    let ascii = q
+        .split(|c: char| !c.is_ascii())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let branch = format!("{ascii} {extra}").trim().to_owned();
+    if memora_storage::sensitive(&branch) {
+        return Translation::default();
+    }
+    Translation {
+        branch: Some(branch),
+        extra,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_query_is_preserved_and_translation_is_bounded() {
+        let q = "给 SortKey::from_str 排序排序";
+        let t = lookup(q);
+        assert!(t.prompt(q).starts_with(q));
+        let branch = t.branch.unwrap();
+        assert!(branch.contains("SortKey::from_str"));
+        assert_eq!(
+            branch.split_whitespace().filter(|s| *s == "sort").count(),
+            1
+        );
+        assert!(lookup("SortKey::from_str").branch.is_none());
+        assert!(lookup("龘龘").branch.is_none());
+        assert!(lookup(&"排序".repeat(682)).branch.is_none());
+    }
+}

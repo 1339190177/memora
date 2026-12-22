@@ -3,6 +3,7 @@ mod client;
 mod data;
 mod dialog;
 mod format;
+mod graph;
 mod inbox;
 mod library;
 mod memory;
@@ -39,6 +40,7 @@ enum Page {
     Brief,
     Inbox,
     Lab,
+    Graph,
 }
 
 #[derive(Clone)]
@@ -79,6 +81,10 @@ pub struct Studio {
     project: i64,
     projects: Vec<Value>,
     page: Page,
+    graph: graph::State,
+    graph_panels: graph::panels::Panels,
+    network: Entity<gpui_graph::NetworkGraph>,
+    graph_search: Entity<InputState>,
     dark: bool,
     toast_text: Option<String>,
     toast_seq: u64,
@@ -147,6 +153,8 @@ pub struct Studio {
     chat_port: Entity<InputState>,
     model_id: Entity<InputState>,
     embed_port: Entity<InputState>,
+    rerank_port: Entity<InputState>,
+    laya_port: Entity<InputState>,
     focus: FocusHandle,
     logo: Arc<Image>,
 }
@@ -161,6 +169,14 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let graph_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称或路径"));
+        cx.subscribe(&graph_search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.graph.limit = 40;
+                cx.notify();
+            }
+        })
+        .detach();
         let find_all = cx.new(|cx| InputState::new(window, cx).placeholder("跨项目搜索记忆…"));
         let folder_filter = cx.new(|cx| InputState::new(window, cx).placeholder("查找项目…"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索记忆…"));
@@ -176,13 +192,29 @@ impl Studio {
         let model_id =
             cx.new(|cx| InputState::new(window, cx).placeholder("留空使用目录中的首个模型"));
         let embed_port = cx.new(|cx| InputState::new(window, cx));
+        let rerank_port = cx.new(|cx| InputState::new(window, cx));
+        let laya_port = cx.new(|cx| InputState::new(window, cx));
         let task = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("输入要交给 Agent 的任务或关键词…")
         });
         let draft = cx.new(|cx| TextareaState::new(window, cx).placeholder("写一句可复用的经验…"));
         budget_input.update(cx, |state, cx| state.set_value("4096", window, cx));
-        chat_port.update(cx, |state, cx| state.set_value("18884", window, cx));
-        embed_port.update(cx, |state, cx| state.set_value("18885", window, cx));
+        chat_port.update(cx, |state, cx| {
+            state.set_value(memora::model::DEFAULT_CHAT_PORT.to_string(), window, cx)
+        });
+        embed_port.update(cx, |state, cx| {
+            state.set_value(
+                memora::model::DEFAULT_EMBEDDING_PORT.to_string(),
+                window,
+                cx,
+            )
+        });
+        rerank_port.update(cx, |state, cx| {
+            state.set_value(memora::model::DEFAULT_RERANK_PORT.to_string(), window, cx)
+        });
+        laya_port.update(cx, |state, cx| {
+            state.set_value(memora::model::DEFAULT_LAYA_PORT.to_string(), window, cx)
+        });
         cx.subscribe(&find_all, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.queue_browse(cx);
@@ -239,6 +271,10 @@ impl Studio {
             project: 0,
             projects: Vec::new(),
             page: Page::Library,
+            graph: graph::State::default(),
+            graph_panels: Default::default(),
+            network: Self::new_network(dark, cx),
+            graph_search,
             dark,
             toast_text: None,
             toast_seq: 0,
@@ -307,6 +343,8 @@ impl Studio {
             chat_port,
             model_id,
             embed_port,
+            rerank_port,
+            laya_port,
             focus,
             logo: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
@@ -321,6 +359,7 @@ impl Studio {
 
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.dark = !self.dark;
+        self.update_graph_colors(cx);
         cx.emit(StudioEvent::Theme(self.dark));
         cx.notify();
     }
@@ -427,6 +466,7 @@ impl Studio {
         cx.emit(StudioEvent::Page(match self.page {
             Page::Inbox => 1,
             Page::Lab => 2,
+            Page::Graph => 3,
             _ => 0,
         }));
     }
@@ -671,6 +711,7 @@ impl Render for Studio {
         } else {
             match self.page {
                 Page::Inbox => self.inbox(narrow, window, cx),
+                Page::Graph => self.graph_page(cx),
                 Page::Lab => self.lab(narrow, window, cx),
                 _ => self.memory(narrow, window, cx),
             }
@@ -763,6 +804,8 @@ impl Studio {
             if self.dialog.is_some() {
                 self.dialog = None;
                 self.update_confirm = false;
+            } else if self.page == Page::Graph {
+                self.graph_panels.focus = false;
             }
             self.reading = false;
             self.lab_reading = false;
@@ -785,12 +828,15 @@ impl Studio {
         let area =
             |field: &Entity<TextareaState>| field.read(cx).focus_handle(cx).is_focused(window);
         input(&self.find_all)
+            || input(&self.graph_search)
             || input(&self.folder_filter)
             || input(&self.search)
             || input(&self.budget_input)
             || input(&self.chat_port)
             || input(&self.model_id)
             || input(&self.embed_port)
+            || input(&self.rerank_port)
+            || input(&self.laya_port)
             || area(&self.task)
             || area(&self.draft)
     }
@@ -798,6 +844,11 @@ impl Studio {
     fn focus_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project == 0 {
             self.find_all
+                .update(cx, |state, cx| state.focus(window, cx));
+        } else if self.page == Page::Graph {
+            self.graph_panels.reveal_search();
+            cx.notify();
+            self.graph_search
                 .update(cx, |state, cx| state.focus(window, cx));
         } else if self.page == Page::Lab {
             self.task.update(cx, |state, cx| state.focus(window, cx));

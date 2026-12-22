@@ -175,11 +175,11 @@ impl Pool {
         None
     }
 
-    pub fn dispatch(&mut self, pid: u32, queue: &mut AutoQueue<'_>) -> Result<()> {
+    pub fn dispatch(&mut self, pid: u32, port: u16, queue: &mut AutoQueue<'_>) -> Result<()> {
         if self.primary.active.is_none()
             && let Some(batch) = queue.take(false, self.limit, self.bytes)?
         {
-            self.primary.send(Models::embedding_port(), batch)?;
+            self.primary.send(port, batch)?;
             self.router.primary(true);
         }
         if self.cpu.active.is_none()

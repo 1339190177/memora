@@ -440,7 +440,7 @@ impl Studio {
         };
         let chat = self.model_status["settings"]["chat"]
             .as_u64()
-            .unwrap_or(18884);
+            .unwrap_or(memora::model::DEFAULT_CHAT_PORT as u64);
         let model = self.model_status["chat"]["model"]
             .as_str()
             .unwrap_or("")

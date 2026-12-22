@@ -15,6 +15,7 @@ pub struct TaskPlan {
     order: Vec<(usize, usize)>,
     boundaries: Vec<usize>,
     pub files: Vec<String>,
+    pub source_first: bool,
     pub symbols: Vec<String>,
 }
 
@@ -24,6 +25,16 @@ pub fn token_count(text: &str) -> usize {
 }
 
 impl TaskPlan {
+    /// Body text in a detailed issue may include unrelated history, quoted
+    /// expectations or tracebacks. Infer the request from its heading.
+    pub fn intent_text(query: &str) -> &str {
+        if repair::report(query) {
+            query.lines().next().unwrap_or(query)
+        } else {
+            query
+        }
+    }
+
     pub fn head(&self) -> Option<&str> {
         self.plan.head.as_deref()
     }
@@ -170,8 +181,21 @@ impl NavigationSession {
             "invalid or sensitive query"
         );
         index.evidence_pool = true;
-        let extra = rewrite::rewrite(q);
-        let expanded = if extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
+        // A detailed report already supplies identifiers and reproduction steps.
+        // Use the compact source ranking unchanged. Preserve task expansion
+        // for short questions, translated terms and history-directed lookups.
+        let structural = std::env::var("MEMORA_EVIDENCE_STRUCTURAL").as_deref() == Ok("1")
+            && !repair::requested(q);
+        let extra = if structural {
+            String::new()
+        } else {
+            rewrite::rewrite(q)
+        };
+        let shared = repair::report(q)
+            && history_path.is_none()
+            && (extra.is_empty() || !q.chars().any(crate::search::han))
+            && std::env::var("MEMORA_REPAIR_SLICES").as_deref() != Ok("0");
+        let mut expanded = if shared || extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
             q.to_owned()
         } else {
             format!("{q} {extra}")
@@ -179,7 +203,9 @@ impl NavigationSession {
         let mut symbols = Vec::new();
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
             let mut result = index.search(q, 32, semantic, &[])?;
-            if expanded != q && !result.literal_only {
+            if structural && !result.literal_only {
+                (result, expanded) = structural::expand(&index, result, q)?;
+            } else if expanded != q && !result.literal_only {
                 // Keep mixed-language API names, but do not spend the
                 // lexical term cap on untranslated Han bigrams a second time.
                 let english = expanded
@@ -200,13 +226,21 @@ impl NavigationSession {
         } else {
             None
         };
+        let source_first = shared
+            && result
+                .as_ref()
+                .is_some_and(|r| !r.literal_only && !r.hits.is_empty());
         let mut plan = Plan {
             head,
             id: String::new(),
             project: index.project.into(),
             files: vec![],
             items: vec![],
-            limit: 12,
+            limit: if source_first {
+                NavigationOptions::default().limit
+            } else {
+                12
+            },
             semantic: result.as_ref().is_some_and(|r| r.semantic),
             offline: result.as_ref().is_some_and(|r| r.offline),
         };
@@ -217,17 +251,40 @@ impl NavigationSession {
             prompt.push(' ');
             prompt.push_str(path);
         }
-        let seeds = plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
-        plan.focus(
-            &prompt,
-            intent::descriptive(q) && result.as_ref().is_some_and(|r| !r.literal_only),
-        );
-        if result.as_ref().is_some_and(|r| !r.literal_only) {
-            plan.routes(&index, allowed, &seeds, &expanded)?;
-        }
-        plan.blocks(&prompt);
         let mut boundaries = vec![];
-        let order = plan.order_blocks(&mut boundaries);
+        let order = if let Some(result) = result
+            .as_ref()
+            .filter(|r| structural && !source_first && !r.literal_only)
+        {
+            let seeds = plan.anchors(
+                &index,
+                allowed,
+                &prompt,
+                result,
+                structural::enabled("GRAPH"),
+            )?;
+            plan.structural_order(
+                &index,
+                &self.layouts,
+                &seeds,
+                (q, &prompt),
+                semantic,
+                &mut boundaries,
+            )
+        } else {
+            let seeds = plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
+            if !source_first {
+                plan.focus(
+                    &prompt,
+                    intent::descriptive(q) && result.as_ref().is_some_and(|r| !r.literal_only),
+                );
+                if result.as_ref().is_some_and(|r| !r.literal_only) {
+                    plan.routes(&index, allowed, &seeds, &expanded)?;
+                }
+                plan.blocks(&prompt);
+            }
+            plan.order_blocks(&mut boundaries)
+        };
         let mut files = Vec::new();
         for &(i, _) in &order {
             let path = &plan.files[i].path;
@@ -237,6 +294,7 @@ impl NavigationSession {
         }
         Ok(TaskPlan {
             snapshot: None,
+            source_first,
             plan,
             order,
             boundaries,
@@ -263,6 +321,7 @@ mod tests {
             ],
         };
         let mut task = TaskPlan {
+            source_first: false,
             snapshot: None,
             plan: Plan {
                 head: None,
@@ -290,6 +349,59 @@ mod tests {
         );
         assert_eq!(task.page(0..1)?.entries[0].ranges[0].handle, handle);
         assert_eq!(task.order[3], (0, 4));
+        Ok(())
+    }
+
+    #[test]
+    fn detailed_repair_reuses_compact_source_order() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        std::fs::write(
+            root.join("store.py"),
+            "def refresh_cache(key):\n    return cache.pop(key)\n",
+        )?;
+        for args in [&["init", "-q"][..], &["add", "-f", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = || CodeIndex::new(&db, root.to_str().unwrap());
+        index().refresh()?;
+        let mut session = NavigationSession::default();
+        let report = format!(
+            "Cache refresh fails\n{}",
+            "refresh_cache(key) fails on a missing key. ".repeat(5)
+        );
+        let plan = session.task_plan(index(), &report, false, None)?;
+        assert!(plan.source_first && plan.lines() > 0);
+        let page = session.compact(
+            index(),
+            &report,
+            NavigationOptions {
+                semantic: false,
+                ..NavigationOptions::default()
+            },
+            Budget::new(Some(4096), None)?,
+        )?;
+        assert_eq!(
+            serde_json::to_value(plan.page(0..plan.lines())?.entries)?,
+            serde_json::to_value(page.entries)?
+        );
+        assert!(
+            !session
+                .task_plan(index(), "refresh_cache", false, None)?
+                .source_first
+        );
+        assert!(
+            !session
+                .task_plan(index(), &report, false, Some("store.py"))?
+                .source_first
+        );
         Ok(())
     }
 
