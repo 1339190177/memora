@@ -227,7 +227,7 @@ rust	task-2048	rust38en	2048	110	110	000	2048	2042	++C	++C
 rust	task-4096	rust38zh	4096	110	110	110	4095	4095	++C	++C
 rust	task-8192	rust38zh	8192	110	110	110	7472	6846	++C	++C
 rust	task-2048	rust38zh	2048	11-	11-	110	2048	2047	++C	++C
-rust	task-8192	rust39en	8192	111	111	111	8188	8188	+++	+++
+rust	task-8192	rust39en	8192	111	111	111	8188	8192	+++	+++
 rust	task-2048	rust39en	2048	000	000	011	2047	2047	BBB	BBB
 rust	task-4096	rust39en	4096	100	000	111	4093	4096	+BB	BBB
 rust	task-8192	rust39zh	8192	111	111	111	8170	8175	+++	+++
@@ -311,8 +311,8 @@ rust	task-8192	rust52en	8192	111	111	011	8190	8191	+++	+++
 rust	task-2048	rust52zh	2048	111	111	011	2023	2015	+++	+++
 rust	task-4096	rust52zh	4096	111	111	011	4085	4096	+++	+++
 rust	task-8192	rust52zh	8192	111	111	011	8192	8192	+++	+++
-rust	task-4096	rust53en	4096	111	111	111	4085	4082	+++	+++
-rust	task-8192	rust53en	8192	111	111	111	8189	8191	+++	+++
+rust	task-4096	rust53en	4096	111	111	111	4085	4095	+++	+++
+rust	task-8192	rust53en	8192	111	111	111	8189	8192	+++	+++
 rust	task-2048	rust53en	2048	111	111	111	2038	2038	+++	+++
 rust	task-4096	rust53zh	4096	111	111	111	4059	4092	+++	+++
 rust	task-8192	rust53zh	8192	111	111	111	8180	8153	+++	+++
@@ -984,7 +984,7 @@ rust	matched	rust37en	5315	111	111	111	5311	5315	+++	+++
 rust	matched	rust37zh	5455	111	111	111	5414	5372	+++	+++
 rust	matched	rust38en	5308	110	110	110	5262	5275	++C	++C
 rust	matched	rust38zh	5587	110	110	110	5586	5546	++C	++C
-rust	matched	rust39en	5626	100	100	111	5584	5590	+BB	+BB
+rust	matched	rust39en	5626	100	100	111	5584	5625	+BB	+BB
 rust	matched	rust39zh	5438	111	111	111	5424	5436	+++	+++
 rust	matched	rust40en	5395	111	111	110	5265	5394	+++	+++
 rust	matched	rust40zh	5285	110	110	111	5238	5285	++C	++C
@@ -1012,7 +1012,7 @@ rust	matched	rust51en	5541	111	111	111	5520	5524	+++	+++
 rust	matched	rust51zh	5419	111	111	111	5399	5415	+++	+++
 rust	matched	rust52en	5561	111	111	011	5555	5543	+++	+++
 rust	matched	rust52zh	5738	111	111	011	5738	5689	+++	+++
-rust	matched	rust53en	5571	111	111	111	5571	5562	+++	+++
+rust	matched	rust53en	5571	111	111	111	5571	5569	+++	+++
 rust	matched	rust53zh	5948	111	111	111	5945	5946	+++	+++
 rust	matched	rust54en	5934	111	111	111	5901	5883	+++	+++
 rust	matched	rust54zh	5662	111	111	111	5641	5656	+++	+++
