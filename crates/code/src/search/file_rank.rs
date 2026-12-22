@@ -89,7 +89,6 @@ pub(super) fn shortlist(
     ranked: &mut [(f32, i64)],
     scores: &super::Scores,
     dense: &HashMap<i64, usize>,
-    guards: &mut Vec<i64>,
     limit: usize,
 ) {
     if limit < 6 || ranked.len() <= 5 {
@@ -126,38 +125,14 @@ pub(super) fn shortlist(
     let mut strength = support[&incumbent].count_ones().max(1);
     for &(pos, file) in &files[5..] {
         let votes = support[&file].count_ones();
-        if votes > strength {
+        if pos < limit && votes > strength {
             best = pos;
             strength = votes;
         }
     }
-    if best == slot {
-        return;
-    }
-    let winner = ranked[best].1;
-    if best >= limit {
-        // Replace only a repeated weak tail symbol. Preserve the number of
-        // candidates and every protected or exact match.
-        let Some(victim) = (slot.max(limit.div_ceil(2))..limit).rev().find(|&i| {
-            let id = ranked[i].1;
-            let c = &scores[&id];
-            !c.exact
-                && !guards.contains(&id)
-                && dense.get(&id).is_none_or(|&r| r > limit)
-                && c.file.is_some_and(|file| {
-                    ranked[..i]
-                        .iter()
-                        .any(|&(_, key)| scores[&key].file == Some(file))
-                })
-        }) else {
-            return;
-        };
-        ranked.swap(victim, best);
-        ranked[slot..=victim].rotate_right(1);
-        if !guards.contains(&winner) {
-            guards.push(winner);
-        }
-    } else {
+    // Later candidates may corroborate a file, never replace a symbol.
+    // A stronger file already on the page can borrow the fifth slot.
+    if best > slot {
         ranked[slot..=best].rotate_right(1);
     }
 }
@@ -179,16 +154,17 @@ mod tests {
         }
         scores.get_mut(&6).unwrap().lexical = Some(3);
         scores.get_mut(&7).unwrap().passage = Some(4);
-        scores.get_mut(&5).unwrap().exact = true;
-        let mut guards = Vec::new();
         let original = ranked.clone();
-        shortlist(&mut ranked, &scores, &HashMap::new(), &mut guards, 6);
+        shortlist(&mut ranked, &scores, &HashMap::new(), 6);
         assert_eq!(ranked, original);
-        scores.get_mut(&5).unwrap().exact = false;
-        shortlist(&mut ranked, &scores, &HashMap::new(), &mut guards, 6);
+        scores.get_mut(&4).unwrap().exact = true;
+        shortlist(&mut ranked, &scores, &HashMap::new(), 7);
+        assert_eq!(ranked, original);
+        scores.get_mut(&4).unwrap().exact = false;
+        shortlist(&mut ranked, &scores, &HashMap::new(), 7);
         assert_eq!(&ranked[..4], &original[..4]);
         assert_eq!(ranked[4].1, 6);
-        assert_eq!(guards, [6]);
+        assert_eq!(ranked[7], original[7]);
         let mut ids: Vec<_> = ranked.iter().map(|x| x.1).collect();
         ids.sort_unstable();
         assert_eq!(ids, (0..8).collect::<Vec<_>>());

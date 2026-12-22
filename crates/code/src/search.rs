@@ -1178,7 +1178,7 @@ impl CodeIndex<'_> {
             && fusion.shortlist_enabled()
             && !scores.values().any(|c| c.named)
         {
-            file_rank::shortlist(&mut ranked, &scores, &ranks, &mut guards, limit);
+            file_rank::shortlist(&mut ranked, &scores, &ranks, limit);
         }
         timer.lap("search.shortlist", ranked.len());
         let mut stmt = self.db.prepare(
