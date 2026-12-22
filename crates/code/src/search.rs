@@ -1049,7 +1049,7 @@ impl CodeIndex<'_> {
         } else {
             Vec::new()
         };
-        let guards = fusion.guards(&ranked, &ranks, &scores, limit);
+        let mut guards = fusion.guards(&ranked, &ranks, &scores, limit);
         timer.lap("search.sort", ranked.len());
         let mut preferred = None;
         let mut behavior = None;
@@ -1142,6 +1142,14 @@ impl CodeIndex<'_> {
         }
         if preferred.is_none() && behavior.is_none() && self.expand {
             fusion::restore(&mut ranked, &guards, &ranks, &pending_phrases, limit);
+            fusion.retain_evidence(
+                &mut ranked,
+                &mut guards,
+                &ranks,
+                &pending_phrases,
+                &scores,
+                limit,
+            );
         }
         timer.lap("search.shortlist", ranked.len());
         let mut stmt = self.db.prepare(

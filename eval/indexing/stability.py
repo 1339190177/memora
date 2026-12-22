@@ -14,6 +14,7 @@ REFERENCE = partial.HERE / "hybrid"
 FIELDS = [*partial.FIELDS, "embedded", "dense", "shortlist"]
 MODES = ("legacy", "calibrated", "stable")
 LEXICAL = ("stable", "fading", "balanced")
+CONTINUITY = ("balanced", "continuous")
 
 
 def read(path):
@@ -24,7 +25,7 @@ def read(path):
         ]
 
 
-def validate(baseline, trial):
+def validate(baseline, trial, *, shortlist_only=False):
     require(len(baseline) == len(trial), "different replay lengths")
     for a, b in zip(baseline, trial):
         for field in ("arm", "id", "inputs", "embedded", "dense"):
@@ -35,7 +36,11 @@ def validate(baseline, trial):
         )
         require(0 <= b["shortlist"] <= b["candidates"], b)
         require(bool(b["shortlist"]) == bool(b["symbol_pre"]), b)
-        if b["arm"] == "F":
+        if shortlist_only:
+            # Even at completion, only shortlist order and final hits may change.
+            for field in a.keys() - {"shortlist", "symbol", "file"}:
+                require(a[field] == b[field], f"pre-shortlist {field} drift: {a}")
+        elif b["arm"] == "F":
             require(a == b, "full control drift")
 
 
@@ -67,13 +72,18 @@ def stats(base, trial, lexical=False):
     return row
 
 
-def adjacent(rows, axis):
+def adjacent(rows, axis, edge=None):
     # Compare adjacent budgets on one axis only. Repeated questions stay paired.
     budgets = priority.SMALL | priority.LARGE | priority.LATE
     ordered = sorted(
         (cap, name) for name, (field, cap) in budgets.items() if field == axis
     )
-    for (_, left), (_, right) in itertools.pairwise(ordered):
+    names = [name for _, name in ordered]
+    if edge == "start":
+        names = ["tail-start", names[0]]
+    elif edge == "finish":
+        names = [names[-1], "F"]
+    for left, right in itertools.pairwise(names):
         for a, b in zip(rows[left], rows[right], strict=True):
             require(
                 a["id"] == b["id"] and a["embedded"] <= b["embedded"],
@@ -100,9 +110,16 @@ def counts(pairs):
     }
 
 
-def stages(rows, axis, reference):
-    pairs = list(zip(adjacent(reference, axis), adjacent(rows, axis), strict=True))
-    for state, group in [
+def stages(rows, axis, reference, boundaries=False):
+    def paired(edge=None):
+        return list(
+            zip(
+                adjacent(reference, axis, edge), adjacent(rows, axis, edge), strict=True
+            )
+        )
+
+    pairs = paired()
+    groups = [
         ("pending", [p for p in pairs if not p[1][1]["embedded"]]),
         (
             "added",
@@ -110,7 +127,10 @@ def stages(rows, axis, reference):
         ),
         ("visible", [p for p in pairs if p[1][0]["embedded"]]),
         ("all", pairs),
-    ]:
+    ]
+    if boundaries:
+        groups.extend((edge, paired(edge)) for edge in ("start", "finish"))
+    for state, group in groups:
         # Only compare movement when both modes return the target at both ends.
         # Zero denotes a miss, so including it would reward losing a hit.
         common = [
@@ -118,32 +138,55 @@ def stages(rows, axis, reference):
             for before, after in group
             if all(r["symbol"] for r in (*before, *after))
         ]
-        yield dict(
+        row = dict(
             state=state,
             **counts([trial for _, trial in group]),
             common=len(common),
             base_movement=sum(abs(a["symbol"] - b["symbol"]) for (a, b), _ in common),
             trial_movement=sum(abs(a["symbol"] - b["symbol"]) for _, (a, b) in common),
         )
+        if boundaries:
+            # Preserve repeated losses at distinct budgets. IDs are global
+            # across suites here, unlike the suite-local summary columns.
+            for name, key, k in (("symbol", "symbol", 12), ("file5", "file", 5)):
+                row[name + "_drops"] = (
+                    ",".join(
+                        f"{b['id']}@{b['arm'].split('-')[-1]}"
+                        for _, (a, b) in group
+                        if 0 < a[key] <= k and not 0 < b[key] <= k
+                    )
+                    or "-"
+                )
+        yield row
 
 
 def by_budget(rows, arm):
     groups = {}
     for r in rows:
-        if r["arm"].startswith(f"tail-{arm}-"):
+        if r["arm"] in ("tail-start", "F"):
+            groups.setdefault(r["arm"], []).append(r)
+        elif r["arm"].startswith(f"tail-{arm}-"):
             groups.setdefault(r["arm"].split("-")[-1], []).append(r)
     return groups
 
 
-def summarize(output, lexical=False):
+def summarize(output, modes=MODES):
     costs = read_costs()
-    modes = LEXICAL if lexical else MODES
-    base = read(output / (modes[0] + ".tsv"))
-    if lexical:
+    lexical = modes != MODES
+    continuity = modes == CONTINUITY
+    control_path = output / (modes[0] + ".tsv")
+    if continuity:
+        base = read(partial.HERE / "lexical/balanced.tsv")
+        # Keep the published baseline in one place. Replay also reruns it.
+        if control_path.exists():
+            require(read(control_path) == base, "balanced control drift")
+    else:
+        base = read(control_path)
+    if modes == LEXICAL:
         require(
             base == read(partial.HERE / "stability/stable.tsv"), "stable control drift"
         )
-    else:
+    elif modes == MODES:
         require(
             [{k: r[k] for k in partial.FIELDS} for r in base]
             == read(REFERENCE / "ranks.tsv"),
@@ -152,8 +195,8 @@ def summarize(output, lexical=False):
     summary = []
     changes = []
     for mode in modes:
-        trial = read(output / (mode + ".tsv"))
-        validate(base, trial)
+        trial = base if mode == modes[0] else read(output / (mode + ".tsv"))
+        validate(base, trial, shortlist_only=continuity)
         priority.validate_costs(trial, costs, priority.TRIO)
         for i in range(0, len(base), 88):
             for suite, part in (
@@ -173,7 +216,7 @@ def summarize(output, lexical=False):
             control = by_budget(base, arm)
             for axis in ("tokens", "ms"):
                 measurements = (
-                    stages(budgets, axis, control)
+                    stages(budgets, axis, control, boundaries=continuity)
                     if lexical
                     else [transitions(budgets, axis)]
                 )
@@ -197,14 +240,25 @@ def main():
     parser.add_argument("--server", type=Path)
     parser.add_argument("--model", type=Path)
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=6)
-    parser.add_argument(
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--continuity",
+        action="store_const",
+        const=CONTINUITY,
+        dest="modes",
+        help="compare balanced and continuous including the switch to full",
+    )
+    group.add_argument(
         "--lexical",
-        action="store_true",
+        action="store_const",
+        const=LEXICAL,
+        dest="modes",
         help="compare stable, global fade and per-symbol evidence",
     )
+    parser.set_defaults(modes=MODES)
     args = parser.parse_args()
     if args.action == "check":
-        for name, rows in summarize(args.output, args.lexical).items():
+        for name, rows in summarize(args.output, args.modes).items():
             expected = [{k: str(v) for k, v in row.items()} for row in rows]
             with (args.output / name).open() as f:
                 require(
@@ -227,7 +281,7 @@ def main():
     )
     args.output.mkdir(parents=True, exist_ok=False)
     with partial.serve(args):
-        for mode in LEXICAL if args.lexical else MODES:
+        for mode in args.modes:
             rows = priority.grade(
                 db,
                 plans,
@@ -236,7 +290,7 @@ def main():
                 env=dict(os.environ, MEMORA_PARTIAL_FUSION=mode),
             )
             priority.write(args.output / (mode + ".tsv"), rows)
-    for name, rows in summarize(args.output, args.lexical).items():
+    for name, rows in summarize(args.output, args.modes).items():
         priority.write(args.output / name, rows)
 
 

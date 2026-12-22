@@ -44,6 +44,33 @@ class TestStability(unittest.TestCase):
         self.assertEqual(groups["all"]["base_movement"], 5)
         self.assertEqual(groups["all"]["pairs"], 4)
 
+    def test_boundary_losses_are_separate_from_partial_budget_pairs(self):
+        masks = {
+            name: [
+                {
+                    "arm": name,
+                    "id": 1,
+                    "embedded": 1,
+                    "symbol": int(name != "F"),
+                    "file": 2,
+                }
+            ]
+            for name in ("tail-start", "3s", "15s", "40s", "80s", "110s", "F")
+        }
+        groups = {
+            r["state"]: r for r in stability.stages(masks, "ms", masks, boundaries=True)
+        }
+        self.assertEqual(groups["start"]["pairs"], 1)
+        self.assertEqual(groups["all"]["pairs"], 4)
+        self.assertEqual(groups["all"]["losses"], 0)
+        self.assertEqual(groups["finish"]["losses"], 1)
+        self.assertEqual(groups["finish"]["common"], 0)
+        self.assertEqual(groups["finish"]["symbol_drops"], "1@F")
+        self.assertEqual(groups["finish"]["file5_drops"], "-")
+        masks["F"][0]["embedded"] = 0
+        with self.assertRaises(ValueError):
+            list(stability.stages(masks, "ms", masks, boundaries=True))
+
     def test_reject_unpaired_vectors_or_full_control_changes(self):
         row = {
             "arm": "F",
@@ -57,6 +84,9 @@ class TestStability(unittest.TestCase):
             "symbol": 1,
         }
         stability.validate([row], [row])
+        stability.validate([row], [row | {"symbol": 0}], shortlist_only=True)
+        with self.assertRaises(ValueError):
+            stability.validate([row], [row | {"symbol_pre": 2}], shortlist_only=True)
         for change in ({"id": 2}, {"embedded": 0}, {"dense": 1}, {"symbol": 0}):
             with self.assertRaises(ValueError):
                 stability.validate([row], [row | change])
