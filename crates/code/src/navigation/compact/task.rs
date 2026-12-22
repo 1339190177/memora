@@ -275,6 +275,7 @@ impl NavigationSession {
             prompt.push_str(path);
         }
         let mut boundaries = vec![];
+        let mut functions = Vec::new();
         let order = if let Some(result) = result
             .as_ref()
             .filter(|r| structural && !source_first && !r.literal_only)
@@ -310,7 +311,10 @@ impl NavigationSession {
                 }
                 plan.blocks(&prompt);
             }
-            plan.order_blocks(&mut boundaries)
+            if let Some(r) = result.as_ref().filter(|r| !r.literal_only && !source_first) {
+                functions = definitions::ranked(&plan, r);
+            }
+            plan.order_blocks(&mut boundaries, functions.iter().map(|d| d.file))
         };
         let mut files = Vec::new();
         for &(i, _) in &order {
@@ -319,11 +323,6 @@ impl NavigationSession {
                 files.push(path.clone());
             }
         }
-        let functions = result
-            .as_ref()
-            .filter(|r| !r.literal_only && !structural && !source_first)
-            .map(|r| definitions::ranked(&plan, r))
-            .unwrap_or_default();
         Ok(TaskPlan {
             functions,
             snapshot: None,

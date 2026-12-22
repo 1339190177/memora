@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) struct Definition {
-    file: usize,
+    pub(super) file: usize,
     start: usize,
     end: usize,
 }
@@ -47,32 +47,36 @@ impl TaskPlan {
         if self.functions.is_empty() {
             return Ok(());
         }
-        let mut bytes = bytes / 2;
-        let mut tokens = tokens.map(|n| n / 2);
+        let mut remaining_bytes = bytes / 2;
+        let mut remaining_tokens = tokens.map(|n| n / 2);
         let mut available: HashSet<_> = self.order.iter().copied().collect();
         let mut order = Vec::with_capacity(self.lines());
         let mut boundaries = vec![];
-        for &Definition { file, start, end } in &self.functions {
+        for (index, &Definition { file, start, end }) in self.functions.iter().enumerate() {
             if start >= end || !(start..=end).all(|n| available.contains(&(file, n))) {
                 continue;
             }
+            // A lower-ranked definition must also fit an equal share of
+            // the source budget among all candidates through its rank.
+            let rank = index + 1;
+            let byte_cap = remaining_bytes.min(bytes / rank);
             let f = &self.plan.files[file];
             let lines = &f.lines[start - 1..end];
-            if lines.iter().map(String::len).sum::<usize>() > bytes {
+            if lines.iter().map(String::len).sum::<usize>() > byte_cap {
                 continue;
             }
             let block: Vec<_> = (start..=end).map(|n| (file, n)).collect();
             let (size, cost) = charge(self.plan.render(&block)?)?;
-            if size > bytes {
+            if size > byte_cap || tokens.is_some_and(|n| cost > n / rank) {
                 continue;
             }
-            if let Some(limit) = &mut tokens {
+            if let Some(limit) = &mut remaining_tokens {
                 if cost > *limit {
                     continue;
                 }
                 *limit -= cost;
             }
-            bytes -= size;
+            remaining_bytes -= size;
             for coord in block {
                 available.remove(&coord);
                 order.push(coord);
@@ -156,6 +160,32 @@ mod tests {
         assert_eq!(page.boundaries, [3, 6, 7, 8]);
         let after = page.page(0..page.lines())?.entries.remove(0);
         assert_eq!(serde_json::to_value(before)?, serde_json::to_value(after)?);
+        Ok(())
+    }
+
+    #[test]
+    fn late_definition_must_fit_its_share_even_when_earlier_ones_were_skipped() -> Result<()> {
+        for (bytes, tokens) in [(600, None), (1024, Some(180))] {
+            let mut page = task();
+            // The first two offers are too expensive. A third that would
+            // fit the entire promotion pool cannot use it on its own.
+            page.prioritize_functions(bytes, tokens, |block| {
+                Ok(if block.entries[0].ranges[0].start == 2 {
+                    (201, 61)
+                } else {
+                    (1024, 512)
+                })
+            })?;
+            assert_eq!(page.order, task().order);
+            page.prioritize_functions(bytes, tokens, |block| {
+                Ok(if block.entries[0].ranges[0].start == 2 {
+                    (200, 60)
+                } else {
+                    (1024, 512)
+                })
+            })?;
+            assert_eq!(&page.order[..2], &[(0, 2), (0, 3)]);
+        }
         Ok(())
     }
 

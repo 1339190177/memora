@@ -13,6 +13,16 @@ TREES = {"py": "6420a51cbbf16c35196bb8c4570356dd450776be",
          "js": "1c88b50741b4ccb5e1653a83700098ad88aa12e5"}
 
 
+def report_scope(rows, cases):
+    # Derive scope only from the evaluation labels, after MCP has returned.
+    cross = {f"rust{case['id']}{lang}" for case in cases for lang in ("en", "zh")
+             if len({ref.rsplit(":", 1)[0] for ref in case["refs"].split()}) > 1}
+    for limit in LIMITS:
+        for name, multiple in (("single", False), ("multi", True)):
+            group = [r for r in rows if r["variant"] == limit and (r["key"] in cross) == multiple]
+            print(limit, name, "complete", sum(set(r["hits"]) == {"1"} for r in group), len(group))
+
+
 def evaluate(args):
     env = dict(os.environ, MEMORA_CODE_DICTIONARY="1", MEMORA_EVIDENCE_STRUCTURAL="0",
                MEMORA_EVIDENCE_ROUTES="0", MEMORA_TASK_TRACE=str(int(args.trace)))
@@ -67,6 +77,8 @@ if __name__ == "__main__":
               "tokens", sum(r["tokens"] for r in rows))
     else:
         report(rows)
+        if args.suite == "rust":
+            report_scope(rows, check.read(check.HERE.parent / "cases.tsv"))
     if args.trace:
         for limit in (["matched"] if args.match_auggie else LIMITS):
             bits = "".join(r["stages"] for r in rows if r["variant"] == limit)
