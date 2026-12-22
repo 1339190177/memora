@@ -1,5 +1,7 @@
 # Pero 项目自动索引与查询
 
+[常驻向量矩阵的容量与回退](matrix.md)对比 macOS 和 Docker CPU 跨过 65,536 行时的查询 P95、峰值 RSS 和有序结果。
+
 [Pero 双留出集的部分索引消融](partial/README.md)记录文件与精确符号的召回曲线、候选缺失、排序损失和逐题差异。
 
 [Docker CPU 下的组批对照](embedding-budget.md)比较真实 llama-server 的前台检索 P95、后台吞吐与积压清空时间。

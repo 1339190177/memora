@@ -91,7 +91,10 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 | --- | --- | --- |
 | `MEMORA_INDEX_READY_STAGE` | `file_coverage` | 长尾时提前打开搜索的阶段 |
 | `MEMORA_INDEX_FAST_COMPLETE_SECS` | `300` | 尾部不超过这个秒数就写完再打开 |
-| `MEMORA_INDEX_BATCH_BUDGET_MS` | `250` | 单批目标延迟，允许 20 到 5000 |
+| `MEMORA_INDEX_BATCH_BUDGET_MS` | `250` | 默认调度器单批目标延迟，允许 20 到 5000 |
+| `MEMORA_INDEX_BATCH` | `scheduled` | 可切到实验性 `time` 或历史 `legacy` 组批策略 |
+| `MEMORA_INDEX_MATRIX_MIB` | 自动 | 限制每个常驻读取端的 FP32 向量容量，单位 MiB，只能下调 |
+| `MEMORA_INDEX_MATRIX` | 开启 | 设为 `0` 可强制使用流式扫描 |
 
 阶段还接受 `module_coverage`、`summary_complete`、`lexical`、`hybrid_partial`，以及同名的 `*_ready` 形式。无法解析的值会落回默认。
 
@@ -103,8 +106,8 @@ MEMORA_INDEX_READY_STAGE=summary_complete
 
 或者把 `MEMORA_INDEX_FAST_COMPLETE_SECS` 设得高于任何实际构建，例如 `100000`。把后者设为 `0` 会在到达目标阶段后，只要尾部仍大于 0 秒就打开搜索。`MEMORA_INDEX_ROUTE=fixed` 仍然只关闭查询期间的 CPU 辅助路由，不改变就绪阶段。
 
-## 还没有测到的部分
+## 验证范围
 
-这次没有 llama-server，也没有 Pero 留出题。因此没有 CPU 或 GPU 的 items/s、tokens/s，也没有 `file_coverage_ready`、`module_coverage_ready` 和 `summary_index_complete` 的召回差。Linux 上主服务是否把层放到 GPU，是另一件事：`Embedding::configure` 不传 `-ngl`，带 `-ngl 0` 的 CPU 辅助进程只在 macOS aarch64 且至少 8 核时启用。本变更不改这些标志。
+原始就绪状态测试未测量推理吞吐。后续独立实验覆盖了 [Pero 双留出集消融](../eval/indexing/partial/README.md)和[常驻读取端的 macOS 与 Docker CPU 回归](../eval/indexing/matrix.md)。冻结快照上的消融不包含后台竞争。Linux 上主服务是否把层放到 GPU，是另一件事：`Embedding::configure` 不传 `-ngl`，带 `-ngl 0` 的 CPU 辅助进程只在 macOS aarch64 且至少 8 核时启用。本变更不改这些标志。
 
 消融计划见 [eval/indexing/progressive.md](../eval/indexing/progressive.md)。
