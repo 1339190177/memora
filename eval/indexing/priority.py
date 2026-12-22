@@ -19,8 +19,8 @@ from partial import require
 
 # Only the terminal strategies run to exhaustion. The intermediate controls
 # trace past both small budgets and enumerate the remainder without inference.
-MAIN = ("file", "graph")
-ARMS = (*MAIN, "plain", "round", "changed", "public", "incoming")
+TRIO = ("file", "hybrid", "graph")
+ARMS = ("file", "graph", "plain", "round", "changed", "public", "incoming")
 SMALL = {
     "3s": ("ms", 3000),
     "20k": ("tokens", 20000),
@@ -35,6 +35,8 @@ LARGE = {
     "700k": ("tokens", 700000),
     "950k": ("tokens", 950000),
 }
+# Check whether late losses simply move to either side of the original 950k cut.
+LATE = {f"{k}k": ("tokens", k * 1000) for k in (900, 1000, 1050)}
 EXAMPLES = Path("target/release/examples")
 
 
@@ -45,7 +47,7 @@ def write(path, rows):
         writer.writerows(rows)
 
 
-def trace(db, directory):
+def trace(db, directory, arms=ARMS):
     # Independent, fixed query history. No evaluation labels, questions or
     # predictions are available to this process.
     history = subprocess.check_output(
@@ -62,18 +64,18 @@ def trace(db, directory):
         text=True,
     ).splitlines()
     require(len(history) == 4, "need the pinned Git history")
-    for arm in ARMS:
+    for arm in arms:
         with (directory / (arm + ".jsonl")).open("x") as out:
             subprocess.run(
                 [
                     EXAMPLES / "priority_trace",
                     db,
-                    "2000000" if arm in MAIN else "205000",
+                    "2000000" if arm in TRIO else "205000",
                 ],
                 env=dict(
                     os.environ, MEMORA_INDEX_TAIL="graph" if arm == "incoming" else arm
                 ),
-                input=json.dumps(history if arm in MAIN else []),
+                input=json.dumps(history if arm in TRIO else []),
                 text=True,
                 stdout=out,
                 check=True,
@@ -136,23 +138,47 @@ def cut(batches, field, limit, *, full=False):
     return [r for r in batches if r[field] <= limit]
 
 
-def snapshots(db, directory):
+def validate_hybrid(orders):
+    # Independent reference merge on actual IDs, across batch boundaries.
+    total = len(orders["graph"])
+    half = (total + 1) // 2
+    graph = iter(orders["graph"])
+    file = iter(orders["file"])
+    seen = set()
+    for i, value in enumerate(orders["hybrid"]):
+        use_file = i >= half and (i >= total - total // 4 or (i - half) % 4 < 3)
+        source = file if use_file else graph
+        expected = next((x for x in source if x not in seen), None)
+        require(value == expected, f"unexpected hybrid input at {i}")
+        seen.add(value)
+    require(len(seen) == total, "incomplete hybrid order")
+
+
+def budgets_for(arm, arms):
+    if arm not in TRIO:
+        return SMALL.copy()
+    return SMALL | LARGE | (LATE if "hybrid" in arms else {})
+
+
+def snapshots(db, directory, arms=ARMS):
     files, low = universe(db)
     plans = [("tail-start", [])]
     costs = []
-    for arm in ARMS:
-        batches = read_batches(directory / (arm + ".jsonl"), files, arm in MAIN)
+    orders = {}
+    for arm in arms:
+        batches = read_batches(directory / (arm + ".jsonl"), files, arm in TRIO)
+        if "hybrid" in arms:
+            orders[arm] = [i for row in batches for i in row["inputs"]]
         first = {}
         for row in batches:
             for i in row["inputs"]:
                 for f in files[i]:
                     first.setdefault(f, row["ms"])
-        budgets = dict(SMALL)
-        if arm in MAIN:
-            budgets.update(LARGE)
+        budgets = budgets_for(arm, arms)
+        if arm in TRIO:
             budgets["end"] = ("ms", batches[-1]["ms"])
         for label, (field, cap) in budgets.items():
-            done = cut(batches, field, cap, full=arm in MAIN)
+            done = cut(batches, field, cap, full=arm in TRIO)
             last = done[-1] if done else {"ms": 0, "tokens": 0}
             ids = [i for batch in done for i in batch["inputs"]]
             name = f"tail-{arm}-{label}"
@@ -182,7 +208,9 @@ def snapshots(db, directory):
         len({r["tokens"] for r in costs if r["arm"].endswith("-end")}) == 1,
         "full token totals differ",
     )
-    # Both orders exhaust exactly the same physical inputs. Grade that mask once.
+    if orders:
+        validate_hybrid(orders)
+    # All orders exhaust exactly the same physical inputs. Grade that mask once.
     return plans + [("F", [])], costs
 
 
@@ -219,7 +247,7 @@ def grade(db, plans, jobs):
     return rows
 
 
-def score(rows):
+def score(rows, arms=ARMS):
     control = partial.read(partial.HERE / "partial/ranks.tsv")
     require(
         [r for r in rows if r["arm"] == "F"] == [r for r in control if r["arm"] == "F"],
@@ -229,30 +257,32 @@ def score(rows):
     for row in rows:
         groups[row["arm"]].append(row)
     expected = {"F", "tail-start"} | {
-        f"tail-{arm}-{label}"
-        for arm in ARMS
-        for label in (SMALL | LARGE if arm in MAIN else SMALL)
+        f"tail-{arm}-{label}" for arm in arms for label in budgets_for(arm, arms)
     }
     require(groups.keys() == expected, "missing or unknown snapshot")
     summary = []
     for arm, group in groups.items():
         require([r["id"] for r in group] == list(range(1, 89)), arm)
         for suite, part in [("pero", slice(0, 40)), ("blind", slice(40, 88))]:
-            reference = (
-                "F" if arm in ("F", "tail-start") else "tail-file-" + arm.split("-")[-1]
-            )
-            base, trial = groups[reference][part], group[part]
+            budget = arm.split("-")[-1]
+            is_control = arm in ("F", "tail-start")
+            refs = {"": "F" if is_control else f"tail-file-{budget}"}
+            if "hybrid" in arms:
+                refs["vs_graph_"] = "F" if is_control else f"tail-graph-{budget}"
+            trial = group[part]
             stats = partial.metrics(trial)
             stats.pop("extra")
-            for label, key, k in [("file5", "file", 5), ("symbol12", "symbol", 12)]:
-                plus, minus = partial.changes(base, trial, key, k)
-                stats[label + "_gain"] = ",".join(map(str, plus)) or "-"
-                stats[label + "_loss"] = ",".join(map(str, minus)) or "-"
+            for prefix, reference in refs.items():
+                base = groups[reference][part]
+                for label, key, k in [("file5", "file", 5), ("symbol12", "symbol", 12)]:
+                    plus, minus = partial.changes(base, trial, key, k)
+                    stats[prefix + label + "_gain"] = ",".join(map(str, plus)) or "-"
+                    stats[prefix + label + "_loss"] = ",".join(map(str, minus)) or "-"
             summary.append(dict(arm=arm, suite=suite, **stats))
     return summary
 
 
-def validate_costs(rows, costs):
+def validate_costs(rows, costs, arms=ARMS):
     sizes = {}
     for row in rows:
         require(sizes.setdefault(row["arm"], row["inputs"]) == row["inputs"], row)
@@ -261,7 +291,9 @@ def validate_costs(rows, costs):
                 0 <= row[k] <= 12 and 0 <= row[k + "_pre"] <= row["candidates"], row
             )
             require(not row[k] or row[k + "_pre"], row)
-    expected = (set(sizes) - {"F", "tail-start"}) | {f"tail-{a}-end" for a in MAIN}
+    expected = (set(sizes) - {"F", "tail-start"}) | {
+        f"tail-{a}-end" for a in arms if a in TRIO
+    }
     require(
         len(costs) == len(expected) and {r["arm"] for r in costs} == expected,
         "missing cost",
@@ -278,7 +310,7 @@ def validate_costs(rows, costs):
         if end:
             require(int(r["low"]) == int(r["total_low"]), r)
         else:
-            field, limit = (SMALL | LARGE)[label]
+            field, limit = budgets_for(name.split("-")[1], arms)[label]
             require(0 <= float(r[field]) <= limit, r)
     require(
         len({r["tokens"] for r in costs if r["arm"].endswith("-end")}) == 1,
@@ -294,7 +326,13 @@ def main():
     parser.add_argument("--server", type=Path)
     parser.add_argument("--model", type=Path)
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=4)
+    parser.add_argument(
+        "--hybrid",
+        action="store_true",
+        help="compare file, hybrid and graph through exhaustion",
+    )
     args = parser.parse_args()
+    arms = TRIO if args.hybrid else ARMS
     if args.action == "check":
         with (args.output / "ranks.tsv").open() as f:
             rows = [
@@ -302,11 +340,11 @@ def main():
                 for r in csv.DictReader(f, delimiter="\t")
             ]
         with (args.output / "costs.tsv").open() as f:
-            validate_costs(rows, list(csv.DictReader(f, delimiter="\t")))
+            validate_costs(rows, list(csv.DictReader(f, delimiter="\t")), arms)
         with (args.output / "summary.tsv").open() as f:
             expected = list(csv.DictReader(f, delimiter="\t"))
         require(
-            expected == [{k: str(v) for k, v in r.items()} for r in score(rows)],
+            expected == [{k: str(v) for k, v in r.items()} for r in score(rows, arms)],
             "summary mismatch",
         )
         return
@@ -321,14 +359,14 @@ def main():
         with identity.open("x") as f:
             f.write(fingerprint(db))
         with partial.serve(args):
-            trace(db, args.output)
+            trace(db, args.output, arms)
     else:
         require(identity.read_text() == fingerprint(db), "different frozen snapshot")
-        plans, costs = snapshots(db, args.output)
+        plans, costs = snapshots(db, args.output, arms)
         with partial.serve(args):
             rows = grade(db, plans, args.jobs)
-        validate_costs(rows, costs)
-        summary = score(rows)
+        validate_costs(rows, costs, arms)
+        summary = score(rows, arms)
         write(args.output / "ranks.tsv", rows)
         write(args.output / "summary.tsv", summary)
         write(args.output / "costs.tsv", costs)

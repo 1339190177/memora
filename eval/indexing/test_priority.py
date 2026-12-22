@@ -22,6 +22,18 @@ class TestPriority(unittest.TestCase):
             priority.cut(trace, "tokens", 201)
         self.assertEqual(priority.cut(trace, "tokens", 201, full=True), trace)
 
+    def test_hybrid_switches_sources_and_skips_shared_ids(self):
+        orders = {
+            "graph": list(range(16)),
+            "file": list(reversed(range(16))),
+            "hybrid": [*range(8), 15, 14, 13, 8, 12, 11, 10, 9],
+        }
+        priority.validate_hybrid(orders)
+        with self.assertRaises(ValueError):
+            priority.validate_hybrid(orders | {"hybrid": orders["graph"]})
+        with self.assertRaises(ValueError):
+            priority.validate_hybrid(orders | {"hybrid": orders["hybrid"][:-1]})
+
     def test_complete_order_and_monotone_measurements_required(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "trace"

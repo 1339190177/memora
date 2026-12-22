@@ -1,5 +1,7 @@
 # Pero 项目自动索引与查询
 
+[分阶段混合调度](hybrid/README.md)用 Pero 两套题逐题对比文件优先、Graph 和混合策略，检查中段收益和末段回退。
+
 [符号优先级和双留出集回放](priority/README.md)在相同追加时间和 token 预算下比较文件 PageRank、跨文件轮转和符号级排序。
 
 [常驻向量矩阵的容量与回退](matrix.md)对比 macOS 和 Docker CPU 跨过 65,536 行时的查询 P95、峰值 RSS 和有序结果。
