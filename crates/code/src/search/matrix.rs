@@ -1,6 +1,6 @@
 //! One lazily loaded project per long-lived reader. Source text, queries and
 //! search results are never cached. The database remains authoritative.
-use super::{CodeIndex, Scores, merge_score};
+use super::{CodeIndex, Scores, dense::Dense};
 use crate::IndexTimer;
 use anyhow::{Result, ensure};
 use memora_model::{DIM, Unit};
@@ -59,12 +59,7 @@ impl VectorCache {
         }
     }
 
-    pub(super) fn scan(
-        &self,
-        index: &CodeIndex<'_>,
-        q: &Unit,
-        scores: &mut Scores,
-    ) -> Option<usize> {
+    pub(super) fn scan(&self, index: &CodeIndex<'_>, q: &Unit, dense: &mut Dense) -> Option<usize> {
         if std::env::var_os("MEMORA_INDEX_MATRIX").as_deref() == Some(std::ffi::OsStr::new("0")) {
             return None;
         }
@@ -77,30 +72,26 @@ impl VectorCache {
         let matrix = guard.as_ref()?;
         let dots = multiply(&matrix.vectors, q.values());
         timer.lap("matrix.dot", dots.len());
-        let mut matches =
-            matrix
-                .rows
-                .iter()
-                .zip(dots)
-                .filter_map(|(&(id, chunk), sim)| {
-                    (sim.is_finite() && sim >= 0.3 && (!index.refine || chunk.is_none()))
-                        .then_some((id, chunk, sim.min(1.)))
-                })
-                .collect::<Vec<_>>();
-        timer.lap("matrix.matches", matches.len());
-        if matrix.rows.len() <= SHORTLIST_MAX_ROWS && !index.modules && !index.refine {
-            shortlist(&mut matches, scores, 1536);
+        for (&(id, chunk), sim) in matrix.rows.iter().zip(dots) {
+            if !index.refine || chunk.is_none() {
+                dense.push(id, chunk, sim);
+            }
         }
-        timer.lap("matrix.shortlist", matches.len());
-        for (symbol, chunk, sim) in matches {
-            merge_score(scores, symbol, chunk, sim);
-        }
-        timer.lap("matrix.merge", scores.len());
         Some(matrix.briefs)
     }
 
+    /// Large resident snapshots previously streamed every candidate.
+    /// Capacity must not opt them into the 1,536-row shortlist.
+    pub(super) fn exceeds_shortlist_rows(&self) -> bool {
+        self.0.lock().ok().is_some_and(|guard| {
+            guard
+                .as_ref()
+                .is_some_and(|matrix| matrix.rows.len() > SHORTLIST_MAX_ROWS)
+        })
+    }
+
     /// Score every resident row for action/anchor evidence. Unlike the primary
-    /// scan, this keeps the full set and does not apply the 0.3 cutoff.
+    /// scan, this keeps the full set and does not apply the primary shortlist.
     pub(super) fn score_goals(
         &self,
         index: &CodeIndex<'_>,
@@ -145,29 +136,6 @@ impl VectorCache {
             }
         }
         Some(())
-    }
-}
-
-// Keep the best passage per definition before selecting semantic candidates.
-// A long file must not exhaust the budget with copies of a single symbol.
-// Preserve all lexical, exact and hinted matches even in the cosine tail.
-fn shortlist(rows: &mut Vec<(i64, Option<i64>, f32)>, scores: &Scores, budget: usize) {
-    if rows.len() <= budget {
-        return;
-    }
-    rows.sort_unstable_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| b.2.total_cmp(&a.2))
-            .then_with(|| a.1.unwrap_or(i64::MAX).cmp(&b.1.unwrap_or(i64::MAX)))
-    });
-    rows.dedup_by_key(|r| r.0);
-    if rows.len() > budget {
-        rows.select_nth_unstable_by(budget, |a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
-        let mut count = 0;
-        rows.retain(|r| {
-            count += 1;
-            count <= budget || scores.contains_key(&r.0)
-        });
     }
 }
 
@@ -472,24 +440,6 @@ fn multiply(rows: &[[f32; DIM]], query: &[f32]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn pruning_keeps_distinct_definitions_lexical_tail_and_best_chunk() {
-        let mut scores = Scores::new();
-        scores.entry(7).or_default().lexical = Some(1);
-        let mut rows = vec![
-            (1, None, 0.9),
-            (1, Some(5), 0.9),
-            (1, Some(2), 0.9),
-            (3, None, 0.8),
-            (2, None, 0.8),
-            (7, None, 0.35),
-            (4, None, 0.51),
-        ];
-        shortlist(&mut rows, &scores, 2);
-        rows.sort_by_key(|r| r.0);
-        assert_eq!(rows, [(1, Some(2), 0.9), (2, None, 0.8), (7, None, 0.35)]);
-    }
-
     #[test]
     fn blocks_and_remainder_preserve_streaming_rounding() {
         let query = Unit::new((0..DIM).map(|i| (i as f32).sin()).collect()).unwrap();

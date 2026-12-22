@@ -1,5 +1,4 @@
-//! Fuse independent evidence at the definition and file levels. No new index:
-//! both FTS tables and chunk embeddings are maintained by the same refresh.
+//! Fuse independent evidence at the definition and file levels.
 use super::{CodeIndex, Scores, han, terms};
 use anyhow::Result;
 use rusqlite::params;
@@ -337,6 +336,10 @@ impl CodeIndex<'_> {
         let pending = fusion.pending_phrases(self.db, scores, limit)?;
         let mut shortlist = HashMap::new();
         let source = super::source::SourcePreference::new(task);
+        let reranker = (!scores
+            .values()
+            .any(|c| c.exact || c.named || !c.references.is_empty()))
+        .then(|| super::rerank::Reranker::new(scores, fusion.coverage()));
         for (&id, c) in scores.iter_mut() {
             let evidence = [
                 c.lexical.map_or(0., rr) * 0.8,
@@ -353,7 +356,13 @@ impl CodeIndex<'_> {
                 + c.purpose
                 + c.identifier_score
                 + if c.site { 0.8 } else { 0. }
-                + evidence.iter().sum::<f32>();
+                + evidence[2]
+                + evidence[3]
+                + reranker
+                    .as_ref()
+                    .map_or(evidence[0] + evidence[1], |ranker| {
+                        ranker.score(c, evidence[0] + evidence[1])
+                    });
             if c.score >= 0.08 || c.named {
                 shortlist.insert(id, evidence);
             }
@@ -363,7 +372,7 @@ impl CodeIndex<'_> {
         timer.lap("fusion.evidence", shortlist.len());
         let ids = serde_json::to_string(&shortlist.keys().collect::<Vec<_>>())?;
         let mut stmt = self.db.prepare(
-            "SELECT s.id,f.id,f.path,s.name,s.is_test FROM json_each(?1) a
+            "SELECT s.id,f.id,f.path,s.is_test FROM json_each(?1) a
              CROSS JOIN code_symbol s ON s.id=a.value
              CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2",
         )?;
@@ -385,7 +394,7 @@ impl CodeIndex<'_> {
             {
                 scores.get_mut(&id).unwrap().score *= 1.5;
             }
-            let is_test = row.get::<_, bool>(4)?;
+            let is_test = row.get::<_, bool>(3)?;
             let candidate = scores.get_mut(&id).unwrap();
             candidate.test = is_test || super::source::test_path(path);
             if testing && is_test {
@@ -410,7 +419,7 @@ impl CodeIndex<'_> {
                 id,
                 file,
                 source.weight(path),
-                source.evidence(path, row.get_ref(3)?.as_str()?),
+                source.evidence(path),
                 source.matching_hook(path),
             ));
         }

@@ -71,6 +71,7 @@ pub fn finish_extract(src: &str, symbols: &mut Vec<Symbol>, with_chunks: bool) {
         resource_depends_on: Default::default(),
         tests: Default::default(),
         signature: src.lines().next().unwrap_or("").trim().to_owned(),
+        docstring_bytes: 0,
         body_hash: blake3::hash(src.as_bytes()).to_hex().to_string(),
         similarity_sketch: None,
     });

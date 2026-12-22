@@ -47,7 +47,12 @@ fn linked_documents_survive_donor_changes_until_last_projection_is_deleted() -> 
     let a = CodeIndex::new(&db, root.to_str().unwrap());
     let b = CodeIndex::new(&db, linked.to_str().unwrap());
     let check = |expected: i64| -> Result<()> {
-        for table in ["code_terms", "code_names3", "code_passages"] {
+        for table in [
+            "code_terms",
+            "code_names3",
+            "code_passages",
+            "code_functions",
+        ] {
             let count: i64 =
                 db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
             assert_eq!(count, expected, "{table}");

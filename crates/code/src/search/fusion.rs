@@ -53,6 +53,10 @@ impl Fusion {
         self.mode = Mode::Legacy;
     }
 
+    pub fn coverage(&self) -> f32 {
+        self.coverage
+    }
+
     // In a uniform sample of fraction c, the r-th observed neighbour
     // would rank around r/c. Scheduled coverage is nonuniform, so use
     // this as a smooth heuristic only within the dense vote.

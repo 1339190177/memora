@@ -12,6 +12,14 @@ pub struct Chunk {
     pub prefix: String,
 }
 
+pub(super) fn redacted_line(line: &str) -> &str {
+    if memora_storage::sensitive(line) {
+        "[redacted]"
+    } else {
+        line
+    }
+}
+
 pub fn split(node: Node, src: &str, docs: &str) -> Vec<Chunk> {
     let mut boundaries = BTreeSet::new();
     let mut pending = vec![node];
@@ -33,13 +41,7 @@ pub fn split(node: Node, src: &str, docs: &str) -> Vec<Chunk> {
         }
     }
     let first = node.start_position().row + 1;
-    let source = src[node.byte_range()].lines().map(|line| {
-        if memora_storage::sensitive(line) {
-            "[redacted]"
-        } else {
-            line
-        }
-    });
+    let source = src[node.byte_range()].lines().map(redacted_line);
     let mut chunks = pack_lines(source, first, &boundaries);
     // Keep documentation for retrieval but not in the displayed source range.
     if let Some((first, tail)) = chunks.split_first_mut() {

@@ -178,3 +178,116 @@ fn compact_fts_after_parser_upgrade_and_on_explicit_request() -> Result<()> {
     assert_eq!(segments()?, (1, 1));
     Ok(())
 }
+
+#[test]
+fn function_fields_are_separate_and_follow_incremental_replacements() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let file = root.join("entry.py");
+    let source = "def run(\n    cobalt: Amber,\n):\n    \"\"\"Lunar\n    eclipse.\"\"\"\n    quartz = bridge.forward(cobalt)\n    return quartz\n";
+    fs::write(&file, source)?;
+    fs::write(
+        root.join("other.rs"),
+        "/// Silent orchard\nfn walk() { harvest(); }\nfn hidden() { eclipsed(\"password=malachite\"); }",
+    )?;
+    git(&root, &["add", "."]);
+    let db = rusqlite::Connection::open_in_memory()?;
+    let index = memora_code::CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let has = |query| {
+        db.prepare("SELECT 1 FROM code_functions WHERE code_functions MATCH ?")?
+            .exists([query])
+    };
+    for term in [
+        "signature:amber",
+        "implementation:quartz",
+        "calls:forward",
+        "documentation:eclipse",
+        "documentation:orchard",
+    ] {
+        assert!(has(term)?, "{term}");
+    }
+    for term in [
+        "implementation:amber",
+        "signature:quartz",
+        "calls:quartz",
+        "implementation:eclipse",
+        "implementation:orchard",
+        "calls:eclipsed",
+        "malachite",
+    ] {
+        assert!(!has(term)?, "{term}");
+    }
+    fs::write(
+        &file,
+        source
+            .replace("forward", "reverse")
+            .replace("Lunar", "Solar"),
+    )?;
+    assert!(
+        index
+            .search("lunar eclipse", 8, false, &[])?
+            .hits
+            .is_empty()
+    );
+    index.refresh()?;
+    assert!(!has("calls:forward OR documentation:lunar")?);
+    assert!(has("calls:reverse AND documentation:solar")?);
+    assert_eq!(index.refresh()?.updated, 0);
+    db.execute_batch(
+        "DROP TRIGGER remove_function_fields; DROP TABLE code_functions;
+        UPDATE code_blob SET version=zeroblob(32)",
+    )?;
+    assert!(
+        !index
+            .search("solar eclipse", 8, false, &[])?
+            .hits
+            .is_empty()
+    );
+    index.refresh()?;
+    assert!(has("calls:reverse AND documentation:solar")?);
+    Ok(())
+}
+
+#[cfg(feature = "local-model")]
+#[test]
+fn zero_overlap_semantic_recall_and_encoder_failure() -> Result<()> {
+    use memora_model::{DIM, MODEL, Unit};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let src = (0..20)
+        .map(|i| format!("fn opaque{i}() {{}}\n"))
+        .collect::<String>();
+    fs::write(root.join("lib.rs"), src)?;
+    git(&root, &["add", "."]);
+    let db = rusqlite::Connection::open_in_memory()?;
+    let index = memora_code::CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS local_models(id INTEGER PRIMARY KEY, settings TEXT NOT NULL)",
+    )?;
+    let unit = |x: f32| {
+        let mut v = vec![0.; DIM];
+        v[0] = x;
+        v[1] = (1. - x * x).sqrt();
+        Unit::new(v)
+    };
+    db.execute("UPDATE code_chunk SET vector=CASE WHEN symbol=(SELECT id FROM code_symbol WHERE name='opaque17') THEN ? ELSE ? END, model=?",
+               rusqlite::params![unit(0.24)?.bytes(),unit(0.1)?.bytes(),MODEL])?;
+    let query = "丢弃过期条目";
+    assert!(index.search(query, 1, false, &[])?.hits.is_empty());
+    let encoder = |_: u16, _: &str| unit(1.);
+    let result = index
+        .with_query_encoder(&encoder)
+        .search(query, 1, true, &[])?;
+    assert!(result.semantic);
+    assert_eq!(result.hits[0].location.name, "opaque17");
+    let broken = |_: u16, _: &str| anyhow::bail!("offline");
+    let offline = memora_code::CodeIndex::new(&db, root.to_str().unwrap())
+        .with_query_encoder(&broken)
+        .search(query, 1, true, &[])?;
+    assert!(offline.offline && offline.hits.is_empty());
+    Ok(())
+}

@@ -109,6 +109,9 @@ pub struct Symbol {
     /// First declaration line, used by semantic diff. Absent on legacy blobs.
     #[serde(default)]
     pub signature: String,
+    /// Length of the leading string statement after whitespace normalization.
+    #[serde(default)]
+    pub(crate) docstring_bytes: usize,
     /// Hash of the definition with the declared name and recursive call
     /// targets masked, so a rename keeps the same body identity. Absent on
     /// legacy blobs.
@@ -681,6 +684,11 @@ fn extract_with(
                 resource_depends_on: BTreeSet::new(),
                 tests: BTreeSet::new(),
                 signature,
+                docstring_bytes: if python && with_chunks && kind == "function" {
+                    docstring_bytes(node, src)
+                } else {
+                    0
+                },
                 body_hash,
                 similarity_sketch: if mode.deep() && kind == "function" {
                     crate::similarity::sketch(node, src)
@@ -1007,6 +1015,25 @@ fn body_node(node: Node) -> Option<Node> {
         return value.child_by_field_name("body");
     }
     None
+}
+
+fn docstring_bytes(node: Node, src: &str) -> usize {
+    let Some(expr) = body_node(node)
+        .and_then(|body| body.named_child(0))
+        .filter(|stmt| stmt.kind() == "expression_statement")
+        .and_then(|stmt| stmt.named_child(0))
+        .filter(|expr| matches!(expr.kind(), "string" | "concatenated_string"))
+    else {
+        return 0;
+    };
+    // Match the whitespace-normalized redacted text used by the FTS writer.
+    text(expr, src)
+        .lines()
+        .map(crate::chunk::redacted_line)
+        .flat_map(str::split_whitespace)
+        .map(|word| word.len() + 1)
+        .sum::<usize>()
+        .saturating_sub(1)
 }
 
 fn declaration(node: Node, src: &str) -> String {

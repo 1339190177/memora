@@ -48,7 +48,8 @@ def measure(text, project, case, limit, tokenizer):
 
 
 def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
-            variants=None, env=None, audit=False, trace=False, languages=("en", "zh")):
+            variants=None, env=None, audit=False, trace=False, languages=("en", "zh"),
+            token_caps=None):
     import tiktoken
 
     def git(*args):
@@ -104,7 +105,7 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
             for case in cases:
                 for lang in languages:
                     for variant in variants:
-                        limit = limits[variant]
+                        limit = token_caps[prefix + case["id"] + lang] if token_caps else limits[variant]
                         text, ms = query(case[lang], limit)
                         bits, tokens, size = measure(text, project, case, limit, tokenizer)
                         rows.append(dict(variant=variant, key=prefix + case["id"] + lang,
