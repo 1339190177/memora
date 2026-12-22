@@ -1,0 +1,3 @@
+interface:
+  display_name: "Memora Graph"
+  short_description: "Trace code changes, callers and tests to source lines"

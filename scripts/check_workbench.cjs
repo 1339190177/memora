@@ -6,8 +6,51 @@ const http = require('node:http');
 const { once } = require('node:events');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { createInterface } = require('node:readline');
 const { chromium } = require('playwright');
+
+async function checkEvidenceViews(browser, home) {
+  const root = join(home, 'evidence');
+  fs.mkdirSync(root);
+  fs.writeFileSync(join(root, 'guide.md'), '# Invoice policy\n\nSee `ledger.rs::issue`.\n');
+  const source = 'fn issue() { record(); } // </script><b>source</b>';
+  fs.writeFileSync(join(root, 'ledger.rs'), source + '\nfn record() {}\n');
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  execFileSync('git', ['add', '.'], { cwd: root });
+  const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', r => { if (!r.url().startsWith('file:')) errors.push(r.url()); });
+  async function open(name, ...args) {
+    const html = join(home, name + '.html');
+    execFileSync('target/debug/memora', ['--home', home, '--db', join(home, 'graph.db'),
+      '--project', root, 'graph', ...args, '--html', html]);
+    await page.goto(pathToFileURL(html).href);
+  }
+  await open('route', 'path', 'Invoice policy', 'record', '--weighted', '--with-source');
+  assert.equal(await page.locator('#entities .card').count(), 3);
+  await page.selectOption('#filter', 'CALLS');
+  await page.click('#list');
+  assert.equal(await page.locator('#rows .row:visible').count(), 1);
+  assert.equal(await page.locator('#detail pre').textContent(), source);
+  assert.equal(await page.locator('#detail pre b').count(), 0);
+  await page.setViewportSize({width: 390, height: 844});
+  await page.click('#diagram');
+  await page.click('#fit');
+  assert(await page.locator('body').evaluate(e => e.scrollWidth <= e.clientWidth + 1));
+  await open('context', 'query', '--seed', 'Invoice policy', '--direction', 'out', '--depth', '2');
+  await page.selectOption('#filter', 'REFERENCES');
+  assert.match(await page.locator('#detail').textContent(), /guide\.md:3/);
+  assert.equal(await page.locator('#detail pre').count(), 0);
+  await open('missing', 'chain', 'record', 'issue');
+  assert(await page.locator('#entities .empty').isVisible());
+  assert(await page.locator('#list').isDisabled());
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log('Offline graph inspection, evidence filters and source isolation passed');
+}
 
 async function check() {
   const home = fs.mkdtempSync(join(tmpdir(), 'memora-ui-'));
@@ -226,6 +269,7 @@ async function check() {
     await page.locator('.sessionMessage.current').filter({hasText:'自动生效的建议'}).waitFor();
     assert.deepEqual(errors, []);
     console.log('Workbench review, history, model settings and mobile recall passed');
+    await checkEvidenceViews(browser, home);
   } finally {
     await browser?.close();
     server.kill();

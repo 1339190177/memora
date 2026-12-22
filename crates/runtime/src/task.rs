@@ -33,7 +33,7 @@ pub struct TaskContext {
 }
 
 fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
-    let q = q.to_lowercase();
+    let q = TaskPlan::intent_text(q).to_lowercase();
     let has = |terms: &[&str]| {
         terms.iter().any(|w| {
             if w.is_ascii() {
@@ -128,22 +128,37 @@ impl TaskContext {
             self.used_bytes = size;
         }
     }
+    fn remaining(&mut self) -> Result<Option<usize>> {
+        if self.measure()? > self.limit_bytes {
+            return Ok(None);
+        }
+        Ok(match self.limit_tokens {
+            Some(max) => max.checked_sub(token_count(&serde_json::to_string(self)?)),
+            None => Some(usize::MAX),
+        })
+    }
+
     fn fits(&mut self) -> Result<bool> {
-        Ok(self.measure()? <= self.limit_bytes
-            && match self.limit_tokens {
-                Some(max) => token_count(&serde_json::to_string(self)?) <= max,
-                None => true,
-            })
+        Ok(self.remaining()?.is_some())
     }
 
     // Charge whole records first. Lend all unused space to verified source
     // ranges, then to any lower-priority evidence if the plan is exhausted.
-    fn assemble(&mut self, plan: &TaskPlan, mut groups: [Vec<Value>; 3]) -> Result<Range<usize>> {
-        let (weights, order) = match self.intent.as_str() {
+    fn assemble(
+        &mut self,
+        plan: &mut TaskPlan,
+        mut groups: [Vec<Value>; 3],
+    ) -> Result<Range<usize>> {
+        let (mut weights, order) = match self.intent.as_str() {
             "why" => ([43, 20, 5], [0, 1, 2]),
             "should" => ([15, 45, 5], [1, 0, 2]),
             _ => ([15, 15, 5], [1, 0, 2]),
         };
+        // Keep the requested memory/session shares. For detailed repairs
+        // reserve less incidental history and backfill it after source.
+        if plan.source_first && self.intent != "why" {
+            weights[0] = 5;
+        }
         self.omitted = groups.iter().map(Vec::len).sum();
         self.omitted_lines = plan.lines();
         let available = self.limit_bytes.saturating_sub(self.measure()?);
@@ -187,14 +202,16 @@ impl TaskContext {
         // A long first line can consume the entire budget. Skip only leading
         // lines that cannot fit individually, and issue exactly the measured slice.
         let mut start = 0;
-        while start < plan.lines().min(64) && !self.try_source(plan, start..start + 1, reserved)? {
+        while start < plan.lines().min(64)
+            && self.try_source(plan, start..start + 1, reserved)?.is_none()
+        {
             start += 1;
         }
         let mut low = start;
         let mut high = plan.lines();
         while low < high {
             let mid = (low + high).div_ceil(2);
-            if self.try_source(plan, start..mid, reserved)? {
+            if self.try_source(plan, start..mid, reserved)?.is_some() {
                 low = mid;
             } else {
                 high = mid - 1;
@@ -203,15 +220,32 @@ impl TaskContext {
         // Removing a bridging line may split a range and increase its cost.
         // Recheck both limits after snapping to a complete evidence block.
         let end = plan.complete_end(start..low);
-        let selection = if end < low && self.try_source(plan, start..end, reserved)? {
+        let selection = if end < low && self.try_source(plan, start..end, reserved)?.is_some() {
             start..end
         } else {
             start..low
         };
-        ensure!(
-            self.try_source(plan, selection.clone(), reserved)?,
-            "task context exceeds budget"
-        );
+        let remaining = self
+            .try_source(plan, selection.clone(), reserved)?
+            .ok_or_else(|| anyhow::anyhow!("task context exceeds budget"))?;
+        let tokens = self.limit_tokens.map(|_| remaining);
+        let packed = plan.pack_tail(
+            selection.clone(),
+            self.limit_bytes - self.used_bytes,
+            tokens,
+        )?;
+        let selection = if packed == selection {
+            selection
+        } else if self.try_source(plan, packed.clone(), reserved)?.is_some() {
+            packed
+        } else {
+            ensure!(
+                self.try_source(plan, selection.clone(), reserved)?
+                    .is_some(),
+                "task context exceeds budget"
+            );
+            selection
+        };
         for i in order {
             for item in groups[i].drain(..) {
                 self.evidence.push(item);
@@ -231,7 +265,7 @@ impl TaskContext {
         plan: &TaskPlan,
         selection: Range<usize>,
         reserved: usize,
-    ) -> Result<bool> {
+    ) -> Result<Option<usize>> {
         // Measure in final wire order. BPE cost can change at JSON boundaries.
         if self.intent == "what" {
             self.evidence.rotate_right(reserved);
@@ -250,7 +284,10 @@ impl TaskContext {
         if self.intent == "what" {
             self.evidence.rotate_left(reserved);
         }
-        Ok(self.evidence.len() - reserved <= 256 && self.fits()?)
+        if self.evidence.len() - reserved > 256 {
+            return Ok(None);
+        }
+        self.remaining()
     }
 }
 
@@ -287,7 +324,7 @@ impl MemoraService {
         let intent = intent(request.intent, q)?;
         let engine = self.engine();
         let mut history_semantic = false;
-        let (plan, commits) =
+        let (mut plan, commits) =
             nav.prepare_task(engine.code_index(), q, request.semantic, |commits| {
                 if intent != "why" {
                     return None;
@@ -344,7 +381,7 @@ impl MemoraService {
             omitted: 0,
             evidence: vec![],
         };
-        let selected = output.assemble(&plan, [history, approved, sessions])?;
+        let selected = output.assemble(&mut plan, [history, approved, sessions])?;
         plan.issue(nav, selected)?;
         for item in &output.evidence {
             if item["source"] == "approved_memory"
@@ -360,6 +397,20 @@ impl MemoraService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_body_does_not_switch_the_requested_evidence_source() -> Result<()> {
+        let body = "Why this is a problem: the implementation must preserve state. ".repeat(4);
+        let report = format!("Cache loses state\n{body}");
+        assert_eq!(intent("auto", &report)?, "what");
+        assert_eq!(intent("why", &report)?, "why");
+        assert_eq!(
+            intent("auto", &format!("Why was this introduced?\n{body}"))?,
+            "why"
+        );
+        assert_eq!(intent("auto", "Cache\nshould it persist?")?, "should");
+        Ok(())
+    }
 
     #[test]
     fn history_accepts_semantic_evidence_without_keyword_overlap() {

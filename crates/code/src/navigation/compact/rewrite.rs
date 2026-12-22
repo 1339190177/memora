@@ -19,6 +19,8 @@ const PHRASES: &[(&str, &str)] = &[
     ("任务", "task future"),
     ("优先", "precedence"),
     ("会话", "session"),
+    ("位置参数", "args positional"),
+    ("关键字参数", "kwargs keyword"),
     ("依赖注入", "dependency injection di"),
     ("保存", "save"),
     ("信号量", "semaphore"),
@@ -49,6 +51,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("占位符", "placeholder bind param"),
     ("卸载", "unmount"),
     ("原子", "atomic"),
+    ("去空白", "trim"),
     ("去重", "dedup distinct"),
     ("双向绑定", "model binding"),
     ("反序列化", "deserialize deserialization"),
@@ -74,6 +77,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("垃圾回收", "gc garbage collection"),
     ("基准", "benchmark bench"),
     ("堆", "heap"),
+    ("填充", "pad fill"),
     ("增量", "incremental"),
     ("复选框", "checkbox"),
     ("外键", "foreign key fk"),
@@ -87,6 +91,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("子目录", "child"),
     ("子节点", "child node"),
     ("字符", "character unicode"),
+    ("字符串", "string"),
     ("字节序", "endianness byte order"),
     ("存活", "keep alive"),
     ("定位", "seek"),
@@ -99,6 +104,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("就绪", "ready poll"),
     ("尾空", "trailing space"),
     ("尾递归", "tail recursion"),
+    ("居中", "center"),
     ("属性测试", "property fuzz"),
     ("嵌套", "nested"),
     ("工作线程", "worker threads"),
@@ -141,12 +147,15 @@ const PHRASES: &[(&str, &str)] = &[
     ("文本", "text string"),
     ("斜线", "slash"),
     ("断言", "assert test"),
+    ("无效", "invalid"),
     ("时长", "duration"),
     ("映射", "mapping map"),
+    ("显示", "display"),
     ("更新", "update"),
     ("最大", "max"),
     ("最旧", "oldest"),
     ("最近最少", "lru least recently used"),
+    ("有效性", "validate"),
     ("未闭合", "unclosed"),
     ("末尾", "trailing"),
     ("权限", "permission"),
@@ -161,13 +170,16 @@ const PHRASES: &[(&str, &str)] = &[
     ("栈溢出", "stack overflow"),
     ("校验", "validate"),
     ("根节点", "root"),
+    ("格式化", "format"),
     ("桩", "stub"),
     ("模型", "model entity"),
     ("模式匹配", "pattern match"),
     ("模拟", "mock stub fake"),
     ("模板", "template"),
     ("模糊测试", "fuzz"),
+    ("死循环", "infinite loop"),
     ("死锁", "deadlock"),
+    ("比较器", "comparator"),
     ("求值", "evaluate fetch"),
     ("泄漏", "leak"),
     ("泛型", "generic"),
@@ -177,6 +189,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("测试", "test"),
     ("消息", "message"),
     ("淘汰", "evict eviction evictor"),
+    ("清空", "clear"),
     ("渲染", "render"),
     ("游标", "cursor"),
     ("熔断", "circuit breaker"),
@@ -212,6 +225,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("结果", "result"),
     ("绝对", "absolute"),
     ("缓冲", "buffer"),
+    ("缓冲区", "buffer"),
     ("缓存", "cache"),
     ("编码", "encode"),
     ("编译", "compile"),
@@ -231,6 +245,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("范式", "normal form normalization"),
     ("行数", "count"),
     ("补斜线", "append slash"),
+    ("表头", "header"),
     ("要求", "require"),
     ("覆盖", "override"),
     ("覆盖率", "coverage"),
@@ -243,10 +258,12 @@ const PHRASES: &[(&str, &str)] = &[
     ("计算属性", "computed"),
     ("订阅", "subscribe subscription"),
     ("认证", "auth"),
+    ("记录", "record"),
     ("许可", "permit"),
     ("访问", "visit"),
     ("请求", "request"),
     ("读取", "read"),
+    ("读取器", "reader"),
     ("读成", "read"),
     ("调度", "schedule scheduler"),
     ("调度器", "scheduler"),
@@ -277,6 +294,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("递归", "recursion recursive"),
     ("通知", "notify"),
     ("通道", "channel"),
+    ("通配符", "wildcard"),
     ("遍历", "walk"),
     ("配置", "config"),
     ("释放", "release"),
@@ -302,6 +320,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("隐藏", "hidden"),
     ("隔离级别", "isolation level"),
     ("集成测试", "integration test"),
+    ("非法", "invalid"),
     ("页码", "page number"),
     ("预留", "reserve"),
     ("预算", "budget"),
@@ -310,6 +329,8 @@ const PHRASES: &[(&str, &str)] = &[
     ("默认", "default"),
 ];
 const ALIASES: &[(&str, &str)] = &[
+    ("positional", "args"),
+    ("keyword", "kwargs"),
     ("aborting", "abort"),
     ("appending", "append"),
     ("asynchronous", "async await nonblocking"),
@@ -317,6 +338,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("cached", "cache"),
     ("cancellation", "cancel"),
     ("cancelled", "cancel"),
+    ("cleared", "clear"),
     ("compiled", "compile"),
     ("compiling", "compile"),
     ("counting", "count"),
@@ -343,13 +365,46 @@ const ALIASES: &[(&str, &str)] = &[
     ("slugs", "slug"),
     ("teardown", "unmount"),
     ("threads", "thread"),
+    ("trimmed", "trim"),
     ("unmounted", "unmount"),
+    ("validity", "validate"),
     ("watcher", "watch"),
     ("woken", "wake notify"),
     ("wrapped", "future"),
 ];
 
+pub(super) fn expanded(q: &str) -> String {
+    let extra = expand(q, false);
+    if extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
+        q.to_owned()
+    } else {
+        format!("{q} {extra}")
+    }
+}
+
+// API verbs and common abstractions often differ from the words in a
+// question. Restrict these wider matches to descriptive requests.
+const ACTIONS: &[(&str, &str)] = &[
+    ("configuration", "config"),
+    ("constructing", "build new"),
+    ("deferred", "defer"),
+    ("encryption", "encrypt"),
+    ("initialized", "init default"),
+    ("instantiated", "new"),
+    ("numeric", "number"),
+    ("page", "paginator pagination"),
+    ("persisting", "save store"),
+    ("serialization", "serialize"),
+    ("spawned", "spawn"),
+    ("transactional", "transaction atomic"),
+    ("validation", "validate"),
+];
+
 pub(super) fn rewrite(q: &str) -> String {
+    expand(q, super::intent::descriptive(q))
+}
+
+pub(super) fn expand(q: &str, descriptive: bool) -> String {
     let mut extra = Vec::new();
     let mut rest = q;
     while let Some(c) = rest.chars().next() {
@@ -361,6 +416,7 @@ pub(super) fn rewrite(q: &str) -> String {
             rest = tail;
             ALIASES
                 .iter()
+                .chain(if descriptive { ACTIONS } else { &[] })
                 .find(|(key, _)| key.eq_ignore_ascii_case(word))
                 .map(|(_, v)| *v)
         } else if !c.is_ascii()
@@ -391,6 +447,13 @@ pub(super) fn rewrite(q: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::rewrite;
+
+    #[test]
+    fn widen_descriptions_without_rewriting_identifiers() {
+        assert!(rewrite("How is the connection initialized by default?").contains("init"));
+        assert!(!rewrite("How is StreamReader initialized by default?").contains("init"));
+        assert!(!rewrite("How does prefetching a webpage work?").contains("paginator"));
+    }
 
     #[test]
     fn chinese_compounds_longest_first() {

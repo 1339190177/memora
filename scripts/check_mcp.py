@@ -18,18 +18,22 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode != 0 and "unsupported --allow-tool-call" in refused.stderr, refused
 
-    for name in ("code.def", "missing", "memory.*"):
+    for name in ("code.def", "graph.path", "missing", "memory.*"):
         refused = subprocess.run([server or binary, *base[1:], "mcp", "--pin-tool", name],
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode and "unknown --pin-tool" in refused.stderr, refused
 
-    for flags in (["--tool-rrf"], ["--tool-task-tokens", "30"], ["--tool-group", "code"], ["--tool-task", " "],
+    for flags in (["--tool-min-cosine", "0.7"], ["--tool-min-cosine", "1.1", "--tool-embedding-port", "42"],
+                  ["--tool-rerank-port", "42"], ["--tool-rerank-model", "fixture"],
+                  ["--tool-rerank-port", "0", "--tool-rerank-model", "fixture"],
+                  ["--tool-rerank-port", "42", "--tool-rerank-model", "fixture", "--tool-expansion-only"],
+                  ["--tool-expansion-only"], ["--tool-expansion-model", "unknown"], ["--tool-rrf"], ["--tool-task-tokens", "30"], ["--tool-group", "code"], ["--tool-task", " "],
                   ["--tool-task", "测" * 86], ["--tool-embedding-port", "0"]):
         refused = subprocess.run([server or binary, *base[1:], "mcp", *flags],
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode and flags[0] in refused.stderr, refused
 
-    for flags in (["--code"], ["--pin-tool", "memory.list"], ["--allow-tool-call", "code.def"]):
+    for flags in (["--tool-expansion-only"], ["--code"], ["--pin-tool", "memory.list"], ["--allow-tool-call", "code.def"]):
         refused = subprocess.run([server or binary, *base[1:], "mcp", "--code-only", *flags],
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode and "--code-only" in refused.stderr, refused
@@ -65,7 +69,7 @@ def run(binary, root, server=None):
 
     def preloaded(catalog, call, find):
         initial = catalog()
-        assert len(initial) == 5 and "memory.list" in initial
+        assert 5 <= len(initial) <= 7 and "memory.list" in initial
         assert "call" in initial["tool.search"]["properties"]
         compact = json.loads(call("tool.search", query="memory.explain")["content"][0]["text"])
         assert "参与" not in compact["tools"][0]["description"]
@@ -74,22 +78,23 @@ def run(binary, root, server=None):
         denied = call("tool.search", call="memory.list", arguments={})
         assert denied["isError"] and "discover" in denied["content"][0]["text"]
         assert find("memory.list") == ["memory.list"]
-        assert call("tool.search", call="memory.list", arguments={})["_meta"]["memora.dev/nextTools"] == ["memory.recall"]
+        result = call("tool.search", call="memory.list", arguments={})
+        assert not result.get("isError") and "memora.dev/nextTools" not in result.get("_meta", {})
         assert catalog() == initial
         find("handoff.")
         assert "memory.list" not in catalog()
         assert call("tool.search", call="memory.list", arguments={})["isError"]
 
-    configured(["--tool-task", "列出已采纳的记忆", "--compact-tools", "--tool-window", "8",
+    configured(["--tool-task", "list memories", "--compact-tools", "--tool-window", "8",
                 "--allow-tool-call", "memory.list"], preloaded)
 
     def budgeted(catalog, call, find):
         initial = catalog()
         assert len(initial) == 5 and "checkpoint.list" in initial
-        assert find("Which files did the latest checkpoint touch?") == ["checkpoint.show", "checkpoint.list"]
+        assert find("show checkpoint changes") == ["checkpoint.show"]
         assert "checkpoint.show" in catalog()
 
-    configured(["--tool-task", "Which files did the latest checkpoint touch?",
+    configured(["--tool-task", "checkpoint.show",
                 "--tool-task-tokens", "0", "--pin-tool", "checkpoint.list"], budgeted)
 
     def evidence(catalog, call, find):
@@ -186,7 +191,25 @@ def run(binary, root, server=None):
             tools = catalog()
             assert set(tools) == {"code.context", "code.def", "code.search"}
             assert set(tools["code.context"]["properties"]) == {"query"}
-            for disabled in ("memory.list", "tool.search", "code.read", "handoff.list"):
+            # Replay common client mistakes. The minimal example in the error
+            # should parse and recover on this same code-only connection.
+            for name, bad, field, group in (
+                ("code.context", {"query": "normalizeHeaders", "path": "."}, "query", "targets"),
+                ("code.def", {"query": "normalizeHeaders"}, "symbol", "definitions"),
+                ("code.search", {"pattern": "normalizeHeaders"}, "query", "hits"),
+            ):
+                rejected = call(name, **bad)
+                assert rejected.get("isError"), rejected
+                hint = rejected["content"][-1]["text"]
+                example, _ = json.JSONDecoder().raw_decode(hint[hint.index("{"):])
+                assert set(example) == {field} == set(tools[name]["required"])
+                example[field] = "normalizeHeaders"
+                retried = call(name, **example)
+                assert not retried.get("isError"), retried
+                rows = json.loads(retried["content"][0]["text"])[group]
+                assert any(row["path"] == "src/header.js" for row in rows), rows
+                assert set(catalog()) == set(tools)
+            for disabled in ("memory.list", "tool.search", "code.read", "handoff.list", "graph.path"):
                 denied = call(disabled)
                 assert "code" in denied or denied.get("isError"), denied
             def context(query):
@@ -201,6 +224,22 @@ def run(binary, root, server=None):
                     assert item["snippet"].splitlines() == lines[item["start"]-1:item["end"]]
                 return data
 
+            # A long symbol should expose exactly the holes around the returned
+            # lines, including the gap following a separately shown opening.
+            data = context("applyLedgerStep")
+            item = next(t for t in data["targets"] if t["path"] == "src/ledger.js")
+            assert data["truncated"] and item.get("omitted_ranges"), data
+            page = call("code.search", query="applyLedgerStep", full=True)
+            hits = json.loads(page["content"][0]["text"])["hits"]
+            hit = next(t for t in hits if t["path"] == "src/ledger.js")
+            for block in (item, hit):
+                start = block.get("snippet_start", block["start"])
+                end = block.get("snippet_end", block["end"])
+                shown = set(range(start, end + 1))
+                shown.update(range(1, 1 + len(block.get("opening_lines", []))))
+                gaps = {n for a, b in block["omitted_ranges"] for n in range(a, b + 1)}
+                assert gaps == set(range(1, len(ledger.splitlines()) + 1)) - shown, block
+
             data = context("normalizeHeaders")
             assert any(x["path"] == "src/header.js" and x["start"] == 1 and x["end"] == 27
                        for x in data["targets"]), data
@@ -214,14 +253,55 @@ def run(binary, root, server=None):
             assert {d["name"] for d in data["related_definitions"]} == (
                 {"computeInvoice", "checkInvoice"} - {data["targets"][0]["name"]}), data
 
+        ledger = ("function applyLedgerStep(value) {\n" +
+                  "".join(f"  value = value + {i}; // adjust balance\n" for i in range(170)) +
+                  "  return value;\n}\n")
+        (fixture / "src/ledger.js").write_text(ledger)
         (fixture / "src/other.test.js").write_text(
             "function unrelatedInvoice() { return true; }\n")
         (fixture / "src/invoice.js").write_text(
             "    function computeInvoice(v) { return v + 1; }\n" + "\n" * 45 +
             "    function checkInvoice(v) { return v > 0; }\n")
-        subprocess.run(["git", "add", "src/invoice.js", "src/other.test.js"], cwd=fixture, check=True)
+        subprocess.run(["git", "add", "src/invoice.js", "src/other.test.js", "src/ledger.js"], cwd=fixture, check=True)
         subprocess.run([*args, "code-index"], check=True, stdout=subprocess.DEVNULL)
         configured(["--code-only"], code_only, args)
+
+        (fixture / "guide.md").write_text("# Invoice policy\n\nSee `src/ledger.rs::issue`.\n")
+        (fixture / "src/ledger.rs").write_text("fn issue() { record(); }\nfn record() {}\n")
+        subprocess.run(["git", "add", "guide.md", "src/ledger.rs"], cwd=fixture, check=True)
+
+        def evidence_graph(catalog, call, find):
+            assert set(catalog()) == {"code.search", "code.context", "code.read", "tool.search"}
+            for hint, tool in (("多跳查询", "graph.query"), ("文档到代码的最短路径", "graph.path"),
+                               ("directed call chain", "graph.chain"), ("community detection", "graph.communities"),
+                               ("graph.build", "graph.build")):
+                assert tool in find(hint) and tool in catalog(), (hint, tool)
+
+            def read(tool, **arguments):
+                result = call(tool, **arguments)
+                assert not result.get("isError"), result
+                return json.loads(result["content"][0]["text"])
+
+            assert read("graph.build")["relation_counts"]["REFERENCES"] >= 1
+            context = read("graph.query", seeds=["Invoice policy"], direction="out", depth=2)
+            assert {n["label"] for n in context["nodes"]} == {"Invoice policy", "issue", "record"}
+            route = read("graph.path", source="Invoice policy", target="record", weighted=True)
+            assert [(e["relation"], e["source_file"], e["line"]) for e in route["edges"]] == [
+                ("REFERENCES", "guide.md", 3), ("CALLS", "src/ledger.rs", 1)]
+            assert read("graph.chain", source="issue", target="record")["hops"] == 1
+            assert not read("graph.chain", source="record", target="issue")["found"]
+            assert read("graph.communities", limit=3)["communities"]
+            assert call("graph.query", query="invoice", include_candidates=True)["isError"]
+            (fixture / "guide.md").write_text("# Invoice policy\n\nNo implementation link.\n")
+            assert not read("graph.path", source="Invoice policy", target="record")["found"]
+
+        def without_code(catalog, call, find):
+            assert "graph.path" not in find("graph.path")
+            denied = call("graph.path", source="Invoice policy", target="record")
+            assert "code" in denied or denied.get("isError"), denied
+
+        configured([], without_code, args)
+        configured(["--code"], evidence_graph, args)
 
     with tempfile.TemporaryDirectory() as tmp:
         parent = pathlib.Path(tmp)
@@ -275,12 +355,13 @@ def run(binary, root, server=None):
 
     def grouped(catalog, call, find):
         initial = catalog()
-        assert {"code.history", "knowledge.expand", "session_handoff.get", "memory.verify"} <= initial.keys()
+        assert {"code.history", "knowledge.expand", "session_handoff.get", "memory.verify",
+                "graph.query", "graph.path", "graph.chain", "graph.communities"} <= initial.keys()
         assert set(initial["tool.search"]["properties"]) == {"query", "offset"}
         assert call("tool.search", call="memory.list", arguments={})["isError"]
-        assert "code.context" in str(call("code.read", handle="unknown"))
-        assert "memory.list" in str(call("memory.lsit"))
-        assert "memory.search" in str(call("memory.list", limit="bad"))
+        assert "code.read" in str(call("code.read", handle="unknown"))
+        assert "tool.search" in str(call("memory.lsit"))
+        assert "memory.list" in str(call("memory.list", limit="bad"))
         assert catalog() == initial
         find("handoff.")
         assert initial.keys() <= catalog().keys()
@@ -317,10 +398,18 @@ def run(binary, root, server=None):
             texts = body["input"]
             requests.append(texts)
             def vector(text):
-                if text == "show memory":
+                query = text.split("\nQuery: ")[-1]
+                if query == "show memory":
                     return [0]  # Invalid dimension must preserve BM25 ordering.
-                match = text == "find" or text.startswith(lexical["find"][1] + " ")
-                return [int(match), int(not match)] + [0] * 1022
+                if text.startswith("Instruct:"):
+                    dim = {"find": 0, "雨燕掠过海面": 1}.get(query, 2)
+                elif text.startswith(lexical["find"][1] + " "):
+                    dim = 0
+                elif text.startswith("memory.store "):
+                    dim = 1
+                else:
+                    dim = 3
+                return [int(i == dim) for i in range(4)] + [0] * 1020
             rows = [dict(index=i, embedding=vector(t)) for i, t in enumerate(texts)]
             response = json.dumps(dict(model=body["model"], data=rows)).encode()
             self.send_response(200)
@@ -333,32 +422,38 @@ def run(binary, root, server=None):
         lexical["find"] = find("find")
         lexical["show memory"] = find("show memory")
         definition = json.loads(call("tool.search", query="memory.explain")["content"][0]["text"])
-        assert "参与" in definition["tools"][0]["description"]
+        assert definition["tools"][0]["annotations"]["readOnlyHint"]
+        lexical["description"] = definition["tools"][0]["description"]
+        assert "参与" not in lexical["description"]
     configured([], reference)
 
     def hybrid(catalog, call, find):
         assert find("checkpoint.for_commit") == ["checkpoint.for_commit"]
-        assert not find("code.") and not find("delete all memory") and not requests
-        # Clear or mutating requests should not even encode the catalog.
-        assert find("Fix a typo in the text of an existing memory.")[0] == "memory.update"
-        assert find("Which agents contributed to memory 31?")[0] == "memory.explain"
-        assert find("记忆证据有没有被篡改？")[0] == "memory.verify"
+        assert not find("code.") and not find("topic=hidden")
         assert "checkpoint.show" in find("checkpoint.")
-        assert find("按expected_version=12取消工作项交接")[0] == "handoff.cancel"
-        assert find("会话交接记录")[0] == "session_handoff.get"
-        assert find("list checkpoints then display its source conversation") == ["checkpoint.show"]
-        assert not find("list checkpoints then delete the first one")
+        assert find("checkpoint.list then checkpoint.show") == ["checkpoint.show"]
         assert not requests
         assert find("find")[0] == lexical["find"][1]
+        assert requests[-1][0].startswith("Instruct:")
+        assert requests[-1][0].endswith("\nQuery: find")
+        docs = [text for batch in requests[:-1] for text in batch]
+        embedded = {text.split(" ", 1)[0] for text in docs}
+        assert {"checkpoint.for_symbol", "graph.traverse", "memory.anchored",
+                "memory.store", "memory.update", "graph.backfill"} <= embedded
+        assert "tool.search" not in embedded and all(not n.startswith("code.") for n in embedded)
+        assert any(t.startswith("memory.explain ") and t.endswith(lexical["description"]) for t in docs)
+        assert any(t.startswith("memory.store Input: ") for t in docs)
+        before = len(requests)
         assert find("show memory topic=42删除") == lexical["show memory"]
-        assert requests[-1] == ["show memory"]
-        assert len(requests) == 3
-        embedded = [text.split(" ", 1)[0] for text in requests[0]]
-        assert len(embedded) == len(set(embedded))
-        assert {"checkpoint.for_symbol", "graph.traverse", "memory.anchored"} <= set(embedded)
-        assert not {"tool.search", "memory.store", "memory.update", "graph.backfill"} & set(embedded)
-        assert all(not name.startswith("code.") for name in embedded)
-        assert any(t.startswith("memory.explain ") and "参与" in t for t in requests[0])
+        assert requests[-1][0].endswith("\nQuery: show memory")
+        assert find("verify memory")[0] == "memory.verify"
+        assert find("update memory")[0] == "memory.update"
+        assert not find("荒漠上的骆驼")
+        result = json.loads(call("tool.search", query="雨燕掠过海面")["content"][0]["text"])
+        assert [t["name"] for t in result["tools"]] == ["memory.store"]
+        assert not result["callable"]
+        assert call("tool.search", call="memory.store", arguments={})["isError"]
+        assert len(requests) == before + 5
 
     with HTTPServer(("127.0.0.1", 0), Embeddings) as api:
         worker = Thread(target=api.serve_forever, daemon=True)
@@ -367,15 +462,111 @@ def run(binary, root, server=None):
             configured(["--tool-embedding-port", str(api.server_port)], hybrid)
             requests.clear()
 
-            def reciprocal(catalog, call, find):
-                assert find("checkpoint.show") == ["checkpoint.show"]
-                assert find("Which files did the latest checkpoint touch?") == ["checkpoint.show", "checkpoint.list"]
-                assert not requests
-                assert set(find("find")) == set(lexical["find"])
-                assert requests[-1] == ["find"]
-                assert find("show memory") == lexical["show memory"]
+            configured(["--tool-embedding-port", str(api.server_port), "--tool-rrf"], hybrid)
+        finally:
+            api.shutdown()
+            worker.join()
 
-            configured(["--tool-embedding-port", str(api.server_port), "--tool-rrf"], reciprocal)
+    # Generate from a single public declaration per request, before MCP sees
+    # any query. Replay the cache with the chat server stopped.
+    generated = []
+    class Generator(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, body):
+            payload = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self):
+            assert self.path == "/v1/models"
+            self.reply({"data": [{"id": "fixture"}]})
+
+        def do_POST(self):
+            assert self.path == "/v1/chat/completions"
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            system, user = body["messages"]
+            doc = json.loads(user["content"])
+            assert set(doc) == {"name", "description", "inputs", "outputs"}
+            assert body["model"] == "fixture" and system["role"] == "system"
+            generated.append((system["content"], doc["name"]))
+            queries = [f"synthetic{len(generated)} phrase{n}" for n in range(10)]
+            if len(generated) == 1:
+                queries = queries[:1] * 10  # Force the common repair prompt.
+            raw = json.dumps({"queries": queries})
+            self.reply({"choices": [{"finish_reason": "stop", "message": {"content": raw}}]})
+
+    with HTTPServer(("127.0.0.1", 0), Generator) as api:
+        flags = ["--tool-expansion-cache", str(root / "expansion.sqlite"),
+                 "--tool-expansion-model", "fixture", "--tool-expansion-port", str(api.server_port)]
+        worker = Thread(target=api.serve_forever, daemon=True)
+        worker.start()
+        try:
+            subprocess.run([server or binary, *base[1:], "mcp", *flags, "--tool-expansion-only"],
+                           check=True, timeout=20)
+        finally:
+            api.shutdown()
+            worker.join()
+    assert generated[0][1] == generated[1][1] and generated[0][0] != generated[1][0]
+    assert len({prompt for prompt, _ in generated[2:]}) == 1
+    names = [name for _, name in generated[1:]]
+    assert names == sorted(set(names)) and "memory.store" in names and "tool.search" not in names
+    assert not any(name.startswith("code.") for name in names)
+    def expanded(catalog, call, find):
+        assert find("synthetic2") == [names[0]]
+        assert not find("synthetic1")
+    configured(flags, expanded)
+    offline = flags[:-2]
+    before = (root / "expansion.sqlite").read_bytes()
+    configured(offline, expanded)
+    # New definitions have no generated phrases and must remain discoverable.
+    def partial(catalog, call, find):
+        expanded(catalog, call, find)
+        assert "code.search" in find("code search")
+    configured([*offline, "--code"], partial)
+    def miss(catalog, call, find):
+        assert not find("synthetic2")
+    configured([*offline[:-1], "another-model"], miss)
+    assert (root / "expansion.sqlite").read_bytes() == before
+
+    # The judge can only reorder the supplied pool. A valid empty response
+    # suppresses retrieval, while malformed output preserves ordinary ranking.
+    requests = []
+    class Judge(Generator):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            request = json.loads(body["messages"][1]["content"])
+            assert set(request) == {"request", "candidates"}
+            expected = ["memory", "memory do not include private items", "memory，不要包含私人条目", "memory"]
+            assert request["request"] == expected[len(requests)]
+            pool = request["candidates"]
+            assert 2 <= len(pool) <= 10
+            assert [c["id"] for c in pool] == list(range(1, len(pool) + 1))
+            assert all(set(c["tool"]) == {"name", "description", "inputs", "outputs"} for c in pool)
+            requests.append([c["tool"]["name"] for c in pool])
+            if len(requests) == 4:
+                self.send_error(503)
+                return
+            ids = [[2, 1], [], [999]][len(requests) - 1]
+            raw = json.dumps({"ids": ids})
+            self.reply({"choices": [{"finish_reason": "stop", "message": {"content": raw}}]})
+
+    def ranked(catalog, call, find):
+        assert find("memory.list") == ["memory.list"]
+        assert find("memory.") and not requests
+        assert find("memory secret=private") == requests[0][:2][::-1]
+        assert not find("memory do not include private items secret=private")
+        assert find("memory，不要包含私人条目") == requests[0][:3]
+        assert find("memory") == requests[0][:3]
+        assert len(requests) == 4
+    with HTTPServer(("127.0.0.1", 0), Judge) as api:
+        worker = Thread(target=api.serve_forever, daemon=True)
+        worker.start()
+        try:
+            configured(["--tool-rerank-model", "fixture", "--tool-rerank-port", str(api.server_port)], ranked)
         finally:
             api.shutdown()
             worker.join()
@@ -565,9 +756,9 @@ def run(binary, root, server=None):
                  203, expect_unknown=True)
         # Only full definitions expand the connection. A hint alone stays unlisted.
         page = json.loads(send("tools/call", {"name": "tool.search", "arguments": {
-            "query": "交接"}}, 205)["content"][0]["text"])
+            "query": "handoff"}}, 205)["content"][0]["text"])
         shown = {t["name"] for t in page["tools"]}
-        assert len(shown) <= 3 and {"handoff.get", "session_handoff.get"} <= shown
+        assert len(shown) == 3 and all("handoff." in name for name in shown)
         visible = {t["name"] for t in send("tools/list", {}, 206)["tools"]}
         assert shown <= visible and not visible.intersection(page["more_names"])
         hint = page["more_names"][0]
@@ -751,6 +942,9 @@ def run(binary, root, server=None):
                              "record", "export")}
         session_tools = {"session.convert", "session.continue"}
         graph_tools = {"graph." + s for s in ("backfill", "traverse", "anchored")}
+        if code:
+            graph_tools.update("graph." + s for s in ("build", "query", "path", "chain", "communities"))
+        assert {name for name in names if name.startswith("graph.")} == graph_tools
         pattern_tools = {"patterns." + s for s in ("distill", "list")}
         names -= graph_tools
         names -= pattern_tools

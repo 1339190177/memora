@@ -614,7 +614,7 @@ impl Resolver {
         let mut rust_module_bindings = Bindings::new();
         let mut stmt = db.prepare(
             "SELECT i.rowid,i.file,f.path,i.local,i.module,i.original,i.target
-            FROM code_import i JOIN code_file f ON f.id=i.file WHERE f.project=?",
+            FROM code_import i JOIN code_file f ON f.id=i.file WHERE f.project=? ORDER BY i.file,i.rowid",
         )?;
         let mut rows = stmt.query([project])?;
         let mut updates = vec![];

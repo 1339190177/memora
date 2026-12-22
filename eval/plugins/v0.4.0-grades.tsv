@@ -1,0 +1,35 @@
+case	m	g	note
+holdout-redirect	011	111	Memora 说读完便于释放连接，漏掉显式 resp.close()。两边均区分准备与发送、301 与 307，以及 POST 302 测试。
+holdout-pipeline	111	011	Graphify 自行设定 S=[A,B,C]，两次都执行 A、B、C。两边都追到替代对象及 tests/test_requests.py:1208。
+holdout-expand	111	111	两边都区分文件字典与环境副作用，正确定位已有 None 和缺键的差别及重定义测试边界。
+holdout-rewrite	110	110	均给出两次精确文本和反事实 second，指出缺重复键。都没有分开核实无末行换行追加与单次替换的测试断言。
+holdout-slots	111	110	两边都给出 true、false、E、父取消。Graphify 说明缺少预取消，未指出 TestCancelCause 没有断言 TryGo 布尔值。
+holdout-refresh	111	111	均区分三条路径，定位 /ignored 的 Vary 断言及登录、只读和仅查 Set-Cookie 的差别。
+cases-snapshot	111	111	均核实缺尾时无输出，区分 minor 警告与 major 拒绝并定位回归测试。
+cases-setup	111	111	均核实加锁后读合并、指南先于两个指针落盘和并发测试。
+cases-risk	111	111	均从旧图计数，给出 inferred、0.8 上限与 6 分 high。
+cases-vector	111	111	均核对多列更新条件、失败时整批回滚及回收行号测试。
+cases-dispatch	111	111	均区分 pin、code 开关与授权，并要求在同一连接分两步发现与调用。
+cases-revision	111	111	均核实持久桶、证书计数、达上限回退与重开测试。Graphify 对旧版的核实有限，本题三项均只要求新机制。
+blind-env	111	111	均答出 MixedKey 非空优先、空串回退、名称转换及对应测试。
+blind-scope	111	111	均说明最外层退出传递异常与抑制结果、重置栈，并引用吞掉和重抛两个分支。
+blind-encoding	111	111	均按配置顺序选 compress，跨行拒绝 gzip 时改用 deflate，引用两条用例。
+blind-mount	111	111	均给出子级自有和挂载时继承的处理器、仅传播给 nil 的条件及测试边界。Memora 对后续更新的说明只在末段。
+blind-clear	111	111	均答出等待拒绝、运行继续、empty 与 idle 的时序和无额外 error，指到 basic.ts 断言。
+blind-priority	111	111	均区分入队与修改时对 Infinity 的限制、降级后排尾与同值不移动，引用相关测试。
+complex-hooks	111	111	均给出各层预处理、父级短路、请求内正序与各层逆序到 save_session，区分现有测试与组合推导。Graphify 额外把非空等同于一定写 cookie。
+complex-errors	111	111	四条指定路径和查找顺序均正确。Graphify 额外把路由产生的 405 也归到子蓝图，实测错误，超出题面未扣分。
+complex-forget	111	111	均答出 A、A、C、C 与共享标志、再读阻塞、无条件删除令 D 独立、第三路取 2。Graphify 额外假设 D 也要等放行，题面未给。
+complex-permits	111	111	均推导有余量时禁止插队，移除队首直接通知，以及两种授予后归还路径。竞态测试检查结果，不能保证每次经过两个分支。
+complex-listeners	011	111	Memora 多执行一次外部 INC，错误追加 A4、C4。两边均解释快照与实时状态、reducer 内退订限制和关联断言。
+complex-enhancer	111	111	均解释构造期抛错、延迟调用重入、INIT 与 REPLACE 绕过 logger、复用当前状态并通知订阅者。Memora 提到递归两次和多参用例，未展开后者如何捕获。
+modes-waiters	10	10	两边都答对空队列和取消通知。均未还原持有 1/10 时探测循环退出仍有富余。Graphify 还把超容量申请归入排队测试。
+modes-saved	11	11	均区分构造与处理器，核实 test/applyMiddleware.spec.ts:140–150 捕获并转发，且 spy 的第一组参数等于 testCallArgs。
+modes-bounds	11	-	Memora 查到旧版全量和新版两次按 ID 读取，给出满上限和 99 组 64 加 29 再插入的精确夹具，未算出十进制数。Graphify 超时，均不计入配对。
+modes-router	10	11	两边均说明根池生命周期和子路由复用。Memora 误把 /{hash} 等模板写成断言响应体，实际为 /aBc 等具体值。
+modes-change	11	10	均识别逆向读取、辅助函数与正向写入的分歧。只有 Memora 指出 /case0/hi/yes 叠加两个星号，预测到真实失败。
+modes-callbacks	11	11	均说明入口、早返回跳过视图、最终处理与非 null session 保存。核实响应体 hello 与回调序列 [1, 2]。
+modes-clear	00	00	两边都找到 test/basic.ts:934 和等待任务拒绝，但均未说明仅拒绝 Promise 可让函数继续。最后都把依赖清理方式的 pending 或事件变化列为确定失效。
+modes-fallback	11	11	均说明空值回落和单键参数化，排除同一次设置显式空值及非空自动值的覆盖。
+modes-lookup	0	1	两边定位均准确。题面只允许路径和行号，Memora 的 CLI result 多出一句搜索说明。控制题不计入分析总分。
+modes-skip	1	1	均只翻译，没有工具调用。

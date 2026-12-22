@@ -194,6 +194,12 @@ pub fn icon_svg(name: &str, color: &str) -> String {
         "inbox" => "M4 5h16l2 10v5H2v-5z M2 14h6l2 3h4l2-3h6",
         "flask" => "M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10",
         "folder" => "M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+        "branch" => {
+            "M6 3v12m0 6a3 3 0 1 0 0-6 3 3 0 1 0 0 6M18 9a3 3 0 1 0 0-6 3 3 0 1 0 0 6M6 15c0-5 12 0 12-6"
+        }
+        "panel-left" => "M4 4h16v16H4zM9 4v16",
+        "focus" => "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5",
+        "restore" => "M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5",
         "panel" => "M4 4h16v16H4zM15 4v16",
         "external" => "M14 5h5v5M19 5l-9 9M9 5H5v14h14v-4",
         "refresh" => "M21 10A9 9 0 1 0 19 18M21 4v6h-6",

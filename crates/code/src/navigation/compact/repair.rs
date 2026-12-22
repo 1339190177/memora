@@ -14,11 +14,19 @@ fn key(s: &str) -> String {
     s.replace('_', "").to_ascii_lowercase()
 }
 
+pub(super) fn report(q: &str) -> bool {
+    q.contains('\n') && q.len() >= 160
+}
+
+pub(super) fn requested(q: &str) -> bool {
+    Issue::new(q).is_some()
+}
+
 impl Issue {
     fn new(q: &str) -> Option<Self> {
         let heading = q.lines().next()?.trim();
         let lower = heading.to_ascii_lowercase();
-        if !(q.contains('\n') && q.len() >= 160)
+        if !report(q)
             && !lower
                 .split(|c: char| !c.is_alphanumeric() && c != '_')
                 .any(|s| {
@@ -152,6 +160,7 @@ impl Plan {
         let Some(issue) = Issue::new(q) else {
             return Ok(());
         };
+        self.diagnostic_types(report);
         let mut stmt = index.db.prepare_cached(
             "SELECT s.name, s.qualified, s.first_line, s.last_line,s.id FROM code_file f
              JOIN code_symbol s ON s.file=f.id
@@ -331,6 +340,15 @@ impl Plan {
                 self.offer(&target, start, end.min(start + 14), target.score);
             }
         }
+        if self::report(report) {
+            let wrappers: Vec<_> = ranked
+                .iter()
+                .take(16)
+                .map(|(_, _, s)| s)
+                .filter(|s| s.end - s.start < 70)
+                .collect();
+            self.edit_sites(index, report, allowed, &wrappers)?;
+        }
         for (i, (weight, _, mut seed)) in ranked.into_iter().take(6).enumerate() {
             let score = 155. + weight.min(32) as f32 * 2. - i as f32 * 7.;
             seed.score = score;
@@ -357,6 +375,82 @@ impl Plan {
             }
         }
         Ok(())
+    }
+
+    // A diagnostic may quote the exact generic type of a field without
+    // naming its declaration. Follow it back to annotations and their imports
+    // in the verified candidate files, including module-level type aliases.
+    fn diagnostic_types(&mut self, report: &str) {
+        let expressions = report
+            .match_indices(['[', '<'])
+            .filter_map(|(at, open)| {
+                let name = report[..at]
+                    .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()?;
+                if name.len() < 4 || !name.starts_with(char::is_uppercase) {
+                    return None;
+                }
+                let close = if open == "[" { ']' } else { '>' };
+                let (args, _) = report[at + 1..].split_once(close)?;
+                if args.is_empty() || args.len() > 120 || args.contains(['\n', '[', '<']) {
+                    return None;
+                }
+                Some((name, &report[at - name.len()..=at + 1 + args.len()]))
+            })
+            .take(4)
+            .collect::<Vec<_>>();
+        if expressions.is_empty() {
+            return;
+        }
+        let mut sites = Vec::new();
+        let mut bytes = 512 * 1024usize;
+        for (file, f) in self.files.iter().enumerate().take(16) {
+            if super::super::category(&f.path) != "code" {
+                continue;
+            }
+            let mut imports = HashMap::new();
+            for (i, line) in f.lines.iter().enumerate() {
+                bytes = bytes.saturating_sub(line.len() + 1);
+                if bytes == 0 || sites.len() >= 8 {
+                    break;
+                }
+                let code = line.trim_start();
+                if code.len() > 512 || code.starts_with(['#', '/']) {
+                    continue;
+                }
+                for &(name, expr) in &expressions {
+                    if (code.starts_with("import ") || code.starts_with("from "))
+                        && code
+                            .split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .any(|w| w == name)
+                    {
+                        imports.insert(name, i + 1);
+                    }
+                    if let Some((prefix, _)) = code.split_once(expr)
+                        && prefix.trim_end().ends_with([':', '=', '>'])
+                    {
+                        sites.push((file, i + 1, name, imports.get(name).copied()));
+                        break;
+                    }
+                }
+            }
+        }
+        for (file, line, name, import) in sites {
+            let seed = Seed {
+                file,
+                start: line,
+                end: line,
+                symbol: name.into(),
+                origin: Origin::Companion,
+                role: Role::Definition,
+                score: 182.,
+                confidence: 1.,
+            };
+            self.offer(&seed, line.saturating_sub(1).max(1), line + 1, seed.score);
+            if let Some(n) = import {
+                self.offer(&seed, n, n, seed.score - 10.);
+            }
+        }
     }
 
     fn named_dependency(
@@ -501,6 +595,8 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
     let mut excluded = vec![false; lines.len()];
     let mut statements = Vec::new();
     let mut definitions = Vec::new();
+    let mut reads = vec![Vec::new(); lines.len()];
+    let mut targets = HashSet::new();
     while let Some(node) = work.pop() {
         let a = node.start_position().row;
         let b = node.end_position().row;
@@ -515,9 +611,19 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
             | "method_declaration"
                 if a > 0 =>
             {
+                excluded[a..=b].fill(true);
                 continue;
             }
-            "comment" | "string" | "string_literal" | "line_comment" | "block_comment" => continue,
+            "comment" | "string_literal" | "line_comment" | "block_comment" => continue,
+            "string" => {
+                // Python f-strings can read locals inside expressions.
+                let mut cursor = node.walk();
+                work.extend(
+                    node.named_children(&mut cursor)
+                        .filter(|n| n.kind() == "interpolation"),
+                );
+                continue;
+            }
             // A registered callback can itself be the indexed symbol.
             // Other callbacks may start on the same registration line.
             "function_expression"
@@ -586,10 +692,35 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
                     .child_by_field_name("left")
                     .or_else(|| node.child_by_field_name("pattern"))
                     .or_else(|| node.child_by_field_name("name"))
-                    && left.kind() == "identifier"
-                    && let Ok(id) = left.utf8_text(source.as_bytes())
                 {
-                    definitions.push((id, a, b));
+                    let mut bind = |target: tree_sitter::Node<'_>| {
+                        if target.kind() == "identifier"
+                            && let Ok(id) = target.utf8_text(source.as_bytes())
+                            && id != "_"
+                        {
+                            targets.insert(target.start_byte());
+                            let block = std::iter::successors(node.parent(), |n| n.parent())
+                                .find(|n| {
+                                    matches!(
+                                        n.kind(),
+                                        "block" | "statement_block" | "compound_statement"
+                                    )
+                                })
+                                .unwrap_or(tree.root_node());
+                            definitions.push((id, a, b, block.byte_range()));
+                        }
+                    };
+                    if matches!(
+                        left.kind(),
+                        "pattern_list" | "tuple_pattern" | "list_pattern" | "array_pattern"
+                    ) {
+                        let mut cursor = left.walk();
+                        for target in left.named_children(&mut cursor).take(16) {
+                            bind(target);
+                        }
+                    } else {
+                        bind(left);
+                    }
                 }
                 if b - a < 10 {
                     let bonus = match node.kind() {
@@ -601,6 +732,25 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
                     statements.push((a, b, bonus, node));
                 }
             }
+            // Rust shorthand initializers contain ordinary identifiers.
+            // JS and TS use a dedicated node for the same local read.
+            "identifier" | "shorthand_property_identifier"
+                if !targets.contains(&node.start_byte()) =>
+            {
+                // A field or keyword label is not a read of a local binding.
+                let label = node.parent().is_some_and(|parent| {
+                    parent.child_by_field_name("attribute") == Some(node)
+                        || parent.child_by_field_name("property") == Some(node)
+                        || (parent.kind() == "keyword_argument"
+                            && parent.child_by_field_name("name") == Some(node))
+                });
+                if !label
+                    && reads[a].len() < 32
+                    && let Ok(name) = node.utf8_text(source.as_bytes())
+                {
+                    reads[a].push(name);
+                }
+            }
             _ => {}
         }
         let mut cursor = node.walk();
@@ -609,7 +759,8 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
     // A short parent statement can span a skipped callback. Do not
     // reintroduce it through scoring, assignment tracing or padding.
     let visible = |a: usize, b: usize| !excluded[a..=b].contains(&true);
-    definitions.retain(|&(_, a, b)| visible(a, b));
+    definitions.retain(|&(_, a, b, _)| visible(a, b));
+    definitions.sort_by_key(|&(_, a, b, _)| (a, b));
     statements.retain(|&(a, b, _, _)| visible(a, b));
     let relevance: Vec<_> = lines.iter().map(|line| issue.relevance(line)).collect();
     let mut ranked = statements
@@ -644,25 +795,68 @@ fn slice(issue: &Issue, lines: &[String], path: &Path, symbol: &str) -> Vec<(usi
             parent = p.parent();
         }
     }
-    let mut queue: VecDeque<_> = selected.iter().copied().collect();
-    while let Some((a, b)) = queue.pop_front() {
+    // Walk both directions from relevant statements only. Avoid treating
+    // every low-scoring fallback assignment as the start of a new flow.
+    let mut queue: VecDeque<_> = selected.iter().copied().map(|span| (span, 0)).collect();
+    let mut traced = HashSet::new();
+    while let Some(((a, b), depth)) = queue.pop_front() {
         if selected.len() >= 14 {
             break;
         }
-        for name in lines[a..=b]
-            .iter()
-            .flat_map(|line| line.split(|c: char| !c.is_alphanumeric() && c != '_'))
-            .filter(|w| !w.is_empty())
-            .take(32)
-        {
-            if let Some(&(_, first, last)) = definitions
+        // Follow a local value to its guards, consumers and derived bindings.
+        // Only a write in the same or an enclosing block kills the value.
+        // A sibling branch can assign its own alternative independently.
+        if depth < 3 && (depth > 0 || relevance[a..=b].iter().any(|&v| v > 0)) {
+            for &(name, first, last, ref block) in &definitions {
+                if first < a || last > b || !traced.insert((name, first)) {
+                    continue;
+                }
+                let stop = definitions
+                    .iter()
+                    .find(|&&(id, start, _, ref scope)| {
+                        id == name && start > last && scope.contains(&block.start)
+                    })
+                    .map_or(lines.len() - 1, |d| d.1);
+                for (line, _) in reads
+                    .iter()
+                    .enumerate()
+                    .take(stop + 1)
+                    .skip(last + 1)
+                    .filter(|(_, names)| names.contains(&name))
+                    .take(4)
+                {
+                    if selected.len() >= 14 {
+                        break;
+                    }
+                    if excluded[line] {
+                        continue;
+                    }
+                    let span = definitions
+                        .iter()
+                        .find(|&&(_, start, end, _)| {
+                            start <= line && line <= end && end - start < 10
+                        })
+                        .map_or((line, line), |d| (d.1, d.2));
+                    // A fallback anchor can become relevant when a value flows
+                    // into it. Revisit it once even if already in the page.
+                    if selected.insert(span) || !relevance[span.0..=span.1].iter().any(|&v| v > 0) {
+                        queue.push_back((span, depth + 1));
+                    }
+                }
+            }
+        }
+        if selected.len() >= 14 {
+            break;
+        }
+        for &name in reads[a..=b].iter().flatten().take(32) {
+            if let Some(&(_, first, last, _)) = definitions
                 .iter()
-                .filter(|&&(id, _, end)| id == name && end < a)
-                .max_by_key(|d| d.1)
+                .rev()
+                .find(|&&(id, _, end, _)| id == name && end < a)
                 && last - first < 10
                 && selected.insert((first, last))
             {
-                queue.push_back((first, last));
+                queue.push_back(((first, last), depth + 1));
                 if selected.len() >= 14 {
                     break;
                 }
@@ -714,6 +908,76 @@ mod tests {
                 .operators
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn diagnostic_requires_exact_annotation_and_tracks_its_import() {
+        let mut plan = Plan {
+            head: None,
+            id: String::new(),
+            project: ".".into(),
+            files: vec![File {
+                path: "app.py".into(),
+                hash: "test".into(),
+                lines: [
+                    "from typing import Mapping",
+                    "# value: Mapping[str, float]",
+                    "other: Mapping[str, int]",
+                    "",
+                    "cost: Mapping[str, float]",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            }],
+            items: vec![],
+            limit: 1,
+            semantic: false,
+            offline: false,
+        };
+        plan.diagnostic_types("expected Mapping[str, float]");
+        // Check candidates before ranking bridges nearby lines.
+        assert_eq!(
+            plan.items
+                .iter()
+                .map(|e| (e.start, e.end))
+                .collect::<Vec<_>>(),
+            [(4, 5), (1, 1)]
+        );
+    }
+
+    #[test]
+    fn traces_a_guarded_failure_but_ignores_unrelated_field_and_keyword_labels() {
+        let issue = Issue::new("fix decode_input failure").unwrap();
+        let gap = "    audit()\n".repeat(8);
+        let src = format!(
+            "def run(raw):\n    parsed = decode_input(raw)\n{gap}    record(obj.parsed, parsed=False)\n{gap}    if not parsed:\n        raise Invalid()\n"
+        );
+        let lines = src.lines().map(str::to_owned).collect::<Vec<_>>();
+        let ranges = slice(&issue, &lines, Path::new("pipeline.py"), "run");
+        let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+        assert!(!has(10) && has(19) && has(20), "{ranges:?}");
+    }
+
+    #[test]
+    fn follows_destructured_values_through_branches_and_stops_at_reassignment() {
+        let issue = Issue::new("fix parse_address result").unwrap();
+        let gap = "    audit()\n".repeat(8);
+        let src = format!(
+            "def bind(raw):\n    host, _, service = parse_address(raw)\n{gap}    if service:\n        port = int(service)\n    else:\n        port = 80\n{gap}    connect(port)\n{gap}    service = reset()\n{gap}    unrelated(service)\n"
+        );
+        let lines = src.lines().map(str::to_owned).collect::<Vec<_>>();
+        let ranges = slice(&issue, &lines, Path::new("server.py"), "bind");
+        let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+        for (i, line) in lines.iter().enumerate() {
+            match line.trim() {
+                "host, _, service = parse_address(raw)"
+                | "if service:"
+                | "port = int(service)"
+                | "connect(port)" => assert!(has(i), "{line}: {ranges:?}"),
+                "unrelated(service)" => assert!(!has(i), "{ranges:?}"),
+                _ => {}
+            }
+        }
     }
 
     #[test]
@@ -781,6 +1045,46 @@ mod tests {
         let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
         assert!(has(1) && has(37), "{ranges:?}");
         assert!(!has(0) && !has(35) && !has(36), "{ranges:?}");
+    }
+
+    #[test]
+    fn shorthand_reads_local_values_but_explicit_field_names_do_not() {
+        let issue = Issue::new("fix emit_receipt failure").unwrap();
+        for (path, signature, record) in [
+            ("bill.rs", "fn bill() {", "Receipt"),
+            ("bill.js", "function bill() {", ""),
+            ("bill.ts", "function bill() {", ""),
+        ] {
+            for (fields, reads_cost) in [("cost", true), ("cost: 0", false)] {
+                let mut lines = vec![signature.to_owned()];
+                lines.extend((0..10).map(|i| format!("    let other{i} = 0;")));
+                lines.push("    let cost = price();".into());
+                lines.extend((0..10).map(|_| "    tick();".to_owned()));
+                lines.push(format!("    return emit_receipt({record}{{ {fields} }});"));
+                lines.push("}".into());
+                let ranges = slice(&issue, &lines, Path::new(path), "bill");
+                let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+                assert!(has(22));
+                assert_eq!(has(11), reads_cost, "{path} {fields} {ranges:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn traces_interpolated_variables_but_not_plain_string_contents() {
+        let issue = Issue::new("fix emit_receipt failure").unwrap();
+        for (value, reads_cost) in [(r#"f"total: {cost}""#, true), (r#""total: {cost}""#, false)] {
+            let gap = "    audit()\n".repeat(10);
+            let src = format!(
+                "def bill():\n{}    cost = price()\n{gap}    return emit_receipt({value})",
+                "    other = 0\n".repeat(10)
+            );
+            let lines = src.lines().map(str::to_owned).collect::<Vec<_>>();
+            let ranges = slice(&issue, &lines, Path::new("bill.py"), "bill");
+            let has = |i| ranges.iter().any(|&(a, b)| a <= i && i <= b);
+            assert!(has(22));
+            assert_eq!(has(11), reads_cost, "{value} {ranges:?}");
+        }
     }
 
     #[test]

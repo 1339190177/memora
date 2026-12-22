@@ -25,7 +25,7 @@ impl Plan {
         allowed: &HashSet<String>,
         result: Option<&Results>,
         supplement: bool,
-    ) -> Result<()> {
+    ) -> Result<Vec<Seed>> {
         let lower = q.to_ascii_lowercase();
         let tests = ["test", "assert", "测试", "断言"]
             .iter()
@@ -161,12 +161,16 @@ impl Plan {
             self.chains(&seeds, &lower, tests);
             if result.is_some_and(|r| !r.literal_only) {
                 self.repair(index, q, report, &seeds, allowed)?;
+                if focus::compact_tests(&lower) {
+                    self.assertion_paths(index, allowed, &lower)?;
+                    self.diagnostics(&lower);
+                }
             }
         }
-        for seed in seeds {
-            self.granular(&seed, &terms, tests);
+        for seed in &seeds {
+            self.granular(seed, &terms, tests);
         }
-        Ok(())
+        Ok(seeds)
     }
 
     // Look for concrete uses of distinctive seed identifiers in already

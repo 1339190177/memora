@@ -129,5 +129,5 @@ impl Client {
 }
 
 pub(crate) fn loopback(port: u16, path: &str) -> String {
-    format!("http://127.0.0.1:{port}{path}")
+    crate::loopback_url(port, path)
 }

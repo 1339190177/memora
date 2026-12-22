@@ -13,7 +13,7 @@ fn sole_expression(node: Node<'_>, expression: Node<'_>) -> bool {
     children.next() == Some(expression) && children.next().is_none()
 }
 
-fn function_boundary(node: Node<'_>) -> bool {
+pub(crate) fn function_boundary(node: Node<'_>) -> bool {
     matches!(
         node.kind(),
         "arrow_function"

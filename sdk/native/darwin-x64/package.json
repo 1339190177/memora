@@ -1,0 +1,24 @@
+{
+  "name": "@phodal/memora-sdk-darwin-x64",
+  "version": "0.1.1",
+  "description": "Memora Context SDK native engine for darwin-x64",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phodal/memora.git",
+    "directory": "sdk/native/darwin-x64"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "memora-context",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

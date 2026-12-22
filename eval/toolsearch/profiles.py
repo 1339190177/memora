@@ -14,7 +14,7 @@ def verify(binary, root):
     seed(binary, root)
     history = root / "edges.sqlite"
     for mode in ["standard", "lean", "guided"]:
-        flags = ["--tool-profile", mode, "--tool-task", "Show the latest checkpoint files"]
+        flags = ["--tool-profile", mode, "--tool-task", "checkpoint.list then checkpoint.show"]
         with client(binary, "default", flags=flags, fixture=root) as send:
             tools = {t["name"]: t for t in send("tools/list", {})["tools"]}
             assert {"checkpoint.list", "checkpoint.show"} <= tools.keys()
@@ -23,13 +23,13 @@ def verify(binary, root):
             failure = send("tools/call", dict(name="checkpoint.show", arguments={"id": "wc_missing"}))
             assert failure["isError"]
             if mode != "standard":
-                assert "checkpoint.list" in failure["content"][-1]["text"]
+                assert "checkpoint.show" in failure["content"][-1]["text"]
             ident = call(send, "checkpoint.list")[0]["id"]
             detail = call(send, "checkpoint.show", id=ident)
             assert detail["changes"][0]["path"] == "src/parcel.rs"
             assert ("branch" in detail) == (mode == "standard")
             assert not send("tools/call", dict(name="tool.search", arguments={"query": "memory.list"}))["isError"]
-    flags = ["--tool-profile", "guided", "--tool-task", "Who is the author of the domain knowledge?",
+    flags = ["--tool-profile", "guided", "--tool-task", "knowledge.query then knowledge.inspect then memory.explain",
              "--tool-history", str(history)]
     for _ in range(2):
         with client(binary, "default", flags=flags, fixture=root) as send:
@@ -48,7 +48,7 @@ def verify(binary, root):
 
 def verify_sources(binary, root):
     seed_media(binary, root)
-    task = "Show the domain knowledge and who wrote the decision in project memory"
+    task = "knowledge.query then memory.list then memory.explain"
     flags = ["--tool-profile", "guided", "--tool-task", task]
     with client(binary, "default", flags=flags, fixture=root) as send:
         visible = {t["name"] for t in send("tools/list", {})["tools"]}

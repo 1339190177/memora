@@ -1,0 +1,41 @@
+case	m	g	note
+fresh-reserve	110	110	双方给出同步栈日志和两个计数、A 成功与 B/C 拒绝、同步补位后全成功。均未逐项核实调大并发的实际日志序列及清空断言。
+fresh-iterate	110	111	两边均给出 I 优先、M 被内部观察、Y 继续及空数组到 [1, 2] 的屏障。Memora 没有点明 throwsAsync 比较的是同一个错误对象。Graphify 末句对取消的概括含混，原断言和轨迹明确。
+fresh-format	111	110	均答出四种结果与类型。Memora 明确给出 <FORMAT> 和另一用例同样返回 Markup。Graphify 只给出返回类型，缺少指定字面值。
+fresh-strip	111	101	两边均识别未闭注释、标签消失和 Foo & Bar 不变。Graphify 认为 split 只处理 ASCII 空白，未预见提前解码后得到 A B。
+fresh-stream	111	111	两边均识别上下文与哨兵、正常耗尽时的 finally、响应体不变和 [42] 变成 []。
+fresh-jar	111	101	两边均答对原流程及三条断言的成败。Graphify 认为同域同路径还可能并存两份 foo，未给出确定的第二次请求和最终 jar。
+modes-waiters	10	10	均识别排队和队首取消，但把探测失败解释为容量耗尽，未核实仍有 9 份可用。
+modes-saved	11	11	均区分工厂调用抛错与处理器重入，并核实保存 dispatch 后转发额外参数。
+modes-bounds	11	-	Memora 核实旧版全量、新版按 ID 限定及 200000 对 199990 再跨线。Graphify 超时。
+modes-router	01	11	Memora 既说入口 Reset，又说归还时 Reset，时机错误。双方均列出可核对的请求断言，未声称它们证明池归还。
+modes-change	10	10	均答出逆序读与正向写、辅助函数的分歧，漏掉已有的重复通配符断言会失败。
+modes-callbacks	11	11	双方核实提前返回、跳过视图、最终处理和会话保存，并指出 hello 与 [1, 2]。
+modes-clear	00	10	Graphify 区分拒绝和终止。双方找到等待运行任务完成的断言，最终都混入取决于槽位清理的失败。
+modes-fallback	11	11	双方均识别空值回退及单键参数化，没有声称同一用例同时设置两个键。
+modes-lookup	0	0	双方定位正确但在路径前多出搜索说明。
+modes-skip	1	1	两边均只翻译。
+holdout-redirect	111	010	双方核实 301 和 307 的方法、请求体和头。Memora 明确 resp.close() 及 POST 302，Graphify 仅说排空和 302，未点明测试用 POST。
+holdout-pipeline	111	111	两边均区分空列表和覆盖，保留 A 的替换，核实预处理 [hook] 与独立字符串钩子测试。
+holdout-expand	111	101	双方得出插值与缺键差异。Graphify 把先构建字典再写环境误读成逐行写，override=True 时 A 应保持 outer。
+holdout-rewrite	110	111	双方均给出两步精确文本和反事实 second。Graphify 还区分第 43 行无尾换行追加与唯一键替换，Memora 只确认缺重复键。
+holdout-slots	110	110	双方答对两次准入、Wait 和父取消，均未核实原因测试不检查 TryGo 返回值。Memora 还认为前置检查后第二次可能成功。
+holdout-refresh	111	111	双方均区分三条路径及 /ignored 的 Vary 和仅查 Set-Cookie 的测试。Graphify 通过登录写入和只有 /ignored 能区分回归给出区别。
+cases-snapshot	111	111	均核实缺尾没有输出、minor 警告与 major 拒绝以及回归测试名。
+cases-setup	111	111	双方都说明锁保护读取合并、先持久化指南再到两个指针，并找到并发测试。
+cases-risk	111	111	双方均从 before 取依赖，核实 inferred、上限 0.8 和 6 分 high 的触发条件。
+cases-vector	011	111	均核实同批回滚和复用行号测试。Memora 仅列 id、path 和 digest，未核实 project 谓词。
+cases-dispatch	111	111	均确认 pin 只影响可见性，需启用 code 并授权，同一连接先发现再带参数调用。
+cases-revision	111	111	双方核实持久化索引、证书候选数、达上限回退与数据库重开测试。
+blind-env	111	111	两边都说明显式非空优先、空值回落及参数名和前缀的转换，并定位测试。
+blind-scope	111	111	两边均核实最外层退出时传递异常、抑制结果与新退出栈及两种断言。
+blind-encoding	111	111	两边均核实配置顺序选 compress、跨行拒绝覆盖别名后选 deflate 和断言。
+blind-mount	111	101	双方认出子路由自有处理器与嵌套测试的边界。Graphify 把父级替换理解成重建入口链，没有核实 mux.go:234–236 的二次传播条件。
+blind-clear	111	111	两边均核实等待任务拒绝、运行任务完成、立即 empty、之后 idle、不会因清除发 error 及相应断言。
+blind-priority	111	111	双方核实非有限值抛错、调到同优先级末尾和相同值保持原位，以及相关测试。
+complex-hooks	111	111	均核实三层预处理、父级短路、a 到 b、子父应用各自逆序及会话保存，并说明没有单条测试覆盖组合路径。
+complex-errors	111	111	双方核实具体错误码优先，应用 404、父 403、子通用 405 及无匹配应用 404，并说明测试边界。
+complex-forget	111	111	均得出两组共享值和再读阻塞、旧任务身份检查保护新任务，以及第三次取得 2 的断言。
+complex-permits	111	111	均答出不插队、移除队首无需先释放、两条授予后取消路径和相关取消测试。Memora 另把容量测试列为排队证据，不能用它证明有等待者。
+complex-listeners	111	111	原配对因访问会话路径废弃，重新配对后均给出 A1 A2 C2 B2、A3 C3，区分快照和实时状态，识别 reducer 内退订抛错和覆盖边界。
+complex-enhancer	111	111	均区分构造、处理器和替换派发，确认初始化与替换不经日志、当前状态传递与通知，说明现有测试的边界。

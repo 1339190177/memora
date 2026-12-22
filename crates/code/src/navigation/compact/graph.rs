@@ -1,7 +1,6 @@
 //! Multi-source BFS. A collision between two anchor frontiers reconstructs
 //! the shortest observed bridge, including the actual reference lines.
 use super::{candidates::Seed, *};
-use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -19,7 +18,8 @@ impl Plan {
         allowed: &HashSet<String>,
         seeds: &mut Vec<Seed>,
     ) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_millis(25);
+        // Use a work bound, independent of machine load and OS page cache.
+        const NODE_LIMIT: usize = 48;
         let mut find = index.db.prepare_cached(
             "SELECT s.id FROM code_symbol s JOIN code_file f ON f.id=s.file
             WHERE f.project=? AND f.path=? AND f.digest=? AND s.first_line<=? AND s.last_line>=?
@@ -59,23 +59,23 @@ impl Plan {
             }
         }
         let mut edges=index.db.prepare_cached("WITH adjacent(dst,line,incoming,confidence) AS (
-          SELECT * FROM (SELECT caller,line,1,confidence FROM code_call WHERE target=?1 LIMIT 5)
-          UNION ALL SELECT * FROM (SELECT target,line,0,confidence FROM code_call WHERE caller=?1 AND target IS NOT NULL LIMIT 5)
-          UNION ALL SELECT * FROM (SELECT src,line,1,confidence FROM code_rel WHERE target=?1 LIMIT 3)
-          UNION ALL SELECT * FROM (SELECT target,line,0,confidence FROM code_rel WHERE src=?1 AND target IS NOT NULL LIMIT 3))
+          SELECT * FROM (SELECT caller,line,1,confidence FROM code_call WHERE target=?1 ORDER BY rowid LIMIT 5)
+          UNION ALL SELECT * FROM (SELECT target,line,0,confidence FROM code_call WHERE caller=?1 AND target IS NOT NULL ORDER BY rowid LIMIT 5)
+          UNION ALL SELECT * FROM (SELECT src,line,1,confidence FROM code_rel WHERE target=?1 ORDER BY rowid LIMIT 3)
+          UNION ALL SELECT * FROM (SELECT target,line,0,confidence FROM code_rel WHERE src=?1 AND target IS NOT NULL ORDER BY kind,name,receiver,line LIMIT 3))
           SELECT s.id,f.path,f.digest,s.name,s.first_line,s.last_line,a.line,a.incoming,coalesce(a.confidence,0.55)
           FROM adjacent a JOIN code_symbol s ON s.id=a.dst JOIN code_file f ON f.id=s.file
-          WHERE f.project=?2 AND s.id!=?1 ORDER BY 9 DESC,s.id,a.line LIMIT 6")?;
+          WHERE f.project=?2 AND s.id!=?1 ORDER BY 9 DESC,s.id,a.line,a.incoming LIMIT 6")?;
         let mut links = vec![];
         let mut bridges = HashSet::new();
         while let Some(id) = queue.pop_front() {
-            if Instant::now() >= deadline || nodes.len() >= 48 {
+            if nodes.len() >= NODE_LIMIT {
                 break;
             }
             let node = nodes[&id];
             let mut rows = edges.query(params![id, self.project])?;
             while let Some(r) = rows.next()? {
-                if nodes.len() >= 48 || Instant::now() >= deadline {
+                if nodes.len() >= NODE_LIMIT {
                     break;
                 }
                 let dest = r.get::<_, i64>(0)?;

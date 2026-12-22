@@ -1,0 +1,7 @@
+id	kind	en	zh	refs
+1	T	For the escape test of src/**/*.rs give the branch matching the wildcard, the opening bracket emission and the asserted result.	测试 src/**/*.rs 转义时，找出匹配通配符的分支、写入左括号的语句和结果断言。	src/lib.rs:1159 src/lib.rs:1160 src/lib.rs:1362
+2	T	For the test that a set forgets previous searches, trace the result buffer reset, the search for nada and its length assertion.	测试集合不会记住之前的搜索时，给出结果缓冲区清空、搜索 nada 和长度断言。	src/lib.rs:465 src/lib.rs:1383 src/lib.rs:1384
+3	T	For the parent/.. basename test show how matches_all forwards, which strategy call can reject it and the negated assertion.	在 parent/.. 文件名测试中，给出 matches_all 委托、可能拒绝的策略调用和否定断言。	src/lib.rs:398 src/lib.rs:410 src/lib.rs:1460
+4	T	For duplicate literal basenames trace how is_match delegates to the candidate, checks a strategy and rejects parent/a in the test.	重复文件名测试中，is_match 怎么委托给候选匹配、调用策略并断言拒绝 parent/a？	src/lib.rs:361 src/lib.rs:373 src/lib.rs:1456
+5	T	For the literal length test with é.py give the matches delegation, the call filling the output and the assertion of its index.	字面量长度测试中，给出 matches 委托、填充结果的调用及 é.py 的下标断言。	src/lib.rs:420 src/lib.rs:433 src/lib.rs:1413
+6	T	For the parent/foo*bar test give the result sorting and deduplication lines and the assertion on the returned indices.	在 parent/foo*bar 测试中，给出结果排序、去重和返回下标的断言行。	src/lib.rs:472 src/lib.rs:473 src/lib.rs:1449

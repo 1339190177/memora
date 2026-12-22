@@ -1,0 +1,26 @@
+key	test	refs	values
+t1	tests.test_locales.TestAmharicLocale.test_format_relative_past	tests/test_locales.py:3037 arrow/locales.py:281	result _format_relative
+t4	tests.test_parser.TestTzinfoParser.test_parse_utc_withoffset	tests/test_parser.py:1319 arrow/parser.py:741	parse parse
+t6	tests.test_locales.TestNewNorwegianLocale.test_format_relative_now	tests/test_locales.py:2901 arrow/locales.py:281	result _format_relative
+t8	tests.test_locales.TestMarathiLocale.test_format_timeframe	tests/test_locales.py:1062 arrow/locales.py:277	_format_timeframe _format_timeframe
+t10	tests.test_parser.TestDateTimeParserMonthOrdinalDay.test_italian	tests/test_parser.py:1488 arrow/parser.py:299	parse parse
+t11	tests.test_locales.TestHongKongLocale.test_format_relative_now	tests/test_locales.py:2131 arrow/locales.py:281	_format_relative _format_relative
+t12	tests.test_locales.TestTamilLocale.test_format_relative_future	tests/test_locales.py:2648 arrow/locales.py:281	result _format_relative
+t14	tests.test_locales.TestSlovakLocale.test_format_relative_now	tests/test_locales.py:736 arrow/locales.py:281	result _format_relative
+t15	tests.test_locales.TestAmharicLocale.test_format_relative_future	tests/test_locales.py:3032 arrow/locales.py:281	result _format_relative
+t17	tests.test_arrow.TestArrowRange.test_aware_same_tz	tests/test_arrow.py:1021 arrow/arrow.py:422	tzinfo range
+t18	tests.test_locales.TestTurkishLocale.test_singles_mk	tests/test_locales.py:2514 arrow/locales.py:277	_format_timeframe _format_timeframe
+t21	tests.test_arrow.TestArrowSpanRange.test_hour	tests/test_arrow.py:1237 arrow/arrow.py:635	result span_range
+t22	tests.test_arrow.TestArrowInterval.test_exact	tests/test_arrow.py:1594 arrow/arrow.py:717	result interval
+t24	tests.test_formatter.TestFormatterFormatToken.test_am_pm	tests/test_formatter.py:137 arrow/formatter.py:51	_format_token _format_token
+t25	tests.test_locales.TestFinnishLocale.test_format_relative_future	tests/test_locales.py:1134 arrow/locales.py:281	result _format_relative
+t27	tests.test_arrow.TestArrowRange.test_naive_tz	tests/test_arrow.py:1011 arrow/arrow.py:422	tzinfo range
+t28	tests.test_locales.TestChineseTWLocale.test_format_relative_now	tests/test_locales.py:2201 arrow/locales.py:281	_format_relative _format_relative
+t29	tests.test_locales.TestEnglishLocale.test_format_timeframe	tests/test_locales.py:116 arrow/locales.py:277	_format_timeframe _format_timeframe
+t30	tests.test_arrow.TestArrowMath.test_sub_timedelta	tests/test_arrow.py:376 arrow/arrow.py:1730	_datetime __sub__
+t32	tests.test_arrow.TestArrowReplace.test_replace_tzinfo	tests/test_arrow.py:642 arrow/arrow.py:942	result replace
+t33	tests.test_arrow.TestArrowDatetimeInterface.test_weekday	tests/test_arrow.py:454 arrow/arrow.py:1625	result weekday
+t34	tests.test_arrow.TestArrowRange.test_arrow	tests/test_arrow.py:998 arrow/arrow.py:422	result range
+t35	tests.test_locales.TestHindiLocale.test_format_relative_now	tests/test_locales.py:580 arrow/locales.py:281	result _format_relative
+t39	tests.test_arrow.TestArrowHumanize.test_week	tests/test_arrow.py:2011 arrow/arrow.py:1118	humanize humanize
+t40	tests.test_arrow.TestArrowShift.test_shift	tests/test_arrow.py:692 arrow/arrow.py:988	shift shift
