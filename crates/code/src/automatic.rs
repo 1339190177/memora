@@ -43,6 +43,13 @@ struct Work {
     low_value: bool,
 }
 
+impl Work {
+    fn file_key(&self, hit: bool, ranks: &HashMap<i64, usize>) -> (schedule::TailBand, i64) {
+        let rank = ranks.get(&self.file).copied().unwrap_or(usize::MAX);
+        (schedule::tail_band(hit, self.low_value, rank), self.row)
+    }
+}
+
 struct Item {
     work: Work,
     key: [u8; 32],
@@ -361,9 +368,7 @@ impl AutoQueue<'_> {
                 }
                 let band = |w: &Work| {
                     let path = paths.get(&w.file).map(String::as_str).unwrap_or("");
-                    let rank = ranks.get(&w.file).copied().unwrap_or(usize::MAX);
-                    let key = schedule::tail_band(query.contains(path), w.low_value, rank);
-                    (key.band, key.rank, w.row)
+                    w.file_key(query.contains(path), ranks)
                 };
                 band(a).cmp(&band(b))
             })
@@ -771,7 +776,14 @@ mod tests {
     }
 
     #[test]
-    fn graph_tail_keeps_modules_and_finishes_despite_repeated_query_hints() -> Result<()> {
+    fn graph_and_hybrid_keep_modules_and_finish_despite_repeated_query_hints() -> Result<()> {
+        for policy in [graph::Policy::Graph, graph::Policy::Hybrid] {
+            exercise_tail(policy)?;
+        }
+        Ok(())
+    }
+
+    fn exercise_tail(policy: graph::Policy) -> Result<()> {
         let big = (0..20)
             .map(|i| format!("fn large_{i}() {{}}\n"))
             .collect::<String>();
@@ -797,7 +809,7 @@ mod tests {
         assert!(!modules.is_empty());
         let before = queue.depths();
         let hot = ["large.rs".to_owned()];
-        queue.order_tail(&hot, Some(graph::Policy::Graph))?;
+        queue.order_tail(&hot, Some(policy))?;
         assert_eq!(queue.depths(), before);
         assert_eq!(ids(&queue), modules);
         drain_until(&mut queue, |p| p == Some(Priority::Brief))?;
@@ -809,7 +821,15 @@ mod tests {
         assert_eq!(initial, order(&queue));
 
         let mut names = Vec::new();
+        let mut retried = false;
         while let Some(batch) = queue.take(false, 1, 8192)? {
+            assert_eq!(batch.0[0].work.row, initial[names.len()]);
+            if !retried && names.len() == initial.len().div_ceil(2) {
+                queue.retry(batch);
+                queue.order_background_tail(&hot)?;
+                retried = true;
+                continue;
+            }
             names.push(batch.texts()[0].to_owned());
             let vectors = fake(&batch.texts())?;
             queue.commit(batch, vectors)?;

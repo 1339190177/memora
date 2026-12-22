@@ -1,5 +1,5 @@
-//! Rank only unclaimed brief inputs. A fixed per-file ordinal bounds how
-//! far a hit can jump, even if new query hints arrive before every batch.
+//! Rank only unclaimed brief inputs. Graph turns bound a query boost by
+//! file ordinal. Hybrid gradually hands the remaining turns to file order.
 use super::{Priority, Work};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -15,11 +15,13 @@ pub(super) enum Policy {
     Changed,
     Public,
     Graph,
+    Hybrid,
 }
 
 impl Policy {
     pub fn configured() -> Option<Self> {
         match std::env::var("MEMORA_INDEX_TAIL").as_deref() {
+            Ok("hybrid") => Some(Self::Hybrid),
             Ok("graph") => Some(Self::Graph),
             #[cfg(feature = "partial-bench")]
             Ok("round") => Some(Self::Round),
@@ -61,6 +63,7 @@ struct Evidence {
 #[derive(Default)]
 pub(super) struct Graph {
     symbols: HashMap<i64, (usize, Evidence)>,
+    hybrid_total: Option<usize>,
 }
 
 impl Graph {
@@ -99,7 +102,7 @@ impl Graph {
                 ),
             );
         }
-        if policy == Policy::Graph {
+        if policy >= Policy::Graph {
             // Count callers, not call sites. Exclude recursion, unresolved
             // names and cross-project rows on both sides of the edge.
             let mut calls = db.prepare(
@@ -129,12 +132,16 @@ impl Graph {
             )
         });
         let mut rounds = HashMap::<i64, usize>::new();
+        let hybrid_total = (policy == Policy::Hybrid).then_some(order.len());
         for item in order {
             let round = rounds.entry(item.file).or_default();
             symbols.entry(item.row).or_default().0 = *round;
             *round += 1;
         }
-        Ok(Self { symbols })
+        Ok(Self {
+            symbols,
+            hybrid_total,
+        })
     }
 
     pub fn sort(&self, items: &mut [Work], hits: &HashSet<i64>, ranks: &HashMap<i64, usize>) {
@@ -160,12 +167,75 @@ impl Graph {
             });
             (w.priority, key)
         });
+        if let Some(total) = self.hybrid_total {
+            let first = items.partition_point(|w| w.priority < Priority::Brief);
+            let end = items.partition_point(|w| w.priority <= Priority::Brief);
+            let tail = &mut items[first..end];
+            let mut file: Vec<_> = (0..tail.len()).collect();
+            file.sort_unstable_by_key(|&i| {
+                let w = &tail[i];
+                w.file_key(hits.contains(&w.file), ranks)
+            });
+            // Apply the permutation in place without cloning queued bindings.
+            let mut dest = hybrid_order(total, &file);
+            for i in 0..dest.len() {
+                while dest[i] != i {
+                    let j = dest[i];
+                    tail.swap(i, j);
+                    dest.swap(i, j);
+                }
+            }
+        }
     }
+}
+
+// Each source is a permutation of the same unclaimed briefs. Keep the initial
+// denominator when hints change so re-ranking cannot restart the Graph phase.
+fn hybrid_order(total: usize, file: &[usize]) -> Vec<usize> {
+    let mut dest = vec![usize::MAX; file.len()];
+    let half = total.div_ceil(2);
+    let claimed = total.saturating_sub(file.len());
+    let mut graph = 0..file.len();
+    let mut by_file = file.iter().copied();
+    // First half Graph, next quarter F/F/F/G, final quarter file only.
+    for i in 0..file.len() {
+        let pos = claimed + i;
+        let from_graph = pos < half || (pos < total - total / 4 && (pos - half) % 4 == 3);
+        let unused = |&j: &usize| dest[j] == usize::MAX;
+        let src = if from_graph {
+            graph.find(unused)
+        } else {
+            by_file.find(unused)
+        }
+        .expect("each ordering contains every remaining brief");
+        dest[src] = i;
+    }
+    dest
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opposite_orders_switch_turns_and_keep_progress_across_hints() {
+        let reversed = |n| (0..n).rev().collect::<Vec<usize>>();
+        assert_eq!(
+            hybrid_order(16, &reversed(16)),
+            [0, 1, 2, 3, 4, 5, 6, 7, 11, 15, 14, 13, 12, 10, 9, 8]
+        );
+        // After ten claims a file turn and a Graph turn remain before the last quarter.
+        assert_eq!(hybrid_order(16, &reversed(6)), [1, 5, 4, 3, 2, 0]);
+        assert_eq!(hybrid_order(16, &reversed(4)), reversed(4));
+        for n in 0..64 {
+            let mut dest = hybrid_order(n, &reversed(n));
+            let identity: Vec<_> = (0..n).collect();
+            let half = n.div_ceil(2);
+            assert_eq!(dest[..half], identity[..half]);
+            dest.sort_unstable();
+            assert_eq!(dest, identity);
+        }
+    }
 
     #[test]
     fn public_markers_are_syntactic_and_exclude_fields() {
