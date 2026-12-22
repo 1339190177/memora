@@ -279,7 +279,7 @@ impl NavigationSession {
         let head = crate::GitRepo::open(index.project)?.head()?;
         let allowed = visible(index.project)?;
         index.evidence_pool = true;
-        let test_query = o.supplement && focus::compact_tests(&q.to_ascii_lowercase());
+        let test_query = o.supplement && focus::test_intent(&q.to_ascii_lowercase());
         let mut expanded = q.to_owned();
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
             let (mut result, prompt) = index.evidence_search(q, 32, o.semantic)?;

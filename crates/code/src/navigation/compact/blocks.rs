@@ -99,17 +99,11 @@ fn receiver_call(s: &str) -> bool {
     })
 }
 
-// Receiver calls replace the old FIFO name list and execution-verb table.
-// Queue pops, appends and similar updates still count as mutations, without
-// treating every parenthesized identifier as an effect.
+// Treat assignments and standalone receiver calls as possible state changes.
 fn mutation(s: &str) -> bool {
     !s.is_empty()
         && !binding(s)
         && (assignment(s) || (receiver_call(s) && !s.starts_with('.') && !s.contains(' ')))
-}
-
-fn cleanup(s: &str) -> bool {
-    s.starts_with("drop(") || s.starts_with("del ") || s.contains(".clear(")
 }
 
 fn guard(s: &str) -> bool {
@@ -120,24 +114,16 @@ fn guard(s: &str) -> bool {
     })
 }
 
-fn named_call(s: &str) -> bool {
-    s.match_indices('(').any(|(i, _)| {
-        let word = s[..i]
-            .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
-            .next()
-            .unwrap_or_default();
-        matches!(
-            word.split('_').next(),
-            Some("notify" | "wake" | "emit" | "send" | "dispatch" | "schedule" | "spawn")
-        )
-    })
-}
-
-fn effect(s: &str) -> bool {
-    keyword(s, "return")
-        || keyword(s, "yield")
-        || (receiver_call(s) && assignment(s) && !binding(s))
-        || named_call(s)
+// Link a call by syntax or data flow. In particular, bare calls with no
+// arguments do not become stronger evidence because of their spelling.
+fn consumes(s: &str, subject: &str) -> bool {
+    let Some((_, args)) = s.split_once('(') else {
+        return false;
+    };
+    !subject.is_empty()
+        && args
+            .split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '.'))
+            .any(|arg| arg == subject)
 }
 
 // Zero-based, inclusive. Do not chase a match into another scope or across an
@@ -146,9 +132,16 @@ fn linked_end(lines: &[String], anchor: usize) -> usize {
     let Some(line) = lines.get(anchor) else {
         return anchor;
     };
-    if !mutation(&visible(line)) {
+    let anchor_text = visible(line);
+    if !mutation(&anchor_text) {
         return anchor;
     }
+    let subject = if assignment(&anchor_text) {
+        anchor_text.split_once('=').map(|(lhs, _)| lhs.trim())
+    } else {
+        anchor_text.split_once('.').map(|(receiver, _)| receiver)
+    }
+    .unwrap_or_default();
     let indent = |s: &str| s.len() - s.trim_start().len();
     let base = indent(line);
     let mut in_guard = false;
@@ -171,14 +164,37 @@ fn linked_end(lines: &[String], anchor: usize) -> usize {
             && lines.get(i + 1).is_some_and(|next| {
                 next.trim_start().starts_with('}') && indent(next) < indent(line)
             });
-        if tail || effect(&c) || (in_guard && receiver_call(&c)) {
-            return i;
-        }
-        if cleanup(&c) || mutation(&c) {
+        if guard(&c) && !c.contains('}') && !consumes(&c, subject) {
+            in_guard = true;
             continue;
         }
-        if guard(&c) {
-            in_guard = true;
+        let call = c.contains('(') && !binding(&c);
+        if tail
+            || keyword(&c, "return")
+            || keyword(&c, "yield")
+            || (receiver_call(&c) && assignment(&c) && !binding(&c))
+            || (call
+                && (in_guard
+                    || guard(&c)
+                    || consumes(&c, subject)
+                    || (c.ends_with(')') && !c.contains(' '))))
+        {
+            return i;
+        }
+        if mutation(&c) || keyword(&c, "del") {
+            continue;
+        }
+        // A standalone call may separate a mutation from a consumer.
+        // Only cross it when the next statement uses the same subject.
+        if call
+            && lines
+                .iter()
+                .skip(i + 1)
+                .take(anchor + 5 - i)
+                .map(|next| visible(next))
+                .find(|next| !next.is_empty())
+                .is_some_and(|next| consumes(&next, subject))
+        {
             continue;
         }
         break;
@@ -258,9 +274,17 @@ mod tests {
         linked_end(&src.lines().map(str::to_owned).collect::<Vec<_>>(), 0)
     }
     #[test]
-    fn links_state_to_effect_across_cleanup_and_guard() {
+    fn links_state_to_effect_across_calls_and_guards() {
+        assert_eq!(end("q.push(x);\nif ready(q) {\n    break;\n}"), 1);
+        assert_eq!(end("q.push(x);\nrelease(g);\n// signal\n\nupdate(q);"), 4);
         assert_eq!(
-            end("node.done = true;\nnode.items = vec![];\ndrop(node);\nwaiters.notify_all();"),
+            end("q.push(x);\nrelease(g);\n// signal\n\n\n\nupdate(q);"),
+            0
+        );
+        assert_eq!(
+            end(
+                "node.done = true;\nnode.items = vec![];\ndrop(guard);\nwaiters.notify_all(node.done);"
+            ),
             3
         );
         assert_eq!(
@@ -288,8 +312,8 @@ mod tests {
         assert_eq!(end("    obj.ready = true\nnotify()"), 0);
         assert_eq!(end("let val = self.get();\nreturn val;"), 0);
         assert_eq!(end("q.push(x);\nlog_metrics();\nnotify();"), 0);
-        assert_eq!(end("q.push(x);\n//1\n//2\n//3\n//4\nsend();"), 5);
-        assert_eq!(end("q.push(x);\n//1\n//2\n//3\n//4\n//5\nsend();"), 0);
+        assert_eq!(end("q.push(x);\n//1\n//2\n//3\n//4\nsend(q);"), 5);
+        assert_eq!(end("q.push(x);\n//1\n//2\n//3\n//4\n//5\nsend(q);"), 0);
         assert_eq!(end("const ready = true;\nnotify();"), 0);
         assert_eq!(end("var ready = true;\nnotify();"), 0);
         assert_eq!(end("x == ready\nnotify();"), 0);

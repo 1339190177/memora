@@ -169,16 +169,14 @@ fn definitions(
 
 fn roles(q: &str, seeds: &[&str], allowed: &HashSet<String>, out: &mut Paths) {
     let lower = q.to_ascii_lowercase();
-    let needs_config = [
-        "config",
-        "setting",
-        "package.json",
-        "dependency",
-        "配置",
-        "依赖",
-    ]
-    .iter()
-    .any(|s| lower.contains(s));
+    let needs_config = ["config", "setting", "dependency", "配置", "依赖"]
+        .iter()
+        .any(|s| lower.contains(s));
+    let named = lower
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '-' | '_' | '/'))
+        .map(|s| s.trim_end_matches('.').trim_start_matches("./"))
+        .filter(|s| s.contains('.'))
+        .collect::<HashSet<_>>();
     let issue = ["fixes #", "resolves #", "fix #"]
         .iter()
         .any(|s| lower.contains(s));
@@ -186,7 +184,7 @@ fn roles(q: &str, seeds: &[&str], allowed: &HashSet<String>, out: &mut Paths) {
     if wants_tests(q) || issue || lower.contains("bug") || lower.contains("修复") {
         wanted.push("test")
     }
-    if needs_config || issue {
+    if needs_config || !named.is_empty() {
         wanted.push("config")
     }
     wanted.retain(|r| !seeds.iter().any(|s| role(s) == *r));
@@ -198,21 +196,15 @@ fn roles(q: &str, seeds: &[&str], allowed: &HashSet<String>, out: &mut Paths) {
         .map(|p| stem(p))
         .filter(|s| s.len() >= 4 && !matches!(*s, "index" | "main" | "__init__" | "tests"))
         .collect();
-    let js = seeds.iter().any(|s| {
-        s.starts_with("packages/")
-            && matches!(s.rsplit('.').next(), Some("js" | "jsx" | "ts" | "tsx"))
-    });
     for path in allowed {
         let name = stem(path);
-        let manifest = path == "package.json" && (js || lower.contains("package.json"));
-        if !manifest
-            && !modules.contains(&name)
-            && !(needs_config && matches!(name, "config" | "settings" | "configuration"))
-        {
-            continue;
-        }
+        let explicit = !named.is_empty() && named.contains(path.to_ascii_lowercase().as_str());
         let kind = role(path);
-        if wanted.contains(&kind) && (kind != "config" || needs_config || manifest) {
+        if wanted.contains(&kind)
+            && (explicit
+                || (modules.contains(&name) && (kind != "config" || needs_config))
+                || (needs_config && kind == "config" && !text_path(Path::new(path))))
+        {
             out.entry(path.clone()).or_default().role = Some(kind);
         }
     }

@@ -236,11 +236,8 @@ impl Visibility {
         }
     }
 
-    pub(crate) fn matching(
-        &mut self,
-        filter: impl Fn(&str) -> bool,
-        limit: usize,
-    ) -> Result<Vec<String>> {
+    #[cfg(test)]
+    fn matching(&mut self, filter: impl Fn(&str) -> bool, limit: usize) -> Result<Vec<String>> {
         self.wait()?;
         let candidates: Vec<String> = if let Some((_, list)) = &self.checker {
             list.entries
