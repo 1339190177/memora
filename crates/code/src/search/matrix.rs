@@ -80,6 +80,16 @@ impl VectorCache {
         Some(matrix.briefs)
     }
 
+    /// Large resident snapshots previously streamed every candidate.
+    /// Capacity must not opt them into the 1,536-row shortlist.
+    pub(super) fn exceeds_shortlist_rows(&self) -> bool {
+        self.0.lock().ok().is_some_and(|guard| {
+            guard
+                .as_ref()
+                .is_some_and(|matrix| matrix.rows.len() > SHORTLIST_MAX_ROWS)
+        })
+    }
+
     /// Score every resident row for action/anchor evidence. Unlike the primary
     /// scan, this keeps the full set and does not apply the primary shortlist.
     pub(super) fn score_goals(

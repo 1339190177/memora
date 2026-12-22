@@ -49,12 +49,12 @@ impl Fusion {
         Self { coverage, mode }
     }
 
-    pub fn coverage(&self) -> f32 {
-        self.coverage
-    }
-
     pub fn disable(&mut self) {
         self.mode = Mode::Legacy;
+    }
+
+    pub fn coverage(&self) -> f32 {
+        self.coverage
     }
 
     // In a uniform sample of fraction c, the r-th observed neighbour

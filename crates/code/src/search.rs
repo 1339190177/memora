@@ -535,7 +535,13 @@ impl CodeIndex<'_> {
         drop(stmt);
         dense.merge(
             scores,
-            if self.modules || self.refine {
+            if self.modules
+                || self.refine
+                || (matrix_used
+                    && self
+                        .cache
+                        .is_some_and(|cache| cache.exceeds_shortlist_rows()))
+            {
                 usize::MAX
             } else {
                 1536
