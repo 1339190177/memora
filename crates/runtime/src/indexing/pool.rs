@@ -158,6 +158,7 @@ pub(crate) struct Pool {
     endpoint: Option<Endpoint>,
     cpu_enabled: bool,
     helper: Option<(u32, u16)>,
+    helper_ready: bool,
     check_helper: Instant,
     failures: u32,
     item_ceiling: usize,
@@ -227,6 +228,7 @@ impl Pool {
             endpoint,
             cpu_enabled,
             helper: None,
+            helper_ready: false,
             check_helper: Instant::now(),
             failures: 0,
             item_ceiling: if parallel { 32 } else { 8 },
@@ -277,6 +279,7 @@ impl Pool {
             && let Some(host) = self.host.upgrade()
             && let Some(endpoint) = self.endpoint
         {
+            self.helper_ready = false;
             self.cpu.model = RateModel::prior(false);
             let mut models = host.lock().unwrap();
             if models.helper_matches(endpoint.pid, child, port) {
@@ -296,15 +299,17 @@ impl Pool {
             self.stop_helper();
             return None;
         };
-        if self.helper == Some((id, port)) {
+        if self.helper == Some((id, port)) && self.helper_ready {
             return Some(port);
         }
         self.helper = Some((id, port));
         if models::catalog(port, None, embedding::MODEL).is_ok() {
+            self.helper_ready = true;
             return Some(port);
         }
         // A starting helper must not delay the next primary dispatch.
-        self.helper = Some((0, port));
+        // Keep the real child ID so cleanup can still stop this process.
+        self.helper_ready = false;
         self.check_helper = Instant::now() + Duration::from_millis(200);
         None
     }

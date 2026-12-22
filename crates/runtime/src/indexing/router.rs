@@ -273,12 +273,16 @@ impl Router {
         timer.record("query.route", lane, 1, 0);
         let permit = self.primary.query(epoch, deadline, &self.cancelled)?;
         timer.record("query.queue", lane, 1, 0);
-        let valid = || match Self::model_guard(models, deadline) {
+        let valid = || match models.try_lock() {
             Ok(mut host) => {
                 host.embedding_identity(primary).ok() == Some((endpoint.launch, endpoint.pid))
             }
+            // Do not restart the 250 ms lock wait while holding a permit.
             // A busy host lock is not evidence that the bound instance changed.
-            Err(_) => self.primary.current(epoch) && endpoint.port == primary,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.primary.current(epoch) && endpoint.port == primary
+            }
+            Err(_) => false,
         };
         ensure!(valid(), "embedding instance changed");
         let value = self.request(permit, text, deadline)?;

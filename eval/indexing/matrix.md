@@ -49,6 +49,22 @@ base=$(mktemp -d)
 git archive c9d8ec9 | tar -x -C "$base"
 cp crates/code/examples/matrix_replay.rs "$base/crates/code/examples/"
 cp crates/code/Cargo.toml "$base/crates/code/"
+python3 - "$base/crates/code/Cargo.toml" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+lines = path.read_text().splitlines(True)
+out, i = [], 0
+while i < len(lines):
+    if lines[i].startswith("[[example]]") and i + 1 < len(lines) and 'name = "priority_trace"' in lines[i + 1]:
+        i += 1
+        while i < len(lines) and not lines[i].startswith("["):
+            i += 1
+        continue
+    out.append(lines[i])
+    i += 1
+path.write_text("".join(out))
+PY
 for tree in "$base" "$PWD"; do
   (cd "$tree" && cargo build --release --locked -p memora-code --features partial-bench --example matrix_replay)
 done

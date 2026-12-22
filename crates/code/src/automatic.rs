@@ -415,6 +415,7 @@ impl AutoQueue<'_> {
             return Ok(None);
         };
         let mut items = Vec::new();
+        let mut discarded = Vec::new();
         let mut size = 0;
         let mut token_size = 0;
         let priority = {
@@ -439,6 +440,13 @@ impl AutoQueue<'_> {
                     break;
                 }
                 let text = w.kind.input(self.db, self.project, w.row)?;
+                // The first-item exception keeps a long summary from stalling
+                // the token budget. It must not admit a text the endpoint will
+                // reject, or that item stays at the front of the queue.
+                if !schedule::fits_embedding_context(1, text.len()) {
+                    discarded.push(pending.pop_front().unwrap());
+                    continue;
+                }
                 let cost = tokens(&text);
                 let bytes = size + text.len();
                 let over_budget = bytes > limit.bytes
@@ -458,6 +466,9 @@ impl AutoQueue<'_> {
             }
             priority
         };
+        for work in discarded {
+            self.discard_unembeddable(work)?;
+        }
         if !items.is_empty() {
             let n = -(items.len() as isize);
             account(&mut self.queued, priority, n);
@@ -476,6 +487,19 @@ impl AutoQueue<'_> {
             timer.lap("batch.prepare", 0);
             Ok(None)
         }
+    }
+
+    fn discard_unembeddable(&mut self, work: Work) -> Result<()> {
+        account(&mut self.queued, work.priority, -1);
+        if work.kind == Kind::Body {
+            self.db.execute(
+                "UPDATE code_ref SET wanted=0 WHERE input=? AND wanted=1",
+                [work.input],
+            )?;
+            self.requested.remove(&work.input);
+            self.progress.pending_chunks = self.requested.len();
+        }
+        Ok(())
     }
 
     pub fn retry(&mut self, batch: Batch) {
@@ -688,6 +712,23 @@ mod tests {
             assert_eq!(batch.texts().len(), 1);
             assert_eq!(batch.bytes(), 4096);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn oversize_first_item_is_dropped_instead_of_stalling_the_queue() -> Result<()> {
+        let (tmp, db) = project(&[("a.rs", "fn a() {}"), ("b.rs", "fn b() {}")])?;
+        let root = tmp.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut queue = index.automatic_queue(&[], &[])?;
+        drain_until(&mut queue, |p| p == Some(Priority::Modules))?;
+        db.execute(
+            "UPDATE code_module SET summary=? WHERE id=(SELECT min(id) FROM code_module)",
+            params!["x".repeat(8_191)],
+        )?;
+        let batch = queue.take(false, 32, 8_192)?.unwrap();
+        assert_eq!(batch.kind(), "module");
+        assert!(batch.texts().iter().all(|text| text.len() < 8_191));
         Ok(())
     }
 

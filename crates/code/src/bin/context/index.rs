@@ -30,15 +30,16 @@ impl Store {
             flag == "--index-directory" && !scope.is_empty(),
             "invalid index options"
         );
-        let key =
-            GitRepo::open(root)?.index_namespace(scope.to_str().context("invalid index scope")?)?;
+        let repo = GitRepo::open(root)?;
+        let worktree = repo.worktree_root()?;
+        let key = repo.index_namespace(scope.to_str().context("invalid index scope")?)?;
         let directory = Path::new(directory);
         let parent = directory
             .ancestors()
             .find(|p| p.exists())
             .context("invalid index directory")?;
         ensure!(
-            directory.is_absolute() && !parent.canonicalize()?.starts_with(root),
+            directory.is_absolute() && !parent.canonicalize()?.starts_with(&worktree),
             "index directory must be outside the worktree"
         );
         let mut builder = fs::DirBuilder::new();
@@ -50,7 +51,7 @@ impl Store {
         builder.recursive(true).create(directory)?;
         let dir = directory.canonicalize()?;
         ensure!(
-            !dir.starts_with(root),
+            !dir.starts_with(&worktree),
             "index directory must be outside the worktree"
         );
         let mut options = File::options();

@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 import socket
 import sqlite3
@@ -269,7 +270,7 @@ def metrics(rows):
     result = {
         "inputs": rows[0]["inputs"],
         "extra": sum(r["extra"] for r in rows),
-        "mrr": round(sum(1 / n for n in ranks if n) / len(rows), 4),
+        "mrr": round(math.fsum(1 / n for n in ranks if n) / len(rows), 4),
     }
     for k in (1, 5, 10):
         result[f"top{k}"] = sum(0 < n <= k for n in ranks)

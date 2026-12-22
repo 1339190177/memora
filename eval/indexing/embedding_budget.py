@@ -28,7 +28,8 @@ def summarize(path):
             batches = [r for r in arm if r["phase"] == kind]
             n = sum(r["n"] for r in batches)
             assert n == (320 if mixed else 192)
-            tokens = sum(r["tokens"] for r in batches)
+            measured = [r["tokens"] for r in batches]
+            tokens = None if any(value is None for value in measured) else sum(measured)
             digest, = [r["digest"] for r in arm if r["phase"] == "hash" and r["kind"] == label]
             assert reference.setdefault(kind, (digest, tokens)) == (digest, tokens)
             sec = sum(r["ms"] for r in batches) / 1000

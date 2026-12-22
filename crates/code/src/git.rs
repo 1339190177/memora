@@ -157,6 +157,13 @@ impl GitRepo {
         &self.root
     }
 
+    pub fn worktree_root(&self) -> Result<PathBuf> {
+        let top = text(&self.root, &["rev-parse", "--show-toplevel"])?;
+        Path::new(top.trim())
+            .canonicalize()
+            .context("Git worktree root is unavailable")
+    }
+
     /// Private SDK cache identity. Linked worktrees share Git objects but
     /// must never acquire one another's writable index.
     pub fn index_namespace(&self, scope: &str) -> Result<String> {

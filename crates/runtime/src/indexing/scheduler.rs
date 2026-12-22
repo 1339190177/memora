@@ -33,10 +33,6 @@ struct State {
     waiting: BTreeSet<Ticket>,
 }
 
-fn unmanaged(endpoint: Endpoint) -> bool {
-    endpoint.launch == 0 && endpoint.pid == 0
-}
-
 fn unmanaged_backoff(failures: u32) -> Duration {
     let start = if cfg!(test) {
         Duration::from_millis(40)
@@ -55,7 +51,6 @@ fn unmanaged_backoff(failures: u32) -> Duration {
 
 fn probe_ready(state: &State) -> bool {
     state.blocked
-        && unmanaged(state.endpoint)
         && state
             .blocked_until
             .is_some_and(|until| Instant::now() >= until)
@@ -111,12 +106,10 @@ impl Drop for Permit {
             state.busy = false;
             if self.uncertain {
                 state.blocked = true;
-                if unmanaged(state.endpoint) {
-                    state.probe_failures = state.probe_failures.saturating_add(1);
-                    state.blocked_until =
-                        Some(Instant::now() + unmanaged_backoff(state.probe_failures));
-                }
-            } else if unmanaged(state.endpoint) {
+                state.probe_failures = state.probe_failures.saturating_add(1);
+                state.blocked_until =
+                    Some(Instant::now() + unmanaged_backoff(state.probe_failures));
+            } else {
                 state.blocked = false;
                 state.blocked_until = None;
                 state.probe_failures = 0;
@@ -147,7 +140,8 @@ impl Scheduler {
         self.state.lock().unwrap().busy
     }
     pub fn blocked(&self) -> bool {
-        self.state.lock().unwrap().blocked
+        let state = self.state.lock().unwrap();
+        state.blocked && !probe_ready(&state)
     }
     pub fn current_endpoint(&self) -> (Endpoint, u64) {
         let state = self.state.lock().unwrap();
@@ -465,7 +459,7 @@ mod lifecycle {
             scheduler
                 .query(
                     epoch,
-                    Instant::now() + Duration::from_secs(1),
+                    Instant::now() + Duration::from_millis(5),
                     &AtomicBool::new(false)
                 )
                 .is_err()
