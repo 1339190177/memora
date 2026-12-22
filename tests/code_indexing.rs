@@ -345,9 +345,24 @@ fn serve_once(count: usize) -> Result<(u16, std::thread::JoinHandle<Result<()>>)
         .collect::<Vec<_>>();
     let body = serde_json::json!({"model": MODEL, "data": data}).to_string();
     let responder = std::thread::spawn(move || -> Result<()> {
-        let req = server.recv_timeout(Duration::from_secs(3))?.unwrap();
-        req.respond(tiny_http::Response::from_string(body))?;
-        Ok(())
+        loop {
+            let req = server.recv_timeout(Duration::from_secs(3))?.unwrap();
+            let url = req.url().to_string();
+            if url == "/v1/models" {
+                req.respond(tiny_http::Response::from_string(
+                    r#"{"data":[{"id":"Qwen3-Embedding-0.6B-Q8_0","owned_by":"llamacpp"}]}"#,
+                ))?;
+                continue;
+            }
+            if url == "/props" {
+                req.respond(tiny_http::Response::from_string(
+                    r#"{"model_alias":"Qwen3-Embedding-0.6B-Q8_0","build_info":"fixture","total_slots":1}"#,
+                ))?;
+                continue;
+            }
+            req.respond(tiny_http::Response::from_string(body))?;
+            return Ok(());
+        }
     });
     Ok((port, responder))
 }

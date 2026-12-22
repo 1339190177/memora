@@ -73,7 +73,7 @@ pub use tree::{FileChecks, MARKDOWN_EXTENSIONS, TrackedTree, text_file as is_mar
 mod vectors;
 use anyhow::{Result, ensure};
 #[cfg(feature = "local-model")]
-pub use automatic::{AutoQueue, Batch};
+pub use automatic::{AutoQueue, Batch, embedding_namespace, llama_namespace};
 use rusqlite::{Connection, params};
 #[cfg(feature = "local-model")]
 pub use search::VectorCache;
@@ -254,6 +254,8 @@ fn migrate(db: &Connection) -> Result<()> {
         ("code_symbol", "signature", "TEXT NOT NULL DEFAULT ''"),
         ("code_symbol", "body_hash", "TEXT NOT NULL DEFAULT ''"),
         ("code_symbol", "similarity_sketch", "BLOB"),
+        ("code_scope", "backend", "TEXT NOT NULL DEFAULT 'llama.cpp'"),
+        ("code_vector", "namespace", "BLOB"),
         ("code_call", "inference", "TEXT"),
         ("code_call", "inferred_type", "TEXT"),
         ("code_call", "col", "INTEGER NOT NULL DEFAULT 0"),

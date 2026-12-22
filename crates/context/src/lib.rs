@@ -317,10 +317,12 @@ impl Scoring {
             };
             if lab && (offline || !state.scores.is_empty()) {
                 let mut active = HashMap::new();
-                let mut stmt=engine.db.prepare(&format!("{SCOPED} SELECT s.id FROM scoped s JOIN embedding e ON e.memory_id=s.id WHERE s.status='active' AND e.model=?3"))?;
+                let backend = embedding::current_backend(engine.db)
+                    .unwrap_or_else(|_| embedding::LEGACY_LLAMA_BACKEND.into());
+                let mut stmt=engine.db.prepare(&format!("{SCOPED} SELECT s.id FROM scoped s JOIN embedding e ON e.memory_id=s.id WHERE s.status='active' AND e.model=?3 AND e.backend=?4"))?;
                 state.active_offline = false;
                 for id in stmt.query_map(
-                    rusqlite::params![engine.project, now, embedding::MODEL],
+                    rusqlite::params![engine.project, now, embedding::MODEL, backend],
                     |r| r.get::<_, i64>(0),
                 )? {
                     let id = id?;

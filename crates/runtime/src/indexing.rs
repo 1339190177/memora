@@ -429,6 +429,35 @@ impl Drop for Indexing {
     }
 }
 
+fn bind_current_space(
+    index: &memora_code::CodeIndex<'_>,
+    tree: &memora_code::TrackedTree,
+    managed_weights: Option<[u8; 32]>,
+    port: u16,
+    check: impl FnMut() -> anyhow::Result<()>,
+) -> Result<usize> {
+    if let Some(weights) = managed_weights {
+        return index.bind_worktree(tree, &weights, check);
+    }
+    let space = memora_model::resolve_embedding_space(&memora_model::client(2), port)?;
+    index.bind_worktree_backend(
+        tree,
+        &space.weights,
+        space.namespace_backend(),
+        space.legacy_llama,
+        check,
+    )
+}
+
+fn bound_backend_token(managed: bool, port: u16) -> Option<String> {
+    if managed {
+        return Some(memora_model::LEGACY_LLAMA_BACKEND.into());
+    }
+    memora_model::identify_backend(&memora_model::client(2), port)
+        .ok()
+        .map(|identity| identity.kind().to_owned())
+}
+
 fn watch(
     db: &str,
     job: &Request,
@@ -543,21 +572,40 @@ fn watch(
             });
             let mut parallel = false;
             let mut threads = 0;
-            if let Some((_, model)) = &managed {
+            let settings_port = models::Settings::read(center.connection())?.embedding;
+            let managed_weights = if let Some((_, model)) = &managed {
                 let weights = model.fingerprint()?;
                 timer.lap("model.fingerprint", 1);
-                waiting.store(false, Ordering::Release);
-                let bind = index.bind_worktree(&tree, &weights, check);
-                if bind.is_err() && waiting.load(Ordering::Acquire) && job.active() {
-                    thread::park_timeout(Duration::from_millis(100));
-                    continue;
-                }
-                let hits = bind?;
-                timer.lap("model.bind", hits);
-                job.update(|s| s.cache_hits += hits);
                 parallel = model.parallel;
                 threads = model.cpu_threads;
+                Some(weights)
+            } else {
+                None
+            };
+            waiting.store(false, Ordering::Release);
+            let bind = bind_current_space(
+                &index,
+                &tree,
+                managed_weights,
+                embed_port.unwrap_or(settings_port),
+                check,
+            );
+            if bind.is_err() && waiting.load(Ordering::Acquire) && job.active() {
+                thread::park_timeout(Duration::from_millis(100));
+                continue;
             }
+            // An unreachable external port leaves the previous namespace in
+            // place; search still refuses to mix backends.
+            match bind {
+                Ok(hits) => {
+                    timer.lap("model.bind", hits);
+                    job.update(|s| s.cache_hits += hits);
+                }
+                Err(error) if managed_weights.is_some() => return Err(error),
+                Err(_) => {}
+            }
+            let mut bound_backend = bound_backend_token(managed_weights.is_some(), settings_port);
+            let mut next_identity = Instant::now() + POLL;
             let recent = tree.recent(8);
             let mut seen = version()?;
             let mut queue = index.automatic_queue(&report.changed_paths, &recent)?;
@@ -610,6 +658,14 @@ fn watch(
                             != managed.as_ref().map(|(id, model)| (*id, model.launch)))
                 {
                     continue 'model;
+                }
+                if Instant::now() >= next_identity {
+                    let current = bound_backend_token(managed_weights.is_some(), settings_port);
+                    if current != bound_backend {
+                        continue 'model;
+                    }
+                    bound_backend = current;
+                    next_identity = Instant::now() + POLL;
                 }
                 if Instant::now() >= next_demand {
                     queue.poll_requests()?;

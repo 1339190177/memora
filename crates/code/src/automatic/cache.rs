@@ -89,6 +89,37 @@ impl Kind {
     }
 }
 
+/// Historical managed llama.cpp namespace. Existing indexes keep this hash.
+pub fn llama_namespace(repository: &[u8; 32], weights: &[u8; 32]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new_keyed(repository);
+    hash.update(b"memora-code-v1:last:normalized:f32:");
+    hash.update(embedding::MODEL.as_bytes());
+    hash.update(&(embedding::DIM as u64).to_le_bytes());
+    hash.update(weights);
+    *hash.finalize().as_bytes()
+}
+
+/// Namespace for a backend. Managed llama.cpp with a GGUF fingerprint keeps
+/// [`llama_namespace`]. Any other backend mixes its identity into a v2 hash so
+/// the same alias, dimension and weights cannot reuse llama.cpp vectors.
+pub fn embedding_namespace(
+    repository: &[u8; 32],
+    weights: &[u8; 32],
+    backend: &str,
+    legacy_llama: bool,
+) -> [u8; 32] {
+    let legacy = llama_namespace(repository, weights);
+    if legacy_llama {
+        return legacy;
+    }
+    let mut hash = blake3::Hasher::new_keyed(repository);
+    hash.update(b"memora-code-v2:backend:");
+    hash.update(backend.as_bytes());
+    hash.update(&[0]);
+    hash.update(&legacy);
+    *hash.finalize().as_bytes()
+}
+
 impl CodeIndex<'_> {
     /// Called only with the content fingerprint of a managed local GGUF.
     /// Format changes must bump this version, including pooling and precision.
@@ -96,27 +127,54 @@ impl CodeIndex<'_> {
         &self,
         tree: &TrackedTree,
         weights: &[u8; 32],
+        check: impl FnMut() -> Result<()>,
+    ) -> Result<usize> {
+        self.bind_worktree_backend(tree, weights, embedding::LEGACY_LLAMA_BACKEND, true, check)
+    }
+
+    /// Bind the worktree to a specific embedding backend and weight identity.
+    /// Format changes must bump this version, including pooling and precision.
+    pub fn bind_worktree_backend(
+        &self,
+        tree: &TrackedTree,
+        weights: &[u8; 32],
+        backend: &str,
+        legacy_llama: bool,
         mut check: impl FnMut() -> Result<()>,
     ) -> Result<usize> {
         ensure!(
             tree.root == Path::new(self.project),
             "project directory changed"
         );
-        let mut hash = blake3::Hasher::new_keyed(&tree.repository);
-        hash.update(b"memora-code-v1:last:normalized:f32:");
-        hash.update(embedding::MODEL.as_bytes());
-        hash.update(&(embedding::DIM as u64).to_le_bytes());
-        hash.update(weights);
-        let namespace = *hash.finalize().as_bytes();
+        self.ensure_embedding_schema()?;
+        let namespace = embedding_namespace(&tree.repository, weights, backend, legacy_llama);
+        let stored_backend = if legacy_llama {
+            embedding::LEGACY_LLAMA_BACKEND
+        } else {
+            backend
+        };
         let tx = rusqlite::Transaction::new_unchecked(
             self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        if let Some(previous) = self.namespace()? {
+            tx.execute(
+                "UPDATE code_vector SET namespace=?1 WHERE namespace IS NULL AND id IN
+                 (SELECT input FROM code_ref WHERE input IS NOT NULL AND scope=
+                  (SELECT id FROM code_scope WHERE project=?2))",
+                params![previous, self.project],
+            )?;
+        }
         if self.namespace()? != Some(namespace) {
             tx.execute("DELETE FROM code_scope WHERE project=?", [self.project])?;
             tx.execute(
-                "INSERT INTO code_scope(project,repository,namespace) VALUES(?,?,?)",
-                params![self.project, tree.repository, namespace],
+                "INSERT INTO code_scope(project,repository,namespace,backend) VALUES(?,?,?,?)",
+                params![self.project, tree.repository, namespace, stored_backend],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE code_scope SET backend=? WHERE project=?",
+                params![stored_backend, self.project],
             )?;
         }
         // A CLI without the local-model feature may have refreshed files
@@ -139,6 +197,49 @@ impl CodeIndex<'_> {
             .optional()?)
     }
 
+    pub(crate) fn stored_backend(&self) -> Result<String> {
+        if !memora_storage::column_exists(self.db, "code_scope", "backend")? {
+            return Ok(embedding::LEGACY_LLAMA_BACKEND.into());
+        }
+        Ok(self
+            .db
+            .query_row(
+                "SELECT backend FROM code_scope WHERE project=?",
+                [self.project],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .filter(|token| !token.is_empty())
+            .unwrap_or_else(|| embedding::LEGACY_LLAMA_BACKEND.into()))
+    }
+
+    /// Skip automatic dense comparison when the live endpoint is a different
+    /// runtime from the bound index. Injected test encoders still run when the
+    /// port cannot be probed.
+    pub(crate) fn live_backend_matches_scope(&self) -> Result<bool> {
+        if self.namespace()?.is_none() {
+            return Ok(true);
+        }
+        let stored = self.stored_backend()?;
+        let port = embedding::Settings::read(self.db)?.embedding;
+        match embedding::identify_backend(&embedding::client(2), port) {
+            Ok(live) => Ok(embedding::same_backend(&stored, live.kind())),
+            Err(_) => Ok(self.encoder.is_some()),
+        }
+    }
+
+    fn ensure_embedding_schema(&self) -> Result<()> {
+        memora_storage::add_column_if_missing(
+            self.db,
+            "code_scope",
+            "backend",
+            "TEXT NOT NULL DEFAULT 'llama.cpp'",
+        )?;
+        memora_storage::add_column_if_missing(self.db, "code_vector", "namespace", "BLOB")?;
+        Ok(())
+    }
+
     // Rebind before collecting orphan vectors. A line-number-only edit should
     // keep the same input even when it temporarily has no other owners.
     pub(crate) fn refresh_bindings(
@@ -154,6 +255,7 @@ impl CodeIndex<'_> {
         if !changed && removed == 0 {
             return Ok(0);
         }
+        self.ensure_embedding_schema()?;
         let hits = if let Some(ns) = self.namespace()? {
             self.register(ns, &mut check)?
         } else {
@@ -164,11 +266,23 @@ impl CodeIndex<'_> {
     }
 
     fn collect_unused(&self) -> Result<()> {
-        self.db.execute(
-            "DELETE FROM code_vector WHERE id IN (SELECT input FROM code_released) AND NOT EXISTS
-            (SELECT 1 FROM code_ref WHERE input=code_vector.id)",
-            [],
-        )?;
+        // Keep filled vectors from other backends so switching back can reuse
+        // them. Empty slots and the current namespace still collect normally.
+        let current = self.namespace()?;
+        if memora_storage::column_exists(self.db, "code_vector", "namespace")? {
+            self.db.execute(
+                "DELETE FROM code_vector WHERE id IN (SELECT input FROM code_released) AND NOT EXISTS
+                (SELECT 1 FROM code_ref WHERE input=code_vector.id)
+                AND (vector IS NULL OR namespace=?1)",
+                params![current],
+            )?;
+        } else {
+            self.db.execute(
+                "DELETE FROM code_vector WHERE id IN (SELECT input FROM code_released) AND NOT EXISTS
+                (SELECT 1 FROM code_ref WHERE input=code_vector.id)",
+                [],
+            )?;
+        }
         self.db.execute("DELETE FROM code_released", [])?;
         Ok(())
     }
@@ -181,7 +295,7 @@ impl CodeIndex<'_> {
         )?;
         let mut put = self
             .db
-            .prepare("INSERT OR IGNORE INTO code_vector(key) VALUES(?)")?;
+            .prepare("INSERT OR IGNORE INTO code_vector(key,namespace) VALUES(?,?)")?;
         let mut lookup = self
             .db
             .prepare("SELECT id, length(vector)=?2 FROM code_vector WHERE key=?1")?;
@@ -205,7 +319,7 @@ impl CodeIndex<'_> {
                 // A NULL input marks a filtered source. It is never sent.
                 let input = if let Some(text) = kind.text(row)? {
                     let key = kind.key(&ns, &text);
-                    let id = if put.execute([key])? == 1 {
+                    let id = if put.execute(params![key, ns.as_slice()])? == 1 {
                         self.db.last_insert_rowid()
                     } else {
                         let (id, ready) = lookup
@@ -241,5 +355,36 @@ fn short_representation_uses_the_same_terms_as_the_recall_benchmark() {
             "file local read code"
         ),
         "a Api::open\nread file local code"
+    );
+}
+
+#[test]
+fn same_alias_and_weights_still_split_backends() {
+    let repository = [3; 32];
+    let weights = [9; 32];
+    let llama = llama_namespace(&repository, &weights);
+    let onnx = embedding_namespace(&repository, &weights, "onnxruntime", false);
+    let unknown = embedding_namespace(&repository, &weights, "external:abcd", false);
+    assert_eq!(
+        llama,
+        embedding_namespace(&repository, &weights, embedding::LEGACY_LLAMA_BACKEND, true)
+    );
+    assert_ne!(llama, onnx);
+    assert_ne!(llama, unknown);
+    assert_ne!(onnx, unknown);
+}
+
+#[test]
+fn existing_managed_llama_namespace_stays_on_the_historical_hash() {
+    let repository = [1; 32];
+    let weights = [2; 32];
+    let mut hash = blake3::Hasher::new_keyed(&repository);
+    hash.update(b"memora-code-v1:last:normalized:f32:");
+    hash.update(embedding::MODEL.as_bytes());
+    hash.update(&(embedding::DIM as u64).to_le_bytes());
+    hash.update(&weights);
+    assert_eq!(
+        llama_namespace(&repository, &weights),
+        *hash.finalize().as_bytes()
     );
 }

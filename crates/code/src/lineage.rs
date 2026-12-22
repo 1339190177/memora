@@ -223,6 +223,9 @@ impl CodeIndex<'_> {
         use memora_model::{MODEL, Settings, client, encode};
         ensure!(!memora_storage::sensitive(query), "sensitive query");
         let port = Settings::read(self.db)?.embedding;
+        if !self.live_backend_matches_scope()? {
+            return Ok(vec![0.; commits.len()]);
+        }
         let namespace: Option<Vec<u8>> = self
             .db
             .query_row(
@@ -231,7 +234,8 @@ impl CodeIndex<'_> {
                 |r| r.get(0),
             )
             .optional()?;
-        let model = format!("{MODEL}/{port}/{namespace:?}");
+        let backend = self.stored_backend()?;
+        let model = format!("{MODEL}/{port}/{backend}/{namespace:?}");
         let agent = client(4);
         let batch = |texts: &[&str]| match self.encoder {
             Some(enc) => texts

@@ -10,7 +10,15 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::collections::HashMap;
 
-pub use memora_model::{Client, DIM, MODEL, Unit, client, client_with_timeout, encode};
+pub use memora_model::{
+    Client, DIM, LEGACY_LLAMA_BACKEND, MODEL, Unit, client, client_with_timeout, encode,
+    identify_backend,
+};
+
+pub fn current_backend(db: &Connection) -> Result<String> {
+    let port = crate::models::Settings::read(db)?.embedding;
+    Ok(identify_backend(&client(2), port)?.kind().to_owned())
+}
 
 const LEGACY_PREFIX_CHARS: usize = 640;
 const EMBED_BATCH_SIZE: usize = 8;
@@ -61,9 +69,10 @@ impl MemoryStore {
     ) -> Result<Coverage> {
         let mut report = Coverage::default();
         let mut pending = Vec::new();
+        let backend = current_backend(&self.db)?;
         {
-            let mut stmt=self.db.prepare(&format!("{SCOPED} SELECT s.id,s.content,e.digest FROM scoped s LEFT JOIN embedding e ON e.memory_id=s.id AND e.model=?3 WHERE s.status='active' OR (s.status='pending' AND (?4 OR s.id IN(SELECT id FROM brief_item WHERE rank IS NOT NULL))) ORDER BY s.id"))?;
-            let mut rows = stmt.query(params![self.project, now, MODEL, history])?;
+            let mut stmt=self.db.prepare(&format!("{SCOPED} SELECT s.id,s.content,e.digest FROM scoped s LEFT JOIN embedding e ON e.memory_id=s.id AND e.model=?3 AND e.backend=?5 WHERE s.status='active' OR (s.status='pending' AND (?4 OR s.id IN(SELECT id FROM brief_item WHERE rank IS NOT NULL))) ORDER BY s.id"))?;
+            let mut rows = stmt.query(params![self.project, now, MODEL, history, backend])?;
             while let Some(r) = rows.next()? {
                 let content: String = r.get(1)?;
                 if sensitive(&content) || content.trim().is_empty() {
@@ -114,13 +123,13 @@ impl MemoryStore {
                     "incomplete memory embeddings"
                 );
                 tx.execute(
-                    "DELETE FROM memory_passage_embedding WHERE memory_id=?",
-                    [record.id],
+                    "DELETE FROM memory_passage_embedding WHERE memory_id=? AND backend=?",
+                    params![record.id, backend],
                 )?;
-                tx.execute("INSERT OR REPLACE INTO embedding(memory_id,model,digest,vector) VALUES(?,?,?,?)",params![record.id, MODEL, record.digest, vectors[0].bytes()])?;
+                tx.execute("INSERT OR REPLACE INTO embedding(memory_id,model,backend,digest,vector) VALUES(?,?,?,?,?)",params![record.id, MODEL, backend, record.digest, vectors[0].bytes()])?;
                 if record.passages.len() > 1 {
                     for (span, vector) in record.passages.iter().zip(vectors) {
-                        tx.execute("INSERT INTO memory_passage_embedding(memory_id,start_byte,end_byte,digest,vector) VALUES(?,?,?,?,?)",params![record.id,span.start as i64,span.end as i64,record.digest,vector.bytes()])?;
+                        tx.execute("INSERT INTO memory_passage_embedding(memory_id,backend,start_byte,end_byte,digest,vector) VALUES(?,?,?,?,?,?)",params![record.id, backend.as_str(), span.start as i64,span.end as i64,record.digest,vector.bytes()])?;
                     }
                 }
                 report.indexed += 1;
@@ -154,8 +163,9 @@ pub fn matches(
     now: i64,
     mixed: bool,
 ) -> Result<Matches> {
+    let backend = current_backend(db)?;
     let mut stmt = db.prepare(&matches_sql())?;
-    let args = params![project, now, MODEL, mixed];
+    let args = params![project, now, MODEL, mixed, backend];
     if sensitive(task) || !stmt.exists(args)? {
         return Ok(Matches::default());
     }
@@ -176,8 +186,8 @@ fn matches_sql() -> String {
     format!(
         "{SCOPED} SELECT s.id,p.start_byte,p.end_byte,coalesce(p.vector,e.vector)
          FROM embedding e CROSS JOIN scoped s ON s.id=e.memory_id
-         LEFT JOIN memory_passage_embedding p ON p.memory_id=e.memory_id AND p.digest=e.digest
-         WHERE e.model=?3 AND (s.state='active' OR ?4)
+         LEFT JOIN memory_passage_embedding p ON p.memory_id=e.memory_id AND p.digest=e.digest AND p.backend=e.backend
+         WHERE e.model=?3 AND e.backend=?5 AND (s.state='active' OR ?4)
            AND (s.status='active' OR (?4 AND s.status='pending'))"
     )
 }
@@ -247,7 +257,10 @@ mod tests {
 
     fn stored(db: &Connection, project: &str, mixed: bool) -> Result<Matches> {
         let mut stmt = db.prepare(&matches_sql())?;
-        score_rows(stmt.query(params![project, 3, MODEL, mixed])?, &vector(1.))
+        score_rows(
+            stmt.query(params![project, 3, MODEL, mixed, LEGACY_LLAMA_BACKEND])?,
+            &vector(1.),
+        )
     }
 
     #[test]
@@ -265,15 +278,16 @@ mod tests {
             (legacy, "legacy"),
         ] {
             db.execute(
-                "INSERT INTO embedding VALUES(?,?,?,?)",
-                params![id, MODEL, digest, vector(-1.).bytes()],
+                "INSERT INTO embedding(memory_id,model,backend,digest,vector) VALUES(?,?,?,?,?)",
+                params![id, MODEL, LEGACY_LLAMA_BACKEND, digest, vector(-1.).bytes()],
             )?;
         }
         let span = *passage::split(&long).last().unwrap();
         db.execute(
-            "INSERT INTO memory_passage_embedding VALUES(?,?,?,?,?)",
+            "INSERT INTO memory_passage_embedding(memory_id,backend,start_byte,end_byte,digest,vector) VALUES(?,?,?,?,?,?)",
             params![
                 active,
+                LEGACY_LLAMA_BACKEND,
                 span.start as i64,
                 span.end as i64,
                 "current",
@@ -281,8 +295,8 @@ mod tests {
             ],
         )?;
         db.execute(
-            "INSERT INTO memory_passage_embedding VALUES(?,?,?,?,?)",
-            params![legacy, 0_i64, 1_i64, "obsolete", vector(1.).bytes()],
+            "INSERT INTO memory_passage_embedding(memory_id,backend,start_byte,end_byte,digest,vector) VALUES(?,?,?,?,?,?)",
+            params![legacy, LEGACY_LLAMA_BACKEND, 0_i64, 1_i64, "obsolete", vector(1.).bytes()],
         )?;
         let actual = stored(db, store.project(), false)?;
         assert_eq!(actual.scores[&active], 1.);
@@ -304,6 +318,37 @@ mod tests {
         );
         assert_eq!(digest("short"), blake3::hash(b"short").to_hex().as_str());
         assert!(digest(&long).starts_with("passage-v1:"));
+        Ok(())
+    }
+
+    #[test]
+    fn stored_rows_from_another_backend_are_not_scored() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = MemoryStore::open(":memory:", directory.path())?;
+        let id = add(&mut store, "backend isolation target", true)?;
+        store.connection().execute(
+            "INSERT INTO embedding(memory_id,model,backend,digest,vector) VALUES(?,?,?,?,?)",
+            params![id, MODEL, "onnxruntime", "current", vector(1.).bytes()],
+        )?;
+        assert!(
+            stored(store.connection(), store.project(), false)?
+                .scores
+                .is_empty()
+        );
+        store.connection().execute(
+            "INSERT INTO embedding(memory_id,model,backend,digest,vector) VALUES(?,?,?,?,?)",
+            params![
+                id,
+                MODEL,
+                LEGACY_LLAMA_BACKEND,
+                "current",
+                vector(-1.).bytes()
+            ],
+        )?;
+        assert_eq!(
+            stored(store.connection(), store.project(), false)?.scores[&id],
+            -1.
+        );
         Ok(())
     }
 }

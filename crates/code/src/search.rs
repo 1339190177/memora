@@ -468,6 +468,9 @@ impl CodeIndex<'_> {
         pending: Option<Pending<'_>>,
     ) -> Result<Option<(memora_model::Unit, f32)>> {
         use memora_model::{self as embedding, Settings};
+        if !self.live_backend_matches_scope()? {
+            return Ok(None);
+        }
         let mut timer = crate::IndexTimer::start();
         // Sorting here also sorts the vector BLOBs during the existence probe.
         // Resolve equal scores explicitly so a different query plan is harmless.
@@ -766,6 +769,7 @@ impl CodeIndex<'_> {
             && !memora_storage::sensitive(task)
             && self.has_index()?
             && self.automatic()?
+            && self.live_backend_matches_scope().unwrap_or(false)
             && self.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM code_ref r JOIN code_vector v ON v.id=r.input
                 WHERE r.scope=(SELECT id FROM code_scope WHERE project=?)

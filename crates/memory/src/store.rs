@@ -135,6 +135,7 @@ impl MemoryStore {
     pub fn database(path: impl AsRef<Path>) -> Result<Connection> {
         let db = memora_storage::open(path)?;
         memora_storage::apply_sql(&db, include_str!("schema.sql"))?;
+        migrate_embeddings(&db)?;
         Ok(db)
     }
     pub fn open(path: impl AsRef<Path>, project: impl AsRef<Path>) -> Result<Self> {
@@ -583,4 +584,54 @@ fn decide(
         }
     }
     Ok(next)
+}
+
+/// Keep one vector row per memory and embedding backend. Existing llama.cpp
+/// rows stay readable under the default backend token.
+fn migrate_embeddings(db: &Connection) -> Result<()> {
+    let embedding_sql: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='embedding'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if !embedding_sql.is_empty() && !embedding_sql.contains("backend") {
+        db.execute_batch(
+            "CREATE TABLE embedding_new(
+                memory_id INTEGER NOT NULL REFERENCES memory, model TEXT NOT NULL,
+                backend TEXT NOT NULL DEFAULT 'llama.cpp',
+                digest TEXT NOT NULL, vector BLOB NOT NULL,
+                PRIMARY KEY(memory_id, backend));
+             INSERT INTO embedding_new(memory_id,model,backend,digest,vector)
+             SELECT memory_id,model,'llama.cpp',digest,vector FROM embedding;
+             DROP TABLE embedding;
+             ALTER TABLE embedding_new RENAME TO embedding;",
+        )?;
+    }
+    let passage_sql: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='memory_passage_embedding'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if !passage_sql.is_empty() && !passage_sql.contains("backend") {
+        db.execute_batch(
+            "CREATE TABLE memory_passage_embedding_new(
+                memory_id INTEGER NOT NULL REFERENCES memory ON DELETE CASCADE,
+                backend TEXT NOT NULL DEFAULT 'llama.cpp',
+                start_byte INTEGER NOT NULL, end_byte INTEGER NOT NULL,
+                digest TEXT NOT NULL, vector BLOB NOT NULL,
+                PRIMARY KEY(memory_id, backend, start_byte),
+                CHECK(start_byte>=0 AND end_byte>start_byte));
+             INSERT INTO memory_passage_embedding_new(
+                memory_id,backend,start_byte,end_byte,digest,vector)
+             SELECT memory_id,'llama.cpp',start_byte,end_byte,digest,vector
+             FROM memory_passage_embedding;
+             DROP TABLE memory_passage_embedding;
+             ALTER TABLE memory_passage_embedding_new RENAME TO memory_passage_embedding;",
+        )?;
+    }
+    Ok(())
 }

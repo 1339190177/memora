@@ -13,6 +13,28 @@ class Embedding(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        if self.path == "/v1/models":
+            body = json.dumps(
+                {"data": [{"id": "Qwen3-Embedding-0.6B-Q8_0", "owned_by": "llamacpp"}]}
+            ).encode()
+        elif self.path == "/props":
+            body = json.dumps(
+                {
+                    "model_alias": "Qwen3-Embedding-0.6B-Q8_0",
+                    "build_info": "fixture",
+                    "total_slots": 1,
+                }
+            ).encode()
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         assert self.path == "/v1/embeddings"
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))

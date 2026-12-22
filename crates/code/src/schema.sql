@@ -90,9 +90,11 @@ CREATE TABLE IF NOT EXISTS code_module(
 -- project owns its bindings. Only exact inputs share a physical vector.
 CREATE TABLE IF NOT EXISTS code_scope(
  id INTEGER PRIMARY KEY, project TEXT NOT NULL UNIQUE,
- repository BLOB NOT NULL, namespace BLOB NOT NULL);
+ repository BLOB NOT NULL, namespace BLOB NOT NULL,
+ backend TEXT NOT NULL DEFAULT 'llama.cpp');
 CREATE TABLE IF NOT EXISTS code_vector(
- id INTEGER PRIMARY KEY, key BLOB NOT NULL UNIQUE, vector BLOB);
+ id INTEGER PRIMARY KEY, key BLOB NOT NULL UNIQUE, vector BLOB,
+ namespace BLOB);
 CREATE TABLE IF NOT EXISTS code_ref(
  -- Never recycle an identity that a worker might still be encoding.
  id INTEGER PRIMARY KEY AUTOINCREMENT,

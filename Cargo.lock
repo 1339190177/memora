@@ -2654,6 +2654,7 @@ name = "memora-model"
 version = "0.0.2"
 dependencies = [
  "anyhow",
+ "blake3",
  "rusqlite",
  "serde",
  "serde_json",
