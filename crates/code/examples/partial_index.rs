@@ -223,6 +223,22 @@ fn main() -> Result<()> {
                 );
             }
             ensure!(symbols.values().any(|s| *s), "missing label {}", i + 1);
+            let mut embedded = false;
+            let mut dense = None;
+            for (&id, &matched) in &symbols {
+                if matched {
+                    embedded |= db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM temp.code_ref r JOIN code_vector v ON r.input=v.id
+                         WHERE r.symbol=? AND v.vector IS NOT NULL)",
+                        [id], |row| row.get::<_, bool>(0),
+                    )?;
+                    dense = dense.into_iter().chain(result.dense_rank(id)).min();
+                }
+            }
+            let shortlist = result
+                .shortlist()
+                .iter()
+                .position(|id| symbols.get(id) == Some(&true));
             let candidates = result.candidates();
             let file_pre = candidates.iter().position(|id| symbols.contains_key(id));
             let symbol_pre = candidates
@@ -252,7 +268,8 @@ fn main() -> Result<()> {
                 json!({"arm":arm,"id":i+1,"inputs":inputs,"extra":extra,
                 "file":rank.map_or(0,|v|v+1),"symbol":symbol,"candidates":candidates.len(),
                 "file_pre":file_pre.map_or(0,|v|v+1),"symbol_pre":symbol_pre.map_or(0,|v|v+1),
-                "ms":ms})
+                "embedded":u8::from(embedded),"dense":dense.unwrap_or(0),
+                "shortlist":shortlist.map_or(0,|v|v+1),"ms":ms})
             );
         }
         eprintln!("{arm} {inputs} inputs, {} queries", cases.len());

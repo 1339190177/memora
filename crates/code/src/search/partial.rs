@@ -12,6 +12,16 @@ pub struct PartialBench {
 }
 
 impl Results {
+    /// Semantic rank after module interleaving, before fusion with lexical evidence.
+    pub fn dense_rank(&self, id: i64) -> Option<usize> {
+        self.dense_ranks.get(&id).copied()
+    }
+
+    /// After shortlist diversification and promotions, before hit verification.
+    pub fn shortlist(&self) -> &[i64] {
+        &self.ranked_symbols
+    }
+
     /// Fused candidates before diversification, verification and result limits.
     pub fn candidates(&self) -> &[i64] {
         &self.scored_symbols

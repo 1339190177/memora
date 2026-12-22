@@ -5,7 +5,7 @@ use anyhow::Result;
 use rusqlite::params;
 use std::collections::{BTreeSet, HashMap};
 
-fn rr(rank: usize) -> f32 {
+pub(super) fn rr(rank: usize) -> f32 {
     10. / (9. + rank as f32)
 }
 
@@ -266,7 +266,8 @@ impl CodeIndex<'_> {
 
     // Search a named file even when all its definitions are outside the
     // global BM25 shortlist. Unqualified basenames must be unambiguous.
-    fn named_files(&self, task: &str, scores: &mut Scores) -> Result<()> {
+    fn named_files(&self, task: &str, scores: &mut Scores) -> Result<bool> {
+        let mut named = false;
         let mut lookup = self.db.prepare_cached(
             "SELECT id FROM code_symbol WHERE file=(
                 SELECT min(id) FROM code_file WHERE project=?1 AND
@@ -287,13 +288,14 @@ impl CodeIndex<'_> {
             while let Some(r) = rows.next()? {
                 let id = r.get::<_, i64>(0)?;
                 if !incidental {
+                    named = true;
                     scores.entry(id).or_default().named = true;
                 } else if let Some(c) = scores.get_mut(&id) {
                     c.focus = c.focus.max(0.5);
                 }
             }
         }
-        Ok(())
+        Ok(named)
     }
 
     pub(super) fn fuse(
@@ -302,10 +304,12 @@ impl CodeIndex<'_> {
         scores: &mut Scores,
         ranks: &HashMap<i64, usize>,
         precise: bool,
-        confidence: f32,
+        fusion: &mut super::fusion::Fusion,
     ) -> Result<()> {
         let mut timer = crate::IndexTimer::start();
-        self.named_files(task, scores)?;
+        if self.named_files(task, scores)? {
+            fusion.disable();
+        }
         timer.lap("fusion.names", scores.len());
         // Re-rank the phrase shortlist by semantic relevance within that set.
         // In particular a numeric constant may be common across unrelated APIs.
@@ -337,8 +341,8 @@ impl CodeIndex<'_> {
                 c.passage.map_or(0., rr) * 0.20,
                 weight
                     * (c.anchor_rank.map_or(0., rr) * 0.55
-                        + local.get(&id).map_or(0., |&r| 0.45 * confidence * rr(r))),
-                ranks.get(&id).map_or(0., |&r| 1.5 * confidence * rr(r)),
+                        + local.get(&id).map_or(0., |&r| fusion.vote(0.45, r))),
+                ranks.get(&id).map_or(0., |&r| fusion.vote(1.5, r)),
             ];
             c.score = if c.exact { 10. } else { 0. }
                 + c.boost * 2.5
