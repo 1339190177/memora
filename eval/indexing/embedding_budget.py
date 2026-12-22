@@ -38,7 +38,7 @@ def summarize(path):
         # Mixed queries share a batch with the writer. Count it only once.
         predicted = [r for r in arm if r.get("target") and not (mixed and r["phase"] == "search")]
         if predicted:
-            for target in (60, 150):
+            for target in sorted({60, 150} | {r["target"] for r in predicted}):
                 group = [r for r in predicted if r["target"] == target]
                 errors_ms = [abs(r["infer"] - r["predicted"]) for r in group if r["predicted"] is not None]
                 result[f"target_{target}"] = dict(

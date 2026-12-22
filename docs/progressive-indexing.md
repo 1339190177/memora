@@ -51,6 +51,8 @@ tail_seconds ≈ 剩余 token / 有效 tokens/s
 
 ## 批次延迟
 
+[分平台实测](../eval/indexing/interactive.md)建议优先看完整检索 P95 和普通、模块两类吞吐。4 核 4 GiB Docker CPU 混合负载可设置 `MEMORA_INDEX_BATCH=time` 保护前台查询。M4 Max 的 Metal 主端点配合 CPU 辅助端点时，保留默认 `scheduled`。这些是部署建议，程序不会自动按平台切换。配置变化后重新启动工作台。
+
 下一批的 token 上限是：
 
 ```text

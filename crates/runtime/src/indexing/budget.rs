@@ -5,6 +5,8 @@ use std::{collections::HashMap, time::Duration};
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Policy {
     Scheduled,
+    #[cfg(test)]
+    Interactive,
     Legacy,
     Time,
     #[cfg(test)]
@@ -94,7 +96,35 @@ impl Budget {
         }
     }
     pub fn scheduled(&self) -> bool {
+        #[cfg(test)]
+        if matches!(self.policy, Policy::Interactive) {
+            return true;
+        }
         matches!(self.policy, Policy::Scheduled)
+    }
+    // A foreground request cannot preempt a submitted batch. Bound the next
+    // dispatch using the measured cost of this input kind, while preserving
+    // the configured token and context limits and the idle throughput policy.
+    #[cfg(test)]
+    pub fn interactive_limit(
+        &self,
+        kind: &str,
+        duration: Duration,
+        recent: bool,
+    ) -> Option<(u64, usize)> {
+        if !recent || self.helper || !matches!(self.policy, Policy::Interactive) {
+            return None;
+        }
+        let ms = duration.as_millis().min(60) as u64;
+        Some((ms, self.bytes_for(kind, ms)))
+    }
+    fn bytes_for(&self, kind: &str, ms: u64) -> usize {
+        let Some(rate) = self.rates.get(kind) else {
+            return 192;
+        };
+        let available = (ms as f64 - rate.overhead - rate.error.min(ms as f64 * 0.25)).max(0.);
+        let cost = rate.ms_per_token * rate.tokens_per_byte;
+        (available / cost.max(0.001)).clamp(1., 3000.) as usize
     }
     pub fn plan(&self, kind: &str, interactive: bool) -> Plan {
         let mut plan = Plan {
@@ -105,19 +135,13 @@ impl Budget {
         match self.policy {
             Policy::Legacy | Policy::Scheduled => {}
             #[cfg(test)]
+            Policy::Interactive => {}
+            #[cfg(test)]
             Policy::Fixed(bytes) => plan.bytes = bytes,
             Policy::Time => {
                 let ms = if interactive { 60 } else { 150 };
                 plan.target_ms = Some(ms);
-                plan.bytes = match self.rates.get(kind) {
-                    None => 192,
-                    Some(rate) => {
-                        let available =
-                            (ms as f64 - rate.overhead - rate.error.min(ms as f64 * 0.25)).max(0.);
-                        let cost = rate.ms_per_token * rate.tokens_per_byte;
-                        (available / cost.max(0.001)).clamp(1., 3000.) as usize
-                    }
-                };
+                plan.bytes = self.bytes_for(kind, ms);
             }
         }
         plan
@@ -175,6 +199,31 @@ mod tests {
         assert_eq!(b.plan("module", false).bytes, 3000);
         assert_eq!(b.plan("module", false).count, 32);
         assert_eq!(b.plan("body", true).bytes, 192);
+    }
+
+    #[test]
+    fn interactive_limit_respects_policy_channel_and_shorter_budgets() {
+        let normal = Duration::from_millis(250);
+        let mut b = Budget::new(Policy::Interactive, true, false);
+        assert!(b.scheduled());
+        assert_eq!(b.interactive_limit("module", normal, false), None);
+        for budget in [
+            Budget::new(Policy::Scheduled, true, false),
+            Budget::new(Policy::Interactive, true, true),
+        ] {
+            assert_eq!(budget.interactive_limit("module", normal, true), None);
+        }
+        assert_eq!(b.interactive_limit("module", normal, true), Some((60, 192)));
+        b.observe("brief", 1024, Some(256), Duration::from_millis(100));
+        let (ms, bytes) = b.interactive_limit("brief", normal, true).unwrap();
+        assert_eq!(ms, 60);
+        assert!((192..1024).contains(&bytes));
+        let short = b
+            .interactive_limit("brief", Duration::from_millis(20), true)
+            .unwrap();
+        assert_eq!(short.0, 20);
+        assert!(short.1 < bytes);
+        assert_eq!(b.interactive_limit("module", normal, true), Some((60, 192)));
     }
 
     #[test]
