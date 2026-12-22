@@ -19,6 +19,7 @@ use std::time::UNIX_EPOCH;
 
 mod evidence;
 mod expansion;
+mod federation;
 mod feedback;
 mod graph;
 mod guidance;
@@ -102,6 +103,8 @@ struct TaskQuery {
     budget_bytes: Option<usize>,
     /// Optional whole-response cl100k_base limit, 512..32768.
     budget_tokens: Option<usize>,
+    /// Search 1..8 distinct authorized aliases together. Exclusive with workspace.
+    workspaces: Option<Vec<String>>,
     /// Host-approved alias, default if omitted.
     workspace: Option<String>,
     lexical: Option<bool>,
@@ -1189,6 +1192,9 @@ impl Server {
     )]
     fn code_task(&self, Parameters(p): Parameters<TaskQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
+        if let Some(names) = &p.workspaces {
+            return self.federated_task(&p, names).map_err(|e| e.to_string());
+        }
         let alias = p.workspace.as_deref().unwrap_or("default");
         self.in_workspace(alias, |db| {
             let mut nav = self

@@ -1,7 +1,8 @@
 import { execFile, spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { createRequire } from "node:module"
-import { dirname, join } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { mkdir, realpath } from "node:fs/promises"
 import { promisify } from "node:util"
 
 export class ContextError extends Error {
@@ -33,6 +34,71 @@ export async function verifyRepository(cwd: string, repository: string) {
   if (!matches) {
     throw new ContextError("REPOSITORY_MISMATCH", "Git remote does not match the PR repository")
   }
+}
+
+function gitEnv() {
+  const env = { ...process.env }
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) {
+    delete env[key]
+  }
+  return env
+}
+
+export async function worktreeRoot(cwd: string) {
+  const { stdout } = await promisify(execFile)("git", ["rev-parse", "--show-toplevel"], {
+    cwd,
+    env: gitEnv(),
+    timeout: 10000,
+  })
+  return realpath(stdout.trim())
+}
+
+function inside(child: string, parent: string) {
+  const rel = relative(parent, child)
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
+}
+
+async function nearestExisting(path: string) {
+  let current = resolve(path)
+  for (;;) {
+    try {
+      return await realpath(current)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      const parent = dirname(current)
+      if (parent === current) {
+        throw new ContextError("INVALID_ARGUMENT", "cacheDir must be outside every Git worktree")
+      }
+      current = parent
+    }
+  }
+}
+
+function rejectInside(path: string, trees: string[]) {
+  if (trees.some((tree) => inside(path, tree))) {
+    throw new ContextError("INVALID_ARGUMENT", "cacheDir must be outside every Git worktree")
+  }
+}
+
+async function worktrees(roots: string[]) {
+  return Promise.all(roots.map((root) => worktreeRoot(root)))
+}
+
+// Match the native index check: reject a path whose nearest existing ancestor
+// is inside any worktree. Call this before creating or reading snapshots.
+export async function assertCacheOutsideWorktrees(directory: string, roots: string[]) {
+  rejectInside(await nearestExisting(directory), await worktrees(roots))
+}
+
+// Recheck after creating the directory so a replaced symlink cannot land inside
+// a worktree between the ancestor check and the first snapshot write.
+export async function ensureCacheOutsideWorktrees(directory: string, roots: string[]) {
+  const trees = await worktrees(roots)
+  rejectInside(await nearestExisting(directory), trees)
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  const resolved = await realpath(directory)
+  rejectInside(resolved, trees)
+  return resolved
 }
 
 export interface LocalResult {

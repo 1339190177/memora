@@ -3,6 +3,10 @@
 use super::*;
 use std::ops::Range;
 
+pub(super) fn trace_enabled() -> bool {
+    std::env::var("MEMORA_TASK_TRACE").as_deref() == Ok("1")
+}
+
 struct Snapshot {
     tree: TrackedTree,
     allowed: HashSet<String>,
@@ -132,7 +136,7 @@ impl TaskPlan {
         session: &mut NavigationSession,
         selection: Range<usize>,
     ) -> Result<Option<crate::Report>> {
-        let page = self.page(selection)?;
+        let page = self.page(selection.clone())?;
         ensure!(
             page.entries.iter().map(|f| f.ranges.len()).sum::<usize>() <= 256,
             "too many source intervals"
@@ -145,6 +149,22 @@ impl TaskPlan {
             verify_head(&self.plan.project, self.plan.head.as_deref())?;
             None
         };
+        // Keep diagnostics out of the measured response and off MCP stdout.
+        if trace_enabled() {
+            let paths: Vec<_> = self.plan.files.iter().map(|f| &f.path).collect();
+            let candidates: Vec<_> = self
+                .plan
+                .items
+                .iter()
+                .map(|e| (e.file, e.start, e.end))
+                .collect();
+            let trace = serde_json::json!({
+                "paths": paths, "candidates": candidates,
+                "packed": self.order, "selected": [selection.start,selection.end]
+            });
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr().lock(), "memora.task {trace}");
+        }
         session.issue(&self.plan, &page);
         Ok(report)
     }
@@ -340,6 +360,10 @@ impl NavigationSession {
                 );
                 if result.as_ref().is_some_and(|r| !r.literal_only) {
                     plan.routes(&index, allowed, &seeds, &expanded)?;
+                }
+                if structural::enabled("SLICES") && result.as_ref().is_some_and(|r| !r.literal_only)
+                {
+                    plan.statements(&self.layouts, &prompt);
                 }
                 plan.blocks(&prompt);
             }

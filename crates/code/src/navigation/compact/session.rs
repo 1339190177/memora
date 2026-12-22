@@ -14,6 +14,39 @@ pub(in crate::navigation) struct Cursor {
 }
 
 impl NavigationSession {
+    /// Recheck selected files after the other repositories have finished.
+    pub fn verify_task_files(&self, project: &str, handles: &HashSet<String>) -> Result<()> {
+        let allowed = visible(project)?;
+        let mut checked = HashSet::new();
+        for loc in self.issued.iter().filter(|l| handles.contains(&l.handle)) {
+            ensure!(
+                loc.project == project && allowed.contains(&loc.path),
+                "workspace visibility changed"
+            );
+            if checked.insert(&loc.path) {
+                let src = read(Path::new(project), &loc.path)?.context("source unavailable")?;
+                ensure!(
+                    digest(&src) == loc.hash && admissible(&loc.path, &src),
+                    "source changed during retrieval"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Transfer only the handles returned by a shared multi-root budget.
+    pub fn adopt_task(&mut self, other: Self, handles: &HashSet<String>) {
+        self.issued.extend(
+            other
+                .issued
+                .into_iter()
+                .filter(|l| handles.contains(&l.handle)),
+        );
+        while self.issued.len() > 256 {
+            self.issued.pop_front();
+        }
+    }
+
     pub(super) fn start(
         &mut self,
         plan: Plan,

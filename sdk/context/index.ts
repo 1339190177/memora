@@ -1,6 +1,7 @@
+import { SourceState } from "./sources.js"
 import { resolve } from "node:path"
 import { realpath } from "node:fs/promises"
-import { ContextError, Engine, type LocalResult, verifyRepository } from "./native.js"
+import { assertCacheOutsideWorktrees, ContextError, Engine, type LocalResult } from "./native.js"
 import {
   assemble,
   bounded,
@@ -24,11 +25,13 @@ export type {
   Evidence,
   Query,
   Snapshot,
+  SourceDelta,
+  SourceSnapshot,
   SourceRecord,
   TaskQuery,
 } from "./retrieval.js"
 
-type Loaded = Awaited<ReturnType<ContextSource["load"]>> & { generation: string }
+
 type SearchQuery = Query & { limit?: number }
 export interface LocalSearchStatus {
   state: "not_ready" | "ready" | "stale"
@@ -58,6 +61,8 @@ interface Preparation {
 export interface WorkspaceOptions {
   index?: { directory: string; scope?: string }
   root: string
+  repositories?: Record<string, string>
+  cacheDir?: string
   sources?: Record<string, ContextSource>
   signal?: AbortSignal
 }
@@ -67,10 +72,31 @@ export interface ReadRequest {
   maxBytes?: number
 }
 export type ContextReader = Pick<WorkspaceContext, "search" | "assemble" | "status" | "read">
-type Saved = Pick<Candidate, "locator"> & { ref: Evidence["ref"] }
+type Saved = Pick<Candidate, "locator"> & { alias: string; ref: Evidence["ref"] }
+type EngineStatus = {
+  head: string | null
+  search: LocalSearchStatus
+  protocol?: number
+}
 
 function fail(message: string): never {
   throw new ContextError("INVALID_ARGUMENT", message)
+}
+
+function statusOf(error: unknown) {
+  if (typeof error === "object" && error && "status" in error) {
+    const status = Number((error as { status: unknown }).status)
+    if (Number.isInteger(status)) return status
+  }
+  const message = error instanceof Error ? error.message : ""
+  const match = /\bHTTP (401|403|404|429|5\d\d)\b/.exec(message)
+  return match ? Number(match[1]) : undefined
+}
+
+function revoked(error: unknown) {
+  if (error instanceof ContextError && error.code === "ACCESS_DENIED") return true
+  const status = statusOf(error)
+  return status === 401 || status === 403 || status === 404
 }
 
 function normalize<T extends Query>(input: string | T): T {
@@ -90,7 +116,8 @@ function normalize<T extends Query>(input: string | T): T {
 
 export class WorkspaceContext {
   readonly #engine: Engine
-  readonly #sources = new Map<string, Loaded>()
+  readonly #sources = new Map<string, SourceState>()
+  readonly #repos = new Map<string, { engine: Engine; sourceId: string }>()
   readonly #handles = new Map<string, Saved>()
   readonly #localId: string
   #closed = false
@@ -113,6 +140,7 @@ export class WorkspaceContext {
         scope: digest(index.scope ?? "local"),
       },
     )
+    this.#repos.set("local", { engine: this.#engine, sourceId: this.#localId })
     this.reader = Object.freeze({
       search: this.search.bind(this),
       assemble: this.assemble.bind(this),
@@ -122,42 +150,41 @@ export class WorkspaceContext {
   }
 
   static async open(
-    { root, index, sources = {}, signal = AbortSignal.timeout(120000) }: WorkspaceOptions,
+    {
+      root,
+      index,
+      repositories = {},
+      cacheDir,
+      sources = {},
+      signal = AbortSignal.timeout(120000),
+    }: WorkspaceOptions,
   ) {
     signal.throwIfAborted()
     const path = await realpath(root)
     const ctx = new WorkspaceContext(path, index)
     try {
-      await ctx.status()
-      const ids = new Set<string>()
-      for (const [alias, source] of Object.entries(sources)) {
-        if (
-          !/^[a-zA-Z][\w-]{0,63}$/.test(alias) || alias === "local" || alias in Object.prototype
-        ) {
-          fail("Invalid or reserved alias: " + alias)
-        }
-        signal.throwIfAborted()
-        try {
-          if (source.repository) await verifyRepository(path, source.repository)
-          const data = structuredClone(await source.load(signal))
-          signal.throwIfAborted()
-          if (!data.sourceId || ids.has(data.sourceId) || data.sourceId === ctx.#localId) {
-            fail("Invalid or duplicate source")
-          }
-          ids.add(data.sourceId)
-          if (new Set(data.records.map((r) => r.recordId)).size !== data.records.length) {
-            fail("Duplicate record")
-          }
-          ctx.#sources.set(alias, { ...data, generation: digest(JSON.stringify(data)) })
-        } catch (error) {
-          const code = error instanceof ContextError ? error.code : "SOURCE_UNAVAILABLE"
-          throw new ContextError(
-            code,
-            alias + ": " + (error instanceof Error ? error.message : "Sync failed"),
-            alias,
-          )
-        }
+      function validate(alias: string) {
+        if (!/^[a-zA-Z][\w-]{0,63}$/.test(alias) || alias in Object.prototype ||
+          ctx.#repos.has(alias)) fail("Invalid or reserved alias: " + alias)
       }
+      const paths = new Set([path])
+      if (Object.keys(repositories).length > 15) fail("Too many repositories")
+      for (const [alias, dir] of Object.entries(repositories)) {
+        validate(alias)
+        signal.throwIfAborted()
+        const location = await realpath(dir)
+        if (paths.has(location)) fail("Duplicate repository")
+        paths.add(location)
+        ctx.#repos.set(alias, { engine: new Engine(location), sourceId: "worktree:" + digest(location) })
+      }
+      const roots = [...paths]
+      if (cacheDir) await assertCacheOutsideWorktrees(cacheDir, roots)
+      await ctx.status()
+      for (const [alias, source] of Object.entries(sources)) {
+        validate(alias)
+        ctx.#sources.set(alias, new SourceState(alias, source, path, cacheDir, roots))
+      }
+      await ctx.sync(undefined, signal)
       return ctx
     } catch (error) {
       await ctx.close()
@@ -169,16 +196,81 @@ export class WorkspaceContext {
     if (this.#closed) throw new ContextError("CLOSED", "Workspace closed")
   }
 
+  #names() {
+    return [...this.#repos.keys(), ...this.#sources.keys()]
+  }
+
+  async #engineStatus(engine: Engine) {
+    const status = await engine.request<EngineStatus>("status")
+    if (status.protocol !== 1) {
+      throw new ContextError(
+        "ENGINE_VERSION",
+        "The SDK and native Memora package must match version. This SDK requires protocol 1 with id-correlated responses.",
+      )
+    }
+    return status
+  }
+
+  async #access(state: SourceState, signal: AbortSignal, refresh = false) {
+    const old = state.data?.generation
+    try {
+      if (refresh) {
+        const ids = new Set([...this.#repos.values()].map((r) => r.sourceId))
+        for (const other of this.#sources.values()) {
+          if (other !== state && other.data) ids.add(other.data.sourceId)
+        }
+        await state.refresh(signal, ids)
+      } else {
+        if (!state.data) throw new Error("Source unavailable, sync required")
+        await state.authorize(signal)
+      }
+      this.#active()
+      return state.data!
+    } catch (error) {
+      if (revoked(error)) {
+        await state.invalidate()
+        throw new ContextError("ACCESS_DENIED", state.alias + ": source access revoked", state.alias)
+      }
+      if (error instanceof ContextError) {
+        throw new ContextError(error.code, state.alias + ": " + error.message, state.alias)
+      }
+      const detail = error instanceof Error ? error.message : "source unavailable"
+      throw new ContextError("SOURCE_UNAVAILABLE", state.alias + ": " + detail, state.alias)
+    } finally {
+      if (!state.data || old !== state.data.generation) {
+        for (const [handle, saved] of this.#handles) {
+          if (saved.alias === state.alias) this.#handles.delete(handle)
+        }
+      }
+    }
+  }
+
+  sync(alias?: string, signal = AbortSignal.timeout(120000)) {
+    return this.#serial(async () => {
+      this.#active()
+      const snapshot: Snapshot = {}
+      for (const name of alias === undefined ? this.#sources.keys() : [alias]) {
+        const state = this.#sources.get(name)
+        if (!state) fail("Unknown external source")
+        const { sourceId, generation } = await this.#access(state, signal, true)
+        snapshot[name] = { sourceId, generation }
+      }
+      return snapshot
+    })
+  }
+
   async #snapshot(selected: string[]): Promise<Snapshot> {
     this.#active()
     const snapshot: Snapshot = {}
-    for (const name of selected) {
-      if (name === "local") {
-        const { head } = await this.#engine.request<{ head: string | null }>("status")
-        snapshot.local = { sourceId: this.#localId, head }
+    for (const name of new Set(selected)) {
+      const repo = this.#repos.get(name)
+      if (repo) {
+        const { head } = await this.#engineStatus(repo.engine)
+        snapshot[name] = { sourceId: repo.sourceId, head }
       } else {
-        const scope = this.#sources.get(name)
-        if (!scope) fail("Unknown source: " + name)
+        const state = this.#sources.get(name)
+        if (!state) fail("Unknown source: " + name)
+        const scope = await this.#access(state, AbortSignal.timeout(30000))
         snapshot[name] = { sourceId: scope.sourceId, generation: scope.generation }
       }
     }
@@ -187,19 +279,10 @@ export class WorkspaceContext {
 
   async status() {
     this.#active()
-    const local = await this.#engine.request<{
-      head: string | null
-      search: LocalSearchStatus
-      protocol?: number
-    }>("status")
-    if (local.protocol !== 1) {
-      throw new ContextError(
-        "ENGINE_VERSION",
-        "The SDK and native Memora package must match version. This SDK requires protocol 1 with id-correlated responses.",
-      )
-    }
+    const local = await this.#engineStatus(this.#engine)
     const snapshot: Snapshot = {
       local: { sourceId: this.#localId, head: local.head },
+      ...await this.#snapshot([...this.#repos.keys()].filter((name) => name !== "local")),
       ...await this.#snapshot([...this.#sources.keys()]),
     }
     return { snapshot, ready: true, sources: { local: { search: local.search } } }
@@ -250,13 +333,13 @@ export class WorkspaceContext {
   }
 
   async #retrieve(query: TaskQuery, intent?: string) {
-    const selected = query.sources ?? ["local", ...this.#sources.keys()]
+    const selected = query.sources ?? this.#names()
     const snapshot = await this.#snapshot(selected)
     for (const [name, expected] of Object.entries(query.expectedVersion ?? {})) {
       if (!Object.hasOwn(snapshot, name)) fail("Version outside query scope")
       const version = snapshot[name]
       if (
-        name === "local"
+        this.#repos.has(name)
           ? ("head" in expected ? version.head !== expected.head : !("generation" in expected))
           : !("generation" in expected && version.generation === expected.generation)
       ) {
@@ -266,8 +349,9 @@ export class WorkspaceContext {
     const pool: Candidate[] = []
     const keys = terms([query.query, ...query.symbols ?? [], ...query.files ?? []].join(" "))
     const hints: [string, string][] = []
-    for (const [name, source] of this.#sources) {
+    for (const [name, state] of this.#sources) {
       if (!selected.includes(name)) continue
+      const source = state.data!
       for (const record of source.records) {
         if (query.kinds && !query.kinds.includes(record.kind)) continue
         const candidate = external(name, source.sourceId, record, keys)
@@ -279,22 +363,31 @@ export class WorkspaceContext {
       for (const hint of source.additions ?? []) hints.push(hint)
     }
     let limited = false
-    if (snapshot.local) {
-      const additions = hints.map((pair) => ({ pair, score: match(pair[1], keys) }))
+    for (const [alias, repo] of this.#repos) {
+      if (!snapshot[alias]) continue
+      const scoped = alias === "local" ? hints : []
+      const additions = scoped.map((pair) => ({ pair, score: match(pair[1], keys) }))
         .sort((a, b) => b.score - a.score).slice(0, 32).map((c) => c.pair)
       const text = [query.query, ...query.symbols ?? [], ...query.files ?? []].join(" ")
-      const result = await this.#engine.request<LocalResult>("query", { query: text, additions })
-      if (result.head !== snapshot.local.head) {
-        throw new ContextError("STALE_VERSION", "HEAD changed")
+      const result = await repo.engine.request<LocalResult>("query", { query: text, additions })
+      if (result.head !== snapshot[alias].head) {
+        throw new ContextError("STALE_VERSION", "HEAD changed", alias)
       }
       // Compare the actual verified inputs, including same-HEAD working-tree edits.
-      const expected = query.expectedVersion?.local
+      const expected = query.expectedVersion?.[alias]
       if (expected && "generation" in expected && expected.generation !== result.generation) {
-        throw new ContextError("STALE_VERSION", "Index generation changed", "local")
+        throw new ContextError("STALE_VERSION", "Index generation changed", alias)
       }
-      snapshot.local.generation = result.generation
-      limited = result.limited || hints.length > additions.length
-      pool.push(...local(this.#localId, result, keys, new Set(query.files ?? [])))
+      snapshot[alias].generation = result.generation
+      limited ||= result.limited || scoped.length > additions.length
+      pool.push(...local(alias, repo.sourceId, result, keys, new Set(query.files ?? [])))
+    }
+    if (this.#repos.size > 1) {
+      for (const [alias, repo] of this.#repos) {
+        if (!snapshot[alias]) continue
+        const { head } = await this.#engineStatus(repo.engine)
+        if (head !== snapshot[alias].head) throw new ContextError("STALE_VERSION", "HEAD changed", alias)
+      }
     }
     return { snapshot, candidates: rank(pool, query, intent), limited }
   }
@@ -302,7 +395,7 @@ export class WorkspaceContext {
   #issue(candidates: Candidate[], count: number) {
     this.#active()
     for (const { item, locator } of candidates.slice(0, count)) {
-      this.#handles.set(item.handle, { ref: structuredClone(item.ref), locator })
+      this.#handles.set(item.handle, { alias: item.sourceAlias, ref: structuredClone(item.ref), locator })
     }
     while (this.#handles.size > 256) this.#handles.delete(this.#handles.keys().next().value!)
   }
@@ -343,7 +436,11 @@ export class WorkspaceContext {
     })
   }
 
-  async read({ handle, offset = 0, maxBytes = 8192 }: ReadRequest) {
+  read(request: ReadRequest) {
+    return this.#serial(() => this.#read(request))
+  }
+
+  async #read({ handle, offset = 0, maxBytes = 8192 }: ReadRequest) {
     this.#active()
     bounded(maxBytes, 4, 65536)
     bounded(offset, 0, Number.MAX_SAFE_INTEGER)
@@ -351,7 +448,7 @@ export class WorkspaceContext {
     if (!saved) throw new ContextError("HANDLE_EXPIRED", "Unknown or expired handle")
     const ref = structuredClone(saved.ref)
     if ("native" in saved.locator) {
-      const slice = await this.#engine.request<{ text: string; next_offset: number | null }>(
+      const slice = await this.#repos.get(saved.alias)!.engine.request<{ text: string; next_offset: number | null }>(
         "read",
         {
           handle: saved.locator.native,
@@ -361,6 +458,7 @@ export class WorkspaceContext {
       )
       return { ref, text: slice.text, nextOffset: slice.next_offset ?? undefined }
     }
+    await this.#access(this.#sources.get(saved.alias)!, AbortSignal.timeout(30000))
     const data = Buffer.from(saved.locator.text)
     if (offset > data.length || (data[offset] & 192) === 128) fail("Invalid UTF-8 offset")
     let end = Math.min(offset + maxBytes, data.length)
@@ -375,9 +473,10 @@ export class WorkspaceContext {
   async close() {
     this.#closed = true
     this.#preparing?.controller.abort()
+    await this.#queue
     this.#handles.clear()
     this.#sources.clear()
-    await this.#engine.close()
+    await Promise.all([...this.#repos.values()].map((r) => r.engine.close()))
   }
   [Symbol.asyncDispose]() {
     return this.close()

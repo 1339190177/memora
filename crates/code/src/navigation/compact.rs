@@ -111,6 +111,7 @@ enum Origin {
     Supplement,
     Explicit,
 }
+#[derive(Clone)]
 struct Evidence {
     file: usize,
     start: usize,
