@@ -1,7 +1,7 @@
 import { SourceState } from "./sources.js"
 import { resolve } from "node:path"
 import { realpath } from "node:fs/promises"
-import { ContextError, Engine, type LocalResult } from "./native.js"
+import { assertCacheOutsideWorktrees, ContextError, Engine, type LocalResult } from "./native.js"
 import {
   assemble,
   bounded,
@@ -83,6 +83,22 @@ function fail(message: string): never {
   throw new ContextError("INVALID_ARGUMENT", message)
 }
 
+function statusOf(error: unknown) {
+  if (typeof error === "object" && error && "status" in error) {
+    const status = Number((error as { status: unknown }).status)
+    if (Number.isInteger(status)) return status
+  }
+  const message = error instanceof Error ? error.message : ""
+  const match = /\bHTTP (401|403|404|429|5\d\d)\b/.exec(message)
+  return match ? Number(match[1]) : undefined
+}
+
+function revoked(error: unknown) {
+  if (error instanceof ContextError && error.code === "ACCESS_DENIED") return true
+  const status = statusOf(error)
+  return status === 401 || status === 403 || status === 404
+}
+
 function normalize<T extends Query>(input: string | T): T {
   const opt = typeof input === "string" ? { query: input } as T : structuredClone(input)
   if (typeof opt?.query !== "string" || !opt.query.trim() || Buffer.byteLength(opt.query) > 4096) {
@@ -161,10 +177,12 @@ export class WorkspaceContext {
         paths.add(location)
         ctx.#repos.set(alias, { engine: new Engine(location), sourceId: "worktree:" + digest(location) })
       }
+      const roots = [...paths]
+      if (cacheDir) await assertCacheOutsideWorktrees(cacheDir, roots)
       await ctx.status()
       for (const [alias, source] of Object.entries(sources)) {
         validate(alias)
-        ctx.#sources.set(alias, new SourceState(alias, source, path, cacheDir))
+        ctx.#sources.set(alias, new SourceState(alias, source, path, cacheDir, roots))
       }
       await ctx.sync(undefined, signal)
       return ctx
@@ -209,9 +227,15 @@ export class WorkspaceContext {
       this.#active()
       return state.data!
     } catch (error) {
-      await state.invalidate()
-      const code = error instanceof ContextError ? error.code : "SOURCE_UNAVAILABLE"
-      throw new ContextError(code, state.alias + ": source unavailable", state.alias)
+      if (revoked(error)) {
+        await state.invalidate()
+        throw new ContextError("ACCESS_DENIED", state.alias + ": source access revoked", state.alias)
+      }
+      if (error instanceof ContextError) {
+        throw new ContextError(error.code, state.alias + ": " + error.message, state.alias)
+      }
+      const detail = error instanceof Error ? error.message : "source unavailable"
+      throw new ContextError("SOURCE_UNAVAILABLE", state.alias + ": " + detail, state.alias)
     } finally {
       if (!state.data || old !== state.data.generation) {
         for (const [handle, saved] of this.#handles) {

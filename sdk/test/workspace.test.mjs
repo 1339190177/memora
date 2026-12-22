@@ -456,3 +456,98 @@ test("cache cannot be created inside the source tree", async (t) => {
   )
   assert.equal(existsSync(directory), false)
 })
+
+function cachedFeed(overrides = {}) {
+  return {
+    cacheKey: "account:a",
+    authorize: async () => true,
+    load: async () => ({ sourceId: "feed", cursor: "etag-0", records: [record] }),
+    sync: async (_signal, previous) => ({
+      sourceId: "feed",
+      cursor: previous.cursor,
+      records: previous.records,
+    }),
+    ...overrides,
+  }
+}
+
+test("transient source errors keep disk snapshots, ETags and handles", async (t) => {
+  const { readdirSync } = await import("node:fs")
+  const { root } = fixture(t)
+  const cacheDir = mkdtempSync(join(tmpdir(), "memora transient "))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  let mode = "ok"
+  const feed = cachedFeed({
+    authorize: async () => {
+      if (mode === "429") throw Object.assign(new Error("GitHub HTTP 429"), { status: 429 })
+      if (mode === "503") throw Object.assign(new Error("GitHub HTTP 503"), { status: 503 })
+      if (mode === "timeout") throw Object.assign(new Error("network timeout"), { name: "TimeoutError" })
+      if (mode === "abort") throw Object.assign(new Error("aborted"), { name: "AbortError" })
+      return true
+    },
+  })
+  await using ctx = await WorkspaceContext.open({ root, cacheDir, sources: { feed } })
+  const q = { query: "refundFee", sources: ["feed"] }
+  const hit = (await ctx.search(q)).hits[0]
+  const files = readdirSync(cacheDir)
+  assert.equal(files.length, 1)
+  for (const next of ["429", "503", "timeout", "abort"]) {
+    mode = next
+    await assert.rejects(ctx.read(hit), { code: "SOURCE_UNAVAILABLE" })
+    assert.deepEqual(readdirSync(cacheDir), files)
+    assert.equal((await ctx.search({ query, sources: ["local"] })).hits.length > 0, true)
+    mode = "ok"
+    assert.equal((await ctx.read(hit)).text.includes("refundFee"), true)
+  }
+})
+
+test("revocation status codes wipe disk snapshots and expire handles", async (t) => {
+  const { readdirSync } = await import("node:fs")
+  for (const status of [401, 403, 404]) {
+    const { root } = fixture(t)
+    const cacheDir = mkdtempSync(join(tmpdir(), "memora revoked "))
+    t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+    let current = 200
+    const feed = cachedFeed({
+      authorize: async () => {
+        if (current === 200) return true
+        throw Object.assign(new Error("GitHub HTTP " + current), { status: current })
+      },
+    })
+    const ctx = await WorkspaceContext.open({ root, cacheDir, sources: { feed } })
+    t.after(() => ctx.close())
+    const hit = (await ctx.search({ query: "refundFee", sources: ["feed"] })).hits[0]
+    assert.equal(readdirSync(cacheDir).length, 1)
+    current = status
+    await assert.rejects(ctx.read(hit), { code: "ACCESS_DENIED" })
+    assert.deepEqual(readdirSync(cacheDir), [])
+    await assert.rejects(ctx.read(hit), { code: "HANDLE_EXPIRED" })
+  }
+})
+
+test("cacheDir inside any worktree is rejected, including from a subdirectory", async (t) => {
+  const { mkdirSync } = await import("node:fs")
+  const primary = fixture(t)
+  const secondary = fixture(t)
+  const feed = cachedFeed()
+  mkdirSync(join(primary.root, "pkg"))
+  primary.write("pkg/keep.ts", code)
+  primary.git("add", "pkg/keep.ts")
+  primary.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "pkg")
+  for (const cacheDir of [
+    join(primary.root, "cache"),
+    join(secondary.root, "cache"),
+    primary.root,
+  ]) {
+    await assert.rejects(
+      WorkspaceContext.open({
+        root: join(primary.root, "pkg"),
+        repositories: { lib: secondary.root },
+        cacheDir,
+        sources: { feed },
+      }),
+      /outside every Git worktree/,
+    )
+    if (cacheDir.endsWith("cache")) assert.equal(existsSync(cacheDir), false)
+  }
+})
