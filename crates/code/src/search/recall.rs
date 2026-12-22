@@ -348,7 +348,10 @@ impl CodeIndex<'_> {
                     * (c.anchor_rank.map_or(0., rr) * 0.55
                         + fusion.phrase_vote(c, local.get(&id).copied(), pending.contains(&id))),
                 ranks.get(&id).map_or(0., |&r| fusion.vote(1.5, r)),
+                c.gloss.map_or(0., rr),
             ];
+            let [symbol, passage, anchor, dense, gloss] = evidence;
+            let lexical = symbol + passage;
             c.score = if c.exact { 10. } else { 0. }
                 + c.boost * 2.5
                 + 0.85 * c.literal as f32
@@ -356,13 +359,12 @@ impl CodeIndex<'_> {
                 + c.purpose
                 + c.identifier_score
                 + if c.site { 0.8 } else { 0. }
-                + evidence[2]
-                + evidence[3]
+                + anchor
+                + dense
+                + gloss
                 + reranker
                     .as_ref()
-                    .map_or(evidence[0] + evidence[1], |ranker| {
-                        ranker.score(c, evidence[0] + evidence[1])
-                    });
+                    .map_or(lexical, |ranker| ranker.score(c, lexical));
             if c.score >= 0.08 || c.named {
                 shortlist.insert(id, evidence);
             }
@@ -376,7 +378,7 @@ impl CodeIndex<'_> {
              CROSS JOIN code_symbol s ON s.id=a.value
              CROSS JOIN code_file f ON f.id=s.file WHERE f.project=?2",
         )?;
-        let mut files = HashMap::<i64, [f32; 4]>::new();
+        let mut files = HashMap::<i64, [f32; 5]>::new();
         let mut members = Vec::new();
         let language = super::language::Language::request(task);
         let wants_tests = source.requests_tests() || describes_test(task);
@@ -515,6 +517,34 @@ pub(super) fn reserve_files(ranked: &mut [(f32, i64)], scores: &Scores, limit: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_and_gloss_can_each_nominate_a_file_without_lexical_hits() -> Result<()> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE code_file(id INTEGER PRIMARY KEY, project, path);
+             CREATE TABLE code_symbol(id INTEGER PRIMARY KEY, file, is_test);
+             INSERT INTO code_file VALUES (1,'repo','src/a.rs'), (2,'repo','src/b.rs');
+             INSERT INTO code_symbol VALUES (1,1,0), (2,2,0);",
+        )?;
+        let mut scores = Scores::new();
+        // A flat neighbourhood leaves only the dense rank vote.
+        scores.entry(1).or_default().similarity = Some(0.5);
+        scores.entry(2).or_default().gloss = Some(1);
+        let mut fusion = crate::search::fusion::Fusion::new(1., false);
+        CodeIndex::new(&db, "repo").fuse(
+            "find records",
+            &mut scores,
+            &HashMap::from([(1, 1)]),
+            false,
+            &mut fusion,
+            2,
+        )?;
+        assert_eq!(scores[&1].file, Some(1));
+        assert_eq!(scores[&2].file, Some(2));
+        assert!(scores[&1].score > scores[&2].score);
+        Ok(())
+    }
 
     #[test]
     fn assertions_need_verification_intent() {

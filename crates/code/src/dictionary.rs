@@ -2,7 +2,7 @@
 use crate::search::han;
 use std::{collections::HashMap, sync::LazyLock};
 
-const DATA: &[u8] = include_bytes!("../../../../data/zh-en.tsv.zst");
+pub(crate) const DATA: &[u8] = include_bytes!("../data/zh-en.tsv.zst");
 
 static TEXT: LazyLock<String> = LazyLock::new(|| {
     String::from_utf8(zstd::stream::decode_all(DATA).expect("embedded dictionary"))
@@ -12,8 +12,24 @@ static TEXT: LazyLock<String> = LazyLock::new(|| {
 static FORWARD: LazyLock<HashMap<&str, &str>> =
     LazyLock::new(|| TEXT.lines().filter_map(|s| s.split_once('\t')).collect());
 
+static REVERSE: LazyLock<HashMap<&str, Vec<&str>>> = LazyLock::new(|| {
+    let mut index = HashMap::<_, Vec<_>>::new();
+    for line in TEXT.lines() {
+        let mut parts = line.split('\t');
+        let zh = parts.next().unwrap();
+        for en in parts {
+            index.entry(en).or_default().push(zh);
+        }
+    }
+    index
+});
+
+pub(crate) fn senses(word: &str) -> impl Iterator<Item = &'static str> {
+    REVERSE.get(word).into_iter().flatten().copied().take(8)
+}
+
 #[derive(Default)]
-pub(super) struct Translation {
+pub(crate) struct Translation {
     pub branch: Option<String>,
     extra: String,
 }
@@ -28,7 +44,7 @@ impl Translation {
     }
 }
 
-pub(super) fn translate(q: &str, dense: bool) -> Translation {
+pub(crate) fn translate(q: &str, dense: bool) -> Translation {
     match std::env::var("MEMORA_CODE_DICTIONARY").as_deref() {
         Ok("0") => Translation::default(),
         Ok("1") => lookup(q),

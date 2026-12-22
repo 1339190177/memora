@@ -3,21 +3,10 @@
 use super::{candidates::Seed, *};
 mod anchors;
 mod blocks;
-mod dictionary;
 mod flow;
 mod rank;
 mod statements;
 pub(in crate::navigation) use blocks::Layouts;
-
-pub(super) fn expand(index: &CodeIndex<'_>, result: Results, q: &str) -> Result<(Results, String)> {
-    let t = dictionary::translate(q, result.semantic && !result.offline);
-    let result = if let Some(branch) = &t.branch {
-        index.expand_task_lexical(result, branch, 32)?
-    } else {
-        result
-    };
-    Ok((result, t.prompt(q)))
-}
 
 fn compact_tests(lower: &str) -> bool {
     supplement::wants_tests(lower)

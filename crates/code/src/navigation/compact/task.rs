@@ -265,25 +265,13 @@ impl NavigationSession {
             "invalid or sensitive query"
         );
         index.evidence_pool = true;
-        // A detailed report already supplies identifiers and reproduction steps.
-        // Use the compact source ranking unchanged. Preserve task expansion
-        // for short questions, translated terms and history-directed lookups.
         let structural = std::env::var("MEMORA_EVIDENCE_STRUCTURAL").as_deref() == Ok("1")
             && !repair::requested(q);
-        let extra = if structural {
-            String::new()
-        } else {
-            rewrite::rewrite(q)
-        };
         let shared = repair::report(q)
             && history_path.is_none()
-            && (extra.is_empty() || !q.chars().any(crate::search::han))
+            && !q.chars().any(crate::search::han)
             && std::env::var("MEMORA_REPAIR_SLICES").as_deref() != Ok("0");
-        let mut expanded = if shared || extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
-            q.to_owned()
-        } else {
-            format!("{q} {extra}")
-        };
+        let mut expanded = q.to_owned();
         let mut symbols = Vec::new();
         let mut abstained = false;
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
@@ -291,18 +279,9 @@ impl NavigationSession {
             if !structural && history_path.is_none() && relevance::abstain(q, &result, allowed) {
                 result.hits.clear();
                 abstained = true;
-            } else if structural && !result.literal_only {
-                (result, expanded) = structural::expand(&index, result, q)?;
-            } else if expanded != q && !result.literal_only {
-                // Keep mixed-language API names, but do not spend the
-                // lexical term cap on untranslated Han bigrams a second time.
-                let english = expanded
-                    .split(|c: char| !c.is_ascii())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                result = index.expand_task(result, &english, 32)?;
+            } else {
+                (result, expanded) =
+                    index.expand_evidence(q, result, 32, semantic && !structural)?;
             }
             result.prefer_source(q);
             for hit in result.hits.iter().take(12) {
@@ -365,10 +344,7 @@ impl NavigationSession {
         } else {
             let seeds = plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
             if !source_first {
-                plan.focus(
-                    &prompt,
-                    intent::descriptive(q) && result.as_ref().is_some_and(|r| !r.literal_only),
-                );
+                plan.focus(&prompt);
                 if result.as_ref().is_some_and(|r| !r.literal_only) {
                     plan.routes(&index, allowed, &seeds, &expanded)?;
                 }

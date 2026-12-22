@@ -8,41 +8,11 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn stem(word: &str) -> &str {
-    match word {
-        "directory" | "directories" => "dir",
-        "ancestor" | "ancestors" => "parent",
-        "vcs" | "repository" => "git",
-        "excluding" | "excludes" => "exclude",
-        "configuration" => "config",
-        "following" => "follow",
-        "folding" => "insensitive",
-        "gitignore" => "ignore",
-        "matching" | "matcher" => "match",
-        "filtering" | "filters" => "filter",
-        "whitelisted" => "whitelist",
-        "tests" | "testing" => "test",
-        "requires" | "requiring" => "require",
-        "maximum" => "max",
-        "reverse" | "reversed" | "reversal" => "rev",
-        "negated" | "negation" => "negate",
-        _ if word.len() > 4 && !word.ends_with("ss") => word.strip_suffix('s').unwrap_or(word),
-        _ => word,
+    if word.len() > 4 && !word.ends_with("ss") {
+        word.strip_suffix('s').unwrap_or(word)
+    } else {
+        word
     }
-}
-
-fn step(q: &str) -> Option<usize> {
-    let text = q.to_lowercase();
-    ["step ", "第"]
-        .into_iter()
-        .find_map(|prefix| {
-            text.split_once(prefix)?
-                .1
-                .split(|c: char| !c.is_ascii_digit())
-                .next()?
-                .parse()
-                .ok()
-        })
-        .filter(|n| (1..=24).contains(n))
 }
 
 // A predicate alone may just be a branch in production code. Require
@@ -111,7 +81,7 @@ pub(super) fn query_terms(lower: &str) -> HashSet<&str> {
 }
 
 impl Plan {
-    pub(super) fn focus(&mut self, q: &str, descriptive: bool) {
+    pub(super) fn focus(&mut self, q: &str) {
         let lower = q.to_ascii_lowercase();
         let terms = query_terms(&lower);
         let tests = test_intent(&lower);
@@ -126,53 +96,11 @@ impl Plan {
         let mut signals = Vec::new();
         let mut counts = HashMap::<String, usize>::new();
         let mut budget = 2 * 1024 * 1024usize;
-        let ordinal = step(q);
-        let mut reached = HashSet::new();
-        // Use ordinal hints only when a query actually names a fluent chain.
-        if let Some(n) = ordinal {
-            for f in self.files.iter().take(12) {
-                for (i, line) in f.lines.iter().take(8192).enumerate() {
-                    if line
-                        .split_once("fn ")
-                        .and_then(|(_, s)| s.split_once('('))
-                        .is_some_and(|(name, _)| {
-                            terms.contains(stem(name))
-                                || (name.contains('_')
-                                    && name.split('_').all(|part| terms.contains(stem(part))))
-                        })
-                    {
-                        let mut calls = f.lines[i + 1..]
-                            .iter()
-                            .take(32)
-                            .take_while(|s| s.trim() != "}")
-                            .filter_map(|s| {
-                                s.split_once('.')?.1.split_once('(').map(|v| v.0.trim())
-                            });
-                        if let Some(name) = calls.nth(n - 1).filter(|s| {
-                            s.len() >= 3
-                                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                        }) {
-                            reached.insert(name.to_lowercase());
-                        }
-                    }
-                }
-            }
-        }
-        if ordinal.is_some()
-            || [
-                "config", "builder", "option", "stored", "default", "delegate", "setting",
-                "forward", "赋值", "转发", "委托", "配置", "默认", "存储", "选项",
-            ]
-            .iter()
-            .any(|s| lower.contains(s))
-        {
-            self.flows(
-                |word| {
-                    let parts = word.split('_').filter(|s| terms.contains(stem(s))).count();
-                    parts * 3 + usize::from(terms.contains(stem(word))) * 2
-                },
-                &reached,
-            );
+        if !terms.is_empty() {
+            self.flows(|word| {
+                let parts = word.split('_').filter(|s| terms.contains(stem(s))).count();
+                parts * 3 + usize::from(terms.contains(stem(word))) * 2
+            });
         }
         for (file, f) in self.files.iter().enumerate().take(32) {
             let mut test = supplement::test_file(&f.path);
@@ -218,15 +146,13 @@ impl Plan {
                         .filter(|w| terms.contains(*w))
                         .count();
                     let direct = terms.contains(stem(word));
-                    if parts == 0 && !direct && !reached.contains(word) {
+                    if parts == 0 && !direct {
                         continue;
                     }
                     if found.iter().any(|(w, _)| w == word) {
                         continue;
                     }
-                    let boost = if reached.contains(word) {
-                        12.
-                    } else if direct && word.contains('_') {
+                    let boost = if direct && word.contains('_') {
                         6.
                     } else if direct {
                         1.6
@@ -279,17 +205,12 @@ impl Plan {
                     0.
                 }
                 + if comment { -20. } else { 0. };
-            let learned = if descriptive && !literal {
-                intent::adjustment(line, &terms)
-            } else {
-                0.
-            };
             // Imports often repeat a high-IDF name without explaining its behavior.
             let import = line.starts_with("import ")
                 || line.starts_with("use ")
                 || line.starts_with("from ");
-            let score = 57. + (score * 41.).min(94.) + hint + learned
-                - if import && !literal { 18. } else { 0. };
+            let score =
+                57. + (score * 41.).min(94.) + hint - if import && !literal { 18. } else { 0. };
             ranked.push(Seed {
                 file,
                 start: i + 1,
