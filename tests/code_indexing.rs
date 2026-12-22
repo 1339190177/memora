@@ -746,11 +746,16 @@ fn refinement_goes_past_eight_and_shares_the_completed_body_set() -> Result<()> 
         queue.commit(batch, values)?;
     }
     let reader = || index.search("compute", 3, true, &[]);
+    // Opening the second Center can hold a SQLite write lock longer than
+    // the best-effort foreground request's busy timeout. Exercise an active
+    // worker, with startup complete before the reader submits its only request.
+    let (ready, started) = std::sync::mpsc::sync_channel(0);
     let worker = std::thread::spawn(move || -> Result<usize> {
         let other = Center::open(db, &root)?;
         let engine = other.engine();
         let index = engine.code_index();
         let mut work = index.automatic_queue(&[], &[])?;
+        ready.send(())?;
         let start = std::time::Instant::now();
         while work.priority().is_none() {
             ensure!(
@@ -766,6 +771,7 @@ fn refinement_goes_past_eight_and_shares_the_completed_body_set() -> Result<()> 
         }
         Ok(work.progress().chunk_vectors)
     });
+    started.recv()?;
     let result = reader()?;
     assert_eq!(worker.join().unwrap()?, 16);
     assert_eq!(result.hits.len(), 3);

@@ -1,0 +1,21 @@
+path	symbol	query	line
+crates/model/src/unit.rs	encode_measured	如何向本地模型请求一批向量并返回实际用量？	45
+crates/model/src/embed.rs	retryable_rejection	哪些推理拒绝可以重试？	84
+crates/code/src/automatic.rs	order_background_tail	交互检索改变提示文件后在哪里触发剩余摘要重新排序？	313
+crates/code/src/schedule.rs	token_limit	How many tokens can the next batch fit given inference speed and overhead?	184
+crates/code/src/automatic/graph.rs	hybrid_order	Which routine interleaves the graph and file queues as the backlog shrinks?	194
+crates/code/src/search/matrix.rs	sync_bounded	向量矩阵增量同步时在哪里检查内存上限？	166
+crates/runtime/src/checkpoint_ops.rs	checkpoint_for_pr	怎样查找关联某个拉取请求的工作检查点？	120
+crates/runtime/src/indexing/pool.rs	retry_delay	How long does a failed embedding batch back off before retry?	186
+crates/runtime/src/indexing/router.rs	reserve_helper	Which decision keeps an auxiliary CPU lane available for interactive traffic?	63
+crates/runtime/src/indexing/changes.rs	relevant	How does the watcher decide whether a filesystem event should trigger another scan?	55
+crates/handoff/src/validate.rs	project_relative_path	怎样拒绝指向项目目录之外的交接路径？	35
+crates/memory/src/store.rs	suggest	Where can a reviewed memory be suggested for reuse?	216
+crates/session/src/convert.rs	detect_provider	How does the importer recognize a conversation log's originating agent?	101
+crates/handoff/src/work.rs	resolve_work_item	交接时如何定位指定的工作项？	689
+crates/knowledge/src/inference.rs	parse	模型提出的知识建议在哪里被解析成结构化结果？	79
+crates/session/src/jsonl.rs	parse_session	Where are newline-delimited records decoded into a session document?	70
+crates/knowledge/src/extract.rs	classify_heading	如何从文档标题推断决策节点的类型和审查状态？	1220
+crates/session/src/redact.rs	redact_json	How are sensitive values scrubbed recursively from structured session data?	24
+crates/knowledge/src/graph.rs	expand_filtered	如何在限定条件下扩展知识图谱邻居？	48
+crates/handoff/src/p2p/session_sync.rs	resolve_state_file	如果同时可以传入状态文件和持久化目录，同步服务如何选择保存位置？	563
