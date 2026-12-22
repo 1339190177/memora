@@ -11,20 +11,17 @@ use std::{
 };
 
 struct Request {
-    words: HashSet<String>,
+    words: HashMap<String, usize>,
     identifiers: HashSet<String>,
-    validation: bool,
-    write: bool,
 }
 
 impl Request {
     fn parse(task: &str) -> Option<Self> {
         let lower = task.to_ascii_lowercase();
-        let mentions = |options: &[&str]| options.iter().any(|s| lower.contains(s));
         // A bug report or procedure may mention many checks incidentally.
         // Only let this signal override the rank for a direct location question.
         let lead = lower.lines().map(str::trim).find(|line| !line.is_empty())?;
-        let asks_for_location = [
+        let location_phrases = [
             "which function",
             "which method",
             "which file",
@@ -39,9 +36,8 @@ impl Request {
             "什么地方",
             "什么位置",
             "代码位置",
-        ]
-        .iter()
-        .any(|word| lead.contains(word))
+        ];
+        let asks_for_location = location_phrases.iter().any(|word| lead.contains(word))
             || lead
                 .split([',', '?', ':', '.', '!'])
                 .any(|clause| clause.trim_start().starts_with("where "))
@@ -51,72 +47,21 @@ impl Request {
         if !asks_for_location {
             return None;
         }
-        let validation = mentions(&[
-            "validat", "reject", "throw", "raises", "raised", "check", "校验", "验证", "条件",
-            "检查", "抛出", "异常", "拒绝",
-        ]);
-        let write = mentions(&["writ", "sav", "persist", "写入", "保存", "持久化"]);
-        if !(validation || write) {
-            return None;
-        }
-        let mut words: HashSet<_> = terms(task)
-            .split_whitespace()
-            .filter(|w| {
-                w.len() >= 4
-                    && !matches!(
-                        *w,
-                        "this"
-                            | "that"
-                            | "when"
-                            | "which"
-                            | "from"
-                            | "where"
-                            | "with"
-                            | "return"
-                            | "error"
-                            | "value"
-                            | "self"
-                            | "data"
-                            | "name"
-                            | "file"
-                            | "code"
-                            | "text"
-                            | "none"
-                            | "true"
-                            | "false"
-                            | "function"
-                            | "method"
-                            | "check"
-                    )
+        // Match only terms supplied by the caller. The bilingual search
+        // branch owns translation, so this pass never injects synonyms.
+        let body = location_phrases
+            .iter()
+            .find_map(|prefix| {
+                lower
+                    .trim_start()
+                    .starts_with(prefix)
+                    .then(|| &task.trim_start()[prefix.len()..])
             })
-            .map(String::from)
-            .collect();
-        // Small cross-language vocabulary for common operations. Require
-        // another independent signal before any match can change a ranking.
-        for (word, translation) in [
-            ("digest", "摘要"),
-            ("manifest", "清单"),
-            ("source", "源文件"),
-            ("version", "版本"),
-            ("revision", "修订"),
-            ("archive", "归档"),
-            ("backup", "备份"),
-            ("hash", "哈希"),
-            ("request", "请求"),
-            ("response", "响应"),
-            ("read", "读取"),
-            ("load", "加载"),
-            ("decode", "解码"),
-            ("parse", "解析"),
-            ("encode", "编码"),
-            ("compress", "压缩"),
-            ("convert", "转换"),
-            ("send", "发送"),
-            ("cancel", "取消"),
-        ] {
-            if task.contains(translation) {
-                words.insert(word.to_owned());
-            }
+            .unwrap_or(task);
+        let normalized = terms(body);
+        let mut words = HashMap::new();
+        for (i, word) in super::query_terms(&normalized).enumerate() {
+            words.entry(word.to_owned()).or_insert(i);
         }
         let identifiers = task
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -131,12 +76,7 @@ impl Request {
             })
             .map(str::to_ascii_lowercase)
             .collect();
-        Some(Self {
-            words,
-            identifiers,
-            validation,
-            write,
-        })
+        Some(Self { words, identifiers })
     }
 
     fn strength(&self, summary: &str) -> usize {
@@ -159,27 +99,44 @@ impl Request {
         events.sort_by_key(|&(line, column, kind, _)| (line, column, kind != "guard"));
         let mut guard = None;
         let mut failure = 0;
-        let mut calls = HashSet::new();
-        let mut matched_calls = 0;
-        let mut written = false;
+        // Keep the earliest query position per distinct prefix. A later
+        // occurrence of the same callee can still extend a different prefix.
+        let mut singles = HashMap::<&str, usize>::new();
+        let mut pairs = HashMap::<(&str, &str), usize>::new();
         let mut missing = self.identifiers.clone();
 
         for (line, _, kind, names) in events {
             // A list of variables in separate conditions is not a joint guard.
-            if self.validation
-                && !self.identifiers.is_empty()
+            if !self.identifiers.is_empty()
                 && matches!(kind, "guard" | "throw")
                 && self
                     .identifiers
                     .iter()
                     .all(|id| names.split_whitespace().any(|n| n.eq_ignore_ascii_case(id)))
             {
-                return 6;
+                // Allow one unspoken operation (the condition or failure
+                // itself). An identifier alone cannot explain a sequence.
+                let parts = terms(names);
+                let covered = parts.split_whitespace().collect::<HashSet<_>>();
+                if self
+                    .words
+                    .keys()
+                    .filter(|w| !covered.contains(w.as_str()))
+                    .nth(1)
+                    .is_none()
+                {
+                    return 6;
+                }
             }
-            let parts = terms(names);
-            let matches = parts.split_whitespace().filter(|w| self.words.contains(*w));
             match kind {
-                "guard" => guard = Some((line, matches.collect::<HashSet<_>>().len())),
+                "guard" => {
+                    let parts = terms(names);
+                    let matched = parts
+                        .split_whitespace()
+                        .filter(|w| self.words.contains_key(*w))
+                        .collect::<HashSet<_>>();
+                    guard = Some((line, matched.len()));
+                }
                 "throw" => {
                     if let Some((start, matched)) = guard
                         && line - start <= 3
@@ -188,49 +145,46 @@ impl Request {
                     }
                 }
                 "call" => {
-                    // For mixed validation/write queries require the named
-                    // receiver or callee before or at the write, never after.
-                    if self.validation && self.write {
-                        for name in names.split_whitespace() {
-                            missing.remove(&name.to_ascii_lowercase());
-                        }
+                    for name in names.split_whitespace() {
+                        missing.remove(&name.to_ascii_lowercase());
                     }
-                    // Require two distinct matching calls before the write.
-                    if matched_calls >= 2
-                        && (!self.validation || missing.is_empty())
-                        && names.split_whitespace().last().is_some_and(|name| {
-                            terms(name).split_whitespace().any(|word| {
-                                matches!(
-                                    word,
-                                    "write" | "save" | "persist" | "store" | "insert" | "writeall"
-                                )
-                            })
-                        })
+                    let Some(callee) = names.split_whitespace().last() else {
+                        continue;
+                    };
+                    let parts = terms(callee);
+                    for position in parts
+                        .split_whitespace()
+                        .filter_map(|w| self.words.get(w).copied())
                     {
-                        written = true;
+                        if missing.is_empty()
+                            && pairs
+                                .iter()
+                                .any(|(&(a, b), &end)| a != callee && b != callee && end < position)
+                        {
+                            return 3;
+                        }
+                        for (&first, &start) in &singles {
+                            if first != callee && start < position {
+                                let end = pairs.entry((first, callee)).or_insert(position);
+                                *end = (*end).min(position);
+                            }
+                        }
+                        let start = singles.entry(callee).or_insert(position);
+                        *start = (*start).min(position);
                     }
-                    let before = calls.len();
-                    calls.extend(matches.map(String::from));
-                    matched_calls += usize::from(calls.len() > before);
                 }
                 _ => {}
             }
         }
-        if !self.identifiers.is_empty() && self.validation {
-            // Keep the joint-guard rule even when the identifiers appear
-            // in different calls. Only the separate write signal can win.
-            return if self.write && written { 3 } else { 0 };
+        // Never combine identifiers from separate conditions.
+        if !self.identifiers.is_empty() {
+            return 0;
         }
-        if self.validation && failure >= 2 {
-            return 4;
+        match failure {
+            0 => 0,
+            1 => 2,
+            _ => 4,
         }
-        if self.write && written {
-            return 3;
-        }
-        if self.validation && failure > 0 {
-            return 2;
-        }
-        0
     }
 }
 
@@ -262,7 +216,7 @@ impl CodeIndex<'_> {
              LEFT JOIN code_behavior b ON b.symbol=s.id
              JOIN code_file f ON s.file=f.id WHERE s.id=? AND f.project=?",
         )?;
-        let mut best = 0;
+        let mut best = (false, false, 0);
         let mut winner = None;
         let mut first_test = false;
         let mut file_leads = HashMap::new();
@@ -298,7 +252,9 @@ impl CodeIndex<'_> {
                 cache.insert(summary.to_owned(), value);
                 value
             };
-            if strength <= best
+            // Prefer an ordered sequence over a generic guard and failure.
+            let priority = (strength == 6, strength == 3, strength);
+            if priority <= best
                 || (strength == 2 && (!first_test || pos > 3))
                 || (strength == 3 && pos > 24)
             {
@@ -307,7 +263,7 @@ impl CodeIndex<'_> {
             if !verify(verified, Path::new(self.project), path, row.get(1)?)? {
                 continue;
             }
-            best = strength;
+            best = priority;
             // Weak behavior matches corroborate a file. Preserve its
             // existing best symbol unless the request names a specific guard.
             winner = Some(if strength == 6 { id } else { lead });
@@ -329,7 +285,7 @@ mod tests {
 
     #[test]
     fn same_line_calls_follow_source_order_in_both_walkers() {
-        let request = Request::parse("Where does the client read, decode and persist it?").unwrap();
+        let request = Request::parse("Where does the client read, decode and store it?").unwrap();
         for (path, signature) in [
             ("task.rs", "fn run()"),
             ("task.ts", "function run()"),
@@ -338,6 +294,7 @@ mod tests {
         ] {
             for (calls, expected) in [
                 ("read(); decode(); store();", 3),
+                ("decode(); read(); decode(); store();", 3),
                 ("store(); decode(); read();", 0),
                 ("read().decode().store();", 3),
                 ("store().decode().read();", 0),
@@ -393,7 +350,7 @@ mod tests {
             6
         );
         let write =
-            Request::parse("Where does the client read a stream, decode and persist it?").unwrap();
+            Request::parse("Where does the client read a stream, decode and store it?").unwrap();
         assert_eq!(
             write.strength("5:1 call store\n2:1 call stream read\n3:1 call decode\n"),
             3
@@ -409,10 +366,26 @@ mod tests {
     }
 
     #[test]
-    fn mixed_write_requires_named_calls_before_persistence() {
+    fn matching_a_variable_alone_does_not_outrank_ordered_calls() {
+        let request = Request::parse("Where do we read, decode and store accountId?").unwrap();
+        assert_eq!(request.strength("1:1 guard accountId"), 0);
+        assert_eq!(
+            request.strength("1:1 call accountId read\n2:1 call decode\n3:1 call store"),
+            3
+        );
+        assert_eq!(
+            request.strength(
+                "1:1 call read\n2:1 call decode\n3:1 call store\n4:1 call accountId store"
+            ),
+            3
+        );
+    }
+
+    #[test]
+    fn ordered_calls_require_the_named_receiver_before_completion() {
         for query in [
             "Where does inputStream read, decode, validate and save?",
-            "在哪里读取 inputStream、解码、校验并保存？",
+            "在哪里对 inputStream 调用 read、decode、save？",
         ] {
             let request = Request::parse(query).unwrap();
             assert_eq!(
@@ -430,6 +403,43 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    fn arbitrary_calls_are_ordered_without_implicit_synonyms() {
+        for (task, a, b, c) in [
+            (
+                "Where do we read, decode and store?",
+                "read",
+                "decode",
+                "store",
+            ),
+            (
+                "Where do we fold, stamp and orbit?",
+                "fold",
+                "stamp",
+                "orbit",
+            ),
+        ] {
+            let request = Request::parse(task).unwrap();
+            let sequence =
+                |x, y, z| request.strength(&format!("1:1 call {x}\n2:1 call {y}\n3:1 call {z}"));
+            assert_eq!(sequence(a, b, c), 3);
+            assert_eq!(sequence(b, a, c), 0);
+            assert_eq!(sequence(a, b, "persist"), 0);
+        }
+        let repeated = Request::parse("Where do we fold stamp orbit?").unwrap();
+        assert_eq!(
+            repeated.strength(
+                "1:1 call foldStampOrbit\n2:1 call foldStampOrbit\n3:1 call foldStampOrbit"
+            ),
+            0
+        );
+        let query = Request::parse("在哪里检查摘要和清单？").unwrap();
+        assert_eq!(
+            query.strength("1:1 guard digest manifest\n2:1 throw Error"),
+            0
+        );
     }
 
     #[test]
@@ -471,6 +481,7 @@ mod tests {
             index.prefer_behavior(task, &mut ranked, &mut verified)
         };
         let query = "Where is accountId validated?";
+        assert_eq!(run(3, "Which function validates accountId?")?, Some(3));
         assert_eq!(run(3, query)?, Some(3));
         db.execute("INSERT INTO code_symbol(id,file,name,qualified,kind,first_line,last_line,snippet,calls)
                     VALUES(4,1,'validate','validate','function',2,2,'','[]')", [])?;
@@ -487,6 +498,22 @@ mod tests {
         assert_eq!(same_file[0].1, 4);
         assert_eq!(run(2, query)?, None);
         assert_eq!(run(3, "Where is `validate(accountId)` called?")?, None);
+        db.execute(
+            "UPDATE code_behavior SET summary=? WHERE symbol=1",
+            ["1:1 guard client data\n2:1 throw Error"],
+        )?;
+        db.execute(
+            "UPDATE code_behavior SET summary=? WHERE symbol=3",
+            ["1:1 call read\n2:1 call decode\n3:1 call save"],
+        )?;
+        assert_eq!(
+            run(3, "Where does the client read, decode and save data?")?,
+            Some(3)
+        );
+        db.execute(
+            "UPDATE code_behavior SET summary='2:1 guard accountId' WHERE symbol=3",
+            [],
+        )?;
         std::fs::write(root.join("logic.ts"), "changed")?;
         assert_eq!(run(3, query)?, None);
         Ok(())

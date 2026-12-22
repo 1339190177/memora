@@ -135,49 +135,52 @@ impl CodeIndex<'_> {
             return Ok(None);
         }
         let source = super::source::SourcePreference::new(task);
-        let paths = verified.allowed.matching(
-            |p| {
-                p.strip_suffix(".py")
-                    .and_then(|s| s.rsplit(['/', '_']).next())
-                    .is_some_and(|s| matches!(s, "config" | "settings" | "defaults"))
-                    && source.weight(p) == 1.
-            },
-            9,
+        // Only inspect indexed declarations on visible, current source lines.
+        // A matching line inside a comment or string is not an assignment.
+        let mut stmt = self.db.prepare_cached(
+            "SELECT f.path,f.digest,s.first_line FROM code_symbol s JOIN code_file f ON f.id=s.file
+             WHERE s.name=?1 AND s.kind='constant' AND f.project=?2",
         )?;
-        if paths.len() > 8 {
-            return Ok(None);
-        }
-        let mut lookup = self
-            .db
-            .prepare_cached("SELECT digest FROM code_file WHERE project=? AND path=?")?;
+        let mut rows = stmt.query(params![key, self.project])?;
         let mut found = None;
-        for path in paths {
-            let mut rows = lookup.query(params![self.project, path])?;
-            let Some(row) = rows.next()? else { continue };
-            let Some(src) = verified_source(verified, Path::new(self.project), &path, row.get(0)?)?
+        let mut checked = 0;
+        while let Some(row) = rows.next()? {
+            let path = row.get_ref(0)?.as_str()?;
+            if source.weight(path) != 1. || !verified.allowed.contains(path)? {
+                continue;
+            }
+            checked += 1;
+            if checked > 8 {
+                return Ok(None);
+            }
+            let Some(src) = verified_source(verified, Path::new(self.project), path, row.get(1)?)?
             else {
                 continue;
             };
-            for (n, line) in src.lines().enumerate() {
-                let Some(value) = line
-                    .strip_prefix(key)
-                    .and_then(|s| s.trim_start().strip_prefix('='))
-                else {
-                    continue;
-                };
-                if value.starts_with('=') || value.trim().is_empty() {
-                    continue;
-                }
-                if found.is_some() || memora_storage::sensitive(line) {
-                    return Ok(None);
-                }
-                found = Some(literal::line_hit(
-                    &path,
-                    key,
-                    n + 1,
-                    line.chars().take(400).collect(),
-                ));
+            let n = row.get::<_, u32>(2)? as usize;
+            let Some(line) = src.lines().nth(n.saturating_sub(1)) else {
+                continue;
+            };
+            let Some((lhs, value)) = line.split_once('=') else {
+                continue;
+            };
+            if !lhs
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|token| token == key)
+                || value.starts_with(['=', '>'])
+                || value.trim().is_empty()
+            {
+                continue;
             }
+            if found.is_some() || memora_storage::sensitive(line) {
+                return Ok(None);
+            }
+            found = Some(literal::line_hit(
+                path,
+                key,
+                n,
+                line.chars().take(400).collect(),
+            ));
         }
         Ok(found)
     }
@@ -197,19 +200,51 @@ mod tests {
         assert_eq!(default_key("Read LOG_LEVEL"), None);
         assert_eq!(default_key("default LOG_LEVEL and LOG_PATH"), None);
         let find = |paths: Vec<String>| index.default_assignment(task, &mut Verified::new(paths));
-        for path in ["settings.py", "defaults.py"] {
-            let src = "LOG_LEVEL == 2\nLOG_LEVEL_MAX = 3\nLOG_LEVEL = 1";
+        let insert = |path: &str, src: &str| -> Result<()> {
             std::fs::write(root.join(path), src)?;
             db.execute(
                 "INSERT INTO code_file(project,path,digest) VALUES(?,?,?)",
                 params![index.project, path, crate::digest(src)],
             )?;
+            let file = db.last_insert_rowid();
+            for sym in crate::parse::extract_path(Path::new(path), src)?.0 {
+                db.execute(
+                    "INSERT INTO code_symbol(file,name,qualified,kind,first_line,last_line,snippet,calls)
+                     VALUES(?,?,?,?,?,?,'','[]')",
+                    params![file, sym.name, sym.qualified, sym.kind, sym.start as i64, sym.end as i64],
+                )?;
+            }
+            Ok(())
+        };
+        for path in ["palette.py", "defaults.py"] {
+            insert(path, "LOG_LEVEL == 2\nLOG_LEVEL_MAX = 3\nLOG_LEVEL = 1")?;
         }
+        insert("legacy.rs", "/*\nLOG_LEVEL = 2\n*/")?;
+        insert("palette.rs", "const LOG_LEVEL: u8 = 1;")?;
+        assert!(find(vec!["legacy.rs".into()])?.is_none());
+        assert_eq!(
+            find(vec!["legacy.rs".into(), "palette.rs".into()])?
+                .unwrap()
+                .location
+                .path,
+            "palette.rs"
+        );
         assert!(find(vec![])?.is_none());
-        assert!(find(vec!["settings.py".into(), "defaults.py".into()])?.is_none());
-        assert_eq!(find(vec!["settings.py".into()])?.unwrap().location.start, 3);
-        std::fs::write(root.join("settings.py"), "LOG_LEVEL = 2")?;
-        assert!(find(vec!["settings.py".into()])?.is_none());
+        assert!(find(vec!["palette.py".into(), "defaults.py".into()])?.is_none());
+        assert_eq!(find(vec!["palette.py".into()])?.unwrap().location.start, 3);
+        let mut paths = (0..10).map(|n| format!("file{n}.py")).collect::<Vec<_>>();
+        std::fs::create_dir(root.join("tests"))?;
+        for i in 0..10 {
+            let path = format!("tests/case{i}.py");
+            insert(&path, "LOG_LEVEL = 42")?;
+            paths.push(path);
+        }
+        assert!(find(paths.clone())?.is_none());
+        paths.push("palette.py".into());
+        assert_eq!(find(paths.clone())?.unwrap().location.start, 3);
+        std::fs::write(root.join("palette.py"), "LOG_LEVEL = 2")?;
+        assert!(find(paths)?.is_none());
+        assert!(find(vec!["palette.py".into()])?.is_none());
         Ok(())
     }
 }

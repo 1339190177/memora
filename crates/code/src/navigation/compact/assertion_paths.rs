@@ -462,11 +462,12 @@ impl Client {
 
     #[test]
     fn distinguish_assertions_from_general_predicates() {
-        assert!(!focus::compact_tests(
-            "which predicate controls the branch?"
+        assert!(!focus::test_intent("which predicate controls the branch?"));
+        assert!(!focus::test_intent("which predicate for a.txt?"));
+        assert!(focus::test_intent(
+            "which test asserts the predicate for a.txt?"
         ));
-        assert!(focus::compact_tests("which predicate for a.txt?"));
-        assert!(focus::compact_tests("给出实际测试断言"));
+        assert!(focus::test_intent("给出实际测试断言"));
     }
 
     #[test]

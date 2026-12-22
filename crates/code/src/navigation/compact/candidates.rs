@@ -161,7 +161,7 @@ impl Plan {
             self.chains(&seeds, &lower, tests);
             if result.is_some_and(|r| !r.literal_only) {
                 self.repair(index, q, report, &seeds, allowed)?;
-                if focus::compact_tests(&lower) {
+                if focus::test_intent(&lower) {
                     self.assertion_paths(index, allowed, &lower)?;
                     self.diagnostics(&lower);
                 }
@@ -219,13 +219,11 @@ impl Plan {
                 let (role, bonus) = if tests && supplement::assertion(line) {
                     (Role::Test, 9.)
                 } else if line.contains(" = ")
-                    || line.contains(".set(")
                     || line.contains(": true")
                     || line.contains(": false")
                 {
                     (Role::Write, 4.)
                 } else if line.contains("if ")
-                    || line.contains(".get(")
                     || line.contains("return ")
                     || line.contains("defer ")
                 {
@@ -321,9 +319,9 @@ impl Plan {
                 .min(4);
             let role = if supplement::assertion(line) {
                 Role::Test
-            } else if line.contains(".set(") || line.contains(" = ") {
+            } else if line.contains(" = ") {
                 Role::Write
-            } else if line.contains(".get(") || line.contains('[') {
+            } else if line.contains('[') {
                 Role::Read
             } else if n == start {
                 seed.role

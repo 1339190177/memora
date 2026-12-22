@@ -91,24 +91,7 @@ impl SourcePreference {
         }
     }
 
-    // A component heading can also name the stateful hook behind it.
-    // This is a reason to preserve a leader, not to promote every hook.
-    pub(super) fn matching_hook(&self, path: &str) -> bool {
-        self.topic.as_ref().is_some_and(|topic| {
-            let path = Path::new(path);
-            matches!(
-                path.extension().and_then(|s| s.to_str()),
-                Some("js" | "jsx" | "ts" | "tsx")
-            ) && path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.strip_prefix("use"))
-                .is_some_and(|s| s.starts_with(char::is_uppercase) && s.eq_ignore_ascii_case(topic))
-        })
-    }
-
-    /// A component heading names a module even if its default export is
-    /// anonymous.
+    /// An exact heading can identify a file even with anonymous exports.
     pub(super) fn evidence(&self, path: &str) -> f32 {
         if self.topic.is_none() {
             return 0.;
@@ -119,15 +102,7 @@ impl SourcePreference {
         if let Some(topic) = &self.topic
             && stem.replace(['_', '-'], "").eq_ignore_ascii_case(topic)
         {
-            return if Path::new(path)
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|d| d == stem)
-            {
-                4.
-            } else {
-                1.5
-            };
+            return 1.5;
         }
         0.
     }
@@ -156,7 +131,7 @@ impl SourcePreference {
         {
             return 0.55;
         }
-        if !self.docs && directory(&["docs", "examples", "demos", "tutorials", "storybook"]) {
+        if !self.docs && directory(&["docs", "examples", "demos", "tutorials"]) {
             return 0.55;
         }
         if !self.declarations
@@ -177,10 +152,18 @@ mod tests {
     #[test]
     fn heading_evidence_requires_a_whole_name() {
         let q = SourcePreference::new("[DateRange] delimiters appear twice");
-        assert!(q.evidence("DateRange/DateRange.tsx") > q.evidence("DateRange.tsx"));
-        assert!(q.matching_hook("src/useDateRange.ts"));
-        assert!(!q.matching_hook("src/useDateRangeDemo.ts"));
-        assert!(!q.matching_hook("src/useDateRange.py"));
+        assert_eq!(
+            q.evidence("DateRange/DateRange.tsx"),
+            q.evidence("DateRange.rs")
+        );
+        assert!(q.evidence("DateRange.rs") > 0.);
+        for path in [
+            "src/useDateRange.ts",
+            "src/useDateRange.py",
+            "loadDateRange.js",
+        ] {
+            assert_eq!(q.evidence(path), 0.);
+        }
         assert_eq!(q.evidence("DateRangeDemo.tsx"), 0.);
         assert_eq!(
             SourcePreference::new("[Bug] DateRange").evidence("Bug.ts"),

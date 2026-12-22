@@ -1089,13 +1089,13 @@ impl CodeIndex<'_> {
                     first::promote(&mut ranked, seed);
                     first::promote(&mut ranked, target);
                 }
-            } else if goal.backend || goal.action.is_some() {
-                // Reorder the shortlist only. A server request can override
-                // the UI entry, but generic questions need endpoint support.
+            } else if prose && (intent == Intent::Implementation || goal.action.is_some()) {
+                // Only a verified dispatch path can nominate an endpoint.
                 let shortlist = ranked.iter().take(8).map(|(_, id)| (*id, &scores[id]));
                 let route = shortlist.clone().find(|(_, c)| {
                     c.endpoint
-                        && (c.similarity.is_some_and(|s| s >= 0.5) || (!semantic && goal.backend))
+                        && (c.similarity.is_some_and(|s| s >= 0.5)
+                            || (!semantic && intent == Intent::Implementation))
                 });
                 let focused = shortlist
                     .filter(|(_, c)| {
