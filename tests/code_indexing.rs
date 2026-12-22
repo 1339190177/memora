@@ -514,6 +514,14 @@ fn demand_is_durable_bounded_and_cannot_overwrite_a_new_binding() -> Result<()> 
     assert_eq!(input.len(), 1);
     assert!(!input[0].contains("old_call();"));
     let vectors = encode(&input)?;
+    // A late revocation rolls back the transaction and preserves progress.
+    let before = bulk.progress().symbol_vectors;
+    assert!(bulk.commit_if(work, vectors, || false).is_err());
+    assert_eq!(bulk.progress().symbol_vectors, before);
+    let mut bulk = index.automatic_queue(&[], &[])?;
+    let work = bulk.take(false, 32, 3000)?.unwrap();
+    assert_eq!(work.priority(), Priority::Overview);
+    let vectors = encode(&work.texts())?;
     bulk.commit(work, vectors)?;
     assert_eq!(bulk.progress().skipped, 2);
     let sql = center.connection();

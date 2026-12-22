@@ -99,6 +99,9 @@ fn receiver_call(s: &str) -> bool {
     })
 }
 
+// Receiver calls replace the old FIFO name list and execution-verb table.
+// Queue pops, appends and similar updates still count as mutations, without
+// treating every parenthesized identifier as an effect.
 fn mutation(s: &str) -> bool {
     !s.is_empty()
         && !binding(s)
@@ -271,6 +274,8 @@ mod tests {
         assert_eq!(end("head = 0;\nitem = queue.shift();"), 1);
         assert_eq!(end("done = true;\nif ready { wake(); }"), 1);
         assert_eq!(end("self.n = 1\nfor cb in pending:\n    cb.run_once()"), 2);
+        assert_eq!(end("items.append(x)\nnotify()"), 1);
+        assert_eq!(end("queue.push(x);\nsend(queue);"), 1);
     }
     #[test]
     fn links_an_unnamed_tail_expression() {

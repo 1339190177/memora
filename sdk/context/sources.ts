@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
-import { ContextError, verifyRepository } from "./native.js"
+import { readFile, rename, rm, writeFile } from "node:fs/promises"
+import { basename, join } from "node:path"
+import {
+  assertCacheOutsideWorktrees,
+  ContextError,
+  ensureCacheOutsideWorktrees,
+  verifyRepository,
+} from "./native.js"
 import { type ContextSource, digest, type SourceSnapshot } from "./retrieval.js"
 
 export type Loaded = SourceSnapshot & { generation: string }
@@ -10,22 +15,33 @@ export type Loaded = SourceSnapshot & { generation: string }
 // No clients, credentials or handles are serialized.
 export class SourceState {
   data?: Loaded
-  readonly #file?: string
+  readonly #name?: string
+  readonly #roots: string[]
   constructor(
     readonly alias: string,
     readonly source: ContextSource,
     readonly root: string,
     readonly directory?: string,
+    roots: string[] = [root],
   ) {
+    this.#roots = roots
     if (directory && source.cacheKey && source.authorize && source.sync) {
-      const id = digest(JSON.stringify([root, alias, source.repository, source.cacheKey]))
-      this.#file = join(directory, id + ".json")
+      this.#name = digest(JSON.stringify([root, alias, source.repository, source.cacheKey])) + ".json"
     }
+  }
+
+  async #cacheFile() {
+    if (!this.#name || !this.directory) return
+    await assertCacheOutsideWorktrees(this.directory, this.#roots)
+    return join(this.directory, this.#name)
   }
 
   async invalidate() {
     this.data = undefined
-    if (this.#file) await rm(this.#file, { force: true })
+    const file = await this.#cacheFile().catch(() => this.#name && this.directory
+      ? join(this.directory, this.#name)
+      : undefined)
+    if (file) await rm(file, { force: true })
   }
 
   async authorize(signal: AbortSignal) {
@@ -40,9 +56,10 @@ export class SourceState {
   async refresh(signal: AbortSignal, ids: Set<string>) {
     await this.authorize(signal)
     let previous = this.data
-    if (!previous && this.#file) {
+    const existing = await this.#cacheFile()
+    if (!previous && existing) {
       try {
-        const stored: Loaded & { integrity: string } = JSON.parse(await readFile(this.#file, "utf8"))
+        const stored: Loaded & { integrity: string } = JSON.parse(await readFile(existing, "utf8"))
         if (stored && generation(stored) === stored.generation &&
           stored.integrity === digest(JSON.stringify([stored.generation, stored.cursor]))) {
           previous = stored
@@ -83,13 +100,14 @@ export class SourceState {
       // Only a complete replacement set of patch hints is safe after a deletion.
     }
     const loaded = { ...data, generation: generation(data) }
-    if (this.#file && this.directory) {
-      await mkdir(this.directory, { recursive: true, mode: 0o700 })
-      const temp = this.#file + "." + randomUUID()
+    if (this.#name && this.directory) {
+      const directory = await ensureCacheOutsideWorktrees(this.directory, this.#roots)
+      const file = join(directory, basename(this.#name))
+      const temp = file + "." + randomUUID()
       try {
         const integrity = digest(JSON.stringify([loaded.generation, loaded.cursor]))
         await writeFile(temp, JSON.stringify({ ...loaded, integrity }), { flag: "wx", mode: 0o600, signal })
-        await rename(temp, this.#file)
+        await rename(temp, file)
       } finally {
         await rm(temp, { force: true })
       }

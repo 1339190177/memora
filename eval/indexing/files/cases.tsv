@@ -1,0 +1,25 @@
+path	line	symbol	query
+crates/pero-agent-ui/src/agent_queue.rs	755	ease_nums	队列面板里等待数、运行数、速率和 P95 是在哪里平滑过渡到目标值的？
+crates/pero-agent-ui/src/reasoning_summary_mark.rs	277	dominant	How does the reasoning summary select the longest running step kind for a given model?
+crates/pero-agent-ui/src/tool_access_map.rs	761	array	工具权限图读取 JSON 字节时，在哪里判断空列表以及元素之间是否有合法分隔符？
+crates/pero-contracts/src/content_icon.rs	60	document	Which document icon mapping keeps the language for code while distinguishing JSON Lines from normal JSON?
+crates/pero-agent-ui/src/cost_waterfall.rs	497	fixed	费用瀑布图显示小数时，哪里处理补零和下一位达到五时的进位？
+crates/pero-agent-ui/src/autonomy_dial.rs	648	row	Where does the autonomy dial build an absolutely positioned action entry and connect its hover listener?
+crates/pero-ui/src/paper_workspace/app_object.rs	128	library_invocation	论文库收到打开论文请求时，在哪里检查对象版本以拒绝过期的操作？
+crates/pero-agent-ui/src/agent_monitor.rs	1173	agent_monitor_view	What switches the agent monitor between collapsed and expanded layouts using the current theme?
+crates/pero-agent-ui/src/token_flow.rs	92	advance	Token 流动动画循环重新开始时，哪里重置计时并让透明度逐渐恢复？
+crates/pero-agent-ui/src/tool_calls_network_view.rs	716	footer	Which part of the tool call network calculates failures and token totals from only the visible items after filtering?
+crates/pero-ui/src/remote_view/list.rs	412	follow_task_pages	远程任务列表还没测量布局时，哪里决定等下一帧再判断是否自动加载下一页？
+crates/pero-agent-ui/src/agent_workbench_mark.rs	593	paint_logo	Where are the view boxes and offsets chosen for drawing Gmail and Calendar in the agent workbench?
+clients/native-shell/reader/document.ts	5	paperDocument	原生阅读器生成 HTML 之前，在哪里把论文二进制内容分段转换成 base64？
+apps/scientific-viewer/ui-src/files.ts	7	parseTable	How does the scientific viewer choose between comma and tab delimiters and handle doubled quotes?
+clients/electron/src/main/remote.ts	147	initialize	Electron 客户端启动时，哪段逻辑区分从未保存过连接偏好和明确断开过远端？
+packages/chrome-extension/src/collector.js	111	capturePage	When the browser extension collects a tab, where are the editor fields populated and the truncation warning toggled?
+packages/content-source/index.ts	114	valueEnd	内容源扫描嵌套值时，哪段逻辑处理字符串内的转义引号以避免提前结束？
+apps/notebook/ui-src/notebook-reference-controls.tsx	24	ReferenceDialog	Which notebook UI collects the name and notes of a reusable reference and supports editing an existing one?
+apps/notebook/ui-src/editor.tsx	47	EditorToolbar	笔记本工具栏里判断撤销和重做是否可用时，哪里优先使用外部传入的历史状态？
+packages/icons/content.ts	10	resolveWith	Where does icon selection prefer an app-specific association before falling back to a generic application icon?
+agent/harness/go/acp/models.go	183	setModelOption	ACP 会话更换模型时，在哪里确保只能在空闲状态更新并重设推理选项？
+server/internal/httpapi/device_transfer.go	218	Remember	After a device transfer commits, where is a copy of the result saved under the upload lock and its accounting adjusted?
+server/internal/httpapi/sandbox.go	61	runtimeReconcile	哪个 HTTP 处理逻辑通过路径里的 ID 让沙箱重新协调运行时绑定，然后返回结果？
+apps/control-lab/backend/control_lab/compute_runtime.py	27	parse	Where does the control lab validate an exact set of managed compute profile keys and require an absolute root path?

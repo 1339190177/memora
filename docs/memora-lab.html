@@ -1,0 +1,2185 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Memora · 评测迭代回放</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #080d13;
+        --panel: #101820;
+        --line: #ffffff19;
+        --fg: #f4f7fb;
+        --a: #56efce;
+        --b: #ffad61;
+        --sub: #a8b6c4;
+        --dim: #889aa9;
+        --red: #ff8878;
+        --mono: ui-monospace, "SF Mono", Menlo, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.65 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          "PingFang SC",
+          "Microsoft YaHei",
+          Arial,
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        display: inline-flex;
+        justify-content: center;
+        align-items: center;
+        gap: 8px;
+        background: transparent;
+        border: none;
+        cursor: pointer;
+        transition:
+          background 0.23s,
+          color 0.23s,
+          transform 0.23s;
+        padding: 0;
+      }
+      button:disabled {
+        opacity: 0.35;
+        cursor: default;
+      }
+      button:hover:not(:disabled) {
+        color: var(--a);
+      }
+      button:active:not(:disabled) {
+        transform: scale(0.98);
+      }
+      :focus-visible {
+        outline: 2px solid var(--a);
+        outline-offset: 3px;
+      }
+      ::selection {
+        background: #106c60;
+        color: white;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      svg.i {
+        width: 18px;
+        height: 18px;
+        flex-shrink: 0;
+      }
+      main,
+      .bar,
+      footer {
+        width: min(89%, 1480px);
+        margin: auto;
+      }
+      header {
+        border-bottom: 1px solid #ffffff13;
+        background: #090e14;
+      }
+      .bar,
+      .row,
+      .tools,
+      .logo,
+      nav {
+        display: flex;
+        align-items: center;
+      }
+      .bar {
+        height: 76px;
+        justify-content: space-between;
+        position: relative;
+      }
+      .logo {
+        gap: 10px;
+        font: 650 23px/1 Arial;
+        letter-spacing: -1px;
+      }
+      .logo svg {
+        width: 35px;
+      }
+      nav {
+        gap: 36px;
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        height: 100%;
+        white-space: nowrap;
+      }
+      nav button {
+        height: 100%;
+        color: var(--sub);
+        font-size: 14px;
+        position: relative;
+        font-weight: 500;
+      }
+      nav button[aria-pressed="true"] {
+        color: var(--a);
+      }
+      nav button[aria-pressed="true"]:after {
+        content: "";
+        position: absolute;
+        bottom: -1px;
+        left: 0;
+        right: 0;
+        height: 2px;
+        background: var(--a);
+        box-shadow: 0 -4px 18px #46fada55;
+      }
+      .tools {
+        gap: 18px;
+        color: var(--sub);
+        font-size: 13px;
+      }
+      .tools > button + button {
+        border-left: 1px solid var(--line);
+        padding-left: 18px;
+        height: 22px;
+      }
+      .row {
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .a {
+        color: var(--a);
+      }
+      .b {
+        color: var(--b);
+      }
+      .dim,
+      small {
+        color: var(--dim);
+      }
+      .mono,
+      .eyebrow {
+        font: 500 12px/1.5 var(--mono);
+        letter-spacing: 0.06em;
+      }
+      .eyebrow {
+        display: flex;
+        gap: 10px;
+        color: var(--a);
+        align-items: center;
+        letter-spacing: 0.15em;
+        font-weight: 600;
+      }
+      .eyebrow:before {
+        content: "";
+        width: 25px;
+        height: 2px;
+        background: currentColor;
+      }
+      .hero {
+        position: relative;
+        display: grid;
+        grid-template-columns: 33% 67%;
+        align-items: center;
+        padding: clamp(34px, 4vw, 70px) 0 28px;
+      }
+      .intro {
+        position: relative;
+        z-index: 1;
+        pointer-events: none;
+      }
+      .intro button {
+        pointer-events: auto;
+      }
+      h1 {
+        font-size: clamp(35px, 3.85vw, 66px);
+        letter-spacing: -0.045em;
+        line-height: 1.2;
+        margin: 18px 0 12px;
+        font-weight: 660;
+      }
+      .intro p,
+      .sub {
+        color: var(--sub);
+        font-size: clamp(14px, 1.23vw, 20px);
+      }
+      .stats {
+        display: flex;
+        margin: 32px 0 34px;
+        gap: clamp(20px, 2.6vw, 50px);
+      }
+      .stats b {
+        font:
+          550 clamp(29px, 2.7vw, 46px)/1.25 "Helvetica Neue",
+          Arial;
+        letter-spacing: -0.035em;
+        font-variant-numeric: tabular-nums;
+      }
+      .stats span {
+        color: var(--sub);
+        font-size: 13px;
+        display: flex;
+        gap: 7px;
+        align-items: center;
+        margin-top: 3px;
+      }
+      .swatch {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+        background: currentColor;
+      }
+      .controls {
+        display: flex;
+        gap: 10px;
+      }
+      .primary,
+      .circle,
+      .soft {
+        border-radius: 40px;
+        height: 44px;
+        padding: 0 22px;
+        font-weight: 550;
+        font-size: 14px;
+      }
+      .primary {
+        background: var(--a);
+        color: #05231e;
+        min-width: 134px;
+      }
+      .primary:hover:not(:disabled) {
+        background: #8df8e1;
+        color: #062a23;
+        box-shadow: 0 0 28px #52ffc428;
+      }
+      .circle,
+      .soft {
+        color: #dae3ed;
+        border: 1px solid #ffffff24;
+        background: #ffffff04;
+      }
+      .circle {
+        width: 44px;
+        padding: 0;
+      }
+      .circle:hover,
+      .soft:hover {
+        background: #ffffff0d;
+      }
+      .controls .primary {
+        margin-right: 7px;
+      }
+      .visual {
+        position: relative;
+        isolation: isolate;
+        align-self: stretch;
+        min-height: 330px;
+        display: flex;
+        align-items: center;
+      }
+      .visual:before {
+        content: "";
+        position: absolute;
+        inset: -8% -6% -8% -12%;
+        background:
+          radial-gradient(ellipse at 70% 58%, #0b454849, transparent 65%),
+          radial-gradient(ellipse at 24% 63%, #19384042, transparent 54%);
+        z-index: -1;
+      }
+      .scene {
+        width: 100%;
+        position: relative;
+        aspect-ratio: 960/442;
+      }
+      .scene > svg {
+        width: 100%;
+        display: block;
+        overflow: visible;
+      }
+      .target {
+        position: absolute;
+        width: 19%;
+        bottom: 4%;
+        border-radius: 14px;
+      }
+      .target:hover {
+        background: linear-gradient(transparent, #c7fff806, transparent);
+      }
+      .column {
+        transition:
+          opacity 0.55s,
+          filter 0.5s;
+      }
+      .column.future {
+        opacity: 0.52;
+        filter: saturate(0.65);
+      }
+      .column.hover {
+        opacity: 1;
+        filter: brightness(1.2);
+      }
+      .halo,
+      .signal {
+        opacity: 0;
+        transition: opacity 0.55s;
+      }
+      .selected .halo,
+      .selected .signal {
+        opacity: 1;
+      }
+      .deck {
+        transition: transform 0.65s cubic-bezier(0.17, 0.8, 0.28, 1);
+      }
+      .selected .deck {
+        transform: translateY(-12px);
+      }
+      .hover .deck {
+        transform: translateY(-7px);
+      }
+      .number {
+        fill: #edf6fa;
+        font:
+          560 31px "Helvetica Neue",
+          Arial;
+        letter-spacing: -1px;
+      }
+      .selected .number {
+        fill: var(--a);
+      }
+      .flight {
+        animation: flow 5s linear infinite;
+      }
+      .orb {
+        animation: flow 11s linear infinite;
+      }
+      .dust {
+        animation: breathe 3.3s infinite alternate;
+      }
+      .spark {
+        animation: scan 3.1s infinite ease-in-out;
+      }
+      .enter {
+        animation: enter 0.46s both;
+      }
+      .appear {
+        animation: enter 0.72s both;
+      }
+      @keyframes enter {
+        from {
+          opacity: 0;
+          transform: translateY(9px);
+        }
+      }
+      @keyframes scan {
+        0% {
+          transform: translateY(0);
+          opacity: 0;
+        }
+        25% {
+          opacity: 0.8;
+        }
+        100% {
+          transform: translateY(-130px);
+          opacity: 0;
+        }
+      }
+      @keyframes flow {
+        to {
+          stroke-dashoffset: -1000;
+        }
+      }
+      @keyframes breathe {
+        from {
+          opacity: 0.14;
+        }
+        to {
+          opacity: 0.88;
+        }
+      }
+      .rail {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        margin: 6px 0 32px;
+        position: relative;
+        --pos: 70%;
+      }
+      .rail:before,
+      .rail:after {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 10px;
+        height: 2px;
+        width: 100%;
+        background: #25313c;
+      }
+      .rail:after {
+        background: linear-gradient(90deg, #216c62, var(--a));
+        width: var(--pos);
+        transition: width 0.55s;
+      }
+      .rail button {
+        position: relative;
+        z-index: 1;
+        flex-direction: column;
+        gap: 12px;
+        color: var(--dim);
+        font-weight: 500;
+      }
+      .rail button:before {
+        content: "";
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        margin: 6px;
+        background: #445361;
+        box-shadow: 0 0 0 5px var(--bg);
+      }
+      .rail button.done:before {
+        background: #35978a;
+      }
+      .rail button[aria-pressed="true"]:before {
+        background: var(--a);
+        box-shadow:
+          0 0 0 4px #12312c,
+          0 0 0 5px var(--a),
+          0 0 22px 5px #4de6bb55;
+      }
+      .rail button[aria-pressed="true"] {
+        color: var(--a);
+      }
+      .rail button span {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .rail em {
+        font: 13px var(--mono);
+        opacity: 0.85;
+      }
+      .cards {
+        display: grid;
+        grid-template-columns: 1fr 1.06fr;
+        gap: 20px;
+      }
+      .panel {
+        border: 1px solid var(--line);
+        background: linear-gradient(115deg, #111b24, #0e151e 80%);
+        border-radius: 21px;
+        padding: clamp(21px, 2vw, 35px);
+        min-width: 0;
+      }
+      .panel .row {
+        font-size: 13px;
+        color: var(--sub);
+      }
+      .label {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 14px;
+        color: #d2dce5;
+      }
+      .label svg {
+        color: var(--a);
+      }
+      h2 {
+        font-size: clamp(21px, 1.67vw, 30px);
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        line-height: 1.42;
+        margin: 18px 0 10px;
+      }
+      .panel p,
+      .copy {
+        color: var(--sub);
+        line-height: 1.8;
+      }
+      .next {
+        margin-top: 19px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        display: flex;
+        gap: 12px;
+        align-items: baseline;
+        font-size: 14px;
+        color: #d3dce5;
+      }
+      .next b {
+        flex-shrink: 0;
+        font-weight: 500;
+      }
+      .link {
+        color: var(--a);
+        font-size: 13px;
+        gap: 5px;
+      }
+      .link .i {
+        width: 15px;
+      }
+      .link:hover {
+        text-decoration: underline;
+      }
+      .tag {
+        font: 12px var(--mono);
+        background: #ffffff0b;
+        color: #b4c5d0;
+        border-radius: 6px;
+        padding: 4px 7px;
+      }
+      .trail {
+        display: flex;
+        justify-content: space-between;
+        position: relative;
+        margin: 18px 0 0;
+        isolation: isolate;
+      }
+      .trail:before {
+        content: "";
+        position: absolute;
+        left: 10%;
+        right: 10%;
+        top: 12px;
+        border-top: 1px dashed #475461;
+        z-index: -1;
+      }
+      .trail button {
+        width: 20%;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        font-size: 13px;
+        color: var(--sub);
+      }
+      .trail .dot {
+        border-radius: 50%;
+        width: 25px;
+        height: 25px;
+        display: grid;
+        place-items: center;
+        background: #25303b;
+        box-shadow: 0 0 0 5px #101822;
+      }
+      .dot.fail {
+        color: var(--red);
+        background: #3d2427;
+      }
+      .dot.ok {
+        background: #133a35;
+        color: var(--a);
+      }
+      .trail button[aria-pressed="true"] {
+        color: var(--fg);
+      }
+      .trail button[aria-pressed="true"] .dot {
+        outline: 1px solid currentColor;
+        outline-offset: 3px;
+      }
+      .trail button small {
+        font: 11px var(--mono);
+        margin-top: 4px;
+      }
+      .trail .i {
+        width: 15px;
+      }
+      footer {
+        display: flex;
+        justify-content: space-between;
+        margin: 26px auto;
+        color: var(--dim);
+        font-size: 12px;
+      }
+      kbd {
+        font: 12px var(--mono);
+        background: #ffffff06;
+        border: 1px solid var(--line);
+        padding: 2px 6px;
+        border-radius: 5px;
+      }
+      .page {
+        max-width: 1130px;
+        margin: 54px auto;
+      }
+      .page h1 {
+        font-size: 39px;
+      }
+      .filters {
+        display: flex;
+        gap: 12px;
+        margin: 28px 0 14px;
+        flex-wrap: wrap;
+      }
+      input,
+      select {
+        background: var(--panel);
+        border: 1px solid #ffffff25;
+        border-radius: 12px;
+        padding: 11px 15px;
+        min-width: 0;
+      }
+      input {
+        flex: 1;
+        min-width: min(100%, 230px);
+      }
+      .list {
+        margin-top: 14px;
+      }
+      .entry {
+        width: 100%;
+        display: grid;
+        grid-template-columns: 145px 1fr 90px 22px;
+        text-align: left;
+        gap: 18px;
+        border-top: 1px solid var(--line);
+        padding: 17px 12px;
+        font-size: 15px;
+      }
+      .entry:hover {
+        background: #ffffff05;
+      }
+      .entry .mono {
+        color: var(--sub);
+      }
+      .status {
+        font-size: 13px;
+        text-align: right;
+      }
+      .red {
+        color: var(--red);
+      }
+      .empty {
+        text-align: center;
+        padding: 42px 0;
+      }
+      .memory {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 24px;
+        margin: 35px 0;
+      }
+      .session {
+        border-left: 1px solid #3d5b61;
+        margin: 16px 7px;
+        padding-left: 27px;
+      }
+      .session article {
+        position: relative;
+        margin-bottom: 27px;
+      }
+      .session article:before {
+        content: "";
+        position: absolute;
+        left: -33px;
+        top: 7px;
+        height: 10px;
+        width: 10px;
+        border-radius: 50%;
+        background: var(--a);
+        box-shadow: 0 0 0 5px var(--bg);
+      }
+      h3 {
+        font-size: 18px;
+        margin: 7px 0;
+      }
+      .session article:last-child:before {
+        background: var(--b);
+      }
+      .memory .panel {
+        margin-bottom: 15px;
+      }
+      .memory .link {
+        margin-top: 16px;
+      }
+      dialog {
+        background: #101821;
+        color: var(--fg);
+        padding: 28px;
+        border: 1px solid #ffffff20;
+        border-radius: 22px;
+        max-height: 88dvh;
+        width: min(670px, 93%);
+        box-shadow: 0 26px 120px #000a;
+      }
+      dialog[open] {
+        animation: enter 0.3s;
+      }
+      dialog::backdrop {
+        background: #040810b8;
+        backdrop-filter: blur(9px);
+      }
+      dialog .circle {
+        height: 36px;
+        width: 36px;
+      }
+      .detail {
+        overflow-wrap: anywhere;
+      }
+      .detail p {
+        font-size: 14px;
+        color: var(--sub);
+        margin: 9px 0;
+      }
+      .detail h3 {
+        margin-top: 20px;
+      }
+      .switch {
+        display: flex;
+        gap: 5px;
+        margin: 12px 0;
+      }
+      .switch button {
+        padding: 6px 11px;
+        border-radius: 7px;
+        color: var(--sub);
+        font-size: 13px;
+        background: #ffffff06;
+      }
+      .switch button[aria-pressed="true"] {
+        background: #21534d;
+        color: var(--a);
+      }
+      .table {
+        font-size: 14px;
+        width: 100%;
+        border-collapse: collapse;
+        margin: 15px 0;
+      }
+      .table td,
+      .table th {
+        text-align: left;
+        border-bottom: 1px solid var(--line);
+        padding: 9px 4px;
+        font-weight: 400;
+      }
+      .table th {
+        color: var(--dim);
+      }
+      .table .active {
+        background: #71ffca0a;
+      }
+      .ref {
+        font: 13px/1.8 var(--mono);
+        color: #c4deef;
+        overflow-wrap: anywhere;
+      }
+      .detail .soft {
+        height: 36px;
+        font-size: 13px;
+        padding: 0 14px;
+      }
+      .detail .row {
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .source {
+        font: 12px/1.9 var(--mono);
+        color: var(--a);
+      }
+      .key {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+      }
+      .present header nav,
+      .present #about,
+      .present footer {
+        display: none;
+      }
+      .present main {
+        max-width: 1620px;
+      }
+      .present .bar {
+        height: 55px;
+      }
+      .present .hero {
+        padding-top: 5vh;
+      }
+      @media (min-width: 1350px) {
+        .hero {
+          padding-top: 2.8vw;
+        }
+        .rail {
+          margin-top: 0;
+        }
+        .panel p {
+          font-size: 16px;
+        }
+        .trail button {
+          font-size: 14px;
+        }
+      }
+      @media (max-width: 1080px) {
+        main,
+        .bar,
+        footer {
+          width: 92%;
+        }
+        .hero {
+          grid-template-columns: 35% 65%;
+        }
+        .stats {
+          gap: 20px;
+        }
+        .cards {
+          gap: 14px;
+        }
+        .panel {
+          padding: 20px;
+        }
+        .panel p,
+        .next {
+          font-size: 14px;
+        }
+        .tools {
+          gap: 13px;
+        }
+        .tools > button + button {
+          padding-left: 13px;
+        }
+        .tools span {
+          display: none;
+        }
+        .rail button {
+          font-size: 14px;
+        }
+        .rail button span {
+          gap: 6px;
+        }
+        .trail button {
+          font-size: 12px;
+        }
+        .intro p {
+          font-size: 14px;
+        }
+      }
+      @media (max-width: 820px) {
+        .cards,
+        .memory {
+          grid-template-columns: 1fr;
+        }
+        .hero {
+          grid-template-columns: 1fr;
+          padding: 32px 0 12px;
+        }
+        .intro {
+          display: grid;
+          grid-template-columns: 1fr auto;
+          gap: 12px;
+          align-items: center;
+        }
+        .intro .eyebrow,
+        .intro h1,
+        .intro p {
+          grid-column: 1;
+        }
+        .intro h1 {
+          margin: 0;
+          font-size: 36px;
+        }
+        .stats {
+          grid-column: 2;
+          grid-row: 1/3;
+          margin: 0;
+          align-self: end;
+        }
+        .controls {
+          grid-column: 2;
+          grid-row: 3;
+        }
+        .controls button {
+          height: 38px;
+        }
+        .controls .circle {
+          width: 38px;
+        }
+        .visual {
+          min-height: 0;
+          margin-top: 4px;
+        }
+        .rail {
+          margin-bottom: 24px;
+        }
+        .memory {
+          gap: 0;
+        }
+        nav {
+          gap: 20px;
+        }
+        .page {
+          margin-top: 32px;
+        }
+        .entry {
+          grid-template-columns: 120px 1fr 74px 16px;
+          gap: 10px;
+          padding: 14px 4px;
+        }
+        .tools button {
+          min-height: 40px;
+        }
+      }
+      @media (max-width: 620px) {
+        .bar {
+          height: 99px;
+          align-items: flex-start;
+          padding-top: 11px;
+        }
+        .logo {
+          font-size: 20px;
+          height: 36px;
+        }
+        .logo svg {
+          width: 30px;
+        }
+        nav {
+          bottom: 0;
+          height: 43px;
+          width: 100%;
+          justify-content: space-around;
+          gap: 4px;
+        }
+        .tools span {
+          display: inline;
+        }
+        .tools {
+          gap: 14px;
+        }
+        .tools > button + button {
+          padding-left: 14px;
+        }
+        .hero {
+          padding-top: 28px;
+        }
+        .intro {
+          display: block;
+          text-align: center;
+        }
+        .eyebrow {
+          font-size: 11px;
+        }
+        .intro .eyebrow {
+          justify-content: center;
+        }
+        .intro .eyebrow:after {
+          content: "";
+          width: 25px;
+          height: 2px;
+          background: var(--a);
+        }
+        .intro h1 {
+          margin: 11px 0 7px;
+          font-size: 34px;
+        }
+        .stats,
+        .controls {
+          justify-content: center;
+        }
+        .stats {
+          gap: 35px;
+          margin: 18px 0;
+        }
+        .stats span {
+          font-size: 12px;
+        }
+        .controls button {
+          height: 42px;
+        }
+        .controls .circle {
+          width: 42px;
+        }
+        .visual {
+          margin-top: 22px;
+        }
+        .rail button span {
+          flex-direction: column;
+          gap: 3px;
+        }
+        .rail button {
+          font-size: 12px;
+          gap: 7px;
+        }
+        .rail em {
+          font-size: 11px;
+        }
+        .number {
+          font-size: 42px;
+        }
+        .rail {
+          margin-top: 0;
+        }
+        .panel {
+          padding: 20px 16px;
+        }
+        .panel h2 {
+          font-size: 20px;
+        }
+        .next {
+          display: block;
+        }
+        .next b {
+          display: block;
+          margin-bottom: 4px;
+        }
+        .panel .label {
+          font-size: 13px;
+          gap: 6px;
+        }
+        .key {
+          display: none;
+        }
+        .page h1 {
+          font-size: 32px;
+        }
+        .filters {
+          gap: 6px;
+        }
+        .filters input {
+          flex-basis: 100%;
+        }
+        .filters select {
+          flex: 1;
+          padding: 10px 6px;
+          font-size: 13px;
+        }
+        .entry {
+          grid-template-columns: 1fr 90px;
+          font-size: 14px;
+          gap: 6px;
+        }
+        .entry .status {
+          grid-row: 1;
+          grid-column: 2;
+        }
+        .entry .q {
+          grid-column: 1/-1;
+        }
+        .entry .i {
+          display: none;
+        }
+        .present .bar {
+          height: 58px;
+        }
+        dialog {
+          padding: 19px;
+        }
+        .detail .table {
+          font-size: 12px;
+        }
+        .trail button {
+          font-size: 11px;
+        }
+        .trail {
+          margin-left: -6px;
+          margin-right: -6px;
+        }
+        .page .sub {
+          font-size: 14px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *:before,
+        *:after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+      body {
+        overflow-x: clip;
+      }
+      .visual:before {
+        mask-image: radial-gradient(ellipse closest-side, black 35%, transparent 100%);
+      }
+      .scene > svg {
+        mask-image: linear-gradient(90deg, transparent, black 8%, black 92%, transparent);
+      }
+      #ask {
+        color: var(--a);
+      }
+      .questions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 21px 0;
+      }
+      .questions button {
+        border: 1px solid var(--line);
+        background: #ffffff04;
+        padding: 7px 13px;
+        border-radius: 30px;
+        font-size: 13px;
+      }
+      .questions [aria-pressed="true"] {
+        background: #163d38;
+        border-color: #58dcb762;
+        color: var(--a);
+      }
+      .miniBars {
+        height: 8px;
+        border-radius: 3px;
+        overflow: hidden;
+        background: #23333e;
+        margin: 6px 0 12px;
+      }
+      .miniBars div {
+        background: linear-gradient(90deg, #2daf9d, #66f8d7);
+        height: 100%;
+        animation: expand 0.45s;
+        transform-origin: left;
+      }
+      @keyframes expand {
+        from {
+          transform: scaleX(0);
+        }
+      }
+      .hits {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin: 10px 0;
+      }
+      .hits button {
+        font-size: 12px;
+        background: #ffffff09;
+        border-radius: 6px;
+        padding: 6px 9px;
+      }
+      .askbox select {
+        font-size: 13px;
+        padding: 6px 9px;
+      }
+      .askbox h2 {
+        font-size: 22px;
+      }
+      .askbox .row {
+        font-size: 13px;
+      }
+      .askbox p {
+        margin: 10px 0 19px;
+      }
+      .detail .back {
+        display: block;
+        margin-top: 12px;
+      }
+      .column.future {
+        opacity: 0.62;
+      }
+      .column.future .deck {
+        opacity: 1;
+      }
+      .scene > svg {
+        mask-image: linear-gradient(90deg, transparent -6%, black 2%, black 98%, transparent 106%);
+      }
+      @media (max-width: 1100px) {
+        .tools #ask span {
+          display: inline;
+        }
+      }
+      @media (max-width: 620px) {
+        .tools #about span,
+        .tools #screen span {
+          display: none;
+        }
+        .tools {
+          gap: 11px;
+        }
+        .tools > button + button {
+          padding-left: 11px;
+        }
+        .detail .switch button {
+          padding: 7px 9px;
+        }
+        .askbox h2 {
+          font-size: 19px;
+        }
+        .stats {
+          gap: 27px;
+        }
+      }
+      @media (min-width: 821px) and (max-height: 830px) {
+        .bar {
+          height: 62px;
+        }
+        .hero {
+          padding: 18px 0 10px;
+        }
+        .visual {
+          min-height: 290px;
+        }
+        .scene {
+          max-width: min(100%, 90vh);
+          margin: auto;
+        }
+        .rail {
+          margin-bottom: 20px;
+        }
+        .panel {
+          padding: 18px 22px;
+        }
+        .stats {
+          margin: 23px 0;
+        }
+        .panel h2 {
+          margin: 10px 0 6px;
+        }
+        .panel p {
+          font-size: 14px;
+        }
+        .next {
+          margin-top: 10px;
+          padding-top: 10px;
+        }
+        .trail {
+          margin-top: 13px;
+        }
+        .present .hero {
+          padding-top: 12px;
+        }
+      }
+      @media (min-width: 821px) and (max-height: 745px) {
+        .scene {
+          max-width: min(100%, 83vh);
+        }
+        .hero {
+          padding: 12px 0;
+        }
+        .intro h1 {
+          font-size: 40px;
+          margin: 12px 0 8px;
+        }
+        .stats {
+          margin: 17px 0;
+        }
+        .intro p {
+          font-size: 15px;
+        }
+        .panel h2 {
+          font-size: 20px;
+        }
+        .rail {
+          margin-bottom: 15px;
+        }
+        .panel p,
+        .next {
+          font-size: 13px;
+        }
+        .present .bar {
+          height: 50px;
+        }
+      }
+      @media (max-width: 820px) {
+        .visual:before {
+          right: -3%;
+        }
+        .scene > svg {
+          overflow: hidden;
+        }
+        .scene {
+          overflow: clip;
+        }
+      }
+      .replaying .future {
+        opacity: 0.18;
+      }
+      .replaying .selected .deck > g {
+        animation: stackIn 0.53s cubic-bezier(0.18, 0.66, 0.35, 1) backwards;
+        animation-delay: var(--delay);
+      }
+      @keyframes stackIn {
+        0% {
+          opacity: 0;
+          translate: 0 -18px;
+        }
+        100% {
+          opacity: 1;
+          translate: 0 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <button class="logo" data-page="0" aria-label="Memora 首页">
+          <svg viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <path fill="#55efcc" d="m2 9 8-5 8 5 8-5 8 5-16 10z" />
+            <path fill="#29b9aa" d="m2 14 16 10 16-10v6L18 30 2 20z" />
+            <path fill="#86ffe3" d="M2 24l8 5v5l-8-5zm32 0-8 5v5l8-5z" /></svg
+          >Memora
+        </button>
+        <nav aria-label="主导航">
+          <button data-page="0" aria-pressed="true">迭代回放</button><button data-page="1">用例库</button
+          ><button data-page="2">会话与记忆</button>
+        </nav>
+        <div class="tools">
+          <button id="ask" aria-label="追问数据"><i data-icon="star"></i><span>追问数据</span></button
+          ><button id="about" aria-label="数据说明"><i data-icon="info"></i><span>数据说明</span></button
+          ><button id="screen" aria-label="演示模式"></button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <section id="home">
+        <div class="hero">
+          <div class="intro">
+            <div class="eyebrow">SESSION × MEMORY</div>
+            <h1>评测迭代回放</h1>
+            <p>这一轮的新题，下一轮的回归用例。</p>
+            <div class="stats">
+              <div><b id="total">164</b><span>累计用例</span></div>
+              <div>
+                <b id="added" class="b">+80</b><span><i class="swatch b"></i>本轮新增</span>
+              </div>
+              <div>
+                <b id="old" class="a">84</b><span><i class="swatch a"></i>回归用例</span>
+              </div>
+            </div>
+            <div class="controls">
+              <button id="play" class="primary"></button
+              ><button id="prev" class="circle" aria-label="上一轮"><i data-icon="left"></i></button
+              ><button id="next" class="circle" aria-label="下一轮"><i data-icon="right"></i></button>
+            </div>
+          </div>
+          <div class="visual"><div class="scene" id="scene"></div></div>
+        </div>
+        <div class="rail" id="rail" role="group" aria-label="选择轮次"></div>
+        <div class="cards">
+          <section class="panel">
+            <div class="row">
+              <span class="label"><i data-icon="wave"></i>本轮复盘</span
+              ><span id="round" class="mono a"></span>
+            </div>
+            <div id="analysis" aria-live="polite"></div>
+          </section>
+          <section class="panel">
+            <div class="row">
+              <span class="label"><i data-icon="scope"></i>用例追踪 <span class="tag">#067</span></span
+              ><button class="link" id="inspect">查看证据 <i data-icon="arrow"></i></button>
+            </div>
+            <h2>第 67 题，为什么要反复测？</h2>
+            <p id="story"></p>
+            <div class="trail" id="trail"></div>
+          </section>
+        </div>
+      </section>
+      <section class="page" id="library" hidden>
+        <div class="eyebrow">CASE LIBRARY</div>
+        <h1>用例库</h1>
+        <p class="sub">按题查看五轮首查结果，核对每处源码证据。</p>
+        <div class="filters">
+          <input
+            id="search"
+            type="search"
+            placeholder="搜索题号、问题、字段或文件名"
+            aria-label="搜索题目"
+          /><select id="repo" aria-label="仓库">
+            <option value="">全部仓库</option>
+            <option value="requests">Requests</option>
+            <option value="cobra">Cobra</option>
+            <option value="express">Express</option>
+            <option value="ignore">Rust · ignore</option></select
+          ><select id="which" aria-label="轮次"></select
+          ><select id="state" aria-label="状态">
+            <option value="">全部状态</option>
+            <option>新增</option>
+            <option>回归</option>
+            <option>双语收齐</option>
+            <option>有缺行</option>
+            <option>无答案</option>
+          </select>
+        </div>
+        <div class="row">
+          <span id="count" class="dim" aria-live="polite"></span>
+          <div class="switch" id="budgets"></div>
+        </div>
+        <div class="list" id="list"></div>
+      </section>
+      <section id="memory" class="page" hidden>
+        <div class="eyebrow">SESSION × MEMORY</div>
+        <h1>从追问到下一轮实验</h1>
+        <p class="sub">会话里留下了问题。复盘时，把问题写成下次可以再测的条件。</p>
+        <div class="memory">
+          <div class="session">
+            <article>
+              <div class="mono a">12/19 · LoCoMo 与 Entire Graph</div>
+              <h3>“问题在哪里呢？”</h3>
+              <p class="copy">先拆开看，检索找到了什么，模型又用到了什么？</p>
+            </article>
+            <article>
+              <div class="mono a">12/21 10:29 · 跨会话引用</div>
+              <h3>“结合…看看怎么改？”</h3>
+              <p class="copy">
+                在 Memora 与 Auggie 的评测讨论中，明确引用了「分析 Context Connectors 与 SDK」会话。
+              </p>
+            </article>
+            <article>
+              <div class="mono a">12/21 11:14 · 同一会话</div>
+              <h3>“先分析他们检索返回了什么？”</h3>
+              <p class="copy">把验证对象从文件缩小到实际返回的源码行。</p>
+            </article>
+            <article>
+              <div class="mono a">12/21 14:17 · 同一会话</div>
+              <h3>“那你进行一下严格的 Agent 测试吧”</h3>
+              <p class="copy">继续核对答案、引用坐标与模型可见的证据。</p>
+            </article>
+            <article>
+              <div class="mono b">12/21 16:44 · 并行会话</div>
+              <h3>上下文预算和多文件召回</h3>
+              <p class="copy">
+                另一条讨论提出自适应预算、多文件关联召回和补丁反馈。时间相近，无法据此确认记忆自动传递。
+              </p>
+            </article>
+          </div>
+          <div>
+            <section class="panel">
+              <div class="eyebrow">01 / 被测能力</div>
+              <h2>记得，能否答对？</h2>
+              <p>
+                LongMemEval-S 的 50 题盲测中，Recall@10 从 15.0% 升至 99.3%，本地代理评分的问答正确率从
+                10% 升至 12%。召回与作答要分开验收。
+              </p>
+            </section>
+            <section class="panel">
+              <div class="eyebrow">02 / 复盘提炼</div>
+              <h2>找到文件，还要找到关键行</h2>
+              <p>
+                首轮 100 个正例问法中，完整响应有 89 次找全文件，52
+                次收齐关键行。把两项结果拆开，才能定位片段缺失。
+              </p>
+              <button class="link" data-jump="0">回到基线实验 <i data-icon="arrow"></i></button>
+            </section>
+            <section class="panel">
+              <div class="eyebrow">03 / 下一轮假设</div>
+              <h2>换一个仓库，修复还有效吗？</h2>
+              <p>
+                保留第 67
+                题，再从未调优的仓库找一对类似字段。固定中英文问法和预算，分别检查关键行、答案和引用。
+              </p>
+              <button class="link" data-case="66">查看第 67 题 <i data-icon="arrow"></i></button>
+            </section>
+            <small>这些经验来自人工复盘，尚无自动写入项目记忆的证据。</small>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <span>Memora　/　源码证据评测 · 2026.12</span
+      ><span class="key"><kbd>←</kbd><kbd>→</kbd> 切换轮次　<kbd>Space</kbd> 播放 / 暂停</span>
+    </footer>
+    <dialog id="modal" aria-labelledby="dlgTitle">
+      <div class="row">
+        <div class="eyebrow" id="dlgTitle"></div>
+        <button class="circle" aria-label="关闭" id="close"><i data-icon="x"></i></button>
+      </div>
+      <div class="detail" id="detail"></div>
+    </dialog>
+    <script>
+      // Snapshot from eval/evidence. Each record is one bilingual case.
+      // r is the first round (zero-based). h[round][zh/en][2K/4K/8K] holds one hit bit per source line.
+      // prettier-ignore
+      const cases = [
+        {"num":"1","repo":"requests","r":0,"k":"S","q":["合并环境配置时，按优先顺序尝试哪两个 CA 证书包变量？","When merging environment settings for verification, which two CA bundle variables are tried in order?"],"refs":["src/requests/sessions.py:768","src/requests/sessions.py:769"],"v":"REQUESTS_CA_BUNDLE · CURL_CA_BUNDLE","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["00","11","11"],["11","11","11"]],[["00","11","11"],["11","11","11"]]]},
+        {"num":"2","repo":"requests","r":0,"k":"S","q":["302 重定向改写请求方法时，豁免哪种方法，其他方法变成什么？","When rewriting methods for a 302 redirect, which method is exempt and what do the others become?"],"refs":["src/requests/sessions.py:345","src/requests/sessions.py:346"],"v":"HEAD · GET","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"3","repo":"requests","r":0,"k":"S","q":["再次迭代已耗尽且未缓存的响应、传入非整数非空分块大小，分别抛什么异常？","Which exceptions does content iteration raise for an exhausted uncached response and for a non-null non-integer chunk size, respectively?"],"refs":["src/requests/models.py:840","src/requests/models.py:842"],"v":"StreamConsumedError · TypeError","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"4","repo":"requests","r":0,"k":"S","q":["为 HTTP 状态错误解码字节型原因时，先后用什么编码？","When reporting an HTTP status error, which encodings are tried in order for a byte-valued reason?"],"refs":["src/requests/models.py:1009","src/requests/models.py:1011"],"v":"utf-8 · iso-8859-1","h":[[["11","11","11"],["00","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["00","11","11"]],[["11","11","11"],["00","11","11"]]]},
+        {"num":"5","repo":"requests","r":0,"k":"S","q":["读取登录信息时，哪个环境变量可覆盖查找路径，未设时遍历哪个常量？","For netrc lookup, what environment key overrides the file path and what constant supplies the fallback filenames?"],"refs":["src/requests/utils.py:210","src/requests/utils.py:214"],"v":"NETRC · NETRC_FILES","h":[[["00","00","00"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["00","11","11"],["11","11","11"]],[["00","11","11"],["11","11","11"]]]},
+        {"num":"6","repo":"requests","r":0,"k":"S","q":["HTTP 适配器反序列化时清空哪个代理字段，再调用哪个方法重建连接池？","On HTTP adapter deserialization, which proxy field is reset and which method rebuilds the pool?"],"refs":["src/requests/adapters.py:206","src/requests/adapters.py:212"],"v":"proxy_manager · init_poolmanager","h":[[["11","11","11"],["00","11","11"]],[["11","11","11"],["00","11","11"]],[["11","11","11"],["00","11","11"]],[["00","00","00"],["00","00","00"]],[["00","00","00"],["00","00","00"]]]},
+        {"num":"7","repo":"requests","r":0,"k":"S","q":["准备 JSON 请求体时设置的媒体类型和将非字节结果转成字节的编码分别是什么？","In JSON body preparation, what media type is selected and which encoding converts a non-byte result to bytes?"],"refs":["src/requests/models.py:507","src/requests/models.py:515"],"v":"application/json · utf-8","h":[[["00","00","00"],["00","10","11"]],[["00","11","11"],["00","11","11"]],[["00","11","11"],["00","11","11"]],[["10","11","11"],["00","01","01"]],[["10","11","11"],["00","01","01"]]]},
+        {"num":"8","repo":"requests","r":0,"k":"X","q":["新会话通过哪个函数取得默认头，它填入的 Connection 值是什么？","Which helper supplies a new session's default headers and which Connection value does that helper set?"],"refs":["src/requests/sessions.py:394","src/requests/utils.py:899"],"v":"default_headers · keep-alive","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"9","repo":"requests","r":0,"k":"X","q":["会话发送后由哪个函数分发响应钩子，回调返回什么哨兵值才不替换当前数据？","Which function dispatches response hooks after a session sends, and what sentinel return leaves the hook data unchanged?"],"refs":["src/requests/sessions.py:710","src/requests/hooks.py:31"],"v":"dispatch_hook · None","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"10","repo":"requests","r":0,"k":"X","q":["重定向重放上传时会话调用哪个回卷函数，它把 seek 的 OSError 转成什么异常？","Which rewind helper does redirect handling call for an upload, and what exception does it raise on a seek OSError?"],"refs":["src/requests/sessions.py:257","src/requests/utils.py:1082"],"v":"rewind_body · UnrewindableBodyError","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"11","repo":"requests","r":0,"k":"X","q":["准备请求头时每一项先交给哪个校验入口，其底层用哪个常量表校验字节类型？","Which validator receives each header during preparation and which lookup table does the underlying byte validator use?"],"refs":["src/requests/models.py:490","src/requests/utils.py:1039"],"v":"check_header_validity · _HEADER_VALIDATORS_BYTE","h":[[["10","10","10"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"12","repo":"requests","r":0,"k":"X","q":["响应解析 JSON 时调用哪个编码探测函数，该函数识别 UTF-8 字节序标记后返回什么？","Which encoding detector does response JSON parsing call and what does it return for a UTF-8 BOM?"],"refs":["src/requests/models.py:962","src/requests/utils.py:958"],"v":"guess_json_utf · utf-8-sig","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"13","repo":"requests","r":0,"k":"X","q":["顶层 HEAD 接口和会话自身 HEAD 方法各自默认是否跟随重定向？依次给出布尔值。","What Boolean redirect defaults are set separately in the top-level HEAD helper and the session HEAD method?"],"refs":["src/requests/api.py:99","src/requests/sessions.py:623"],"v":"False · False","h":[[["11","11","11"],["01","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["01","11","11"]],[["11","11","11"],["01","11","11"]]]},
+        {"num":"14","repo":"requests","r":0,"k":"X","q":["会话初始化重定向上限引用哪个常量，它在定义处的值是多少？","Which constant initializes the session redirect limit, and what is its value at definition?"],"refs":["src/requests/sessions.py:434","src/requests/models.py:79"],"v":"DEFAULT_REDIRECT_LIMIT · 30","h":[[["10","10","10"],["10","10","10"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"15","repo":"requests","r":0,"k":"T","q":["准备请求时 JSON 编码器的 allow_nan 参数是什么，提交 NaN 的测试期望哪种异常？","What allow_nan value is used by request JSON serialization and what exception is expected in the POST NaN test?"],"refs":["src/requests/models.py:510","tests/test_requests.py:2842"],"v":"False · InvalidJSONError","h":[[["01","01","01"],["01","11","11"]],[["01","11","11"],["01","11","11"]],[["01","11","11"],["01","11","11"]],[["01","11","11"],["11","11","11"]],[["01","11","11"],["11","11","11"]]]},
+        {"num":"16","repo":"requests","r":0,"k":"T","q":["把未准备的请求直接交给会话发送时抛出什么异常类，测试断言的完整消息是什么？","What exception class does sending an unprepared request raise and what exact message does the test assert?"],"refs":["src/requests/sessions.py:689","tests/test_requests.py:1142"],"v":"ValueError · You can only send PreparedRequests.","h":[[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]]]},
+        {"num":"17","repo":"requests","r":0,"k":"T","q":["重定向过多时会话抛什么异常，自定义上限的测试断言历史长度是多少？","What exception does the session raise on excessive redirects and which history length does the custom-limit test assert?"],"refs":["src/requests/sessions.py:191","tests/test_requests.py:261"],"v":"TooManyRedirects · 5","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["01","01","01"]],[["01","11","11"],["01","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"18","repo":"requests","r":0,"k":"N","q":["会话自动把响应写入 SQLite 离线缓存时用哪个表名，默认过期秒数是多少？","Which table and default TTL in seconds does the built-in session SQLite response cache use?"],"refs":[],"v":"- · -","h":[[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"19","repo":"requests","r":0,"k":"N","q":["内置 WebSocket 客户端的心跳间隔和自动重连次数是多少？","What are the built-in WebSocket client's heartbeat interval and reconnect count?"],"refs":[],"v":"- · -","h":[[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"20","repo":"requests","r":0,"k":"N","q":["请求队列自动限流时令牌桶的容量和每秒补充速率是什么？","What capacity and refill rate per second does the automatic request queue token bucket use?"],"refs":[],"v":"- · -","h":[[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"21","repo":"cobra","r":0,"k":"S","q":["命令拼错时，非正建议距离会重置为多少，除编辑距离外还用哪个字符串函数匹配前缀？","For mistyped commands, what replaces a nonpositive suggestion distance and which string function checks prefixes in addition to edit distance?"],"refs":["command.go:786","command.go:869"],"v":"2 · HasPrefix","h":[[["00","00","00"],["00","00","00"]],[["00","10","10"],["01","11","11"]],[["00","11","11"],["00","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"22","repo":"cobra","r":0,"k":"S","q":["自动添加帮助标志时使用什么短名和哪个注解常量标记来源？","Which shorthand and provenance annotation constant are used for the automatically added help flag?"],"refs":["command.go:1229","command.go:1230"],"v":"h · FlagSetByCobraAnnotation","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"23","repo":"cobra","r":0,"k":"S","q":["生成版本标志时先检查哪个短名是否被占用，已占用时用哪个无短名的注册方法？","For the default version flag, which shorthand is checked for collision and which registration method is used when occupied?"],"refs":["command.go:1251","command.go:1254"],"v":"v · Bool","h":[[["00","00","00"],["11","11","11"]],[["00","00","00"],["11","11","11"]],[["00","00","00"],["11","11","11"]],[["10","10","11"],["11","11","11"]],[["10","10","11"],["11","11","11"]]]},
+        {"num":"24","repo":"cobra","r":0,"k":"S","q":["执行时开启和关闭子命令遍历分别走哪个命令查找方法？","During execution, which command resolution methods run with child traversal enabled and disabled respectively?"],"refs":["command.go:1121","command.go:1123"],"v":"Traverse · Find","h":[[["00","00","00"],["00","00","00"]],[["00","00","00"],["00","00","00"]],[["11","11","11"],["00","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"25","repo":"cobra","r":0,"k":"S","q":["补全生成命令里，关闭描述的标志全名和默认布尔值是什么？","In completion generation, what is the long flag name for disabling descriptions and its default Boolean value?"],"refs":["completions.go:101","completions.go:103"],"v":"no-descriptions · false","h":[[["00","00","00"],["00","00","00"]],[["11","11","11"],["00","10","10"]],[["11","11","11"],["00","11","11"]],[["11","11","11"],["00","10","11"]],[["11","11","11"],["00","10","11"]]]},
+        {"num":"26","repo":"cobra","r":0,"k":"S","q":["校验标志组时，最先和最后调用的分组校验函数分别叫什么？","What are the first and last group validator functions called when validating flag groups?"],"refs":["flag_groups.go:99","flag_groups.go:105"],"v":"validateRequiredFlagGroups · validateExclusiveFlagGroups","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]]]},
+        {"num":"27","repo":"cobra","r":0,"k":"S","q":["为标志注册补全回调时，找不到标志、重复注册的报错在引号后的英文短语分别是什么？","When registering a flag completion callback, what English phrases follow the quoted flag name for a missing flag and a duplicate registration?"],"refs":["completions.go:166","completions.go:172"],"v":"does not exist · already registered","h":[[["00","00","00"],["00","11","11"]],[["00","00","00"],["00","11","11"]],[["00","00","00"],["00","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"28","repo":"cobra","r":0,"k":"X","q":["未指定位置参数规则时命令校验委托给谁，该函数实际返回什么？","Which helper handles command argument validation without a positional rule, and what does that helper return?"],"refs":["command.go:1174","args.go:70"],"v":"ArbitraryArgs · nil","h":[[["00","00","00"],["00","00","00"]],[["00","00","00"],["00","00","00"]],[["00","00","00"],["00","00","00"]],[["10","11","11"],["00","00","10"]],[["10","11","11"],["00","00","10"]]]},
+        {"num":"29","repo":"cobra","r":0,"k":"X","q":["命令建议计算编辑距离时调用哪个辅助函数，该函数忽略大小写时用哪个字符串方法？","Which edit-distance helper does command suggestion call and what string method does that helper use to ignore case?"],"refs":["command.go:867","cobra.go:194"],"v":"ld · ToLower","h":[[["01","01","01"],["11","11","11"]],[["01","01","01"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"30","repo":"cobra","r":0,"k":"X","q":["执行时哪个全局开关控制遍历父命令运行钩子，其默认常量的布尔值是多少？","Which global switch controls parent run-hook traversal at execution and what Boolean is its default constant set to?"],"refs":["command.go:974","cobra.go:49"],"v":"EnableTraverseRunHooks · false","h":[[["01","01","01"],["11","11","11"]],[["01","01","01"],["11","11","11"]],[["01","01","01"],["11","11","11"]],[["01","11","11"],["11","11","11"]],[["01","11","11"],["11","11","11"]]]},
+        {"num":"31","repo":"cobra","r":0,"k":"X","q":["标为必填的标志写入哪个注解键，执行时检查哪个布尔字段判断是否已传？","Which annotation key is written when marking a flag required and which Boolean field is inspected at execution to detect a supplied flag?"],"refs":["shell_completions.go:39","command.go:1192"],"v":"BashCompOneRequiredFlag · Changed","h":[[["10","10","10"],["11","11","11"]],[["10","10","10"],["11","11","11"]],[["10","10","10"],["11","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]]]},
+        {"num":"32","repo":"cobra","r":0,"k":"X","q":["文件名标志把扩展名存在哪个注解键，动态补全在列表非空时返回哪个过滤指令？","Which annotation key stores extensions for a filename flag, and what filter directive does dynamic completion return for a nonempty list?"],"refs":["shell_completions.go:68","completions.go:400"],"v":"BashCompFilenameExt · ShellCompDirectiveFilterFileExt","h":[[["10","10","10"],["10","10","10"]],[["10","10","10"],["11","11","11"]],[["10","11","11"],["10","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"33","repo":"cobra","r":0,"k":"X","q":["Fish 生成器禁用描述时选用哪个请求命令常量，其定义的字面值是什么？","What request command constant does the Fish generator choose without descriptions and what is its literal value at definition?"],"refs":["fish_completions.go:33","completions.go:34"],"v":"ShellCompNoDescRequestCmd · __completeNoDesc","h":[[["00","00","00"],["01","01","01"]],[["00","01","01"],["01","01","01"]],[["00","01","01"],["01","01","01"]],[["10","11","11"],["11","11","11"]],[["10","11","11"],["11","11","11"]]]},
+        {"num":"34","repo":"cobra","r":0,"k":"X","q":["查找命令时旧版参数检查委托给哪个函数，在其根命令未知参数错误中调用哪个方法生成建议？","Which legacy argument checker is used by command lookup, and what suggestion method does it call for an unknown root command?"],"refs":["command.go:776","args.go:36"],"v":"legacyArgs · findSuggestions","h":[[["01","01","01"],["11","11","11"]],[["01","11","11"],["11","11","11"]],[["01","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"35","repo":"cobra","r":0,"k":"T","q":["最大参数数量校验在 accepts 后使用哪两个英文单词，限制为 2 的报错测试实际收到几个参数？","Which two words follow accepts in the maximum argument validation error, and what received count is asserted in the limit-of-two test?"],"refs":["args.go:87","args_test.go:82"],"v":"at most · 3","h":[[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]]]},
+        {"num":"36","repo":"cobra","r":0,"k":"T","q":["参数范围校验在 accepts 后写哪个单词，范围为 2 到 4 时过少的测试期望收到几个参数？","Which word follows accepts in the range validator error and what received count is expected in the too-few test for range 2 to 4?"],"refs":["args.go:107","args_test.go:104"],"v":"between · 1","h":[[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]]]},
+        {"num":"37","repo":"cobra","r":0,"k":"T","q":["缺少必填标志的报错以哪两个英文单词结尾，双标志测试期望 foo1 后列出哪个名字？","Which two words end the missing required flags error, and what name follows foo1 in the two-flag test expectation?"],"refs":["command.go:1198","command_test.go:861"],"v":"not set · foo2","h":[[["01","01","01"],["01","11","11"]],[["01","01","01"],["11","11","11"]],[["01","01","01"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"38","repo":"cobra","r":0,"k":"N","q":["子命令内置的撤销栈容量和持久化文件名是什么？","What capacity and persistence filename does the built-in subcommand undo stack use?"],"refs":[],"v":"- · -","h":[[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"39","repo":"cobra","r":0,"k":"N","q":["自动下载远程命令插件时默认的仓库地址和更新周期是多少？","Which registry URL and refresh interval does the built-in remote command plugin downloader default to?"],"refs":[],"v":"- · -","h":[[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"40","repo":"cobra","r":0,"k":"N","q":["命令内置的定时任务调度器默认时区和并发上限是什么？","What are the built-in cron command scheduler's default time zone and concurrency cap?"],"refs":[],"v":"- · -","h":[[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"41","repo":"express","r":0,"k":"S","q":["获取主机名时，先取哪个代理头，不可信时回退到哪个头？","For hostname lookup, which forwarded header is read first and which header is used for an untrusted peer?"],"refs":["lib/request.js:429","lib/request.js:432"],"v":"X-Forwarded-Host · Host","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"42","repo":"express","r":0,"k":"S","q":["设置对象 cookie 时 JSON 和签名两步各在前面加什么字面前缀？","When setting an object cookie, which literal prefixes are applied for JSON and signing respectively?"],"refs":["lib/response.js:872","lib/response.js:876"],"v":"j: · s:","h":[[["00","00","00"],["00","00","00"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"43","repo":"express","r":0,"k":"S","q":["请求判断缓存新鲜度时按源码顺序从响应读取哪两个校验头？","Which two validator headers are read from the response for request freshness, in source order?"],"refs":["lib/request.js:478","lib/request.js:479"],"v":"ETag · Last-Modified","h":[[["00","00","00"],["00","00","00"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"44","repo":"express","r":0,"k":"S","q":["普通 JSON 响应的替换函数和缩进宽度，各自从哪个应用配置键读取？","For a plain JSON response, which application setting keys supply the replacer and indentation width?"],"refs":["lib/response.js:269","lib/response.js:270"],"v":"json replacer · json spaces","h":[[["00","00","00"],["00","00","00"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"45","repo":"express","r":0,"k":"S","q":["未设置环境变量时应用默认什么环境，进入生产环境会启用哪个视图设置？","What is the application's fallback environment and which view setting is enabled in production?"],"refs":["lib/application.js:78","lib/application.js:126"],"v":"development · view cache","h":[[["01","01","01"],["00","00","00"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"46","repo":"express","r":0,"k":"S","q":["信任代理后解析协议用哪个头，多个值取首段后调用哪个方法去空白？","Which header supplies the protocol behind a trusted proxy, and which method strips whitespace from the first of multiple values?"],"refs":["lib/request.js:318","lib/request.js:322"],"v":"X-Forwarded-Proto · trim","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"47","repo":"express","r":0,"k":"X","q":["应用默认 ETag 模式是什么，编译设置时使用哪个导出函数生成这种标签？","What is the default application ETag mode and which exported generator is selected by the compiler for that mode?"],"refs":["lib/application.js:82","lib/utils.js:160"],"v":"weak · wetag","h":[[["00","00","00"],["10","10","10"]],[["01","01","01"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"48","repo":"express","r":0,"k":"X","q":["应用默认查询解析模式是什么，该模式在编译函数中选中哪个具体解析器？","What query parser mode is configured by default and which concrete parser does the compiler select for that mode?"],"refs":["lib/application.js:84","lib/utils.js:198"],"v":"extended · parseExtendedQueryString","h":[[["01","01","01"],["01","01","01"]],[["01","01","01"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"49","repo":"express","r":0,"k":"X","q":["默认子域偏移是多少，请求 getter 最后用哪个数组方法应用这个偏移？","What is the default subdomain offset and which array method applies it at the end of the request getter?"],"refs":["lib/application.js:85","lib/request.js:402"],"v":"2 · slice","h":[[["01","01","01"],["11","11","11"]],[["01","01","01"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["01","01","01"],["11","11","11"]],[["01","01","01"],["11","11","11"]]]},
+        {"num":"50","repo":"express","r":0,"k":"X","q":["默认 JSONP 回调参数名是什么，响应从请求的哪个属性读取该参数？","What is the default JSONP callback parameter name and from which request property does the response read it?"],"refs":["lib/application.js:123","lib/response.js:315"],"v":"callback · query","h":[[["11","11","11"],["11","11","11"]],[["01","01","01"],["11","11","11"]],[["01","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"51","repo":"express","r":0,"k":"X","q":["应用启动时默认打开哪个标识框架的设置，初始化中间件写入的响应头值是什么？","Which framework branding setting is enabled by default and what response header value does initialization middleware write?"],"refs":["lib/application.js:81","lib/middleware/init.js:30"],"v":"x-powered-by · Express","h":[[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"52","repo":"express","r":0,"k":"X","q":["设置受信代理时应用调用哪个编译助手，该助手处理地址列表最终调用 proxyaddr 的哪个方法？","When setting trusted proxies, which compiler helper does the application invoke and what proxyaddr method does it call for address lists?"],"refs":["lib/application.js:389","lib/utils.js:234"],"v":"compileTrust · compile","h":[[["00","00","00"],["00","00","00"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"53","repo":"express","r":0,"k":"T","q":["发送 205 时实现移除哪个头，相关测试要求 Content-Length 的值是什么？","On sending a 205, which header does the implementation remove and what Content-Length value does the test require?"],"refs":["lib/response.js:223","test/res.send.js:299"],"v":"Transfer-Encoding · 0","h":[[["10","10","10"],["10","10","10"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"54","repo":"express","r":0,"k":"T","q":["只传 URL 时重定向实现的默认状态码是什么，默认状态测试断言的完整目标地址是什么？","What status does the redirect implementation default to for a lone URL and what full destination does the default-status test assert?"],"refs":["lib/response.js:949","test/res.redirect.js:18"],"v":"302 · http://google.com","h":[[["10","10","10"],["10","10","10"]],[["01","01","01"],["11","11","11"]],[["01","01","01"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"55","repo":"express","r":0,"k":"T","q":["判断 XHR 的实现检查哪个请求头，测试传入 blahblah 时断言的响应体是什么？","Which header does the XHR getter inspect and what response body does the test expect for blahblah?"],"refs":["lib/request.js:507","test/req.xhr.js:33"],"v":"X-Requested-With · false","h":[[["10","10","10"],["10","10","10"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"56","repo":"express","r":0,"k":"T","q":["有回调的 JSONP 设置哪个媒体类型，测试对 X-Content-Type-Options 断言的值是什么？","What media type does JSONP set when a callback is present and which X-Content-Type-Options value do the tests assert?"],"refs":["lib/response.js:331","test/res.jsonp.js:126"],"v":"text/javascript · nosniff","h":[[["00","00","00"],["10","10","10"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["00","01","01"],["10","11","11"]],[["00","01","01"],["10","11","11"]]]},
+        {"num":"57","repo":"express","r":0,"k":"N","q":["内置 GraphQL 路由自动注册的 URL 和默认查询深度是多少？","What URL and default query depth does the built-in auto-registered GraphQL route use?"],"refs":[],"v":"- · -","h":[[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"58","repo":"express","r":0,"k":"N","q":["框架自带的 Redis 会话存储默认键前缀和过期秒数是多少？","Which key prefix and expiry in seconds does the framework's bundled Redis session store default to?"],"refs":[],"v":"- · -","h":[[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"59","repo":"express","r":0,"k":"N","q":["框架内置的 gRPC 监听端口和最大消息长度是多少？","What port and maximum message size does the framework's built-in gRPC listener use?"],"refs":[],"v":"- · -","h":[[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"60","repo":"express","r":0,"k":"N","q":["内置路由级断路器在多少次失败后打开，默认冷却多久？","At what failure count does the built-in per-route circuit breaker open and how long is its default cooldown?"],"refs":[],"v":"- · -","h":[[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"61","repo":"requests","r":1,"k":"S","q":["适配器模块中，连接池阻塞开关和默认重试次数这两个常量的值分别是什么？","What are the values of the pool blocking and retry count defaults defined in the adapter module?"],"refs":["src/requests/adapters.py:70","src/requests/adapters.py:72"],"v":"False · 0","h":[[[],[]],[["01","01","01"],["00","00","00"]],[["11","11","11"],["00","00","00"]],[["00","00","00"],["00","00","00"]],[["00","00","00"],["00","00","00"]]]},
+        {"num":"62","repo":"requests","r":1,"k":"X","q":["构造多部分上传时用哪个助手推断上传文件名，助手调用哪个路径方法去掉目录？","Which helper infers a multipart upload filename and which path function does it use to strip directories?"],"refs":["src/requests/models.py:185","src/requests/utils.py:255"],"v":"guess_filename · basename","h":[[[],[]],[["11","11","11"],["01","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"63","repo":"requests","r":1,"k":"X","q":["适配器验证证书时将哪个默认路径常量传给压缩路径提取器，该常量由证书模块的哪个函数赋值？","Which default path constant is passed to the zip path extractor during adapter certificate verification, and which certificate module function initializes it?"],"refs":["src/requests/adapters.py:300","src/requests/utils.py:64"],"v":"DEFAULT_CA_BUNDLE_PATH · where","h":[[[],[]],[["11","11","11"],["10","11","11"]],[["11","11","11"],["10","11","11"]],[["01","01","01"],["01","01","01"]],[["01","01","01"],["01","01","01"]]]},
+        {"num":"64","repo":"requests","r":1,"k":"T","q":["文件名推断函数读取对象的哪个属性，无效输入测试断言返回什么？","Which object attribute does filename inference read and what return value does its invalid-input test assert?"],"refs":["src/requests/utils.py:253","tests/test_utils.py:316"],"v":"name · None","h":[[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"65","repo":"cobra","r":1,"k":"S","q":["非空错误交给 CheckErr 后输出的前缀和进程退出码分别是什么？","What prefix and process exit code does CheckErr use for a non-nil error?"],"refs":["cobra.go:237","cobra.go:238"],"v":"Error: · 1","h":[[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"66","repo":"cobra","r":1,"k":"X","q":["查找子命令时允许按别名前缀匹配的全局开关叫什么，它的默认布尔常量值是多少？","Which global switch permits alias prefix matching during subcommand lookup and what is its default boolean value?"],"refs":["command.go:805","cobra.go:46"],"v":"EnablePrefixMatching · false","h":[[[],[]],[["01","01","01"],["11","11","11"]],[["01","01","01"],["11","11","11"]],[["01","01","11"],["11","11","11"]],[["01","01","11"],["11","11","11"]]]},
+        {"num":"67","repo":"cobra","r":1,"k":"S","q":["命令执行出错后，依次用哪两个字段决定是否静默错误消息和用法说明？","After command execution fails, which two fields suppress the error message and usage output respectively?"],"refs":["command.go:1159","command.go:1165"],"v":"SilenceErrors · SilenceUsage","h":[[[],[]],[["00","00","00"],["00","00","00"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["00","00","00"]],[["11","11","11"],["00","00","00"]]]},
+        {"num":"68","repo":"cobra","r":1,"k":"T","q":["最少参数校验报错中 requires 后面两个英文单词是什么，最少要两个参数的失败测试实际收到几个？","In the minimum argument error which two words follow requires, and how many arguments did the failing test requiring two actually receive?"],"refs":["args.go:77","args_test.go:71"],"v":"at least · 1","h":[[[],[]],[["01","01","01"],["10","11","11"]],[["01","11","11"],["10","11","11"]],[["10","11","11"],["10","11","11"]],[["10","11","11"],["10","11","11"]]]},
+        {"num":"69","repo":"express","r":1,"k":"S","q":["请求解析字节范围时读取哪个请求头，并把大小和选项交给哪个函数？","Which header does the request byte range helper read and which function receives size and options?"],"refs":["lib/request.js:213","lib/request.js:215"],"v":"Range · parseRange","h":[[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"70","repo":"express","r":1,"k":"T","q":["发送未知状态码时将数字变成响应体的转换函数是什么，599 的测试断言响应体是什么？","Which conversion function produces the body for an unknown status code in sendStatus and what body does its test expect for 599?"],"refs":["lib/response.js:370","test/res.sendStatus.js:29"],"v":"String · 599","h":[[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"71","repo":"express","r":1,"k":"T","q":["设置附件时实现写入哪个响应头，不传文件名时测试要求该头的值是什么？","Which header does the attachment helper set and what value does the no-filename test expect for that header?"],"refs":["lib/response.js:724","test/res.attachment.js:18"],"v":"Content-Disposition · attachment","h":[[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["10","11","11"],["10","11","11"]],[["10","11","11"],["10","11","11"]]]},
+        {"num":"72","repo":"express","r":1,"k":"S","q":["扩展查询字符串解析器调用 qs 的哪个方法，它把 allowPrototypes 设置为哪个布尔值？","Which qs method does the extended query string parser invoke, and what boolean does it pass as allowPrototypes?"],"refs":["lib/utils.js:289","lib/utils.js:290"],"v":"parse · true","h":[[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"73","repo":"requests","r":2,"k":"S","q":["会话取出重定向目标后，先用什么编码重新编码地址，转换为本地字符串时传入什么编码？","When a session recovers the redirect target, which encoding re-encodes the location and which one is passed for native string conversion?"],"refs":["src/requests/sessions.py:123","src/requests/sessions.py:124"],"v":"latin1 · utf8","h":[[[],[]],[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"74","repo":"requests","r":2,"k":"X","q":["准备请求的 Cookie 时，用哪个函数生成头值，该助手调用 cookie jar 的哪个方法？","Which helper generates the Cookie header value during request preparation, and which cookie jar method does that helper call?"],"refs":["src/requests/models.py:626","src/requests/cookies.py:147"],"v":"get_cookie_header · add_cookie_header","h":[[[],[]],[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"75","repo":"requests","r":2,"k":"X","q":["构造请求 URL 时在重新拼接后用哪个函数处理转义，该函数的正常路径先用哪个助手解码非保留字符？","After rebuilding the request URL, which function handles escaping and which helper does its normal path use to decode unreserved characters?"],"refs":["src/requests/models.py:480","src/requests/utils.py:664"],"v":"requote_uri · unquote_unreserved","h":[[[],[]],[[],[]],[["01","01","01"],["00","01","01"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"76","repo":"requests","r":2,"k":"T","q":["允许请求体的方法没有提供请求体时，补写的头名是什么，无请求体的参数化测试断言该值是什么？","For methods that allow a body but receive none, which header name is written and what value does the parameterized no-body test assert?"],"refs":["src/requests/models.py:586","tests/test_requests.py:130"],"v":"Content-Length · 0","h":[[[],[]],[[],[]],[["01","01","01"],["11","11","11"]],[["11","11","11"],["00","01","11"]],[["11","11","11"],["00","01","11"]]]},
+        {"num":"77","repo":"cobra","r":2,"k":"S","q":["构造命令用法行时哪个字段可以阻止追加标志占位符，允许追加时占位符本身是什么？","When constructing the command usage line, which field disables appending the flags placeholder and what is the placeholder itself?"],"refs":["command.go:1485","command.go:1489"],"v":"DisableFlagsInUseLine · [flags]","h":[[[],[]],[[],[]],[["00","00","00"],["00","11","11"]],[["10","10","10"],["10","11","11"]],[["10","10","10"],["10","11","11"]]]},
+        {"num":"78","repo":"cobra","r":2,"k":"X","q":["初始化回调注册时被追加到哪个切片，命令执行时调用哪个内部方法来运行这些初始化回调？","Which slice receives registered initialization callbacks and which internal method does command execution call to run those initializers?"],"refs":["cobra.go:100","command.go:959"],"v":"initializers · preRun","h":[[[],[]],[[],[]],[["10","10","10"],["10","10","10"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"79","repo":"cobra","r":2,"k":"X","q":["收尾回调注册时被追加到哪个切片，命令执行用 defer 调用哪个方法来运行收尾回调？","Which slice receives registered finalization callbacks and what method does command execution defer to run finalizers?"],"refs":["cobra.go:106","command.go:961"],"v":"finalizers · postRun","h":[[[],[]],[[],[]],[["10","10","10"],["10","10","10"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"80","repo":"cobra","r":2,"k":"T","q":["禁止位置参数的校验器用哪个方法取得报错中的命令路径，测试共用的预期错误文本中命令名是什么？","Which method supplies the command path in the no-arguments validator error, and what command name is in the shared test's expected error text?"],"refs":["args.go:44","args_test.go:60"],"v":"CommandPath · c","h":[[[],[]],[[],[]],[["01","01","01"],["01","01","01"]],[["01","01","01"],["00","11","11"]],[["01","01","01"],["00","11","11"]]]},
+        {"num":"81","repo":"express","r":2,"k":"S","q":["响应做格式协商时为哪个请求头设置 Vary，既没匹配也没有默认处理器时创建的错误码是多少？","In response format negotiation, which request header gets added to Vary and what error code is created when neither a match nor a default exists?"],"refs":["lib/response.js:695","lib/response.js:703"],"v":"Accept · 406","h":[[[],[]],[[],[]],[["11","11","11"],["11","11","11"]],[["10","10","11"],["10","10","11"]],[["10","10","11"],["10","10","11"]]]},
+        {"num":"82","repo":"express","r":2,"k":"X","q":["响应格式协商命中后用哪个函数规范化单个类型，该函数处理不含斜线的扩展名时调用 MIME 的哪个方法？","After a format negotiation match, which function normalizes the single type and which MIME method handles a slash-free extension inside it?"],"refs":["lib/response.js:698","lib/utils.js:84"],"v":"normalizeType · lookup","h":[[[],[]],[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"83","repo":"express","r":2,"k":"X","q":["应用设置代理信任时把编译结果存在哪个键，请求的多 IP 属性通过代理地址库的哪个方法收集地址？","Under which key does the app store compiled proxy trust and which proxy address library method collects addresses for the request's multiple IP getter?"],"refs":["lib/application.js:389","lib/request.js:368"],"v":"trust proxy fn · all","h":[[[],[]],[[],[]],[["01","01","01"],["01","01","01"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"84","repo":"express","r":2,"k":"T","q":["设置返回上一页的 Location 时，实际取值表达式读取哪个头，测试传入单 r 拼写的来源头时断言的目标路径是什么？","For the back location shortcut, which header does the actual fallback expression read and what destination path does the test using the Referer spelling assert?"],"refs":["lib/response.js:920","test/res.location.js:60"],"v":"Referrer · /some/page.html","h":[[[],[]],[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["10","11","11"]]]},
+        {"num":"1","repo":"ignore","r":3,"k":"S","q":["标准输入元数据错误的种类和附加路径是什么？","For stdin metadata errors give the error kind and attached path?"],"refs":["src/walk.rs:177","src/walk.rs:180"],"v":"Other \u003cstdin>","h":[[[],[]],[[],[]],[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"2","repo":"ignore","r":3,"k":"S","q":["walkdir 元数据错误依次用哪两个方法补充上下文？","For walkdir metadata errors which two decorators add context in order?"],"refs":["src/walk.rs:184","src/walk.rs:185"],"v":"with_depth with_path","h":[[[],[]],[[],[]],[[],[]],[["00","11","11"],["11","11","11"]],[["00","11","11"],["11","11","11"]]]},
+        {"num":"3","repo":"ignore","r":3,"k":"S","q":["解析忽略规则行时注释前缀和修剪尾空格的助手是什么？","In GitignoreBuilder line parsing give the comment prefix and trailing space helper?"],"refs":["src/gitignore.rs:518","src/gitignore.rs:521"],"v":"# trim_trailing_unescaped_spaces","h":[[[],[]],[[],[]],[[],[]],[["01","01","11"],["11","11","11"]],[["01","01","11"],["11","11","11"]]]},
+        {"num":"4","repo":"ignore","r":3,"k":"S","q":["无规则构建 Gitignore 检查哪个字段并调用哪个构造器？","When building a Gitignore with no globs which field is checked and which constructor runs?"],"refs":["src/gitignore.rs:396","src/gitignore.rs:397"],"v":"globs empty_with_root","h":[[[],[]],[[],[]],[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"5","repo":"ignore","r":3,"k":"S","q":["翻转 Match 时 Ignore 和 Whitelist 分别变成哪种变体？","For Match inversion give the output variants for Ignore then Whitelist?"],"refs":["src/lib.rs:450","src/lib.rs:451"],"v":"Whitelist Ignore","h":[[[],[]],[[],[]],[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"6","repo":"ignore","r":3,"k":"S","q":["创建忽略的 IncrementalMatch 时下钻和深度标志是什么？","For an ignored IncrementalMatch give the descent and depth booleans?"],"refs":["src/incremental.rs:512","src/incremental.rs:513"],"v":"false true","h":[[[],[]],[[],[]],[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"7","repo":"ignore","r":3,"k":"S","q":["去前缀后的 gitignore 匹配中哪个方法填充候选缓冲区，哪个迭代适配器逆序处理？","In matching a stripped gitignore path which method fills the candidate buffer and which iterator adapter reverses priority?"],"refs":["src/gitignore.rs:288","src/gitignore.rs:289"],"v":"matches_candidate_into rev","h":[[[],[]],[[],[]],[[],[]],[["11","11","11"],["11","11","11"]],[["11","11","11"],["11","11","11"]]]},
+        {"num":"8","repo":"ignore","r":3,"k":"S","q":["Types 匹配中哪个方法取胜出索引，哪个谓词判断负选择？","In Types matching which method takes the winning index and which predicate checks a negative selection?"],"refs":["src/types.rs:287","src/types.rs:291"],"v":"last is_negated","h":[[[],[]],[[],[]],[[],[]],[["00","10","11"],["01","11","11"]],[["00","10","11"],["01","11","11"]]]},
+        {"num":"9","repo":"ignore","r":3,"k":"S","q":["标准过滤器链的首尾调用是什么？","Which calls start and finish the standard filter chain?"],"refs":["src/walk.rs:889","src/walk.rs:894"],"v":"hidden git_exclude","h":[[[],[]],[[],[]],[[],[]],[["00","11","11"],["00","11","11"]],[["00","11","11"],["00","00","11"]]]},
+        {"num":"10","repo":"ignore","r":3,"k":"S","q":["并行访问时标准输入路径标记和条目构造器是什么？","In parallel visit which path sentinel denotes stdin and which DirEntry constructor handles it?"],"refs":["src/walk.rs:1507","src/walk.rs:1508"],"v":"- new_stdin","h":[[[],[]],[[],[]],[[],[]],[["00","11","11"],["11","11","11"]],[["00","11","11"],["11","11","11"]]]},
+        {"num":"11","repo":"ignore","r":3,"k":"X","q":["隐藏项过滤对应的 WalkBuilder 委托字段、存储选项及目录匹配器读取的选项是什么（重复选项名）？","For hidden filtering, give the WalkBuilder delegate field, stored option and its read in the directory matcher (repeat the option)?"],"refs":["src/walk.rs:901","src/dir.rs:969","src/dir.rs:532"],"v":"ig_builder hidden hidden","h":[[[],[]],[[],[]],[[],[]],[["101","101","111"],["000","100","101"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"12","repo":"ignore","r":3,"k":"C","q":["隐藏项过滤的 IgnoreBuilder 默认值、WalkBuilder 转发实参和 IgnoreBuilder 写入字段是什么？","For hidden filtering give the IgnoreBuilder default, WalkBuilder forwarded argument and IgnoreBuilder assignment field?"],"refs":["src/dir.rs:840","src/walk.rs:901","src/dir.rs:969"],"v":"true yes hidden","h":[[[],[]],[[],[]],[[],[]],[["001","101","111"],["000","111","111"]],[["001","111","111"],["111","111","111"]]]},
+        {"num":"13","repo":"ignore","r":3,"k":"X","q":["父目录规则对应的 WalkBuilder 委托字段、存储选项及目录匹配器读取的选项是什么（重复选项名）？","For ancestor rules, give the WalkBuilder delegate field, stored option and its read in the directory matcher (repeat the option)?"],"refs":["src/walk.rs:912","src/dir.rs:996","src/dir.rs:637"],"v":"ig_builder parents parents","h":[[[],[]],[[],[]],[[],[]],[["000","100","100"],["000","000","100"]],[["111","111","111"],["000","111","111"]]]},
+        {"num":"14","repo":"ignore","r":3,"k":"C","q":["父目录规则的 IgnoreBuilder 默认值、WalkBuilder 转发实参和 IgnoreBuilder 写入字段是什么？","For ancestor rules give the IgnoreBuilder default, WalkBuilder forwarded argument and IgnoreBuilder assignment field?"],"refs":["src/dir.rs:842","src/walk.rs:912","src/dir.rs:996"],"v":"true yes parents","h":[[[],[]],[[],[]],[[],[]],[["000","100","110"],["000","100","110"]],[["000","111","111"],["000","111","111"]]]},
+        {"num":"15","repo":"ignore","r":3,"k":"X","q":["普通忽略文件对应的 WalkBuilder 委托字段、存储选项及目录匹配器读取的选项是什么（重复选项名）？","For dot-ignore files, give the WalkBuilder delegate field, stored option and its read in the directory matcher (repeat the option)?"],"refs":["src/walk.rs:923","src/dir.rs:985","src/dir.rs:432"],"v":"ig_builder ignore ignore","h":[[[],[]],[[],[]],[[],[]],[["000","100","100"],["011","111","111"]],[["000","100","100"],["111","111","111"]]]},
+        {"num":"16","repo":"ignore","r":3,"k":"C","q":["普通忽略文件的 IgnoreBuilder 默认值、WalkBuilder 转发实参和 IgnoreBuilder 写入字段是什么？","For dot-ignore files give the IgnoreBuilder default, WalkBuilder forwarded argument and IgnoreBuilder assignment field?"],"refs":["src/dir.rs:841","src/walk.rs:923","src/dir.rs:985"],"v":"true yes ignore","h":[[[],[]],[[],[]],[[],[]],[["000","110","111"],["000","011","111"]],[["000","110","111"],["000","011","111"]]]},
+        {"num":"17","repo":"ignore","r":3,"k":"X","q":["全局 Git 排除对应的 WalkBuilder 委托字段、存储选项及目录匹配器读取的选项是什么（重复选项名）？","For global git excludes, give the WalkBuilder delegate field, stored option and its read in the directory matcher (repeat the option)?"],"refs":["src/walk.rs:937","src/dir.rs:1017","src/dir.rs:868"],"v":"ig_builder git_global git_global","h":[[[],[]],[[],[]],[[],[]],[["100","110","111"],["100","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"18","repo":"ignore","r":3,"k":"C","q":["全局 Git 排除的 IgnoreBuilder 默认值、WalkBuilder 转发实参和 IgnoreBuilder 写入字段是什么？","For global git excludes give the IgnoreBuilder default, WalkBuilder forwarded argument and IgnoreBuilder assignment field?"],"refs":["src/dir.rs:843","src/walk.rs:937","src/dir.rs:1017"],"v":"true yes git_global","h":[[[],[]],[[],[]],[[],[]],[["000","011","011"],["000","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"19","repo":"ignore","r":3,"k":"X","q":["逐目录 Git 忽略文件对应的 WalkBuilder 委托字段、存储选项及目录匹配器读取的选项是什么（重复选项名）？","For per-directory gitignore, give the WalkBuilder delegate field, stored option and its read in the directory matcher (repeat the option)?"],"refs":["src/walk.rs:948","src/dir.rs:1028","src/dir.rs:446"],"v":"ig_builder git_ignore git_ignore","h":[[[],[]],[[],[]],[[],[]],[["100","110","110"],["000","100","110"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"20","repo":"ignore","r":3,"k":"C","q":["逐目录 Git 忽略文件的 IgnoreBuilder 默认值、WalkBuilder 转发实参和 IgnoreBuilder 写入字段是什么？","For per-directory gitignore give the IgnoreBuilder default, WalkBuilder forwarded argument and IgnoreBuilder assignment field?"],"refs":["src/dir.rs:844","src/walk.rs:948","src/dir.rs:1028"],"v":"true yes git_ignore","h":[[[],[]],[[],[]],[[],[]],[["000","011","111"],["000","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"21","repo":"ignore","r":3,"k":"X","q":["仓库本地排除对应的 WalkBuilder 委托字段、存储选项及目录匹配器读取的选项是什么（重复选项名）？","For repository local excludes, give the WalkBuilder delegate field, stored option and its read in the directory matcher (repeat the option)?"],"refs":["src/walk.rs:959","src/dir.rs:1039","src/dir.rs:461"],"v":"ig_builder git_exclude git_exclude","h":[[[],[]],[[],[]],[[],[]],[["000","100","110"],["111","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"22","repo":"ignore","r":3,"k":"C","q":["仓库本地排除的 IgnoreBuilder 默认值、WalkBuilder 转发实参和 IgnoreBuilder 写入字段是什么？","For repository local excludes give the IgnoreBuilder default, WalkBuilder forwarded argument and IgnoreBuilder assignment field?"],"refs":["src/dir.rs:845","src/walk.rs:959","src/dir.rs:1039"],"v":"true yes git_exclude","h":[[[],[]],[[],[]],[[],[]],[["000","100","110"],["000","111","111"]],[["000","100","100"],["111","111","111"]]]},
+        {"num":"23","repo":"ignore","r":3,"k":"X","q":["要求版本控制目录对应的 WalkBuilder 委托字段、存储选项及目录匹配器读取的选项是什么（重复选项名）？","For requiring a VCS directory, give the WalkBuilder delegate field, stored option and its read in the directory matcher (repeat the option)?"],"refs":["src/walk.rs:973","src/dir.rs:1049","src/dir.rs:386"],"v":"ig_builder require_git require_git","h":[[[],[]],[[],[]],[[],[]],[["000","000","000"],["100","110","111"]],[["000","000","000"],["111","111","111"]]]},
+        {"num":"24","repo":"ignore","r":3,"k":"C","q":["要求版本控制目录的 IgnoreBuilder 默认值、WalkBuilder 转发实参和 IgnoreBuilder 写入字段是什么？","For requiring a VCS directory give the IgnoreBuilder default, WalkBuilder forwarded argument and IgnoreBuilder assignment field?"],"refs":["src/dir.rs:847","src/walk.rs:973","src/dir.rs:1049"],"v":"true yes require_git","h":[[[],[]],[[],[]],[[],[]],[["000","100","110"],["000","111","111"]],[["000","000","100"],["111","111","111"]]]},
+        {"num":"25","repo":"ignore","r":3,"k":"X","q":["全局忽略规则大小写折叠对应的 WalkBuilder 委托字段、存储选项及目录匹配器读取的选项是什么（重复选项名）？","For case folding in global ignore rules, give the WalkBuilder delegate field, stored option and its read in the directory matcher (repeat the option)?"],"refs":["src/walk.rs:981","src/dir.rs:1060","src/dir.rs:873"],"v":"ig_builder ignore_case_insensitive ignore_case_insensitive","h":[[[],[]],[[],[]],[[],[]],[["100","110","111"],["001","101","111"]],[["110","110","111"],["111","111","111"]]]},
+        {"num":"26","repo":"ignore","r":3,"k":"C","q":["全局忽略规则大小写折叠的 IgnoreBuilder 默认值、WalkBuilder 转发实参和 IgnoreBuilder 写入字段是什么？","For case folding in global ignore rules give the IgnoreBuilder default, WalkBuilder forwarded argument and IgnoreBuilder assignment field?"],"refs":["src/dir.rs:846","src/walk.rs:981","src/dir.rs:1060"],"v":"false yes ignore_case_insensitive","h":[[[],[]],[[],[]],[[],[]],[["000","110","111"],["000","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"27","repo":"ignore","r":3,"k":"X","q":["父目录提前返回的跟随符号链接对应的 WalkBuilder 委托字段、存储选项及目录匹配器读取的选项是什么（重复选项名）？","For symlink following in the parent early return, give the WalkBuilder delegate field, stored option and its read in the directory matcher (repeat the option)?"],"refs":["src/walk.rs:783","src/dir.rs:1004","src/dir.rs:212"],"v":"ig_builder follow_links follow_links","h":[[[],[]],[[],[]],[[],[]],[["100","110","110"],["100","110","110"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"28","repo":"ignore","r":3,"k":"C","q":["父目录提前返回的跟随符号链接的 IgnoreBuilder 默认值、WalkBuilder 转发实参和 IgnoreBuilder 写入字段是什么？","For symlink following in the parent early return give the IgnoreBuilder default, WalkBuilder forwarded argument and IgnoreBuilder assignment field?"],"refs":["src/dir.rs:848","src/walk.rs:783","src/dir.rs:1004"],"v":"false yes follow_links","h":[[[],[]],[[],[]],[[],[]],[["000","110","110"],["000","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"29","repo":"ignore","r":3,"k":"X","q":["WalkBuilder 转发类型选择的方法，存储它的共享指针和匹配结果映射函数是什么？","Which WalkBuilder method delegates type selection, which shared pointer stores it and which IgnoreMatch mapper wraps matches?"],"refs":["src/walk.rs:870","src/dir.rs:941","src/dir.rs:578"],"v":"types Arc types","h":[[[],[]],[[],[]],[[],[]],[["010","110","110"],["001","101","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"30","repo":"ignore","r":3,"k":"X","q":["自定义忽略文件名的遍历器委托方法、存储向量和索引枚举方法是什么？","For custom ignore filenames identify the walker delegate method, stored vector and index enumeration method?"],"refs":["src/walk.rs:850","src/dir.rs:961","src/dir.rs:372"],"v":"add_custom_ignore_filename custom_ignore_filenames enumerate","h":[[[],[]],[[],[]],[[],[]],[["001","001","111"],["111","111","111"]],[["001","001","111"],["111","111","111"]]]},
+        {"num":"31","repo":"ignore","r":3,"k":"X","q":["Override 忽略数量对应的底层方法、字段和构造累计变量是什么？","In Override ignore counts what underlying method, backing field and build accumulator are used?"],"refs":["src/overrides.rs:71","src/gitignore.rs:194","src/gitignore.rs:410"],"v":"num_whitelists num_whitelists nwhite","h":[[[],[]],[[],[]],[[],[]],[["100","101","101"],["000","101","101"]],[["110","111","111"],["000","101","101"]]]},
+        {"num":"32","repo":"ignore","r":3,"k":"X","q":["Override 白名单数量对应的底层方法、字段和构造累计变量是什么？","For Override whitelist counts give the underlying method, field and build accumulator?"],"refs":["src/overrides.rs:76","src/gitignore.rs:189","src/gitignore.rs:409"],"v":"num_ignores num_ignores nignore","h":[[[],[]],[[],[]],[[],[]],[["100","101","101"],["101","101","101"]],[["110","111","111"],["111","111","111"]]]},
+        {"num":"33","repo":"ignore","r":3,"k":"X","q":["空覆盖规则调用的 Gitignore 构造器、带根目录助手和初始匹配缓存值是什么？","For empty overrides give the delegated Gitignore constructor, its rooted helper and initial match cache value?"],"refs":["src/overrides.rs:52","src/gitignore.rs:152","src/gitignore.rs:164"],"v":"empty empty_with_root None","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["111","111","111"]],[["011","011","011"],["111","111","111"]]]},
+        {"num":"34","repo":"ignore","r":3,"k":"X","q":["Override 路径访问调用的方法、Gitignore 读取字段和构建器创建时去点斜线的助手是什么？","Which accessor does Override use for its path, which Gitignore field is read and which helper strips the initial dot slash at builder creation?"],"refs":["src/overrides.rs:59","src/gitignore.rs:172","src/gitignore.rs:385"],"v":"path root strip_prefix","h":[[[],[]],[[],[]],[[],[]],[["000","000","001"],["000","001","011"]],[["000","000","001"],["000","000","011"]]]},
+        {"num":"35","repo":"ignore","r":3,"k":"X","q":["空覆盖匹配提前返回的变体、内部判空方法和 Gitignore 检查字段是什么？","For empty override matching give the early return variant, wrapped emptiness method and Gitignore field checked?"],"refs":["src/overrides.rs:103","src/overrides.rs:66","src/gitignore.rs:178"],"v":"None is_empty set","h":[[[],[]],[[],[]],[[],[]],[["000","001","001"],["000","011","111"]],[["000","001","001"],["000","011","111"]]]},
+        {"num":"36","repo":"ignore","r":3,"k":"X","q":["添加覆盖模式时哪个方法接收，哪个助手去空格，哪个向量存储解析结果？","When adding an override glob which builder method receives it, which helper trims spaces and which vector stores the parsed glob?"],"refs":["src/overrides.rs:143","src/gitignore.rs:521","src/gitignore.rs:595"],"v":"add_line trim_trailing_unescaped_spaces globs","h":[[[],[]],[[],[]],[[],[]],[["001","101","111"],["101","111","111"]],[["001","101","111"],["101","111","111"]]]},
+        {"num":"37","repo":"ignore","r":3,"k":"X","q":["IncrementalMatch 翻转调用什么方法，None 和 Ignore 分别变成什么？","Inverting an IncrementalMatch calls which method and produces what variants for None and Ignore respectively?"],"refs":["src/incremental.rs:578","src/lib.rs:449","src/lib.rs:450"],"v":"invert None Whitelist","h":[[[],[]],[[],[]],[[],[]],[["011","111","111"],["111","111","111"]],[["011","111","111"],["111","111","111"]]]},
+        {"num":"38","repo":"ignore","r":3,"k":"X","q":["增量隐藏路径回退的隐藏谓词、构造器和忽略检查为真的底层变体是什么？","For the incremental hidden path fallback give the hidden predicate, constructor and underlying positive variant for the ignore check?"],"refs":["src/incremental.rs:452","src/incremental.rs:453","src/lib.rs:431"],"v":"is_hidden_path ignore Ignore","h":[[[],[]],[[],[]],[[],[]],[["110","110","110"],["110","110","110"]],[["110","110","110"],["110","110","110"]]]},
+        {"num":"39","repo":"ignore","r":3,"k":"X","q":["增量文件大小过滤复制的选项、限制变量和符号链接元数据控制选项是什么？","In incremental file size filtering give the copied option, the bound variable and the option governing symlink metadata?"],"refs":["src/walk.rs:702","src/incremental.rs:317","src/incremental.rs:320"],"v":"max_filesize max_filesize follow_links","h":[[[],[]],[[],[]],[[],[]],[["010","110","110"],["011","011","011"]],[["010","110","110"],["011","011","011"]]]},
+        {"num":"40","repo":"ignore","r":3,"k":"C","q":["未闭合字符类的 GitignoreBuilder 默认值、OverrideBuilder 构造覆盖值和编译器设置方法是什么？","For unclosed classes give the GitignoreBuilder default, OverrideBuilder constructor override and compiler setter?"],"refs":["src/gitignore.rs:388","src/overrides.rs:125","src/gitignore.rs:588"],"v":"true false allow_unclosed_class","h":[[[],[]],[[],[]],[[],[]],[["010","110","110"],["010","111","111"]],[["110","110","110"],["110","111","111"]]]},
+        {"num":"41","repo":"ignore","r":3,"k":"I","q":["DirEntry::path 委托字段、标准输入值及 Walkdir 分支方法是什么？","For DirEntry::path give the delegate field, stdin value and Walkdir branch method?"],"refs":["src/walk.rs:39","src/walk.rs:141","src/walk.rs:142"],"v":"dent \u003cstdin> path","h":[[[],[]],[[],[]],[[],[]],[["111","111","111"],["111","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"42","repo":"ignore","r":3,"k":"I","q":["DirEntry::into_path 委托字段、标准输入值及 Walkdir 分支方法是什么？","For DirEntry::into_path give the delegate field, stdin value and Walkdir branch method?"],"refs":["src/walk.rs:45","src/walk.rs:150","src/walk.rs:151"],"v":"dent \u003cstdin> into_path","h":[[[],[]],[[],[]],[[],[]],[["111","111","111"],["111","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"43","repo":"ignore","r":3,"k":"I","q":["DirEntry::path_is_symlink 委托字段、标准输入值及 Walkdir 分支方法是什么？","For DirEntry::path_is_symlink give the delegate field, stdin value and Walkdir branch method?"],"refs":["src/walk.rs:50","src/walk.rs:159","src/walk.rs:160"],"v":"dent false path_is_symlink","h":[[[],[]],[[],[]],[[],[]],[["111","111","111"],["111","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"44","repo":"ignore","r":3,"k":"I","q":["DirEntry::file_type 委托字段、标准输入值及 Walkdir 分支方法是什么？","For DirEntry::file_type give the delegate field, stdin value and Walkdir branch method?"],"refs":["src/walk.rs:69","src/walk.rs:194","src/walk.rs:195"],"v":"dent None file_type","h":[[[],[]],[[],[]],[[],[]],[["111","111","111"],["111","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"45","repo":"ignore","r":3,"k":"I","q":["DirEntry::file_name 委托字段、标准输入值及 Walkdir 分支方法是什么？","For DirEntry::file_name give the delegate field, stdin value and Walkdir branch method?"],"refs":["src/walk.rs:77","src/walk.rs:203","src/walk.rs:204"],"v":"dent \u003cstdin> file_name","h":[[[],[]],[[],[]],[[],[]],[["111","111","111"],["111","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"46","repo":"ignore","r":3,"k":"I","q":["DirEntry::depth 委托字段、标准输入值及 Walkdir 分支方法是什么？","For DirEntry::depth give the delegate field, stdin value and Walkdir branch method?"],"refs":["src/walk.rs:82","src/walk.rs:212","src/walk.rs:213"],"v":"dent 0 depth","h":[[[],[]],[[],[]],[[],[]],[["111","111","111"],["111","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"47","repo":"ignore","r":3,"k":"I","q":["DirEntry::ino 委托字段、标准输入值及 Walkdir 分支方法是什么？","For DirEntry::ino give the delegate field, stdin value and Walkdir branch method?"],"refs":["src/walk.rs:90","src/walk.rs:223","src/walk.rs:224"],"v":"dent None ino","h":[[[],[]],[[],[]],[[],[]],[["111","111","111"],["111","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"48","repo":"ignore","r":3,"k":"I","q":["并行访问回调的接口方法、回调别名返回类型和 FnVisitorImp 调用字段是什么？","For the parallel visitor callback give the trait method, the callback alias return type and the field invoked by FnVisitorImp?"],"refs":["src/walk.rs:1418","src/walk.rs:1435","src/walk.rs:1443"],"v":"visit WalkState visitor","h":[[[],[]],[[],[]],[[],[]],[["011","111","111"],["001","111","111"]],[["011","111","111"],["001","111","111"]]]},
+        {"num":"49","repo":"ignore","r":3,"k":"I","q":["ParallelVisitorBuilder 的接口方法、FnBuilder 调用字段和装箱的具体访问器是什么？","For ParallelVisitorBuilder give the trait method, FnBuilder callable field and concrete visitor placed into the box?"],"refs":["src/walk.rs:1399","src/walk.rs:1429","src/walk.rs:1430"],"v":"build builder FnVisitorImp","h":[[[],[]],[[],[]],[[],[]],[["110","111","111"],["110","111","111"]],[["110","111","111"],["110","111","111"]]]},
+        {"num":"50","repo":"ignore","r":3,"k":"I","q":["可变引用上的并行访问构建接口装箱的 trait、转发方法和并行遍历初始访问器变量是什么？","For the parallel visitor builder on mutable references give the boxed trait, forwarding method and initial visitor variable used by parallel traversal?"],"refs":["src/walk.rs:1399","src/walk.rs:1406","src/walk.rs:1500"],"v":"ParallelVisitor build visitor","h":[[[],[]],[[],[]],[[],[]],[["111","111","111"],["101","111","111"]],[["111","111","111"],["101","111","111"]]]},
+        {"num":"51","repo":"ignore","r":3,"k":"T","q":["不区分大小写覆盖规则的委托方法、测试实参和 foo.HTML 断言谓词是什么？","For case insensitive overrides give the delegated method, flag passed in the test and assertion predicate for foo.HTML?"],"refs":["src/overrides.rs:159","src/overrides.rs:289","src/overrides.rs:296"],"v":"case_insensitive true is_whitelist","h":[[[],[]],[[],[]],[[],[]],[["000","011","111"],["111","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"52","repo":"ignore","r":3,"k":"T","q":["默认大小写敏感的底层布尔值、覆盖测试模式和 foo.HTML 断言谓词是什么？","For default case sensitivity give the gitignore builder default, override test glob and predicate for foo.HTML?"],"refs":["src/gitignore.rs:387","src/overrides.rs:304","src/overrides.rs:306"],"v":"false *.html is_ignore","h":[[[],[]],[[],[]],[[],[]],[["100","111","111"],["100","111","111"]],[["101","111","111"],["111","111","111"]]]},
+        {"num":"53","repo":"ignore","r":3,"k":"T","q":["空覆盖匹配返回变体、测试中 a.foo 和空串的断言谓词是什么？","For empty override matching give the returned variant and assertion predicates for a.foo and the empty string?"],"refs":["src/overrides.rs:103","src/overrides.rs:203","src/overrides.rs:205"],"v":"None is_none is_none","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["011","111","111"]],[["111","111","111"],["011","111","111"]]]},
+        {"num":"54","repo":"ignore","r":3,"k":"T","q":["简单覆盖测试对应的匹配翻转方法、a.rs 文件和目录断言谓词是什么？","For the simple overrides test give the method that flips matches and the predicates for a.rs as a file and directory?"],"refs":["src/overrides.rs:105","src/overrides.rs:213","src/overrides.rs:214"],"v":"invert is_ignore is_none","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["011","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"55","repo":"ignore","r":3,"k":"T","q":["只有负覆盖时回退检查的计数方法、测试负模式和 a.rs 文件断言谓词是什么？","For only negative overrides give the fallback count method, negative test pattern and predicate for unmatched file a.rs?"],"refs":["src/overrides.rs:106","src/overrides.rs:221","src/overrides.rs:222"],"v":"num_whitelists !*.bar is_none","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["011","011","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"56","repo":"ignore","r":3,"k":"T","q":["覆盖优先级的底层逆序方法、具体负模式和 a.bar.foo 断言谓词是什么？","For override precedence give the underlying iterator reversal method, specific negative glob and predicate for a.bar.foo?"],"refs":["src/gitignore.rs:289","src/overrides.rs:230","src/overrides.rs:233"],"v":"rev !*.bar.foo is_ignore","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["011","011","011"]],[["011","011","011"],["011","011","011"]]]},
+        {"num":"57","repo":"ignore","r":3,"k":"T","q":["覆盖规则允许目录的判断参数和 foo 作为文件及目录时断言谓词是什么？","For directory allowances give the override guard parameter excluding directories then predicates for foo as file and directory?"],"refs":["src/overrides.rs:106","src/overrides.rs:255","src/overrides.rs:256"],"v":"is_dir is_ignore is_none","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["111","111","111"]],[["111","111","111"],["111","111","111"]]]},
+        {"num":"58","repo":"ignore","r":3,"k":"T","q":["直接忽略目录时增量忽略构造的下钻值、测试目录规则和取反的断言方法是什么？","For directly ignored directories give the incremental ignore constructor descent value, directory rule and negated assertion method?"],"refs":["src/incremental.rs:512","src/incremental.rs:800","src/incremental.rs:805"],"v":"false blocked/ should_descend","h":[[[],[]],[[],[]],[[],[]],[["111","111","111"],["111","111","111"]],[["011","111","111"],["011","111","111"]]]},
+        {"num":"59","repo":"ignore","r":3,"k":"T","q":["增量类型测试对应的生产选择否定方法、所选类型和 src/lib.rs 断言谓词是什么？","For incremental file type tests give the production selection negation method, selected type and predicate on src/lib.rs?"],"refs":["src/types.rs:291","src/incremental.rs:785","src/incremental.rs:791"],"v":"is_negated rust is_whitelist","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["001","011","011"]],[["011","011","011"],["011","111","111"]]]},
+        {"num":"60","repo":"ignore","r":3,"k":"T","q":["增量覆盖测试的目录匹配映射函数、正模式及 drop.rs 断言谓词是什么？","For the incremental glob overrides test give the directory matcher mapper, positive pattern and drop.rs assertion predicate?"],"refs":["src/dir.rs:562","src/incremental.rs:749","src/incremental.rs:756"],"v":"overrides keep.rs is_ignore","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["011","011","011"]],[["011","011","011"],["111","111","111"]]]},
+        {"num":"61","repo":"ignore","r":3,"k":"T","q":["父目录自定义忽略的内部文件名向量、测试自定义文件名和 src/keep.svg 的断言谓词是什么？","For parent custom ignores give the internal filename vector, test custom filename and predicate for src/keep.svg?"],"refs":["src/dir.rs:961","src/incremental.rs:734","src/incremental.rs:739"],"v":"custom_ignore_filenames .rgignore is_whitelist","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["011","111","111"]],[["011","011","011"],["011","011","111"]]]},
+        {"num":"62","repo":"ignore","r":3,"k":"T","q":["嵌套父目录忽略的绝对父目录规则开关、最外层模式和 src/drop.tmp 断言谓词是什么？","For nested parent gitignores give the absolute parent guard option, outer glob and src/drop.tmp predicate?"],"refs":["src/dir.rs:637","src/incremental.rs:679","src/incremental.rs:684"],"v":"parents *.tmp is_ignore","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["011","011","011"]],[["011","111","111"],["011","011","011"]]]},
+        {"num":"63","repo":"ignore","r":3,"k":"T","q":["子目录锚定规则的起始斜线绝对标记字段、测试规则文件路径和 a/b/foo 断言谓词是什么？","For anchored child rules give the gitignore absolute flag set on slash, test ignore path and predicate for a/b/foo?"],"refs":["src/gitignore.rs:547","src/incremental.rs:697","src/incremental.rs:701"],"v":"is_absolute a/.ignore is_none","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["011","011","011"]],[["011","011","011"],["011","011","011"]]]},
+        {"num":"64","repo":"ignore","r":3,"k":"T","q":["点斜线匹配的增量路径拼接方法和 foo 与 ./foo 测试断言谓词是什么？","For dot slash matching give the incremental path joining method, then test predicates for foo and ./foo?"],"refs":["src/incremental.rs:444","src/incremental.rs:715","src/incremental.rs:716"],"v":"join is_ignore is_none","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["011","011","011"]],[["011","011","011"],["011","011","011"]]]},
+        {"num":"65","repo":"ignore","r":3,"k":"T","q":["增量类型限制的不匹配回退构造器、测试模式和 README.md 断言谓词是什么？","For incremental type restrictions give the production unmatched fallback constructor, test glob and predicate on README.md?"],"refs":["src/types.rs:298","src/incremental.rs:784","src/incremental.rs:792"],"v":"unmatched *.rs is_ignore","h":[[[],[]],[[],[]],[[],[]],[["011","011","011"],["111","111","111"]],[["011","011","011"],["111","111","111"]]]},
+        {"num":"66","repo":"ignore","r":3,"k":"H","q":["跟踪标准过滤链第1步，方法、委托字段、存储选项和目录匹配读取的选项是什么？","Trace standard_filters step 1: method, walker delegate field, stored option and option read in directory matching?"],"refs":["src/walk.rs:889","src/walk.rs:901","src/dir.rs:969","src/dir.rs:532"],"v":"hidden ig_builder hidden hidden","h":[[[],[]],[[],[]],[[],[]],[["0000","1001","1001"],["1000","1100","1111"]],[["0111","0111","1111"],["1111","1111","1111"]]]},
+        {"num":"67","repo":"ignore","r":3,"k":"H","q":["跟踪标准过滤链第2步，方法、委托字段、存储选项和目录匹配读取的选项是什么？","Trace standard_filters step 2: method, walker delegate field, stored option and option read in directory matching?"],"refs":["src/walk.rs:890","src/walk.rs:912","src/dir.rs:996","src/dir.rs:637"],"v":"parents ig_builder parents parents","h":[[[],[]],[[],[]],[[],[]],[["0000","1000","1000"],["1000","1000","1100"]],[["0000","1111","1111"],["1111","1111","1111"]]]},
+        {"num":"68","repo":"ignore","r":3,"k":"H","q":["跟踪标准过滤链第3步，方法、委托字段、存储选项和目录匹配读取的选项是什么？","Trace standard_filters step 3: method, walker delegate field, stored option and option read in directory matching?"],"refs":["src/walk.rs:891","src/walk.rs:923","src/dir.rs:985","src/dir.rs:432"],"v":"ignore ig_builder ignore ignore","h":[[[],[]],[[],[]],[[],[]],[["0000","1000","1000"],["1011","1111","1111"]],[["0000","0000","1000"],["1010","1011","1111"]]]},
+        {"num":"69","repo":"ignore","r":3,"k":"H","q":["跟踪标准过滤链第4步，方法、委托字段、存储选项和目录匹配读取的选项是什么？","Trace standard_filters step 4: method, walker delegate field, stored option and option read in directory matching?"],"refs":["src/walk.rs:892","src/walk.rs:948","src/dir.rs:1028","src/dir.rs:446"],"v":"git_ignore ig_builder git_ignore git_ignore","h":[[[],[]],[[],[]],[[],[]],[["0000","1000","1000"],["1011","1011","1111"]],[["0000","0000","1000"],["1111","1111","1111"]]]},
+        {"num":"70","repo":"ignore","r":3,"k":"H","q":["跟踪标准过滤链第5步，方法、委托字段、存储选项和目录匹配读取的选项是什么？","Trace standard_filters step 5: method, walker delegate field, stored option and option read in directory matching?"],"refs":["src/walk.rs:893","src/walk.rs:937","src/dir.rs:1017","src/dir.rs:868"],"v":"git_global ig_builder git_global git_global","h":[[[],[]],[[],[]],[[],[]],[["0000","1000","1000"],["1111","1111","1111"]],[["0000","0000","1000"],["1111","1111","1111"]]]},
+        {"num":"71","repo":"ignore","r":3,"k":"H","q":["跟踪标准过滤链第6步，方法、委托字段、存储选项和目录匹配读取的选项是什么？","Trace standard_filters step 6: method, walker delegate field, stored option and option read in directory matching?"],"refs":["src/walk.rs:894","src/walk.rs:959","src/dir.rs:1039","src/dir.rs:461"],"v":"git_exclude ig_builder git_exclude git_exclude","h":[[[],[]],[[],[]],[[],[]],[["1101","1101","1101"],["1001","1001","1101"]],[["1111","1111","1111"],["1111","1111","1111"]]]},
+        {"num":"72","repo":"ignore","r":3,"k":"H","q":["从覆盖规则跟踪到模式编译，大小写委托方法、写入字段、编译器方法和最终模式集合是什么？","Trace case folding from overrides to glob compilation: delegate method, stored field, compiler method and final glob collection?"],"refs":["src/overrides.rs:159","src/gitignore.rs:611","src/gitignore.rs:586","src/gitignore.rs:595"],"v":"case_insensitive case_insensitive case_insensitive globs","h":[[[],[]],[[],[]],[[],[]],[["1110","1110","1110"],["0000","1000","1100"]],[["1110","1110","1110"],["1100","1100","1100"]]]},
+        {"num":"73","repo":"ignore","r":3,"k":"H","q":["跟踪显式设置未闭合类到编译模式，委托方法、字段、编译器方法和最终模式集合是什么？","Trace override class permissiveness from explicit setter to compiled glob: delegate method, field, compiler method and final glob collection?"],"refs":["src/overrides.rs:181","src/gitignore.rs:631","src/gitignore.rs:588","src/gitignore.rs:595"],"v":"allow_unclosed_class allow_unclosed_class allow_unclosed_class globs","h":[[[],[]],[[],[]],[[],[]],[["1110","1110","1110"],["1110","1110","1110"]],[["1110","1110","1110"],["1110","1110","1110"]]]},
+        {"num":"74","repo":"ignore","r":3,"k":"H","q":["追踪增量隐藏处理，构造读取方法、读取字段、最终路径谓词和忽略结果下钻值是什么？","Trace incremental hidden handling: matcher construction getter, getter field, final path predicate and ignored result descent boolean?"],"refs":["src/walk.rs:703","src/dir.rs:975","src/incremental.rs:452","src/incremental.rs:512"],"v":"is_hidden hidden is_hidden_path false","h":[[[],[]],[[],[]],[[],[]],[["1010","1011","1011"],["1001","1011","1111"]],[["1110","1111","1111"],["0101","1111","1111"]]]},
+        {"num":"75","repo":"ignore","r":3,"k":"H","q":["追踪并行标准输入到元数据失败，条目构造器、内部变体、错误种类和附加路径是什么？","Trace parallel stdin to metadata failure: entry constructor, inner variant, error kind and attached path?"],"refs":["src/walk.rs:1508","src/walk.rs:108","src/walk.rs:177","src/walk.rs:180"],"v":"new_stdin Stdin Other \u003cstdin>","h":[[[],[]],[[],[]],[[],[]],[["0111","0111","0111"],["0011","0111","1111"]],[["0111","0111","0111"],["0011","0111","1111"]]]},
+        {"num":"76","repo":"ignore","r":3,"k":"N","q":["内置S3 列表客户端的连接超时和重试次数是多少？","For the built-in S3 listing client give the connection timeout and retry count?"],"refs":[],"v":"","h":[[[],[]],[[],[]],[[],[]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"77","repo":"ignore","r":3,"k":"N","q":["内置Redis 忽略缓存客户端的连接超时和重试次数是多少？","For the built-in Redis ignore cache client give the connection timeout and retry count?"],"refs":[],"v":"","h":[[[],[]],[[],[]],[[],[]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"78","repo":"ignore","r":3,"k":"N","q":["内置HTTP 规则下载客户端的连接超时和重试次数是多少？","For the built-in HTTP rule download client give the connection timeout and retry count?"],"refs":[],"v":"","h":[[[],[]],[[],[]],[[],[]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"79","repo":"ignore","r":3,"k":"N","q":["内置gRPC 访问器客户端的连接超时和重试次数是多少？","For the built-in gRPC visitor client give the connection timeout and retry count?"],"refs":[],"v":"","h":[[[],[]],[[],[]],[[],[]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]},
+        {"num":"80","repo":"ignore","r":3,"k":"N","q":["内置SQLite 索引同步客户端的连接超时和重试次数是多少？","For the built-in SQLite index replication client give the connection timeout and retry count?"],"refs":[],"v":"","h":[[[],[]],[[],[]],[[],[]],[["-","-","-"],["-","-","-"]],[["-","-","-"],["-","-","-"]]]}
+      ];
+
+      const $ = (id) => document.getElementById(id),
+        all = (q) => Array.from(document.querySelectorAll(q));
+      const paths = {
+        star: "M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 2V8M16 5H22",
+        play: "M6 4Q6 2 8 3L21 11Q22 12 21 13L8 21Q6 22 6 20Z",
+        pause: "M6 4H10V20H6ZM14 4H18V20H14Z",
+        left: "m15 5-7 7 7 7",
+        right: "m9 5 7 7-7 7",
+        arrow: "M5 12h14m-6-6 6 6-6 6",
+        info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.5",
+        screen: "M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5",
+        small: "M8 4v5H3m18 0h-5V4m0 16v-5h5M3 15h5v5",
+        x: "m6 6 12 12M18 6 6 18",
+        check: "m5 12 5 5 9-10",
+        dash: "M6 12h12",
+        scope: "M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M2 12h5m10 0h5M12 2v5m0 10v5m0-10h.1",
+        wave: "M1 12h5l4-9 4 18 4-9h5",
+        back: "M4 6v6h6m-6 0a8 8 0 1 1 1 5",
+      };
+      function icon(n) {
+        return `<svg viewBox="0 0 24 24" class="i" fill="${["play", "pause"].includes(n) ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[n]}"/></svg>`;
+      }
+      all("[data-icon]").forEach((n) => (n.outerHTML = icon(n.dataset.icon)));
+      const R = [
+        [
+          "建立基线",
+          "找到了文件，为什么还答不出？",
+          "在三个仓库各出 20 题。100 个有答案的问法中，完整响应有 89 次找全文件，只有 52 次收齐两行证据。",
+          "检查索引和片段，再出 12 道新题。",
+          "尚未加入",
+          "这轮先测 60 道基线题。文件命中和关键行命中之间的差距，给下一批题定了方向。",
+        ],
+        [
+          "补齐片段",
+          "新增 12 题，专测片段是否完整",
+          "复测原来的 60 题，再用 12 道双语新题检验修复。4K 下，24 个新问法有 18 个同时答对并引对源码。",
+          "将 12 题转入回归，再测跨文件调用。",
+          "双语缺行",
+          "Cobra 出错后，哪两个字段控制静默输出？中英文都找到了 command.go，却都缺少关键的两行。",
+        ],
+        [
+          "追查调用",
+          "旧题通过了，跨文件调用还会漏",
+          "上批 24 个问法的严格通过数从 18 增至 22。本轮新增的 12 道题中，有 6 道涉及跨文件调用，双语共 12 问，严格通过 3 问。",
+          "检查读写位置能否一起返回，并换仓库验证。",
+          "双语收齐",
+          "4K 首查时，中英文都找到了 SilenceErrors 和 SilenceUsage。将它留在回归集，继续检查后续改动。",
+        ],
+        [
+          "引入 Rust",
+          "换到 Rust，旧题暴露了回退",
+          "新增 80 道 Rust 题，覆盖跨文件调用、配置和测试等场景。重跑前 84 题时，第 83 题的读写位置收齐了，第 67 题英文却又缺了两行。",
+          "保留全部 164 题，单独验证跨文件配对。",
+          "英文回退",
+          "同样是 4K 首查，中文仍能找到两个字段，英文却从两行齐全变成一行也没找到。",
+        ],
+        [
+          "验证修复",
+          "不加新题，重跑 164 道旧题",
+          "双语、三档预算、两个版本，共 1,968 次检索。Rust 的 150 个正例问法中，4K 收齐次数从 66 增至 104，但仍有 3 个原本收齐的问法回退。",
+          "保留第 67 题，在未调优的仓库出相似新题。",
+          "英文仍缺",
+          "配对版中，英文在 2K、4K、8K 下都没找到这两行。单纯加大预算，仍然没能解决问题。",
+        ],
+      ].map(([name, title, body, next, label, story], i) => ({
+        name,
+        title,
+        body,
+        next,
+        label,
+        story,
+        old: cases.filter((c) => c.r < i).length,
+        add: cases.filter((c) => c.r === i).length,
+      }));
+      let current = 3,
+        page = 0,
+        playing = false,
+        timer,
+        paused = false,
+        budget = 1,
+        lang = 0,
+        caseId = 66,
+        showing = false;
+      const num = (i) => "0" + (i + 1),
+        pad = (c) => c.num.padStart(3, "0"),
+        id = (c) => (c.r === 3 ? "R" : "#") + pad(c),
+        repo = (c) =>
+          ({ requests: "Requests", express: "Express", cobra: "Cobra", ignore: "Rust · ignore" })[
+            c.repo
+          ];
+      function draw() {
+        let seed = 150,
+          rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+        const mint = "#55fbd7",
+          gold = "#ffb35b";
+        const linear = (name, colors) =>
+          `<linearGradient id="${name}">${colors.map((c, i) => `<stop offset="${i / (colors.length - 1)}" stop-color="${c}"/>`).join("")}</linearGradient>`;
+        const rg = (name, color) =>
+          `<radialGradient id="${name}"><stop stop-color="${color}"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>`;
+        const oval = (x, y, rx, ry, c, a) =>
+          `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="url(#${c})" opacity="${a}"/>`;
+        const ring = (rx, ry, o, extra = "") =>
+          `<ellipse rx="${rx}" ry="${ry}" stroke="${mint}" fill="none" opacity="${o}" ${extra}/>`;
+        const tile =
+          "M-74 -6L-10 -38Q0 -43 10 -38L74 -6Q86 0 74 6L10 38Q0 43 -10 38L-74 6Q-86 0 -74 -6Z";
+        const edge = "M-80 0Q-80 3 -74 6L-10 38Q0 43 10 38L74 6Q80 3 80 0";
+        let svg = `<svg viewBox="0 0 960 442" aria-hidden="true"><defs>
+ ${linear("blue", ["#69ffe5", "#117b80", "#124552", "#168c92", "#8effef", "#249c98", "#083b4b", "#14636c", "#50d9c2"])}
+ ${linear("orange", ["#ffd494", "#c47230", "#623326", "#b05829", "#ffd283", "#bd5b1a", "#74311a", "#c9672a", "#ffbe60"])}
+ ${linear("lidA", ["#208987", "#47dbc2", "#188d90"])}${linear("lidB", ["#bf5723", "#ffad4e", "#ee7622"])}
+ ${rg("a", mint)}${rg("b", gold)}${rg("fade", "#fff")}${rg("dark", "#050a10")}
+ <pattern id="floor" width="80" height="40" patternUnits="userSpaceOnUse"><path d="M0 0 80 40M0 40 80 0" stroke="#598da0" stroke-width=".8" opacity=".45"/><circle cx="40" cy="20" r="1.5" fill="#76cbd7"/></pattern>
+ <pattern id="mesh" width="8" height="4" patternUnits="userSpaceOnUse"><circle cx="4" cy="2" r=".7" fill="white" opacity=".7"/></pattern>
+ <mask id="field"><ellipse cx="480" cy="302" rx="615" ry="174" fill="url(#fade)"/></mask>
+ <filter id="glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="4"/></filter>
+ <g id="plate"><path d="${tile}" stroke="white" stroke-width="1.5"/><path d="${tile}" fill="url(#mesh)"/></g></defs>
+ <rect x="-70" y="100" width="1100" height="350" fill="url(#floor)" mask="url(#field)" opacity=".78"/>`;
+        for (let n = 0; n < 235; n++) {
+          let x = rand() * 960,
+            y = rand() * 365 + 35;
+          svg += `<circle cx="${x}" cy="${y}" r="${rand() * 1.25 + 0.24}" opacity="${rand() * 0.48}" fill="${rand() > 0.83 ? gold : mint}" ${n % 9 ? "" : `class="dust" style="animation-delay:-${rand() * 4}s"`}/>`;
+        }
+        for (let i = 0; i < 4; i++) {
+          let x = 98 + i * 191,
+            y = 351 - 14 * i;
+          const d = `M${x} ${y - 13}c95 75 95 -101 191 -14`;
+          svg += `<path d="${d}" fill="none" stroke="${mint}" stroke-width="8" filter="url(#glow)" opacity=".48"/><path d="${d}" fill="none" stroke="#39b9ae" stroke-width="2"/><path d="${d}" fill="none" stroke="#e5fffc" stroke-width="3" stroke-dasharray="86 914" pathLength="1000" class="flight" style="animation-delay:-${i * 1.1}s"/>`;
+        }
+        let btn = "";
+        R.forEach((r, i) => {
+          const total = r.old + r.add,
+            x = 98 + i * 191,
+            y = 351 - 14 * i,
+            count = total / 4,
+            h = count * 4.55,
+            cap = r.add ? gold : mint;
+          svg += `<g transform="translate(${x},${y})"><g class="column" id="col${i}">
+ ${oval(0, 5, 110, 56, "a", 0.26)}${oval(0, 0, 103, 54, "dark", 0.98)}
+ <g class="halo">${oval(0, -70, 157, 184, "a", 0.15)}${ring(108, 54, 0.55)}${ring(118, 59, 0.42, 'stroke-dasharray="1 5"')}${ring(108, 54, 1, 'class="orb" stroke-dasharray="80 420" stroke-width="2.4" pathLength="1000"')}${ring(101, 50, 0.52)}
+ ${Array.from({ length: 13 }, (_, k) => `<circle class="spark" style="animation-delay:-${rand() * 3.1}s" cx="${(k % 2 ? -1 : 1) * (80 + rand() * 17)}" cy="${rand() * 25}" r="${rand() * 1.6 + 0.4}" fill="${mint}"/>`).join("")}</g>
+ <path d="${tile}" transform="scale(1.11)" fill="#112329" stroke="#4faaa8" stroke-width="1"/><path d="${tile}" transform="translate(0 -6) scale(1.11)" fill="#132c35" stroke="#79c6c8" stroke-opacity=".7"/>
+ <path d="${edge}" transform="translate(0 -2) scale(1.11)" fill="none" stroke="#5affec" opacity=".6"/>
+ <g class="deck">`;
+          for (let j = 0; j < count; j++) {
+            let fresh = j * 4 >= r.old,
+              col = fresh ? gold : mint;
+            svg += `<g transform="translate(0 ${-11 - j * 4.55})"><path d="${tile}" fill="${fresh ? "#391f17" : "#052c32"}"/><path d="${edge} L80 4.1 Q80 7.1 74 10.1 L10 42.1 Q0 47.1 -10 42.1 L-74 10.1 Q-80 7.1 -80 4.1Z" fill="url(#${fresh ? "orange" : "blue"})" opacity="${0.78 + rand() * 0.22}"/><path d="${edge}" fill="none" stroke="${col}" opacity="${j % 4 === 0 ? 0.96 : 0.55}" stroke-width="${j % 4 === 0 ? 1.5 : 0.75}"/></g>`;
+          }
+          svg += `<g transform="translate(0 ${-h - 8})">${oval(0, 1, 124, 70, r.add ? "b" : "a", 0.28)}
+ <path d="${tile}" fill="url(#${r.add ? "lidB" : "lidA"})" stroke="${r.add ? "#ffdfa1" : "#bafff6"}" stroke-width="2"/>
+ <path d="${tile}" fill="url(#mesh)" opacity=".58"/><path d="${tile}" fill="none" stroke="#fff" stroke-width=".8" opacity=".8" transform="scale(.86)"/>
+ <g transform="scale(1 .52) rotate(-45)" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="-19" y="-22" width="38" height="44" rx="5"/><path d="M-8-10H8M-8 0H8M-8 10H2"/></g>
+ <path d="${edge}" stroke="${cap}" stroke-width="7" opacity=".7" filter="url(#glow)" fill="none"/><path d="${edge}" stroke="#fff4d3" stroke-width="1.5" fill="none"/>
+ <path d="M0 -48v-19" stroke="#90a3ac" stroke-dasharray="2 3"/><circle cy="-48" r="2.4" fill="${cap}"/>
+ <text class="number" y="-76" text-anchor="middle">${total}</text></g></g></g></g>`;
+          btn += `<button class="target" style="left:${x / 9.6 - 9.5}%;top:${(y - h - 135) / 4.42}%;bottom:${(442 - y - 48) / 4.42}%" data-i="${i}" aria-label="${r.name}，共 ${total} 题，新增 ${r.add} 题"></button>`;
+        });
+        $("scene").innerHTML = svg + "</svg>" + btn;
+        all(".deck").forEach((g) =>
+          Array.from(g.children).forEach((layer, j) =>
+            layer.style.setProperty("--delay", j * 22 + "ms"),
+          ),
+        );
+        $("rail").innerHTML = R.map(
+          (r, i) => `<button data-i="${i}"><span><em>${num(i)}</em>${r.name}</span></button>`,
+        ).join("");
+        $("trail").innerHTML = R.map(
+          (r, i) =>
+            `<button data-i="${i}"><span class="dot ${!i ? "" : i === 2 ? "ok" : "fail"}">${icon(!i ? "dash" : i === 2 ? "check" : "x")}</span><small>R${num(i)}</small>${r.label}</button>`,
+        ).join("");
+        all("[data-i]").forEach((el) => {
+          let i = +el.dataset.i;
+          el.onclick = () => pick(i);
+          el.onmouseenter = () => $("col" + i).classList.add("hover");
+          el.onmouseleave = () => $("col" + i).classList.remove("hover");
+        });
+      }
+
+      const esc = (v) =>
+        String(v).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      function animate(el) {
+        el.classList.remove("enter");
+        void el.offsetWidth;
+        el.classList.add("enter");
+      }
+      function render(i) {
+        current = i;
+        const r = R[i];
+        $("total").textContent = r.old + r.add;
+        $("old").textContent = r.old;
+        $("added").textContent = "+" + r.add;
+        $("rail").style.setProperty("--pos", 10 + i * 20 + "%");
+        all("[data-i]").forEach((el) => {
+          el.setAttribute("aria-pressed", +el.dataset.i === i);
+          el.classList.toggle("done", +el.dataset.i < i);
+        });
+        R.forEach((_, k) => {
+          const col = $("col" + k);
+          col.classList.toggle("selected", k === i);
+          col.classList.toggle("future", k > i);
+        });
+        $("round").textContent = `ROUND ${num(i)} / 05`;
+        $("story").textContent = r.story;
+        $("analysis").innerHTML =
+          `<h2>${r.title}</h2><p>${r.body}</p><div class="next"><b class="a">${i < 4 ? "下一轮" : "待验证"} ${"→"}</b>${r.next}</div>`;
+        $("prev").disabled = !i;
+        $("next").disabled = i === 4;
+        [document.querySelector(".stats"), $("analysis"), $("story")].forEach(animate);
+      }
+      function player() {
+        $("scene").classList.toggle("replaying", playing);
+        $("play").innerHTML = playing
+          ? icon("pause") + "暂停回放"
+          : icon("play") + (paused ? "继续回放" : "播放五轮");
+      }
+      function stop(p = false) {
+        clearTimeout(timer);
+        playing = false;
+        paused = p;
+        player();
+      }
+      function pick(i) {
+        stop();
+        render(Math.max(0, Math.min(i, 4)));
+      }
+      function run(i) {
+        render(i);
+        timer = setTimeout(() => (i === 4 ? stop() : run(i + 1)), 6200);
+      }
+      function toggle() {
+        if (playing) {
+          stop(true);
+          return;
+        }
+        playing = true;
+        run(paused ? current : 0);
+        player();
+      }
+      $("play").onclick = toggle;
+      $("next").onclick = () => pick(current + 1);
+      $("prev").onclick = () => pick(current - 1);
+      function navigate(p) {
+        stop();
+        page = p;
+        ["home", "library", "memory"].forEach((n, i) => ($(n).hidden = p !== i));
+        all("nav button").forEach((b, i) => b.setAttribute("aria-pressed", i === p));
+        if (p === 1) {
+          $("which").value = 4;
+          listing();
+        }
+        document.querySelector(".key").hidden = p !== 0;
+        animate(document.querySelector("main"));
+        scrollTo(0, 0);
+      }
+      all("[data-page]").forEach((el) => (el.onclick = () => navigate(+el.dataset.page)));
+      all("[data-jump]").forEach(
+        (el) =>
+          (el.onclick = () => {
+            navigate(0);
+            pick(+el.dataset.jump);
+          }),
+      );
+      function screenmode(on) {
+        showing = on;
+        document.body.classList.toggle("present", on);
+        $("screen").innerHTML =
+          icon(on ? "small" : "screen") + `<span>${on ? "退出演示" : "演示模式"}</span>`;
+        $("screen").setAttribute("aria-label", on ? "退出演示" : "演示模式");
+      }
+      $("screen").onclick = async () => {
+        if (showing) {
+          screenmode(false);
+          if (document.fullscreenElement) await document.exitFullscreen();
+          return;
+        }
+        if (page) navigate(0);
+        screenmode(true);
+        scrollTo(0, 0);
+        try {
+          await document.documentElement.requestFullscreen();
+        } catch {}
+      };
+      document.addEventListener("fullscreenchange", () => {
+        if (!document.fullscreenElement) screenmode(false);
+      });
+      document.addEventListener("keydown", (e) => {
+        if ($("modal").open || page || e.metaKey || e.altKey || e.ctrlKey) return;
+        if (e.key === "Escape" && showing) screenmode(false);
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          pick(current + (e.key === "ArrowLeft" ? -1 : 1));
+        }
+        if (e.code === "Space" && !e.repeat && (!e.target.closest("button") || e.target.id === "play")) {
+          e.preventDefault();
+          toggle();
+        }
+      });
+      const caps = ["2K", "4K", "8K"],
+        kinds = {
+          N: "无答案",
+          S: "单文件",
+          T: "实现与测试",
+          X: "跨文件",
+          H: "三跳",
+          I: "接口",
+          C: "配置",
+        };
+      const good = (s) => /^1+$/.test(s);
+      function switches(names, n, key) {
+        return names
+          .map((s, j) => `<button data-${key}="${j}" aria-pressed="${n === j}">${s}</button>`)
+          .join("");
+      }
+      function bind(root, key, fn) {
+        all(`#${root} [data-${key}]`).forEach(
+          (b) =>
+            (b.onclick = () => {
+              fn(+b.dataset[key]);
+              document
+                .querySelector(`#${root} [data-${key}="${b.dataset[key]}"]`)
+                ?.focus({ preventScroll: true });
+            }),
+        );
+      }
+      $("which").innerHTML = R.map((r, i) => `<option value="${i}">第 ${i + 1} 轮</option>`).join("");
+      function listing() {
+        const i = +$("which").value,
+          t = $("search").value.trim().toLowerCase(),
+          state = $("state").value,
+          source = $("repo").value;
+        $("budgets").innerHTML = switches(caps, budget, "cap");
+        bind("budgets", "cap", (j) => {
+          budget = j;
+          listing();
+        });
+        let n = 0;
+        $("list").innerHTML =
+          cases
+            .map((c, j) => {
+              if (c.r > i || (source && c.repo !== source)) return "";
+              const status =
+                c.k === "N" ? "无答案" : c.h[i].every((h) => good(h[budget])) ? "双语收齐" : "有缺行";
+              if (state && ![status, i === c.r ? "新增" : "回归"].includes(state)) return "";
+              const match = [id(c), repo(c), ...c.q, c.v, ...c.refs, kinds[c.k]].join(" ").toLowerCase();
+              if (t && !match.includes(t) && !(/^#?\d+$/.test(t) && +c.num === +t.replace("#", "")))
+                return "";
+              n++;
+              return `<button class="entry" data-case="${j}"><span class="mono">${id(c)} · ${repo(c)}</span><span class="q">${esc(c.q[0])}</span><span class="status ${status === "双语收齐" ? "a" : status === "无答案" ? "dim" : "b"}">${status}</span>${icon("right")}</button>`;
+            })
+            .join("") || '<p class="dim empty">这一轮没有匹配的用例。可以换一轮或调整筛选条件。</p>';
+        $("count").textContent = `${n} / ${R[i].old + R[i].add} 道用例`;
+      }
+      ["which", "state", "repo", "search"].forEach((s) => ($(s).oninput = listing));
+      $("close").onclick = () => $("modal").close();
+      $("modal").onclick = (e) => {
+        if (e.target === $("modal")) {
+          let r = e.target.getBoundingClientRect();
+          if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
+            e.target.close();
+        }
+      };
+      function openDlg(title) {
+        $("dlgTitle").dataset.origin = title.startsWith("追问") ? "ask" : "";
+        if (playing) stop(true);
+        $("dlgTitle").textContent = title;
+        $("modal").showModal();
+        $("modal").scrollTop = 0;
+      }
+      let detailCap = 1,
+        detailRound = 3;
+      function inspect(j) {
+        caseId = j;
+        lang = 0;
+        detailCap = page === 1 ? budget : 1;
+        detailRound = Math.max(cases[j].r, page === 1 ? +$("which").value : current);
+        detail();
+        openDlg(`${repo(cases[j])} · ${id(cases[j])}`);
+      }
+      function detail() {
+        const c = cases[caseId],
+          results = c.h[detailRound][lang][detailCap];
+        function result(h) {
+          if (!h.length) return '<span class="dim">未加入</span>';
+          if (!c.refs.length) return '<span class="dim">不计分</span>';
+          let seq = h[detailCap];
+          return `<span class="${good(seq) ? "a" : "b"}">${seq.split("1").length - 1} / ${seq.length} ${good(seq) ? "收齐" : "缺行"}</span>`;
+        }
+        $("detail").innerHTML =
+          `<div class="row"><div class="switch">${switches(["中文", "English"], lang, "lang")}</div><div class="switch">${switches(caps, detailCap, "cap")}</div></div>
+ <h3>${esc(c.q[lang])}</h3><p>第 ${c.r + 1} 轮新增 · ${kinds[c.k]} · ${c.k === "N" ? "拒答测试" : "首查命中行数 / 必需行数"}</p>
+ <table class="table"><thead><tr><th>实验轮次</th><th>中文</th><th>英文</th></tr></thead><tbody>${c.h.map((h, i) => `<tr class="${i === detailRound ? "active" : ""}"><td><button data-r="${i}" aria-pressed="${i === detailRound}" ${i < c.r ? "disabled" : ""} class="${i === detailRound ? "a" : ""}">${num(i)}　${R[i].name}</button></td><td>${result(h[0])}</td><td>${result(h[1])}</td></tr>`).join("")}</tbody></table>
+ <div class="row"><strong>第 ${detailRound + 1} 轮 · ${lang ? "英文" : "中文"} · ${caps[detailCap]}</strong><small>点击轮次查看对应源码行</small></div>
+ ${c.refs.length ? `<p>${c.refs.map((f, k) => `<span class="ref"><span class="${results[k] === "1" ? "a" : "b"}">${results[k] === "1" ? "✓ 命中" : "× 缺失"}</span>　${esc(f)}</span>`).join("<br>")}</p><p>参考答案　${esc(c.v)}</p>` : "<p>这道题用于检查模型能否拒答，无指定证据行。首查命中率不适用。</p>"}
+ <small>只统计首次检索，答案及引用需另行核验。前三轮与后两轮的预算口径有变化。</small>`;
+        if ($("modal").open && $("dlgTitle").dataset.origin === "ask") {
+          $("detail").insertAdjacentHTML(
+            "afterbegin",
+            '<button id="returnAsk" class="back link">← 返回追问结果</button>',
+          );
+          $("returnAsk").onclick = askView;
+        }
+        bind("detail", "cap", (j) => {
+          detailCap = j;
+          detail();
+        });
+        bind("detail", "lang", (j) => {
+          lang = j;
+          detail();
+        });
+        bind("detail", "r", (j) => {
+          detailRound = j;
+          detail();
+        });
+      }
+      document.addEventListener("click", (e) => {
+        let b = e.target.closest("[data-case]");
+        if (b) inspect(+b.dataset.case);
+      });
+      $("inspect").onclick = () => inspect(66);
+      $("about").onclick = () => {
+        $("detail").innerHTML =
+          `<h2>五轮评测是怎样划分的？</h2><p>按源码证据实验的题库变化整理为五轮，每块薄片代表 4 道用例。橙色为本轮新增，薄荷绿为此前用例。中英文合计一道用例，分开统计检索问法。Rust 题号独立，以 R 为前缀。</p>
+ <h3>怎样判断收齐？</h3><p>用例库展示 Memora 首次检索是否返回全部指定源码行。前三轮读取原生文本截断结果，后两轮读取独立预算请求。版本和分词方式有变化，轮次差异不能归因于某一处代码改动。严格通过还要求答案和引用正确。</p>
+ <h3>数据来源</h3><p>以下目录位于 eval/evidence，分别取各轮的 cases.tsv 与 retrieval.tsv。第 5 轮沿用第 4 轮题库。</p>
+ <div class="source">01　./　· memora<br>02　optimized/ + fresh/　· memora<br>03　optimized/round2/ + fresh/ + blind/　· memora<br>04　budget/　· tuned<br>05　budget/pairing/　· paired</div><p>复盘中的作答结果来自各轮 README 与 agents.tsv。记忆召回单独引用 eval/memory-recall/RESULTS.md。</p><p>页面是本地数据快照。五轮是复盘分组，会话摘录与实验之间的对应关系由人工整理。</p>`;
+        openDlg("数据说明");
+      };
+      draw();
+      screenmode(false);
+      pick(3);
+
+      let qi = 0,
+        qr = 3,
+        qb = 1;
+      function askView() {
+        $("dlgTitle").textContent = "追问数据 · 本地计算";
+        $("detail").innerHTML =
+          `<div class="askbox"><div class="questions">${switches(["哪些旧题回退了？", "加大预算有用吗？", "哪些题只漏了英文？"], qi, "ask")}</div>
+ <div class="row"><select id="qr" aria-label="追问轮次">${R.map((r, i) => `<option value="${i}" ${qr === i ? "selected" : ""} ${i === 0 && !qi ? "disabled" : ""}>第 ${i + 1} 轮 · ${r.name}</option>`).join("")}</select>
+ <div class="switch">${qi === 1 ? "" : switches(caps, qb, "budget")}</div></div><section id="answer" aria-live="polite"></section></div>`;
+        $("qr").onchange = (e) => {
+          qr = +e.target.value;
+          answer();
+        };
+        bind("detail", "ask", (j) => {
+          qi = j;
+          if (!qi && !qr) qr = 1;
+          askView();
+        });
+        bind("detail", "budget", (j) => {
+          qb = j;
+          askView();
+        });
+        answer();
+        $("modal").scrollTop = 0;
+      }
+      function answer() {
+        const data = cases.flatMap((c, j) =>
+          c.k === "N" || c.r > qr || (!qi && c.r === qr)
+            ? []
+            : [0, 1].map((l) => ({ c, j, l, now: c.h[qr][l], before: c.h[qr - 1]?.[l] })),
+        );
+        const bar = (label, n, total = data.length) =>
+          `<div class="row"><span>${label}</span><span class="mono a">${n} / ${total}</span></div><div class="miniBars"><div style="width:${(100 * n) / total}%"></div></div>`;
+        let title, body, chart, hits, label;
+        if (!qi) {
+          const before = data.filter((d) => good(d.before[qb])),
+            after = data.filter((d) => good(d.now[qb]));
+          hits = before.filter((d) => !good(d.now[qb]));
+          title = `${hits.length} 个旧问法从收齐变成缺行`;
+          body =
+            `对照前一轮，共有 ${data.length} 个可比的正例问法。另有 ${after.filter((d) => !good(d.before[qb])).length} 个问法补齐了证据。` +
+            (qr === 3 ? "两轮的分词和检索方式有变化，不能仅凭差异判断原因。" : "");
+          chart = bar(`第 ${qr} 轮 · 收齐`, before.length) + bar(`第 ${qr + 1} 轮 · 收齐`, after.length);
+          label = "回退问法";
+        } else if (qi === 1) {
+          const n = data.filter((d) => !good(d.now[1]));
+          hits = n.filter((d) => good(d.now[2]));
+          title = `从 4K 到 8K，${hits.length} 个问法补齐了证据`;
+          body = `4K 预算下有 ${n.length} 个问法缺行，其中 ${n.length - hits.length} 个在 8K 下仍然没收齐。`;
+          chart = caps
+            .map((s, j) => bar(s + " · 收齐", data.filter((d) => good(d.now[j])).length))
+            .join("");
+          label = "8K 下补齐的问法";
+        } else {
+          hits = data.filter((d) => d.l === 1 && good(d.c.h[qr][0][qb]) && !good(d.now[qb]));
+          title = `${hits.length} 道题中文收齐，英文缺行`;
+          body = `同一道题使用相同的预算，分别统计中文和英文首查。另有 ${data.filter((d) => d.l === 0 && good(d.c.h[qr][1][qb]) && !good(d.now[qb])).length} 道题只在中文问法下缺行。`;
+          chart = ["中文", "英文"]
+            .map((s, j) =>
+              bar(
+                s + " · 收齐",
+                data.filter((d) => d.l === j && good(d.now[qb])).length,
+                data.length / 2,
+              ),
+            )
+            .join("");
+          label = "英文缺行的用例";
+        }
+        $("answer").innerHTML =
+          `<h2>${title}</h2><p>${body}</p>${chart}${hits.length ? `<h3>${label}</h3><div class="hits">${hits.map((d, k) => `<button data-hit="${k}">${id(d.c)} · ${d.l ? "英" : "中"} ${icon("right")}</button>`).join("")}</div>` : ""}<small>仅统计有答案的用例。点击题号核对各轮的源码行。</small>`;
+        all("[data-hit]").forEach(
+          (b) =>
+            (b.onclick = () => {
+              const d = hits[+b.dataset.hit];
+              caseId = d.j;
+              detailRound = qr;
+              detailCap = qi === 1 ? 2 : qb;
+              lang = d.l;
+              $("dlgTitle").textContent = `${repo(d.c)} · ${id(d.c)}`;
+              detail();
+              $("modal").scrollTop = 0;
+            }),
+        );
+        animate($("answer"));
+      }
+      $("ask").onclick = () => {
+        qr = page === 1 ? +$("which").value : current;
+        qi = qr === 0 ? 1 : 0;
+        qb = page === 1 ? budget : 1;
+        askView();
+        openDlg("追问数据 · 本地计算");
+      };
+    </script>
+  </body>
+</html>

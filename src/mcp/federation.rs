@@ -155,19 +155,150 @@ fn merge(
             break;
         }
         let size = line_count(&row);
-        out["omitted_lines"] = json!(lines - size);
+        out["omitted_lines"] = json!(lines.saturating_sub(size));
         let handle = row["handle"].as_str().map(str::to_owned);
         out["evidence"].as_array_mut().unwrap().push(row);
         out["omitted"] = json!(omitted + total - count - 1);
         if let Some(next) = encode(&mut out)? {
-            lines -= size;
+            lines = lines.saturating_sub(size);
             text = next;
             if let Some(h) = handle {
                 handles.insert(h);
             }
         } else {
             out["evidence"].as_array_mut().unwrap().pop();
+            // Restore counters after a budget miss so a later skip cannot hide
+            // omitted rows or report fewer leftover lines than remain.
+            out["omitted"] = json!(omitted + total - count);
+            out["omitted_lines"] = json!(lines);
         }
     }
+    // Re-encode the surviving selection so the returned JSON matches the
+    // restored omitted counters even when the last candidate missed the budget.
+    text = encode(&mut out)?.unwrap_or(text);
     Ok((text, handles))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::TaskContext;
+
+    fn page(
+        workspace: &str,
+        rows: Vec<Value>,
+        omitted: usize,
+        omitted_lines: usize,
+    ) -> TaskContext {
+        TaskContext {
+            workspace: workspace.into(),
+            head: Some(workspace.into()),
+            intent: "what".into(),
+            untrusted: true,
+            history_semantic: false,
+            limit_bytes: 8192,
+            used_bytes: 0,
+            limit_tokens: None,
+            omitted_lines,
+            omitted,
+            evidence: rows,
+        }
+    }
+
+    fn row(handle: &str, excerpt: &str) -> Value {
+        json!({"handle": handle, "excerpt": excerpt, "path": handle})
+    }
+
+    #[test]
+    fn omitted_counters_survive_budget_pops() {
+        let mut pages = [
+            page(
+                "default",
+                vec![
+                    row("a", "retry_payment one\nline two"),
+                    row("b", &"retry_payment ".repeat(80)),
+                ],
+                1,
+                4,
+            ),
+            page("web", vec![row("c", "retry_payment web")], 0, 2),
+        ];
+        let total_lines = 4 + 2 + 2 + 1 + 1;
+        let mut probe_pages = [
+            page(
+                "default",
+                vec![
+                    row("a", "retry_payment one\nline two"),
+                    row("b", &"retry_payment ".repeat(80)),
+                ],
+                1,
+                4,
+            ),
+            page("web", vec![row("c", "retry_payment web")], 0, 2),
+        ];
+        let probe = merge("retry_payment", &mut probe_pages, 65536, None).unwrap();
+        let full: Value = serde_json::from_str(&probe.0).unwrap();
+        assert_eq!(full["evidence"].as_array().unwrap().len(), 3);
+        let budget = full["used_bytes"].as_u64().unwrap() as usize - 40;
+        let (text, handles) = merge("retry_payment", &mut pages, budget.max(1024), None).unwrap();
+        let packed: Value = serde_json::from_str(&text).unwrap();
+        let kept = packed["evidence"].as_array().unwrap();
+        assert!(kept.len() < 3, "budget should drop at least one candidate");
+        assert_eq!(
+            packed["omitted"].as_u64().unwrap() as usize,
+            1 + 3 - kept.len()
+        );
+        let kept_lines: usize = kept.iter().map(line_count).sum();
+        assert_eq!(
+            packed["omitted_lines"].as_u64().unwrap() as usize,
+            total_lines - kept_lines
+        );
+        assert_eq!(handles.len(), kept.len());
+        assert!(text.len() <= budget.max(1024));
+    }
+
+    #[test]
+    fn budget_floor_keeps_metadata_and_counts_every_candidate() {
+        let mut pages = [page("default", vec![row("a", "retry_payment body")], 2, 7)];
+        let (text, handles) = merge("retry_payment", &mut pages, 1024, None).unwrap();
+        let packed: Value = serde_json::from_str(&text).unwrap();
+        if packed["evidence"].as_array().unwrap().is_empty() {
+            assert_eq!(packed["omitted"], 3);
+            assert_eq!(packed["omitted_lines"], 8);
+            assert!(handles.is_empty());
+        } else {
+            assert_eq!(packed["omitted"], 2);
+            assert_eq!(packed["omitted_lines"], 7);
+        }
+        let mut tiny = [page("default", vec![row("a", "retry_payment body")], 0, 0)];
+        let err = merge("retry_payment", &mut tiny, 32, None).unwrap_err();
+        assert!(err.to_string().contains("metadata exceeds budget"));
+    }
+
+    #[test]
+    fn first_pass_keeps_one_anchor_from_each_workspace() {
+        let mut pages = [
+            page(
+                "default",
+                vec![
+                    row("a1", "retry_payment default high"),
+                    row("a2", "retry_payment default low"),
+                ],
+                0,
+                0,
+            ),
+            page("web", vec![row("b1", "unrelated web note")], 0, 0),
+        ];
+        let (text, _) = merge("retry_payment", &mut pages, 65536, None).unwrap();
+        let packed: Value = serde_json::from_str(&text).unwrap();
+        let workspaces: Vec<_> = packed["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["workspace"].as_str().unwrap())
+            .collect();
+        assert_eq!(workspaces[0], "default");
+        assert!(workspaces.contains(&"web"));
+        assert_eq!(workspaces.iter().filter(|name| **name == "web").count(), 1);
+    }
 }

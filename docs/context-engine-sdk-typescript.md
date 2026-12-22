@@ -45,7 +45,43 @@ if (hit?.handle) console.log((await ctx.read({ handle: hit.handle })).text)
 
 - **一次打开，准备两种来源。** GitHub.com PR 必须对应本地工作树的某个 Git remote。默认同步 PR 描述、评审、行评论、普通讨论，外加前 100 个变更文件可用的补丁线索。私有仓库可用 `githubPullRequest({ token, owner, repo, number })`，通过宿主的密钥管理提供令牌。
 - **刷新与权限。** `await ctx.sync("pr")` 刷新单个外部源，`await ctx.sync()` 按顺序刷新所有源。刷新、读取与查询串行执行。一个源失败时该源失效，已完成的其他源保留。使用 token 的 GitHub 连接器在查询和回读前重新检查权限。匿名连接器默认沿用会话快照，可设置 `live: true` 启用远程检查。已交付给调用方的副本无法撤回。
-- **本地单用户。** 代码索引按仓独立，随会话关闭释放。显式传入受信任的私有 `cacheDir` 后，同时提供 `cacheKey`、`authorize` 和 `sync` 的连接器才会持久化记录与游标。缓存为明文，放在工作树外。授权或同步失败会清除该源的当前缓存和句柄。关闭上下文不会删除磁盘快照，登出时宿主应清理对应用户的缓存目录。
+- **同步失败会显式报错。** 这里的两种来源都必需。PR 不可访问或同步失败时，`open` 报出来源和原因，不会悄悄只查本地。
+- **本地单用户。** 代码索引按仓独立，随会话关闭释放。显式传入受信任的私有 `cacheDir` 后，同时提供 `cacheKey`、`authorize` 和 `sync` 的连接器才会持久化记录与游标。缓存为明文，必须放在每一个 Git 工作树之外。只有明确撤权（401、403、404）才会清除该源的磁盘快照和句柄。关闭上下文不会删除磁盘快照，登出时宿主应清理对应用户的缓存目录。
+- **用完自动关闭。** `await using` 在离开作用域时释放会话。也可以使用普通 `const`，在 `finally` 里调用 `await ctx.close()`。需要回读原文时，请在会话关闭前使用句柄。
+
+### Docker 服务如何判断可以接查询
+
+以下接口属于 [#200](https://github.com/phodal/memora/issues/200) 的源码版本。使用同一提交构建的 [SDK 和原生包](../sdk/README.md#develop-locally)。npm 0.1.1 尚未提供这些接口。
+
+```ts
+import { WorkspaceContext } from "@phodal/memora-sdk"
+
+const ctx = await WorkspaceContext.open({
+  root: "/src",
+  index: { directory: "/cache/memora", scope: "team-a" },
+})
+
+// 只在服务启动或需要刷新时调用。宿主在关闭服务时 await ctx.close()。
+const warming = ctx.prepare({ until: "LEXICAL_READY", signal: AbortSignal.timeout(120_000) })
+
+// 由就绪探针调用。探针不触发建库。
+async function readyForTraffic() {
+  const { search } = (await ctx.status()).sources.local
+  return search.state === "ready" && search.lexical && search.graph
+}
+
+const prepared = await warming
+if (prepared.generation) {
+  await ctx.search({ query: "AppChatScope", expectedVersion: { local: { generation: prepared.generation } } })
+}
+```
+
+- `status().ready` 延续会话可响应的含义。新会话从 `not_ready` 开始，复用已有缓存时也要先验证。提交并复核工作树后进入 `ready`。空仓库的 `coverage.files` 为 0。没有已验证版本时 `coverage` 为 null。
+- `refreshing`、`scanned` 和 `total` 描述本次扫描，`coverage` 统计最近一次成功刷新的文件，包括清单。扫描结束后还要构图、提交和复核。首查自动刷新，省略 `prepare` 仍可使用。建库中的查询与原生写入串行执行，状态和取消走独立的控制路径。
+- 已提交版本的 HEAD 发生变化或刷新失败会进入 `stale`，保留上次统计并给出 `reason`。探针只读取 Git HEAD 与内存状态，无法主动发现同 HEAD 的编辑。每次刷新和本地查询会重新枚举 Git 可见范围。严格版本可绑定 `generation`，索引中的路径或内容变化会返回 `STALE_VERSION`。
+- 同一会话并发调用 `prepare` 共享工作。中止一个等待者只结束该调用，最后一个等待者退出才请求原生端在下一个检查点停止。已提交的数据可复用，未提交的事务在重试时重新执行。关闭后旧句柄失效。
+- 默认使用内存。持久目录必须位于工作树外，使用宿主独占、支持文件锁的本地可写卷，按源码的敏感程度保护和清理。命名空间包含 Git 仓库、工作树路径、解析版本和宿主指定的访问域，默认域为 `local`。并发占用同一缓存会返回 `INDEX_IN_USE`。域只隔离缓存，授权仍由宿主执行。撤权时关闭会话并按策略清理卷。
+- 当前 SDK 只预热本地代码的词法和结构索引，`queryEncoder` 为 `disabled`，`pendingBodies` 为 0。PR 快照留在内存。查看[容器实测和复现步骤](../eval/indexing/sdk-readiness.md)。
 
 ## 2. 怎么判断联合检索答对了
 

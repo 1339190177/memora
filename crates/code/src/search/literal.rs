@@ -133,6 +133,8 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
         checked: Default::default(),
         scored_symbols: Vec::new(),
         ranked_symbols: Vec::new(),
+        #[cfg(feature = "partial-bench")]
+        dense_ranks: Default::default(),
     })
 }
 

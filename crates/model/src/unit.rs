@@ -39,10 +39,19 @@ impl Unit {
 }
 
 pub fn encode(agent: &crate::Client, port: u16, texts: &[&str]) -> Result<Vec<Unit>> {
-    crate::Embed::embed(&crate::LlamaEmbed::new(agent.clone(), port), texts)?
-        .into_iter()
-        .map(Unit::new)
-        .collect()
+    Ok(encode_measured(agent, port, texts)?.0)
+}
+
+pub fn encode_measured(
+    agent: &crate::Client,
+    port: u16,
+    texts: &[&str],
+) -> Result<(Vec<Unit>, Option<usize>)> {
+    let (rows, tokens) = crate::LlamaEmbed::new(agent.clone(), port).measured(texts)?;
+    Ok((
+        rows.into_iter().map(Unit::new).collect::<Result<_>>()?,
+        tokens,
+    ))
 }
 
 #[cfg(test)]
