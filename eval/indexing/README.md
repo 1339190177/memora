@@ -1,5 +1,7 @@
 # Pero 项目自动索引与查询
 
+[Pero 双留出集的部分索引消融](partial/README.md)记录文件与精确符号的召回曲线、候选缺失、排序损失和逐题差异。
+
 [Docker CPU 下的组批对照](embedding-budget.md)比较真实 llama-server 的前台检索 P95、后台吞吐与积压清空时间。
 
 [SDK 在 Docker 中的预热、持久恢复与 40 题回放](sdk-readiness.md)记录无模型路径，并说明工作台主端点调度的验证范围。

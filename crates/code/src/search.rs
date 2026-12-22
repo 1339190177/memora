@@ -19,6 +19,10 @@ mod literal;
 mod matrix;
 #[cfg(feature = "local-model")]
 pub use matrix::VectorCache;
+#[cfg(feature = "partial-bench")]
+mod partial;
+#[cfg(feature = "partial-bench")]
+pub use partial::PartialBench;
 mod recall;
 #[cfg(feature = "local-model")]
 mod refine;
@@ -987,7 +991,19 @@ impl CodeIndex<'_> {
             self.purposes(&q, &routes, &ranks, &mut scores)?;
         }
         timer.lap("search.routing", ranks.len());
+        #[cfg(feature = "partial-bench")]
+        let confidence = if semantic && self.partial.layered {
+            confidence.max(0.5)
+        } else {
+            confidence
+        };
         self.fuse(task, &mut scores, &ranks, precise, confidence)?;
+        #[cfg(feature = "partial-bench")]
+        if self.partial.direct
+            && let Some(q) = &vector
+        {
+            self.recall_modules(q, &mut scores, &mut verified)?;
+        }
         timer.lap("search.merge", scores.len());
         let prose = (!literal::identifier(task) || task.chars().any(han))
             && hints.is_empty()
