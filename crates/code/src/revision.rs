@@ -2065,6 +2065,62 @@ mod index_parse_tests {
     use std::{fs, process::Command};
 
     #[test]
+    fn link_results_keep_duplicate_sites_and_their_order() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE code_file(id INTEGER PRIMARY KEY,project TEXT);
+             INSERT INTO code_file VALUES (1,'project');
+             CREATE TABLE code_symbol(id INTEGER PRIMARY KEY,file INTEGER);
+             INSERT INTO code_symbol VALUES (1,1),(2,1),(3,1);
+             CREATE TABLE code_call(caller,line,name,receiver,target,resolution,confidence,col);
+             INSERT INTO code_call VALUES
+                (1,7,'linked','',2,'import',0.9,1),
+                (1,7,'linked','',3,'name',0.7,2),
+                (1,7,'unresolved','',2,'import',0.9,1),
+                (1,7,'unresolved','',NULL,NULL,NULL,2);",
+        )?;
+        let call = |name: &str| RevRelation {
+            from_id: "caller".into(),
+            to_id: format!("unresolved::{name}"),
+            kind: "CALLS".into(),
+            line: 7,
+            resolution: "unresolved".into(),
+            confidence: 0.0,
+            provenance: Provenance::Ambiguous,
+            call_name: name.into(),
+            call_receiver: String::new(),
+        };
+        let mut edges = [call("linked"), call("unresolved"), call("linked")];
+        let mut links = ResolvedLinks::default();
+        let symbols = [(1, "caller"), (2, "first"), (3, "last")]
+            .into_iter()
+            .map(|(row, name)| {
+                let id = links.strings.intern(name);
+                (
+                    row,
+                    LinkSymbol {
+                        id,
+                        canonical: id,
+                        name: id,
+                    },
+                )
+            })
+            .collect();
+        links.read_calls(&db, "project", &symbols, (1, 3))?;
+        for edge in &mut edges {
+            links.apply_relation(edge);
+        }
+        assert_eq!(
+            edges.each_ref().map(|edge| edge.to_id.as_str()),
+            ["last", "unresolved::unresolved", "last"]
+        );
+        assert_eq!(edges[0].resolution, "name");
+        assert_eq!(edges[2].confidence, 0.7);
+        assert_eq!(edges[1].provenance, Provenance::Ambiguous);
+        Ok(())
+    }
+
+    #[test]
     fn parse_cache_evicts_by_bytes_without_invalidating_active_units() {
         let mut cache = ParseCache::default();
         let first = Arc::new(ParsedUnit::default());
@@ -2999,6 +3055,7 @@ fn parse_batch(
             }
             Ok::<_, anyhow::Error>(())
         })?;
+        timer.lap("revision.parse", fresh.len());
         if let Some(db) = db {
             let tx = db.unchecked_transaction()?;
             for (_, key, unit) in &fresh {
@@ -3006,6 +3063,7 @@ fn parse_batch(
             }
             revcache::prune(&tx)?;
             tx.commit()?;
+            timer.lap("revision.parse_cache_write", fresh.len());
         }
         for (path, key, unit) in fresh {
             let unit = Arc::new(unit);
