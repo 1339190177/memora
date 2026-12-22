@@ -131,14 +131,40 @@ mod tests {
         time::Duration,
     };
 
+    fn read_http_request(stream: &mut impl Read) {
+        let mut buf = Vec::new();
+        let mut chunk = [0; 1024];
+        loop {
+            let n = stream.read(&mut chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&buf[..header_end]);
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.split_once(':').and_then(|(name, value)| {
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
+                        })
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= header_end + 4 + length {
+                    break;
+                }
+            }
+        }
+    }
+
     #[test]
     fn classifies_timeouts_decode_errors_and_dead_sockets() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0; 1024];
-            let _ = stream.read(&mut buf);
+            read_http_request(&mut stream);
             thread::sleep(Duration::from_millis(80));
         });
         let timeout = LlamaEmbed::new(client_with_timeout(Duration::from_millis(20)), port)
@@ -151,8 +177,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0; 1024];
-            let _ = stream.read(&mut buf);
+            read_http_request(&mut stream);
             let body = "not-json";
             let _ = write!(
                 stream,
@@ -164,6 +189,17 @@ mod tests {
             .measured(&["abc"])
             .unwrap_err();
         assert!(!unreachable_endpoint(&decode), "{decode}");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_http_request(&mut stream);
+        });
+        let disconnected = LlamaEmbed::new(client_with_timeout(Duration::from_secs(1)), port)
+            .measured(&["abc"])
+            .unwrap_err();
+        assert!(unreachable_endpoint(&disconnected), "{disconnected}");
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
