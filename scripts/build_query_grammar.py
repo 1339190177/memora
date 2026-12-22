@@ -16,12 +16,21 @@ TRAINING = {
 }
 
 
-def observations(stream):
+def observations(stream, lexical=False):
     for line in stream:
         if line.startswith("#") or not line.strip():
             continue
         index, word, _, pos, xpos, features, _, dep, _, _ = line.rstrip("\n").split("\t")
         if not index.isdecimal() or "Typo=Yes" in features:
+            continue
+        if lexical:
+            if word.isalpha():
+                # Keep lexical uses in the denominator, including ambiguous
+                # function words such as English modal verbs used as nouns.
+                question = xpos.startswith("W") or "PronType=Int" in features
+                grammatical = (pos in {"AUX", "CCONJ", "DET"}
+                               or dep in {"case", "mark", "mark:rel"} or question)
+                yield word.lower(), grammatical, question
             continue
         if "Polarity=Neg" in features or "PronType=Neg" in features:
             tag = "neg"
@@ -194,15 +203,35 @@ def source_forms(dictionary, counts):
                 yield gloss, role
 
 
-def generate(folder, dictionary):
+def generate(folder, dictionary, lexical=False):
     counts = defaultdict(Counter)
+    function_words = set()
     for name, digest in TRAINING.items():
         path = folder / (name + ".conllu")
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"Unexpected revision of {name}")
         with path.open(encoding="utf8") as stream:
+            if lexical:
+                # Compare within each language. Require an above-average
+                # count among majority function words, or a majority of
+                # interrogative uses even for infrequent surface forms.
+                uses = defaultdict(Counter)
+                questions = Counter()
+                for word, grammatical, question in observations(stream, lexical=True):
+                    uses[word][grammatical] += 1
+                    questions[word] += question
+                majority = {word: c[True] for word, c in uses.items() if c[True] > c[False]}
+                total = sum(majority.values())
+                for word, n in majority.items():
+                    if n * len(majority) > total or 2 * questions[word] > sum(uses[word].values()):
+                        function_words.add(word)
+                continue
             for word, tag in observations(stream):
                 counts[word][tag] += 1
+    if lexical:
+        for word in sorted(function_words):
+            print(word)
+        return
     tags = {}
     for word, count in sorted(counts.items()):
         tag, n = count.most_common(1)[0]
@@ -225,5 +254,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("dictionary", type=Path)
+    parser.add_argument("--function-words", action="store_true")
     args = parser.parse_args()
-    generate(args.folder, args.dictionary)
+    generate(args.folder, args.dictionary, args.function_words)

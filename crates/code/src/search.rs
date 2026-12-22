@@ -307,49 +307,57 @@ pub(crate) fn terms(s: &str) -> String {
     }
     out
 }
+fn function_word(word: &str) -> bool {
+    static WORDS: std::sync::LazyLock<std::collections::HashSet<&str>> =
+        std::sync::LazyLock::new(|| include_str!("../data/function-words.txt").lines().collect());
+    WORDS.contains(word)
+}
+
 pub(super) fn query_terms(normalized: &str) -> impl Iterator<Item = &str> {
     normalized
         .split_whitespace()
-        .filter(|t| {
-            t.len() > 1
-                && !matches!(
-                    *t,
-                    "how"
-                        | "the"
-                        | "does"
-                        | "for"
-                        | "an"
-                        | "to"
-                        | "where"
-                        | "are"
-                        | "from"
-                        | "this"
-                        | "why"
-                        | "in"
-                        | "is"
-                        | "and"
-                        | "of"
-                        | "when"
-                        | "on"
-                        | "with"
-                        | "which"
-                        | "在哪里"
-                        | "哪里"
-                        | "如何"
-                        | "什么"
-                        | "为什么"
-                        | "一个"
-                        | "没有"
-                )
-        })
+        .filter(|t| t.len() > 1 && !function_word(t))
         .take(64)
 }
 
 pub(super) fn query(task: &str) -> String {
-    query_terms(&terms(task))
-        .map(|s| format!("\"{s}\""))
-        .collect::<BTreeSet<_>>()
+    // Parts of identifiers, calls and inline code can be function words
+    // in prose. Keep their lexical evidence even in mixed questions.
+    let mut protected = BTreeSet::new();
+    for token in
+        task.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '.' | ':' | '(' | '`'))
+    {
+        let token = token.trim_end_matches(['.', ':']);
+        if intent::compound_identifier(token)
+            || token.contains(['.', '(', '`'])
+            || token.contains("::")
+        {
+            protected.extend(
+                terms(token)
+                    .split_whitespace()
+                    .filter(|w| function_word(w))
+                    .map(str::to_owned),
+            );
+        }
+    }
+    let normalized = terms(task);
+    let mut words = normalized
+        .split_whitespace()
+        .filter(|t| t.len() > 1 && (!function_word(t) || protected.contains(*t)))
+        .take(64)
+        .collect::<BTreeSet<_>>();
+    if words.is_empty() {
+        // A bare name can also be a grammatical word.
+        words.extend(
+            normalized
+                .split_whitespace()
+                .filter(|t| t.len() > 1)
+                .take(64),
+        );
+    }
+    words
         .into_iter()
+        .map(|s| format!("\"{s}\""))
         .collect::<Vec<_>>()
         .join(" OR ")
 }

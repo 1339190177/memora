@@ -4,7 +4,7 @@
 
 ## Inputs and attribution
 
-The grammatical annotations are derived from the following [Universal Dependencies 2.16](https://universaldependencies.org/) training splits. The generated table is shared under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The transformation reduces token annotations to majority tags, then combines those tags with dictionary morphology. No treebank sentences are distributed here.
+The grammatical annotations are derived from the following [Universal Dependencies 2.16](https://universaldependencies.org/) training splits. The generated grammar and function-word list are shared under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The transformation reduces token annotations to majority tags, then combines those tags with dictionary morphology. No treebank sentences are distributed here.
 
 - [English EWT](https://github.com/UniversalDependencies/UD_English-EWT/tree/r2.16) by Silveira, Dozat, Manning, Schuster, Chi, Bauer, Connor, de Marneffe, Schneider, Bowman, Zhu, Galbraith, Bauer and collaborators.
 - [Chinese GSDSimp](https://github.com/UniversalDependencies/UD_Chinese-GSDSimp/tree/r2.16) by Peng Qi and Koichi Yasuoka, derived from Chinese GSD.
@@ -12,7 +12,7 @@ The grammatical annotations are derived from the following [Universal Dependenci
 
 ## Reproduction
 
-Run from the repository root with the pinned ECDICT CSV at `$ECDICT`. The [generator](../../../scripts/build_query_grammar.py) checks all three input hashes. Only the generated table is needed to build and run Memora.
+Run from the repository root with the pinned ECDICT CSV at `$ECDICT`. The [generator](../../../scripts/build_query_grammar.py) checks all three input hashes. The function-word list uses only the two treebanks. Both generated resources are included at build time.
 
 ```sh
 dir=$(mktemp -d)
@@ -21,6 +21,8 @@ for pair in English-EWT/en_ewt-ud-train Chinese-GSDSimp/zh_gsdsimp-ud-train; do
 done
 uv run --no-project --with snowballstemmer==3.0.1 python -B scripts/build_query_grammar.py "$dir" "$ECDICT" > "$dir/generated.tsv"
 cmp "$dir/generated.tsv" crates/code/data/query-grammar.tsv
+uv run --no-project --with snowballstemmer==3.0.1 python -B scripts/build_query_grammar.py "$dir" "$ECDICT" --function-words > "$dir/words.txt"
+cmp "$dir/words.txt" crates/code/data/function-words.txt
 ```
 
 ## Interpretation and limits
@@ -34,3 +36,10 @@ During search the parser matches complete Latin tokens and the longest known Han
 [source-roles.tsv](source-roles.tsv) records the repository conventions used by the source prior. A field ending in a slash matches a complete directory component. A field beginning with a dot matches a filename suffix. The first field names the role. The generator reads the same table as the Rust matcher. It starts with role names and directory names, then uses ECDICT to recover noun forms, computing senses and Chinese glosses. A related noun must share a translation with the seed and use it in its definition. For compounds without a computing gloss, the compiler accepts a head when both parts occur in the UD training data. Ambiguous labels are discarded and existing grammatical or graph tags take precedence.
 
 These conventions and the seven graph concepts remain explicit assumptions. The generated vocabulary has gaps. A request containing only a synonym such as “minified” or “打包” may no longer select artifacts. A word like “generated” can refer to a runtime operation. An exact file reference applies only to that path. A basename can nominate symbols when it resolves to one indexed file in the project. Paths in Markdown code blocks, quotes and link targets do not nominate files. A single supported path in inline code can nominate a file, including a Unicode name. In ordinary text, Han characters delimit paths to avoid consuming the surrounding sentence. Use inline code for a path containing Han characters.
+
+
+## Function words
+
+[function-words.txt](function-words.txt) is a lexical filter derived separately for each training language. Among alphabetic forms, count auxiliaries, coordinating conjunctions, determiners, case markers, clause markers and interrogatives. Require a strict majority of grammatical uses, then keep forms whose grammatical count exceeds the mean among these majority forms. A majority of interrogative uses also qualifies a form regardless of frequency. This can retain rare spellings and may miss unannotated question forms.
+
+The full-text query protects parts of compound identifiers, qualified names, calls and backtick-delimited tokens. If filtering would empty the lexical query, it falls back to the original normalized tokens. The grammar and relational analysis still see the prose before filtering. The filter uses exact normalized tokens, so a Han bigram spanning a word boundary can survive.

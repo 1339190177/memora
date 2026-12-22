@@ -392,6 +392,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lexical_query_preserves_code_when_the_words_are_grammatical() {
+        use super::super::query;
+        for (raw, expected) in [
+            ("where", r#""where""#),
+            ("where_in", r#""in" OR "where""#),
+            ("Where is `from` defined?", r#""defined" OR "from""#),
+            (
+                "Where is client.from() defined?",
+                r#""client" OR "defined" OR "from""#,
+            ),
+            (
+                "Who would verify the revision?",
+                r#""revision" OR "verify""#,
+            ),
+        ] {
+            assert_eq!(query(raw), expected, "{raw}");
+        }
+    }
+
+    #[test]
     fn prepositions_preserve_polarity() {
         assert_eq!(
             Intent::detect("Show implementation without tests"),
