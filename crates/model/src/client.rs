@@ -48,6 +48,19 @@ impl Client {
             .context("模型目录格式不正确")
     }
 
+    /// GET JSON, treating HTTP errors as a missing optional endpoint.
+    pub fn get_json_optional<T: DeserializeOwned>(&self, url: &str) -> Result<Option<T>> {
+        let mut response = match self.agent.get(url).call() {
+            Ok(response) => response,
+            Err(ureq::Error::StatusCode(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+        Ok(response.body_mut().read_json().ok())
+    }
+
     pub fn get_json_timeout<T: DeserializeOwned>(&self, url: &str, timeout: Duration) -> Result<T> {
         let mut response = self
             .agent

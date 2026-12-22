@@ -345,9 +345,24 @@ fn serve_once(count: usize) -> Result<(u16, std::thread::JoinHandle<Result<()>>)
         .collect::<Vec<_>>();
     let body = serde_json::json!({"model": MODEL, "data": data}).to_string();
     let responder = std::thread::spawn(move || -> Result<()> {
-        let req = server.recv_timeout(Duration::from_secs(3))?.unwrap();
-        req.respond(tiny_http::Response::from_string(body))?;
-        Ok(())
+        loop {
+            let req = server.recv_timeout(Duration::from_secs(3))?.unwrap();
+            let url = req.url().to_string();
+            if url == "/v1/models" {
+                req.respond(tiny_http::Response::from_string(
+                    r#"{"data":[{"id":"Qwen3-Embedding-0.6B-Q8_0","owned_by":"llamacpp"}]}"#,
+                ))?;
+                continue;
+            }
+            if url == "/props" {
+                req.respond(tiny_http::Response::from_string(
+                    r#"{"model_alias":"Qwen3-Embedding-0.6B-Q8_0","build_info":"fixture","total_slots":1}"#,
+                ))?;
+                continue;
+            }
+            req.respond(tiny_http::Response::from_string(body))?;
+            return Ok(());
+        }
     });
     Ok((port, responder))
 }
@@ -596,7 +611,17 @@ fn only_successful_hybrid_hits_enqueue_the_first_eight_passages() -> Result<()> 
     let index = engine.code_index();
     let tree = TrackedTree::read(center.project())?;
     index.refresh()?;
-    index.bind_worktree(&tree, &[3; 32], || Ok(()))?;
+    let (probe, probe_server) = serve_once(1)?;
+    let space = memora::model::resolve_embedding_space(&memora::model::client(2), probe)?;
+    let _ = memora::embedding::encode(&memora::embedding::client(3), probe, &["probe"]);
+    probe_server.join().unwrap()?;
+    index.bind_worktree_backend(
+        &tree,
+        &space.weights,
+        space.namespace_backend(),
+        space.legacy_llama,
+        || Ok(()),
+    )?;
     let mut bulk = index.automatic_queue(&[], &[])?;
     while let Some(batch) = bulk.take(false, 32, 3000)? {
         let vectors = encode(&batch.texts())?;

@@ -51,13 +51,16 @@ CREATE TABLE IF NOT EXISTS saved_chat(
  id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, agent TEXT NOT NULL,
  at INTEGER NOT NULL, title TEXT NOT NULL, turns TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS embedding(
- memory_id INTEGER PRIMARY KEY REFERENCES memory, model TEXT NOT NULL,
- digest TEXT NOT NULL, vector BLOB NOT NULL);
+ memory_id INTEGER NOT NULL REFERENCES memory, model TEXT NOT NULL,
+ backend TEXT NOT NULL DEFAULT 'llama.cpp',
+ digest TEXT NOT NULL, vector BLOB NOT NULL,
+ PRIMARY KEY(memory_id, backend));
 CREATE TABLE IF NOT EXISTS memory_passage_embedding(
  memory_id INTEGER NOT NULL REFERENCES memory ON DELETE CASCADE,
+ backend TEXT NOT NULL DEFAULT 'llama.cpp',
  start_byte INTEGER NOT NULL, end_byte INTEGER NOT NULL,
  digest TEXT NOT NULL, vector BLOB NOT NULL,
- PRIMARY KEY(memory_id,start_byte), CHECK(start_byte>=0 AND end_byte>start_byte));
+ PRIMARY KEY(memory_id, backend, start_byte), CHECK(start_byte>=0 AND end_byte>start_byte));
 CREATE TABLE IF NOT EXISTS english_summary(
  memory_id INTEGER PRIMARY KEY REFERENCES memory ON DELETE CASCADE,
  digest TEXT NOT NULL, translation TEXT NOT NULL);

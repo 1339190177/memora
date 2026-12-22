@@ -429,6 +429,59 @@ impl Drop for Indexing {
     }
 }
 
+fn bind_current_space(
+    index: &memora_code::CodeIndex<'_>,
+    tree: &memora_code::TrackedTree,
+    managed_weights: Option<[u8; 32]>,
+    port: u16,
+    check: impl FnMut() -> anyhow::Result<()>,
+) -> Result<(usize, String)> {
+    if let Some(weights) = managed_weights {
+        let hits = index.bind_worktree(tree, &weights, check)?;
+        let identity = space_identity(Some(weights), port)
+            .ok_or_else(|| anyhow::anyhow!("managed embedding identity unavailable"))?;
+        return Ok((hits, identity));
+    }
+    let space = memora_model::resolve_embedding_space(&memora_model::client(2), port)?;
+    let hits = index.bind_worktree_backend(
+        tree,
+        &space.weights,
+        space.namespace_backend(),
+        space.legacy_llama,
+        check,
+    )?;
+    Ok((
+        hits,
+        format!(
+            "{}:{}:{}",
+            space.namespace_backend(),
+            hex_digest(&space.weights),
+            space.legacy_llama
+        ),
+    ))
+}
+
+fn space_identity(managed_weights: Option<[u8; 32]>, port: u16) -> Option<String> {
+    if let Some(weights) = managed_weights {
+        return Some(format!(
+            "{}:{}:true",
+            memora_model::LEGACY_LLAMA_BACKEND,
+            hex_digest(&weights)
+        ));
+    }
+    let space = memora_model::resolve_embedding_space(&memora_model::client(2), port).ok()?;
+    Some(format!(
+        "{}:{}:{}",
+        space.namespace_backend(),
+        hex_digest(&space.weights),
+        space.legacy_llama
+    ))
+}
+
+fn hex_digest(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn watch(
     db: &str,
     job: &Request,
@@ -543,21 +596,40 @@ fn watch(
             });
             let mut parallel = false;
             let mut threads = 0;
-            if let Some((_, model)) = &managed {
+            let settings_port = models::Settings::read(center.connection())?.embedding;
+            let managed_weights = if let Some((_, model)) = &managed {
                 let weights = model.fingerprint()?;
                 timer.lap("model.fingerprint", 1);
-                waiting.store(false, Ordering::Release);
-                let bind = index.bind_worktree(&tree, &weights, check);
-                if bind.is_err() && waiting.load(Ordering::Acquire) && job.active() {
-                    thread::park_timeout(Duration::from_millis(100));
-                    continue;
-                }
-                let hits = bind?;
-                timer.lap("model.bind", hits);
-                job.update(|s| s.cache_hits += hits);
                 parallel = model.parallel;
                 threads = model.cpu_threads;
+                Some(weights)
+            } else {
+                None
+            };
+            waiting.store(false, Ordering::Release);
+            let bind = bind_current_space(
+                &index,
+                &tree,
+                managed_weights,
+                embed_port.unwrap_or(settings_port),
+                check,
+            );
+            if bind.is_err() && waiting.load(Ordering::Acquire) && job.active() {
+                thread::park_timeout(Duration::from_millis(100));
+                continue;
             }
+            // An unreachable external port leaves the previous namespace in
+            // place; search still refuses to mix backends.
+            let mut bound_backend = match bind {
+                Ok((hits, backend)) => {
+                    timer.lap("model.bind", hits);
+                    job.update(|s| s.cache_hits += hits);
+                    Some(backend)
+                }
+                Err(error) if managed_weights.is_some() => return Err(error),
+                Err(_) => None,
+            };
+            let mut next_identity = Instant::now() + POLL;
             let recent = tree.recent(8);
             let mut seen = version()?;
             let mut queue = index.automatic_queue(&report.changed_paths, &recent)?;
@@ -610,6 +682,21 @@ fn watch(
                             != managed.as_ref().map(|(id, model)| (*id, model.launch)))
                 {
                     continue 'model;
+                }
+                let current_port = models::Settings::read(center.connection())?.embedding;
+                if current_port != settings_port {
+                    continue 'model;
+                }
+                if Instant::now() >= next_identity {
+                    if bound_backend.is_none() {
+                        continue 'model;
+                    }
+                    let current = space_identity(managed_weights, current_port);
+                    if current != bound_backend {
+                        continue 'model;
+                    }
+                    bound_backend = current;
+                    next_identity = Instant::now() + POLL;
                 }
                 if Instant::now() >= next_demand {
                     queue.poll_requests()?;

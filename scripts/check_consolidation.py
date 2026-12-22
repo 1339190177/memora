@@ -22,8 +22,10 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/props":
+            return self.reply(dict(model_alias="fixture", build_info="fixture", total_slots=1))
         assert self.path == "/v1/models"
-        self.reply(dict(data=[dict(id="fixture")]))
+        self.reply(dict(data=[dict(id="fixture", owned_by="llamacpp")]))
 
     def do_POST(self):
         self.server.requests += 1

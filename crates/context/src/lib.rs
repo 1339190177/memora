@@ -317,16 +317,32 @@ impl Scoring {
             };
             if lab && (offline || !state.scores.is_empty()) {
                 let mut active = HashMap::new();
-                let mut stmt=engine.db.prepare(&format!("{SCOPED} SELECT s.id FROM scoped s JOIN embedding e ON e.memory_id=s.id WHERE s.status='active' AND e.model=?3"))?;
-                state.active_offline = false;
-                for id in stmt.query_map(
-                    rusqlite::params![engine.project, now, embedding::MODEL],
-                    |r| r.get::<_, i64>(0),
-                )? {
-                    let id = id?;
-                    state.active_offline = offline;
-                    if let Some(&s) = state.scores.get(&id) {
-                        active.insert(id, s);
+                match embedding::current_backend(engine.db) {
+                    Ok(backend) => {
+                        let mut stmt=engine.db.prepare(&format!("{SCOPED} SELECT s.id FROM scoped s JOIN embedding e ON e.memory_id=s.id WHERE s.status='active' AND e.model=?3 AND e.backend=?4"))?;
+                        state.active_offline = false;
+                        for id in stmt.query_map(
+                            rusqlite::params![engine.project, now, embedding::MODEL, backend],
+                            |r| r.get::<_, i64>(0),
+                        )? {
+                            let id = id?;
+                            state.active_offline = offline;
+                            if let Some(&s) = state.scores.get(&id) {
+                                active.insert(id, s);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        // Keep existing rows visible, including ONNX-only memories,
+                        // and report the embedding service as offline.
+                        let mut stmt=engine.db.prepare(&format!("{SCOPED} SELECT s.id FROM scoped s JOIN embedding e ON e.memory_id=s.id WHERE s.status='active' AND e.model=?3"))?;
+                        for id in stmt.query_map(
+                            rusqlite::params![engine.project, now, embedding::MODEL],
+                            |r| r.get::<_, i64>(0),
+                        )? {
+                            active.insert(id?, 0.);
+                        }
+                        state.active_offline = true;
                     }
                 }
                 state.active = Some(active);

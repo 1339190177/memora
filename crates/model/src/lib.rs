@@ -1,6 +1,7 @@
 //! Local llama-server client foundation. Domain crates depend on these traits,
 //! normalized embeddings and loopback settings, not on `ureq`. HTTP stays inside this crate.
 
+mod backend;
 mod chat;
 mod client;
 mod defaults;
@@ -9,6 +10,10 @@ mod rerank;
 mod settings;
 mod unit;
 
+pub use backend::{
+    BackendIdentity, EmbeddingSpace, LEGACY_LLAMA_BACKEND, ONNX_BACKEND, UNVERIFIED_LLAMA_BACKEND,
+    identify_backend, resolve_embedding_space, same_backend,
+};
 pub use chat::{Chat, ChatMessage, LlamaChat, catalog};
 pub use client::{Client, client, client_with_timeout};
 pub use defaults::{

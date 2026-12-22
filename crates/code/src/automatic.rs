@@ -2,6 +2,7 @@
 //! workers. Bulk work is recoverable from empty vector slots. Search requests
 //! are durable flags on exact, project-owned body bindings.
 mod cache;
+pub use cache::{embedding_namespace, llama_namespace};
 mod graph;
 mod pagerank;
 

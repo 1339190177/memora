@@ -66,6 +66,11 @@ async function check() {
   let offerEmbeddings = false;
   let embedded = false;
   const catalog = http.createServer((req, res) => {
+    if (req.url === '/props') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ model_alias: embeddingModel, build_info: 'fixture', total_slots: 1 }));
+      return;
+    }
     if (req.url === '/v1/embeddings') {
       assert.equal(req.headers.authorization, undefined);
       embedded = true;
@@ -101,7 +106,7 @@ async function check() {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     const data = req.headers.authorization === 'Bearer fixture-only'
       ? [{ id: 'other' }, { id: 'fixture' }] : [];
-    if (offerEmbeddings) data.push({ id: embeddingModel });
+    if (offerEmbeddings) data.push({ id: embeddingModel, owned_by: 'llamacpp' });
     res.end(JSON.stringify({ data }));
   });
   catalog.listen(0, '127.0.0.1');
