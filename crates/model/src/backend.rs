@@ -98,6 +98,7 @@ struct Props {
     #[serde(default)]
     build_info: String,
     #[serde(default)]
+    #[allow(dead_code)]
     total_slots: Option<u64>,
 }
 
@@ -165,10 +166,10 @@ fn inspect(client: &Client, port: u16) -> Result<Probe> {
         .iter()
         .map(|model| model.id.to_ascii_lowercase())
         .collect::<Vec<_>>();
-    let llama = props.as_ref().is_some_and(looks_like_llama_props)
-        || owned
-            .iter()
-            .any(|owner| owner.contains("llamacpp") || owner.contains("llama.cpp"));
+    let llama = owned
+        .iter()
+        .any(|owner| owner.contains("llamacpp") || owner.contains("llama.cpp"))
+        || props.as_ref().is_some_and(looks_like_llama_props);
     // Explicit llama.cpp markers win over path/alias/id substrings such as
     // `/models/onnx-comparison/model.gguf`. owned_by containing onnx still counts.
     let onnx = owned.iter().any(|owner| owner.contains("onnx"))
@@ -204,10 +205,11 @@ fn inspect(client: &Client, port: u16) -> Result<Probe> {
 }
 
 fn looks_like_llama_props(props: &Props) -> bool {
-    !props.model_path.is_empty()
-        || !props.build_info.is_empty()
-        || props.total_slots.is_some()
-        || !props.model_alias.is_empty()
+    // llama-server reports the loaded GGUF path. Alias, slot count, and build
+    // info alone are not enough: an ONNX server can copy those fields.
+    let build = props.build_info.to_ascii_lowercase();
+    props.model_path.to_ascii_lowercase().ends_with(".gguf")
+        || (build.starts_with('b') && build.chars().nth(1).is_some_and(|c| c.is_ascii_digit()))
 }
 
 fn unknown_token(catalog: &CatalogBody, props: Option<&Props>) -> String {
@@ -234,8 +236,25 @@ fn unverified_weights(token: &str) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
+type WeightStamp = (PathBuf, u64, std::time::SystemTime);
+
 fn fingerprint_weights(path: &str) -> Option<[u8; 32]> {
     let parts = gguf_parts(Path::new(path))?;
+    let stamps = parts
+        .iter()
+        .map(|part| {
+            let meta = part.metadata().ok()?;
+            Some((part.clone(), meta.len(), meta.modified().ok()?))
+        })
+        .collect::<Option<Vec<WeightStamp>>>()?;
+    static CACHE: std::sync::Mutex<Option<(Vec<WeightStamp>, [u8; 32])>> =
+        std::sync::Mutex::new(None);
+    if let Ok(guard) = CACHE.lock()
+        && let Some((cached, digest)) = guard.as_ref()
+        && cached == &stamps
+    {
+        return Some(*digest);
+    }
     let mut hash = blake3::Hasher::new();
     for part in &parts {
         if parts.len() > 1 {
@@ -253,7 +272,11 @@ fn fingerprint_weights(path: &str) -> Option<[u8; 32]> {
             hash.update(&buf[..n]);
         }
     }
-    Some(*hash.finalize().as_bytes())
+    let digest = *hash.finalize().as_bytes();
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((stamps, digest));
+    }
+    Some(digest)
 }
 
 fn gguf_parts(first: &Path) -> Option<Vec<PathBuf>> {

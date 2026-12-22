@@ -438,7 +438,9 @@ fn bind_current_space(
 ) -> Result<(usize, String)> {
     if let Some(weights) = managed_weights {
         let hits = index.bind_worktree(tree, &weights, check)?;
-        return Ok((hits, memora_model::LEGACY_LLAMA_BACKEND.into()));
+        let identity = space_identity(Some(weights), port)
+            .ok_or_else(|| anyhow::anyhow!("managed embedding identity unavailable"))?;
+        return Ok((hits, identity));
     }
     let space = memora_model::resolve_embedding_space(&memora_model::client(2), port)?;
     let hits = index.bind_worktree_backend(
@@ -448,16 +450,36 @@ fn bind_current_space(
         space.legacy_llama,
         check,
     )?;
-    Ok((hits, space.backend.kind().to_owned()))
+    Ok((
+        hits,
+        format!(
+            "{}:{}:{}",
+            space.namespace_backend(),
+            hex_digest(&space.weights),
+            space.legacy_llama
+        ),
+    ))
 }
 
-fn bound_backend_token(managed: bool, port: u16) -> Option<String> {
-    if managed {
-        return Some(memora_model::LEGACY_LLAMA_BACKEND.into());
+fn space_identity(managed_weights: Option<[u8; 32]>, port: u16) -> Option<String> {
+    if let Some(weights) = managed_weights {
+        return Some(format!(
+            "{}:{}:true",
+            memora_model::LEGACY_LLAMA_BACKEND,
+            hex_digest(&weights)
+        ));
     }
-    memora_model::identify_backend(&memora_model::client(2), port)
-        .ok()
-        .map(|identity| identity.kind().to_owned())
+    let space = memora_model::resolve_embedding_space(&memora_model::client(2), port).ok()?;
+    Some(format!(
+        "{}:{}:{}",
+        space.namespace_backend(),
+        hex_digest(&space.weights),
+        space.legacy_llama
+    ))
+}
+
+fn hex_digest(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn watch(
@@ -669,7 +691,7 @@ fn watch(
                     if bound_backend.is_none() {
                         continue 'model;
                     }
-                    let current = bound_backend_token(managed_weights.is_some(), current_port);
+                    let current = space_identity(managed_weights, current_port);
                     if current != bound_backend {
                         continue 'model;
                     }

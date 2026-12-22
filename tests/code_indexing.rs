@@ -611,7 +611,17 @@ fn only_successful_hybrid_hits_enqueue_the_first_eight_passages() -> Result<()> 
     let index = engine.code_index();
     let tree = TrackedTree::read(center.project())?;
     index.refresh()?;
-    index.bind_worktree(&tree, &[3; 32], || Ok(()))?;
+    let (probe, probe_server) = serve_once(1)?;
+    let space = memora::model::resolve_embedding_space(&memora::model::client(2), probe)?;
+    let _ = memora::embedding::encode(&memora::embedding::client(3), probe, &["probe"]);
+    probe_server.join().unwrap()?;
+    index.bind_worktree_backend(
+        &tree,
+        &space.weights,
+        space.namespace_backend(),
+        space.legacy_llama,
+        || Ok(()),
+    )?;
     let mut bulk = index.automatic_queue(&[], &[])?;
     while let Some(batch) = bulk.take(false, 32, 3000)? {
         let vectors = encode(&batch.texts())?;

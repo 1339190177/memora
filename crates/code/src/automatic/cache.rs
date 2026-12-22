@@ -230,9 +230,34 @@ impl CodeIndex<'_> {
             return Ok(true);
         }
         let stored = self.stored_backend()?;
+        let stored_namespace = self.namespace()?;
+        let repository: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT repository FROM code_scope WHERE project=?",
+                [self.project],
+                |r| r.get(0),
+            )
+            .optional()?;
         let port = embedding::Settings::read(self.db)?.embedding;
-        match embedding::identify_backend(&embedding::client(2), port) {
-            Ok(live) => Ok(embedding::same_backend(&stored, live.kind())),
+        match embedding::resolve_embedding_space(&embedding::client(2), port) {
+            Ok(space) => {
+                if !embedding::same_backend(&stored, space.backend.kind()) {
+                    return Ok(false);
+                }
+                let Some(repository) =
+                    repository.and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+                else {
+                    return Ok(true);
+                };
+                let live = embedding_namespace(
+                    &repository,
+                    &space.weights,
+                    space.namespace_backend(),
+                    space.legacy_llama,
+                );
+                Ok(stored_namespace == Some(live))
+            }
             Err(_) if self.encoder.is_some() => Ok(true),
             Err(error) => Err(error),
         }

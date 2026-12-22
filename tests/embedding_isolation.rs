@@ -331,6 +331,77 @@ fn memory_embeddings_do_not_cross_backends_and_switch_back_reuses_rows() -> Resu
 }
 
 #[test]
+fn external_llama_weight_change_rebinds_before_dense_search() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("a.rs"), "fn first() {}\n")?;
+    git(&root, &["add", "a.rs"]);
+    let first = root.join("first.gguf");
+    let second = root.join("second.gguf");
+    fs::write(&first, b"weights-a")?;
+    fs::write(&second, b"weights-b")?;
+    let path = std::sync::Arc::new(std::sync::Mutex::new(first.clone()));
+    let reported = path.clone();
+    let port = serve(move |request, body| match request {
+        "/v1/models" => (
+            200,
+            r#"{"data":[{"id":"Qwen3-Embedding-0.6B-Q8_0","owned_by":"llamacpp"}]}"#.into(),
+        ),
+        "/props" => (
+            200,
+            serde_json::json!({
+                "model_path": reported.lock().unwrap().to_string_lossy(),
+                "model_alias": "Qwen3-Embedding-0.6B-Q8_0",
+                "build_info": "b1",
+                "total_slots": 1
+            })
+            .to_string(),
+        ),
+        "/v1/embeddings" => embedding_response(body, 1.0),
+        _ => (404, "{}".into()),
+    });
+    let db = root.join("index.sqlite");
+    let center = Center::open(&db, &root)?;
+    let engine = center.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    let tree = TrackedTree::read(center.project())?;
+    let space = model::resolve_embedding_space(&model::client(2), port)?;
+    index.bind_worktree_backend(
+        &tree,
+        &space.weights,
+        space.namespace_backend(),
+        space.legacy_llama,
+        || Ok(()),
+    )?;
+    let before = namespace(center.connection(), center.project())?;
+    fill(&center, 1.)?;
+    let settings = model::Settings {
+        embedding: port,
+        ..model::Settings::default()
+    };
+    settings.save(center.connection())?;
+    assert!(index.search("first value", 1, true, &[])?.semantic);
+    *path.lock().unwrap() = second;
+    let skipped = index.search("first value", 1, true, &[])?;
+    assert!(!skipped.semantic);
+    let space = model::resolve_embedding_space(&model::client(2), port)?;
+    index.bind_worktree_backend(
+        &tree,
+        &space.weights,
+        space.namespace_backend(),
+        space.legacy_llama,
+        || Ok(()),
+    )?;
+    let after = namespace(center.connection(), center.project())?;
+    assert_ne!(before, after);
+    fill(&center, 1.)?;
+    assert!(index.search("first value", 1, true, &[])?.semantic);
+    Ok(())
+}
+
+#[test]
 fn memory_schema_migration_keeps_legacy_llama_rows() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("legacy.sqlite");

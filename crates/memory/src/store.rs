@@ -594,6 +594,11 @@ fn table_exists(db: &Connection, name: &str) -> Result<bool> {
         .exists([name])?)
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_EMBEDDING_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn migrate_embeddings(db: &Connection) -> Result<()> {
     if table_exists(db, "embedding")? && !memora_storage::column_exists(db, "embedding", "backend")?
     {
@@ -606,8 +611,14 @@ fn migrate_embeddings(db: &Connection) -> Result<()> {
                 digest TEXT NOT NULL, vector BLOB NOT NULL,
                 PRIMARY KEY(memory_id, backend));
              INSERT INTO embedding_new(memory_id,model,backend,digest,vector)
-             SELECT memory_id,model,'llama.cpp',digest,vector FROM embedding;
-             DROP TABLE embedding;
+             SELECT memory_id,model,'llama.cpp',digest,vector FROM embedding;",
+        )?;
+        #[cfg(test)]
+        if FAIL_EMBEDDING_COPY.with(std::cell::Cell::get) {
+            anyhow::bail!("injected embedding migration failure");
+        }
+        tx.execute_batch(
+            "DROP TABLE embedding;
              ALTER TABLE embedding_new RENAME TO embedding;",
         )?;
         tx.commit()?;
@@ -684,6 +695,46 @@ mod migrate_tests {
         let again = MemoryStore::database(&path)?;
         let count: i64 = again.query_row("SELECT count(*) FROM embedding", [], |r| r.get(0))?;
         assert_eq!(count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_embedding_rebuild_rolls_back_and_retries() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("legacy.sqlite");
+        let db = Connection::open(&path)?;
+        db.execute_batch(
+            "CREATE TABLE memory(
+                id INTEGER PRIMARY KEY, project TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                kind TEXT NOT NULL, content TEXT NOT NULL, topic TEXT, state TEXT NOT NULL DEFAULT 'pending',
+                observed_at INTEGER NOT NULL, valid_from INTEGER, valid_until INTEGER, replaces INTEGER,
+                UNIQUE(project,fingerprint));
+             CREATE TABLE embedding(
+                memory_id INTEGER PRIMARY KEY REFERENCES memory, model TEXT NOT NULL,
+                digest TEXT NOT NULL, vector BLOB NOT NULL);
+             INSERT INTO memory(id,project,fingerprint,kind,content,state,observed_at)
+             VALUES(1,'/tmp','fp','episodic','legacy','active',1);
+             INSERT INTO embedding VALUES(1,'Qwen3-Embedding-0.6B-Q8_0','digest',x'00');",
+        )?;
+        drop(db);
+        FAIL_EMBEDDING_COPY.with(|flag| flag.set(true));
+        assert!(MemoryStore::database(&path).is_err());
+        FAIL_EMBEDDING_COPY.with(|flag| flag.set(false));
+        let raw = Connection::open(&path)?;
+        assert!(table_exists(&raw, "embedding")?);
+        assert!(!memora_storage::column_exists(
+            &raw,
+            "embedding",
+            "backend"
+        )?);
+        assert!(!table_exists(&raw, "embedding_new")?);
+        drop(raw);
+        let opened = MemoryStore::database(&path)?;
+        let backend: String =
+            opened.query_row("SELECT backend FROM embedding WHERE memory_id=1", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(backend, "llama.cpp");
         Ok(())
     }
 }
