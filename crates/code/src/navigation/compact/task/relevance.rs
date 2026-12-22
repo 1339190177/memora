@@ -1,0 +1,109 @@
+//! Source abstention for prose tasks. Only the unexpanded query can vote.
+//! An index with no usable scores cannot establish negative evidence.
+use super::*;
+
+pub(super) fn abstain(q: &str, result: &Results, allowed: &HashSet<String>) -> bool {
+    let Some(floor) = std::env::var("MEMORA_TASK_MIN_SIMILARITY")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|v| *v > 0. && *v <= 1.)
+    else {
+        return false;
+    };
+    below_floor(q, result, allowed, floor)
+}
+
+fn below_floor(q: &str, result: &Results, allowed: &HashSet<String>, floor: f32) -> bool {
+    if !result.full_semantic_weight
+        || result.offline
+        || !result.stale.is_empty()
+        || result.literal_only
+        || q.contains(['\n', '`'])
+        || q.split(|c: char| c.is_whitespace() || "'\"()[],，？?".contains(c))
+            .any(|p| allowed.contains(p))
+    {
+        return false;
+    }
+    if result
+        .hits
+        .iter()
+        .filter_map(|h| h.similarity)
+        .filter(|s| s.is_finite())
+        .max_by(f32::total_cmp)
+        .is_none_or(|peak| peak >= floor)
+    {
+        return false;
+    }
+    let tokens = crate::search::terms(q);
+    let terms = crate::search::query_terms(&tokens).collect::<HashSet<_>>();
+    if terms.len() < 3 || (!q.chars().any(crate::search::han) && !q.contains(char::is_whitespace)) {
+        return false;
+    }
+    let names = q
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .collect::<HashSet<_>>();
+    !result.hits.iter().any(|h| {
+        let name = h.location.name.rsplit("::").next().unwrap_or_default();
+        if names.contains(name)
+            && (name.contains('_') || name.chars().any(char::is_uppercase) || q.contains("::"))
+        {
+            return true;
+        }
+        let text = crate::search::terms(&format!("{} {}", h.location.name, h.snippet));
+        let words: HashSet<_> = text.split_whitespace().collect();
+        terms.intersection(&words).count() * 2 >= terms.len()
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weak_prose_needs_a_usable_score_and_no_direct_evidence() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        std::fs::write(
+            root.join("sample.py"),
+            "def scale_value(x):\n    return x * 2\n",
+        )?;
+        for args in [&["init", "-q"][..], &["add", "-f", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        index.refresh()?;
+        let mut result = index.search("scale_value", 8, false, &[])?;
+        let allowed = HashSet::from(["sample.py".to_owned()]);
+        let check = |q, r: &Results| below_floor(q, r, &allowed, 0.5);
+        let unrelated = "Where are discarded messages archived?";
+        result.hits[0].similarity = Some(0.3);
+        assert!(!check(unrelated, &result));
+        result.full_semantic_weight = true;
+        assert!(check(unrelated, &result));
+        assert!(check("过期消息归档到哪里？", &result));
+        for q in [
+            "inspect sample.py for old messages",
+            "what else uses scale_value here",
+            "scale value now",
+            "one",
+            "one_two_three",
+            "explain `other` here",
+        ] {
+            assert!(!check(q, &result), "{q}");
+        }
+        for score in [None, Some(f32::NAN), Some(0.5), Some(0.9)] {
+            result.hits[0].similarity = score;
+            assert!(!check(unrelated, &result));
+        }
+        result.hits[0].similarity = Some(0.3);
+        result.offline = true;
+        assert!(!check(unrelated, &result));
+        Ok(())
+    }
+}

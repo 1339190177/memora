@@ -1,7 +1,7 @@
 //! Evidence for a single task, under compact JSON byte and token limits.
 use crate::MemoraService;
-use anyhow::{Result, ensure};
-use memora_code::{Lineage, NavigationSession, TaskPlan, token_count};
+use anyhow::{Context, Result, ensure};
+use memora_code::{Compact, Lineage, NavigationSession, TaskPlan, token_count};
 use memora_context::{ContextRequest, retrieval::terms, session::SessionQuery};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -199,6 +199,17 @@ impl TaskContext {
             groups[i] = deferred;
         }
         let reserved = self.evidence.len();
+        let remaining = self.remaining()?.context("task context exceeds budget")?;
+        let tokens = self.limit_tokens.map(|_| remaining);
+        plan.prioritize_functions(self.limit_bytes - self.used_bytes, tokens, |block| {
+            let record = Self::source_records(block)
+                .next()
+                .context("empty definition")?;
+            // Include a separator. The final pass remeasures after merging
+            // neighbouring ranges and accounting for the envelope.
+            let wire = serde_json::to_string(&record)?;
+            Ok((wire.len() + 1, tokens.map_or(0, |_| token_count(&wire) + 1)))
+        })?;
         // A long first line can consume the entire budget. Skip only leading
         // lines that cannot fit individually, and issue exactly the measured slice.
         let mut start = 0;
@@ -260,6 +271,18 @@ impl TaskContext {
         Ok(selection)
     }
 
+    fn source_records(page: Compact) -> impl Iterator<Item = Value> {
+        page.entries.into_iter().flat_map(|file| {
+            let category = file.category();
+            file.ranges.into_iter().map(move |range| {
+                json!({
+                    "source": category, "path": file.path, "start": range.start,
+                    "end": range.end, "handle": range.handle, "excerpt": range.text
+                })
+            })
+        })
+    }
+
     fn try_source(
         &mut self,
         plan: &TaskPlan,
@@ -272,15 +295,8 @@ impl TaskContext {
         }
         self.evidence.truncate(reserved);
         self.omitted_lines = plan.lines() - selection.len();
-        for file in plan.page(selection)?.entries {
-            let category = file.category();
-            for range in file.ranges {
-                self.evidence.push(json!({
-                    "source": category, "path": file.path, "start": range.start,
-                    "end": range.end, "handle": range.handle, "excerpt": range.text
-                }));
-            }
-        }
+        self.evidence
+            .extend(Self::source_records(plan.page(selection)?));
         if self.intent == "what" {
             self.evidence.rotate_left(reserved);
         }

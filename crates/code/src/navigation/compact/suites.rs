@@ -42,7 +42,7 @@ fn end(lines: &[String], start: usize) -> Option<usize> {
 impl Plan {
     pub(super) fn focus_tests(&mut self, query: &str) {
         let first = self.items.len();
-        self.focus(query, false);
+        self.focus(query);
         let lower = query.to_ascii_lowercase();
         let mut numbers = lower
             .split(|c: char| !c.is_ascii_alphanumeric())

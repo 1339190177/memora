@@ -666,3 +666,51 @@ fn asserted_property_precedes_setup_and_allows_follow_up() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn task_charges_escaped_source_and_unicode_paths_with_both_limits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    git(path, &["init", "-q"]);
+    let name = format!("{}.py", "计算".repeat(16));
+    let source = (0..16)
+        .map(|i| {
+            format!("def encode_chunk_{i}(x):\n    s = '\\\\n' + str(x)\n    return s + '\"'\n\n")
+        })
+        .collect::<String>();
+    fs::write(path.join(&name), &source)?;
+    git(path, &["add", "."]);
+    let db = MemoraService::open(":memory:", path)?;
+    let mut nav = NavigationSession::default();
+    for (budget, cap) in [(1024, 4096), (8192, 512)] {
+        let pack = db.task_context_with_tokens(
+            TaskRequest {
+                query: "encode chunk",
+                intent: "what",
+                budget,
+                sessions: false,
+                semantic: false,
+                workspace: "default",
+            },
+            &mut nav,
+            50,
+            Some(cap),
+        )?;
+        let wire = serde_json::to_string(&pack)?;
+        assert_eq!(wire.len(), pack.used_bytes);
+        assert!(wire.len() <= budget && memora::code::token_count(&wire) <= cap);
+        assert!(!pack.evidence.is_empty() && pack.omitted_lines > 0);
+        for row in &pack.evidence {
+            assert_eq!(row["path"], name);
+            let read = nav.read(
+                &db.engine().code_index(),
+                row["handle"].as_str().unwrap(),
+                0,
+                8192,
+            )?;
+            assert_eq!(read.text, row["excerpt"]);
+            assert!(source.contains(&read.text));
+        }
+    }
+    Ok(())
+}

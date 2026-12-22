@@ -1,11 +1,11 @@
 """Freeze disjoint public-package probes before editing the planner. No model required."""
+import argparse
 import ast
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tarfile
 import zipfile
 
@@ -42,8 +42,14 @@ def functions(lang, lines):
                 yield match[1], i+1, lines.index("}", i+1)+1, doc, start+1, i
 
 
-def freeze(root, name):
-    digest, url = ARCHIVES[name]
+PROBES = {
+    "py.tar.gz": ("7153feccaea1ff2e1472f68d4b57fadb796a2ee49d29f638f1c9cd8fb5ebd916",
+                  "https://files.pythonhosted.org/packages/7a/fb/214de4d813f566849956915ff07ee60f2b86424f294525e60e01c460d4d2/boltons-24.0.0.tar.gz"),
+}
+
+
+def freeze(root, name, spec):
+    digest, url = spec
     archive = root / name
     if not archive.exists():
         subprocess.run(["curl", "-fsSL", url, "-o", archive], check=True)
@@ -90,5 +96,9 @@ def freeze(root, name):
 
 
 if __name__ == "__main__":
-    for archive in ARCHIVES:
-        freeze(Path(sys.argv[1]), archive)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--probes", action="store_true")
+    args = parser.parse_args()
+    for archive, spec in (PROBES if args.probes else ARCHIVES).items():
+        freeze(args.root, archive, spec)

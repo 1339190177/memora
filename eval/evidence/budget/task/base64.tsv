@@ -1,0 +1,11 @@
+id	kind	en	zh	refs
+1	X	How does Engine::encode size the string and call the padding helper?	Engine::encode 如何计算字符串大小并调用填充助手？	src/engine/mod.rs:120 src/engine/mod.rs:125 src/encode.rs:79
+2	X	How does display formatting stream chunks into the formatter?	显示格式化时如何把分块传给格式化器？	src/display.rs:36 src/chunked_encoder.rs:42 src/display.rs:51
+3	X	Trace internal_decode in the general purpose engine to the suffix decoder.	从通用引擎的 internal_decode 追踪到后缀解码器。	src/engine/general_purpose/mod.rs:177 src/engine/general_purpose/decode.rs:35 src/engine/general_purpose/decode.rs:112
+4	X	Where is a conservative output length estimated for incomplete groups of encoded bytes?	编码字节不足一组时在哪里保守估计输出长度？	src/engine/general_purpose/mod.rs:168 src/engine/general_purpose/decode.rs:15 src/engine/general_purpose/decode.rs:18
+5	N	Where is a failed upload resumed after a network disconnect?	网络断开后在哪里续传失败的上传任务？	""
+6	N	How does the built-in JPEG decoder resize the output image?	内置 JPEG 解码器如何调整输出图片尺寸？	""
+7	N	Show the code for invalidating the user profile cache.	找出使用户资料缓存失效的代码。	""
+8	N	Which text editor command switches the encoding of an open document?	文本编辑器的哪个命令切换已打开文档的编码？	""
+9	N	Where are printer jobs assigned to a device queue?	打印任务在哪里分配到设备队列？	""
+10	N	How does the web server negotiate content encoding with a browser?	网络服务器怎样与浏览器协商内容编码？	""

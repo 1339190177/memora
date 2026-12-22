@@ -129,6 +129,7 @@ pub(super) fn search(root: &Path, paths: &[String], task: &str, limit: usize) ->
         offline: false,
         stale: vec![],
         project: root.to_string_lossy().into_owned(),
+        full_semantic_weight: false,
         checked: Default::default(),
         scored_symbols: Vec::new(),
         ranked_symbols: Vec::new(),

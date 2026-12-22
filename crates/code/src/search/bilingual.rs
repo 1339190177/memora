@@ -51,22 +51,7 @@ impl CodeIndex<'_> {
     /// file verification pass, never the allowlist from the previous request.
     /// Use the same single-pass BM25 ranking as the original query.
     pub fn expand_bilingual(&self, first: Results, text: &str, limit: usize) -> Result<Results> {
-        self.expand_branch(first, text, limit, false, false)
-    }
-
-    pub(crate) fn expand_task(&self, first: Results, text: &str, limit: usize) -> Result<Results> {
-        let dense = first.semantic && !first.offline;
-        self.expand_branch(first, text, limit, true, dense)
-    }
-
-    /// Dictionary glosses never need a second model request.
-    pub(crate) fn expand_task_lexical(
-        &self,
-        first: Results,
-        text: &str,
-        limit: usize,
-    ) -> Result<Results> {
-        self.expand_branch(first, text, limit, true, false)
+        self.expand_branch(first, text, limit, false)
     }
 
     fn expand_branch(
@@ -75,7 +60,6 @@ impl CodeIndex<'_> {
         text: &str,
         limit: usize,
         task: bool,
-        dense: bool,
     ) -> Result<Results> {
         let text = text.trim();
         ensure!(
@@ -86,7 +70,7 @@ impl CodeIndex<'_> {
         let english = self.search_inner(
             text,
             limit.max(12),
-            dense,
+            false,
             &[],
             Some(&first),
             #[cfg(feature = "local-model")]
@@ -169,4 +153,119 @@ fn fuse(mut original: Results, translated: Results, limit: usize, task: bool) ->
     original.stale.sort();
     original.stale.dedup();
     original
+}
+
+impl CodeIndex<'_> {
+    /// Use the normal multilingual search first. A separate lexical branch
+    /// preserves mixed-language identifiers without embedding dictionary glosses.
+    pub fn search_bilingual(&self, q: &str, limit: usize, semantic: bool) -> Result<Results> {
+        self.evidence_search(q, limit, semantic)
+            .map(|(result, _)| result)
+    }
+
+    pub(crate) fn evidence_search(
+        &self,
+        q: &str,
+        limit: usize,
+        semantic: bool,
+    ) -> Result<(Results, String)> {
+        let q = q.trim();
+        let result = self.search(q, limit, semantic, &[])?;
+        self.expand_evidence(q, result, limit, semantic)
+    }
+
+    /// Task planning can reject the original hits before any lexical expansion.
+    pub(crate) fn expand_evidence(
+        &self,
+        q: &str,
+        mut result: Results,
+        limit: usize,
+        allow_rerank: bool,
+    ) -> Result<(Results, String)> {
+        #[cfg(not(feature = "local-model"))]
+        let _ = allow_rerank;
+        if result.literal_only || memora_storage::sensitive(q) {
+            return Ok((result, q.to_owned()));
+        }
+        let translation = crate::dictionary::translate(q, result.semantic && !result.offline);
+        if let Some(branch) = &translation.branch {
+            result = self.expand_branch(result, branch, limit, true)?;
+        }
+        #[cfg(feature = "local-model")]
+        if allow_rerank
+            && std::env::var("MEMORA_CODE_RERANK").as_deref() == Ok("1")
+            && let Ok(settings) = memora_model::Settings::read(self.db)
+        {
+            let model = memora_model::LlamaRerank::new(memora_model::client(5), settings.rerank);
+            rerank(q, &mut result.hits, &model);
+        }
+        Ok((result, translation.prompt(q)))
+    }
+}
+
+#[cfg(feature = "local-model")]
+fn rerank(q: &str, hits: &mut [Hit], model: &dyn memora_model::Rerank) {
+    let n = hits.len().min(8);
+    if n < 2 || q.len() > 1024 || hits[0].location.name == q || memora_storage::sensitive(q) {
+        return;
+    }
+    let docs = hits[..n]
+        .iter()
+        .map(|h| {
+            format!(
+                "{} {}\n{}",
+                h.location.path,
+                h.location.name,
+                h.snippet.chars().take(768).collect::<String>()
+            )
+        })
+        .collect::<Vec<_>>();
+    if docs.iter().any(|d| memora_storage::sensitive(d)) {
+        return;
+    }
+    let Ok(scores) = model.rerank(q, &docs) else {
+        return;
+    };
+    if scores.len() != n || scores.iter().any(|s| !s.is_finite()) {
+        return;
+    }
+    let mut order = (0..n).collect::<Vec<_>>();
+    order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+    let ranked = order
+        .into_iter()
+        .map(|i| hits[i].clone())
+        .collect::<Vec<_>>();
+    hits[..n].clone_from_slice(&ranked);
+}
+
+#[cfg(all(test, feature = "local-model"))]
+mod tests {
+    use super::super::literal::line_hit;
+    use super::*;
+
+    struct Fake(Vec<f32>);
+    impl memora_model::Rerank for Fake {
+        fn rerank(&self, _: &str, _: &[String]) -> Result<Vec<f32>> {
+            ensure!(!self.0.is_empty(), "offline");
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn reranking_is_stable_bounded_and_fails_closed_to_retrieval_order() {
+        let mut hits = (1..=9)
+            .map(|n| line_hit("lib.rs", "key", n, "text".into()))
+            .collect::<Vec<_>>();
+        for bad in [vec![], vec![0.], vec![f32::NAN; 8], vec![1.; 8]] {
+            rerank("which implementation", &mut hits, &Fake(bad));
+            assert_eq!(hits[0].location.start, 1);
+        }
+        rerank(
+            "which implementation",
+            &mut hits,
+            &Fake((1..=8).map(|i| i as f32).collect()),
+        );
+        assert_eq!(hits[0].location.start, 8);
+        assert_eq!(hits[8].location.start, 9);
+    }
 }

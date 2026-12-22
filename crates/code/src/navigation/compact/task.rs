@@ -51,6 +51,7 @@ pub struct TaskPlan {
     plan: Plan,
     order: Vec<(usize, usize)>,
     boundaries: Vec<usize>,
+    functions: Vec<definitions::Definition>,
     pub files: Vec<String>,
     pub source_first: bool,
     pub symbols: Vec<String>,
@@ -60,6 +61,9 @@ pub fn token_count(text: &str) -> usize {
     BPE.as_ref()
         .map_or(text.len(), |enc| enc.encode_ordinary(text).len())
 }
+
+mod definitions;
+mod relevance;
 
 impl TaskPlan {
     /// Body text in a detailed issue may include unrelated history, quoted
@@ -261,40 +265,23 @@ impl NavigationSession {
             "invalid or sensitive query"
         );
         index.evidence_pool = true;
-        // A detailed report already supplies identifiers and reproduction steps.
-        // Use the compact source ranking unchanged. Preserve task expansion
-        // for short questions, translated terms and history-directed lookups.
         let structural = std::env::var("MEMORA_EVIDENCE_STRUCTURAL").as_deref() == Ok("1")
             && !repair::requested(q);
-        let extra = if structural {
-            String::new()
-        } else {
-            rewrite::rewrite(q)
-        };
         let shared = repair::report(q)
             && history_path.is_none()
-            && (extra.is_empty() || !q.chars().any(crate::search::han))
+            && !q.chars().any(crate::search::han)
             && std::env::var("MEMORA_REPAIR_SLICES").as_deref() != Ok("0");
-        let mut expanded = if shared || extra.is_empty() || q.len() + 1 + extra.len() > 4096 {
-            q.to_owned()
-        } else {
-            format!("{q} {extra}")
-        };
+        let mut expanded = q.to_owned();
         let mut symbols = Vec::new();
+        let mut abstained = false;
         let result = if allowed.iter().any(|p| TrackedTree::supports(Path::new(p))) {
             let mut result = index.search(q, 32, semantic, &[])?;
-            if structural && !result.literal_only {
-                (result, expanded) = structural::expand(&index, result, q)?;
-            } else if expanded != q && !result.literal_only {
-                // Keep mixed-language API names, but do not spend the
-                // lexical term cap on untranslated Han bigrams a second time.
-                let english = expanded
-                    .split(|c: char| !c.is_ascii())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                result = index.expand_task(result, &english, 32)?;
+            if !structural && history_path.is_none() && relevance::abstain(q, &result, allowed) {
+                result.hits.clear();
+                abstained = true;
+            } else {
+                (result, expanded) =
+                    index.expand_evidence(q, result, 32, semantic && !structural)?;
             }
             result.prefer_source(q);
             for hit in result.hits.iter().take(12) {
@@ -332,7 +319,10 @@ impl NavigationSession {
             prompt.push_str(path);
         }
         let mut boundaries = vec![];
-        let order = if let Some(result) = result
+        let mut functions = Vec::new();
+        let order = if abstained {
+            Vec::new()
+        } else if let Some(result) = result
             .as_ref()
             .filter(|r| structural && !source_first && !r.literal_only)
         {
@@ -354,10 +344,7 @@ impl NavigationSession {
         } else {
             let seeds = plan.collect(&index, &prompt, q, allowed, result.as_ref(), true)?;
             if !source_first {
-                plan.focus(
-                    &prompt,
-                    intent::descriptive(q) && result.as_ref().is_some_and(|r| !r.literal_only),
-                );
+                plan.focus(&prompt);
                 if result.as_ref().is_some_and(|r| !r.literal_only) {
                     plan.routes(&index, allowed, &seeds, &expanded)?;
                 }
@@ -367,7 +354,10 @@ impl NavigationSession {
                 }
                 plan.blocks(&prompt);
             }
-            plan.order_blocks(&mut boundaries)
+            if let Some(r) = result.as_ref().filter(|r| !r.literal_only && !source_first) {
+                functions = definitions::ranked(&plan, r);
+            }
+            plan.order_blocks(&mut boundaries, functions.iter().map(|d| d.file))
         };
         let mut files = Vec::new();
         for &(i, _) in &order {
@@ -377,6 +367,7 @@ impl NavigationSession {
             }
         }
         Ok(TaskPlan {
+            functions,
             snapshot: None,
             source_first,
             plan,
@@ -421,6 +412,7 @@ mod tests {
             symbols: vec![],
             order: vec![(0, 1), (0, 4), (0, 2), (0, 3)],
             boundaries: vec![1, 2, 4],
+            functions: vec![],
         };
         let handle = task.page(0..1)?.entries[0].ranges[0].handle.clone();
         assert_eq!(task.pack_tail(0..1, 8, None)?, 0..1);

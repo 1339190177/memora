@@ -1380,7 +1380,7 @@ fn cli_maxscore_uses_current_shards_or_falls_back_on_a_plain_refresh() -> Result
 
 #[cfg(feature = "web")]
 #[test]
-fn task_rewrites_use_the_enabled_encoder_and_recover_offline() -> Result<()> {
+fn task_encodes_original_only_and_recovers_offline_with_dictionary() -> Result<()> {
     use memora::code::NavigationSession;
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
@@ -1411,12 +1411,20 @@ fn task_rewrites_use_the_enabled_encoder_and_recover_offline() -> Result<()> {
             None,
         )
     };
-    assert!(!lookup(false)?.files.is_empty());
+    assert!(
+        lookup(false)?
+            .symbols
+            .iter()
+            .any(|s| s.ends_with("evict_cache"))
+    );
     assert!(seen.lock().unwrap().is_empty());
     assert!(!lookup(true)?.files.is_empty());
     let queries = seen.lock().unwrap();
     assert!(queries.iter().any(|s| s.contains("缓存")), "{queries:?}");
-    assert!(queries.iter().any(|s| s.contains("evict")), "{queries:?}");
+    // Dictionary glosses use lexical recall. Only the original query should
+    // reach the multilingual encoder, even when the lexical branch succeeds.
+    assert_eq!(queries.len(), 1, "{queries:?}");
+    assert!(queries[0].ends_with("缓存如何淘汰"), "{queries:?}");
     let offline = engine
         .code_index()
         .with_query_encoder(&|_, _| anyhow::bail!("offline"));

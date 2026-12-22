@@ -27,6 +27,7 @@ pub use matrix::VectorCache;
 mod partial;
 #[cfg(feature = "partial-bench")]
 pub use partial::PartialBench;
+pub(crate) mod offline;
 mod recall;
 #[cfg(feature = "local-model")]
 mod refine;
@@ -113,6 +114,8 @@ pub struct Results {
     pub stale: Vec<String>,
     #[serde(skip)]
     project: String,
+    #[serde(skip)]
+    pub(super) full_semantic_weight: bool,
     #[serde(skip)]
     pub(super) checked: HashMap<String, Option<String>>,
     #[serde(skip)]
@@ -305,8 +308,8 @@ pub(crate) fn terms(s: &str) -> String {
     }
     out
 }
-pub(super) fn query(task: &str) -> String {
-    terms(task)
+pub(super) fn query_terms(normalized: &str) -> impl Iterator<Item = &str> {
+    normalized
         .split_whitespace()
         .filter(|t| {
             t.len() > 1
@@ -341,6 +344,10 @@ pub(super) fn query(task: &str) -> String {
                 )
         })
         .take(64)
+}
+
+pub(super) fn query(task: &str) -> String {
+    query_terms(&terms(task))
         .map(|s| format!("\"{s}\""))
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -362,6 +369,7 @@ struct Candidate {
     anchor: Option<f32>,
     via: Option<Expansion>,
     lexical: Option<usize>,
+    gloss: Option<usize>,
     passage: Option<usize>,
     fields: rerank::Fields,
     purpose: f32,
@@ -881,6 +889,9 @@ impl CodeIndex<'_> {
                 for (i, id) in self.definition_ids(lookup, &q)?.into_iter().enumerate() {
                     scores.entry(id).or_default().lexical = Some(i + 1);
                 }
+            }
+            if original.is_none() && offline::enabled() {
+                offline::recall(self.db, self.project, task, &mut scores)?;
             }
             timer.lap("search.definitions", scores.len());
             let precise = self.passages(task, &q, &mut scores)?;
@@ -1416,6 +1427,7 @@ impl CodeIndex<'_> {
             offline,
             stale,
             project: self.project.to_owned(),
+            full_semantic_weight: semantic && confidence >= 1.,
             checked: verified.checked,
             scored_symbols,
             ranked_symbols,

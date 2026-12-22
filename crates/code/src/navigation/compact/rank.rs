@@ -14,12 +14,32 @@ impl Role {
 
 impl Plan {
     pub(super) fn order(&self) -> Vec<(usize, usize)> {
-        self.rank(&mut Vec::new(), 3, 64)
+        self.rank(&mut Vec::new(), 3, 64, HashSet::new())
     }
 
-    pub(super) fn order_blocks(&self, boundaries: &mut Vec<usize>) -> Vec<(usize, usize)> {
+    pub(super) fn order_blocks(
+        &self,
+        boundaries: &mut Vec<usize>,
+        definitions: impl Iterator<Item = usize>,
+    ) -> Vec<(usize, usize)> {
+        // Preserve a share of the file slots for direct retrieval before
+        // statement expansion can exhaust the limit. Only consider files
+        // with a search offer. A verified file may have no emittable lines.
+        let mut anchors = HashSet::new();
+        for file in definitions {
+            if anchors.len() == self.limit / 2 {
+                break;
+            }
+            if self
+                .items
+                .iter()
+                .any(|e| e.file == file && e.origin == Origin::Search)
+            {
+                anchors.insert(file);
+            }
+        }
         // Adjacent lines share a single path, handle and JSON header.
-        self.rank(boundaries, 8, 132)
+        self.rank(boundaries, 8, 132, anchors)
     }
 
     fn rank(
@@ -27,9 +47,9 @@ impl Plan {
         boundaries: &mut Vec<usize>,
         max_gap: usize,
         gap_bytes: usize,
+        mut files: HashSet<usize>,
     ) -> Vec<(usize, usize)> {
         let mut order = vec![];
-        let mut files = HashSet::new();
         let mut symbols = HashSet::new();
         let mut roles = HashSet::new();
         let mut covered = HashSet::new();
@@ -132,5 +152,53 @@ impl Plan {
             });
         }
         order
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_retrieval_and_statement_files_within_one_limit() {
+        let plan = Plan {
+            project: ".".into(),
+            head: None,
+            id: String::new(),
+            files: (0..5)
+                .map(|i| File {
+                    path: format!("{i}.rs"),
+                    hash: String::new(),
+                    lines: vec!["work();".into()],
+                })
+                .collect(),
+            items: (0..4)
+                .map(|file| Evidence {
+                    file,
+                    start: 1,
+                    end: 1,
+                    symbol: format!("f{file}"),
+                    role: Role::Definition,
+                    origin: Origin::Search,
+                    confidence: 1.,
+                    score: 100. - 10. * file as f32,
+                    cost: 3,
+                })
+                .collect(),
+            limit: 2,
+            semantic: false,
+            offline: false,
+        };
+        // A path without evidence consumes no slot. The best statement
+        // remains first even if another file wins the function ranking.
+        let mut ends = vec![];
+        let order = plan.order_blocks(&mut ends, [4, 3, 3, 2].into_iter());
+        assert_eq!(order, [(0, 1), (3, 1)]);
+        assert_eq!(ends, [1, 2]);
+        assert_eq!(plan.order(), [(0, 1), (1, 1)]);
+        assert_eq!(
+            plan.order_blocks(&mut vec![], [0, 1].into_iter()),
+            plan.order()
+        );
     }
 }
