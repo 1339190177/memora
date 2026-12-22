@@ -1,5 +1,7 @@
 # Memora 与 Auggie Context Engine 对比方案
 
+[五轮评测交互回放](memora-lab.html)展示了题库如何从 60 道扩到 164 道。下载 HTML 后用浏览器离线打开，可按轮次、语言和预算核对每道题的首查证据。
+
 [预算感知源码和 Agent 复测](../eval/evidence/budget/README.md)对照主线 6ca8767 和真实 Auggie MCP。调优版在 Rust 题上 4K、8K 首查收齐 66/150、88/150，Auggie 为 65/150、96/150。附三组回归、消融、逐题数据与离线复核。
 
 [第二轮优化与新盲测](../eval/evidence/optimized/round2/README.md)在主线 `7c77816` 上复测。新题 4K 首查收齐 12/24，严格通过 12/24。跨文件仅通过 3/12，附逐题失分原因。
