@@ -49,6 +49,7 @@ fn insert<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, Option<V>>, key: K, v
 #[derive(Default)]
 struct Imports<'a> {
     bindings: HashMap<&'a str, Option<Binding>>,
+    rust_modules: HashMap<&'a str, Option<Binding>>,
     targets: HashMap<(usize, &'a str), Option<FileId>>,
     shell_sources: BTreeSet<FileId>,
 }
@@ -168,10 +169,17 @@ impl<'a> Index<'a> {
                         &item.local
                     };
                     if local != "*" {
-                        let slot = imports
-                            .bindings
-                            .entry(local)
-                            .or_insert_with(|| bound.clone());
+                        let slots = if crate::resolve::rust_module_slot(
+                            path,
+                            &item.module,
+                            &item.original,
+                            local,
+                        ) {
+                            &mut imports.rust_modules
+                        } else {
+                            &mut imports.bindings
+                        };
+                        let slot = slots.entry(local).or_insert_with(|| bound.clone());
                         if *slot != bound {
                             *slot = None;
                         }
@@ -370,7 +378,15 @@ impl<'a> Index<'a> {
             }
         }
         let local = if receiver.is_empty() { name } else { receiver };
-        if let Some(binding) = imports.get(local) {
+        let binding = if receiver.is_empty() {
+            imports.get(local)
+        } else {
+            self.imports[file]
+                .rust_modules
+                .get(local)
+                .or_else(|| imports.get(local))
+        };
+        if let Some(binding) = binding {
             let binding = binding.as_ref()?;
             let mut target_file = binding.file as usize;
             let mut original = binding.original.as_str();
