@@ -18,6 +18,7 @@ pub struct TaskPlan {
     plan: Plan,
     order: Vec<(usize, usize)>,
     boundaries: Vec<usize>,
+    functions: Vec<definitions::Definition>,
     pub files: Vec<String>,
     pub source_first: bool,
     pub symbols: Vec<String>,
@@ -27,6 +28,8 @@ pub fn token_count(text: &str) -> usize {
     BPE.as_ref()
         .map_or(text.len(), |enc| enc.encode_ordinary(text).len())
 }
+
+mod definitions;
 
 impl TaskPlan {
     /// Body text in a detailed issue may include unrelated history, quoted
@@ -316,7 +319,13 @@ impl NavigationSession {
                 files.push(path.clone());
             }
         }
+        let functions = result
+            .as_ref()
+            .filter(|r| !r.literal_only && !structural && !source_first)
+            .map(|r| definitions::ranked(&plan, r))
+            .unwrap_or_default();
         Ok(TaskPlan {
+            functions,
             snapshot: None,
             source_first,
             plan,
@@ -361,6 +370,7 @@ mod tests {
             symbols: vec![],
             order: vec![(0, 1), (0, 4), (0, 2), (0, 3)],
             boundaries: vec![1, 2, 4],
+            functions: vec![],
         };
         let handle = task.page(0..1)?.entries[0].ranges[0].handle.clone();
         assert_eq!(task.pack_tail(0..1, 8, None)?, 0..1);

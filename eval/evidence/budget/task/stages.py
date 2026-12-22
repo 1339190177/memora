@@ -16,7 +16,7 @@ TREES = {"py": "6420a51cbbf16c35196bb8c4570356dd450776be",
 def evaluate(args):
     env = dict(os.environ, MEMORA_CODE_DICTIONARY="1", MEMORA_EVIDENCE_STRUCTURAL="0",
                MEMORA_EVIDENCE_ROUTES="0", MEMORA_TASK_TRACE=str(int(args.trace)))
-    options = dict(semantic=args.semantic, variants=LIMITS, env=env, audit=True, trace=args.trace)
+    options = dict(semantic=args.semantic, variants=LIMITS, env=env, audit=True, trace=args.trace, wire=True)
     if args.match_auggie:
         if args.suite != "holdout":
             raise ValueError("matched budgets require the holdout suite")
@@ -33,7 +33,8 @@ def evaluate(args):
         return check.capture(project, binary, check.read(check.HERE / "tinydb.tsv"),
                              prefix="tiny", tree=TINY, **options)
     rows = []
-    for lang, tree in TREES.items():
+    trees = {"py": "4334df4ca538ecf491bfd65538d51bfa7bb6ca9e"} if args.suite == "probes" else TREES
+    for lang, tree in trees.items():
         questions, labels = [json.loads((project / f"{lang}.{suffix}").read_text())
                              for suffix in ("questions", "refs")]
         cases = [dict(id=str(i), kind=lang, en=q, refs=r)
@@ -48,7 +49,7 @@ def evaluate(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=["rust", "tiny", "holdout"])
+    parser.add_argument("suite", choices=["rust", "tiny", "holdout", "probes"])
     parser.add_argument("project", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)

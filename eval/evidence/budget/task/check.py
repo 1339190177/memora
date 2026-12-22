@@ -49,7 +49,7 @@ def measure(text, project, case, limit, tokenizer):
 
 def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
             variants=None, env=None, audit=False, trace=False, languages=("en", "zh"),
-            token_caps=None):
+            token_caps=None, wire=False):
     import tiktoken
 
     def git(*args):
@@ -110,6 +110,10 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
                         bits, tokens, size = measure(text, project, case, limit, tokenizer)
                         rows.append(dict(variant=variant, key=prefix + case["id"] + lang,
                                          kind=case["kind"], hits=bits, ms=ms, tokens=tokens, bytes=size))
+                        if wire:
+                            spans = [r for r in json.loads(text)["evidence"] if "path" in r]
+                            rows[-1].update(ranges=len(spans), paths=len({r["path"] for r in spans}),
+                                            source_lines=sum(r["end"] - r["start"] + 1 for r in spans))
                         if audit:
                             gold = {ref.rsplit(":", 1)[0] for ref in case["refs"].split()}
                             paths = [row["path"] for row in json.loads(text)["evidence"]
