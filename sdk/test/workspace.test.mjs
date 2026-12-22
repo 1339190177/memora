@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -309,4 +309,150 @@ test("authenticated PR sync reuses only unchanged pages and rejects denied handl
   assert.equal(hits.length, 1)
   allowed = false
   await assert.rejects(ctx.read(hits[0]), { code: "ACCESS_DENIED" })
+})
+
+function cache(t) {
+  const directory = mkdtempSync(join(tmpdir(), "memora-cache-"))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  return { directory, scope: "test-tenant" }
+}
+
+test("warmup shares one refresh, supports independent cancellation and preserves lazy search", async (t) => {
+  const { root } = fixture(t)
+  const ctx = await WorkspaceContext.open({ root })
+  t.after(() => ctx.close())
+  const initial = await ctx.status()
+  assert.equal(initial.ready, true)
+  assert.equal(initial.sources.local.search.state, "not_ready")
+  assert.equal(initial.sources.local.search.coverage, null)
+  assert.equal(initial.sources.local.search.queryEncoder, "disabled")
+  assert.equal(ctx.reader.prepare, undefined)
+  await assert.rejects(ctx.prepare({ until: "HYBRID_PARTIAL" }), { code: "INVALID_ARGUMENT" })
+  await assert.rejects(ctx.prepare({ signal: AbortSignal.abort() }), { name: "AbortError" })
+  const controller = new AbortController()
+  const aborted = ctx.prepare({ signal: controller.signal })
+  const a = ctx.prepare({ until: "LEXICAL_READY" })
+  const b = ctx.prepare()
+  controller.abort()
+  await assert.rejects(aborted, { name: "AbortError" })
+  const prepared = await a
+  assert.deepEqual(await b, prepared)
+  assert.equal(prepared.state, "ready")
+  assert.equal(prepared.lexical && prepared.graph, true)
+  assert.ok(prepared.coverage.parsed > 0)
+  assert.equal((await ctx.search(query)).hits[0].ref.recordId, "fee.ts")
+  const warm = (await ctx.reader.status()).sources.local.search
+  assert.equal(warm.coverage.parsed, 0)
+  assert.equal(warm.generation, prepared.generation)
+  await ctx.close()
+  await assert.rejects(ctx.prepare(), { code: "CLOSED" })
+  const lazy = await WorkspaceContext.open({ root })
+  t.after(() => lazy.close())
+  await lazy.search(query)
+  assert.ok((await lazy.status()).sources.local.search.coverage.parsed > 0)
+})
+
+test("persistent index rechecks visibility and dirty files, never restores handles", async (t) => {
+  const { root, git, write } = fixture(t)
+  const index = cache(t)
+  const open = async (options = { root, index }) => {
+    const ctx = await WorkspaceContext.open(options)
+    t.after(() => ctx.close())
+    return ctx
+  }
+  const ctx = await open()
+  const first = await ctx.prepare()
+  const item = (await ctx.search(query)).hits[0]
+  await assert.rejects(open(), { code: "INDEX_IN_USE" })
+  const other = await open({ root, index: { ...index, scope: "other" } })
+  assert.ok((await other.prepare()).coverage.parsed > 0)
+  const linked = join(index.directory, "linked")
+  git("worktree", "add", "-q", "--detach", linked)
+  const sibling = await open({ root: linked, index })
+  assert.ok((await sibling.prepare()).coverage.parsed > 0)
+  await ctx.close()
+  const next = await open()
+  assert.equal((await next.status()).sources.local.search.state, "not_ready")
+  await assert.rejects(next.read(item), { code: "HANDLE_EXPIRED" })
+  const restored = await next.prepare()
+  assert.equal(restored.generation, first.generation)
+  assert.equal(restored.coverage.parsed, 0)
+  assert.equal(restored.coverage.reused, first.coverage.files)
+  write("fee.ts", code.replace("17", "18"))
+  const changed = await next.prepare()
+  assert.notEqual(changed.generation, first.generation)
+  assert.equal(changed.coverage.parsed, 1)
+  await assert.rejects(
+    next.search({
+      query,
+      expectedVersion: { local: { generation: first.generation } },
+    }),
+    { code: "STALE_VERSION" },
+  )
+  const verified = await next.search({
+    query,
+    expectedVersion: { local: { generation: changed.generation } },
+  })
+  assert.equal(verified.snapshot.local.generation, changed.generation)
+  const updated = verified.hits[0]
+  assert.match((await next.read(updated)).text, /18/)
+  write(".gitignore", "fee.ts\n")
+  assert.equal((await next.prepare()).coverage.removed, 1)
+  assert.equal((await next.search(query)).hits.length, 0)
+  await assert.rejects(next.read(updated))
+  write(".gitignore", "")
+  assert.equal((await next.prepare()).coverage.updated, 1)
+  rmSync(join(root, "fee.ts"))
+  assert.equal((await next.prepare()).coverage.removed, 1)
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "delete")
+  const stale = (await next.status()).sources.local.search
+  assert.equal(stale.state, "stale")
+  assert.equal(stale.reason, "head_changed")
+  assert.equal((await next.prepare()).state, "ready")
+})
+
+test("empty Git tree is ready and the last cancelled waiter can retry", async (t) => {
+  const { root, git } = fixture(t)
+  git("rm", "-q", "fee.ts", "private.ts")
+  const ctx = await WorkspaceContext.open({ root })
+  t.after(() => ctx.close())
+  const controller = new AbortController()
+  const pending = ctx.prepare({ signal: controller.signal })
+  controller.abort()
+  await assert.rejects(pending, { name: "AbortError" })
+  const result = await ctx.prepare()
+  assert.equal(result.state, "ready")
+  assert.equal(result.coverage.files, 0)
+  assert.equal(result.reason, null)
+  assert.deepEqual((await ctx.search(query)).hits, [])
+})
+
+test("refresh errors cannot publish empty coverage or replace a verified generation", async (t) => {
+  const { root, write, git } = fixture(t)
+  const ctx = await WorkspaceContext.open({ root })
+  t.after(() => ctx.close())
+  const ready = await ctx.prepare()
+  // Git HEAD remains readable, but enumerating tracked files must fail.
+  write(".git/index", "invalid index")
+  await assert.rejects(ctx.prepare())
+  const failed = (await ctx.status()).sources.local.search
+  assert.equal(failed.state, "stale")
+  assert.equal(failed.reason, "refresh_failed")
+  assert.equal(failed.refreshing, false)
+  assert.equal(failed.generation, ready.generation)
+  assert.deepEqual(failed.coverage, ready.coverage)
+  await assert.rejects(ctx.search(query))
+  rmSync(join(root, ".git/index"))
+  git("read-tree", "HEAD")
+  assert.equal((await ctx.prepare()).state, "ready")
+})
+
+test("cache cannot be created inside the source tree", async (t) => {
+  const { root } = fixture(t)
+  const directory = join(root, "cache")
+  await assert.rejects(
+    WorkspaceContext.open({ root, index: { directory } }),
+    /outside the worktree/,
+  )
+  assert.equal(existsSync(directory), false)
 })

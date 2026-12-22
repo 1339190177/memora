@@ -172,6 +172,7 @@ impl Studio {
                 }
                 let delay = match state["phase"].as_str() {
                     Some("inactive" | "unavailable") => return,
+                    _ if state["background"] == true => 1000,
                     Some("scanning" | "preparing" | "loading_model") => 400,
                     Some("embedding") => 1000,
                     _ => 3000,

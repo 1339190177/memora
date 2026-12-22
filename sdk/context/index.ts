@@ -1,4 +1,5 @@
 import { SourceState } from "./sources.js"
+import { resolve } from "node:path"
 import { realpath } from "node:fs/promises"
 import { ContextError, Engine, type LocalResult } from "./native.js"
 import {
@@ -32,7 +33,33 @@ export type {
 
 
 type SearchQuery = Query & { limit?: number }
+export interface LocalSearchStatus {
+  state: "not_ready" | "ready" | "stale"
+  refreshing: boolean
+  generation: string | null
+  lexical: boolean
+  graph: boolean
+  queryEncoder: "disabled"
+  pendingBodies: 0
+  scanned: number
+  total: number
+  reason: "head_changed" | "refresh_failed" | "cancelled" | null
+  coverage: {
+    files: number
+    skipped: number
+    parsed: number
+    updated: number
+    reused: number
+    removed: number
+  } | null
+}
+interface Preparation {
+  controller: AbortController
+  work: Promise<LocalSearchStatus>
+  waiters: number
+}
 export interface WorkspaceOptions {
+  index?: { directory: string; scope?: string }
   root: string
   repositories?: Record<string, string>
   cacheDir?: string
@@ -46,6 +73,11 @@ export interface ReadRequest {
 }
 export type ContextReader = Pick<WorkspaceContext, "search" | "assemble" | "status" | "read">
 type Saved = Pick<Candidate, "locator"> & { alias: string; ref: Evidence["ref"] }
+type EngineStatus = {
+  head: string | null
+  search: LocalSearchStatus
+  protocol?: number
+}
 
 function fail(message: string): never {
   throw new ContextError("INVALID_ARGUMENT", message)
@@ -71,13 +103,28 @@ export class WorkspaceContext {
   readonly #sources = new Map<string, SourceState>()
   readonly #repos = new Map<string, { engine: Engine; sourceId: string }>()
   readonly #handles = new Map<string, Saved>()
+  readonly #localId: string
   #closed = false
+  #preparing?: Preparation
   #queue: Promise<unknown> = Promise.resolve()
   readonly reader: ContextReader
 
-  private constructor(root: string) {
-    this.#engine = new Engine(root)
-    this.#repos.set("local", { engine: this.#engine, sourceId: "worktree:" + digest(root) })
+  private constructor(root: string, index?: WorkspaceOptions["index"]) {
+    this.#localId = "worktree:" + digest(root)
+    if (
+      index && (typeof index.directory !== "string" || !index.directory.trim() ||
+        (index.scope !== undefined && (typeof index.scope !== "string" || !index.scope.trim())))
+    ) {
+      fail("Invalid index directory or scope")
+    }
+    this.#engine = new Engine(
+      root,
+      index && {
+        directory: resolve(index.directory),
+        scope: digest(index.scope ?? "local"),
+      },
+    )
+    this.#repos.set("local", { engine: this.#engine, sourceId: this.#localId })
     this.reader = Object.freeze({
       search: this.search.bind(this),
       assemble: this.assemble.bind(this),
@@ -87,11 +134,18 @@ export class WorkspaceContext {
   }
 
   static async open(
-    { root, repositories = {}, cacheDir, sources = {}, signal = AbortSignal.timeout(120000) }: WorkspaceOptions,
+    {
+      root,
+      index,
+      repositories = {},
+      cacheDir,
+      sources = {},
+      signal = AbortSignal.timeout(120000),
+    }: WorkspaceOptions,
   ) {
     signal.throwIfAborted()
     const path = await realpath(root)
-    const ctx = new WorkspaceContext(path)
+    const ctx = new WorkspaceContext(path, index)
     try {
       function validate(alias: string) {
         if (!/^[a-zA-Z][\w-]{0,63}$/.test(alias) || alias in Object.prototype ||
@@ -126,6 +180,17 @@ export class WorkspaceContext {
 
   #names() {
     return [...this.#repos.keys(), ...this.#sources.keys()]
+  }
+
+  async #engineStatus(engine: Engine) {
+    const status = await engine.request<EngineStatus>("status")
+    if (status.protocol !== 1) {
+      throw new ContextError(
+        "ENGINE_VERSION",
+        "The SDK and native Memora package must match version. This SDK requires protocol 1 with id-correlated responses.",
+      )
+    }
+    return status
   }
 
   async #access(state: SourceState, signal: AbortSignal, refresh = false) {
@@ -176,7 +241,7 @@ export class WorkspaceContext {
     for (const name of new Set(selected)) {
       const repo = this.#repos.get(name)
       if (repo) {
-        const { head } = await repo.engine.request<{ head: string | null }>("status")
+        const { head } = await this.#engineStatus(repo.engine)
         snapshot[name] = { sourceId: repo.sourceId, head }
       } else {
         const state = this.#sources.get(name)
@@ -188,8 +253,52 @@ export class WorkspaceContext {
     return snapshot
   }
 
-  status() {
-    return this.#serial(async () => ({ snapshot: await this.#snapshot(this.#names()), ready: true }))
+  async status() {
+    this.#active()
+    const local = await this.#engineStatus(this.#engine)
+    const snapshot: Snapshot = {
+      local: { sourceId: this.#localId, head: local.head },
+      ...await this.#snapshot([...this.#repos.keys()].filter((name) => name !== "local")),
+      ...await this.#snapshot([...this.#sources.keys()]),
+    }
+    return { snapshot, ready: true, sources: { local: { search: local.search } } }
+  }
+
+  // The host owns warmup. Dropping one caller must not cancel another caller's work.
+  async prepare(
+    { until = "LEXICAL_READY", signal }: { until?: "LEXICAL_READY"; signal?: AbortSignal } = {},
+  ): Promise<LocalSearchStatus> {
+    this.#active()
+    if (until !== "LEXICAL_READY") fail("Unsupported search capability")
+    signal?.throwIfAborted()
+    if (!this.#preparing) {
+      const controller = new AbortController()
+      const work = this.#engine.request<LocalSearchStatus>("prepare", {}, controller.signal)
+      this.#preparing = {
+        controller,
+        waiters: 0,
+        work: work.finally(() => {
+          if (this.#preparing?.controller === controller) this.#preparing = undefined
+        }),
+      }
+    }
+    const group = this.#preparing
+    group.waiters++
+    let cancel: (() => void) | undefined
+    try {
+      if (!signal) return await group.work
+      return await new Promise<LocalSearchStatus>((resolve, reject) => {
+        cancel = () => reject(signal.reason)
+        signal.addEventListener("abort", cancel, { once: true })
+        group.work.then(resolve, reject)
+      })
+    } finally {
+      if (cancel) signal?.removeEventListener("abort", cancel)
+      if (--group.waiters === 0 && group === this.#preparing) {
+        this.#preparing = undefined
+        group.controller.abort()
+      }
+    }
   }
 
   // Keep handle issuance and final budget selection ordered across async clients.
@@ -207,7 +316,7 @@ export class WorkspaceContext {
       const version = snapshot[name]
       if (
         this.#repos.has(name)
-          ? !("head" in expected && version.head === expected.head)
+          ? ("head" in expected ? version.head !== expected.head : !("generation" in expected))
           : !("generation" in expected && version.generation === expected.generation)
       ) {
         throw new ContextError("STALE_VERSION", "Version mismatch: " + name, name)
@@ -238,15 +347,21 @@ export class WorkspaceContext {
       const text = [query.query, ...query.symbols ?? [], ...query.files ?? []].join(" ")
       const result = await repo.engine.request<LocalResult>("query", { query: text, additions })
       if (result.head !== snapshot[alias].head) {
-        throw new ContextError("STALE_VERSION", "HEAD changed")
+        throw new ContextError("STALE_VERSION", "HEAD changed", alias)
       }
+      // Compare the actual verified inputs, including same-HEAD working-tree edits.
+      const expected = query.expectedVersion?.[alias]
+      if (expected && "generation" in expected && expected.generation !== result.generation) {
+        throw new ContextError("STALE_VERSION", "Index generation changed", alias)
+      }
+      snapshot[alias].generation = result.generation
       limited ||= result.limited || scoped.length > additions.length
       pool.push(...local(alias, repo.sourceId, result, keys, new Set(query.files ?? [])))
     }
     if (this.#repos.size > 1) {
       for (const [alias, repo] of this.#repos) {
         if (!snapshot[alias]) continue
-        const { head } = await repo.engine.request<{ head: string | null }>("status")
+        const { head } = await this.#engineStatus(repo.engine)
         if (head !== snapshot[alias].head) throw new ContextError("STALE_VERSION", "HEAD changed", alias)
       }
     }
@@ -333,6 +448,7 @@ export class WorkspaceContext {
 
   async close() {
     this.#closed = true
+    this.#preparing?.controller.abort()
     await this.#queue
     this.#handles.clear()
     this.#sources.clear()

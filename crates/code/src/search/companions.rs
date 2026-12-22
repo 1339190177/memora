@@ -31,9 +31,10 @@ impl CodeIndex<'_> {
         hits: &mut Vec<Hit>,
         verified: &mut Verified,
         limit: usize,
+        protected: &[Location],
     ) -> Result<()> {
         let testing = Intent::detect(task) == Intent::Tests;
-        if hits.len() == limit && replaceable(hits, testing).is_none() {
+        if hits.len() == limit && replaceable(hits, testing, protected).is_none() {
             return Ok(());
         }
         let defaults = task.contains("默认") || task.to_ascii_lowercase().contains("default");
@@ -186,7 +187,7 @@ impl CodeIndex<'_> {
         }
         for addition in additions {
             if hits.len() == limit {
-                let Some(i) = replaceable(hits, testing) else {
+                let Some(i) = replaceable(hits, testing, protected) else {
                     break;
                 };
                 hits.remove(i);
@@ -199,12 +200,17 @@ impl CodeIndex<'_> {
 
 // A function in the same file can be the very implementation the task asks
 // for. Prefer displacing fields and unrelated tests, never explicit matches.
-fn replaceable(hits: &[Hit], testing: bool) -> Option<usize> {
+fn replaceable(hits: &[Hit], testing: bool, protected: &[Location]) -> Option<usize> {
     hits.iter()
         .enumerate()
         .skip(4)
         .filter(|(i, h)| {
             (*i > 4 || matches!(h.location.kind.as_str(), "field" | "constant"))
+                && !protected.iter().any(|p| {
+                    p.start == h.location.start
+                        && p.path == h.location.path
+                        && p.name == h.location.name
+                })
                 && h.identifier.is_none()
                 && h.expanded_from.is_none()
                 && (h.location.kind == "type" || h.imported_from.is_none())
@@ -276,7 +282,7 @@ mod tests {
         let follow = |paths: &[&str]| -> Result<Vec<Hit>> {
             let mut hits = vec![hit.clone()];
             let mut check = Verified::new(paths.iter().map(|s| s.to_string()).collect());
-            index.companions("where is the buffer used", &mut hits, &mut check, 8)?;
+            index.companions("where is the buffer used", &mut hits, &mut check, 8, &[])?;
             Ok(hits)
         };
         let visible = ["reader.py", "test_reader.py", "other.py"];
@@ -296,10 +302,14 @@ mod tests {
         page[5].location.kind = "constant".into();
         page[6].location.path = "test_reader.py".into();
         page[7].location.kind = "field".into();
-        assert_eq!(replaceable(&page, true), Some(7));
+        assert_eq!(replaceable(&page, true, &[]), Some(7));
+        assert_eq!(
+            replaceable(&page, true, std::slice::from_ref(&page[7].location)),
+            None
+        );
         page[7].identifier = Some("exact".into());
-        assert_eq!(replaceable(&page, true), None);
-        assert_eq!(replaceable(&page, false), Some(6));
+        assert_eq!(replaceable(&page, true, &[]), None);
+        assert_eq!(replaceable(&page, false, &[]), Some(6));
         Ok(())
     }
 

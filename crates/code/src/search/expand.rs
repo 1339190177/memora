@@ -282,7 +282,13 @@ impl CodeIndex<'_> {
             .map(|(&id, c)| (c.score, id))
             .collect::<Vec<_>>();
         seeds.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        const SEEDS: usize = 24;
+        let seed_limit = 24;
+        #[cfg(feature = "partial-bench")]
+        let seed_limit = if self.partial.wide_graph {
+            4 * seed_limit
+        } else {
+            seed_limit
+        };
         // Batched metadata and visibility checks only. Apply the original
         // ordered expansion one seed at a time, refilling skipped slots.
         let mut stmt = self.db.prepare_cached(
@@ -291,7 +297,7 @@ impl CodeIndex<'_> {
              FROM json_each(?1) j LEFT JOIN code_symbol s ON s.id=j.value
              LEFT JOIN code_file f ON f.id=s.file AND f.project=?2 ORDER BY j.key")?;
         let mut count = 0;
-        for group in seeds.chunks(SEEDS) {
+        for group in seeds.chunks(seed_limit) {
             let ids = group.iter().map(|(_, id)| *id).collect::<Vec<_>>();
             let metadata = stmt
                 .query_map(params![serde_json::to_string(&ids)?, self.project], |r| {
@@ -376,7 +382,7 @@ impl CodeIndex<'_> {
                 }
                 previews.insert(id, preview);
                 count += 1;
-                if count == SEEDS {
+                if count == seed_limit {
                     return Ok(());
                 }
             }

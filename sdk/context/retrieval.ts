@@ -47,6 +47,7 @@ export interface Evidence {
 }
 
 export interface Query {
+  expectedVersion?: Record<string, { head: string | null } | { generation: string }>
   query: string
   sources?: string[]
   kinds?: string[]
@@ -56,7 +57,6 @@ export interface Query {
 
 export interface TaskQuery extends Query {
   intent?: "what" | "why" | "should" | "auto"
-  expectedVersion?: Record<string, { head: string | null } | { generation: string }>
   budgetBytes?: number
   budgetTokens?: number
 }

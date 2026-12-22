@@ -198,7 +198,8 @@ async function watchCode(activate = false) {
     if (s.phase === 'inactive' || s.phase === 'unavailable') return;
     if (s.phase === 'loading_model' || s.phase === 'preparing') delay = 400;
     const scanning = s.phase === 'scanning';
-    bar.hidden = !scanning && s.phase !== 'embedding';
+    const tail = s.background === true;
+    bar.hidden = !scanning && s.phase !== 'embedding' && !tail;
     if (!bar.hidden) {
       delay = scanning ? 400 : 1000;
       bar.max = scanning ? s.total || 1 : s.symbols + s.modules;

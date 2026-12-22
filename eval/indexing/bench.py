@@ -125,6 +125,17 @@ def search(base, lexical):
         raise RuntimeError("Unexpected AppChatScope search result")
 
 
+def index_complete(state):
+    # Progressive workbenches can serve searches while the tail is still
+    # running. Historical binaries only reported phase and queue priority.
+    return (
+        state["phase"] == "ready"
+        and not state.get("background")
+        and not state.get("priority")
+        and state.get("readiness", "summary_index_complete") == "summary_index_complete"
+    )
+
+
 def measure(base, start, status, cold):
     previous, first, queried, log = None, True, False, 0
     samples, last_sample = [], 0
@@ -132,7 +143,7 @@ def measure(base, start, status, cold):
         state = status()
         phase, priority = state["phase"], state["priority"]
         now = elapsed(start)
-        if phase in ("unavailable", "failed", "retry") or now > 3600:
+        if phase in ("unavailable", "failed", "retry", "model_paused") or now > 3600:
             raise RuntimeError(state)
         done = state["chunk_vectors"] + state["module_vectors"]
         if now > 60 and not done:
@@ -161,7 +172,7 @@ def measure(base, start, status, cold):
             sample = device_utilization()
             if sample is not None:
                 samples.append(sample)
-        if phase == "ready":
+        if index_complete(state):
             event(
                 "ready",
                 run="cold" if cold else "warm",
@@ -224,7 +235,7 @@ def edits(root, db, status):
             now = elapsed(start)
             if state["phase"] == "scanning" and seen is None:
                 seen = now
-            if state["phase"] == "ready" and seen is not None:
+            if index_complete(state) and seen is not None:
                 break
             if now > 30:
                 raise RuntimeError(state)
