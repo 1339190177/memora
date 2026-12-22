@@ -55,6 +55,12 @@ fn memory_and_graph_share_activation_in_either_setup_order() -> Result<()> {
         assert!(reset.status.success(), "{reset:?}");
         let normal = fs::read_to_string(&guide)?;
         assert!(normal.contains(r#""enabled":["graph","memory"],"mode":"normal""#));
+        assert!(installed.contains("start with the Context Pack and follow with Graph"));
+        assert!(!normal.contains("start with"));
+        assert!(!normal.contains("Start with"));
+        assert!(!normal.contains("--budget"));
+        assert!(!normal.contains("--depth"));
+        assert!(normal.contains("memora context-pack") && normal.contains("memora code def"));
         assert_eq!(
             fs::read_to_string(root.join("AGENTS.md"))?
                 .matches(".memora/agent-guide.md](")

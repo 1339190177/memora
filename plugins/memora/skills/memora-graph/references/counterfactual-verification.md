@@ -8,13 +8,6 @@ Use this when someone asks what would break, which test catches it, or whether t
 2. Reconstruct one fixture from its entry point. Include defaults, implicit inputs added by wrappers, repeated operations and any state retained across calls. Follow the identity of the object being inspected. Keep rows, requests and invocations separate.
 3. Replay the same fixture with only the requested change. Find the earliest changed decision, then propagate its effect until it reaches the observation or is overwritten, normalized, ignored or bypassed. If different decisions converge on the same result, this assertion cannot distinguish them.
 
-For difficult cases keep a short working table. Show the decisive row when useful.
-
-| Fixture and observation line | Value before | Value after | First differing guard or reason they coincide |
-| --- | --- | --- | --- |
-| Example, a loader returns a cached object or a new equal object | equal content | equal content | A content comparison passes both ways |
-| Same fixture, factory calls after two loads | 1 | 2 | The extra call is observable only if counted |
-
 ## Match a concrete assertion
 
 Substitute the actual fixture inputs into both operands. Preserve the type, exact string or sequence, and the point in time at which each operand is evaluated. For parameterized tests, check each relevant row separately. A pattern used to select a case may look similar to the concrete value asserted.

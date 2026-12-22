@@ -36,6 +36,13 @@ class RoutingTests(unittest.TestCase):
             [LAUNCHER, "--install-rule"], cwd=self.repo, capture_output=True, check=False
         )
 
+    def test_install_only_resolves_paths_in_the_authored_rule(self):
+        self.install().check_returncode()
+        installed = self.rule.read_text()
+        for guide in re.findall(r"`(\.cursor/[^`]+\.md)`", installed):
+            installed = installed.replace(f"`{guide}`", Path(guide).name)
+        self.assertEqual(installed, (PLUGIN / "rules/repository-analysis.mdc").read_text())
+
     def test_opt_in_is_idempotent_and_preserves_edits(self):
         self.install().check_returncode()
         self.install().check_returncode()
