@@ -58,7 +58,39 @@ async function verified(pkg) {
   return true
 }
 
-if (publish && !process.env.NODE_AUTH_TOKEN) throw new Error("NPM_TOKEN is missing")
+// npm skips authentication for existing versions. Check every trust binding
+// even on a no-op rerun, discarding the short-lived grant without logging it.
+async function verifyTrust(name) {
+  const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL)
+  url.searchParams.set("audience", "npm:registry.npmjs.org")
+  const identity = await fetch(url, {
+    headers: { Authorization: "Bearer " + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
+    redirect: "error",
+    signal: AbortSignal.timeout(20000),
+  })
+  if (!identity.ok) throw new Error("GitHub OIDC status " + identity.status)
+  const { value } = await identity.json()
+  if (!value) throw new Error("Missing GitHub OIDC identity")
+  const path = "-/npm/v1/oidc/token/exchange/package/" + name.replace("/", "%2f")
+  const grant = await fetch(registry + path, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + value },
+    redirect: "error",
+    signal: AbortSignal.timeout(20000),
+  })
+  if (!grant.ok || !(await grant.json()).token) {
+    throw new Error("Check npm Trusted Publisher for " + name + " (HTTP " + grant.status + ")")
+  }
+  console.log("Trusted publisher verified", name)
+}
+
+if (publish) {
+  if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL || !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+    throw new Error("The release job needs GitHub Actions id-token: write")
+  }
+  for (const pkg of packages) await verifyTrust(pkg.name)
+}
+
 async function submit(pkg) {
   if (await verified(pkg)) {
     console.log("Already verified", pkg.name, version)
