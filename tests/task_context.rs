@@ -589,6 +589,30 @@ fn quota_boundary() {{
 }
 
 #[test]
+fn a_small_trial_cannot_veto_a_fitting_task() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    let db = MemoraService::open(":memory:", root.path())?;
+    let mut nav = NavigationSession::default();
+    let label = "w".repeat(1025);
+    let pack = db.task_context(
+        TaskRequest {
+            query: "retry_payment",
+            intent: "what",
+            budget: 2048,
+            sessions: false,
+            semantic: false,
+            workspace: &label,
+        },
+        &mut nav,
+        50,
+    )?;
+    assert!(pack.used_bytes <= 2048);
+    assert!(pack.evidence.iter().any(|r| r["path"] == "pay.rs"));
+    Ok(())
+}
+
+#[test]
 fn task_skips_oversize_line_and_preserves_the_selected_handle() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path();

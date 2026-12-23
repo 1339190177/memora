@@ -260,7 +260,11 @@ impl TaskContext {
                 omitted: self.omitted,
                 evidence: vec![],
             };
-            plan.trial_symbols(|p| small.pack_source(p, 0))?
+            if small.fits()? {
+                plan.trial_symbols(|p| small.pack_source(p, 0))?
+            } else {
+                vec![]
+            }
         } else {
             vec![]
         };

@@ -652,6 +652,8 @@ flag: bool = True"#,
     fn python_mapping_credentials_require_reference_values() {
         for src in [
             r#"cfg = {"password": "fixture_only"}"#,
+            r#"cfg = {"pass" "word": "fixture_only"}"#,
+            r#"connect(proxy_password=self.password, cfg={'remote_' 'api_' 'key': 'test'})"#,
             r#"connect(proxy_password=value, options={"password": "fixture_only"})"#,
             r#"cfg = {"options": [{'remote_API_KEY': f"{value}"}]}"#,
             r#"cfg = { 'password' : ("hidden",) }"#,

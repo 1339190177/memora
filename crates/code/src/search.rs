@@ -150,7 +150,7 @@ impl CodeIndex<'_> {
 /// Preserve identifier boundaries until tokenization, including inline
 /// code names, while omitting negated spans and Markdown examples.
 pub(crate) fn requested_terms(raw: &str) -> String {
-    let query = Query::parse(raw);
+    let query = Query::parse_with_identifiers(raw, true);
     let expanded = crate::dictionary::translate(&query.prose, false);
     terms(&expanded.prompt(&query.prose))
 }

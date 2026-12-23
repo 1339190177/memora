@@ -688,6 +688,7 @@ func (c *Cache) initialize(n int) { c.currentLimit = n }
         for text in [
             q,
             "update currentLimit capacity",
+            "update capacity `limit`",
             "update current limit capacity",
             "update `currentLimit` capacity",
         ] {
@@ -696,6 +697,8 @@ func (c *Cache) initialize(n int) { c.currentLimit = n }
             assert_eq!(run(&both, text)?, [(9, 11), (13, 13)], "{text}");
         }
         assert!(run(&both, "update capacity, not currentLimit")?.is_empty());
+        assert!(run(&both, "update capacity, not `limit`")?.is_empty());
+        assert!(run(&both, "update capacity\n\n```\nlimit\n```")?.is_empty());
         Ok(())
     }
 

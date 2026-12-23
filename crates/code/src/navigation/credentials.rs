@@ -68,14 +68,15 @@ fn quoted_key(rest: &str) -> bool {
 /// The source reader checks only dictionary entries. Other bindings
 /// remain subject to the stricter evidence admission policy below.
 pub(super) fn safe_mapping(src: &str) -> bool {
-    let lower = src.to_ascii_lowercase();
-    if !memora_storage::CREDENTIAL_KEYS.iter().any(|key| {
-        lower
-            .match_indices(key)
-            .any(|(i, _)| quoted_key(&lower[i + key.len()..]))
-    }) {
+    // Adjacent literals may form a key even when no fragment contains
+    // the whole marker. Use key syntax for the cheap prefilter.
+    if !src
+        .match_indices(':')
+        .any(|(i, _)| src[..i].trim_end().ends_with(['\'', '"']))
+    {
         return true;
     }
+    let lower = src.to_ascii_lowercase();
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&tree_sitter_python::LANGUAGE.into())
@@ -83,6 +84,32 @@ pub(super) fn safe_mapping(src: &str) -> bool {
         && parser.parse(src, None).is_some_and(|tree| {
             !tree.root_node().has_error() && safe_bindings(tree.root_node(), &lower, true)
         })
+}
+
+fn credential_target(node: Node<'_>, lower: &str) -> bool {
+    let marker = |text: &str| {
+        text.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| {
+                memora_storage::CREDENTIAL_KEYS
+                    .iter()
+                    .any(|k| word.ends_with(k))
+            })
+    };
+    if node.kind() != "concatenated_string" {
+        return marker(&lower[node.byte_range()]);
+    }
+    let mut joined = String::new();
+    for part in node
+        .named_children(&mut node.walk())
+        .filter(|p| p.kind() == "string")
+    {
+        for child in part.named_children(&mut part.walk()) {
+            if child.kind() == "string_content" {
+                joined.push_str(&lower[child.byte_range()]);
+            }
+        }
+    }
+    marker(&joined)
 }
 
 // A type annotation or destructuring can separate the target from '='.
@@ -107,11 +134,7 @@ fn safe_bindings(root: Node<'_>, lower: &str, mappings_only: bool) -> bool {
         if let Some((target, value)) = pair
             && let Some(lhs) = n.child_by_field_name(target)
             && let Some(rhs) = n.child_by_field_name(value)
-            && memora_storage::CREDENTIAL_KEYS.iter().any(|key| {
-                lower[lhs.byte_range()]
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .any(|word| word.ends_with(key))
-            })
+            && credential_target(lhs, lower)
             && !reference(rhs)
             && !forwarding(n, lhs.start_byte())
         {
@@ -126,6 +149,9 @@ fn safe_bindings(root: Node<'_>, lower: &str, mappings_only: bool) -> bool {
 }
 
 pub(super) fn safe_python(src: &str) -> bool {
+    if !safe_mapping(src) {
+        return false;
+    }
     let mut parser = tree_sitter::Parser::new();
     let mut tree = None;
     let lower = src.to_ascii_lowercase();

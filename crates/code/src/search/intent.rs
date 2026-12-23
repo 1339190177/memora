@@ -229,13 +229,24 @@ impl<'a> Query<'a> {
     }
 
     pub fn parse(raw: &'a str) -> Self {
+        Self::parse_with_identifiers(raw, false)
+    }
+
+    pub(super) fn parse_with_identifiers(raw: &'a str, include_simple: bool) -> Self {
         let mut names = Vec::new();
+        let mut inline = Vec::new();
         let Projection {
             text: mut prose,
             quoted_call,
             files,
             identifiers,
         } = project_with_names(raw, |i, name| {
+            if include_simple && raw[i..].starts_with('`') && super::literal::identifier(name) {
+                let start = i + raw[i..].len() - raw[i..].trim_start_matches('`').len();
+                if raw[start..].starts_with(name) {
+                    inline.push(start..start + name.len());
+                }
+            }
             if let Some(key) = super::qualified_method(name) {
                 names.push((i, key));
             }
@@ -288,7 +299,7 @@ impl<'a> Query<'a> {
         }
         // Preserve the spelling of standalone identifiers without
         // reintroducing link destinations, samples or excluded objects.
-        for span in identifiers {
+        for span in identifiers.into_iter().chain(inline) {
             prose.replace_range(span.clone(), &raw[span]);
         }
         let mut retrieval = std::borrow::Cow::Borrowed(raw);
