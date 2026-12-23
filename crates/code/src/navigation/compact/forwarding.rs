@@ -27,6 +27,19 @@ fn split(s: &str) -> (&str, &str) {
     s.rsplit_once("::").unwrap_or(("", s))
 }
 
+// A method writing a field incidentally (initialization, bulk update,
+// etc.) is not itself a property operation. Require the complete field
+// name as a distinct part of its name, in addition to the resolved edge.
+fn names_property(method: &str, field: &str) -> bool {
+    let m = crate::search::terms(method);
+    let f = crate::search::terms(field);
+    let words = m.split_whitespace().collect::<Vec<_>>();
+    let property = f.split_whitespace().collect::<Vec<_>>();
+    !property.is_empty()
+        && words.len() > property.len()
+        && words.windows(property.len()).any(|w| w == property)
+}
+
 struct Site {
     file: usize,
     line: usize,
@@ -362,6 +375,7 @@ impl Plan {
                 if role == Role::Write
                     && field_hit > 0.
                     && !evidence.contains_key(&id)
+                    && names_property(method, field)
                     && let Some(reader) = row
                         .get::<_, Option<i64>>(7)?
                         .and_then(|target| readers.get(&target))
@@ -613,10 +627,11 @@ type Other struct {
  limit int
 }
 func (c *Cache) capacity() int { return c.limit }
-func (c *Cache) resize(n int) {
+func (c *Cache) updateLimit(n int) {
  c.limit = n
 }
-func (o *Other) resize(n int) { o.limit = n }
+func (o *Other) updateLimit(n int) { o.limit = n }
+func (c *Cache) initialize(n int) { c.limit = n }
 ";
         std::fs::write(root.join(path), src)?;
         for args in [&["init", "-q"][..], &["add", "."]] {
