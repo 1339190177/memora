@@ -50,12 +50,18 @@ fn safe(value: &str) -> bool {
     !value.is_empty() && !memora_storage::sensitive(value)
 }
 
-pub(super) fn line_text(blob: &str, start: usize, end: usize) -> Option<String> {
-    let len = end.checked_sub(start)?.checked_add(1)?;
-    let skip = start.checked_sub(1)?;
-    if len > 192 {
+pub(super) fn discovery_text(blob: &str, start: usize, end: usize) -> Option<String> {
+    if end.checked_sub(start)? >= 192 {
         return None;
     }
+    line_text(blob, start, end)
+}
+
+// Packing can coalesce adjacent ranges beyond the discovery window.
+// Verify the exact inclusive span, including its last line.
+fn line_text(blob: &str, start: usize, end: usize) -> Option<String> {
+    let len = end.checked_sub(start)?.checked_add(1)?;
+    let skip = start.checked_sub(1)?;
     let lines = blob.lines().skip(skip).take(len).collect::<Vec<_>>();
     (lines.len() == len).then(|| lines.join("\n"))
 }
@@ -175,7 +181,7 @@ impl ReviewPlan {
                 continue;
             }
             let text = cached_blob(&mut blobs, repo, head, &symbol.path)?
-                .and_then(|blob| line_text(blob, symbol.start, symbol.end));
+                .and_then(|blob| discovery_text(blob, symbol.start, symbol.end));
             if let Some(text) = text.filter(|text| text.len() <= 4096 && safe(text)) {
                 code_items.push(Candidate {
                     reference: EvidenceRef {
@@ -455,4 +461,21 @@ pub(super) fn verify_excerpt(repo: &GitRepo, head: &str, candidate: &Candidate) 
     Ok(checked_blob(repo, head, &candidate.reference.record)?
         .and_then(|blob| line_text(&blob, start, end))
         .is_some_and(|text| Some(text.as_str()) == candidate.excerpt.as_str()))
+}
+
+#[test]
+fn packed_lines_can_exceed_the_symbol_discovery_window() {
+    let source = (0..200).map(|n| format!("行 {n}\r\n")).collect::<String>();
+    let excerpt = source
+        .lines()
+        .skip(2)
+        .take(193)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(discovery_text(&source, 3, 194).is_some());
+    assert!(discovery_text(&source, 3, 195).is_none());
+    assert_eq!(line_text(&source, 3, 195), Some(excerpt));
+    for (start, end) in [(0, 1), (4, 3), (3, 201), (1, usize::MAX)] {
+        assert!(line_text(&source, start, end).is_none());
+    }
 }

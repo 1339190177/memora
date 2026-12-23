@@ -87,7 +87,7 @@ pub(super) fn discover(
                 continue;
             };
             let text = review::checked_blob(repo, head, path)?
-                .and_then(|blob| review::line_text(&blob, symbol.start, symbol.end));
+                .and_then(|blob| review::discovery_text(&blob, symbol.start, symbol.end));
             let Some(text) = text.filter(|text| !text.is_empty() && text.len() <= 4096) else {
                 filtered.insert(target.id);
                 continue;
