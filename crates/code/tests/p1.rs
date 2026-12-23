@@ -122,11 +122,14 @@ fn bridge() -> Result<(tempfile::TempDir, Connection)> {
 fn awaited_requests_retain_the_resolved_wrapper_and_literal_operation() -> Result<()> {
     let (tmp, db) = project(&[
         ("bridge.js", BRIDGE),
-        ("view.js", r#"
+        (
+            "view.js",
+            r#"
 async function fetchNote(){ return await post('read_note'); }
 async function choose(op){ return await post(op); }
 async function unrelated(client){ return await client.post('read_note'); }
-"#),
+"#,
+        ),
         ("lib.rs", RUST),
     ])?;
     let root = tmp.path().canonicalize()?;

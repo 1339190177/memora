@@ -260,9 +260,88 @@ pub(super) fn prefer_function(
     }
 }
 
+// Pareto dominance on the verified shortlist. Keep the existing winner
+// unless one function beats it in both retrieval channels and uniquely
+// dominates all other such challengers. File and graph boosts are outside
+// these two orders and cannot be overruled here.
+pub(super) fn consensus(
+    ranked: &mut [(f32, i64)],
+    scores: &Scores,
+    functions: &std::collections::HashSet<i64>,
+) {
+    let Some(&(_, head)) = ranked.first() else {
+        return;
+    };
+    let top = &scores[&head];
+    if top.exact || top.named || top.boost > 0. || top.endpoint {
+        return;
+    }
+    let Some(sim) = top.similarity.filter(|v| v.is_finite()) else {
+        return;
+    };
+    let eligible = ranked[1..].iter().filter_map(|&(_, id)| {
+        let c = &scores[&id];
+        let rank = c.lexical?;
+        let value = c.similarity?;
+        (functions.contains(&id)
+            && c.test == top.test
+            && value.is_finite()
+            && value > sim.max(0.)
+            && rank < top.lexical.unwrap_or(usize::MAX))
+        .then_some((id, rank, value))
+    });
+    let Some(min_rank) = eligible.clone().map(|(_, r, _)| r).min() else {
+        return;
+    };
+    let max_sim = eligible.clone().map(|(_, _, v)| v).fold(0., f32::max);
+    let mut winners = eligible.filter(|&(_, r, v)| r == min_rank && v == max_sim);
+    if let Some((id, _, _)) = winners.next()
+        && winners.next().is_none()
+    {
+        promote(ranked, id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn consensus_requires_a_unique_verified_winner_in_both_orders() {
+        let winner = |mut head: Candidate, a, b, functions: &[i64]| {
+            head.lexical = Some(4);
+            head.similarity = Some(0.5);
+            let hit = |(lexical, similarity)| Candidate {
+                lexical: Some(lexical),
+                similarity: Some(similarity),
+                ..Default::default()
+            };
+            let scores = Scores::from([(1, head), (2, hit(a)), (3, hit(b))]);
+            let mut ranked = [(3., 1), (2., 2), (1., 3)];
+            consensus(&mut ranked, &scores, &functions.iter().copied().collect());
+            ranked[0].1
+        };
+        let top = || Candidate::default();
+        let strong = (1, 0.7);
+        let other = (2, 0.6);
+        assert_eq!(winner(top(), other, strong, &[2, 3]), 3);
+        assert_eq!(winner(top(), strong, strong, &[2, 3]), 1);
+        assert_eq!(winner(top(), (1, 0.6), (2, 0.7), &[2, 3]), 1);
+        assert_eq!(winner(top(), (3, 0.5), (4, 0.8), &[2, 3]), 1);
+        assert_eq!(winner(top(), (1, f32::NAN), other, &[2]), 1);
+        assert_eq!(
+            winner(
+                Candidate {
+                    exact: true,
+                    ..top()
+                },
+                strong,
+                other,
+                &[2, 3]
+            ),
+            1
+        );
+    }
+
     #[test]
     fn separate_observed_groups_without_an_absolute_cosine_threshold() {
         for scale in [1., 0.1] {
