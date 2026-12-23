@@ -733,3 +733,50 @@ fn named_rust_dependency_can_have_a_separate_impl() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn scope_choices_are_shared_by_search_and_navigation() -> Result<()> {
+    let tmp = repo(&[
+        (
+            "io.py",
+            "class Disk:\n    def drain(self):\n        return self.buffer\nclass Remote:\n    async def drain(self):\n        return await self.fetch()\n",
+        ),
+        (
+            "paths.rs",
+            "#[cfg(unix)]\npub fn clean_path() { native(); }\n#[cfg(not(unix))]\npub fn clean_path() { convert(); }\n",
+        ),
+    ])?;
+    let db = Connection::open_in_memory()?;
+    let path = tmp.path().canonicalize()?;
+    let index = || CodeIndex::new(&db, path.to_str().unwrap());
+    index().refresh()?;
+    for (q, name, start) in [
+        (
+            "Where does Remote.drain run? Exclude Disk.drain.",
+            "Remote::drain",
+            5,
+        ),
+        ("查找 Disk.drain，不要 Remote.drain。", "Disk::drain", 2),
+        ("async drain implementation", "Remote::drain", 5),
+        ("同步 drain 实现", "Disk::drain", 2),
+        ("non-Unix clean_path", "clean_path", 4),
+        ("非 Unix 平台 clean_path", "clean_path", 4),
+        ("Unix clean_path", "clean_path", 2),
+    ] {
+        let result = index().search(q, 8, false, &[])?;
+        let first = &result.hits[0].location;
+        assert_eq!((first.name.as_str(), first.start), (name, start), "{q}");
+        let other = if start == 2 {
+            "Remote::drain"
+        } else {
+            "Disk::drain"
+        };
+        if q.contains('.') {
+            assert!(!result.hits.iter().any(|h| h.location.name == other), "{q}");
+            let expanded = index().search_bilingual(q, 8, false)?;
+            assert_eq!(expanded.hits[0].location.name, name);
+            assert!(!expanded.hits.iter().any(|h| h.location.name == other));
+        }
+    }
+    Ok(())
+}

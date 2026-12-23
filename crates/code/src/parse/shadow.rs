@@ -1,6 +1,6 @@
 //! Syntactic bindings that can hide a file or import name. The shallow linker
 //! gives up for the enclosing definition when a binding could hide a target.
-use super::{Symbol, text};
+use super::{Family, Symbol, text};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -175,5 +175,115 @@ impl<'src> Bindings<'src> {
             }
             symbol.constructs.retain(|site| keep(site, true));
         }
+    }
+}
+
+/// Binding visibility for excerpt selection. The shallow linker deliberately
+/// remains more conservative and does not depend on use positions.
+#[derive(Default)]
+pub(crate) struct Scopes<'src> {
+    bindings: Bindings<'src>,
+    functions: Vec<usize>,
+    lexical: HashMap<(usize, &'src str), usize>,
+    directives: HashMap<(usize, &'src str), bool>,
+}
+
+impl<'src> Scopes<'src> {
+    pub(crate) fn enter(&mut self, parent: Option<usize>) -> usize {
+        let id = self.bindings.parents.len();
+        self.bindings.enter(parent);
+        self.functions.push(id);
+        id
+    }
+
+    pub(crate) fn block(&mut self, parent: Option<usize>) -> usize {
+        let id = self.enter(parent);
+        if let Some(parent) = parent {
+            self.functions[id] = self.functions[parent];
+        }
+        id
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        scope: usize,
+        node: Node,
+        src: &'src str,
+        family: Option<Family>,
+    ) {
+        if matches!(family, Some(Family::JavaScript | Family::TypeScript)) {
+            // Only var escapes a statement block. Assignment to an existing
+            // variable never declares a local, even inside a nested closure.
+            let (owner, field) = match node.kind() {
+                "variable_declarator"
+                    if node
+                        .parent()
+                        .is_some_and(|p| p.kind() == "variable_declaration") =>
+                {
+                    (self.functions[scope], "name")
+                }
+                "variable_declarator" | "class_declaration" => (scope, "name"),
+                "catch_clause" => (scope, "parameter"),
+                "assignment_expression" => return,
+                _ => return self.bindings.observe(Some(scope), node, src),
+            };
+            if let Some(name) = node.child_by_field_name(field) {
+                Bindings::collect(&mut self.bindings.names, Some(owner), name, src);
+            }
+            return;
+        }
+        if family == Some(Family::Python) {
+            if matches!(node.kind(), "global_statement" | "nonlocal_statement") {
+                for id in node
+                    .named_children(&mut node.walk())
+                    .filter(|c| c.kind() == "identifier")
+                {
+                    self.directives
+                        .insert((scope, text(id, src)), node.kind() == "global_statement");
+                }
+                return;
+            }
+            self.bindings.observe_python(Some(scope), node, src);
+        }
+        if family == Some(Family::Rust) {
+            match node.kind() {
+                "let_declaration" => {
+                    // The layout walk may visit siblings in reverse order.
+                    // Only the earliest binding in this block matters.
+                    let mut pattern = Bindings::default();
+                    pattern.observe(None, node, src);
+                    for name in pattern.names.into_values().flatten() {
+                        let start = self.lexical.entry((scope, name)).or_insert(node.end_byte());
+                        *start = (*start).min(node.end_byte());
+                    }
+                    return;
+                }
+                "assignment_expression" => return,
+                _ => {}
+            }
+        }
+        self.bindings.observe(Some(scope), node, src);
+    }
+
+    pub(crate) fn shadows(&self, scope: usize, name: &str, at: usize) -> bool {
+        let mut current = Some(scope);
+        while let Some(id) = current {
+            let key = (id, name);
+            match self.directives.get(&key) {
+                Some(true) => return false, // global
+                Some(false) => {}           // nonlocal: look in enclosing functions
+                None => {
+                    if self.lexical.get(&key).is_some_and(|&start| start <= at)
+                        || [&self.bindings.names, &self.bindings.python_names]
+                            .iter()
+                            .any(|map| map.get(&current).is_some_and(|names| names.contains(name)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            current = self.bindings.parents[id];
+        }
+        false
     }
 }

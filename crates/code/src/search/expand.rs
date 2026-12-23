@@ -77,6 +77,7 @@ impl CodeIndex<'_> {
             .filter(|query| !query.quoted_call)
             .map(|query| &query.source);
         let mut evidence = HashMap::<i64, first::FileEvidence>::new();
+        let mut functions = std::collections::HashSet::new();
         let mut stmt = self.db.prepare(
             "SELECT f.path,f.digest,s.name,s.kind='function' FROM code_symbol s JOIN code_file f ON f.id=s.file
              WHERE f.project=? AND s.id=?",
@@ -97,6 +98,9 @@ impl CodeIndex<'_> {
             if let (Some(source), Some(file)) = (&source, scores[id].file)
                 && source.preferred(&path, false)
             {
+                if function {
+                    functions.insert(*id);
+                }
                 evidence
                     .entry(file)
                     .or_default()
@@ -119,6 +123,9 @@ impl CodeIndex<'_> {
         ranked[..end].sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         if !evidence.is_empty() {
             first::prefer_function(&mut ranked[..end], scores, &evidence);
+            if task.is_some_and(|q| q.intent.implementation_only_or_general()) {
+                first::consensus(&mut ranked[..end], scores, &functions);
+            }
         }
         Ok(())
     }

@@ -19,7 +19,7 @@ mod heading;
 mod importers;
 mod intent;
 pub(crate) use first::upper_class;
-pub(crate) use intent::{affirmative_prose, history_keys, task_head};
+pub(crate) use intent::{affirmative_prose, compound_identifier, history_keys, task_head};
 mod language;
 mod literal;
 #[cfg(feature = "local-model")]
@@ -37,6 +37,7 @@ mod refine;
 mod related;
 mod rerank;
 mod routing;
+mod scope;
 mod source;
 mod substring;
 use super::{CodeIndex, digest, read, tree::visibility::Visibility};
@@ -1250,7 +1251,7 @@ impl CodeIndex<'_> {
             let mut rows = stmt.query(params![self.project, id])?;
             let Some(row) = rows.next()? else { continue };
             let location = location(row)?;
-            if !exact && query.excludes(&location.path) {
+            if query.excluded_name(&location.name) || (!exact && query.excludes(&location.path)) {
                 continue;
             }
             // An explicitly scoped lookup asks for the use in that file.
@@ -1470,6 +1471,7 @@ impl CodeIndex<'_> {
         if !exact && !query.excluded_languages.is_empty() {
             hits.retain(|hit| !query.excludes(&hit.location.path));
         }
+        query.resolve(&mut hits, root, &verified.checked)?;
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]
         if let Some(tx) = lexical_snapshot {

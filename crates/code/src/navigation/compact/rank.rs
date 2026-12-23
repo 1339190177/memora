@@ -77,19 +77,34 @@ impl Plan {
             return Vec::new();
         }
         let mut order = vec![];
-        let mut symbols = HashSet::new();
-        let mut roles = HashSet::new();
-        let mut covered = HashSet::new();
+        // Intern the static keys once. The greedy loop only needs bit
+        // tests for coverage and role affinity, not a hash per candidate.
+        let mut ids = HashMap::new();
+        let mut roles = 0u32;
+        let mut covered = self
+            .files
+            .iter()
+            .map(|f| vec![false; f.lines.len() + 2])
+            .collect::<Vec<_>>();
         let mut remaining = self
             .items
             .iter()
             .filter(|e| files.len() < self.limit || files.contains(&e.file))
-            .map(|e| (e, e.cost, 0f32))
+            .map(|e| {
+                let next = ids.len();
+                let id = *ids.entry(e.symbol.as_str()).or_insert(next);
+                (e, e.cost, 0f32, id)
+            })
             .collect::<Vec<_>>();
+        let mut symbols = vec![0u32; ids.len()];
         while !remaining.is_empty() && order.len() < 4096 {
-            let gain = |&(e, cost, overlap): &(&Evidence, usize, f32)| {
-                let paired = symbols.contains(&(e.symbol.as_str(), e.role.partner()));
-                let novelty = if roles.contains(&e.role) { 0. } else { 5. };
+            let gain = |&(e, cost, overlap, id): &(&Evidence, usize, f32, usize)| {
+                let paired = symbols[id] & (1 << e.role.partner() as u32) != 0;
+                let novelty = if roles & (1 << e.role as u32) != 0 {
+                    0.
+                } else {
+                    5.
+                };
                 let confidence = if e.origin == Origin::Graph {
                     (e.confidence - 1.) * 25. - 14.
                 } else {
@@ -97,15 +112,19 @@ impl Plan {
                 };
                 let affinity = if paired {
                     6.
-                } else if roles.contains(&e.role.partner()) {
+                } else if roles & (1 << e.role.partner() as u32) != 0 {
                     2.
                 } else {
                     0.
                 };
                 // A fresh range pays for a handle and coordinates. Adjacent
                 // blocks can share those fields with an existing selection.
-                let adjacent = covered.contains(&(e.file, e.start - 1))
-                    || covered.contains(&(e.file, e.end + 1));
+                let adjacent = covered.get(e.file).is_some_and(|rows| {
+                    rows.get(e.start.saturating_sub(1))
+                        .copied()
+                        .unwrap_or(false)
+                        || rows.get(e.end + 1).copied().unwrap_or(false)
+                });
                 let overhead = if adjacent || overlap > 0. { 0 } else { 40 };
                 e.score + affinity + novelty + confidence
                     - 9. * overlap
@@ -122,19 +141,21 @@ impl Plan {
             if value < 12. {
                 break;
             }
-            let (best, _, _) = remaining.swap_remove(i);
-            roles.insert(best.role);
-            symbols.insert((best.symbol.as_str(), best.role));
+            let (best, _, _, id) = remaining.swap_remove(i);
+            roles |= 1 << best.role as u32;
+            symbols[id] |= 1 << best.role as u32;
             files.insert(best.file);
             let mut new = vec![];
             // A few short intervening lines can cost less than a second
             // range header. Include them in the plan before measuring it.
-            let mut start = best.start;
-            let mut end = best.end;
             let lines = &self.files[best.file].lines;
+            // Evidence coordinates are digest-verified, but clamp anyway:
+            // a stale range must degrade, not panic the whole plan.
+            let mut start = best.start.clamp(1, lines.len().max(1));
+            let mut end = best.end.clamp(start, lines.len().max(start));
             for gap in 1..=max_gap {
                 if start > gap + 1
-                    && covered.contains(&(best.file, start - gap - 1))
+                    && covered[best.file][start - gap - 1]
                     && lines[start - gap - 2].len() <= 1024
                     && lines[start - gap - 1..start - 1]
                         .iter()
@@ -147,7 +168,8 @@ impl Plan {
                 }
             }
             for gap in 1..=max_gap {
-                if covered.contains(&(best.file, end + gap + 1))
+                if end + gap < lines.len()
+                    && covered[best.file][end + gap + 1]
                     && lines[end + gap].len() <= 1024
                     && lines[end..end + gap].iter().map(String::len).sum::<usize>() <= gap_bytes
                 {
@@ -155,8 +177,13 @@ impl Plan {
                     break;
                 }
             }
-            for n in start..=end {
-                if covered.insert((best.file, n)) {
+            for (n, used) in covered[best.file]
+                .iter_mut()
+                .enumerate()
+                .take(end + 1)
+                .skip(start)
+            {
+                if !std::mem::replace(used, true) {
                     order.push((best.file, n));
                     new.push((n, 1 + self.files[best.file].lines[n - 1].len() / 3));
                 }
@@ -164,7 +191,7 @@ impl Plan {
             if !new.is_empty() {
                 boundaries.push(order.len());
             }
-            remaining.retain_mut(|(e, cost, overlap)| {
+            remaining.retain_mut(|(e, cost, overlap, _)| {
                 if files.len() == self.limit && !files.contains(&e.file) {
                     return false;
                 }

@@ -1,6 +1,7 @@
 //! Opt-in, working-tree-only navigation. Keep source bytes out of the session.
 mod anchor;
 mod compact;
+mod credentials;
 pub use compact::{Budget, Compact, TaskPlan, fingerprint, token_count};
 mod supplement;
 use crate::{CodeIndex, Results, TrackedTree, digest, read, tree};
@@ -174,7 +175,11 @@ fn section(src: &str, start: usize, end: usize) -> String {
 
 pub(crate) fn admissible(path: &str, src: &str) -> bool {
     !memora_storage::sensitive(path)
-        && !memora_storage::sensitive(src)
+        && (if path.ends_with(".py") {
+            credentials::safe_python(src)
+        } else {
+            !memora_storage::sensitive(src)
+        })
         && (!supplement::text_path(Path::new(path)) || supplement::safe_text(src))
 }
 
@@ -613,5 +618,53 @@ impl CodeIndex<'_> {
             "ranked_out"
         };
         Ok(trace)
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::admissible;
+
+    #[test]
+    fn python_keyword_references_are_not_credentials() {
+        assert!(admissible(
+            "module.py",
+            "user, password = url.user, url.password\nconnect(password=password)"
+        ));
+        for expr in ["value", "None", "pair[1]", "self.config.key"] {
+            let src = format!(
+                "def build(value, pair):\n    return connect(password={expr}, api_key=None)"
+            );
+            assert!(admissible("settings.py", &src), "{expr}");
+            assert!(memora_storage::sensitive(&src));
+        }
+    }
+
+    #[test]
+    fn credential_literals_and_unverified_references_stay_private() {
+        for src in [
+            "user, password = pair.user, 'secret'",
+            "password=value",
+            "password: str = 'sample'\nconnect(password=password)",
+            "api_key: str = 'sample'\nconnect(api_key=api_key)",
+            "def send(password: str = 'sample'):\n    connect(password=password)",
+            "password, user = 'sample', name\nconnect(password=password)",
+            "config.password: str = 'sample'\nconnect(password=config.password)",
+            "if (api_key := 'sample'): connect(api_key=api_key)",
+            "connect(password='secret')",
+            "connect(api_key = 'secret')",
+            "connect(password='x' + suffix)",
+            "connect(password=data['secret'])",
+            "connect(password=key, api_key='secret')",
+            "connect(password=value) # password=s",
+            "connect(password=value)\nkey = 'ghp_fake'",
+            "connect(password=key",
+            "msg = 'connect(password=value)'",
+            "connect(password=42)",
+        ] {
+            assert!(!admissible("settings.py", src), "{src}");
+        }
+        assert!(!admissible("notes.md", "connect(password=value)"));
+        assert!(!admissible("password=value.py", "pass"));
     }
 }

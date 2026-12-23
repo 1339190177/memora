@@ -20,7 +20,11 @@ SELECT r.caller,e.wrapper,a.dispatcher,c.target,e.route,a.operation,
        r.line,a.branch,c.line,c.resolution,c.confidence,c.forwarded,c.declared
 FROM code_endpoint e
 JOIN code_symbol w ON w.id=e.wrapper JOIN code_file wf ON wf.id=w.file
-JOIN code_call j ON j.target=e.wrapper AND j.receiver=''
+JOIN (
+ SELECT caller,name,line,target FROM code_call WHERE receiver=''
+ UNION
+ SELECT src,name,line,target FROM code_rel WHERE kind='ASYNC_CALLS' AND receiver=''
+) j ON j.target=e.wrapper
 JOIN code_request r ON r.caller=j.caller AND r.name=j.name AND r.line=j.line
 JOIN code_arm a ON a.route=e.route AND a.tag=e.tag AND a.op_hash=r.op_hash
 JOIN code_symbol d ON d.id=a.dispatcher JOIN code_file df ON df.id=d.file

@@ -413,9 +413,14 @@ impl NavigationSession {
                     plan.statements(&self.layouts, &prompt);
                 }
                 plan.blocks(&prompt);
+                if result.as_ref().is_some_and(|r| !r.literal_only) {
+                    // Forwarding evidence is additive: a DB/schema error
+                    // there must not fail the whole task plan.
+                    let _ = plan.forwarding(&index, &seeds, q, &self.layouts);
+                }
             }
             if let Some(r) = result.as_ref().filter(|r| !r.literal_only && !source_first) {
-                functions = definitions::ranked(&plan, r);
+                functions = definitions::ranked(&mut plan, r, &self.layouts, &expanded);
             }
             plan.order_blocks(&mut boundaries, functions.iter().map(|d| d.file))
         };
@@ -597,4 +602,50 @@ mod tests {
         }
         Ok(())
     }
+}
+
+#[test]
+fn repeated_dead_assignments_do_not_expand_the_task_pool() -> Result<()> {
+    let mut initial = HashMap::new();
+    for count in [100, 900, 1800] {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let mut src = String::from(
+            "def calculate_cache_size(items):\n    return sum(map(len, items))\n\ndef unrelated():\n",
+        );
+        for i in 0..count {
+            src.push_str(&format!("    cache = {i}\n"));
+        }
+        std::fs::write(root.join("store.py"), src)?;
+        for args in [&["init", "-q"][..], &["add", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = || CodeIndex::new(&db, root.to_str().unwrap());
+        index().refresh()?;
+        let session = NavigationSession::default();
+        for q in [
+            "how does store calculate cache size",
+            "store 如何计算 cache 大小",
+        ] {
+            let p = session.task_plan(index(), q, false, None)?;
+            assert!(p.symbols.iter().any(|s| s == "calculate_cache_size"));
+            let pool = p.plan.items.len();
+            assert!(
+                pool <= *initial.entry(q).or_insert(pool),
+                "{q} {count} {pool}"
+            );
+            assert!(!p.plan.items.iter().any(|i| i.symbol == "cache"
+                && i.role == Role::Write
+                && i.start >= 5
+                && i.score >= 100.));
+        }
+    }
+    Ok(())
 }

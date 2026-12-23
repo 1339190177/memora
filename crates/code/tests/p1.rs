@@ -119,6 +119,37 @@ fn bridge() -> Result<(tempfile::TempDir, Connection)> {
 }
 
 #[test]
+fn awaited_requests_retain_the_resolved_wrapper_and_literal_operation() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("bridge.js", BRIDGE),
+        (
+            "view.js",
+            r#"
+async function fetchNote(){ return await post('read_note'); }
+async function choose(op){ return await post(op); }
+async function unrelated(client){ return await client.post('read_note'); }
+"#,
+        ),
+        ("lib.rs", RUST),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let lookup = |q| index.search(q, 8, false, &[]);
+    let hits = lookup("fetchNote")?;
+    assert_eq!(hits.dispatches.len(), 1);
+    let route = &hits.dispatches[0];
+    assert_eq!(route.entry.name, "fetchNote");
+    assert_eq!(route.wrapper.call_line, Some(2));
+    assert_eq!(route.implementation.name, "read");
+    assert_eq!(hits.hits[0].location.name, "fetchNote");
+    for query in ["choose", "unrelated"] {
+        assert!(lookup(query)?.dispatches.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn route_requires_matching_transport_tag_operation_and_branch() -> Result<()> {
     let (tmp, db) = bridge()?;
     let root = tmp.path().canonicalize()?;

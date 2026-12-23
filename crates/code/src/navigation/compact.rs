@@ -10,6 +10,7 @@ mod continuity;
 mod edit;
 mod flow;
 mod focus;
+mod forwarding;
 mod related;
 mod repair;
 mod routes;
@@ -155,10 +156,7 @@ impl Plan {
             return Ok(None);
         };
         let hash = digest(&src);
-        if expected.is_some_and(|h| h != hash)
-            || !admissible(path, &src)
-            || src.lines().any(memora_storage::sensitive)
-        {
+        if expected.is_some_and(|h| h != hash) || !admissible(path, &src) {
             return Ok(None);
         }
         let i = self.files.len();

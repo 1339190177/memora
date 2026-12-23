@@ -223,7 +223,7 @@ pub(super) fn prefer_function(
         return;
     };
     let winner = scores[&id].file.unwrap();
-    if files[0] == winner || sim <= 0. || scores[&ranked[0].1].exact {
+    if files[0] == winner || sim <= 0. || protected(&scores[&ranked[0].1]) {
         return;
     }
     // Measure separation on the already verified shortlist. With only two
@@ -248,7 +248,7 @@ pub(super) fn prefer_function(
         mean += delta / n;
         m2 += delta * (f64::from(score) - mean);
     }
-    if n < 2. || sim <= next {
+    if n < 2. || !separates(sim, next) {
         return;
     }
     let lexical = |f| evidence[&f].lexical.unwrap_or(usize::MAX);
@@ -260,9 +260,113 @@ pub(super) fn prefer_function(
     }
 }
 
+fn protected(c: &Candidate) -> bool {
+    c.exact || c.named || c.boost > 0. || c.endpoint || c.link_score > 0. || c.route_score > 0.
+}
+
+// Unit-vector similarities are bounded by one. Treat differences at
+// single-precision roundoff as ties, including around zero.
+fn separates(a: f32, b: f32) -> bool {
+    a.is_finite() && b.is_finite() && a - b > f32::EPSILON
+}
+
+// Pareto dominance on the verified shortlist. Keep the existing winner
+// unless one function beats it in both retrieval channels; among such
+// challengers the lexical order decides (see tests). File and graph
+// boosts are outside
+// these two orders and cannot be overruled here.
+pub(super) fn consensus(
+    ranked: &mut [(f32, i64)],
+    scores: &Scores,
+    functions: &std::collections::HashSet<i64>,
+) {
+    let Some(&(_, head)) = ranked.first() else {
+        return;
+    };
+    let top = &scores[&head];
+    if protected(top) {
+        return;
+    }
+    let Some(sim) = top.similarity.filter(|v| v.is_finite()) else {
+        return;
+    };
+    let eligible = ranked[1..].iter().filter_map(|&(_, id)| {
+        let c = &scores[&id];
+        let rank = c.lexical?;
+        let value = c.similarity?;
+        (functions.contains(&id)
+            && c.test == top.test
+            && separates(value, sim.max(0.))
+            && rank < top.lexical.unwrap_or(usize::MAX))
+        .then_some((id, rank, value))
+    });
+    let Some(min_rank) = eligible.clone().map(|(_, r, _)| r).min() else {
+        return;
+    };
+    let max_sim = eligible.clone().map(|(_, _, v)| v).fold(0., f32::max);
+    let mut winners = eligible.filter(|&(_, r, v)| r == min_rank && !separates(max_sim, v));
+    if let Some((id, _, _)) = winners.next()
+        && winners.next().is_none()
+    {
+        promote(ranked, id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn consensus_requires_a_unique_verified_winner_in_both_orders() {
+        let winner = |mut head: Candidate, a, b, functions: &[i64]| {
+            head.lexical = Some(4);
+            head.similarity = Some(0.5);
+            let hit = |(lexical, similarity)| Candidate {
+                lexical: Some(lexical),
+                similarity: Some(similarity),
+                ..Default::default()
+            };
+            let scores = Scores::from([(1, head), (2, hit(a)), (3, hit(b))]);
+            let mut ranked = [(3., 1), (2., 2), (1., 3)];
+            consensus(&mut ranked, &scores, &functions.iter().copied().collect());
+            ranked[0].1
+        };
+        let top = || Candidate::default();
+        let strong = (1, 0.7);
+        let other = (2, 0.6);
+        for head in [
+            Candidate {
+                link_score: 1.,
+                ..top()
+            },
+            Candidate {
+                route_score: 1.,
+                ..top()
+            },
+            Candidate { boost: 1., ..top() },
+        ] {
+            assert_eq!(winner(head, strong, other, &[2, 3]), 1);
+        }
+        assert_eq!(winner(top(), (2, 0.5 + f32::EPSILON), other, &[2]), 1);
+        assert_eq!(winner(top(), (1, 0.7 + f32::EPSILON), strong, &[2, 3]), 1);
+        assert_eq!(winner(top(), other, strong, &[2, 3]), 3);
+        assert_eq!(winner(top(), strong, strong, &[2, 3]), 1);
+        assert_eq!(winner(top(), (1, 0.6), (2, 0.7), &[2, 3]), 1);
+        assert_eq!(winner(top(), (3, 0.5), (4, 0.8), &[2, 3]), 1);
+        assert_eq!(winner(top(), (1, f32::NAN), other, &[2]), 1);
+        assert_eq!(
+            winner(
+                Candidate {
+                    exact: true,
+                    ..top()
+                },
+                strong,
+                other,
+                &[2, 3]
+            ),
+            1
+        );
+    }
+
     #[test]
     fn separate_observed_groups_without_an_absolute_cosine_threshold() {
         for scale in [1., 0.1] {

@@ -8,6 +8,88 @@ mod rank;
 mod statements;
 pub(in crate::navigation) use blocks::Layouts;
 
+/// Link only two resolved sites in the same caller with an observed
+/// local dependency. Calls sharing a line are ambiguous at line precision.
+pub(super) fn coupled(
+    cache: &Layouts,
+    file: &File,
+    sites: &HashMap<usize, Option<usize>>,
+    lead: usize,
+    peers: &mut BTreeSet<usize>,
+) {
+    if !sites.values().any(|s| *s == Some(lead)) {
+        return;
+    }
+    let layout = cache.get(file);
+    for (&from, source) in sites {
+        let Some(source) = source else { continue };
+        let start = layout.links.partition_point(|&(n, _)| n < from);
+        for &(_, to) in layout.links[start..]
+            .iter()
+            .take_while(|&&(n, _)| n == from)
+        {
+            if let Some(Some(dest)) = sites.get(&to) {
+                if *source == lead {
+                    peers.insert(*dest);
+                }
+                if *dest == lead {
+                    peers.insert(*source);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn initializers(cache: &Layouts, src: &File, owner: &str, field: &str) -> Vec<usize> {
+    cache
+        .get(src)
+        .initializers
+        .get(&(owner.into(), field.into()))
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub(super) fn tuple_receiver(
+    cache: &Layouts,
+    src: &File,
+    owner: &str,
+    site: (usize, usize),
+) -> Option<String> {
+    let l = cache.get(src);
+    l.tuples
+        .get(&(owner.into(), *l.projections.get(&site)?))
+        .filter(|ty| !ty.is_empty())
+        .cloned()
+}
+
+/// A passage boundary may bisect an explicitly requested branch. Cover
+/// its true arm, not the following alternatives or enclosing function.
+pub(super) fn branch(
+    cache: &Layouts,
+    file: &File,
+    owner: usize,
+    requested: &HashSet<&str>,
+) -> Option<(usize, usize)> {
+    let layout = cache.get(file);
+    let mut ranges = layout
+        .conditions
+        .iter()
+        .filter(|c| c.owner == owner && c.consequence > c.end && c.consequence <= file.lines.len())
+        .filter(|c| layout.inputs(file, c).any(|name| requested.contains(name)))
+        .map(|c| (c.start, c.consequence));
+    let range = ranges.next()?;
+    ranges.next().is_none().then_some(range)
+}
+
+pub(super) fn guard_end(cache: &Layouts, src: &File, line: usize) -> usize {
+    cache
+        .get(src)
+        .conditions
+        .iter()
+        .find(|p| p.start == line)
+        .map_or(line, |p| p.end)
+}
+
 fn compact_tests(lower: &str) -> bool {
     supplement::wants_tests(lower)
         || lower.contains("assert")
@@ -312,5 +394,48 @@ mod tests {
             p.select_blocks(&mut blocks, &mut vec![], false),
             [(0, 2), (0, 1)]
         );
+    }
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::*;
+
+    fn example(text: &str) -> File {
+        File {
+            path: "example.py".into(),
+            hash: digest(text),
+            lines: text.lines().map(String::from).collect(),
+        }
+    }
+
+    #[test]
+    fn only_link_resolved_calls_using_the_same_value() {
+        let file = example(
+            "def work():\n    data = read()\n    log()\n    store(data)\n    data = reset()\n    flush(data)",
+        );
+        let cache = Layouts::default();
+        let mut peers = BTreeSet::new();
+        let mut sites = HashMap::from([(2, Some(0)), (3, Some(1)), (4, Some(2)), (6, Some(3))]);
+        coupled(&cache, &file, &sites, 0, &mut peers);
+        assert_eq!(peers, BTreeSet::from([2]));
+        sites.insert(4, None);
+        peers.clear();
+        coupled(&cache, &file, &sites, 0, &mut peers);
+        assert!(peers.is_empty());
+    }
+
+    #[test]
+    fn conditional_evidence_stops_before_else_and_respects_owners() {
+        let text = format!(
+            "def walk():\n    if config.allow_empty:\n{}    else:\n        stop()\n",
+            "        emit(value)\n".repeat(24)
+        );
+        let file = example(&text);
+        let names = HashSet::from(["allow_empty"]);
+        let cache = Layouts::default();
+        assert_eq!(branch(&cache, &file, 1, &names), Some((2, 26)));
+        assert_eq!(branch(&cache, &file, 2, &names), None);
+        assert_eq!(branch(&cache, &file, 1, &HashSet::from(["emit"])), None);
     }
 }

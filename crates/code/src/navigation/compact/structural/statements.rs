@@ -104,6 +104,7 @@ impl Plan {
             })
             .collect();
         anchors.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let anchors_count = anchors.len();
         let mut additions = Vec::new();
         let mut seen = HashSet::new();
         let mut layouts = HashMap::new();
@@ -180,6 +181,212 @@ impl Plan {
                 );
             }
         }
+        // Count each hit once. Multiple granular excerpts of the same
+        // definition are alternative presentations of the same evidence.
+        let mut locations = HashMap::<String, HashMap<usize, f32>>::new();
+        for e in self.items.iter().filter(|e| e.origin == Origin::Search) {
+            let score = locations
+                .entry(e.symbol.clone())
+                .or_default()
+                .entry(e.file)
+                .or_default();
+            *score = score.max(e.score);
+        }
+        // A filename in the prompt can also anchor a binding when
+        // the function itself is outside the first retrieval window.
+        for (file, f) in self.files.iter().enumerate() {
+            if layouts.len() < 8
+                && !layouts.contains_key(&file)
+                && Path::new(&f.path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| query.contains(s))
+            {
+                let bytes = f.lines.iter().map(|l| l.len() + 1).sum::<usize>();
+                if bytes <= budget {
+                    budget -= bytes;
+                    layouts.insert(file, cache.get(f));
+                }
+            }
+        }
+        let mut facts = candidates::Facts::default();
+        let mut ordered = layouts.keys().copied().collect::<Vec<_>>();
+        ordered.sort_unstable();
+        for file in ordered {
+            let layout = &layouts[&file];
+            let f = &self.files[file];
+            let local = Path::new(&f.path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|w| query.contains(w));
+            let mut scopes = HashMap::<usize, f32>::new();
+            for e in self
+                .items
+                .iter()
+                .filter(|e| e.file == file && e.origin == Origin::Search)
+            {
+                let score = scopes.entry(e.start).or_default();
+                *score = score.max(e.score);
+            }
+            let foreign = |name: &str| {
+                locations
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(&i, &s)| (i != file).then_some(s))
+                    .fold(0., f32::max)
+            };
+            for condition in &layout.conditions {
+                let mut inputs = layout
+                    .inputs(f, condition)
+                    .filter_map(|w| locations.get(w)?.get(&file).map(|&v| (w, v)))
+                    .collect::<Vec<_>>();
+                inputs.sort_unstable_by_key(|v| v.0);
+                inputs.dedup_by_key(|v| v.0);
+                inputs.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let Some(&(name, other)) = inputs.first() else {
+                    continue;
+                };
+                let Some(owner) = inputs.get(1).map(|p| p.1) else {
+                    continue;
+                };
+                facts.record(
+                    condition.owner,
+                    Seed {
+                        file,
+                        start: condition.start,
+                        end: condition.end,
+                        role: Role::Read,
+                        symbol: name.into(),
+                        score: 0.,
+                        origin: Origin::Companion,
+                        confidence: 1.,
+                    },
+                    [owner, other],
+                );
+            }
+            let used = layout
+                .links
+                .iter()
+                .map(|&(from, _)| from)
+                .collect::<HashSet<_>>();
+            let controlled = layout
+                .links
+                .iter()
+                .map(|&(_, to)| to)
+                .collect::<HashSet<_>>();
+            let by_file = self
+                .items
+                .iter()
+                .filter(|e| e.file == file && e.origin == Origin::Search)
+                .map(|e| e.score)
+                .fold(0., f32::max);
+            for &(n, a, b, owner, field) in &layout.bindings {
+                let Some(name) = f.lines[n - 1].get(a..b) else {
+                    continue;
+                };
+                let lexical = local
+                    && crate::search::terms(name)
+                        .split_whitespace()
+                        .any(|w| query.contains(w));
+                let Some(scope) = scopes
+                    .get(&owner)
+                    .copied()
+                    .or_else(|| (lexical && controlled.contains(&n)).then_some(by_file))
+                else {
+                    continue;
+                };
+                if !field && !used.contains(&n) && !controlled.contains(&n) {
+                    continue;
+                }
+                let other = if lexical {
+                    locations
+                        .iter()
+                        .filter(|(s, _)| {
+                            crate::search::terms(s).split_whitespace().any(|part| {
+                                query.contains(part)
+                                    && crate::search::terms(name)
+                                        .split_whitespace()
+                                        .any(|w| w == part)
+                            })
+                        })
+                        .map(|(s, _)| foreign(s))
+                        .fold(0., f32::max)
+                } else {
+                    foreign(name)
+                };
+                if !lexical && !(field && other > 0. && locations[name].contains_key(&file)) {
+                    continue;
+                }
+                facts.record(
+                    owner,
+                    Seed {
+                        file,
+                        start: n,
+                        end: n,
+                        role: Role::Write,
+                        symbol: name.into(),
+                        score: 0.,
+                        origin: Origin::Companion,
+                        confidence: 1.,
+                    },
+                    [scope, other],
+                );
+            }
+        }
+        // Keep guards together with the next statement where they share a short span.
+        for e in &mut self.items {
+            if let Some(layout) = layouts.get(&e.file) {
+                let i = layout.guards.partition_point(|&(_, n)| n < e.start);
+                for &(start, next) in layout.guards[i..].iter().take_while(|&&(_, n)| n <= e.end) {
+                    if e.start > start
+                        && e.start <= next
+                        && next <= e.end
+                        && layout.cost(start, e.end) <= blocks::TARGET
+                        && self.files[e.file].lines[start - 1..e.start - 1]
+                            .iter()
+                            .all(|l| l.len() <= 2048)
+                    {
+                        e.start = start;
+                        e.cost = self.files[e.file].lines[start - 1..e.end]
+                            .iter()
+                            .map(|l| 1 + l.len() / 3)
+                            .sum();
+                    }
+                }
+            }
+        }
+        for e in self.items.iter().filter(|e| e.origin == Origin::Search) {
+            let Some(layout) = layouts.get(&e.file) else {
+                continue;
+            };
+            let f = &self.files[e.file];
+            let i = layout.guards.partition_point(|&(_, n)| n < e.start);
+            for &(start, next) in layout.guards[i..].iter().take_while(|&&(_, n)| n <= e.end) {
+                if let Some((symbol, score)) = layout
+                    .names(f, next, next)
+                    .filter(|w| *w != e.symbol)
+                    .filter_map(|w| Some((w, *locations.get(w)?.get(&e.file)?)))
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                {
+                    facts.record(
+                        start,
+                        Seed {
+                            file: e.file,
+                            start,
+                            end: next,
+                            role: Role::Read,
+                            symbol: symbol.into(),
+                            score: 0.,
+                            origin: Origin::Companion,
+                            confidence: 1.,
+                        },
+                        [e.score, score],
+                    );
+                }
+            }
+        }
+        facts.emit(self, anchors_count);
         additions.sort_by(|a, b| b.score.total_cmp(&a.score));
         for seed in additions.iter().take(48) {
             self.offer(seed, seed.start, seed.end, seed.score);
