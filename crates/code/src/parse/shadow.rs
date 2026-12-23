@@ -12,6 +12,12 @@ pub(crate) struct Bindings<'src> {
 }
 
 impl<'src> Bindings<'src> {
+    pub(crate) fn shadows(&self, scope: usize, name: &str) -> bool {
+        self.names
+            .get(&Some(scope))
+            .is_some_and(|set| set.contains(name))
+    }
+
     pub(crate) fn enter(&mut self, parent: Option<usize>) {
         self.parents.push(parent);
     }

@@ -53,7 +53,7 @@ pub(in crate::navigation) struct Layout {
     pub(super) guards: Vec<(usize, usize)>,
     pub(super) initializers: HashMap<(String, String), Vec<usize>>,
     pub(super) tuples: HashMap<(String, usize), String>,
-    pub(super) projections: HashMap<usize, usize>,
+    pub(super) projections: HashMap<(usize, usize), usize>,
     pub(super) comments: Vec<bool>,
 }
 #[derive(Default)]
@@ -76,7 +76,7 @@ impl Layouts {
         let mut units = 0;
         cache.retain(|(_, _, l)| {
             units += l.tuples.len() * 7
-                + l.projections.len() * 2
+                + l.projections.len() * 3
                 + 5 * l.bindings.len()
                 + 3 * l.identifiers.len()
                 + 2 * l.guards.len()
@@ -125,12 +125,24 @@ impl Layout {
         {
             let root = tree.root_node();
             let mut nodes = vec![(root, 0)];
+            let mut shadow = crate::parse::shadow::Bindings::default();
+            let mut locals = vec![];
             while let Some((n, parent)) = nodes.pop() {
                 let owner = if crate::parse::function_boundary(n) {
                     n.start_position().row + 1
                 } else {
                     parent
                 };
+                if owner != 0 {
+                    shadow.observe(Some(owner), n, &src);
+                    if n.kind() == "identifier"
+                        && !n
+                            .parent()
+                            .is_some_and(|p| p.child_by_field_name("attribute") == Some(n))
+                    {
+                        locals.push((owner, n));
+                    }
+                }
                 if n.kind() == "struct_item"
                     && let Some(name) = n.child_by_field_name("name")
                     && let Some(body) = n
@@ -149,20 +161,17 @@ impl Layout {
                     }
                 }
                 if n.kind() == "call_expression"
-                    && let Some(receiver) = n
-                        .child_by_field_name("function")
-                        .and_then(|call| call.child_by_field_name("value"))
+                    && let Some(call) = n.child_by_field_name("function")
+                    && let Some(method) = call.child_by_field_name("field")
+                    && let Some(receiver) = call.child_by_field_name("value")
                     && receiver
                         .child_by_field_name("value")
                         .is_some_and(|v| v.kind() == "self")
                     && let Some(field) = receiver.child_by_field_name("field")
                     && let Ok(idx) = src[field.byte_range()].parse::<usize>()
                 {
-                    let line = n.start_position().row + 1;
-                    out.projections
-                        .entry(line)
-                        .and_modify(|old| *old = usize::MAX)
-                        .or_insert(idx);
+                    let pos = method.start_position();
+                    out.projections.insert((pos.row + 1, pos.column + 1), idx);
                 }
                 if owner != 0
                     && let Some(stmt) = statements::Statement::read(n, owner)
@@ -261,6 +270,16 @@ impl Layout {
                                 } else {
                                     stmt
                                 };
+                                if !matches!(
+                                    assign.kind(),
+                                    "assignment"
+                                        | "assignment_expression"
+                                        | "assignment_statement"
+                                        | "augmented_assignment"
+                                        | "compound_assignment_expr"
+                                ) {
+                                    return None;
+                                }
                                 let lhs = assign.child_by_field_name("left")?;
                                 (lhs.kind() == "identifier").then(|| &src[lhs.byte_range()])
                             })
@@ -318,6 +337,19 @@ impl Layout {
                     nodes.extend(n.named_children(&mut n.walk()).map(|c| (c, owner)));
                 }
             }
+            // Do not cast file-symbol votes for parameters or locals.
+            // Keep attribute names, even on a locally bound receiver.
+            let hidden = locals
+                .into_iter()
+                .filter_map(|(owner, n)| {
+                    let pos = n.start_position();
+                    shadow
+                        .shadows(owner, &src[n.byte_range()])
+                        .then_some((pos.row + 1, pos.column))
+                })
+                .collect::<HashSet<_>>();
+            out.identifiers
+                .retain(|&(line, col, _)| !hidden.contains(&(line, col)));
             out.guards
                 .sort_unstable_by_key(|&(start, next)| (next, start));
             out.identifiers.sort_unstable();
@@ -438,7 +470,7 @@ mod tests {
         assert!(tree.guards.is_empty());
         assert_eq!(
             tree.inputs(&f, &tree.conditions[0]).collect::<Vec<_>>(),
-            ["job", "ready", "flag"]
+            ["ready"]
         );
         assert_eq!(tree.names(&f, 3, 3).collect::<Vec<_>>(), ["send"]);
     }
@@ -454,7 +486,7 @@ mod tests {
                 .collect(),
         };
         let l = Layout::new(&f);
-        assert_eq!(l.inputs(&f, &l.conditions[0]).collect::<Vec<_>>(), ["ok"]);
+        assert!(l.inputs(&f, &l.conditions[0]).next().is_none());
         assert!(l.guards.is_empty());
         let l = layout(
             "def run(ok):\n    if not ok:\n        # bail\n        return\n    # continue\n    send()",
@@ -478,14 +510,39 @@ mod tests {
     }
 
     #[test]
+    fn guard_inputs_respect_local_bindings_and_assignment_kinds() {
+        let f=File{path:"a.py".into(),hash:String::new(),lines:"def f(foo):\n    bar = 1\n    if foo and bar and baz:\n        value + 1\n    return value".lines().map(str::to_owned).collect()};
+        let tree = Layout::new(&f);
+        assert_eq!(
+            tree.inputs(&f, &tree.conditions[0]).collect::<Vec<_>>(),
+            ["baz"]
+        );
+        assert!(tree.guards.is_empty());
+        let tree = layout(
+            "def f(ok):\n    if ok:\n        value += 1\n    return value",
+            "a.py",
+        );
+        assert_eq!(tree.guards, [(2, 4)]);
+    }
+    #[test]
     fn tuple_projection_uses_the_receiver_and_slot() {
         let tree = layout(
             "struct Proxy(A, B);\nimpl Proxy {\nfn read(&self) { self.1.read() }\nfn other(&self) { other.0.read() }\n}",
             "a.rs",
         );
         assert_eq!(tree.tuples[&("Proxy".into(), 1)], "B");
-        assert_eq!(tree.projections.get(&3), Some(&1));
-        assert!(!tree.projections.contains_key(&4));
+        assert_eq!(tree.projections.len(), 1);
+        assert_eq!(
+            tree.projections[&(3, "fn read(&self) { self.1.".len() + 1)],
+            1
+        );
+        let l = layout(
+            "fn f(&self){\nother.0.len(); self.1.touch();\nself.0\n .len();\n}",
+            "a.rs",
+        );
+        assert_eq!(l.projections.len(), 2);
+        assert_eq!(l.projections[&(2, "other.0.len(); self.1.".len() + 1)], 1);
+        assert_eq!(l.projections[&(4, 3)], 0);
     }
 
     #[test]

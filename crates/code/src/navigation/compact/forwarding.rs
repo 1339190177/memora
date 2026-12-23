@@ -7,7 +7,7 @@ use super::{
 
 const CALLS: &str = "
 SELECT s.id,s.qualified,s.first_line,s.last_line,c.line,c.name,c.target,c.confidence,c.resolution,
-       t.qualified,tf.path,tf.digest,t.first_line,t.last_line,c.receiver
+       t.qualified,tf.path,tf.digest,t.first_line,t.last_line,c.receiver,c.col
 FROM code_file f JOIN code_symbol s ON s.file=f.id
 JOIN code_call c ON c.caller=s.id
 LEFT JOIN code_symbol t ON t.id=c.target AND t.is_test=0
@@ -178,7 +178,12 @@ impl Plan {
                             || weight(file, owner) > 0.
                             || name == callee && hits.keys().any(|&(f, n)| f != file && n == name))
                         && row.get_ref(14)?.as_str()? == "*"
-                        && let Some(ty) = structural::tuple_receiver(layouts, src, owner, line)
+                        && let Some(ty) = structural::tuple_receiver(
+                            layouts,
+                            src,
+                            owner,
+                            (line, row.get::<_, u32>(15)? as usize),
+                        )
                     {
                         let mut found =
                             lookup.query(params![ty, callee, self.project, src.path, src.hash])?;

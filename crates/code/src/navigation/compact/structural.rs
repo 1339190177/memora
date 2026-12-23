@@ -21,11 +21,11 @@ pub(super) fn tuple_receiver(
     cache: &Layouts,
     src: &File,
     owner: &str,
-    line: usize,
+    site: (usize, usize),
 ) -> Option<String> {
     let l = cache.get(src);
     l.tuples
-        .get(&(owner.into(), *l.projections.get(&line)?))
+        .get(&(owner.into(), *l.projections.get(&site)?))
         .cloned()
 }
 
