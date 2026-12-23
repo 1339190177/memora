@@ -123,9 +123,10 @@ impl Plan {
         let mut evidence = HashMap::<i64, f32>::new();
         let mut receiver_fields = HashMap::<(i64, usize), f32>::new();
         let mut resolved_sites = HashMap::<i64, Vec<(usize, usize, usize, f32)>>::new();
+        let mut readers = HashMap::<i64, f32>::new();
         let mut data = index.db.prepare_cached(
             "
-            SELECT s.id,s.name,s.first_line,s.last_line,r.line,t.name,t.first_line,t.last_line
+            SELECT s.id,s.name,s.first_line,s.last_line,r.line,t.name,t.first_line,t.last_line,t.id
             FROM code_file f JOIN code_symbol s ON s.file=f.id
             LEFT JOIN code_rel r ON r.src=s.id AND r.kind='READS_FIELD'
             LEFT JOIN code_symbol t ON t.id=r.target AND t.file=s.file
@@ -146,6 +147,10 @@ impl Plan {
                     evidence.insert(id, score);
                 }
                 if let Some(name) = row.get_ref(5)?.as_str_or_null()? {
+                    if score > 0. {
+                        let best = readers.entry(row.get(8)?).or_default();
+                        *best = best.max(score);
+                    }
                     let score = direct(
                         file,
                         name,
@@ -351,6 +356,32 @@ impl Plan {
                     .get::<_, Option<i64>>(7)?
                     .and_then(|id| evidence.get(&id).copied())
                     .unwrap_or_default();
+                // A direct field hit and a distinct reader of that exact field
+                // can nominate its writer even when the setter is absent from
+                // the lexical shortlist. Never join fields by spelling.
+                if role == Role::Write
+                    && field_hit > 0.
+                    && !evidence.contains_key(&id)
+                    && let Some(reader) = row
+                        .get::<_, Option<i64>>(7)?
+                        .and_then(|target| readers.get(&target))
+                    && !row.get::<_, bool>(9)?
+                {
+                    facts.record(
+                        scope,
+                        Seed {
+                            file,
+                            start: scope,
+                            end,
+                            role: Role::Definition,
+                            symbol: method.into(),
+                            score: 0.,
+                            confidence: row.get::<_, Option<f32>>(8)?.unwrap_or_default(),
+                            origin: Origin::Companion,
+                        },
+                        [field_hit, *reader],
+                    );
+                }
                 if row.get::<_, bool>(9)? && field_hit > 0. {
                     facts.record(
                         scope,
@@ -568,6 +599,60 @@ mod regression {
             confidence: 1.,
         }
     }
+    #[test]
+    fn field_and_reader_only_nominate_writers_of_the_same_symbol() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let project = root.to_str().unwrap();
+        let path = "store.go";
+        let src = "package store
+type Cache struct {
+ limit int
+}
+type Other struct {
+ limit int
+}
+func (c *Cache) capacity() int { return c.limit }
+func (c *Cache) resize(n int) {
+ c.limit = n
+}
+func (o *Other) resize(n int) { o.limit = n }
+";
+        std::fs::write(root.join(path), src)?;
+        for args in [&["init", "-q"][..], &["add", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, project);
+        index.refresh()?;
+        let run = |seeds: &[Seed]| -> Result<Vec<_>> {
+            let mut plan = empty();
+            plan.project = project.into();
+            plan.file(&HashSet::from([path.into()]), path, None)?
+                .unwrap();
+            plan.forwarding(&index, seeds, "update capacity", &Layouts::default())?;
+            Ok(plan
+                .items
+                .iter()
+                .filter(|e| e.role == Role::Definition)
+                .map(|e| (e.start, e.end))
+                .collect())
+        };
+        assert!(run(&[seed(0, "limit", 3, 3)])?.is_empty());
+        assert!(run(&[seed(0, "limit", 6, 6), seed(0, "capacity", 8, 8)])?.is_empty());
+        assert_eq!(
+            run(&[seed(0, "limit", 3, 3), seed(0, "capacity", 8, 8)])?,
+            [(9, 11)]
+        );
+        Ok(())
+    }
+
     #[test]
     fn tuple_alias_uses_import_target_and_never_project_wide_spelling() -> Result<()> {
         let tmp = tempfile::tempdir()?;
