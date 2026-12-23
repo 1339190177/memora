@@ -243,6 +243,7 @@ fn versioned_task_combines_only_requested_sources_under_shared_budget() -> Resul
             memora::runtime::TaskEvidenceOptions {
                 sources,
                 expected_head: Some(expected_head),
+                review_base: None,
             },
             &mut session,
             50,
@@ -294,8 +295,26 @@ fn versioned_task_combines_only_requested_sources_under_shared_budget() -> Resul
         );
     }
     fs::write(adr.join("retry.md"), "# unrelated changed file\n")?;
-    let stale = serde_json::to_string(&read(&[Knowledge], &head)?)?;
-    assert!(!stale.contains("must respect"), "{stale}");
+    let stale = serde_json::to_value(read(&[Knowledge], &head)?)?;
+    assert!(!stale.to_string().contains("must respect"), "{stale}");
+    let coverage = &stale["providers"][0];
+    assert!(
+        coverage["filtered_unverifiable"].as_u64().unwrap_or(0) > 0,
+        "{stale}"
+    );
+    assert_ne!(coverage["state"], "no_match");
+    assert_eq!(
+        coverage["candidates"].as_u64().unwrap(),
+        [
+            "selected",
+            "deduplicated",
+            "filtered_unverifiable",
+            "budget_omitted"
+        ]
+        .iter()
+        .map(|key| coverage[key].as_u64().unwrap())
+        .sum::<u64>()
+    );
 
     let handle = evidence.iter().find_map(|e| e["handle"].as_str()).unwrap();
     assert!(
@@ -874,5 +893,265 @@ fn task_charges_escaped_source_and_unicode_paths_with_both_limits() -> Result<()
             assert!(source.contains(&read.text));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn task_knowledge_cannot_surface_memory_projection() -> Result<()> {
+    use memora::runtime::{EvidenceSource::Knowledge, TaskEvidenceOptions};
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    let mut db = MemoraService::open(":memory:", root.path())?;
+    let needle = "only_amethyst_memory";
+    let live = db.propose(
+        "owner",
+        proposal("only_amethyst_memory validated decision"),
+        1,
+    )?;
+    let revoked = db.propose("owner", proposal("only_amethyst_memory old decision"), 1)?;
+    let pending = db.propose(
+        "owner",
+        proposal("only_amethyst_memory private proposal"),
+        1,
+    )?;
+    for id in [live, revoked] {
+        db.review(id, Review::Approve, "owner", 2)?;
+    }
+    db.knowledge_build(3)?;
+    let mut domain = memora::PackRequest::new(needle);
+    let present = db.engine().domain_matches(&domain, 3)?;
+    assert!(
+        present.iter().any(|n| n.memory_id == Some(live)),
+        "{present:?}"
+    );
+    assert!(
+        present.iter().any(|n| n.memory_id == Some(revoked)),
+        "{present:?}"
+    );
+    assert!(present.iter().all(|n| n.memory_id != Some(pending)));
+    db.review(revoked, Review::Revoke, "owner", 4)?;
+    domain.include_memory = false;
+    domain.include_code = false;
+    assert!(db.engine().domain_matches(&domain, 5)?.is_empty());
+    let excluded = db.task_evidence(
+        TaskRequest {
+            query: needle,
+            intent: "should",
+            budget: 4096,
+            sessions: false,
+            semantic: false,
+            workspace: "default",
+        },
+        TaskEvidenceOptions {
+            sources: &[Knowledge],
+            expected_head: None,
+            review_base: None,
+        },
+        &mut NavigationSession::default(),
+        5,
+        None,
+    )?;
+    let output = serde_json::to_value(excluded)?;
+    assert_eq!(output["providers"][0]["state"], "no_match");
+    assert_eq!(output["evidence"], serde_json::json!([]));
+    assert!(!output.to_string().contains(needle));
+    Ok(())
+}
+
+#[test]
+fn pinned_ddd_review_cli_links_exact_rule_change_calls_and_tests() -> Result<()> {
+    use memora::knowledge::{NodeKind, RelationKind, ReviewAction};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("checkout");
+    let db_path = temp.path().join("review.db");
+    fs::create_dir_all(root.join("src"))?;
+    fs::create_dir_all(root.join("docs/adr"))?;
+    let root = root.canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]
+name='checkout'
+version='0.1.0'
+edition='2021'
+",
+    )?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub mod refund;
+pub mod unrelated;
+pub fn checkout_api(amount: u32) -> bool { refund::refund_limit(amount) }
+",
+    )?;
+    fs::write(
+        root.join("src/unrelated.rs"),
+        "pub fn refund_limit(database_timeout: u32) -> u32 { database_timeout + 21 }
+",
+    )?;
+    let original = "pub fn refund_limit(amount: u32) -> bool { amount <= 100 }
+#[test]
+fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
+";
+    fs::write(root.join("src/refund.rs"), original)?;
+    fs::write(
+        root.join("docs/adr/refunds.md"),
+        "# ADR: Refund cap
+
+## Rules
+
+- `refund_limit` must reject refunds above 100 cents.
+",
+    )?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "Freeze refund policy and test"]);
+    let repo = memora::code::GitRepo::open(root.to_str().unwrap())?;
+    let base = repo.head()?.unwrap();
+    fs::write(
+        root.join("src/refund.rs"),
+        original.replace("<= 100", "<= 500"),
+    )?;
+    git(
+        &root,
+        &["commit", "-qam", "Change refund cap implementation"],
+    );
+    let head = repo.head()?.unwrap();
+
+    let mut db = MemoraService::open(&db_path, &root)?;
+    db.engine().code_index().refresh()?;
+    db.knowledge_build(50)?;
+    let store = db.knowledge()?;
+    let nodes = store.nodes(false, 50)?;
+    let scoped = nodes
+        .iter()
+        .find(|n| {
+            n.kind == NodeKind::CodeSymbol
+                && n.path.as_deref() == Some("src/refund.rs")
+                && n.name.ends_with("refund_limit")
+        })
+        .expect("index the committed refund limit");
+    let rule = nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Rule && n.summary.contains("100 cents"))
+        .expect("extract the actual ADR rule");
+    let relation = store
+        .adjacent(&rule.id, true, true, 50)?
+        .into_iter()
+        .find(|r| r.kind == RelationKind::EnforcedBy && r.to_id == scoped.id)
+        .expect("candidate rule → exact changed symbol");
+    db.knowledge_review(&relation.id, ReviewAction::Approve, "owner", 51)?;
+    let memory = db.propose(
+        "owner",
+        proposal("refund_limit prior decision rejects refund amounts above 100 cents"),
+        52,
+    )?;
+    db.review(memory, Review::Approve, "owner", 53)?;
+    let run = |head: &str, base: &str| -> Result<std::process::Output> {
+        Ok(Command::new(env!("CARGO_BIN_EXE_memora"))
+            .args([
+                "--project",
+                root.to_str().unwrap(),
+                "--db",
+                db_path.to_str().unwrap(),
+                "--home",
+                temp.path().to_str().unwrap(),
+                "task-context",
+                "refund_limit",
+                "--lexical",
+                "--intent",
+                "should",
+                "--sources",
+                "code,history,knowledge,approved_memory",
+                "--expected-head",
+                head,
+                "--review-base",
+                base,
+                "--budget",
+                "16384",
+                "--budget-tokens",
+                "4096",
+            ])
+            .output()?)
+    };
+    let run_json = |head: &str, base: &str| -> Result<serde_json::Value> {
+        let output = run(head, base)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let receipt = run_json(&head, &base)?;
+    assert_eq!(receipt["head"], head);
+    assert_eq!(receipt["review"]["base"], base);
+    assert_eq!(receipt["review"]["conclusion"], "not_evaluated");
+    let candidates = receipt["evidence"].as_array().unwrap();
+    for (kind, expected) in [
+        ("change:body_changed", "refund_limit"),
+        ("changed_symbol", "<= 500"),
+        ("call", "checkout_api"),
+        ("test_call", "refund_above_cap_is_rejected"),
+        ("rule", "100 cents"),
+        ("relation", "enforced_by"),
+        ("approved_memory", "prior decision"),
+    ] {
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c["kind"] == kind && c["excerpt"].to_string().contains(expected)),
+            "missing {kind}: {receipt}"
+        );
+    }
+    assert!(
+        candidates
+            .iter()
+            .any(|c| c["ref"]["record"] == relation.id && c["provenance"] == "needs_verification")
+    );
+    assert!(!receipt.to_string().contains("database_timeout"));
+    fs::write(root.join("src/refund.rs"), original)?;
+    assert!(
+        !run(&head, &base)?.status.success(),
+        "dirty checkout must not be read"
+    );
+
+    // Independent rename-only review, with caller/test references updated.
+    fs::write(
+        root.join("src/refund.rs"),
+        original.replace("refund_limit", "refund_ceiling"),
+    )?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub mod refund;
+pub mod unrelated;
+pub fn checkout_api(amount: u32) -> bool { refund::refund_ceiling(amount) }
+",
+    )?;
+    git(
+        &root,
+        &[
+            "commit",
+            "-qam",
+            "Rename helper and restore original intended limit",
+        ],
+    );
+    let renamed = repo.head()?.unwrap();
+    assert!(
+        !run(&head, &base)?.status.success(),
+        "old HEAD must fail closed"
+    );
+    db.engine().code_index().refresh()?;
+    db.knowledge_build(56)?;
+    let receipt = run_json(&renamed, &base)?;
+    let candidates = receipt["evidence"].as_array().unwrap();
+    assert!(
+        candidates.iter().any(|c| c["kind"] == "change:renamed"),
+        "{receipt}"
+    );
+    assert!(!receipt.to_string().contains("database_timeout"));
+    assert!(
+        candidates.iter().all(|c| c["ref"]["record"] != relation.id),
+        "{receipt}"
+    );
+    assert_eq!(receipt["review"]["conclusion"], "not_evaluated");
     Ok(())
 }

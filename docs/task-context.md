@@ -90,7 +90,22 @@ memora task-context retry_payment --sources code,history,knowledge,approved_memo
 
 证据引用包含提供方、记录、版本、定位、来源和可选读取句柄。在同一 MCP 连接使用 `code.read` 回读代码。代码引用的 BLAKE3 摘要针对所返回的区间文本，句柄另绑定完整源文件摘要；普通查询可能读取带未提交改动的工作树。记忆的 byte 区间指向被批准的原始记录，而不是带省略标记的返回摘录。`expected_head` 是精确 HEAD 比对，不会检出其他提交。
 
-各提供方保留本地排名，按任务意图轮流分配整个 JSON 共用的 byte/token 预算，不混比异构相似度分数。`providers` 分别报告 `available`、`no_match`、`unavailable`、去重及预算落选数。未构建 Domain IR 是不可用，不是没有领域规则。当前只返回可复核原文件的领域节点，不把过期索引、审批候选或推断当作事实。该模式还不接受外部记录或多工作区请求；其他入口和现有离线回退不变。
+各提供方保留本地排名，按任务意图轮流分配整个 JSON 共用的 byte/token 预算，不混比异构相似度分数。`providers` 的 `candidates` 是该提供方到达装配边界的候选数，等于 `selected + deduplicated + budget_omitted + filtered_unverifiable`（最后一项为零时省略）。`available` 表示有可验证候选，不保证预算选中；`no_match` 表示本次没有候选；`unverifiable` 表示匹配到了领域记录，但当前原文无法验证；`unavailable` 表示提供方失败，例如 Domain IR 未构建。没有匹配不代表不存在规则。只返回能核对原始 UTF-8 文件摘要的领域节点；知识来源不会绕过记忆的显式选择，已审批记忆需单独请求。该模式还不接受外部记录或多工作区请求；其他入口和现有离线回退不变。
+
+### 固定版本的领域规则审查
+
+`review_base`（CLI `--review-base`）和 `expected_head` 必须是完整 Git commit ID，base 必须是当前 HEAD 的祖先。使用干净的 tracked checkout，查询不会切换提交。必须显式选择 `code,history,knowledge`；需要已批准的历史决策时增加 `approved_memory`。
+
+```sh
+memora knowledge build
+memora task-context 'refund limit' --sources code,history,knowledge,approved_memory \
+  --review-base "$(git merge-base HEAD main)" --expected-head "$(git rev-parse HEAD)" \
+  --budget-tokens 4096
+```
+
+先从共享 Git 语义差分选最多 12 个当前符号。以精确路径和稳定符号 ID 查询已提交的直接调用，最多每符号四个调用者，附真实调用行、测试调用、解析来源和置信度。用同一个符号 ID 反查 Domain IR，沿已批准的关系最多两跳；端点必须是当前项目中的可验证提交内容。经人工批准保留的名称推断仍标记 `needs_verification`。Git 片段用 commit/path/line 回看，来源句柄仍使用 `code.read`。关系摘要绑定关系版本与端点，不是 ADR 文件摘要；原文在规则候选的 `doc:<path>:<line>`。代码证据和规则都由同一预算计量，不能据此判定规则已经执行或测试已通过。
+
+`review.conclusion` 一律为 `not_evaluated`。单纯移动或重命名保留差分事实，不启动业务规则补检；删除、不支持语义解析、缺少源版本和超过上限的变化不计作业务证据。未覆盖的路径、关系或调用不代表无影响。当前切片只覆盖本地 Git 和已有 Domain IR，未自动拉取 GitHub PR 或导入外部审批。
 
 ### 跨仓任务
 

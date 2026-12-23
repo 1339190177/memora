@@ -366,6 +366,23 @@ def run(binary, root, server=None):
                         sources=["code"], expected_head="old")["isError"]
             assert call("code.task", query="shared_function",
                         workspaces=["default", "other"], sources=["code"])["isError"]
+            other = projects[1]
+            oid = lambda: subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=other, text=True).strip()
+            base = oid()
+            (other / "same.rs").write_text("pub fn shared_function() -> u8 { 41 }\n")
+            git(other, "commit", "-qam", "Change shared function rule")
+            pinned = dict(query="shared_function", lexical=True, workspace="other",
+                          sources=["code", "history", "knowledge"], review_base=base,
+                          expected_head=oid(), budget_bytes=8192, budget_tokens=2048)
+            reply = call("code.task", **pinned)
+            assert not reply.get("isError"), reply
+            review = json.loads(reply["content"][0]["text"])
+            assert review["review"]["base"] == base
+            assert review["review"]["conclusion"] == "not_evaluated"
+            assert any(e["kind"] == "changed_symbol" and "{ 41 }" in e["excerpt"]["text"]
+                       for e in review["evidence"]), review
+            assert call("code.task", **{**pinned, "workspace": "default"})["isError"]
+            assert call("code.task", **{**pinned, "expected_head": None})["isError"]
         configured(["--code", "--workspace", f"other={projects[1]}",
                     "--workspace", f"branch={projects[2]}"], workspaces, args)
 

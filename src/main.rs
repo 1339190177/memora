@@ -541,6 +541,9 @@ enum Command {
         /// Fail if the current Git HEAD differs (requires --sources).
         #[arg(long, requires = "sources")]
         expected_head: Option<String>,
+        /// Review this exact ancestor against --expected-head, on a clean tracked checkout.
+        #[arg(long, requires_all = ["sources", "expected_head"])]
+        review_base: Option<String>,
     },
     /// Assemble a task-driven Context Pack from Domain IR, memory, and code.
     ContextPack {
@@ -1947,6 +1950,7 @@ fn main() -> Result<()> {
             lexical,
             sources,
             expected_head,
+            review_base,
         } => {
             let request = memora::runtime::TaskRequest {
                 query: &query,
@@ -1974,6 +1978,7 @@ fn main() -> Result<()> {
                     memora::runtime::TaskEvidenceOptions {
                         sources: &sources,
                         expected_head: expected_head.as_deref(),
+                        review_base: review_base.as_deref(),
                     },
                     &mut nav,
                     t,

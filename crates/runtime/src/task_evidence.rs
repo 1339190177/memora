@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Component, Path};
 
+mod review;
+
 const SOURCE_LINES: usize = 192;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
@@ -37,6 +39,7 @@ impl EvidenceSource {
 pub struct TaskEvidenceOptions<'a> {
     pub sources: &'a [EvidenceSource],
     pub expected_head: Option<&'a str>,
+    pub review_base: Option<&'a str>,
 }
 
 struct QueryPlan<'a> {
@@ -89,6 +92,12 @@ enum Anchor {
         start: usize,
         end: usize,
     },
+    CodeEdge {
+        line: usize,
+        from: String,
+        to: String,
+        relation: String,
+    },
     Bytes {
         ranges: Vec<memora_memory::passage::Passage>,
     },
@@ -125,6 +134,7 @@ struct Candidate {
 enum ProviderState {
     Available,
     NoMatch,
+    Unverifiable,
     Unavailable,
 }
 
@@ -136,8 +146,14 @@ struct Coverage {
     selected: usize,
     deduplicated: usize,
     budget_omitted: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    filtered_unverifiable: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 struct ProviderResult {
@@ -146,29 +162,33 @@ struct ProviderResult {
 }
 
 impl ProviderResult {
-    fn new(source: EvidenceSource, result: Result<(Vec<Candidate>, Option<String>)>) -> Self {
+    fn new(source: EvidenceSource, result: Batch) -> Self {
         // Error text may contain local paths or query material. Only emit the
         // provider identity and a distinct unavailable state.
-        let (state, items, revision) = match result {
-            Ok((items, revision)) => (
-                if items.is_empty() {
-                    ProviderState::NoMatch
-                } else {
+        let (state, items, revision, rejected) = match result {
+            Ok((items, revision, rejected)) => (
+                if !items.is_empty() {
                     ProviderState::Available
+                } else if rejected > 0 {
+                    ProviderState::Unverifiable
+                } else {
+                    ProviderState::NoMatch
                 },
                 items,
                 revision,
+                rejected,
             ),
-            Err(_) => (ProviderState::Unavailable, Vec::new(), None),
+            Err(_) => (ProviderState::Unavailable, Vec::new(), None, 0),
         };
         Self {
             coverage: Coverage {
                 source,
                 state,
-                candidates: items.len(),
+                candidates: items.len() + rejected,
                 selected: 0,
                 deduplicated: 0,
                 budget_omitted: 0,
+                filtered_unverifiable: rejected,
                 revision,
             },
             items: items.into(),
@@ -189,6 +209,8 @@ pub struct ContextEnvelope {
     used_bytes: usize,
     providers: Vec<Coverage>,
     evidence: Vec<Candidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<review::ReviewScope>,
 }
 
 struct BudgetAllocator {
@@ -227,7 +249,8 @@ impl BudgetAllocator {
             batch
                 .items
                 .retain(|candidate| seen.insert(candidate.reference.clone()));
-            coverage.deduplicated = coverage.candidates - batch.items.len();
+            coverage.deduplicated =
+                coverage.candidates - coverage.filtered_unverifiable - batch.items.len();
             coverage.budget_omitted = batch.items.len();
             output.providers.push(coverage.clone());
         }
@@ -259,10 +282,9 @@ fn digest(text: &str) -> String {
 }
 
 fn source_current(root: &Path, node: &Node, allowed: &HashSet<String>) -> bool {
-    if node.memory_id.is_some() {
-        // KnowledgeStore::node_at checks memory eligibility. Content digest
-        // also travels in the reference; a memory source is never a path.
-        return node.path.is_none();
+    if node.memory_id.is_some() || node.provenance.origin == Origin::Memory {
+        // This route never emits memory nodes, regardless of review state.
+        return false;
     }
     let Some(path) = node.path.as_deref().filter(|p| allowed.contains(*p)) else {
         return false;
@@ -309,7 +331,7 @@ fn node_provenance(node: &Node) -> &'static str {
     }
 }
 
-type Batch = Result<(Vec<Candidate>, Option<String>)>;
+type Batch = Result<(Vec<Candidate>, Option<String>, usize)>;
 
 impl MemoraService {
     pub fn task_evidence(
@@ -332,17 +354,35 @@ impl MemoraService {
         }
         let engine = self.engine();
         let index = engine.code_index();
+        let mut review = if let Some(base) = options.review_base {
+            ensure!(
+                [
+                    EvidenceSource::Code,
+                    EvidenceSource::History,
+                    EvidenceSource::Knowledge
+                ]
+                .into_iter()
+                .all(|source| plan.uses(source)),
+                "review_base requires code, history and knowledge sources"
+            );
+            let head = options
+                .expected_head
+                .context("review_base requires expected_head")?;
+            Some(review::ReviewPlan::prepare(&repo, &index, base, head)?)
+        } else {
+            None
+        };
         let mut pending = NavigationSession::default();
         let mut files = Vec::new();
         let mut symbols = Vec::new();
         let mut memory_versions = Vec::new();
-        let mut knowledge_nodes = Vec::new();
 
         let code: Batch = if plan.uses(EvidenceSource::Code) {
             (|| {
+                let q = review.as_ref().map(|r| r.source_query(plan.q));
                 let source = pending.prepare_source_task(
                     engine.code_index(),
-                    plan.q,
+                    q.as_deref().unwrap_or(plan.q),
                     plan.semantic,
                     |_, _| Ok(()),
                 )?;
@@ -352,10 +392,17 @@ impl MemoraService {
                 );
                 files.clone_from(&source.files);
                 symbols.clone_from(&source.symbols);
+                if let Some(review) = &review {
+                    files.retain(|path| review.allowed_path(path));
+                    symbols = review.symbols();
+                }
                 let selection = 0..source.lines().min(SOURCE_LINES);
                 let page = source.page(selection.clone())?;
-                let mut items = Vec::new();
+                let mut items = review.as_mut().map(|r| r.code_items()).unwrap_or_default();
                 for file in page.entries {
+                    if review.as_ref().is_some_and(|r| !r.allowed_path(&file.path)) {
+                        continue;
+                    }
                     let kind = file.category();
                     for range in file.ranges {
                         items.push(Candidate {
@@ -377,11 +424,14 @@ impl MemoraService {
                         });
                     }
                 }
+                for (i, item) in items.iter_mut().enumerate() {
+                    item.rank = i + 1;
+                }
                 source.issue(&mut pending, selection)?;
-                Ok((items, head.clone()))
+                Ok((items, head.clone(), 0))
             })()
         } else {
-            Ok((vec![], None))
+            Ok((vec![], None, 0))
         };
 
         let mut code = Some(code);
@@ -391,13 +441,14 @@ impl MemoraService {
                 EvidenceSource::Code => code.take().expect("distinct providers"),
                 EvidenceSource::History => (|| {
                     let Some(head) = &head else {
-                        return Ok((vec![], None));
+                        return Ok((vec![], None, 0));
                     };
                     let mut commits = index.lineage(head)?;
                     if plan.intent == "why" && plan.semantic {
                         index.rank_lineage(&mut commits, plan.q);
                     }
-                    let items = task::history_hits(commits, plan.q, &files)
+                    let mut items = review.as_ref().map(|r| r.history(head)).unwrap_or_default();
+                    let lineage = task::history_hits(commits, plan.q, &files)
                         .into_iter()
                         .enumerate()
                         .map(|(rank, item)| {
@@ -419,7 +470,26 @@ impl MemoraService {
                             })
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    Ok((items, Some(head.clone())))
+                    items.extend(lineage.into_iter().filter_map(|mut item| {
+                        let Some(review) = &review else {
+                            return Some(item);
+                        };
+                        let files = item.excerpt["files"].as_array_mut()?;
+                        let before = files.len();
+                        files
+                            .retain(|f| f["path"].as_str().is_some_and(|p| review.allowed_path(p)));
+                        if files.is_empty() {
+                            return None;
+                        }
+                        if files.len() != before {
+                            item.excerpt["partial"] = json!(true);
+                        }
+                        Some(item)
+                    }));
+                    for (i, item) in items.iter_mut().enumerate() {
+                        item.rank = i + 1;
+                    }
+                    Ok((items, Some(head.clone()), 0))
                 })(),
                 EvidenceSource::ApprovedMemory => (|| {
                     crate::lifecycle::refresh(&self.store, now)?;
@@ -459,7 +529,7 @@ impl MemoraService {
                         });
                         memory_versions.push(record);
                     }
-                    Ok((items, None))
+                    Ok((items, None, 0))
                 })(),
                 EvidenceSource::Knowledge => (|| {
                     let store = self.knowledge()?;
@@ -472,12 +542,16 @@ impl MemoraService {
                     // expose their content through the knowledge-only route.
                     query.include_memory = false;
                     query.symbols.clone_from(&symbols);
-                    let nodes = engine.domain_matches(&query, now)?;
+                    let (nodes, relations, mut rejected) = match &review {
+                        Some(review) => review.knowledge(&repo, &store, now)?,
+                        None => (engine.domain_matches(&query, now)?, vec![], 0),
+                    };
                     let mut items = Vec::new();
                     for node in nodes {
                         if !source_current(repo.root(), &node, &allowed)
                             || memora_storage::sensitive(&node.summary)
                         {
+                            rejected += 1;
                             continue;
                         }
                         let provenance = node_provenance(&node);
@@ -497,9 +571,12 @@ impl MemoraService {
                             excerpt: json!({"name":node.name, "statement":node.summary}),
                             handle: None,
                         });
-                        knowledge_nodes.push(node);
                     }
-                    Ok((items, Some(revision.to_string())))
+                    items.extend(relations.into_iter().map(review::relation_candidate));
+                    for (i, item) in items.iter_mut().enumerate() {
+                        item.rank = i + 1;
+                    }
+                    Ok((items, Some(revision.to_string()), rejected))
                 })(),
             };
             batches.push(ProviderResult::new(*source, result));
@@ -516,6 +593,7 @@ impl MemoraService {
             used_bytes: 0,
             providers: Vec::new(),
             evidence: Vec::new(),
+            review: review.as_ref().map(|r| r.scope().clone()),
         };
         budget.pack(&mut output, &mut batches)?;
         // Revalidate only references that survived the final shared budget.
@@ -553,6 +631,17 @@ impl MemoraService {
                 .iter()
                 .filter(|item| item.reference.provider == EvidenceSource::Knowledge)
             {
+                if candidate.kind == "relation" {
+                    review::verify_relation(
+                        &repo,
+                        &store,
+                        candidate,
+                        &allowed,
+                        output.head.as_deref(),
+                        now,
+                    )?;
+                    continue;
+                }
                 let node = store
                     .node_at(&candidate.reference.record, now)?
                     .filter(|node| node.provenance.review_state.eligible())
@@ -560,10 +649,25 @@ impl MemoraService {
                 ensure!(
                     node.digest == candidate.reference.revision
                         && candidate.reference.digest.as_deref() == Some(&node.source_digest)
-                        && source_current(repo.root(), &node, &allowed),
+                        && source_current(repo.root(), &node, &allowed)
+                        && (review.is_none()
+                            || review::node_is_committed(&repo, &node, output.head.as_deref())?),
                     "Domain IR evidence changed during retrieval"
                 );
             }
+        }
+        if review.is_some() {
+            let head = output.head.as_deref().context("missing review HEAD")?;
+            for item in output.evidence.iter().filter(|item| item.handle.is_some()) {
+                ensure!(
+                    review::verify_excerpt(&repo, head, item)?,
+                    "review source does not match committed HEAD"
+                );
+            }
+            ensure!(
+                repo.tracked_checkout_clean()?,
+                "tracked checkout changed during review"
+            );
         }
         ensure!(
             repo.head()? == output.head,

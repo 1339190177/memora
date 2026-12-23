@@ -113,6 +113,8 @@ struct TaskQuery {
     sources: Option<Vec<String>>,
     /// Exact current Git commit required for a versioned evidence request.
     expected_head: Option<String>,
+    /// Exact ancestor commit. Requires expected_head, a clean tracked checkout and code/history/knowledge sources.
+    review_base: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1205,7 +1207,7 @@ impl Server {
     fn code_task(&self, Parameters(p): Parameters<TaskQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
         if let Some(names) = &p.workspaces {
-            if p.sources.is_some() || p.expected_head.is_some() {
+            if p.sources.is_some() || p.expected_head.is_some() || p.review_base.is_some() {
                 return Err("versioned task evidence requires a single workspace".into());
             }
             return self.federated_task(&p, names).map_err(|e| e.to_string());
@@ -1238,13 +1240,17 @@ impl Server {
                     crate::runtime::TaskEvidenceOptions {
                         sources: &sources,
                         expected_head: p.expected_head.as_deref(),
+                        review_base: p.review_base.as_deref(),
                     },
                     &mut nav,
                     now(),
                     p.budget_tokens,
                 )?));
             }
-            ensure!(p.expected_head.is_none(), "expected_head requires sources");
+            ensure!(
+                p.expected_head.is_none() && p.review_base.is_none(),
+                "expected_head and review_base require sources"
+            );
             Ok(TaskReply::Legacy(db.task_context_with_tokens(
                 request,
                 &mut nav,
