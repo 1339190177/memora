@@ -1046,3 +1046,36 @@ fn exclusions_and_long_document_phrases_survive_retrieval() -> Result<()> {
     assert!(index.search(phrase, 3, false, &[])?.hits.is_empty());
     Ok(())
 }
+
+#[test]
+fn excluded_assignment_cannot_displace_a_visible_use() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("settings.py"), "cacheSize = 11\n")?;
+    fs::write(
+        root.join("reader.rs"),
+        "fn quota() -> usize { cacheSize }\n",
+    )?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    for (q, expected) in [
+        ("Find cacheSize without Python", "reader.rs"),
+        ("查看 cacheSize，不要 Python", "reader.rs"),
+        ("Find cacheSize without Rust", "settings.py"),
+    ] {
+        for limit in [1, 5] {
+            let hits = index.search(q, limit, false, &[])?.hits;
+            assert_eq!(
+                hits.first().map(|h| h.location.path.as_str()),
+                Some(expected),
+                "{q}"
+            );
+            assert!(hits.iter().all(|h| h.location.path == expected));
+        }
+    }
+    Ok(())
+}

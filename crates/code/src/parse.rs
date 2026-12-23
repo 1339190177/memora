@@ -844,7 +844,7 @@ fn trait_impls(root: Node, src: &str) -> Vec<TraitImpl> {
     out
 }
 
-fn identifier_token(kind: &str) -> bool {
+pub(crate) fn identifier_token(kind: &str) -> bool {
     matches!(
         kind,
         "identifier"

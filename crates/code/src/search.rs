@@ -1413,7 +1413,7 @@ impl CodeIndex<'_> {
             && preferred.is_none()
             && !scores.values().any(|c| c.named)
             && intent.implementation_only_or_general()
-            && let Some(hit) = self.assignment(query.raw, &mut verified)?
+            && let Some(hit) = self.assignment(&query, &mut verified)?
         {
             // A verified declaration can lead its own references. Keep
             // unrelated results and the declaration's metadata intact.
@@ -1437,7 +1437,7 @@ impl CodeIndex<'_> {
         if self.expand && prose && semantic && !scoped && limit >= 6 && !intent.incoming() {
             // The evidence planner ranks additions together with all original hits.
             let capacity = if self.evidence_pool { limit + 2 } else { limit };
-            self.companions(task, &mut hits, &mut verified, capacity, &protected)?;
+            self.companions(&query, &mut hits, &mut verified, capacity, &protected)?;
         }
         // Only reorder verified hits, after all membership decisions.
         if automatic
