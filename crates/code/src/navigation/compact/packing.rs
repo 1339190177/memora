@@ -20,6 +20,16 @@ fn choose(items: &[(usize, usize)]) -> u32 {
     best[CAP].1
 }
 
+fn weight(cost: usize, free: usize) -> usize {
+    if cost > free {
+        CAP + 1
+    } else if cost == 0 {
+        0
+    } else {
+        (cost * CAP).div_ceil(free)
+    }
+}
+
 impl Plan {
     pub(super) fn additions(
         &self,
@@ -28,9 +38,10 @@ impl Plan {
         kept: Range<usize>,
         bytes: usize,
         tokens: Option<usize>,
-    ) -> Vec<Range<usize>> {
-        if bytes < 4 || tokens.is_some_and(|n| n < 2) || kept.end == order.len() {
-            return vec![];
+        mut charge: impl FnMut(Compact) -> Result<(usize, usize)>,
+    ) -> Result<Vec<Range<usize>>> {
+        if kept.end == order.len() {
+            return Ok(vec![]);
         }
         let covered: HashSet<_> = order[kept.clone()].iter().copied().collect();
         let mut start = kept.end;
@@ -39,50 +50,46 @@ impl Plan {
         for &end in boundaries.iter().filter(|&&n| n > kept.end).take(LOOKAHEAD) {
             let block = start..end;
             start = end;
-            let (file, _) = order[block.start];
-            let mut ends = order[block.clone()].iter().map(|&(_, n)| n).peekable();
-            let mut size = 0;
-            let mut bpe = 0;
+            // Only the connected ranges touching this block can change.
+            // A bridge can remove a header even when neither resource has
+            // any space left. Never invent coordinates between ranges.
+            let coords = &order[block.clone()];
+            let mut touching = BTreeSet::new();
             let mut useful = 0;
-            while let Some(first) = ends.next() {
-                let mut last = first;
-                while ends.next_if_eq(&(last + 1)).is_some() {
-                    last += 1;
-                }
-                let adjacent =
-                    covered.contains(&(file, first - 1)) || covered.contains(&(file, last + 1));
-                if !adjacent {
-                    size += 115 + self.files[file].path.len();
-                    bpe += 50 + self.files[file].path.len() / 3;
-                }
-                for line in &self.files[file].lines[first - 1..last] {
-                    size += line.len() + 2;
-                    if size > bytes {
-                        break;
+            for &(file, line) in coords {
+                useful += usize::from(!self.files[file].lines[line - 1].trim().is_empty());
+                for step in [-1isize, 1] {
+                    let mut n = line;
+                    while let Some(next) = n.checked_add_signed(step) {
+                        if !covered.contains(&(file, next)) || !touching.insert((file, next)) {
+                            break;
+                        }
+                        n = next;
                     }
-                    if tokens.is_some() {
-                        bpe += token_count(line) + 1;
-                    }
-                    useful += usize::from(line.trim().len() > 2);
-                }
-                if size > bytes {
-                    break;
                 }
             }
-            let mut weight = (size * CAP).div_ceil(bytes);
+            let mut affected = touching.into_iter().collect::<Vec<_>>();
+            let before = if affected.is_empty() {
+                (0, 0)
+            } else {
+                charge(self.render(&affected)?)?
+            };
+            affected.extend_from_slice(coords);
+            let after = charge(self.render(&affected)?)?;
+            let mut weight = weight(after.0.saturating_sub(before.0), bytes);
             if let Some(limit) = tokens {
-                weight = weight.max((bpe * CAP).div_ceil(limit));
+                weight = weight.max(self::weight(after.1.saturating_sub(before.1), limit));
             }
             let gain = (LOOKAHEAD - weights.len()) * (1 + useful.min(6));
             weights.push((weight, gain));
             choices.push(block);
         }
         let mask = choose(&weights);
-        choices
+        Ok(choices
             .into_iter()
             .enumerate()
             .filter_map(|(i, r)| (mask & (1 << i) != 0).then_some(r))
-            .collect()
+            .collect())
     }
 }
 
