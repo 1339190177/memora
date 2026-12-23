@@ -115,23 +115,23 @@ fn render(activation: &Activation, title: &str, installed: bool) -> Result<Strin
     }
     if memory {
         content.push_str(match activation.mode {
-            Mode::Normal => "Use Memora Memory for task context, prior decisions, and evidence from earlier work. Start with a Context Pack when you need to discover that context.\n",
+            Mode::Normal => "Memora Memory can surface prior decisions and evidence from earlier work. Choose sources according to the question and the user’s instructions.\n",
             Mode::Strict => "For tasks that need prior decisions, project context, or earlier evidence, start with a Memora Context Pack. Report retrieval errors or coverage gaps before using other sources for those questions.\n",
         });
-        if graph {
+        if graph && matches!(activation.mode, Mode::Strict) {
             content.push_str("When a task needs project context and code discovery, start with the Context Pack and follow with Graph. Use the pack to select definitions and relationships to inspect.\n");
         }
         content.push_str(concat!(
             "\n```sh\n",
-            "memora context-pack \"TASK\" --budget 4096\n",
-            "memora recall \"QUESTION\" --budget 4096\n",
+            "memora context-pack \"TASK\"\n",
+            "memora recall \"QUESTION\"\n",
             "memora explain RECORD_ID\n",
             "```\n\n",
         ));
     }
     if graph {
         content.push_str(match activation.mode {
-            Mode::Normal => "Use Memora Graph to locate definitions, trace relationships, and assess the scope of code changes. Use committed views when the question refers to a revision. Inspect the working tree when uncommitted changes matter.\n",
+            Mode::Normal => "Memora Graph can locate definitions, trace relationships and help assess the scope of code changes. Use committed views when the question refers to a revision. Inspect the working tree when uncommitted changes matter.\n",
             Mode::Strict => "Use graph navigation for structural questions and impact analysis before changing shared code. Start with `--head HEAD` or the named revision. Use the working tree when uncommitted changes affect the answer. Report graph errors or coverage gaps before relying on focused source reads for those questions.\n",
         });
         content.push_str(concat!(
@@ -139,12 +139,12 @@ fn render(activation: &Activation, title: &str, installed: bool) -> Result<Strin
             "memora code def SYMBOL --head HEAD\n",
             "memora code neighbors SYMBOL --head HEAD --relation CALLS\n",
             "memora code impact SYMBOL --head HEAD\n",
-            "memora graph query \"QUESTION\" --depth 3\n",
+            "memora graph query \"QUESTION\"\n",
             "memora graph path DOC.md#HEADING FILE::SYMBOL --weighted\n",
             "memora code architecture --head HEAD --format summary\n",
             "memora code path FROM TO --head HEAD\n",
             "```\n\n",
-            "Use graph query and graph path for Markdown and code in the current working tree. Check source and tests for current behavior. Treat inferred graph relationships as leads to verify.\n",
+            "Graph query and graph path connect Markdown and code in the current working tree. Check source and tests for current behavior. Treat inferred graph relationships as leads to verify.\n",
         ));
     }
     Ok(content)

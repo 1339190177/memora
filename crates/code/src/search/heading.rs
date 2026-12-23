@@ -63,7 +63,7 @@ impl CodeIndex<'_> {
             let (file, id, path, hash): (i64, i64, String, String) =
                 (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
             if rows.next()?.is_some()
-                || source.weight(&path) < 1.
+                || !source.preferred(&path, false)
                 || !verify(verified, Path::new(self.project), &path, hash)?
             {
                 continue;

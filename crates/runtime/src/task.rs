@@ -2,7 +2,7 @@
 use crate::MemoraService;
 use anyhow::{Context, Result, ensure};
 use memora_code::{Compact, Lineage, NavigationSession, TaskPlan, token_count};
-use memora_context::{ContextRequest, retrieval::terms, session::SessionQuery};
+use memora_context::{ContextRequest, session::SessionQuery};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -32,90 +32,103 @@ pub struct TaskContext {
     pub evidence: Vec<Value>,
 }
 
-fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
-    let q = TaskPlan::intent_text(q).to_lowercase();
-    let has = |terms: &[&str]| {
-        terms.iter().any(|w| {
-            if w.is_ascii() {
-                q.split(|c: char| !c.is_ascii_alphabetic())
-                    .any(|token| token == *w)
-            } else {
-                q.contains(w)
-            }
-        })
-    };
-    Ok(match hint {
-        "what" | "why" | "should" => hint,
-        "auto"
-            if has(&[
-                "why",
-                "history",
-                "introduced",
-                "regression",
-                "为什么",
-                "为何",
-                "历史",
-                "回归",
-                "原因",
-            ]) =>
-        {
-            "why"
-        }
-        "auto"
-            if has(&[
-                "should",
-                "policy",
-                "convention",
-                "must",
-                "应该",
-                "应当",
-                "约定",
-                "规范",
-                "必须",
-            ]) =>
-        {
-            "should"
-        }
-        "auto" => "what",
-        _ => anyhow::bail!("expected auto, what, why or should"),
-    })
+struct TaskIntent {
+    history: bool,
+    rules: bool,
 }
 
-// Select the most relevant files within a commit before charging for it.
-fn history_hits(commits: Vec<Lineage>, q: &str, files: &[String]) -> Vec<Value> {
-    let mut keys = terms(q);
-    keys.retain(|k| {
-        !matches!(
-            k.as_str(),
-            "why" | "history" | "should" | "change" | "changed" | "历史" | "为何" | "为什"
-        )
-    });
-    let score = |s: &str| keys.intersection(&terms(s)).count();
-    let mut hits = Vec::new();
-    for mut c in commits {
-        let message = score(&format!("{} {}", c.subject, c.rationale));
-        let rank = |f: &memora_code::ChangeSummary| {
-            score(&format!("{} {}", f.path, f.changes.join(" "))) * 3
-                + usize::from(files.contains(&f.path))
-        };
-        c.files.sort_by_key(|f| std::cmp::Reverse(rank(f)));
-        let best = c.files.first().map_or(0, rank);
-        let dense = c
-            .similarity
-            .filter(|s| *s >= 0.44)
-            .map_or(0, |s| (s * 12.) as usize);
-        if message + best + dense == 0 {
-            continue;
+impl TaskIntent {
+    // The protocol exposes one mode. Keep both requests for allocation
+    // even when neither has exclusive priority in the response.
+    fn mode(&self) -> &'static str {
+        match (self.history, self.rules) {
+            (true, false) => "why",
+            (false, true) => "should",
+            _ => "what",
         }
-        c.partial |= c.files.len() > 3;
-        c.files.truncate(3);
-        hits.push((message * 5 + best + dense, c));
     }
-    hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    hits.into_iter()
-        .take(8)
-        .map(|(_, c)| json!({"source":"commit","history":c}))
+}
+
+fn intent(hint: &str, q: &str) -> Result<TaskIntent> {
+    match hint {
+        "what" | "why" | "should" => {
+            return Ok(TaskIntent {
+                history: hint == "why",
+                rules: hint == "should",
+            });
+        }
+        "auto" => {}
+        _ => anyhow::bail!("expected auto, what, why or should"),
+    }
+    let prose = TaskPlan::intent_prose(q);
+    let mut history = false;
+    let mut rules = false;
+    for row in include_str!("../data/task-roles.tsv").lines() {
+        let mut fields = row.split('\t');
+        let (Some(form), Some(role), Some(kind)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        for (start, _) in prose.match_indices(form) {
+            let tail = &prose[start + form.len()..];
+            if form.is_ascii()
+                && (prose[..start].ends_with(|c: char| c.is_ascii_alphanumeric())
+                    || tail.starts_with(|c: char| c.is_ascii_alphanumeric()))
+            {
+                continue;
+            }
+            if kind == "noun" && !TaskPlan::task_head(tail) {
+                continue;
+            }
+            history |= role == "why";
+            rules |= role == "should";
+        }
+    }
+    Ok(TaskIntent { history, rules })
+}
+
+fn history_hits(commits: Vec<Lineage>, q: &str, files: &[String]) -> Vec<Value> {
+    Lineage::ranked(commits, q, files)
+        .into_iter()
+        .map(|c| json!({"source":"commit","history":c}))
         .collect()
+}
+
+// Return the longest ranked file prefix that fits. A commit must retain
+// at least one verified file. Keep the original intact for later backfill.
+fn fit_record(
+    item: &Value,
+    bytes: usize,
+    tokens: Option<usize>,
+) -> Result<Option<(Value, usize, usize)>> {
+    let mut record = item.clone();
+    loop {
+        let wire = serde_json::to_string(&record)?;
+        if wire.len() <= bytes {
+            let cost = tokens.map_or(0, |_| token_count(&wire));
+            if tokens.is_none_or(|n| cost <= n) {
+                return Ok(Some((record, wire.len(), cost)));
+            }
+        }
+        if !shorten_history(&mut record) {
+            return Ok(None);
+        }
+    }
+}
+
+fn shorten_history(record: &mut Value) -> bool {
+    let Some(history) = record.get_mut("history") else {
+        return false;
+    };
+    let Some(files) = history.get_mut("files").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    if files.len() <= 1 {
+        return false;
+    }
+    files.pop();
+    history["partial"] = json!(true);
+    true
 }
 
 impl TaskContext {
@@ -142,59 +155,82 @@ impl TaskContext {
         Ok(self.remaining()?.is_some())
     }
 
-    // Charge whole records first. Lend all unused space to verified source
+    // Charge ranked records first. Lend all unused space to verified source
     // ranges, then to any lower-priority evidence if the plan is exhausted.
     fn assemble(
         &mut self,
         plan: &mut TaskPlan,
         mut groups: [Vec<Value>; 3],
+        history_requested: bool,
     ) -> Result<Range<usize>> {
-        let (mut weights, order) = match self.intent.as_str() {
-            "why" => ([43, 20, 5], [0, 1, 2]),
-            "should" => ([15, 45, 5], [1, 0, 2]),
-            _ => ([15, 15, 5], [1, 0, 2]),
+        let order = if self.intent == "why" {
+            [0, 1, 2]
+        } else {
+            [1, 0, 2]
         };
-        // Keep the requested memory/session shares. For detailed repairs
-        // reserve less incidental history and backfill it after source.
-        if plan.source_first && self.intent != "why" {
-            weights[0] = 5;
-        }
         self.omitted = groups.iter().map(Vec::len).sum();
         self.omitted_lines = plan.lines();
-        let available = self.limit_bytes.saturating_sub(self.measure()?);
-        for i in order {
-            let mut bytes = available * weights[i] / 100;
-            let mut tokens = self
-                .limit_tokens
-                .map_or(usize::MAX, |b| b * weights[i] / 100);
+        // Incidental history can use leftover space after source. Only
+        // requested history competes up front with the live source plan.
+        let source = plan.lines() > 0;
+        let contenders = order
+            .into_iter()
+            .filter(|&i| !groups[i].is_empty() && (i != 0 || history_requested || !source))
+            .collect::<Vec<_>>();
+        let mut remaining = contenders.len() + usize::from(source);
+        for i in contenders {
+            let free = self.remaining()?.context("task context exceeds budget")?;
+            let available = self.limit_bytes - self.used_bytes;
+            let mut bytes = available / remaining;
+            let mut tokens = self.limit_tokens.map_or(usize::MAX, |_| free / remaining);
+            remaining -= 1;
             let mut deferred = Vec::new();
+            let reserved = self.evidence.len();
+            let requested_group =
+                (i == 0 && history_requested) || (i == 1 && self.intent == "should");
             for item in groups[i].drain(..) {
-                let s = serde_json::to_string(&item)?;
-                let cost = if self.limit_tokens.is_some() {
-                    token_count(&s)
+                // Let the primary record borrow only space left after
+                // charging the actual first verified line and envelope.
+                let primary = requested_group && self.evidence.len() == reserved;
+                let (byte_cap, token_cap) = if primary {
+                    let left = if source {
+                        let left = self
+                            .try_source(plan, 0..1, reserved)?
+                            .map(|t| (self.limit_bytes - self.used_bytes, t));
+                        // In what mode try_source puts code before the
+                        // already reserved rules. Undo just this probe.
+                        if self.intent == "what" {
+                            self.evidence.rotate_right(reserved);
+                        }
+                        self.evidence.truncate(reserved);
+                        self.omitted_lines = plan.lines();
+                        left
+                    } else {
+                        None
+                    };
+                    let (b, t) = match left {
+                        // A mixed request keeps source first, including the
+                        // comma between that source and the new record.
+                        Some((b, t)) if self.intent == "what" => (b.saturating_sub(1), t),
+                        None if source && self.intent == "what" => (0, 0),
+                        _ => left.unwrap_or((available, free)),
+                    };
+                    (b, self.limit_tokens.map(|_| t))
                 } else {
-                    0
+                    (bytes, self.limit_tokens.map(|_| tokens))
                 };
-                // The first record for the requested intent may borrow some
-                // space so a long explanation cannot lose to a shorter one.
-                let primary = self.evidence.is_empty() && i == order[0] && self.intent != "what";
-                if (s.len() <= bytes && cost <= tokens)
-                    || (primary
-                        && s.len() <= available * 3 / 4
-                        && self.limit_tokens.is_none_or(|n| cost <= n * 3 / 4))
-                {
-                    self.evidence.push(item);
+                if let Some((record, size, cost)) = fit_record(&item, byte_cap, token_cap)? {
+                    self.evidence.push(record);
                     self.omitted -= 1;
                     if self.fits()? {
-                        bytes = bytes.saturating_sub(s.len() + 1);
+                        bytes = bytes.saturating_sub(size + 1);
                         tokens = tokens.saturating_sub(cost + 1);
                         continue;
                     }
                     self.omitted += 1;
-                    deferred.push(self.evidence.pop().unwrap());
-                } else {
-                    deferred.push(item);
+                    self.evidence.pop();
                 }
+                deferred.push(item);
             }
             groups[i] = deferred;
         }
@@ -259,16 +295,37 @@ impl TaskContext {
         };
         for i in order {
             for item in groups[i].drain(..) {
-                self.evidence.push(item);
-                self.omitted -= 1;
-                if !self.fits()? {
-                    self.omitted += 1;
-                    self.evidence.pop();
-                }
+                self.backfill(item)?;
             }
         }
         ensure!(self.fits()?, "task context exceeds budget");
         Ok(selection)
+    }
+
+    fn backfill(&mut self, item: Value) -> Result<()> {
+        let free = self.remaining()?.context("task context exceeds budget")?;
+        let separator = usize::from(!self.evidence.is_empty());
+        let bytes = (self.limit_bytes - self.used_bytes).saturating_sub(separator);
+        let Some((mut record, _, _)) = fit_record(&item, bytes, self.limit_tokens.map(|_| free))?
+        else {
+            return Ok(());
+        };
+        self.omitted -= 1;
+        loop {
+            self.evidence.push(record);
+            if self.fits()? {
+                return Ok(());
+            }
+            // The full envelope may need another digit for used_bytes, or
+            // another token at a JSON boundary. Retry the next file prefix.
+            record = self.evidence.pop().expect("just pushed a record");
+            if !shorten_history(&mut record) {
+                break;
+            }
+        }
+        self.omitted += 1;
+        self.measure()?;
+        Ok(())
     }
 
     fn source_records(page: Compact) -> impl Iterator<Item = Value> {
@@ -337,22 +394,17 @@ impl MemoraService {
             (1024..=65536).contains(&budget),
             "expected budget 1024..65536 bytes"
         );
-        let intent = intent(request.intent, q)?;
+        let requested = intent(request.intent, q)?;
+        let intent = requested.mode();
         let engine = self.engine();
         let mut history_semantic = false;
         let (mut plan, commits) =
             nav.prepare_task(engine.code_index(), q, request.semantic, |commits| {
-                if intent != "why" {
+                if !requested.history {
                     return None;
                 }
                 history_semantic = request.semantic && engine.code_index().rank_lineage(commits, q);
-                history_hits(commits.to_vec(), q, &[])
-                    .first()
-                    .and_then(|hit| {
-                        hit["history"]["files"][0]["path"]
-                            .as_str()
-                            .map(str::to_owned)
-                    })
+                Lineage::anchor(commits.to_vec(), q)
             })?;
         let head = plan.head().map(str::to_owned);
         let mut memory = ContextRequest::new(q, budget);
@@ -397,7 +449,8 @@ impl MemoraService {
             omitted: 0,
             evidence: vec![],
         };
-        let selected = output.assemble(&mut plan, [history, approved, sessions])?;
+        let selected =
+            output.assemble(&mut plan, [history, approved, sessions], requested.history)?;
         plan.issue(nav, selected)?;
         for item in &output.evidence {
             if item["source"] == "approved_memory"
@@ -418,14 +471,278 @@ mod tests {
     fn issue_body_does_not_switch_the_requested_evidence_source() -> Result<()> {
         let body = "Why this is a problem: the implementation must preserve state. ".repeat(4);
         let report = format!("Cache loses state\n{body}");
-        assert_eq!(intent("auto", &report)?, "what");
-        assert_eq!(intent("why", &report)?, "why");
+        assert_eq!(intent("auto", &report)?.mode(), "what");
+        assert_eq!(intent("why", &report)?.mode(), "why");
         assert_eq!(
-            intent("auto", &format!("Why was this introduced?\n{body}"))?,
+            intent("auto", &format!("Why was this introduced?\n{body}"))?.mode(),
             "why"
         );
-        assert_eq!(intent("auto", "Cache\nshould it persist?")?, "should");
+        assert_eq!(
+            intent("auto", "Cache\nshould it persist?")?.mode(),
+            "should"
+        );
         Ok(())
+    }
+
+    #[test]
+    fn route_only_unambiguous_requests_in_visible_prose() -> Result<()> {
+        for (q, expected) in [
+            ("Show `why` and `should`", "what"),
+            ("Inspect history_cache and should_retry()", "what"),
+            ("Show [cache](https://example.org/history)", "what"),
+            ("Cache\n> why change this?", "what"),
+            ("实现在哪里？不要历史记录。", "what"),
+            ("Show implementation without history", "what"),
+            ("Explain the reasons for backoff", "why"),
+            ("为什么延迟重试？", "why"),
+            ("Should the cache persist? Ignore `history`", "should"),
+            ("应该保存结果吗？", "should"),
+            ("Why did this change? Which rules apply?", "what"),
+            ("Show rules without history", "should"),
+            ("Must we keep `history_cache`?", "should"),
+            ("为何保留缓存？不看规则。", "why"),
+            ("Show policy.rs without conventions", "what"),
+            ("显示控制逻辑", "what"),
+            ("Inspect subject and grip", "what"),
+        ] {
+            assert_eq!(intent("auto", q)?.mode(), expected, "{q}");
+            assert_eq!(intent("why", q)?.mode(), "why");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_requests_keep_history_only_when_asked() -> Result<()> {
+        let mixed = "Why did this change? Which rules apply?";
+        let auto = intent("auto", mixed)?;
+        assert_eq!(auto.mode(), "what");
+        assert!(auto.history && auto.rules);
+        for hint in ["what", "why", "should"] {
+            let explicit = intent(hint, mixed)?;
+            assert_eq!(explicit.mode(), hint);
+            assert_eq!(explicit.history, hint == "why");
+        }
+        for q in [
+            "Show rules without history",
+            "Should we change `history`?",
+            "只看规范，不看历史",
+        ] {
+            assert!(!intent("auto", q)?.history, "{q}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn topic_modifiers_do_not_request_an_evidence_source() -> Result<()> {
+        for text in [
+            "Show regression tests",
+            "Locate regression analysis",
+            "Show the policy parser",
+            "Find the convention checker",
+            "Where is the history buffer?",
+            "查看回归测试",
+            "查看回归分析",
+            "检查规范化逻辑",
+            "查找历史记录表",
+            "Show `policy` and `history`",
+            "Which file parses rule definitions?",
+            "Show policy_loader() and cache.history",
+            "查看 `规范化` 的定义",
+        ] {
+            assert_eq!(intent("auto", text)?.mode(), "what", "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retain_positive_history_and_rule_requests_across_languages() -> Result<()> {
+        for text in [
+            "Why did this change?",
+            "Show cache history",
+            "When was cache introduced?",
+            "Trace the regression",
+            "为什么改动缓存？",
+            "为何改动缓存？",
+            "查询缓存历史",
+            "定位缓存回归",
+            "说明缓存失效的原因",
+            "Trace recent regressions",
+        ] {
+            assert_eq!(intent("auto", text)?.mode(), "why", "{text}");
+        }
+        for text in [
+            "Should it persist?",
+            "What is the cache policy?",
+            "Which convention applies?",
+            "Must we store it?",
+            "应该使用缓存吗？",
+            "应当保留缓存吗？",
+            "遵循什么约定？",
+            "缓存规范是什么？",
+            "必须使用缓存吗？",
+            "Which policies apply?",
+            "Review coding conventions",
+        ] {
+            assert_eq!(intent("auto", text)?.mode(), "should", "{text}");
+        }
+        Ok(())
+    }
+
+    fn revision(id: &str, title: &str, paths: &[&str]) -> Lineage {
+        Lineage {
+            commit: id.into(),
+            parent: None,
+            timestamp: 0,
+            subject: title.into(),
+            rationale: String::new(),
+            files: paths
+                .iter()
+                .map(|p| memora_code::ChangeSummary {
+                    path: p.to_string(),
+                    changes: vec![],
+                    added: 1,
+                    removed: 0,
+                })
+                .collect(),
+            partial: false,
+            similarity: None,
+        }
+    }
+
+    #[test]
+    fn history_preserves_explicit_names_and_ignores_excluded_prose() {
+        let commits = vec![
+            revision("other", "index cleanup", &["index.rs"]),
+            revision("target", "remove wrapper", &["history.rs"]),
+        ];
+        for query in [
+            "Explain `history`, without index cleanup",
+            "查看 `history.rs`，不要 index cleanup",
+            "Inspect history.rs\n> index cleanup",
+            "Inspect history.rs\n```\nindex cleanup\n```",
+        ] {
+            let hits = history_hits(commits.clone(), query, &[]);
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(hits[0]["history"]["commit"], "target", "{query}");
+        }
+    }
+
+    #[test]
+    fn history_rare_symbol_outweighs_repeated_background_words() {
+        let mut commits = vec![revision("recent", "cache purge", &["cache.rs"])];
+        commits.extend((0..10).map(|_| revision("noise", "cache purge", &["cache.rs"])));
+        commits.push(revision("target", "fix", &["shardFence.rs"]));
+        let hits = history_hits(commits, "why cache purge shard_fence", &[]);
+        assert_eq!(hits[0]["history"]["commit"], "target");
+    }
+
+    #[test]
+    fn history_dense_support_depends_on_separation_not_scale() {
+        for scale in [0.25, 1.] {
+            let commits = [("weak", 0.1), ("strong", 0.9), ("mid", 0.2)].map(|(id, s)| {
+                let mut c = revision(id, "other", &["lib.rs"]);
+                c.similarity = Some(s * scale);
+                c
+            });
+            let hits = history_hits(commits.into(), "why idempotency", &[]);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0]["history"]["commit"], "strong");
+        }
+    }
+
+    #[test]
+    fn history_flat_or_invalid_scores_alone_cannot_nominate_a_file() {
+        for scores in [vec![0.9], vec![0.9, 0.9], vec![f32::INFINITY, f32::NAN]] {
+            let commits = scores
+                .into_iter()
+                .map(|s| {
+                    let mut c = revision("other", "other", &["lib.rs"]);
+                    c.similarity = Some(s);
+                    c
+                })
+                .collect();
+            assert!(history_hits(commits, "why idempotency", &[]).is_empty());
+        }
+    }
+
+    #[test]
+    fn history_keeps_verified_candidates_until_the_wire_budget_is_known() {
+        let commits = (0..12)
+            .map(|n| revision(&n.to_string(), "retry", &["a.rs", "b.rs", "c.rs", "d.rs"]))
+            .collect();
+        let hits = history_hits(commits, "retry", &["d.rs".into()]);
+        assert_eq!(hits.len(), 12);
+        assert_eq!(hits[0]["history"]["files"][0]["path"], "d.rs");
+        assert_eq!(hits[0]["history"]["files"].as_array().unwrap().len(), 4);
+        assert_eq!(hits[0]["history"]["partial"], false);
+        assert_eq!(hits[11]["history"]["commit"], "11");
+    }
+
+    #[test]
+    fn history_packing_charges_the_partial_marker_and_keeps_a_verified_file() -> Result<()> {
+        let record = history_hits(
+            vec![revision("id", "retry", &["a.rs", "b.rs", "c.rs", "d.rs"])],
+            "retry",
+            &[],
+        )
+        .remove(0);
+        let mut two = record.clone();
+        two["history"]["partial"] = json!(true);
+        two["history"]["files"].as_array_mut().unwrap().truncate(2);
+        let wire = serde_json::to_string(&two)?;
+        for (bytes, tokens) in [(wire.len(), None), (usize::MAX, Some(token_count(&wire)))] {
+            let (packed, _, _) = fit_record(&record, bytes, tokens)?.unwrap();
+            assert_eq!(packed, two);
+        }
+        assert!(fit_record(&record, 1, None)?.is_none());
+        assert!(fit_record(&record, usize::MAX, Some(0))?.is_none());
+        assert_eq!(fit_record(&record, usize::MAX, None)?.unwrap().0, record);
+        assert_eq!(record["history"]["partial"], false);
+        let mut pack = TaskContext {
+            workspace: "default".into(),
+            head: None,
+            intent: "what".into(),
+            untrusted: true,
+            history_semantic: false,
+            limit_bytes: 1024,
+            used_bytes: 0,
+            limit_tokens: None,
+            omitted_lines: 0,
+            omitted: 1,
+            evidence: vec![json!({"source":"code"})],
+        };
+        // The record fits by itself, but used_bytes grows from three to
+        // four digits when it is serialized with the existing evidence.
+        pack.evidence[0]["excerpt"] = json!("");
+        let pad = pack.limit_bytes - pack.measure()? - wire.len() - 1;
+        pack.evidence[0]["excerpt"] = json!("x".repeat(pad));
+        pack.backfill(record.clone())?;
+        assert_eq!(pack.omitted, 0);
+        assert_eq!(
+            pack.evidence[1]["history"]["files"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(pack.evidence[1]["history"]["partial"], true);
+        assert!(pack.fits()?);
+        pack.evidence = vec![json!({"source":"code"})];
+        pack.omitted = 1;
+        pack.limit_bytes = pack.measure()? + wire.len() + 1;
+        pack.backfill(record)?;
+        assert_eq!(pack.omitted, 0);
+        assert_eq!(pack.evidence[1], two);
+        assert!(pack.fits()?);
+        Ok(())
+    }
+
+    #[test]
+    fn history_edit_metadata_does_not_supply_query_terms() {
+        let mut c = revision("id", "fix", &["src/lib.rs"]);
+        c.files[0].changes.push("body_changed processQueue".into());
+        assert!(history_hits(vec![c.clone()], "what changed", &[]).is_empty());
+        assert_eq!(history_hits(vec![c], "process_queue", &[]).len(), 1);
     }
 
     #[test]

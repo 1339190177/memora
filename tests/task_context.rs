@@ -714,3 +714,120 @@ fn task_charges_escaped_source_and_unicode_paths_with_both_limits() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn history_and_source_share_the_wire_budget_only_when_requested() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    git(path, &["init", "-q"]);
+    for n in 0..12 {
+        fs::write(
+            path.join(format!("ledger_{n}.py")),
+            format!("def settle_{n}():\n    return {n}\n"),
+        )?;
+    }
+    git(path, &["add", "."]);
+    git(path, &["commit", "-qm", "Atomic ledger settlement"]);
+    let db = MemoraService::open(":memory:", path)?;
+    let mut nav = NavigationSession::default();
+    for budget in [1024, 8192] {
+        let history = task(&db, &mut nav, "why ledger settlement", budget, false)?;
+        let change = &history.evidence[0]["history"];
+        let count = change["files"].as_array().unwrap().len();
+        assert!(count > 0);
+        assert_eq!(change["partial"], count < 12);
+        assert_eq!(count == 12, budget == 8192);
+        assert!(history.evidence.iter().any(|v| v["path"].is_string()));
+        let source = task(&db, &mut nav, "ledger settlement", budget, false)?;
+        assert!(source.evidence[0]["path"].is_string());
+        if budget == 8192 {
+            assert!(source.evidence.iter().any(|v| v["source"] == "commit"));
+        }
+    }
+    Ok(())
+}
+#[test]
+fn mixed_intent_preserves_source_rules_and_commit_within_budget() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    let mut db = MemoraService::open(":memory:", root.path())?;
+    let active = db.propose("review", proposal("retry_payment must use jitter"), 1)?;
+    db.review(active, Review::Approve, "owner", 2)?;
+    let mut nav = NavigationSession::default();
+    for query in [
+        "Why change retry_payment and what should we do now?",
+        "为什么修改 retry_payment？按现在的规范应怎么改？",
+    ] {
+        for budget in [1024, 2048] {
+            let pack = db.task_context_with_tokens(
+                TaskRequest {
+                    query,
+                    intent: "auto",
+                    budget,
+                    sessions: false,
+                    semantic: false,
+                    workspace: "default",
+                },
+                &mut nav,
+                50,
+                Some(512),
+            )?;
+            let wire = serde_json::to_string(&pack)?;
+            assert_eq!(pack.used_bytes, wire.len());
+            assert!(pack.used_bytes <= budget && memora::code::token_count(&wire) <= 512);
+            assert_eq!(pack.intent, "what");
+            assert_eq!(pack.evidence[0]["source"], "code");
+            assert!(
+                pack.evidence
+                    .iter()
+                    .any(|e| e["source"] == "approved_memory" && e["id"] == active)
+            );
+            assert!(
+                pack.evidence.iter().any(|e| e["source"] == "commit"
+                    && e["history"]["commit"] == pack.head.as_deref().unwrap()),
+                "{wire}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_intent_keeps_history_when_available_without_requiring_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    git(path, &["init", "-q"]);
+    fs::write(
+        path.join("cache.py"),
+        "def cachePolicy(key):\n    return key\n",
+    )?;
+    fs::write(
+        path.join("cache.rs"),
+        "pub fn cachePolicy(key: usize) -> usize { key }\n",
+    )?;
+    git(path, &["add", "."]);
+    let db = MemoraService::open(":memory:", path)?;
+    let mut nav = NavigationSession::default();
+    let queries = [
+        "Why choose cachePolicy and what should we change?",
+        "为什么选择 cachePolicy？按现在的规范应怎么改？",
+    ];
+    for committed in [false, true] {
+        if committed {
+            git(path, &["commit", "-qm", "choose cachePolicy cache design"]);
+        }
+        for query in queries {
+            for budget in [1024, 2048] {
+                let pack = task(&db, &mut nav, query, budget, false)?;
+                assert_eq!(pack.intent, "what");
+                assert_eq!(pack.evidence[0]["source"], "code");
+                assert_eq!(
+                    pack.evidence.iter().any(|e| e["source"] == "commit"),
+                    committed,
+                    "{query} {budget}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

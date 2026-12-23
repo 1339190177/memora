@@ -148,7 +148,7 @@ The workbench can create project configuration for Codex, Claude Code or Cursor.
 
 The [Memora plugin](plugins/memora) bundles the [memora-graph skill](plugins/memora/skills/memora-graph/SKILL.md) and a local `mcp --code-only` server. Its three tools return definitions, search results and source excerpts. The skill uses the CLI for callers, test relationships and revision comparisons. Index data stays on disk. Your agent may send retrieved source to its model provider.
 
-For cross-file questions, the skill links to [query patterns](plugins/memora/skills/memora-graph/references/query-patterns.md), [architecture](plugins/memora/skills/memora-graph/references/architecture-analysis.md), [impact](plugins/memora/skills/memora-graph/references/change-impact.md) and [revision analysis](plugins/memora/skills/memora-graph/references/revision-analysis.md). The skill selects a primary guide based on the question. For [counterfactual checks](plugins/memora/skills/memora-graph/references/counterfactual-verification.md), it traces when a test captures the result and checks whether the proposed change would alter that value.
+For cross-file questions, the skill links to [query patterns](plugins/memora/skills/memora-graph/references/query-patterns.md), [architecture](plugins/memora/skills/memora-graph/references/architecture-analysis.md), [impact](plugins/memora/skills/memora-graph/references/change-impact.md) and [revision analysis](plugins/memora/skills/memora-graph/references/revision-analysis.md). For [counterfactual checks](plugins/memora/skills/memora-graph/references/counterfactual-verification.md), it traces when a test captures the result and checks whether the proposed change would alter that value.
 
 Build from this checkout or use a compatible `memora` on your agent's PATH. Run the install commands from the Memora repository.
 
@@ -166,7 +166,7 @@ Start a new Codex session in the target Git root and ask `$memora-graph Which ca
 
 For Cursor Agent, skip the two Codex commands. From the target repository, run `"$MEMORA_AGENT"`. It resolves guide paths inside a temporary plugin copy and forwards arguments unchanged.
 
-To enable automatic selection for the project, install the [Cursor rule](plugins/memora/rules/repository-analysis.mdc) once, then ask a normal question.
+To make optional guidance available to Cursor without applying it to every request, install the [Cursor rule](plugins/memora/rules/repository-analysis.mdc) once, then ask a normal question.
 
 ```sh
 "$MEMORA_AGENT" --install-rule
@@ -326,7 +326,7 @@ Each command refreshes the current project's index. A path reports each edge's s
 
 ## Code search
 
-Run `memora code setup` to install project guidance for Graph. Run `memora memory setup` to add Context Pack and memory retrieval to the same guide. Either order produces one guide under `.memora/agent-guide.md` with pointers in `AGENTS.md` and `CLAUDE.md`. Both commands accept `--strict` and `--normal` for the shared repository mode. Use `memora code agent-guide` or `memora memory agent-guide` to preview without writing files.
+Run `memora code setup` to install project guidance for Graph. Run `memora memory setup` to add Context Pack and memory retrieval to the same guide. Either order produces one guide under `.memora/agent-guide.md` with pointers in `AGENTS.md` and `CLAUDE.md`. Both commands share the repository mode. With `--normal`, the agent can choose its sources and reading order. Use `--strict` to require the guided workflow. Use `memora code agent-guide` or `memora memory agent-guide` to preview without writing files.
 
 Use `memora mcp --code-only` for a fixed, read-only catalog of `code.search`, `code.def` and `code.context`. In this mode `code.context` takes only `query` and returns source directly, with up to four target files, four same-file definitions named in the query and one matching test file. The 8 KiB source budget excludes metadata. Verified files of up to 40 lines and 3 KiB can be returned whole. For larger files, a matched function can be included in full if it fits the remaining per-excerpt budget. Related definitions include up to 12 lines each. Explicit test requests also check tracked test files for anonymous assertions when no matching indexed test is available. Empty test results do not establish that no tests exist. This mode disables memory, handoff and tool discovery routes.
 

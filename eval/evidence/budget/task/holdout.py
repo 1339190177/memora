@@ -9,6 +9,8 @@ import subprocess
 import tarfile
 import zipfile
 
+SAMPLE_SIZE = 24
+
 ARCHIVES = {
     "py.tar.gz": ("2cd7fad1009c31cc9fb6a035108509e6547547a7a738374f10bd49a09eb3ee3b",
                   "https://files.pythonhosted.org/packages/88/3b/7fa1fe835e2e93fd6d7b52b2f95ae810cf5ba133e1845f726f5a992d62c2/more-itertools-10.6.0.tar.gz"),
@@ -45,6 +47,14 @@ def functions(lang, lines):
 PROBES = {
     "py.tar.gz": ("7153feccaea1ff2e1472f68d4b57fadb796a2ee49d29f638f1c9cd8fb5ebd916",
                   "https://files.pythonhosted.org/packages/7a/fb/214de4d813f566849956915ff07ee60f2b86424f294525e60e01c460d4d2/boltons-24.0.0.tar.gz"),
+}
+
+
+TRANSFER = {
+    "toolz": ("2c86e3d9a04798ac556793bced838816296a2f085017664e4995cb40a1047a02",
+              "https://files.pythonhosted.org/packages/8a/0b/d80dfa675bf592f636d1ea0b835eab4ec8df6e9415d8cfd766df54456123/toolz-1.0.0.tar.gz"),
+    "pydash": ("7cc44ebfe5d362f4f5f06c74c8684143c5ac481376b059ff02570705523f9e2e",
+               "https://files.pythonhosted.org/packages/2f/24/91c037f47e434172c2112d65c00c84d475a6715425e3315ba2cbb7a87e66/pydash-8.0.5.tar.gz"),
 }
 
 
@@ -89,7 +99,7 @@ def freeze(root, name, spec):
     git("init", "-q")
     git("add", "-f", ".")
     git("-c", "user.name=eval", "-c", "user.email=eval@localhost", "commit", "-qm", "snapshot")
-    pairs = [examples[k] for k in sorted(examples)[:24]]
+    pairs = [examples[k] for k in sorted(examples)[:SAMPLE_SIZE]]
     for index, label in enumerate(["questions", "refs"]):
         (root / f"{lang}.{label}").write_text(json.dumps([p[index] for p in pairs]))
     print(lang, len(pairs), git("rev-parse", "HEAD^{tree}"))
@@ -98,7 +108,12 @@ def freeze(root, name, spec):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--probes", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--probes", action="store_true")
+    group.add_argument("--transfer", choices=TRANSFER)
     args = parser.parse_args()
-    for archive, spec in (PROBES if args.probes else ARCHIVES).items():
+    archives = PROBES if args.probes else ARCHIVES
+    if args.transfer:
+        archives = {"py.tar.gz": TRANSFER[args.transfer]}
+    for archive, spec in archives.items():
         freeze(args.root, archive, spec)

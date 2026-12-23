@@ -15,9 +15,8 @@ impl CodeIndex<'_> {
     ) -> Result<()> {
         let key = task.trim_matches('"');
         let normalized = terms(key);
-        let words = normalized.split_whitespace().take(13).collect::<Vec<_>>();
+        let words = normalized.split_whitespace().collect::<Vec<_>>();
         if words.is_empty()
-            || words.len() > 12
             || memora_storage::sensitive(task)
             || !self
                 .db
@@ -103,50 +102,42 @@ impl CodeIndex<'_> {
 
 // Module-level assignments can lie outside every indexed function. Return
 // the verified text line itself, never a nearby, unrelated definition.
-fn default_key(task: &str) -> Option<&str> {
-    let title = task.trim_start().lines().next()?;
-    let tokens = || title.split(|c: char| !c.is_alphanumeric() && c != '_');
-    if !tokens().any(|w| w.eq_ignore_ascii_case("default") || w.eq_ignore_ascii_case("defaults"))
-        && !title.contains("默认")
-    {
-        return None;
-    }
-    let mut keys = tokens().filter(|w| {
-        (5..=80).contains(&w.len())
-            && w.starts_with(|c: char| c.is_ascii_uppercase())
-            && w.contains('_')
-            && w.bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    });
+fn assignment_key(query: &super::Query<'_>) -> Option<String> {
+    let mut keys = query
+        .prose
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| super::intent::compound_identifier(w));
     let key = keys.next()?;
-    keys.all(|k| k == key).then_some(key)
+    keys.all(|k| k == key).then(|| key.to_owned())
 }
 
 impl CodeIndex<'_> {
-    pub(super) fn default_assignment(
+    pub(super) fn assignment(
         &self,
-        task: &str,
+        query: &super::Query<'_>,
         verified: &mut Verified,
     ) -> Result<Option<Hit>> {
-        let Some(key) = default_key(task) else {
+        let Some(key) = assignment_key(query) else {
             return Ok(None);
         };
-        if memora_storage::sensitive(task) {
+        if memora_storage::sensitive(query.raw) {
             return Ok(None);
         }
-        let source = super::source::SourcePreference::new(task);
         // Only inspect indexed declarations on visible, current source lines.
         // A matching line inside a comment or string is not an assignment.
         let mut stmt = self.db.prepare_cached(
             "SELECT f.path,f.digest,s.first_line FROM code_symbol s JOIN code_file f ON f.id=s.file
-             WHERE s.name=?1 AND s.kind='constant' AND f.project=?2",
+             WHERE s.name=?1 AND s.kind IN ('constant','variable') AND f.project=?2",
         )?;
         let mut rows = stmt.query(params![key, self.project])?;
         let mut found = None;
         let mut checked = 0;
         while let Some(row) = rows.next()? {
             let path = row.get_ref(0)?.as_str()?;
-            if source.weight(path) != 1. || !verified.allowed.contains(path)? {
+            if query.excludes(path)
+                || !query.source.preferred(path, false)
+                || !verified.allowed.contains(path)?
+            {
                 continue;
             }
             checked += 1;
@@ -177,7 +168,7 @@ impl CodeIndex<'_> {
             }
             found = Some(literal::line_hit(
                 path,
-                key,
+                &key,
                 n,
                 line.chars().take(400).collect(),
             ));
@@ -196,10 +187,17 @@ mod tests {
         let db = rusqlite::Connection::open_in_memory()?;
         db.execute_batch(include_str!("../schema.sql"))?;
         let index = CodeIndex::new(&db, root.to_str().unwrap());
-        let task = "Change the default LOG_LEVEL";
-        assert_eq!(default_key("Read LOG_LEVEL"), None);
-        assert_eq!(default_key("default LOG_LEVEL and LOG_PATH"), None);
-        let find = |paths: Vec<String>| index.default_assignment(task, &mut Verified::new(paths));
+        let query = super::super::Query::parse("Change the default LOG_LEVEL");
+        let key = |q: &str| assignment_key(&super::super::Query::parse(q));
+        assert_eq!(key("Do not show default LOG_LEVEL"), None);
+        assert_eq!(key("不要默认 LOG_LEVEL"), None);
+        assert_eq!(key("`default LOG_LEVEL`"), None);
+        assert_eq!(
+            key("Request\ndefault cacheSize"),
+            Some("cacheSize".to_owned())
+        );
+        assert_eq!(key("default LOG_LEVEL and LOG_PATH"), None);
+        let find = |paths: Vec<String>| index.assignment(&query, &mut Verified::new(paths));
         let insert = |path: &str, src: &str| -> Result<()> {
             std::fs::write(root.join(path), src)?;
             db.execute(

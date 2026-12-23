@@ -1,18 +1,16 @@
 # Code-only MCP contract
 
-The plugin starts `memora --project . mcp --code-only`. This catalog has three direct reads. It has no discovery, paging via `code.read`, or general graph traversal. Use local source or the CLI for those missing reads. If a different host exposes different tools, inspect its live schema first.
+The bundled plugin starts `memora --project . mcp --code-only`. The host's live tool definitions determine which reads are available, how names are prefixed, which arguments are required and what defaults apply. Use repository-relative paths and omit unused fields. For an unavailable read, local source or the CLI may provide the same evidence.
 
-| Tool | Required | Optional | Evidence to inspect |
-| --- | --- | --- | --- |
-| `code.context` | `query` string | none | `targets`, `related_definitions`, `relevant_tests` |
-| `code.search` | `query` string | `limit` integer (default 8), `full` boolean (default false) | `hits`, including collapsed alternatives when present |
-| `code.def` | `symbol` string | `file`, `revision`, `path_rules` | `definitions`, qualified name, signature and location |
+| Read | Evidence to inspect |
+| --- | --- |
+| `code.context` | `targets`, `related_definitions`, `relevant_tests` |
+| `code.search` | `hits`, including collapsed alternatives when present |
+| `code.def` | `definitions`, qualified name, signature and location |
 
-Use repository-relative paths. Omit unused fields. Extra fields such as `pattern`, `path` and `project` are rejected. Names in the host may carry a server prefix.
+Use `file` to disambiguate a definition. On committed revisions, `path_rules` supports ordered Gitignore-style exclusions followed by re-inclusions. For a working tree, inspect returned paths or use `file`.
 
-- Restrict a duplicate definition to one file with `{"symbol":"open","file":"src/store.ts"}`.
-- Inspect suppressed methods, repeated snippets or generated matches only when needed with `{"query":"ledger append","limit":4,"full":true}`. This restores alternatives. It does not fetch a whole function.
-- Filter a committed definition with `{"symbol":"open","revision":"HEAD","path_rules":{"exclude":["vendor/**"],"include":["vendor/adapters/**"]}}`. These are ordered Gitignore-style exclusions followed by re-inclusions, valid only with a committed revision. For current files, use `file` or inspect returned paths.
+With `code.search`, `full=true` restores collapsed alternatives. Excerpts can still be incomplete.
 
 A definition's `start` and `end` can exceed the text actually returned. Check `snippet_start`, `snippet_end` and any omitted sections before citing a line. A hit with only a signature establishes location. Read the body to establish behavior. When the host spills a large result to an output file, inspect that result or narrow the request.
 

@@ -169,23 +169,17 @@ fn definitions(
 
 fn roles(q: &str, seeds: &[&str], allowed: &HashSet<String>, out: &mut Paths) {
     let lower = q.to_ascii_lowercase();
-    let needs_config = ["config", "setting", "dependency", "配置", "依赖"]
-        .iter()
-        .any(|s| lower.contains(s));
+    let expanded = crate::dictionary::translate(q, false).prompt(q);
+    let terms = crate::search::terms(&expanded);
+    let query_terms: HashSet<_> = terms.split_whitespace().collect();
     let named = lower
         .split(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '-' | '_' | '/'))
         .map(|s| s.trim_end_matches('.').trim_start_matches("./"))
         .filter(|s| s.contains('.'))
         .collect::<HashSet<_>>();
-    let issue = ["fixes #", "resolves #", "fix #"]
-        .iter()
-        .any(|s| lower.contains(s));
-    let mut wanted = vec!["implementation", "declaration"];
-    if wants_tests(q) || issue || lower.contains("bug") || lower.contains("修复") {
+    let mut wanted = vec!["implementation", "declaration", "config"];
+    if wants_tests(q) {
         wanted.push("test")
-    }
-    if needs_config || !named.is_empty() {
-        wanted.push("config")
     }
     wanted.retain(|r| !seeds.iter().any(|s| role(s) == *r));
     if wanted.is_empty() {
@@ -200,11 +194,18 @@ fn roles(q: &str, seeds: &[&str], allowed: &HashSet<String>, out: &mut Paths) {
         let name = stem(path);
         let explicit = !named.is_empty() && named.contains(path.to_ascii_lowercase().as_str());
         let kind = role(path);
-        if wanted.contains(&kind)
-            && (explicit
-                || (modules.contains(&name) && (kind != "config" || needs_config))
-                || (needs_config && kind == "config" && !text_path(Path::new(path))))
-        {
+        // Require evidence for the actual candidate name. A request for
+        // settings alone cannot justify every configuration file in a tree.
+        let related = if kind == "config" {
+            let key = name.to_ascii_lowercase();
+            query_terms.contains(key.as_str())
+                || (!text_path(Path::new(path))
+                    && !key.is_empty()
+                    && query_terms.iter().any(|term| term.starts_with(&key)))
+        } else {
+            modules.contains(&name)
+        };
+        if wanted.contains(&kind) && (explicit || related) {
             out.entry(path.clone()).or_default().role = Some(kind);
         }
     }

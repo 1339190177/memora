@@ -27,18 +27,6 @@ def install_rule():
     resources = [source / "SKILL.md", *sorted((source / "references").glob("*.md"))]
     files = {root / guide / path.relative_to(source): path.read_bytes() for path in resources}
     rule = (PLUGIN / RULE).read_text()
-    header, body = rule.rsplit("---\n", 1)
-    rule = (
-        header
-        + "---\n"
-        + (
-            "\nFor multi-step repository questions, use the project paths below. "
-            "Read the chosen guide before searching source. "
-            "Choose by the requested deliverable, even when the question also asks for tests. "
-            "Use the last row only if the earlier rows do not apply.\n"
-        )
-        + body
-    )
     for path in resources:
         local = (guide / path.relative_to(source)).as_posix()
         rule = rule.replace(path.name, f"`{local}`")
@@ -85,7 +73,7 @@ def main():
         if not summary or summary == description:
             sys.exit("Expected a single-line skill description")
         entry = json.dumps(
-            f"{summary} Open {skill} and the selected guide under {skill.parent}/references/."
+            f"{summary} Guide location {skill}."
         )
         skill.write_text(f"---\n{header}\ndescription: {entry}\n{body}")
         return subprocess.run(

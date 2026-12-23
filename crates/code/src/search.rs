@@ -17,6 +17,9 @@ mod frontier;
 mod fusion;
 mod heading;
 mod importers;
+mod intent;
+pub(crate) use first::upper_class;
+pub(crate) use intent::{affirmative_prose, history_keys, task_head};
 mod language;
 mod literal;
 #[cfg(feature = "local-model")]
@@ -39,8 +42,8 @@ mod substring;
 use super::{CodeIndex, digest, read, tree::visibility::Visibility};
 use anyhow::{Result, ensure};
 pub use dispatch::Dispatch;
-use expand::Intent;
 use first::Goal;
+use intent::{Intent, Query};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use std::{
@@ -252,9 +255,7 @@ impl Results {
     /// Preserve a generated-only match, explicit paths and requests for bundles.
     pub fn prefer_source(&mut self, query: &str) -> usize {
         let preference = source::SourcePreference::new(query);
-        let artifact = |h: &Hit| {
-            preference.deprioritize(&h.location.path) && !query.contains(&h.location.path)
-        };
+        let artifact = |h: &Hit| preference.deprioritize(&h.location.path);
         let names = self
             .hits
             .iter()
@@ -308,49 +309,50 @@ pub(crate) fn terms(s: &str) -> String {
     }
     out
 }
+fn function_word(word: &str) -> bool {
+    static WORDS: std::sync::LazyLock<std::collections::HashSet<&str>> =
+        std::sync::LazyLock::new(|| include_str!("../data/function-words.txt").lines().collect());
+    WORDS.contains(word)
+}
+
 pub(super) fn query_terms(normalized: &str) -> impl Iterator<Item = &str> {
     normalized
         .split_whitespace()
-        .filter(|t| {
-            t.len() > 1
-                && !matches!(
-                    *t,
-                    "how"
-                        | "the"
-                        | "does"
-                        | "for"
-                        | "an"
-                        | "to"
-                        | "where"
-                        | "are"
-                        | "from"
-                        | "this"
-                        | "why"
-                        | "in"
-                        | "is"
-                        | "and"
-                        | "of"
-                        | "when"
-                        | "on"
-                        | "with"
-                        | "which"
-                        | "在哪里"
-                        | "哪里"
-                        | "如何"
-                        | "什么"
-                        | "为什么"
-                        | "一个"
-                        | "没有"
-                )
-        })
-        .take(64)
+        .filter(|t| t.len() > 1 && !function_word(t))
 }
 
 pub(super) fn query(task: &str) -> String {
-    query_terms(&terms(task))
-        .map(|s| format!("\"{s}\""))
-        .collect::<BTreeSet<_>>()
+    // Parts of identifiers, calls and inline code can be function words
+    // in prose. Keep their lexical evidence even in mixed questions.
+    let mut protected = BTreeSet::new();
+    for token in
+        task.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '.' | ':' | '(' | '`'))
+    {
+        let token = token.trim_end_matches(['.', ':']);
+        if intent::compound_identifier(token)
+            || token.contains(['.', '(', '`'])
+            || token.contains("::")
+        {
+            protected.extend(
+                terms(token)
+                    .split_whitespace()
+                    .filter(|w| function_word(w))
+                    .map(str::to_owned),
+            );
+        }
+    }
+    let normalized = terms(task);
+    let mut words = normalized
+        .split_whitespace()
+        .filter(|t| t.len() > 1 && (!function_word(t) || protected.contains(*t)))
+        .collect::<BTreeSet<_>>();
+    if words.is_empty() {
+        // A bare name can also be a grammatical word.
+        words.extend(normalized.split_whitespace().filter(|t| t.len() > 1));
+    }
+    words
         .into_iter()
+        .map(|s| format!("\"{s}\""))
         .collect::<Vec<_>>()
         .join(" OR ")
 }
@@ -632,7 +634,6 @@ impl CodeIndex<'_> {
                         || w.contains('_')
                         || w.chars().skip(1).any(|c| c.is_ascii_uppercase()))
             })
-            .take(12)
             .map(|s| s.to_ascii_lowercase())
             .collect::<BTreeSet<_>>();
         let mut stems = BTreeSet::new();
@@ -787,7 +788,12 @@ impl CodeIndex<'_> {
             return std::thread::scope(|scope| {
                 let pending = std::thread::Builder::new()
                     .name("memora-code-query".into())
-                    .spawn_scoped(scope, move || encode(config.embedding, &prompt(task)))
+                    .spawn_scoped(scope, move || {
+                        encode(
+                            config.embedding,
+                            &prompt(Query::parse(task).retrieval.trim()),
+                        )
+                    })
                     .ok();
                 self.search_inner(task, limit, semantic, hints, None, pending)
             });
@@ -813,6 +819,8 @@ impl CodeIndex<'_> {
         #[cfg(feature = "local-model")] pending: Option<Pending<'_>>,
     ) -> Result<Results> {
         let mut timer = crate::IndexTimer::start();
+        let query = Query::parse(task);
+        let task = query.retrieval.trim();
         if !self.has_index()? {
             let paths = visible_sources(self.project, false)?;
             timer.lap("search.visible", paths.len());
@@ -885,7 +893,7 @@ impl CodeIndex<'_> {
                 }
             }
             timer.lap("search.exact", scores.len());
-            let q = query(task);
+            let q = self::query(task);
             let lookup = self.document_lookup()?;
             timer.record("search.lookup", lookup.label(), 1, 0);
             if !q.is_empty() {
@@ -957,16 +965,18 @@ impl CodeIndex<'_> {
             }
         }
         timer.lap("search.hints", hints.len());
-        let intent = Intent::detect(task);
-        let prose = (!literal::identifier(task) || task.chars().any(han))
-            && hints.is_empty()
-            && !scores.values().any(|c| c.exact);
+        // An identifier can contain relationship words (e.g. a test
+        // prefix). Its verified definition should expose both directions.
+        let exact = scores.values().any(|c| c.exact);
+        let intent = if exact { Intent::GENERAL } else { query.intent };
+        let prose =
+            (!literal::identifier(task) || task.chars().any(han)) && hints.is_empty() && !exact;
         if prose {
             self.function_fields(&q, &mut scores)?;
             timer.lap("search.fields", scores.len());
         }
         let goal = if self.expand && hints.is_empty() && !scores.values().any(|c| c.exact) {
-            Goal::parse(task, intent)
+            Goal::parse(&query)
         } else {
             Goal::default()
         };
@@ -1033,10 +1043,11 @@ impl CodeIndex<'_> {
             automatic
                 && semantic
                 && prose
-                && matches!(intent, Intent::General | Intent::Implementation)
+                && intent.implementation_only_or_general()
                 && goal.anchor.is_none(),
         );
-        let pending_phrases = self.fuse(task, &mut scores, &ranks, precise, &mut fusion, limit)?;
+        let pending_phrases =
+            self.fuse(&query, &mut scores, &ranks, precise, &mut fusion, limit)?;
         #[cfg(feature = "partial-bench")]
         if self.partial.direct
             && let Some(q) = &vector
@@ -1087,11 +1098,16 @@ impl CodeIndex<'_> {
             let compare = prose
                 && semantic
                 && !scores.values().any(|c| c.named)
-                && !matches!(intent, Intent::Callers | Intent::Impact)
+                && !intent.incoming()
                 && goal.anchor.is_none();
-            self.diversify_shortlist(&mut ranked, &scores, &mut verified, compare.then_some(task))?;
-            if compare && matches!(intent, Intent::General | Intent::Implementation) {
-                behavior = self.prefer_behavior(task, &mut ranked, &mut verified)?;
+            self.diversify_shortlist(
+                &mut ranked,
+                &scores,
+                &mut verified,
+                compare.then_some(&query),
+            )?;
+            if compare && intent.implementation_only_or_general() {
+                behavior = self.prefer_behavior(&query, &mut ranked, &mut verified)?;
             }
             if goal.anchor.is_some() {
                 if let Some((seed, target)) = self.test_callee(&mut scores, &mut verified)? {
@@ -1099,21 +1115,23 @@ impl CodeIndex<'_> {
                     first::promote(&mut ranked, seed);
                     first::promote(&mut ranked, target);
                 }
-            } else if prose && (intent == Intent::Implementation || goal.action.is_some()) {
+            } else if prose && (intent == Intent::IMPLEMENTATION || goal.action.is_some()) {
                 // Only a verified dispatch path can nominate an endpoint.
                 let shortlist = ranked.iter().take(8).map(|(_, id)| (*id, &scores[id]));
+                let strong_action =
+                    first::upper_class(shortlist.clone().filter_map(|(_, c)| c.action));
                 let route = shortlist.clone().find(|(_, c)| {
                     c.endpoint
-                        && (c.similarity.is_some_and(|s| s >= 0.5)
-                            || (!semantic && intent == Intent::Implementation))
+                        && (c.similarity.is_some_and(|s| s.is_finite() && s > 0.)
+                            || (!semantic && intent == Intent::IMPLEMENTATION))
                 });
                 let focused = shortlist
                     .filter(|(_, c)| {
-                        c.via
-                            .as_ref()
-                            .is_some_and(|v| v.direction == "callee" && v.confidence >= 0.6)
+                        c.via.as_ref().is_some_and(|v| {
+                            v.direction == "callee" && first::resolved(&v.resolution)
+                        })
                     })
-                    .filter(|(_, c)| c.action.unwrap_or(0.) >= 0.55)
+                    .filter(|(_, c)| strong_action.contains(c.action))
                     .max_by(|(_, a), (_, b)| a.action.unwrap().total_cmp(&b.action.unwrap()));
                 if let Some((target, _)) = route.or(focused) {
                     preferred = Some((
@@ -1142,13 +1160,10 @@ impl CodeIndex<'_> {
             if self.expand {
                 self.traceback(task, &mut ranked, &mut scores, &mut verified)?;
             }
-            if self.expand && !matches!(intent, Intent::Callers | Intent::Impact) {
+            if self.expand && !intent.incoming() {
                 self.heading_types(task, &mut ranked, &mut scores, &mut verified)?;
             }
-            if self.expand
-                && limit > 1
-                && matches!(intent, Intent::General | Intent::Implementation)
-            {
+            if self.expand && limit > 1 && intent.implementation_only_or_general() {
                 self.pair_declaration(&mut ranked, &mut scores, &mut verified)?;
                 if limit >= 4 {
                     self.related_implementation(task, &mut ranked, &mut scores, &mut verified)?;
@@ -1163,7 +1178,7 @@ impl CodeIndex<'_> {
             }
         }
         if prose
-            && intent == Intent::Tests
+            && intent.has(Intent::TESTS)
             && preferred.is_none()
             && limit >= 4
             && !scores.values().any(|c| c.named)
@@ -1228,9 +1243,15 @@ impl CodeIndex<'_> {
             let mut rows = stmt.query(params![self.project, id])?;
             let Some(row) = rows.next()? else { continue };
             let location = location(row)?;
+            if !exact && query.excludes(&location.path) {
+                continue;
+            }
             // An explicitly scoped lookup asks for the use in that file.
             // Do not inject a global default from a different module.
-            if scoped && location.kind == "constant" && !scores[&id].named {
+            if scoped
+                && matches!(location.kind.as_str(), "constant" | "variable")
+                && !scores[&id].named
+            {
                 continue;
             }
             if !verify(&mut verified, root, &location.path, row.get(5)?)? {
@@ -1394,22 +1415,32 @@ impl CodeIndex<'_> {
             && prose
             && preferred.is_none()
             && !scores.values().any(|c| c.named)
-            && matches!(intent, Intent::General | Intent::Implementation)
-            && let Some(hit) = self.default_assignment(task, &mut verified)?
+            && intent.implementation_only_or_general()
+            && let Some(hit) = self.assignment(&query, &mut verified)?
         {
-            hits.insert(0, hit);
-            hits.truncate(limit);
+            // A verified declaration can lead its own references. Keep
+            // unrelated results and the declaration's metadata intact.
+            let referenced = hits.first().is_some_and(|h| {
+                h.snippet
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|word| word == hit.location.name)
+            });
+            let pos = hits.iter().position(|h| {
+                h.location.path == hit.location.path && h.location.start == hit.location.start
+            });
+            if let Some(i) = pos {
+                if referenced {
+                    hits[..=i].rotate_right(1);
+                }
+            } else {
+                hits.insert(usize::from(!hits.is_empty() && !referenced), hit);
+                hits.truncate(limit);
+            }
         }
-        if self.expand
-            && prose
-            && semantic
-            && !scoped
-            && limit >= 6
-            && !matches!(intent, Intent::Callers | Intent::Impact)
-        {
+        if self.expand && prose && semantic && !scoped && limit >= 6 && !intent.incoming() {
             // The evidence planner ranks additions together with all original hits.
             let capacity = if self.evidence_pool { limit + 2 } else { limit };
-            self.companions(task, &mut hits, &mut verified, capacity, &protected)?;
+            self.companions(&query, &mut hits, &mut verified, capacity, &protected)?;
         }
         // Only reorder verified hits, after all membership decisions.
         if automatic
@@ -1419,7 +1450,8 @@ impl CodeIndex<'_> {
             && !scoped
             && preferred.is_none()
             && behavior.is_none()
-            && !matches!(intent, Intent::Tests | Intent::Impact)
+            && !intent.has(Intent::TESTS)
+            && !intent.has(Intent::IMPACT)
             && !scores.values().any(|c| c.named)
             && (std::env::var("MEMORA_PARTIAL_FUSION").as_deref() == Ok("files")
                 || (cfg!(feature = "partial-bench")
@@ -1427,6 +1459,9 @@ impl CodeIndex<'_> {
         {
             let width = limit.min(hits.len());
             file_rank::rank(task, &mut hits[..width]);
+        }
+        if !exact && !query.excluded_languages.is_empty() {
+            hits.retain(|hit| !query.excludes(&hit.location.path));
         }
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]

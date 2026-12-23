@@ -1,13 +1,49 @@
 //! Soft priors for implementation searches. Never remove files from the index:
 //! a generated client, example or declaration can itself be the requested code.
 use super::{Intent, terms};
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::LazyLock,
+};
 
+struct Role {
+    label: &'static str,
+    directories: Vec<&'static str>,
+    suffixes: Vec<&'static str>,
+}
+
+static ROLES: LazyLock<Vec<Role>> = LazyLock::new(|| {
+    include_str!("../../data/source-roles.tsv")
+        .lines()
+        .map(|line| {
+            let mut fields = line.split('\t');
+            let label = fields.next().unwrap();
+            let (dirs, suffixes): (Vec<_>, Vec<_>) = fields.partition(|p| p.ends_with('/'));
+            Role {
+                label,
+                directories: dirs.into_iter().map(|d| d.trim_end_matches('/')).collect(),
+                suffixes,
+            }
+        })
+        .collect()
+});
+
+impl Role {
+    fn matches(&self, path: &str) -> bool {
+        path.rsplit_once('/')
+            .is_some_and(|(dir, _)| dir.split('/').any(|part| self.directories.contains(&part)))
+            || self.suffixes.iter().any(|suffix| path.ends_with(suffix))
+    }
+}
+
+#[derive(Default)]
 pub(super) struct SourcePreference {
-    artifacts: bool,
+    // A true value denotes a direct request, false a supporting mention.
+    pub(super) files: BTreeMap<String, bool>,
+    roles: BTreeSet<&'static str>,
     tests: bool,
-    docs: bool,
-    declarations: bool,
+    pub(super) excluded_test_terms: Vec<String>,
     topic: Option<String>,
 }
 
@@ -18,130 +54,81 @@ pub(super) fn test_path(path: &str) -> bool {
 
 impl SourcePreference {
     pub(super) fn new(task: &str) -> Self {
-        let words = terms(task);
-        let mentions = |options: &[&str]| words.split_whitespace().any(|w| options.contains(&w));
+        super::intent::Query::parse(task).source
+    }
+
+    pub(super) fn observe(&mut self, tag: &'static str) {
+        if ROLES.iter().any(|role| role.label == tag) {
+            self.roles.insert(tag);
+        }
+    }
+
+    pub(super) fn finish(&mut self, task: &str, intent: Intent) {
+        self.tests = intent.has(Intent::TESTS);
         let first = task.lines().next().unwrap_or_default().trim();
-        let topic = first
+        self.topic = first
             .strip_prefix('[')
             .and_then(|s| s.split_once(']'))
             .or_else(|| first.split_once(':'))
             .map(|(label, _)| label.trim())
+            // A single unstructured word may be an issue category. A
+            // component name supplies its own boundaries (case or separators).
             .filter(|label| {
-                (5..=48).contains(&label.len())
-                    && label.split_whitespace().count() <= 3
-                    && label
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-'))
+                label
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-'))
+                    && terms(label).split_whitespace().nth(1).is_some()
             })
-            .map(|label| label.replace([' ', '_', '-'], "").to_ascii_lowercase())
-            .filter(|s| {
-                !matches!(
-                    s.as_str(),
-                    "issue" | "title" | "error" | "feature" | "description"
-                )
-            });
-        let lower = task.to_ascii_lowercase();
-        Self {
-            artifacts: mentions(&[
-                "dist",
-                "bundle",
-                "bundled",
-                "minified",
-                "distribution",
-                "codegen",
-                "sourcemap",
-                "打包",
-                "产物",
-            ]) || [
-                "generated code",
-                "generated file",
-                "generated client",
-                "generated source",
-                "生成代码",
-                "生成文件",
-            ]
-            .iter()
-            .any(|s| lower.contains(s)),
-            tests: Intent::detect(task) == Intent::Tests
-                || mentions(&["spec", "fixture", "benchmark", "snapshot", "基准"]),
-            docs: mentions(&[
-                "doc",
-                "docs",
-                "documentation",
-                "example",
-                "examples",
-                "demo",
-                "tutorial",
-                "示例",
-                "文档",
-                "演示",
-            ]),
-            declarations: mentions(&[
-                "types",
-                "类型",
-                "typing",
-                "typings",
-                "declaration",
-                "declarations",
-                "interface",
-                "声明",
-                "接口",
-            ]) || task.contains(".d.ts"),
-            topic,
-        }
+            .map(|label| label.replace([' ', '_', '-'], "").to_ascii_lowercase());
     }
 
     /// An exact heading can identify a file even with anonymous exports.
-    pub(super) fn evidence(&self, path: &str) -> f32 {
-        if self.topic.is_none() {
-            return 0.;
-        }
-        let Some(stem) = Path::new(path).file_stem().and_then(|s| s.to_str()) else {
-            return 0.;
+    pub(super) fn matches_heading(&self, path: &str) -> bool {
+        let Some(topic) = &self.topic else {
+            return false;
         };
-        if let Some(topic) = &self.topic
-            && stem.replace(['_', '-'], "").eq_ignore_ascii_case(topic)
-        {
-            return 1.5;
-        }
-        0.
+        Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem.replace(['_', '-'], "").eq_ignore_ascii_case(topic))
     }
 
     pub(super) fn deprioritize(&self, path: &str) -> bool {
-        !self.artifacts
-            && (path
-                .split('/')
-                .any(|p| matches!(p, "dist" | "bundles" | "generated" | "__generated__"))
-                || path.ends_with(".min.js")
-                || path.ends_with(".bundle.js"))
-    }
-
-    pub(super) fn requests_tests(&self) -> bool {
-        self.tests
-    }
-
-    pub(super) fn weight(&self, path: &str) -> f32 {
-        let directory = |choices: &[&str]| path.split('/').any(|p| choices.contains(&p));
-        if self.deprioritize(path) {
-            return 0.22;
-        }
-        if !self.tests
-            && (directory(&["__tests__", "__snapshots__", "fixtures", "testdata"])
-                || test_path(path))
-        {
-            return 0.55;
-        }
-        if !self.docs && directory(&["docs", "examples", "demos", "tutorials"]) {
-            return 0.55;
-        }
-        if !self.declarations
-            && [".d.ts", ".d.mts", ".d.cts", ".pyi"]
+        self.files.get(path) != Some(&true)
+            && !self.roles.contains("artifact")
+            && ROLES
                 .iter()
-                .any(|s| path.ends_with(s))
-        {
-            return 0.6;
+                .any(|role| role.label == "artifact" && role.matches(path))
+    }
+
+    /// A test marker and a test path describe the same role. Never
+    /// accumulate separate penalties for these correlated signals.
+    pub(super) fn preferred(&self, path: &str, is_test: bool) -> bool {
+        if self.files.get(path) == Some(&true) {
+            return true;
         }
-        1.
+        let directory = |choices: &[&str]| path.split('/').any(|p| choices.contains(&p));
+        let excluded = || {
+            self.excluded_test_terms.iter().any(|modifier| {
+                path.split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .any(|w| {
+                        modifier
+                            .split_whitespace()
+                            .any(|m| m.eq_ignore_ascii_case(w))
+                            || (modifier.chars().any(super::han)
+                                && crate::dictionary::senses(&w.to_ascii_lowercase())
+                                    .any(|sense| modifier.ends_with(sense)))
+                    })
+            })
+        };
+        !(ROLES
+            .iter()
+            .any(|role| !self.roles.contains(role.label) && role.matches(path))
+            || (!self.tests || excluded())
+                && (is_test
+                    || test_path(path)
+                    || directory(&["__snapshots__", "fixtures", "testdata"])))
     }
 }
 
@@ -150,31 +137,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn path_evidence_is_local_to_the_exact_file() {
+        let q = SourcePreference::new("查看 `dist/app.js` 和 src/api.d.ts");
+        assert!(q.preferred("src/api.d.ts", false));
+        assert!(!q.preferred("src/other.d.ts", false));
+        assert!(!q.deprioritize("dist/app.js"));
+        assert!(q.deprioritize("dist/other.js"));
+        for task in [
+            "not dist/app.js",
+            "other/dist/app.js",
+            "dist/app.jsx",
+            "查看 [链接](dist/app.js)",
+            "check\n\n> dist/app.js",
+        ] {
+            assert!(
+                SourcePreference::new(task).deprioritize("dist/app.js"),
+                "{task}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_evidence_ignores_quoted_and_negative_roles() {
+        for (task, path) in [
+            ("check [api](src/api.d.ts)", "src/api.d.ts"),
+            ("show code\n\n```ts\n// api.d.ts\n```", "api.d.ts"),
+            ("实现，不看文档", "docs/app.ts"),
+            ("Show implementation without declarations", "api.d.ts"),
+            ("Show source, not bundles", "dist/app.js"),
+        ] {
+            assert!(
+                !SourcePreference::new(task).preferred(path, false),
+                "{task}"
+            );
+        }
+    }
+
+    #[test]
     fn heading_evidence_requires_a_whole_name() {
         let q = SourcePreference::new("[DateRange] delimiters appear twice");
-        assert_eq!(
-            q.evidence("DateRange/DateRange.tsx"),
-            q.evidence("DateRange.rs")
-        );
-        assert!(q.evidence("DateRange.rs") > 0.);
+        assert!(q.matches_heading("DateRange/DateRange.tsx"));
+        assert!(q.matches_heading("DateRange.rs"));
         for path in [
             "src/useDateRange.ts",
             "src/useDateRange.py",
             "loadDateRange.js",
+            "DateRangeDemo.tsx",
         ] {
-            assert_eq!(q.evidence(path), 0.);
+            assert!(!q.matches_heading(path));
         }
-        assert_eq!(q.evidence("DateRangeDemo.tsx"), 0.);
-        assert_eq!(
-            SourcePreference::new("[Bug] DateRange").evidence("Bug.ts"),
-            0.
-        );
+        for label in ["Bug", "Description", "Unexpected", "unclassified"] {
+            assert!(
+                !SourcePreference::new(&format!("[{label}] DateRange"))
+                    .matches_heading(&format!("{label}.ts"))
+            );
+        }
+        for label in ["aB", "a_b", "a-b", "a b"] {
+            assert!(SourcePreference::new(&format!("[{label}] note")).matches_heading("ab.ts"));
+        }
     }
 
     #[test]
     fn production_default_is_reversible_and_matches_complete_segments() {
         let source = SourcePreference::new("where is folding handled?");
-        assert_eq!(source.weight("src/distribution/contest.ts"), 1.);
+        assert!(source.preferred("src/distribution/contest.ts", false));
         for (path, query) in [
             ("web/dist/app.js", "find the minified bundle"),
             ("gen/app.min.js", "打包产物在哪里"),
@@ -182,8 +208,8 @@ mod tests {
             ("ui/menu.spec.ts", "which test exercises the menu"),
             ("docs/app.ts", "文档中的用法"),
         ] {
-            assert!(source.weight(path) < 1.);
-            assert_eq!(SourcePreference::new(query).weight(path), 1.);
+            assert!(!source.preferred(path, false));
+            assert!(SourcePreference::new(query).preferred(path, false));
         }
     }
 
@@ -197,7 +223,7 @@ mod tests {
             "docs/demo.tsx",
             "generated/api.rs",
         ] {
-            assert!(source.weight(path) < 1.);
+            assert!(!source.preferred(path, false));
         }
         for path in [
             "src/dist.rs",
@@ -205,11 +231,11 @@ mod tests {
             "lib/api.h",
             "src/api.ts",
         ] {
-            assert_eq!(source.weight(path), 1.);
+            assert!(source.preferred(path, false));
         }
         let requested = SourcePreference::new("打包产物的类型声明和示例");
         for path in ["dist/app.js", "api.d.ts", "examples/main.rs"] {
-            assert_eq!(requested.weight(path), 1.);
+            assert!(requested.preferred(path, false));
         }
     }
 }

@@ -192,11 +192,6 @@ impl Plan {
                     continue;
                 }
                 budget -= bytes;
-                // Include the head of the search ranking even for a behavioural
-                // report that never mentions a specific implementation symbol.
-                if let Some(i) = rank {
-                    weight += 8usize.saturating_sub(i);
-                }
                 // Operators disappear from the lexical index. Keep a bounded
                 // window around the actual comparison, even in a helper whose
                 // name was absent from the report.
@@ -229,6 +224,15 @@ impl Plan {
                     .map(|l| issue.relevance(l))
                     .max()
                     .unwrap_or_default();
+                // A shared parameter can match every body along a call
+                // chain. If the report names a call, reserve the search
+                // prior for matching declarations. Other bodies can still
+                // qualify independently or through verified dependencies.
+                if let Some(i) = rank
+                    && (issue.called.is_empty() || weight > 0)
+                {
+                    weight += 8usize.saturating_sub(i);
+                }
                 weight += relevance;
                 if weight >= 6 {
                     ranked.push((

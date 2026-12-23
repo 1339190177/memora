@@ -87,6 +87,7 @@ fn only_fill_missing_roles() {
         "Widget.d.ts",
         "Widget.test.js",
         "config.py",
+        "settings.py",
         "Other.test.js",
     ]
     .into_iter()

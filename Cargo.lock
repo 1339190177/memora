@@ -2497,6 +2497,7 @@ dependencies = [
 name = "memora-code"
 version = "0.0.2"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "arborium-cobol",
  "blake3",
@@ -2507,6 +2508,7 @@ dependencies = [
  "memora-model",
  "memora-storage",
  "protobuf",
+ "pulldown-cmark",
  "rscue-parser",
  "rusqlite",
  "scip",

@@ -26,6 +26,32 @@ fn imports_abort(mut node: Node, src: &str) -> bool {
     false
 }
 
+// Record the immediate syntactic guard, including its column for one-line
+// branches. A sibling, an alternative or a deferred callback is not the
+// guarded body. Unknown grammars leave the association unproven.
+fn enclosing_guard(mut node: Node<'_>) -> Option<tree_sitter::Point> {
+    while let Some(parent) = node.parent() {
+        if super::function_boundary(parent) {
+            break;
+        }
+        if matches!(
+            parent.kind(),
+            "if_statement"
+                | "if_expression"
+                | "guard_statement"
+                | "while_statement"
+                | "while_expression"
+        ) {
+            let body = parent
+                .child_by_field_name("consequence")
+                .or_else(|| parent.child_by_field_name("body"))?;
+            return (body == node).then(|| parent.start_position());
+        }
+        node = parent;
+    }
+    None
+}
+
 impl Symbol {
     pub(crate) fn observe_behavior(&mut self, family: Family, node: Node, src: &str) {
         if self.kind != "function" || self.behavior.len() >= 1024 {
@@ -107,7 +133,13 @@ impl Symbol {
             } else {
                 node.start_position()
             };
-            let entry = format!("{}:{} {event}{names}\n", pos.row + 1, pos.column + 1);
+            let mut entry = format!("{}:{}", pos.row + 1, pos.column + 1);
+            if event == "throw"
+                && let Some(at) = enclosing_guard(node)
+            {
+                entry.push_str(&format!("@{}:{}", at.row + 1, at.column + 1));
+            }
+            entry.push_str(&format!(" {event}{names}\n"));
             if self.behavior.len() + entry.len() <= 1024 {
                 self.behavior.push_str(&entry);
             }
@@ -166,7 +198,14 @@ mod tests {
                 summary.contains("guard user locked") && summary.contains("call save"),
                 "{path} {summary}"
             );
-            assert!(summary.contains("throw "), "{path} {summary}");
+            let guard = summary
+                .lines()
+                .find_map(|line| line.split_once(" guard ").map(|v| v.0))
+                .unwrap();
+            assert!(
+                summary.contains(&format!("@{guard} throw ")),
+                "{path} {summary}"
+            );
             assert!(!summary.contains("secret"));
         }
     }

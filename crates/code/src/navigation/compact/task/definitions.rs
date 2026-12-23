@@ -35,8 +35,41 @@ pub(super) fn ranked(plan: &Plan, result: &Results) -> Vec<Definition> {
         .collect()
 }
 
+// Compare the largest fraction consumed of either resource, following
+// Ghodsi et al. (NSDI 2011). Scale to a common denominator so comparisons
+// are exact even for tight caps. Byte-only requests have one resource.
+fn dominant(bytes: usize, tokens: Option<usize>, used: (usize, usize)) -> u128 {
+    match tokens {
+        Some(limit) => (used.0 as u128 * limit as u128).max(used.1 as u128 * bytes as u128),
+        None => used.0 as u128,
+    }
+}
+
 impl TaskPlan {
-    /// Give whole definitions and fine-grained evidence equal initial shares.
+    // Only charge surviving lines of a statement. Its remaining spans
+    // may need separate headers after overlapping definitions are removed.
+    fn competing_blocks<'a>(
+        &'a self,
+        available: &'a HashSet<(usize, usize)>,
+        candidate: &'a Definition,
+    ) -> impl Iterator<Item = Vec<(usize, usize)>> + 'a {
+        let mut from = 0;
+        self.boundaries.iter().filter_map(move |&to| {
+            let coords = self.order[from..to]
+                .iter()
+                .copied()
+                .filter(|&(f, n)| {
+                    available.contains(&(f, n))
+                        && !(f == candidate.file && (candidate.start..=candidate.end).contains(&n))
+                })
+                .collect::<Vec<_>>();
+            from = to;
+            (!coords.is_empty()).then_some(coords)
+        })
+    }
+
+    /// Balance competing views by marginal cost. A leading statement block
+    /// already included in a complete definition needs no second reservation.
     /// Promote only coordinates that survived verification and ranking.
     pub fn prioritize_functions(
         &mut self,
@@ -47,12 +80,15 @@ impl TaskPlan {
         if self.functions.is_empty() {
             return Ok(());
         }
-        let mut remaining_bytes = bytes / 2;
-        let mut remaining_tokens = tokens.map(|n| n / 2);
+        let mut remaining_bytes = bytes;
+        let mut remaining_tokens = tokens;
         let mut available: HashSet<_> = self.order.iter().copied().collect();
         let mut order = Vec::with_capacity(self.lines());
         let mut boundaries = vec![];
-        for (index, &Definition { file, start, end }) in self.functions.iter().enumerate() {
+        let mut exclusive = (0, 0);
+        let mut costs = std::collections::HashMap::new();
+        for (index, candidate) in self.functions.iter().enumerate() {
+            let Definition { file, start, end } = *candidate;
             if start >= end || !(start..=end).all(|n| available.contains(&(file, n))) {
                 continue;
             }
@@ -70,13 +106,62 @@ impl TaskPlan {
             if size > byte_cap || tokens.is_some_and(|n| cost > n / rank) {
                 continue;
             }
-            if let Some(limit) = &mut remaining_tokens {
-                if cost > *limit {
+            if remaining_tokens.is_some_and(|limit| cost > limit) {
+                continue;
+            }
+            let after_bytes = remaining_bytes - size;
+            let after_tokens = remaining_tokens.map(|limit| limit - cost);
+            // A definition already leading the statement queue advances
+            // both streams. Otherwise compare the cumulative cost of the
+            // proposed promotion with the independent statement prefix.
+            let shared = self
+                .order
+                .iter()
+                .filter(|p| available.contains(*p))
+                .take(block.len())
+                .all(|&(f, n)| f == file && (start..=end).contains(&n));
+            if !shared {
+                let proposed = (exclusive.0 + size, tokens.map_or(0, |_| exclusive.1 + cost));
+                let target = dominant(bytes, tokens, proposed);
+                let mut reserved = (0usize, 0usize);
+                for (i, coords) in self.competing_blocks(&available, candidate).enumerate() {
+                    let mut next = reserved;
+                    for span in coords.chunk_by(|&(f, i), &(g, j)| f == g && j == i + 1) {
+                        let key = (span[0], span.len());
+                        let (b, t) = if let Some(&cost) = costs.get(&key) {
+                            cost
+                        } else {
+                            let cost = charge(self.plan.render(span)?)?;
+                            costs.insert(key, cost);
+                            cost
+                        };
+                        next.0 = next.0.saturating_add(b);
+                        next.1 = next.1.saturating_add(t);
+                    }
+                    // Keep the first independent block. Stop at the complete
+                    // prefix closest to the proposed dominant share.
+                    let finish = dominant(bytes, tokens, next);
+                    if i > 0
+                        && finish > target
+                        && finish - target > target - dominant(bytes, tokens, reserved)
+                    {
+                        break;
+                    }
+                    reserved = next;
+                    if finish >= target
+                        || reserved.0 > after_bytes
+                        || after_tokens.is_some_and(|t| reserved.1 > t)
+                    {
+                        break;
+                    }
+                }
+                if reserved.0 > after_bytes || after_tokens.is_some_and(|t| reserved.1 > t) {
                     continue;
                 }
-                *limit -= cost;
+                exclusive = proposed;
             }
-            remaining_bytes -= size;
+            remaining_tokens = after_tokens;
+            remaining_bytes = after_bytes;
             for coord in block {
                 available.remove(&coord);
                 order.push(coord);
@@ -146,6 +231,145 @@ mod tests {
     }
 
     #[test]
+    fn compare_the_actual_cost_of_the_competing_statement() -> Result<()> {
+        for (statement_bytes, statement_tokens, accepted) in
+            [(100, 30, true), (101, 30, false), (100, 31, false)]
+        {
+            let mut page = task();
+            page.functions.truncate(1);
+            // Exactly one competing statement, regardless of its price.
+            page.order = [1, 4, 5, 6].map(|n| (0, n)).to_vec();
+            page.boundaries = vec![1, 4];
+            let original = page.order.clone();
+            page.prioritize_functions(400, Some(120), |block| {
+                let r = &block.entries[0].ranges[0];
+                Ok(if r.start == 4 {
+                    (300, 90)
+                } else {
+                    (statement_bytes, statement_tokens)
+                })
+            })?;
+            if accepted {
+                assert_eq!(&page.order[..4], &[(0, 4), (0, 5), (0, 6), (0, 1)]);
+            } else {
+                assert_eq!(page.order, original);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn several_small_statements_can_outweigh_one_large_definition() -> Result<()> {
+        let mut page = task();
+        page.functions.truncate(1);
+        let original = page.order.clone();
+        page.prioritize_functions(400, Some(120), |block| {
+            let r = &block.entries[0].ranges[0];
+            Ok(if r.start == 4 { (300, 90) } else { (100, 30) })
+        })?;
+        assert_eq!(page.order, original);
+        Ok(())
+    }
+
+    #[test]
+    fn reserve_the_closest_complete_prefix_on_either_side_of_the_target() -> Result<()> {
+        for (next, promote) in [(110, false), (240, true)] {
+            let mut page = task();
+            page.functions.truncate(1);
+            page.prioritize_functions(350, None, |block| {
+                let r = &block.entries[0].ranges[0];
+                Ok(match (r.start, r.end) {
+                    (4, 6) => (200, 0),
+                    (1, 1) => (100, 0),
+                    _ => (next, 0),
+                })
+            })?;
+            assert_eq!(page.order[0] == (0, 4), promote);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn protect_a_large_leading_statement_even_when_the_function_is_small() -> Result<()> {
+        let mut page = task();
+        page.functions.truncate(1);
+        let original = page.order.clone();
+        page.prioritize_functions(400, None, |block| {
+            let r = &block.entries[0].ranges[0];
+            Ok(if r.start == 4 && r.end == 6 {
+                (150, 0)
+            } else {
+                (260, 0)
+            })
+        })?;
+        assert_eq!(page.order, original);
+        Ok(())
+    }
+
+    #[test]
+    fn split_statements_reserve_every_independent_range() -> Result<()> {
+        let mut page = task();
+        page.functions.truncate(1);
+        page.boundaries = vec![3, 5, 6, 8];
+        let original = page.order.clone();
+        let mut ranges = vec![];
+        page.prioritize_functions(449, Some(200), |block| {
+            let r = &block.entries[0].ranges[0];
+            ranges.push((r.start, r.end));
+            Ok(if r.start == 4 { (250, 60) } else { (100, 20) })
+        })?;
+        assert_eq!(ranges, [(4, 6), (1, 1), (7, 7)]);
+        assert_eq!(page.order, original);
+        Ok(())
+    }
+
+    #[test]
+    fn after_a_costly_promotion_account_for_more_than_one_statement() -> Result<()> {
+        for tokens in [None, Some(200)] {
+            let mut page = task();
+            page.functions.truncate(2);
+            // After admitting 4..6 the next offer would leave room for
+            // either remaining block alone but not the two together.
+            page.prioritize_functions(900, tokens, |block| {
+                let r = &block.entries[0].ranges[0];
+                Ok(match (r.start, r.end) {
+                    (4, 6) => (300, 80),
+                    (1, 3) => (350, 70),
+                    _ => (130, 30),
+                })
+            })?;
+            assert_eq!(page.order, [4, 5, 6, 1, 7, 2, 3, 9].map(|n| (0, n)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn byte_only_promotions_ignore_unbounded_token_estimates() -> Result<()> {
+        let mut page = task();
+        page.prioritize_functions(1024, None, |_| Ok((180, usize::MAX)))?;
+        assert_eq!(page.order, [4, 5, 6, 1, 2, 3, 7, 9].map(|n| (0, n)));
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_promotions_reuse_only_identical_statement_ranges() -> Result<()> {
+        let mut page = task();
+        page.functions.truncate(2);
+        page.order = [7, 4, 1, 2, 3, 9, 5, 6].map(|n| (0, n)).to_vec();
+        page.boundaries = vec![1, 3, 5, 6, 8];
+        let before = page.order.clone();
+        let mut charged = Vec::new();
+        page.prioritize_functions(400, None, |block| {
+            let r = &block.entries[0].ranges[0];
+            charged.push((r.start, r.end));
+            Ok(if r.start == 7 { (210, 0) } else { (200, 0) })
+        })?;
+        assert_eq!(charged, [(4, 6), (7, 7), (1, 3)]);
+        assert_eq!(page.order, before);
+        Ok(())
+    }
+
+    #[test]
     fn promote_once_and_preserve_other_blocks_and_handles() -> Result<()> {
         let mut page = task();
         let before = page.page(0..page.lines())?.entries.remove(0);
@@ -155,11 +379,45 @@ mod tests {
             charged.push((r.start, r.end));
             Ok((180, 60))
         })?;
-        assert_eq!(charged, [(4, 6), (1, 3)]);
+        assert_eq!(charged, [(4, 6), (1, 1), (1, 3), (7, 7), (9, 9)]);
         assert_eq!(page.order, [4, 5, 6, 1, 2, 3, 7, 9].map(|n| (0, n)));
         assert_eq!(page.boundaries, [3, 6, 7, 8]);
         let after = page.page(0..page.lines())?.entries.remove(0);
         assert_eq!(serde_json::to_value(before)?, serde_json::to_value(after)?);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_definition_can_exceed_a_split_but_not_the_wire_budget() -> Result<()> {
+        for (bytes, tokens, accepted) in [
+            (210, Some(70), true),
+            (210, None, true),
+            (209, None, false),
+            (210, Some(69), false),
+        ] {
+            let mut page = task();
+            page.functions.truncate(1);
+            page.order = [6, 4, 5, 1, 7, 2, 3, 9].map(|n| (0, n)).to_vec();
+            let before = page.order.clone();
+            page.prioritize_functions(bytes, tokens, |_| Ok((210, 70)))?;
+            if accepted {
+                assert_eq!(&page.order[..3], &[(0, 4), (0, 5), (0, 6)]);
+                assert_eq!(&page.order[3..], &before[3..]);
+            } else {
+                assert_eq!(page.order, before);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn partial_agreement_cannot_spend_another_statements_reservation() -> Result<()> {
+        let mut page = task();
+        page.functions.truncate(1);
+        page.order.swap(0, 1);
+        let before = page.order.clone();
+        page.prioritize_functions(419, None, |_| Ok((210, 0)))?;
+        assert_eq!(page.order, before);
         Ok(())
     }
 
@@ -170,7 +428,10 @@ mod tests {
             // The first two offers are too expensive. A third that would
             // fit the entire promotion pool cannot use it on its own.
             page.prioritize_functions(bytes, tokens, |block| {
-                Ok(if block.entries[0].ranges[0].start == 2 {
+                let r = &block.entries[0].ranges[0];
+                Ok(if r.start == r.end {
+                    (100, 30)
+                } else if r.start == 2 {
                     (201, 61)
                 } else {
                     (1024, 512)
@@ -178,7 +439,10 @@ mod tests {
             })?;
             assert_eq!(page.order, task().order);
             page.prioritize_functions(bytes, tokens, |block| {
-                Ok(if block.entries[0].ranges[0].start == 2 {
+                let r = &block.entries[0].ranges[0];
+                Ok(if r.start == r.end {
+                    (100, 30)
+                } else if r.start == 2 {
                     (200, 60)
                 } else {
                     (1024, 512)
@@ -194,7 +458,8 @@ mod tests {
         for (bytes, tokens) in [(400, None), (1024, Some(120))] {
             let mut page = task();
             page.prioritize_functions(bytes, tokens, |block| {
-                Ok(if block.entries[0].ranges[0].start == 4 {
+                let r = &block.entries[0].ranges[0];
+                Ok(if r.start == 4 && r.end == 6 {
                     (201, 61)
                 } else {
                     (200, 60)
