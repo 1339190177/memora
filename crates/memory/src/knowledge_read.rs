@@ -63,17 +63,17 @@ impl KnowledgeMemory {
 
 const EXTRACTABLE_KINDS: &str = "('decision','constraint','procedural','closed_negative')";
 
-pub fn schema_ready(db: &Connection) -> bool {
+pub fn schema_ready(db: &Connection) -> Result<bool> {
     table_exists(db, "memory")
 }
 
 /// Decision, constraint, procedural and closed-negative memories for one project.
 /// Returns an empty list when the memory schema is absent.
 pub fn list_extractable(db: &Connection, project: &str) -> Result<Vec<KnowledgeMemory>> {
-    if !schema_ready(db) {
+    if !schema_ready(db)? {
         return Ok(Vec::new());
     }
-    let sql = if view_exists(db, "supported_memory") {
+    let sql = if view_exists(db, "supported_memory")? {
         format!(
             "SELECT m.id, m.kind, m.content, m.state, m.valid_until, m.sources, m.missing_support
              FROM supported_memory m
@@ -95,10 +95,10 @@ pub fn list_extractable(db: &Connection, project: &str) -> Result<Vec<KnowledgeM
 
 /// Load one memory by project and id, including kinds knowledge does not extract.
 pub fn get(db: &Connection, project: &str, id: i64) -> Result<Option<KnowledgeMemory>> {
-    if !schema_ready(db) {
+    if !schema_ready(db)? {
         return Ok(None);
     }
-    let sql = if view_exists(db, "supported_memory") {
+    let sql = if view_exists(db, "supported_memory")? {
         "SELECT state, valid_until, sources, missing_support, kind, content
          FROM supported_memory WHERE project=? AND id=?"
             .to_string()
@@ -141,28 +141,26 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeMemory> {
     })
 }
 
-fn table_exists(db: &Connection, name: &str) -> bool {
-    db.query_row(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-        [name],
-        |_| Ok(true),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .unwrap_or(false)
+fn table_exists(db: &Connection, name: &str) -> Result<bool> {
+    Ok(db
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            [name],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false))
 }
 
-fn view_exists(db: &Connection, name: &str) -> bool {
-    db.query_row(
-        "SELECT 1 FROM sqlite_master WHERE type='view' AND name=?",
-        [name],
-        |_| Ok(true),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .unwrap_or(false)
+fn view_exists(db: &Connection, name: &str) -> Result<bool> {
+    Ok(db
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='view' AND name=?",
+            [name],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false))
 }
 
 #[cfg(test)]
@@ -276,7 +274,7 @@ mod tests {
     #[test]
     fn missing_schema_returns_empty_reads() -> Result<()> {
         let db = rusqlite::Connection::open_in_memory()?;
-        assert!(!schema_ready(&db));
+        assert!(!schema_ready(&db)?);
         assert!(list_extractable(&db, "/tmp/project")?.is_empty());
         assert!(get(&db, "/tmp/project", 1)?.is_none());
         assert!(!currently_valid(&db, "/tmp/project", 1, 1)?);

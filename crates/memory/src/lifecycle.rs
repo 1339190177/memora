@@ -297,7 +297,15 @@ pub fn explain(
     now: i64,
 ) -> Result<Option<LifecycleSnapshot>> {
     if let Some(snapshot) = load_snapshot(db, memory_id)? {
-        return Ok(Some(snapshot));
+        if snapshot.updated_at >= now {
+            return Ok(Some(snapshot));
+        }
+        return Ok(Some(recompute_aged_snapshot(
+            db,
+            snapshot,
+            confirmed_at,
+            now,
+        )?));
     }
     if !table_ready(db) {
         return Ok(None);
@@ -321,6 +329,48 @@ pub fn explain(
         evidence: serde_json::json!({ "confirmed_at": confirmed_at }),
         updated_at: now,
     }))
+}
+
+fn recompute_aged_snapshot(
+    db: &Connection,
+    snapshot: LifecycleSnapshot,
+    confirmed_at: i64,
+    now: i64,
+) -> Result<LifecycleSnapshot> {
+    let stats = vitality::stats(db, snapshot.memory_id).unwrap_or_default();
+    let vitality = vitality_band(now, confirmed_at, &stats);
+    let health = combine_health(vitality, &snapshot.drift, snapshot.conflict);
+    let conflict_ids = snapshot
+        .evidence
+        .get("conflict_ids")
+        .and_then(|value| serde_json::from_value::<Vec<i64>>(value.clone()).ok())
+        .unwrap_or_default();
+    let mut reasons = Vec::new();
+    if vitality != "fresh" {
+        reasons.push(format!(
+            "vitality {vitality}: serves={} last_served_at={:?} confirmed_at={confirmed_at}",
+            stats.serve_count, stats.last_served_at
+        ));
+    }
+    if drift_severity(&snapshot.drift) != "current" {
+        reasons.push(format!("locus drift {}", snapshot.drift));
+    }
+    if snapshot.conflict {
+        reasons.push(format!("conflict with {conflict_ids:?}"));
+    }
+    Ok(LifecycleSnapshot {
+        memory_id: snapshot.memory_id,
+        health: health.clone(),
+        vitality: vitality.into(),
+        drift: snapshot.drift.clone(),
+        conflict: snapshot.conflict,
+        serve_count: stats.serve_count,
+        last_served_at: stats.last_served_at,
+        demotion: demotion_for(&health, vitality, &snapshot.drift, snapshot.conflict),
+        reasons,
+        evidence: snapshot.evidence,
+        updated_at: now,
+    })
 }
 
 pub fn fingerprint(snapshot: &LifecycleSnapshot) -> String {
@@ -622,6 +672,50 @@ mod tests {
         assert_eq!(combine_health("stale", "current", false), "stale");
         assert!(demotion_for("drifted", "fresh", "body_changed", false) > 0);
         assert_eq!(demotion_for("fresh", "fresh", "current", false), 0);
+    }
+
+    #[test]
+    fn explain_recomputes_age_when_now_passes_a_fresh_snapshot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = MemoryStore::open(":memory:", dir.path())?;
+        let id = store.propose(
+            "local",
+            Proposal {
+                kind: Kind::Decision,
+                content: "Keep explain from serving a stale lifecycle snapshot".into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            10,
+        )?;
+        store.review(id, Review::Approve, "local", 11)?;
+        let snapshot = evaluate(
+            store.connection(),
+            &HealthInput {
+                memory_id: id,
+                confirmed_at: 11,
+                drift: "current".into(),
+                conflict: false,
+                conflict_ids: Vec::new(),
+                loci: Vec::new(),
+            },
+            12,
+        )?;
+        store_snapshot(store.connection(), &snapshot)?;
+        assert_eq!(snapshot.health, "fresh");
+        let later = 12 + STALE_AFTER;
+        let explained = explain(store.connection(), id, 11, later)?.expect("aged snapshot");
+        assert_eq!(explained.vitality, "stale", "{explained:?}");
+        assert!(explained.demotion > 0, "{explained:?}");
+        assert!(
+            explained
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("vitality")),
+            "{explained:?}"
+        );
+        Ok(())
     }
 
     #[test]

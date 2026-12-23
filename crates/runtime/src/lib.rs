@@ -154,6 +154,11 @@ impl MemoraService {
         self.engine().inspect(request, now)
     }
 
+    pub fn explain(&self, id: i64, now: i64) -> Result<memora_memory::Explanation> {
+        lifecycle::refresh(&self.store, now)?;
+        self.store.explain(id, now)
+    }
+
     pub fn context(&self, request: &ContextRequest, now: i64) -> Result<Context> {
         lifecycle::refresh(&self.store, now)?;
         let mut context = self.engine().recall(request, now)?;
