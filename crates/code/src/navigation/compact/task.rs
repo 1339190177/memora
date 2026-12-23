@@ -604,6 +604,7 @@ mod tests {
 
 #[test]
 fn repeated_dead_assignments_do_not_expand_the_task_pool() -> Result<()> {
+    let mut initial = HashMap::new();
     for count in [100, 900, 1800] {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
@@ -633,6 +634,11 @@ fn repeated_dead_assignments_do_not_expand_the_task_pool() -> Result<()> {
         ] {
             let p = session.task_plan(index(), q, false, None)?;
             assert!(p.symbols.iter().any(|s| s == "calculate_cache_size"));
+            let pool = p.plan.items.len();
+            assert!(
+                pool <= *initial.entry(q).or_insert(pool),
+                "{q} {count} {pool}"
+            );
             assert!(!p.plan.items.iter().any(|i| i.symbol == "cache"
                 && i.role == Role::Write
                 && i.start >= 5

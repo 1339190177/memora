@@ -464,6 +464,31 @@ mod tests {
     }
 
     #[test]
+    fn guard_must_exit_or_assign_a_consumed_value() {
+        let tree = layout(
+            "def run(flag):\n    if flag:\n        answer = 42\n    return answer",
+            "a.py",
+        );
+        assert_eq!(tree.guards, [(2, 4)]);
+        let tree = layout(
+            "def run(flag):\n    if flag:\n        answer = 42\n    return default",
+            "a.py",
+        );
+        assert!(tree.guards.is_empty());
+    }
+
+    #[test]
+    fn tuple_projection_uses_the_receiver_and_slot() {
+        let tree = layout(
+            "struct Proxy(A, B);\nimpl Proxy {\nfn read(&self) { self.1.read() }\nfn other(&self) { other.0.read() }\n}",
+            "a.rs",
+        );
+        assert_eq!(tree.tuples[&("Proxy".into(), 1)], "B");
+        assert_eq!(tree.projections.get(&3), Some(&1));
+        assert!(!tree.projections.contains_key(&4));
+    }
+
+    #[test]
     fn capture_assignment_targets_and_keep_identifier_byte_offsets() {
         let src = "fn run(x:i32) {\n let mut résumé=0;\n résumé = x; // ignored = x\n let y=Report{total: résumé};\n}";
         let tree = layout(src, "sample.rs");

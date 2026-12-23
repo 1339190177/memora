@@ -61,21 +61,22 @@ impl Plan {
         for e in self.items.iter().filter(|e| e.origin == Origin::Search) {
             excerpts.entry((e.file, &e.symbol)).or_default().push(e);
         }
-        let support = |file, name: &str, start: usize, end: usize| {
+        let direct = |file, name: &str, start: usize, end: usize| {
             hits.get(&(file, name))
                 .into_iter()
                 .flatten()
                 .filter(|s| s.start >= start && s.end <= end)
                 .map(|s| s.score)
-                .chain(
-                    excerpts
-                        .get(&(file, name))
-                        .into_iter()
-                        .flatten()
-                        .filter(|e| e.start >= start && e.end <= end)
-                        .map(|e| e.score),
-                )
                 .fold(0., f32::max)
+        };
+        let support = |file, name: &str, start: usize, end: usize| {
+            excerpts
+                .get(&(file, name))
+                .into_iter()
+                .flatten()
+                .filter(|e| e.start >= start && e.end <= end)
+                .map(|e| e.score)
+                .fold(direct(file, name, start, end), f32::max)
         };
         let prose = crate::search::affirmative_prose(q);
         let explicit: HashSet<_> = prose
@@ -136,7 +137,7 @@ impl Plan {
                     evidence.insert(id, score);
                 }
                 if let Some(name) = row.get_ref(5)?.as_str_or_null()? {
-                    let score = support(
+                    let score = direct(
                         file,
                         name,
                         row.get::<_, u32>(6)? as usize,
@@ -160,7 +161,8 @@ impl Plan {
                 let scope = row.get::<_, u32>(2)? as usize;
                 let line = row.get::<_, u32>(4)? as usize;
                 let callee = row.get_ref(5)?.as_str()?;
-                let a = support(file, name, scope, row.get::<_, u32>(3)? as usize);
+                let end = row.get::<_, u32>(3)? as usize;
+                let a = direct(file, name, scope, end);
                 let Some(target) = row.get::<_, Option<i64>>(6)? else {
                     if !owner.is_empty()
                         && (a > 0.
@@ -199,7 +201,7 @@ impl Plan {
                                         scope,
                                         caller: id,
                                         confidence: 1.,
-                                        support: [a, b.hypot(class)],
+                                        support: [support(file, name, scope, end), b.hypot(class)],
                                     });
                                 }
                             }
@@ -224,7 +226,7 @@ impl Plan {
                     continue;
                 }
                 let (other, method) = split(row.get_ref(9)?.as_str()?);
-                let b = support(
+                let b = direct(
                     dest,
                     method,
                     row.get::<_, u32>(12)? as usize,
@@ -257,7 +259,10 @@ impl Plan {
                                 confidence,
                                 origin: Origin::Companion,
                             },
-                            [a, b],
+                            [
+                                support(file, name, scope, end),
+                                *evidence.get(&target).unwrap_or(&b),
+                            ],
                         );
                     }
                 }
@@ -265,18 +270,13 @@ impl Plan {
                     continue;
                 }
                 let owners = owner != other && mentioned(owner) && mentioned(other);
-                if a > 0. || b > 0. || owners || name == callee {
+                // A forwarded setter must actually delegate that property.
+                // A read accessor may instead be called by another method.
+                if name == callee || a > 0. || b > 0. {
                     targets.insert(dest);
                     let support = if owners {
                         // Both type names can be hits even if neither method is.
-                        let class = |i, n: &str| {
-                            hits.get(&(i, n))
-                                .into_iter()
-                                .flatten()
-                                .map(|s| s.score)
-                                .fold(0., f32::max)
-                        };
-                        [a.max(class(file, owner)), b.max(class(dest, other))]
+                        [a.max(weight(file, owner)), b.max(weight(dest, other))]
                     } else {
                         [a, b]
                     };
@@ -581,7 +581,12 @@ mod regression {
         let project = root.to_str().unwrap();
         let index = CodeIndex::new(&db, project);
         index.refresh()?;
-        let target:String=db.query_row("SELECT f.path||':'||t.qualified FROM code_call c JOIN code_symbol t ON t.id=c.target JOIN code_file f ON t.file=f.id WHERE c.name='size'",[],|r|r.get(0))?;
+        let target: String = db.query_row(
+            "SELECT f.path||':'||t.qualified FROM code_call c JOIN code_symbol t ON t.id=c.target
+            JOIN code_file f ON t.file=f.id WHERE c.name='size'",
+            [],
+            |r| r.get(0),
+        )?;
         assert_eq!(target, "main.rs:size");
         let mut p = empty();
         p.project = project.into();
@@ -599,6 +604,29 @@ mod regression {
         assert!(p.items.is_empty());
         Ok(())
     }
+    #[test]
+    fn repeated_mentions_have_one_vote_and_weak_edges_cannot_borrow_the_leader() {
+        let mut p = empty();
+        p.files.push(File {
+            path: "a.rs".into(),
+            hash: "x".into(),
+            lines: vec!["fn a() {}".into(), "fn b() {}".into()],
+        });
+        let direct = seed(0, "a", 1, 1);
+        p.offer(&direct, 1, 1, direct.score);
+        let mut facts = Facts::default();
+        for confidence in [0.25, 0.5, 0.25] {
+            let mut witness = seed(0, "b", 2, 2);
+            witness.confidence = confidence;
+            witness.origin = Origin::Companion;
+            facts.record(2, witness, [direct.score, 0.]);
+        }
+        facts.emit(&mut p, usize::MAX);
+        assert_eq!(p.items.len(), 2);
+        assert_eq!(p.items[1].confidence, 0.5);
+        assert!(p.items[1].score > 0. && p.items[1].score < p.items[0].score);
+    }
+
     #[test]
     fn inline_body() {
         let mut p = empty();

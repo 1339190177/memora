@@ -247,11 +247,7 @@ impl Plan {
                 let Some(&(name, other)) = inputs.first() else {
                     continue;
                 };
-                let Some(owner) = inputs
-                    .get(1)
-                    .map(|p| p.1)
-                    .or_else(|| scopes.get(&condition.owner).copied())
-                else {
+                let Some(owner) = inputs.get(1).map(|p| p.1) else {
                     continue;
                 };
                 facts.record(
