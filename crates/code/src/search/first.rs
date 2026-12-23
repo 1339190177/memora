@@ -271,8 +271,9 @@ fn separates(a: f32, b: f32) -> bool {
 }
 
 // Pareto dominance on the verified shortlist. Keep the existing winner
-// unless one function beats it in both retrieval channels and uniquely
-// dominates all other such challengers. File and graph boosts are outside
+// unless one function beats it in both retrieval channels; among such
+// challengers the lexical order decides (see tests). File and graph
+// boosts are outside
 // these two orders and cannot be overruled here.
 pub(super) fn consensus(
     ranked: &mut [(f32, i64)],

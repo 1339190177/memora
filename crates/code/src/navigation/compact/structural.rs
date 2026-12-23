@@ -26,6 +26,7 @@ pub(super) fn tuple_receiver(
     let l = cache.get(src);
     l.tuples
         .get(&(owner.into(), *l.projections.get(&site)?))
+        .filter(|ty| !ty.is_empty())
         .cloned()
 }
 

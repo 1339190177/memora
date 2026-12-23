@@ -14,14 +14,14 @@ LEFT JOIN code_symbol t ON t.id=c.target AND t.is_test=0
 LEFT JOIN code_file tf ON tf.id=t.file AND tf.project=f.project
 WHERE f.project=?1 AND f.path=?2 AND f.digest=?3
 AND c.forwarded IS NULL AND c.declared IS NULL
-ORDER BY s.id,c.line,c.col";
+ORDER BY s.id,c.line,c.col LIMIT 8192";
 
 const FIELDS: &str = "
 SELECT s.id,s.qualified,s.first_line,s.last_line,r.name,r.line,r.kind,r.target,r.confidence, EXISTS (SELECT 1 FROM code_call c WHERE c.caller=s.id AND c.line=r.line AND c.name=r.name)
 FROM code_file f JOIN code_symbol s ON s.file=f.id
 JOIN code_rel r ON r.src=s.id AND r.kind IN ('READS_FIELD','WRITES_FIELD')
 WHERE f.project=?1 AND f.path=?2 AND f.digest=?3 AND s.is_test=0
-ORDER BY s.id,r.line,r.name";
+ORDER BY s.id,r.line,r.name LIMIT 8192";
 
 fn split(s: &str) -> (&str, &str) {
     s.rsplit_once("::").unwrap_or(("", s))
@@ -129,7 +129,7 @@ impl Plan {
             FROM code_file f JOIN code_symbol s ON s.file=f.id
             LEFT JOIN code_rel r ON r.src=s.id AND r.kind='READS_FIELD'
             LEFT JOIN code_symbol t ON t.id=r.target AND t.file=s.file
-            WHERE f.project=? AND f.path=? AND f.digest=? AND s.is_test=0",
+            WHERE f.project=? AND f.path=? AND f.digest=? AND s.is_test=0 LIMIT 8192",
         )?;
         for &file in &files {
             let src = &self.files[file];

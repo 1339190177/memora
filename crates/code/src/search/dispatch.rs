@@ -22,7 +22,7 @@ FROM code_endpoint e
 JOIN code_symbol w ON w.id=e.wrapper JOIN code_file wf ON wf.id=w.file
 JOIN (
  SELECT caller,name,line,target FROM code_call WHERE receiver=''
- UNION ALL
+ UNION
  SELECT src,name,line,target FROM code_rel WHERE kind='ASYNC_CALLS' AND receiver=''
 ) j ON j.target=e.wrapper
 JOIN code_request r ON r.caller=j.caller AND r.name=j.name AND r.line=j.line

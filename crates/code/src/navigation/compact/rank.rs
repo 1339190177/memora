@@ -119,7 +119,12 @@ impl Plan {
                 };
                 // A fresh range pays for a handle and coordinates. Adjacent
                 // blocks can share those fields with an existing selection.
-                let adjacent = covered[e.file][e.start - 1] || covered[e.file][e.end + 1];
+                let adjacent = covered
+                    .get(e.file)
+                    .is_some_and(|rows| {
+                        rows.get(e.start.saturating_sub(1)).copied().unwrap_or(false)
+                            || rows.get(e.end + 1).copied().unwrap_or(false)
+                    });
                 let overhead = if adjacent || overlap > 0. { 0 } else { 40 };
                 e.score + affinity + novelty + confidence
                     - 9. * overlap
@@ -143,9 +148,11 @@ impl Plan {
             let mut new = vec![];
             // A few short intervening lines can cost less than a second
             // range header. Include them in the plan before measuring it.
-            let mut start = best.start;
-            let mut end = best.end;
             let lines = &self.files[best.file].lines;
+            // Evidence coordinates are digest-verified, but clamp anyway:
+            // a stale range must degrade, not panic the whole plan.
+            let mut start = best.start.clamp(1, lines.len().max(1));
+            let mut end = best.end.clamp(start, lines.len().max(start));
             for gap in 1..=max_gap {
                 if start > gap + 1
                     && covered[best.file][start - gap - 1]

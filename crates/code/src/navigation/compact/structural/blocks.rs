@@ -76,6 +76,15 @@ impl Layouts {
         let mut units = 0;
         cache.retain(|(_, _, l)| {
             units += l.tuples.len() * 7
+                + l.initializers
+                    .iter()
+                    .map(|((a, b), v)| 4 + (a.len() + b.len()) / 8 + v.len())
+                    .sum::<usize>()
+                + l.tuples
+                    .iter()
+                    .map(|((a, _), b)| (a.len() + b.len()) / 8)
+                    .sum::<usize>()
+                + l.comments.len() / 8
                 + l.projections.len() * 3
                 + 5 * l.bindings.len()
                 + 3 * l.identifiers.len()
@@ -155,8 +164,20 @@ impl Layout {
                         .enumerate()
                     {
                         if ty.kind() == "type_identifier" {
-                            out.tuples
-                                .insert((owner.to_owned(), i), src[ty.byte_range()].to_owned());
+                            // Same owner name in another module of this file
+                            // must not silently overwrite: ambiguous slots
+                            // fail closed instead of resolving to either.
+                            let key = (owner.to_owned(), i);
+                            let value = src[ty.byte_range()].to_owned();
+                            match out.tuples.get(&key) {
+                                Some(existing) if *existing != value => {
+                                    out.tuples.insert(key, String::new());
+                                }
+                                Some(_) => {}
+                                None => {
+                                    out.tuples.insert(key, value);
+                                }
+                            }
                         }
                     }
                 }
@@ -543,6 +564,15 @@ mod tests {
         assert_eq!(l.projections.len(), 2);
         assert_eq!(l.projections[&(2, "other.0.len(); self.1.".len() + 1)], 1);
         assert_eq!(l.projections[&(4, 3)], 0);
+    }
+
+    #[test]
+    fn ambiguous_tuple_owner_in_another_module_fails_closed() {
+        let tree = layout(
+            "struct Proxy(A);\nmod inner { struct Proxy(B); }",
+            "a.rs",
+        );
+        assert_eq!(tree.tuples[&("Proxy".into(), 0)], "");
     }
 
     #[test]

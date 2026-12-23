@@ -414,7 +414,9 @@ impl NavigationSession {
                 }
                 plan.blocks(&prompt);
                 if result.as_ref().is_some_and(|r| !r.literal_only) {
-                    plan.forwarding(&index, &seeds, q, &self.layouts)?;
+                    // Forwarding evidence is additive: a DB/schema error
+                    // there must not fail the whole task plan.
+                    let _ = plan.forwarding(&index, &seeds, q, &self.layouts);
                 }
             }
             if let Some(r) = result.as_ref().filter(|r| !r.literal_only && !source_first) {
