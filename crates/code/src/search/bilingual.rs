@@ -7,33 +7,36 @@ use std::{
     path::Path,
 };
 
-fn files<'a>(original: &'a [Hit], translated: &'a [Hit], pin: bool) -> Vec<&'a str> {
-    let mut scores = HashMap::<&str, f64>::new();
+fn files<'a>(original: &'a [Hit], translated: &'a [Hit], pin: bool, limit: usize) -> Vec<&'a str> {
+    let mut scores = HashMap::<&str, f32>::new();
     let mut paths = Vec::new();
-    // Scale RRF smoothing to the observed file depth. Duplicate
-    // definitions in either branch cannot inflate its vote.
-    let depth = original
-        .iter()
-        .map(|h| &h.location.path)
-        .collect::<HashSet<_>>()
-        .len();
     for list in [original, translated] {
         let mut seen = HashSet::new();
-        for hit in list {
+        for (position, hit) in list.iter().enumerate() {
             let path = hit.location.path.as_str();
             if !seen.insert(path) {
                 continue;
             }
+            // Branch scores are not comparable. Use the observed rank as the
+            // shared evidence unit and let agreement add support naturally.
+            let rank = hit.lexical_rank.unwrap_or(position + 1).max(1);
             let score = scores.entry(path).or_insert_with(|| {
                 paths.push(path);
                 0.
             });
-            *score += 1. / (depth + seen.len()) as f64;
+            *score += super::recall::rr(rank);
         }
     }
-    // A late reply cannot move the result the user has already opened.
-    let pinned = usize::from(pin && !original.is_empty());
-    paths[pinned..].sort_by(|a, b| scores[b].total_cmp(&scores[a]));
+    // Equal evidence keeps the original branch's stable order. An explicit
+    // anchor can still pin its already-open file to the front.
+    paths.sort_by(|a, b| scores[b].total_cmp(&scores[a]));
+    if pin
+        && let Some(path) = original.first().map(|hit| hit.location.path.as_str())
+        && let Some(position) = paths.iter().position(|candidate| *candidate == path)
+    {
+        paths.swap(0, position);
+    }
+    paths.truncate(limit.min(paths.len()));
     paths
 }
 
@@ -143,9 +146,8 @@ fn fuse(
                 })
         })
     });
-    let paths = files(&original.hits, &translated.hits, pin)
+    let paths = files(&original.hits, &translated.hits, pin, limit)
         .into_iter()
-        .take(5)
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let mut pool = original.hits;
@@ -346,7 +348,35 @@ fn late_replies_keep_the_open_file_while_tasks_can_follow_agreement() {
     let hit = |p| line_hit(p, "sample", 1, "text".into());
     let a = [hit("one.rs"), hit("both.rs")];
     let b = [hit("both.rs"), hit("both.rs"), hit("other.rs")];
-    assert_eq!(files(&a, &b, true)[0], "one.rs");
-    assert_eq!(files(&a, &b, false), ["both.rs", "one.rs", "other.rs"]);
-    assert_eq!(files(&a, &b[2..], false)[0], "one.rs");
+    assert_eq!(files(&a, &b, true, 3)[0], "one.rs");
+    assert_eq!(files(&a, &b, false, 3), ["both.rs", "one.rs", "other.rs"]);
+    assert_eq!(files(&a, &b[2..], false, 3)[0], "one.rs");
+}
+
+#[test]
+fn stronger_translated_rank_can_lead_without_a_branch_weight() {
+    use super::literal::line_hit;
+    let ranked = |path, rank| {
+        let mut hit = line_hit(path, "query", 1, String::new());
+        hit.lexical_rank = Some(rank);
+        hit
+    };
+    let original = [ranked("original.rs", 3)];
+    let translated = [ranked("translated.rs", 1)];
+    assert_eq!(
+        files(&original, &translated, false, 2),
+        ["translated.rs", "original.rs"]
+    );
+}
+
+#[test]
+fn equal_branch_evidence_keeps_the_original_order() {
+    use super::literal::line_hit;
+    let hit = |path| line_hit(path, "query", 1, String::new());
+    let original = [hit("original.rs")];
+    let translated = [hit("translated.rs")];
+    assert_eq!(
+        files(&original, &translated, false, 2),
+        ["original.rs", "translated.rs"]
+    );
 }
