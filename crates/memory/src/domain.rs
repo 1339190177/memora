@@ -150,6 +150,8 @@ pub struct Explanation {
     pub successors: Vec<i64>,
     pub observations: Vec<i64>,
     pub current_topic_owner: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<crate::LifecycleSnapshot>,
 }
 // FTS unicode61 treats unspaced Chinese as one token. Index each Han character
 // separately and use a phrase on lookup so adjacent characters stay adjacent.

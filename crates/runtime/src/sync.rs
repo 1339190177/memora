@@ -116,6 +116,47 @@ impl Workbench {
             self.dispatch(Command::AutoOrganize, Some(id), now)?;
             break;
         }
+        self.idle_lifecycle_sweep(now)?;
+        Ok(())
+    }
+
+    /// Sweep confirmed memories when the workbench is idle. `now` is caller-supplied
+    /// so tests can advance lifecycle clocks without sleeping.
+    fn idle_lifecycle_sweep(&mut self, now: i64) -> Result<()> {
+        if self.jobs.values().any(|job| job.lock().unwrap().running) {
+            return Ok(());
+        }
+        if self
+            .last_lifecycle_sweep
+            .is_some_and(|previous| now.saturating_sub(previous) < 60)
+        {
+            return Ok(());
+        }
+        let project = if let Some(store) = &self.current {
+            store.project().to_owned()
+        } else if let Some(id) = self.library.initial {
+            self.library.path(id)?
+        } else {
+            return Ok(());
+        };
+        if self
+            .current
+            .as_ref()
+            .is_none_or(|store| store.project() != project)
+        {
+            let path = self
+                .library
+                .db
+                .path()
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("需要本地数据库"))?
+                .to_owned();
+            self.current = Some(self.indexing.writes.open(&path, project)?);
+        }
+        if let Some(store) = &self.current {
+            let _ = crate::lifecycle::sweep(store, "local", now);
+        }
+        self.last_lifecycle_sweep = Some(now);
         Ok(())
     }
 }
@@ -200,6 +241,51 @@ mod tests {
         assert!(app.dispatch(Command::Brief, Some(id), 3)?["run"].is_null());
         app.sync_settings(id, Some(0), 4)?;
         assert!(app.sync_settings(id, None, 4)?["auto"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn idle_tick_sweeps_stale_confirmed_memories_without_wall_clock() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().canonicalize()?;
+        let project = home.join("Atlas");
+        fs::create_dir(&project)?;
+        let db = home.join("db");
+        let mut store = memora_memory::MemoryStore::open(&db, &project)?;
+        let id = store.propose(
+            "local",
+            memora_memory::Proposal {
+                kind: memora_memory::Kind::Decision,
+                content: "Keep idle lifecycle sweep deterministic".into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            10,
+        )?;
+        store.review(id, memora_memory::Review::Approve, "local", 11)?;
+        drop(store);
+
+        let mut app = Workbench::open(db.clone(), home, Some(project.clone()))?;
+        let later = 12 + memora_memory::lifecycle::STALE_AFTER;
+        app.tick(later)?;
+        let queued: i64 = memora_memory::MemoryStore::open(&db, &project)?
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM memory_lifecycle_review WHERE memory_id=? AND state='pending'",
+                [id],
+                |row| row.get(0),
+            )?;
+        assert_eq!(queued, 1);
+        app.tick(later + 1)?;
+        let reused: i64 = memora_memory::MemoryStore::open(&db, &project)?
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM memory_lifecycle_review WHERE memory_id=? AND state='pending'",
+                [id],
+                |row| row.get(0),
+            )?;
+        assert_eq!(reused, 1);
         Ok(())
     }
 }

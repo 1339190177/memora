@@ -260,24 +260,67 @@ pub fn ranking_signals(
     memory_id: i64,
     confirmed_at: i64,
     now: i64,
-) -> Result<(i32, String, String, String)> {
+) -> Result<(i32, String, String, String, Vec<String>)> {
     if let Some(snapshot) = load_snapshot(db, memory_id)? {
         return Ok((
             snapshot.demotion,
             snapshot.health,
             snapshot.vitality,
             snapshot.drift,
+            snapshot.reasons,
         ));
     }
     let stats = vitality::stats(db, memory_id).unwrap_or_default();
     let vitality = vitality_band(now, confirmed_at, &stats);
     let health = combine_health(vitality, "current", false);
+    let mut reasons = Vec::new();
+    if vitality != "fresh" {
+        reasons.push(format!(
+            "vitality {vitality}: serves={} last_served_at={:?} confirmed_at={confirmed_at}",
+            stats.serve_count, stats.last_served_at
+        ));
+    }
     Ok((
         demotion_for(&health, vitality, "current", false),
         health,
         vitality.into(),
         "current".into(),
+        reasons,
     ))
+}
+
+/// Lifecycle explanation for a confirmed memory, including demotion reasons.
+pub fn explain(
+    db: &Connection,
+    memory_id: i64,
+    confirmed_at: i64,
+    now: i64,
+) -> Result<Option<LifecycleSnapshot>> {
+    if let Some(snapshot) = load_snapshot(db, memory_id)? {
+        return Ok(Some(snapshot));
+    }
+    if !table_ready(db) {
+        return Ok(None);
+    }
+    let (demotion, health, vitality, drift, reasons) =
+        ranking_signals(db, memory_id, confirmed_at, now)?;
+    if demotion == 0 && health == "fresh" {
+        return Ok(None);
+    }
+    let stats = vitality::stats(db, memory_id).unwrap_or_default();
+    Ok(Some(LifecycleSnapshot {
+        memory_id,
+        health,
+        vitality,
+        drift,
+        conflict: false,
+        serve_count: stats.serve_count,
+        last_served_at: stats.last_served_at,
+        demotion,
+        reasons,
+        evidence: serde_json::json!({ "confirmed_at": confirmed_at }),
+        updated_at: now,
+    }))
 }
 
 pub fn fingerprint(snapshot: &LifecycleSnapshot) -> String {

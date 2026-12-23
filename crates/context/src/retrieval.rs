@@ -152,6 +152,8 @@ pub struct Signals {
     pub drift: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub demotion: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
 }
 
 fn is_zero(value: &i32) -> bool {
@@ -312,7 +314,7 @@ pub(crate) fn blend(
             0
         };
         let confirmed_at = m.valid_from.unwrap_or(m.observed_at);
-        let (demotion, lifecycle, vitality, drift) =
+        let (demotion, lifecycle, vitality, drift, reasons) =
             memora_memory::lifecycle::ranking_signals(db, m.id, confirmed_at, now)?;
         let strength = memora_memory::Strength::load(db, project, m.id)?;
         let score = dense
@@ -340,6 +342,7 @@ pub(crate) fn blend(
                     vitality: (vitality != "fresh").then_some(vitality),
                     drift: (drift != "current").then_some(drift),
                     demotion,
+                    reasons,
                 },
                 memory: m,
             },

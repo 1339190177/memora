@@ -50,15 +50,7 @@ fn vitality_and_drift_demote_recall_without_hiding_records() -> Result<()> {
     )?;
     let later = 12 + STALE_AFTER;
     service.record_vitality(fresh, "memory.recall", None, "retry bounded", later - 10)?;
-    let context = service.recall(&ContextRequest::new("retry bounded", 4096), later)?;
-    assert!(context.selected.contains(&fresh), "{context:?}");
-    assert!(
-        context.selected.first() == Some(&fresh) || context.selected.contains(&stale),
-        "{context:?}"
-    );
-    let trace = service
-        .engine()
-        .inspect(&ContextRequest::new("retry bounded", 4096), later)?;
+    let trace = service.inspect(&ContextRequest::new("retry bounded", 4096), later)?;
     let fresh_rank = trace
         .candidates
         .iter()
@@ -76,12 +68,44 @@ fn vitality_and_drift_demote_recall_without_hiding_records() -> Result<()> {
         .find(|item| item.id == stale)
         .expect("stale signal");
     assert!(stale_signal.signals.demotion > 0);
+    assert!(
+        stale_signal
+            .signals
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("vitality")),
+        "{:?}",
+        stale_signal.signals.reasons
+    );
+    let explained = service.explain(stale, later)?;
+    let lifecycle = explained.lifecycle.expect("demoted memory explanation");
+    assert!(lifecycle.demotion > 0, "{lifecycle:?}");
+    assert!(
+        lifecycle
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("vitality")),
+        "{lifecycle:?}"
+    );
+    let context = service.recall(&ContextRequest::new("retry bounded", 4096), later)?;
+    assert!(context.selected.contains(&fresh), "{context:?}");
+    assert!(
+        context.selected.first() == Some(&fresh) || context.selected.contains(&stale),
+        "{context:?}"
+    );
+    if context.selected.contains(&stale) {
+        assert!(
+            context
+                .demotions
+                .iter()
+                .any(|item| item.id == stale && item.demotion > 0 && !item.reasons.is_empty()),
+            "{context:?}"
+        );
+    }
 
     fs::remove_file(dir.path().join("retry.rs"))?;
     let _ = service.lifecycle_status(None, later)?;
-    let drifted = service
-        .engine()
-        .inspect(&ContextRequest::new("retry bounded", 4096), later)?;
+    let drifted = service.inspect(&ContextRequest::new("retry bounded", 4096), later)?;
     let drifted_fresh = drifted
         .candidates
         .iter()

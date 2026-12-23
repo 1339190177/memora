@@ -15,7 +15,7 @@ pub fn name<T: Serialize>(v: T) -> String {
         .trim_matches('"')
         .to_string()
 }
-fn decode<T: DeserializeOwned>(r: &Row, col: usize) -> rusqlite::Result<T> {
+pub(crate) fn decode<T: DeserializeOwned>(r: &Row, col: usize) -> rusqlite::Result<T> {
     let value: String = r.get(col)?;
     serde_json::from_value(value.into()).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, Box::new(e))
@@ -374,6 +374,12 @@ impl MemoryStore {
             .prepare("SELECT observation FROM support WHERE summary=? ORDER BY observation")?
             .query_map([id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let confirmed_at = m.valid_from.unwrap_or(m.observed_at);
+        let lifecycle = if m.state == State::Active {
+            crate::lifecycle::explain(&self.db, id, confirmed_at, now)?
+        } else {
+            None
+        };
         Ok(Explanation {
             strength: crate::Strength::load(&self.db, &self.project, id)?,
             observations,
@@ -382,6 +388,7 @@ impl MemoryStore {
             evidence,
             audit,
             successors,
+            lifecycle,
         })
     }
     pub fn counts(&self) -> Result<Vec<(String, i64, i64)>> {

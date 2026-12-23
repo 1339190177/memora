@@ -41,6 +41,7 @@ flowchart TD
     subgraph L1[L1 领域引擎]
         CTX[memora-context]
         MEM[memora-memory]
+        KNOW[memora-knowledge]
         CODE[memora-code]
         DEC[memora-decision]
         HANDOFF[memora-handoff]
@@ -57,15 +58,19 @@ flowchart TD
     DESK --> APP
     APP --> CTX
     APP --> MEM
+    APP --> KNOW
     APP --> CODE
     APP --> HANDOFF
     APP --> SESSION
     APP --> LLM
     APP --> HARNESS
     CTX --> MEM
+    CTX --> KNOW
     CTX --> CODE
     CTX --> DEC
     CTX --> LLM
+    KNOW --> MEM
+    KNOW --> STORE
     MEM --> STORE
     CODE --> STORE
     HANDOFF --> STORE
@@ -96,7 +101,7 @@ flowchart TD
 ### crate 依赖规则
 
 - L0 不依赖 L1–L3。`memora-storage` 只管连接与共享原语；`memora-model` 收口本机 HTTP 模型协议。
-- L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-code` 不得依赖 `memora-memory`。`memora-handoff` 与 `memora-session` 只依赖 `memora-storage`。`memora-knowledge` 读取 memory 与已建立的代码索引表，不反向写入审核记忆。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索并装配 Context Pack，不写审核状态。
+- L1 默认无 UI、MCP、`clap`、`schemars`。`memora-memory` 与 `memora-code` 并列，共用 L0，彼此无直接依赖。`memora-code` 不得依赖 `memora-memory`。`memora-handoff` 与 `memora-session` 只依赖 `memora-storage`。`memora-knowledge` 依赖 `memora-memory` 的只读查询 API 读取决策、约束、流程与 closed_negative 记录，并读取已建立的代码索引表；它不反向写入审核记忆，也不直接查询 `memory` / `supported_memory`。`memora-memory` 不得依赖 `memora-knowledge`。`memora-decision` 保持零外部依赖。`memora-context` 融合只读检索并装配 Context Pack，不写审核状态。
 - L2 `memora-harness` 收口 ACP Client/Server 传输、Agent 发现、对话状态和 ChatDock。它不依赖 `memora-runtime`、`memora-code` 或 L3 宿主。本机推理与模型目录通过 `LocalHost` 由 runtime 注入。ACP Server 请求通过 `ServerHost` 由 runtime 注入，harness 不打开 SQLite，也不检索代码图。
 - L2 `memora-runtime` 依赖 L1、L0，并在 `workbench` 或 `acp` 特性下可选依赖 `memora-harness`。默认特性是 `workbench`，根 crate 以 `default-features = false` 引入，避免把 ACP、`memora-harness` 与模型进程泄漏进 `--no-default-features`、`mcp` 或 `cli` 构建。L1 crate 不得依赖 `memora-harness`。
 - L3 只做协议适配。CLI / MCP / Desktop 打开 `MemoraService`。`memora acp` 把 ACP stdio 会话交给 runtime `serve_acp`。Web 把 HTTP 译成 `Workbench` 命令。根 crate 继续导出 `Center`，其 `open` / `engine` / `recall` 转到 `MemoraService`。
@@ -114,7 +119,7 @@ flowchart TD
 
 ### 记忆生命周期闭环
 
-已确认记忆的健康度由三部分确定性合成：`memory_vitality` 的召回回执（最近一次送达与从未使用的陈旧程度）、`memory_locus` 相对当前代码的漂移（文件或符号缺失、重命名、移动、正文或签名变化），以及整理 / 替代 / 同位点冲突信号。健康度写入 `memory_lifecycle`，召回排序按固定权重降低陈旧或漂移记录，但仍保留可解释信号。`memora lifecycle sweep`、MCP `memory.lifecycle_sweep` 以及本机 `consolidate` 会把漂移或严重陈旧的已确认记忆送入 `memory_lifecycle_review` 复查队列，附带原因和证据；重复扫描复用同一指纹，不删除已确认记录。位点重新绑定、再次送达或审核通过后，已恢复的记录会关闭对应复查项。`memora lifecycle status` 与 MCP `memory.lifecycle` 可检查当前健康度和待审项。
+已确认记忆的健康度由三部分确定性合成：`memory_vitality` 的召回回执（最近一次送达与从未使用的陈旧程度）、`memory_locus` 相对当前代码的漂移（文件或符号缺失、重命名、移动、正文或签名变化），以及整理 / 替代 / 同位点冲突信号。健康度写入 `memory_lifecycle`，召回排序按固定权重降低陈旧或漂移记录，但仍保留可解释信号。`inspect`、`memory.explain` 与召回结果中的 `demotions` 会带上 demotion 数值和原因。`memora lifecycle sweep`、MCP `memory.lifecycle_sweep`、本机 `consolidate` 以及工作台空闲 `tick` 会把漂移或严重陈旧的已确认记忆送入 `memory_lifecycle_review` 复查队列，附带原因和证据；重复扫描复用同一指纹，不删除已确认记录。位点重新绑定、再次送达或审核通过后，已恢复的记录会关闭对应复查项。`memora lifecycle status` 与 MCP `memory.lifecycle` 可检查当前健康度和待审项。
 
 ### 模式提炼与证据链
 
@@ -141,7 +146,7 @@ Memora 把一次工作记成 SQLite 证据图：intent / prompt → session → 
 
 ### 代码图查询、语义 diff 与影响分析
 
-`memora-code` 在 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。语言覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C 和 C++，提取器位于 `crates/code/src/lang`。SQLite 持久化 `CALLS`、`CONSTRUCTS`、`ASYNC_CALLS`、`IMPORTS`、`USES_TYPE`、`PARAM_TYPE`、`RETURNS_TYPE`、`IMPLEMENTS`、`EXTENDS`、`INHERITS`、`OVERRIDES`、`READS_FIELD`、`WRITES_FIELD`、`ACCESSES`、`DATA_FLOWS`、`HTTP_CALLS`、`HANDLES_ROUTE`、`EMITS`、`LISTENS_ON`、`HANDLES_TOOL`、`HANDLES_GRPC`、`HANDLES_GRAPHQL`、`HANDLES_TRPC`、`CONFIGURES`、`RESOURCE_DEPENDS_ON`、`SIMILAR_TO`、`FILE_CHANGES_WITH` 和 `TESTS`。参数和返回类型同时保留为 `USES_TYPE`，专用关系用于精确筛选。构造调用、显式 `await` 调用、直接参数转发、字面 HTTP/RPC 操作以及服务边界和事件模式只在明确的语法或字面模式证据下写入。`SIMILAR_TO` 保留相同 body hash 的克隆提示。Full 档还用归一化函数体的 MinHash 和局部敏感哈希查找近似克隆，工作树与提交图共用提取器和候选上限。 Terraform/HCL、Kubernetes/Compose YAML、Kustomize、Helm Chart 和 Dockerfile 由统一资源提取器写入 `resource` 或 `config` 符号，并用 `RESOURCE_DEPENDS_ON` 连接同一项目内可识别的资源，未解析的引用保留为 external resource endpoint。资源文件同时出现在 working-tree、revision graph、health 和 snapshot 视图中。关系提取、持久化、修订图和快照共用 `parse::relation_sites` 与关系注册表，避免工作树和提交视图漂移。交互式 `def`、`explain`、`neighbors` 和 `impact` 也可通过 `--head <revision>` 直接读取提交图，并在结果中标明 `committed_tree` 与解析后的 revision，不刷新工作树索引。`snapshot`、`symbols` 和 `edges` 支持 `--profile full|fast|syntax-only`，header 与 summary 会声明关系集合和跳过的关系族。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities|history`，原有 `memora code <query>` 检索保持不变。`memora code history <symbol>` 读取实体到修订的反向索引，按提交返回 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。运行时还可附上同时段导入会话与已批准 Decision。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff`、`code.snapshot`、`code.symbols`、`code.edges`、`code.health`、`code.capabilities` 和 `code.history`，不重复注册 `code.search`。`code.neighbors` 的 `relation` 接受上述关系名以及 `ALL`。
+`memora-code` 在 Tree-sitter 索引上提供只读 Git 修订读取、跨版本稳定符号 ID、实体级语义 diff、影响分析和 NDJSON 快照。语言覆盖 Rust、JavaScript、TypeScript、Python、Go、Java、Kotlin、C、C++、C#、PHP、Ruby、Lua、Swift、Scala、Dart、Zig、Clojure、ClojureScript、R、Objective-C、Haskell、Cue、Elixir、Erlang、OCaml、Perl、Julia、F#、Groovy、Bash、Zsh、SQL、COBOL、GraphQL 与 Protobuf，提取器位于 `crates/code/src/lang`。Terraform/HCL、Kubernetes/Compose YAML、Kustomize、Helm Chart 和 Dockerfile 由统一资源提取器处理。SQLite 持久化 `CALLS`、`CONSTRUCTS`、`ASYNC_CALLS`、`IMPORTS`、`USES_TYPE`、`PARAM_TYPE`、`RETURNS_TYPE`、`IMPLEMENTS`、`EXTENDS`、`INHERITS`、`OVERRIDES`、`READS_FIELD`、`WRITES_FIELD`、`ACCESSES`、`DATA_FLOWS`、`HTTP_CALLS`、`HANDLES_ROUTE`、`EMITS`、`LISTENS_ON`、`HANDLES_TOOL`、`HANDLES_GRPC`、`HANDLES_GRAPHQL`、`HANDLES_TRPC`、`CONFIGURES`、`RESOURCE_DEPENDS_ON`、`SIMILAR_TO`、`FILE_CHANGES_WITH` 和 `TESTS`。参数和返回类型同时保留为 `USES_TYPE`，专用关系用于精确筛选。构造调用、显式 `await` 调用、直接参数转发、字面 HTTP/RPC 操作以及服务边界和事件模式只在明确的语法或字面模式证据下写入。`SIMILAR_TO` 保留相同 body hash 的克隆提示。Full 档还用归一化函数体的 MinHash 和局部敏感哈希查找近似克隆，工作树与提交图共用提取器和候选上限。 Terraform/HCL、Kubernetes/Compose YAML、Kustomize、Helm Chart 和 Dockerfile 由统一资源提取器写入 `resource` 或 `config` 符号，并用 `RESOURCE_DEPENDS_ON` 连接同一项目内可识别的资源，未解析的引用保留为 external resource endpoint。资源文件同时出现在 working-tree、revision graph、health 和 snapshot 视图中。关系提取、持久化、修订图和快照共用 `parse::relation_sites` 与关系注册表，避免工作树和提交视图漂移。交互式 `def`、`explain`、`neighbors` 和 `impact` 也可通过 `--head <revision>` 直接读取提交图，并在结果中标明 `committed_tree` 与解析后的 revision，不刷新工作树索引。`snapshot`、`symbols` 和 `edges` 支持 `--profile full|fast|syntax-only`，header 与 summary 会声明关系集合和跳过的关系族。L2 `MemoraService` 转发这些查询。CLI 使用 `memora code def|explain|neighbors|impact|commit|diff|snapshot|symbols|edges|health|capabilities|history`，原有 `memora code <query>` 检索保持不变。`memora code history <symbol>` 读取实体到修订的反向索引，按提交返回 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。运行时还可附上同时段导入会话与已批准 Decision。MCP 在启用 `code` 且传入 `--code` 时注册 `code.def`、`code.explain`、`code.neighbors`、`code.impact`、`code.commit`、`code.diff`、`code.snapshot`、`code.symbols`、`code.edges`、`code.health`、`code.capabilities` 和 `code.history`，不重复注册 `code.search`。`code.neighbors` 的 `relation` 接受上述关系名以及 `ALL`。
 
 稳定 ID 采用 `compound-v1`，由路径、种类和限定名构成，行号不参与。语义 diff 识别 `added`、`removed`、`renamed`、`moved`、`signature_changed` 和 `body_changed`。关系和变更带有 `extracted`、`inferred` 或 `ambiguous` 来源以及置信度。`dependents_count` 来自已解析的调用图，不是词法扫描。风险分为 `high`、`medium`、`low`，并列出可解释因素。评测入口是 `python3 scripts/eval_graph.py`。
 
@@ -164,7 +169,7 @@ Memora 把一次工作记成 SQLite 证据图：intent / prompt → session → 
 
 `ContextRequest` 接受任务、UTF-8 字节预算、可选条数上限、文件路径和符号。路径与标识符在记忆正文中按完整词匹配，区分大小写。它们作为额外排序信号，也会随任务交给已启用的本机模型。引擎不打开指定文件，也不解析仓库代码。每次最多传入 64 个提示，每个最多 1,024 字节。
 
-`recall` 只返回选中的有效记忆、超出预算的 ID 和实际字节数。`inspect` 额外返回候选的词项排名、重合词数、文件和符号命中、模型分数及取舍原因。`simulate` 先计算真实结果，随后单独试算勾选的待审候选。评分只在单次请求内复用。MCP 不暴露试算和原始候选列表。
+`recall` 只返回选中的有效记忆、超出预算的 ID 和实际字节数，并在记录被生命周期规则降权时附上 `demotions` 原因。`inspect` 额外返回候选的词项排名、重合词数、文件和符号命中、模型分数、生命周期降权原因及取舍原因。`simulate` 先计算真实结果，随后单独试算勾选的待审候选。评分只在单次请求内复用。MCP 不暴露试算和原始候选列表。
 
 ### 历史会话
 
@@ -178,7 +183,7 @@ Memora 把一次工作记成 SQLite 证据图：intent / prompt → session → 
 
 桌面和 Web 共享[后台索引任务](../crates/runtime/src/indexing.rs)。用 `--project` 启动工作台、打开文件夹或从列表进入项目都会激活该项目。一个工作台只处理最后打开的项目。切换时取消旧任务，保留已提交的批次。仅轮询状态不会改变当前项目。非 Git 目录继续提供记忆功能。CLI 可单独执行 `code-index`。代码索引与会话导入、记忆审核及定时同步彼此独立。数据库含源码片段和检索词，应按私有资料保护。
 
-[工作树扫描](../crates/code/src/tree.rs)只读取 Git 已跟踪的 Rust、JS、TS、JSX、TSX 和 Python 文件，包含已跟踪文件的未提交修改。在 `git ls-files --cached -z` 的结果中减去 `git ls-files --cached --ignored --exclude-standard -z` 的路径。后者包含嵌套的 `.gitignore`、否定模式、`.git/info/exclude` 和全局忽略规则。即使强制加入 Git 索引，命中规则的文件也不会进入可见清单。查询与扫描共用该清单，规则变更后先阻止返回，再由后台刷新删除索引项。跳过符号链接、超过 1 MiB 的文件和非 UTF-8 源码。启动时校验文件摘要，之后约每两秒检查跟踪列表、修改时间和长度，发现变化后重新校验摘要。最多四路并行解析，按 Git 路径顺序单线程写入。刷新会在同一事务中替换旧符号与全文记录，重连调用和导入，生成摘要。单文件编辑只重解析变更文件，并只重连该文件、其导入方、同名调用和失效目标上的边；Cargo 清单变化时才重连全项目。SQLite 使用 WAL，前台读取上次提交的快照。若工作台前台写入遇到锁竞争，后台扫描在下个检查点回滚并重试。
+[工作树扫描](../crates/code/src/tree.rs)读取 Git 已跟踪且被 `parse::supports` 或 Markdown 文本索引接受的文件，包含已跟踪文件的未提交修改。范围覆盖上文列出的 Tree-sitter 语言、资源文件，以及 `md` / `mdx` / `markdown` / `qmd` / `skill`。在 `git ls-files --cached -z` 的结果中减去 `git ls-files --cached --ignored --exclude-standard -z` 的路径。后者包含嵌套的 `.gitignore`、否定模式、`.git/info/exclude` 和全局忽略规则。即使强制加入 Git 索引，命中规则的文件也不会进入可见清单。查询与扫描共用该清单，规则变更后先阻止返回，再由后台刷新删除索引项。跳过符号链接、超过 1 MiB 的文件和非 UTF-8 源码。启动时校验文件摘要，之后约每两秒检查跟踪列表、修改时间和长度，发现变化后重新校验摘要。最多四路并行解析，按 Git 路径顺序单线程写入。刷新会在同一事务中替换旧符号与全文记录，重连调用和导入，生成摘要。单文件编辑只重解析变更文件，并只重连该文件、其导入方、同名调用和失效目标上的边；Cargo 清单变化时才重连全项目。SQLite 使用 WAL，前台读取上次提交的快照。若工作台前台写入遇到锁竞争，后台扫描在下个检查点回滚并重试。
 
 Tree-sitter 提取定义、限定名和调用位置。[分块器](../crates/code/src/chunk.rs)按语法边界切分长定义，必要时按行或 Unicode 字符切分，每块正文最多 1,100 字符。首块带相邻注释，后续块带定义首行作为检索前缀。前缀不占用返回的源码行号。升级后重开项目或运行 `code-index` 即可刷新。
 
@@ -301,20 +306,20 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 |---|---|---|
 | memory.list | limit | 已批准的当前记录，最多 50 条 |
 | memory.search | query、limit | 按 BM25 排序的当前记录 |
-| memory.recall | task，可选 budget、files、symbols | text、selected、over_budget、bytes，以及可选 drift 提示 |
+| memory.recall | task，可选 budget、files、symbols | text、selected、over_budget、bytes，以及可选 drift 提示与 demotions 原因 |
 | memory.lifecycle | 可选 id | 已确认记忆的生命周期健康度、漂移、vitality 与待审复查项 |
 | memory.lifecycle_sweep | 无 | 把漂移或严重陈旧的已确认记忆送入复查队列，不删除记录 |
 | memory.verify | 无 | 四态核验计数、逐条结论与存储完整性 |
-| memory.explain | id | 当前记录及去重后的 Agent 标签，不返回源路径字段 |
+| memory.explain | id | 当前记录、去重后的 Agent 标签，以及生命周期 demotion 与原因，不返回源路径字段 |
 | memory.store | kind、content，可选 topic、valid_until | 新建或复用候选 |
 | memory.update | id、content | 保留原类型、主题和失效时间的修订候选 |
 | memory.supersede | replaces、kind、content，可选 topic、valid_until | 显式替代候选，不会自行生效 |
 
-[retrieval.rs](../crates/context/src/retrieval.rs) 供 MCP recall、上下文试算与本机项目问答共用。召回结合 FTS5、中文双字与英文词项、核对阶段生成的双语检索词和显式反馈。检索词保存在 recall_hint，仅用于排名，不作为证据或输出。[embedding.rs](../crates/memory/src/embedding.rs) 按模型和内容摘要复用 SQLite 中的 1024 维归一化向量。每条取前 640 个字符，每批 8 条。查询时对范围内向量计算余弦相似度，门槛为 0.44，最多补入 64 个语义候选。当前待审摘要和已生效摘要可以在 0.40 以上单独竞争 4 个位置，与相似度至少 0.44 的前 4 个向量近邻合并去重。保留混合初排前三，随后优先排列上述语义候选，再按原顺序填满重排池。项目资料库按语义候选顺序筛选，Context Lab 的实际注入和 Agent 召回只在已生效记录中分配候选位。向量查询使用本机 IPv4 回环地址和数据库中保存的向量端口（默认 18885），超时或响应异常时回退到词项检索。项目问答默认最多附加 8 条、6,000 字节。全局问答只有在显式选择个人收藏时才会附上已收藏且仍有效的摘要。
+[retrieval.rs](../crates/context/src/retrieval.rs) 供 MCP recall、上下文试算与本机项目问答共用。召回结合 FTS5、中文双字与英文词项、核对阶段生成的双语检索词和显式反馈。检索词保存在 recall_hint，仅用于排名，不作为证据或输出。[embedding.rs](../crates/memory/src/embedding.rs) 按模型和内容摘要复用 SQLite 中的 1024 维归一化向量。短记录按全文摘要复用，超过 640 个字符的记录按 passage 切分后分别嵌入，每批 8 条。查询时对范围内向量计算余弦相似度，门槛为 0.44，最多补入 64 个语义候选。当前待审摘要和已生效摘要可以在 0.40 以上单独竞争 4 个位置，与相似度至少 0.44 的前 4 个向量近邻合并去重。保留混合初排前三，随后优先排列上述语义候选，再按原顺序填满重排池。项目资料库按语义候选顺序筛选，Context Lab 的实际注入和 Agent 召回只在已生效记录中分配候选位。向量查询使用本机 IPv4 回环地址和数据库中保存的向量端口（默认 18885），超时或响应异常时回退到词项检索。项目问答默认最多附加 8 条、6,000 字节。全局问答只有在显式选择个人收藏时才会附上已收藏且仍有效的摘要。
 
-[rerank.rs](../crates/context/src/rerank.rs) 在初排后用 BGE 对问题和候选正文联合打分。按每批 8 条请求数据库中保存的回环重排端口（默认 18886），问题取前 256 个字符，正文取前 480 个字符。对于含拉丁字母、不超过 8 个空白分词的 ASCII 查询，只在送入重排模型的临时副本末尾追加双语检索词，仍按 480 字符截断。分数是 llama.cpp 返回的原始 logit，不能当作正确率。低于 -2 的候选淘汰，第一名低于 0 时只取一条，否则保留与最高分相差不超过 1 的前三条。切换模型或使用输出概率的服务时需要重新校准。
+[rerank.rs](../crates/context/src/rerank.rs) 在初排后用 BGE 对问题和候选正文联合打分。重排池最多 16 条。按每批 8 条请求数据库中保存的回环重排端口（默认 18886），问题取前 256 个字符。正文取该记录当前最佳 passage 的 scoring text；没有 passage 时使用全文。对于含拉丁字母、不超过 8 个空白分词的 ASCII 查询，只在送入重排模型的临时副本末尾追加最多 320 个字符的双语检索词。分数是 llama.cpp 返回的原始 logit，不能当作正确率。初排名次与重排名次按 `1/(60+rank)` 做倒数排名融合，负 logit 不会单独淘汰候选。切换模型或使用输出概率的服务时需要重新校准。
 
-对于包含超过 8 个带 ASCII 字母的空白分词的问题，BGE 先给原文打分，再给候选中可用的英文译文打分。每个 ID 取较高的原始分数后统一筛选。翻译不参加初排，也不单独占用返回位置。第二次模型请求失败时保留原文分数。查询不调用翻译模型。
+对于包含超过 8 个带 ASCII 字母的空白分词的问题，BGE 先给原文打分，再给候选中可用的英文译文打分，译文取前 480 个字符。每个 ID 取较高的原始分数后再融合。翻译不参加初排，也不单独占用返回位置。第二次模型请求失败时保留原文分数。查询不调用翻译模型。
 
 `embed --english` 由本机整理模型翻译当前待审与已生效的中文摘要，按记录 ID 和原文 BLAKE3 摘要增量维护 `english_summary`。重排只读取原文摘要仍一致的译文。展示、审核、证据和 Agent 上下文都使用原文。
 

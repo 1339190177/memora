@@ -489,6 +489,7 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
         } => {
             ensure!(budget <= 32768, "budget exceeds MCP limit");
             let request = ContextRequest::new(task, budget);
+            crate::lifecycle::refresh(store, now)?;
             let inspection = ContextEngine::for_store(store).simulate(&request, &trial, now)?;
             use memora_context::RetrievalMode;
             let metric = match inspection.actual.mode {
@@ -548,7 +549,8 @@ pub struct Workbench {
     pub(crate) indexing: indexing::Indexing,
     translator: Option<indexing::translate::Translator>,
     pub(crate) library: Library,
-    current: Option<MemoryStore>,
+    pub(crate) current: Option<MemoryStore>,
+    pub(crate) last_lifecycle_sweep: Option<i64>,
 }
 
 impl Workbench {
@@ -577,6 +579,7 @@ impl Workbench {
             translator: indexing::translate::Translator::configured(),
             library,
             current: None,
+            last_lifecycle_sweep: None,
             models,
             providers: agents::discover(),
             chats: Default::default(),
