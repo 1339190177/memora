@@ -119,12 +119,12 @@ impl Plan {
                 };
                 // A fresh range pays for a handle and coordinates. Adjacent
                 // blocks can share those fields with an existing selection.
-                let adjacent = covered
-                    .get(e.file)
-                    .is_some_and(|rows| {
-                        rows.get(e.start.saturating_sub(1)).copied().unwrap_or(false)
-                            || rows.get(e.end + 1).copied().unwrap_or(false)
-                    });
+                let adjacent = covered.get(e.file).is_some_and(|rows| {
+                    rows.get(e.start.saturating_sub(1))
+                        .copied()
+                        .unwrap_or(false)
+                        || rows.get(e.end + 1).copied().unwrap_or(false)
+                });
                 let overhead = if adjacent || overlap > 0. { 0 } else { 40 };
                 e.score + affinity + novelty + confidence
                     - 9. * overlap

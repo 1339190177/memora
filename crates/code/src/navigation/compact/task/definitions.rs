@@ -8,12 +8,22 @@ pub(super) struct Definition {
     end: usize,
 }
 
-pub(super) fn ranked(plan: &Plan, result: &Results) -> Vec<Definition> {
+pub(super) fn ranked(
+    plan: &mut Plan,
+    result: &Results,
+    layouts: &Layouts,
+    q: &str,
+) -> Vec<Definition> {
     // A path supplied by the caller already anchors the source order.
     if plan.items.iter().any(|e| e.origin == Origin::Explicit) {
         return vec![];
     }
-    result
+    let requested = q
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|s| crate::search::compound_identifier(s))
+        .collect::<HashSet<_>>();
+    let mut seen = HashSet::new();
+    let mut ranked: Vec<_> = result
         .hits
         .iter()
         .filter_map(|hit| {
@@ -26,13 +36,101 @@ pub(super) fn ranked(plan: &Plan, result: &Results) -> Vec<Definition> {
                 .files
                 .iter()
                 .position(|f| f.path == loc.path && f.hash == *hash)?;
+            if !requested.is_empty()
+                && seen.insert((file, loc.start, loc.end))
+                && loc.end.saturating_sub(loc.start) > 56
+                && let Some((start, end)) =
+                    structural::branch(layouts, &plan.files[file], loc.start, &requested)
+                && end <= loc.end
+                && let Some(anchor) = plan
+                    .items
+                    .iter()
+                    .find(|e| e.file == file && e.origin == Origin::Search && e.start == loc.start)
+            {
+                let seed = candidates::Seed {
+                    file,
+                    start,
+                    end,
+                    symbol: anchor.symbol.clone(),
+                    role: Role::Read,
+                    score: anchor.score,
+                    confidence: anchor.confidence,
+                    origin: Origin::Search,
+                };
+                plan.offer(&seed, start, end, seed.score);
+                return Some(Definition { file, start, end });
+            }
             Some(Definition {
                 file,
                 start: loc.start,
                 end: loc.end,
             })
         })
-        .collect()
+        .collect();
+    if ranked.len() < 2 {
+        return ranked;
+    }
+    // Promote a consumer or producer of the first result before computing
+    // per-rank shares. An unrelated caller or a spelling match is insufficient.
+    let mut peers = BTreeSet::new();
+    for hit in &result.hits {
+        let caller = &hit.location;
+        if caller.kind != "function" || hit.callees.len() < 2 {
+            continue;
+        }
+        let Some(file) = plan.files.iter().find(|f| {
+            f.path == caller.path
+                && result.checked.get(&f.path).and_then(Option::as_ref) == Some(&f.hash)
+        }) else {
+            continue;
+        };
+        let mut sites = HashMap::new();
+        for callee in &hit.callees {
+            let Some(line) = callee
+                .call_line
+                .filter(|n| (caller.start..=caller.end).contains(n))
+            else {
+                continue;
+            };
+            let target = ranked
+                .iter()
+                .position(|d| {
+                    plan.files[d.file].path == callee.path
+                        && d.start == callee.start
+                        && d.end == callee.end
+                })
+                .filter(|_| {
+                    crate::relation_provenance(
+                        callee.resolution.as_deref(),
+                        callee.confidence.map(f64::from),
+                    ) != crate::Provenance::Ambiguous
+                });
+            sites
+                .entry(line)
+                .and_modify(|v| *v = None)
+                .or_insert(target);
+        }
+        let mut direct = BTreeSet::new();
+        structural::coupled(layouts, file, &sites, 0, &mut direct);
+        // A caller far down the result list must not reroute the page.
+        // Require the two independently leading definitions to corroborate
+        // the same data flow before admitting their siblings.
+        if !direct.contains(&1) {
+            continue;
+        }
+        // Other consumers of the same intermediate share its provenance.
+        // Follow only the direct peers in this caller, never the whole graph.
+        for &peer in &direct {
+            structural::coupled(layouts, file, &sites, peer, &mut peers);
+        }
+        peers.extend(direct);
+    }
+    if !peers.is_empty() {
+        for (next, i) in (1..).zip(peers.into_iter().filter(|&i| i != 0)) {
+            ranked[next..=i].rotate_right(1);
+        }
+    }
+    ranked
 }
 
 // Compare the largest fraction consumed of either resource, following

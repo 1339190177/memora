@@ -420,7 +420,7 @@ impl NavigationSession {
                 }
             }
             if let Some(r) = result.as_ref().filter(|r| !r.literal_only && !source_first) {
-                functions = definitions::ranked(&plan, r);
+                functions = definitions::ranked(&mut plan, r, &self.layouts, &expanded);
             }
             plan.order_blocks(&mut boundaries, functions.iter().map(|d| d.file))
         };

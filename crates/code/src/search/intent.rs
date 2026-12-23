@@ -208,6 +208,8 @@ impl Analysis {
 pub(super) struct Query<'a> {
     pub raw: &'a str,
     pub retrieval: std::borrow::Cow<'a, str>,
+    pub requested: std::collections::BTreeSet<String>,
+    pub rejected: std::collections::BTreeSet<String>,
     pub excluded_languages: Vec<Language>,
     pub prose: String,
     pub intent: Intent,
@@ -227,12 +229,17 @@ impl<'a> Query<'a> {
     }
 
     pub fn parse(raw: &'a str) -> Self {
+        let mut names = Vec::new();
         let Projection {
             text: mut prose,
             quoted_call,
             files,
             identifiers,
-        } = project(raw);
+        } = project_with_names(raw, |i, name| {
+            if let Some(key) = super::qualified_method(name) {
+                names.push((i, key));
+            }
+        });
 
         let Analysis {
             intent,
@@ -241,6 +248,32 @@ impl<'a> Query<'a> {
             mut source,
             negatives,
         } = Analysis::parse(&prose.to_ascii_lowercase());
+        let mut requested = std::collections::BTreeSet::new();
+        let mut rejected = std::collections::BTreeSet::new();
+        let mut negatives = negatives;
+        for (i, name) in names {
+            // An imperative exclusion has a named object. Do not interpret
+            // a mention of the verb inside a code sample as an instruction.
+            let prefix = prose[..i].trim_end();
+            if let Some(verb) = prefix.split_whitespace().next_back()
+                && verb.eq_ignore_ascii_case("exclude")
+                && !negatives.iter().any(|r| r.contains(&i))
+            {
+                let end = raw[i..]
+                    .find(|c: char| {
+                        !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '`'))
+                    })
+                    .map_or(raw.len(), |n| n + i);
+                negatives.push(prefix.len() - verb.len()..end);
+            }
+            if negatives.iter().any(|r| r.contains(&i)) {
+                rejected.insert(name);
+            } else {
+                requested.insert(name);
+            }
+        }
+        negatives.sort_by_key(|r| r.start);
+        rejected.retain(|key| !requested.contains(key));
         source.finish(raw, intent);
         // For long issue reports a path outside the heading can corroborate
         // a retrieved symbol, but cannot nominate a whole file on its own.
@@ -272,7 +305,14 @@ impl<'a> Query<'a> {
             }
             let blank = " ".repeat(span.len());
             prose.replace_range(span.clone(), &blank);
-            if language.is_some() || object || raw[span.clone()].contains('`') {
+            if language.is_some()
+                || object
+                || raw[span.clone()].contains('`')
+                || rejected.iter().any(|name| {
+                    raw[span.clone()].contains(name)
+                        || raw[span.clone()].contains(&name.replace("::", "."))
+                })
+            {
                 retrieval.to_mut().replace_range(span, &blank);
             }
         }
@@ -281,6 +321,8 @@ impl<'a> Query<'a> {
         Self {
             raw,
             retrieval,
+            requested,
+            rejected,
             excluded_languages,
             prose,
             intent,
@@ -365,7 +407,7 @@ struct Projection {
     identifiers: Vec<std::ops::Range<usize>>,
 }
 
-pub(super) fn compound_identifier(s: &str) -> bool {
+pub(crate) fn compound_identifier(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && s.bytes().any(|b| b.is_ascii_alphabetic())
         && ((s.bytes().any(|b| b.is_ascii_digit()) && s.bytes().any(|b| b.is_ascii_uppercase()))

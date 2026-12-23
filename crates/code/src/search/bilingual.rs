@@ -127,9 +127,9 @@ fn fuse(
     // The translated prompt no longer carries the original exclusions.
     // Remove ineligible files before they vote or occupy a page slot.
     if let Some(query) = task {
-        translated
-            .hits
-            .retain(|h| !query.excludes(&h.location.path));
+        translated.hits.retain(|h| {
+            !query.excludes(&h.location.path) && !query.excluded_name(&h.location.name)
+        });
     }
     let pin = task.is_none_or(|query| {
         original.hits.first().is_some_and(|hit| {
@@ -231,6 +231,9 @@ impl CodeIndex<'_> {
         {
             let model = memora_model::LlamaRerank::new(memora_model::client(5), settings.rerank);
             rerank(q, &mut result.hits, &model);
+        }
+        if translation.branch.is_some() {
+            query.resolve(&mut result.hits, Path::new(self.project), &result.checked)?;
         }
         Ok((result, translation.prompt(q)))
     }

@@ -8,6 +8,7 @@ pub(super) const TARGET: usize = 72;
 type Span = (usize, usize);
 pub(super) struct Condition {
     pub owner: usize,
+    pub consequence: usize,
     pub start: usize,
     pub end: usize,
     first: tree_sitter::Point,
@@ -89,7 +90,7 @@ impl Layouts {
                 + 5 * l.bindings.len()
                 + 3 * l.identifiers.len()
                 + 2 * l.guards.len()
-                + 6 * l.conditions.len()
+                + 7 * l.conditions.len()
                 + 4 * l.statements.len()
                 + l.prefix.len()
                 + 2 * (l.chunks.len() + l.links.len());
@@ -258,6 +259,9 @@ impl Layout {
                             stop
                         };
                         out.conditions.push(Condition {
+                            consequence: n
+                                .child_by_field_name("consequence")
+                                .map_or(stop, |b| b.end_position().row + 1),
                             owner,
                             start,
                             end,
@@ -568,10 +572,7 @@ mod tests {
 
     #[test]
     fn ambiguous_tuple_owner_in_another_module_fails_closed() {
-        let tree = layout(
-            "struct Proxy(A);\nmod inner { struct Proxy(B); }",
-            "a.rs",
-        );
+        let tree = layout("struct Proxy(A);\nmod inner { struct Proxy(B); }", "a.rs");
         assert_eq!(tree.tuples[&("Proxy".into(), 0)], "");
     }
 
