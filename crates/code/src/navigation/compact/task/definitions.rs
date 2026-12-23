@@ -4,6 +4,9 @@ use super::*;
 
 pub(super) struct Definition {
     pub(super) file: usize,
+    // Call identity uses the full declaration even when the budget
+    // selects just a requested branch within it.
+    declaration: (usize, usize),
     start: usize,
     end: usize,
 }
@@ -58,10 +61,16 @@ pub(super) fn ranked(
                     origin: Origin::Search,
                 };
                 plan.offer(&seed, start, end, seed.score);
-                return Some(Definition { file, start, end });
+                return Some(Definition {
+                    file,
+                    declaration: (loc.start, loc.end),
+                    start,
+                    end,
+                });
             }
             Some(Definition {
                 file,
+                declaration: (loc.start, loc.end),
                 start: loc.start,
                 end: loc.end,
             })
@@ -96,8 +105,7 @@ pub(super) fn ranked(
                 .iter()
                 .position(|d| {
                     plan.files[d.file].path == callee.path
-                        && d.start == callee.start
-                        && d.end == callee.end
+                        && d.declaration == (callee.start, callee.end)
                 })
                 .filter(|_| {
                     crate::relation_provenance(
@@ -186,7 +194,9 @@ impl TaskPlan {
         let mut exclusive = (0, 0);
         let mut costs = std::collections::HashMap::new();
         for (index, candidate) in self.functions.iter().enumerate() {
-            let Definition { file, start, end } = *candidate;
+            let Definition {
+                file, start, end, ..
+            } = *candidate;
             if start >= end || !(start..=end).all(|n| available.contains(&(file, n))) {
                 continue;
             }
@@ -315,6 +325,7 @@ mod tests {
                 .into_iter()
                 .map(|(start, end)| Definition {
                     file: 0,
+                    declaration: (start, end),
                     start,
                     end,
                 })

@@ -29,7 +29,7 @@ impl Intent {
     }
 
     pub fn detect(task: &str) -> Self {
-        Analysis::parse(&project(task).text.to_ascii_lowercase()).intent
+        Analysis::parse(&visible_prose(task)).intent
     }
 }
 
@@ -338,7 +338,7 @@ impl<'a> Query<'a> {
 /// Keep the projection used for routing separate from the text used to
 /// retrieve named identifiers, including identifiers in quoted code.
 pub(crate) fn affirmative_prose(raw: &str) -> String {
-    let mut text = project(raw).text.to_ascii_lowercase();
+    let mut text = visible_prose(raw);
     for span in Analysis::parse(&text).negatives {
         text.replace_range(span.clone(), &" ".repeat(span.len()));
     }
@@ -430,6 +430,10 @@ fn file_name(value: &str) -> Option<String> {
         return None;
     }
     Some(path.to_owned())
+}
+
+pub(super) fn visible_prose(task: &str) -> String {
+    project(task).text.to_ascii_lowercase()
 }
 
 fn project(task: &str) -> Projection {

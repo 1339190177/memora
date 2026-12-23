@@ -55,6 +55,39 @@ fn forwarding(node: Node<'_>, offset: usize) -> bool {
         && rhs.named_children(&mut values).all(reference)
 }
 
+// A type annotation or destructuring can separate the target from '='.
+// Inspect all binding targets before accepting a forwarding call.
+fn safe_bindings(root: Node<'_>, lower: &str) -> bool {
+    let mut nodes = vec![root];
+    while let Some(n) = nodes.pop() {
+        let pair = match n.kind() {
+            "assignment" | "augmented_assignment" => Some(("left", "right")),
+            "typed_default_parameter" | "default_parameter" | "named_expression" => {
+                Some(("name", "value"))
+            }
+            _ => None,
+        };
+        if let Some((target, value)) = pair
+            && let Some(lhs) = n.child_by_field_name(target)
+            && let Some(rhs) = n.child_by_field_name(value)
+            && memora_storage::CREDENTIAL_KEYS.iter().any(|key| {
+                lower[lhs.byte_range()]
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|word| word.ends_with(key))
+            })
+            && !reference(rhs)
+            && !forwarding(n, lhs.start_byte())
+        {
+            return false;
+        }
+        nodes.extend(
+            n.named_children(&mut n.walk())
+                .filter(|c| c.named_child_count() != 0),
+        );
+    }
+    true
+}
+
 pub(super) fn safe_python(src: &str) -> bool {
     let mut parser = tree_sitter::Parser::new();
     let mut tree = None;
@@ -66,7 +99,8 @@ pub(super) fn safe_python(src: &str) -> bool {
         for (offset, _) in lower.match_indices(key) {
             let rest = &lower[offset + key.len()..];
             let trimmed = rest.trim_start_matches([' ', '\t']);
-            if !trimmed.starts_with('=') || trimmed.starts_with("==") {
+            let assignment = trimmed.starts_with('=') && !trimmed.starts_with("==");
+            if !assignment && !trimmed.starts_with([':', ',']) {
                 continue;
             }
             if tree.is_none() {
@@ -77,12 +111,16 @@ pub(super) fn safe_python(src: &str) -> bool {
                     return false;
                 }
                 tree = parser.parse(src, None);
+                if !tree.as_ref().is_some_and(|t| {
+                    !t.root_node().has_error() && safe_bindings(t.root_node(), &lower)
+                }) {
+                    return false;
+                }
             }
-            let Some(root) = tree
-                .as_ref()
-                .map(|t| t.root_node())
-                .filter(|r| !r.has_error())
-            else {
+            if !assignment {
+                continue;
+            }
+            let Some(root) = tree.as_ref().map(|t| t.root_node()) else {
                 return false;
             };
             let eq = src.len() - trimmed.len();

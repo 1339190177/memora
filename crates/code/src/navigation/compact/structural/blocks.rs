@@ -137,6 +137,10 @@ impl Layout {
             let mut nodes = vec![(root, 0, None)];
             let mut shadow = crate::parse::shadow::Scopes::default();
             let family = crate::lang::Family::of(Path::new(&f.path));
+            let js = matches!(
+                family,
+                Some(crate::lang::Family::JavaScript | crate::lang::Family::TypeScript)
+            );
             let mut owners = HashSet::new();
             let mut duplicates = HashSet::new();
             let mut locals = vec![];
@@ -149,11 +153,19 @@ impl Layout {
                         enclosing
                     };
                     (n.start_position().row + 1, Some(shadow.enter(outer)))
-                } else if family == Some(crate::lang::Family::Rust)
-                    && parent != 0
-                    && n.kind() == "block"
+                } else if parent != 0
+                    && ((family == Some(crate::lang::Family::Rust) && n.kind() == "block")
+                        || (js
+                            && matches!(
+                                n.kind(),
+                                "statement_block"
+                                    | "for_statement"
+                                    | "for_in_statement"
+                                    | "catch_clause"
+                                    | "switch_body"
+                            )))
                 {
-                    (parent, Some(shadow.enter(enclosing)))
+                    (parent, Some(shadow.block(enclosing)))
                 } else {
                     (parent, enclosing)
                 };
@@ -677,6 +689,21 @@ mod tests {
             ),
             ["ready"]
         );
+    }
+
+    #[test]
+    fn javascript_capture_respects_block_and_function_scoped_bindings() {
+        for path in ["a.js", "a.ts"] {
+            let src = "function outer() { { let ready=false; var local=true; } function inner(){ if (ready() && allowed() && local) return; } }";
+            assert_eq!(inputs(path, src), ["ready", "allowed"]);
+            assert_eq!(
+                inputs(
+                    path,
+                    "function outer() { { const ready=() => true; function inner(){ if (ready() && allowed()) return; } } }"
+                ),
+                ["allowed"]
+            );
+        }
     }
 
     #[test]

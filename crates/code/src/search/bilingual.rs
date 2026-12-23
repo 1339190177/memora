@@ -232,9 +232,8 @@ impl CodeIndex<'_> {
             let model = memora_model::LlamaRerank::new(memora_model::client(5), settings.rerank);
             rerank(q, &mut result.hits, &model);
         }
-        if translation.branch.is_some() {
-            query.resolve(&mut result.hits, Path::new(self.project), &result.checked)?;
-        }
+        // Reranking can also change a monolingual result.
+        query.resolve(&mut result.hits, Path::new(self.project), &result.checked)?;
         Ok((result, translation.prompt(q)))
     }
 }

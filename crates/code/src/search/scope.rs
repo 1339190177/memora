@@ -82,7 +82,7 @@ impl Query<'_> {
         if self.anchor_end.is_some() || !self.source.files.is_empty() {
             return Ok(());
         }
-        if !self.intent.incoming()
+        if self.intent.implementation_only_or_general()
             && self.requested.len() == 1
             && let Some(i) = hits
                 .iter()
@@ -94,6 +94,7 @@ impl Query<'_> {
 
         let mode = execution(&self.prose);
         let mut sources = HashMap::new();
+        let platform = std::cell::LazyCell::new(|| super::intent::visible_prose(self.raw));
         let mut qualities = vec![None; hits.len()];
         for (i, hit) in hits.iter().enumerate() {
             let loc = &hit.location;
@@ -120,7 +121,7 @@ impl Query<'_> {
                 qualities[i] = sources[&loc.path]
                     .as_ref()
                     .and_then(|s| s.lines().nth(loc.start - 2))
-                    .and_then(|s| cfg_match(s, &self.raw.to_ascii_lowercase()));
+                    .and_then(|s| cfg_match(s, &platform));
             }
         }
         for i in 0..hits.len() {
@@ -171,6 +172,47 @@ mod tests {
         let q = Query::parse("查找 Disk.flush，不要 Disk.flush。");
         assert!(q.rejected.is_empty());
         assert!(q.requested.contains("Disk::flush"));
+    }
+
+    #[test]
+    fn relation_requests_keep_tests_ahead_of_a_named_implementation() {
+        use super::super::literal::line_hit;
+        let mut hits = vec![
+            line_hit("a.py", "test_remote_drain", 1, String::new()),
+            line_hit("a.py", "Remote::drain", 2, String::new()),
+        ];
+        let q = Query::parse("Which tests cover `Remote.drain`?");
+        assert!(q.requested.contains("Remote::drain"));
+        q.resolve(&mut hits, Path::new("."), &HashMap::new())
+            .unwrap();
+        assert_eq!(hits[0].location.name, "test_remote_drain");
+    }
+
+    #[test]
+    fn platform_preference_ignores_markdown_examples() {
+        use super::super::literal::line_hit;
+        let root = tempfile::tempdir().unwrap();
+        let src = "#[cfg(not(unix))]\nfn run() {}\n#[cfg(unix)]\nfn run() {}";
+        std::fs::write(root.path().join("a.rs"), src).unwrap();
+        let checked = HashMap::from([("a.rs".into(), Some(digest(src)))]);
+        for (text, expected) in [
+            ("Find run\n\n```rust\nunix\n```", 2),
+            ("Find run on unix", 4),
+            ("Find run on non-unix", 2),
+        ] {
+            let mut hits = vec![2, 4]
+                .into_iter()
+                .map(|n| {
+                    let mut hit = line_hit("a.rs", "run", n, "fn run() {}".into());
+                    hit.location.kind = "function".into();
+                    hit
+                })
+                .collect();
+            Query::parse(text)
+                .resolve(&mut hits, &root.path().canonicalize().unwrap(), &checked)
+                .unwrap();
+            assert_eq!(hits[0].location.start, expected, "{text}");
+        }
     }
 
     #[test]

@@ -645,6 +645,12 @@ mod admission_tests {
         for src in [
             "user, password = pair.user, 'secret'",
             "password=value",
+            "password: str = 'sample'\nconnect(password=password)",
+            "api_key: str = 'sample'\nconnect(api_key=api_key)",
+            "def send(password: str = 'sample'):\n    connect(password=password)",
+            "password, user = 'sample', name\nconnect(password=password)",
+            "config.password: str = 'sample'\nconnect(password=config.password)",
+            "if (api_key := 'sample'): connect(api_key=api_key)",
             "connect(password='secret')",
             "connect(api_key = 'secret')",
             "connect(password='x' + suffix)",

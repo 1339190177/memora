@@ -183,6 +183,7 @@ impl<'src> Bindings<'src> {
 #[derive(Default)]
 pub(crate) struct Scopes<'src> {
     bindings: Bindings<'src>,
+    functions: Vec<usize>,
     lexical: HashMap<(usize, &'src str), usize>,
     directives: HashMap<(usize, &'src str), bool>,
 }
@@ -191,6 +192,15 @@ impl<'src> Scopes<'src> {
     pub(crate) fn enter(&mut self, parent: Option<usize>) -> usize {
         let id = self.bindings.parents.len();
         self.bindings.enter(parent);
+        self.functions.push(id);
+        id
+    }
+
+    pub(crate) fn block(&mut self, parent: Option<usize>) -> usize {
+        let id = self.enter(parent);
+        if let Some(parent) = parent {
+            self.functions[id] = self.functions[parent];
+        }
         id
     }
 
@@ -201,6 +211,27 @@ impl<'src> Scopes<'src> {
         src: &'src str,
         family: Option<Family>,
     ) {
+        if matches!(family, Some(Family::JavaScript | Family::TypeScript)) {
+            // Only var escapes a statement block. Assignment to an existing
+            // variable never declares a local, even inside a nested closure.
+            let (owner, field) = match node.kind() {
+                "variable_declarator"
+                    if node
+                        .parent()
+                        .is_some_and(|p| p.kind() == "variable_declaration") =>
+                {
+                    (self.functions[scope], "name")
+                }
+                "variable_declarator" | "class_declaration" => (scope, "name"),
+                "catch_clause" => (scope, "parameter"),
+                "assignment_expression" => return,
+                _ => return self.bindings.observe(Some(scope), node, src),
+            };
+            if let Some(name) = node.child_by_field_name(field) {
+                Bindings::collect(&mut self.bindings.names, Some(owner), name, src);
+            }
+            return;
+        }
         if family == Some(Family::Python) {
             if matches!(node.kind(), "global_statement" | "nonlocal_statement") {
                 for id in node
