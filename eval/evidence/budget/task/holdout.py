@@ -9,6 +9,8 @@ import subprocess
 import tarfile
 import zipfile
 
+SAMPLE_SIZE = 24
+
 ARCHIVES = {
     "py.tar.gz": ("2cd7fad1009c31cc9fb6a035108509e6547547a7a738374f10bd49a09eb3ee3b",
                   "https://files.pythonhosted.org/packages/88/3b/7fa1fe835e2e93fd6d7b52b2f95ae810cf5ba133e1845f726f5a992d62c2/more-itertools-10.6.0.tar.gz"),
@@ -97,7 +99,7 @@ def freeze(root, name, spec):
     git("init", "-q")
     git("add", "-f", ".")
     git("-c", "user.name=eval", "-c", "user.email=eval@localhost", "commit", "-qm", "snapshot")
-    pairs = [examples[k] for k in sorted(examples)[:24]]
+    pairs = [examples[k] for k in sorted(examples)[:SAMPLE_SIZE]]
     for index, label in enumerate(["questions", "refs"]):
         (root / f"{lang}.{label}").write_text(json.dumps([p[index] for p in pairs]))
     print(lang, len(pairs), git("rev-parse", "HEAD^{tree}"))

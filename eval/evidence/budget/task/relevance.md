@@ -38,14 +38,13 @@
 suite=semver
 repo=target/budget/semver
 out=$(mktemp -d)
-unset MEMORA_TASK_MIN_SIMILARITY
 for mode in off on
 do
+    set --
     if [ "$mode" = on ]; then
-        export MEMORA_TASK_MIN_SIMILARITY=0.5
+        set -- --min-similarity 0.5
     fi
     uv run --no-project --with tiktoken python -B eval/evidence/budget/task/stages.py \
-        "$suite" "$repo" target/release/memora "$out/$mode.tsv" --trace --semantic
+        "$suite" "$repo" target/release/memora "$out/$mode.tsv" --trace --semantic "$@"
 done
-unset MEMORA_TASK_MIN_SIMILARITY
 ```

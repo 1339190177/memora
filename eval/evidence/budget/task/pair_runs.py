@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 
 import check
-from stages import AUGGIE_SOURCES
+from holdout import SAMPLE_SIZE
+from stages import AUGGIE_SOURCES, LIMITS, TRANSFER
 
 
 def index(rows, fields):
@@ -20,15 +21,26 @@ def index(rows, fields):
     return result
 
 
-def pair(suite, base, candidate, reference):
+def expected_keys(suite, reference):
+    if suite in AUGGIE_SOURCES:
+        return {r["key"] for r in reference if r["source"] == AUGGIE_SOURCES[suite]}
+    if suite == "tiny":
+        return {f"tiny{r['id']}{lang}" for r in check.read(check.HERE / "tinydb.tsv") for lang in ("en", "zh")}
+    if suite == "probes" or suite in TRANSFER:
+        prefix = "py" if suite == "probes" else suite
+        return {f"{prefix}{i}en" for i in range(SAMPLE_SIZE)}
+    raise ValueError(f"unknown paired suite {suite}")
+
+
+def pair(suite, base, candidate, reference, *, matched=False):
     left, right = (index(rows, ("variant", "key")) for rows in (base, candidate))
     if left.keys() != right.keys():
         raise ValueError(f"incomplete pair for {suite}")
     source = AUGGIE_SOURCES.get(suite)
     recorded = index((r for r in reference if r["source"] == source), ("key",)) if source else {}
-    variants = {v for v, _ in left}
-    keys = set(recorded) if source else {(key,) for _, key in left}
-    if left.keys() != {(variant, key) for variant in variants for key, in keys}:
+    variants = ["matched"] if matched else LIMITS
+    keys = expected_keys(suite, reference)
+    if left.keys() != {(variant, key) for variant in variants for key in keys}:
         raise ValueError(f"incomplete coverage for {suite}")
     for (variant, key), before in left.items():
         after = right[variant, key]
@@ -69,7 +81,7 @@ if __name__ == "__main__":
     rows = []
     for stem in args.captures:
         runs = [check.read(folder / f"{stem}.tsv") for folder in (args.base, args.candidate)]
-        rows.extend(pair(stem.removesuffix("-matched"), *runs, recorded))
+        rows.extend(pair(stem.removesuffix("-matched"), *runs, recorded, matched=stem.endswith("-matched")))
     index(rows, ("suite", "variant", "key"))
     with args.output.open("x", newline="", encoding="utf-8") as out:
         writer = csv.DictWriter(out, fieldnames=rows[0].keys(), delimiter="\t", lineterminator="\n")

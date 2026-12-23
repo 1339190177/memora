@@ -5,6 +5,7 @@ import json
 import hashlib
 import os
 import sys
+import struct
 from pathlib import Path
 
 import check
@@ -37,7 +38,7 @@ def report_scope(rows, cases):
             print(limit, name, "complete", sum(set(r["hits"]) == {"1"} for r in group), len(group))
 
 
-def run_environment(trace):
+def run_environment(trace, min_similarity=None):
     # Only labelled ablations may reach either indexing or retrieval. Avoid
     # forwarding unrelated Memora settings or persisting credentials in TSV.
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("MEMORA_")}
@@ -45,6 +46,10 @@ def run_environment(trace):
                                           "MEMORA_EVIDENCE_ROUTES") if k in os.environ}
     if any(v not in ("0", "1") for v in settings.values()):
         raise ValueError("expected binary retrieval overrides")
+    if min_similarity is not None:
+        if not 0 < min_similarity <= 1 or not struct.unpack("f", struct.pack("f", min_similarity))[0]:
+            raise ValueError("expected a positive f32 similarity at most 1")
+        settings["MEMORA_TASK_MIN_SIMILARITY"] = str(min_similarity)
     env.update(settings, MEMORA_TASK_TRACE=str(int(trace)))
     return env, json.dumps(settings, sort_keys=True)
 
@@ -111,9 +116,10 @@ if __name__ == "__main__":
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--semantic", action="store_true")
     parser.add_argument("--match-auggie", action="store_true")
+    parser.add_argument("--min-similarity", type=float, help="record a source abstention experiment in (0, 1]")
     args = parser.parse_args()
+    env, settings = run_environment(args.trace, args.min_similarity)
     with args.output.open("x", newline="") as stream:
-        env, settings = run_environment(args.trace)
         print("Retrieval overrides", settings, file=sys.stderr)
         rows = evaluate(args, env)
         for row in rows:
