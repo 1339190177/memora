@@ -324,12 +324,18 @@ impl CodeIndex<'_> {
         )?;
         let mut rows = stmt.query(params![ids, self.project])?;
         let mut candidates = Vec::new();
+        let question = query.question.is_some() || query.prose.trim_end().ends_with(['?', '？']);
         while let Some(row) = rows.next()? {
             let summary = row.get_ref(1)?.as_str()?;
             let ceiling = request.ceiling(summary, matcher.as_ref());
             if ceiling > Evidence::Absent {
                 let pos = row.get::<_, i64>(0)? as usize;
-                candidates.push((pos, ceiling, summary.to_owned()));
+                // Borrow one SQLite row at a time. Keep only its ordinal and
+                // structural evidence, even for a broad overlapping query.
+                let strength = request.strength(summary);
+                if strength != Evidence::Absent {
+                    candidates.push((pos, strength));
+                }
             }
         }
         if candidates.is_empty() {
@@ -344,16 +350,20 @@ impl CodeIndex<'_> {
         let mut winner = None;
         let mut first_test = None;
         let upper = std::cell::OnceCell::new();
-        let mut cache = HashMap::new();
-        for (pos, ceiling, summary) in candidates {
-            if ceiling <= best {
+        for (pos, strength) in candidates {
+            if strength <= best {
                 continue;
             }
             let (score, id) = ranked[pos];
-            let strength = *cache
-                .entry(summary)
-                .or_insert_with_key(|s| request.strength(s));
-            if strength <= best {
+            // A single variable in an issue report does not establish
+            // that the author is looking for a guard.
+            if !question
+                && strength == Evidence::NamedGuard
+                && request.identifiers.len() == 1
+                && !upper
+                    .get_or_init(|| first::upper_class(ranked.iter().map(|v| v.0)))
+                    .contains(Some(score))
+            {
                 continue;
             }
             // A generic guard needs both a verified leading test and
@@ -383,6 +393,7 @@ impl CodeIndex<'_> {
             let test = row.get::<_, bool>(2)? || super::source::test_path(path);
             if test
                 || !source.preferred(path, false)
+                || query.excludes(path)
                 || language.is_some_and(|lang| Language::of(Path::new(path)) != Some(lang))
             {
                 continue;
@@ -808,12 +819,24 @@ mod tests {
         ",
         )?;
         let index = CodeIndex::new(&db, project);
+        db.execute("UPDATE code_symbol SET name='cachePolicy' WHERE id=2", [])?;
+        for q in [
+            "otherName ".repeat(12) + "cachePolicy",
+            "cachePolicy ".to_owned() + &"otherName ".repeat(12),
+        ] {
+            let mut scores = super::super::Scores::new();
+            index.identifiers(&q, &mut scores)?;
+            assert_eq!(scores[&2].identifier.as_deref(), Some("cachepolicy"));
+        }
         let run = |task: &str| {
             let mut ranked = (1..=128).map(|i| (1. / i as f32, i)).collect::<Vec<_>>();
             ranked.swap(126, 127);
             let mut verified = Verified::new(paths.iter().map(|p| p.to_string()).collect());
             index.prefer_behavior(&Query::parse(task), &mut ranked, &mut verified)
         };
+        assert_eq!(run("tenantId crash")?, None);
+        assert_eq!(run("tenantId crashes during startup")?, None);
+        assert_eq!(run("启动时 tenantId 导致崩溃")?, None);
         assert_eq!(run("Where is tenantId checked?")?, Some(128));
         db.execute(
             "UPDATE code_behavior SET summary=?",

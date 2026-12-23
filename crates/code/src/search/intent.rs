@@ -204,9 +204,11 @@ impl Analysis {
 }
 
 /// The main search pipeline uses one projection for all routing decisions.
-/// Retrieval, identifier extraction and excerpts still see the original task.
+/// Mask exclusions at their original byte offsets, retaining literal references.
 pub(super) struct Query<'a> {
     pub raw: &'a str,
+    pub retrieval: std::borrow::Cow<'a, str>,
+    pub excluded_languages: Vec<Language>,
     pub prose: String,
     pub intent: Intent,
     pub question: Option<(usize, usize)>,
@@ -217,6 +219,13 @@ pub(super) struct Query<'a> {
 }
 
 impl<'a> Query<'a> {
+    pub fn excludes(&self, path: &str) -> bool {
+        !self.excluded_languages.is_empty()
+            && !self.source.files.contains_key(path)
+            && Language::of(path.as_ref())
+                .is_some_and(|lang| self.excluded_languages.contains(&lang))
+    }
+
     pub fn parse(raw: &'a str) -> Self {
         let Projection {
             text: mut prose,
@@ -224,7 +233,7 @@ impl<'a> Query<'a> {
             files,
             identifiers,
         } = project(raw);
-        let language = Language::request(&prose);
+
         let Analysis {
             intent,
             question,
@@ -249,11 +258,22 @@ impl<'a> Query<'a> {
         for span in identifiers {
             prose.replace_range(span.clone(), &raw[span]);
         }
+        let mut retrieval = std::borrow::Cow::Borrowed(raw);
+        let mut excluded_languages = Vec::new();
         for span in negatives {
-            prose.replace_range(span.clone(), &" ".repeat(span.len()));
+            if let Some(lang) = Language::request(&prose[span.clone()]) {
+                excluded_languages.push(lang);
+            }
+            let blank = " ".repeat(span.len());
+            prose.replace_range(span.clone(), &blank);
+            retrieval.to_mut().replace_range(span, &blank);
         }
+        let language = Language::request(&prose);
+        excluded_languages.retain(|lang| Some(*lang) != language);
         Self {
             raw,
+            retrieval,
+            excluded_languages,
             prose,
             intent,
             question,
@@ -647,6 +667,25 @@ mod tests {
     #[test]
     fn only_prose_selects_a_language() {
         for task in [
+            "查实现 cachePolicy，不要 Python",
+            "Show cachePolicy without Python",
+        ] {
+            let q = Query::parse(task);
+            assert_eq!(q.language, None);
+            assert_eq!(q.excluded_languages, [Language::Python]);
+            assert!(!q.retrieval.contains("Python"));
+        }
+        let q = Query::parse("Show `cache.rs` without otherName");
+        assert!(q.retrieval.contains("cache.rs") && !q.retrieval.contains("otherName"));
+        assert_eq!(q.retrieval.len(), q.raw.len());
+        assert!(
+            Query::parse("Find `without otherName`")
+                .retrieval
+                .contains("otherName")
+        );
+        for task in [
+            "Go implementation without Python",
+            "Go 实现，不要 Python",
             "Go implementation in `Python`?",
             "Go [example](rust)",
             "Go\n\n> Python",

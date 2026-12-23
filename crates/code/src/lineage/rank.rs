@@ -14,6 +14,22 @@ impl Lineage {
     /// Combine coverage of the request with independently separated model
     /// scores. Preserve Git order on ties and leave packing to the caller.
     pub fn ranked(commits: Vec<Self>, query: &str, paths: &[String]) -> Vec<Self> {
+        Self::rank(commits, query, paths, false)
+    }
+
+    /// A semantic-only match can appear in history, but must not decide
+    /// which source file the planner opens before it has seen the code.
+    pub fn anchor(commits: Vec<Self>, query: &str) -> Option<String> {
+        Self::rank(commits, query, &[], true)
+            .into_iter()
+            .next()?
+            .files
+            .into_iter()
+            .next()
+            .map(|f| f.path)
+    }
+
+    fn rank(commits: Vec<Self>, query: &str, paths: &[String], anchor: bool) -> Vec<Self> {
         if commits.is_empty() {
             return vec![];
         }
@@ -87,7 +103,7 @@ impl Lineage {
             let semantic = commit
                 .similarity
                 .filter(|s| high.as_ref().is_some_and(|h| h.contains(Some(*s))));
-            if lexical > 0. || linked || semantic.is_some() {
+            if lexical > 0. || linked || (!anchor && semantic.is_some()) {
                 hits.push((lexical, linked, semantic, commit));
             }
         }
@@ -121,5 +137,34 @@ impl Lineage {
                 .then(b.2.cmp(&a.2))
         });
         ranked.into_iter().map(|h| h.3).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantic_separation_needs_independent_support() {
+        let change = |name: &str, score| Lineage {
+            commit: name.into(),
+            parent: None,
+            timestamp: 0,
+            subject: name.into(),
+            rationale: String::new(),
+            files: vec![],
+            partial: false,
+            similarity: Some(score),
+        };
+        for scores in [vec![1e-6], vec![1e-6, 2e-6], vec![0.9, 0.9]] {
+            let unrelated: Vec<_> = scores.into_iter().map(|s| change("unrelated", s)).collect();
+            assert!(Lineage::rank(unrelated, "cache", &[], true).is_empty());
+        }
+        let hits = Lineage::ranked(
+            vec![change("cache a", 0.2), change("cache b", 0.8)],
+            "cache",
+            &[],
+        );
+        assert_eq!(hits[0].commit, "cache b");
     }
 }

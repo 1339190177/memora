@@ -634,7 +634,6 @@ impl CodeIndex<'_> {
                         || w.contains('_')
                         || w.chars().skip(1).any(|c| c.is_ascii_uppercase()))
             })
-            .take(12)
             .map(|s| s.to_ascii_lowercase())
             .collect::<BTreeSet<_>>();
         let mut stems = BTreeSet::new();
@@ -789,7 +788,12 @@ impl CodeIndex<'_> {
             return std::thread::scope(|scope| {
                 let pending = std::thread::Builder::new()
                     .name("memora-code-query".into())
-                    .spawn_scoped(scope, move || encode(config.embedding, &prompt(task)))
+                    .spawn_scoped(scope, move || {
+                        encode(
+                            config.embedding,
+                            &prompt(Query::parse(task).retrieval.trim()),
+                        )
+                    })
                     .ok();
                 self.search_inner(task, limit, semantic, hints, None, pending)
             });
@@ -815,6 +819,8 @@ impl CodeIndex<'_> {
         #[cfg(feature = "local-model")] pending: Option<Pending<'_>>,
     ) -> Result<Results> {
         let mut timer = crate::IndexTimer::start();
+        let query = Query::parse(task);
+        let task = query.retrieval.trim();
         if !self.has_index()? {
             let paths = visible_sources(self.project, false)?;
             timer.lap("search.visible", paths.len());
@@ -887,7 +893,7 @@ impl CodeIndex<'_> {
                 }
             }
             timer.lap("search.exact", scores.len());
-            let q = query(task);
+            let q = self::query(task);
             let lookup = self.document_lookup()?;
             timer.record("search.lookup", lookup.label(), 1, 0);
             if !q.is_empty() {
@@ -962,7 +968,6 @@ impl CodeIndex<'_> {
         // An identifier can contain relationship words (e.g. a test
         // prefix). Its verified definition should expose both directions.
         let exact = scores.values().any(|c| c.exact);
-        let query = Query::parse(task);
         let intent = if exact { Intent::GENERAL } else { query.intent };
         let prose =
             (!literal::identifier(task) || task.chars().any(han)) && hints.is_empty() && !exact;
@@ -1238,6 +1243,9 @@ impl CodeIndex<'_> {
             let mut rows = stmt.query(params![self.project, id])?;
             let Some(row) = rows.next()? else { continue };
             let location = location(row)?;
+            if !exact && query.excludes(&location.path) {
+                continue;
+            }
             // An explicitly scoped lookup asks for the use in that file.
             // Do not inject a global default from a different module.
             if scoped && location.kind == "constant" && !scores[&id].named {
@@ -1405,10 +1413,26 @@ impl CodeIndex<'_> {
             && preferred.is_none()
             && !scores.values().any(|c| c.named)
             && intent.implementation_only_or_general()
-            && let Some(hit) = self.default_assignment(task, &mut verified)?
+            && let Some(hit) = self.assignment(query.raw, &mut verified)?
         {
-            hits.insert(0, hit);
-            hits.truncate(limit);
+            // A verified declaration can lead its own references. Keep
+            // unrelated results and the declaration's metadata intact.
+            let referenced = hits.first().is_some_and(|h| {
+                h.snippet
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|word| word == hit.location.name)
+            });
+            let pos = hits.iter().position(|h| {
+                h.location.path == hit.location.path && h.location.start == hit.location.start
+            });
+            if let Some(i) = pos {
+                if referenced {
+                    hits[..=i].rotate_right(1);
+                }
+            } else {
+                hits.insert(usize::from(!hits.is_empty() && !referenced), hit);
+                hits.truncate(limit);
+            }
         }
         if self.expand && prose && semantic && !scoped && limit >= 6 && !intent.incoming() {
             // The evidence planner ranks additions together with all original hits.
@@ -1432,6 +1456,9 @@ impl CodeIndex<'_> {
         {
             let width = limit.min(hits.len());
             file_rank::rank(task, &mut hits[..width]);
+        }
+        if !exact && !query.excluded_languages.is_empty() {
+            hits.retain(|hit| !query.excludes(&hit.location.path));
         }
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]

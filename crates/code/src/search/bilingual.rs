@@ -187,9 +187,12 @@ impl CodeIndex<'_> {
         if result.literal_only || memora_storage::sensitive(q) {
             return Ok((result, q.to_owned()));
         }
+        let query = super::Query::parse(q);
+        let q = query.retrieval.trim();
         let translation = crate::dictionary::translate(q, result.semantic && !result.offline);
         if let Some(branch) = &translation.branch {
             result = self.expand_branch(result, branch, limit, true)?;
+            result.hits.retain(|h| !query.excludes(&h.location.path));
         }
         #[cfg(feature = "local-model")]
         if allow_rerank

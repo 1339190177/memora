@@ -288,16 +288,28 @@ impl TaskContext {
         };
         for i in order {
             for item in groups[i].drain(..) {
-                self.evidence.push(item);
-                self.omitted -= 1;
-                if !self.fits()? {
-                    self.omitted += 1;
-                    self.evidence.pop();
-                }
+                self.backfill(item)?;
             }
         }
         ensure!(self.fits()?, "task context exceeds budget");
         Ok(selection)
+    }
+
+    fn backfill(&mut self, item: Value) -> Result<()> {
+        let free = self.remaining()?.context("task context exceeds budget")?;
+        let separator = usize::from(!self.evidence.is_empty());
+        let bytes = (self.limit_bytes - self.used_bytes).saturating_sub(separator);
+        let Some((record, _, _)) = fit_record(&item, bytes, self.limit_tokens.map(|_| free))?
+        else {
+            return Ok(());
+        };
+        self.evidence.push(record);
+        self.omitted -= 1;
+        if !self.fits()? {
+            self.omitted += 1;
+            self.evidence.pop();
+        }
+        Ok(())
     }
 
     fn source_records(page: Compact) -> impl Iterator<Item = Value> {
@@ -376,13 +388,7 @@ impl MemoraService {
                     return None;
                 }
                 history_semantic = request.semantic && engine.code_index().rank_lineage(commits, q);
-                Lineage::ranked(commits.to_vec(), q, &[])
-                    .into_iter()
-                    .next()?
-                    .files
-                    .into_iter()
-                    .next()
-                    .map(|file| file.path)
+                Lineage::anchor(commits.to_vec(), q)
             })?;
         let head = plan.head().map(str::to_owned);
         let mut memory = ContextRequest::new(q, budget);
@@ -676,6 +682,24 @@ mod tests {
         assert!(fit_record(&record, usize::MAX, Some(0))?.is_none());
         assert_eq!(fit_record(&record, usize::MAX, None)?.unwrap().0, record);
         assert_eq!(record["history"]["partial"], false);
+        let mut pack = TaskContext {
+            workspace: "default".into(),
+            head: None,
+            intent: "what".into(),
+            untrusted: true,
+            history_semantic: false,
+            limit_bytes: 1024,
+            used_bytes: 0,
+            limit_tokens: None,
+            omitted_lines: 0,
+            omitted: 1,
+            evidence: vec![json!({"source":"code"})],
+        };
+        pack.limit_bytes = pack.measure()? + wire.len() + 1;
+        pack.backfill(record)?;
+        assert_eq!(pack.omitted, 0);
+        assert_eq!(pack.evidence[1], two);
+        assert!(pack.fits()?);
         Ok(())
     }
 

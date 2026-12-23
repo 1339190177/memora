@@ -202,6 +202,12 @@ impl CodeIndex<'_> {
         links.sort_by(|a, b| {
             b.relevance
                 .total_cmp(&a.relevance)
+                .then_with(|| {
+                    b.loc
+                        .confidence
+                        .unwrap_or_default()
+                        .total_cmp(&a.loc.confidence.unwrap_or_default())
+                })
                 .then(a.id.cmp(&b.id))
                 .then(a.incoming.cmp(&b.incoming))
         });
@@ -396,6 +402,12 @@ mod tests {
         assert_eq!(supported("Callers and impact")?, [3]);
         assert_eq!(supported("查看调用方和影响")?, [3]);
         assert_eq!(supported("查看被调用者")?, [2]);
+        db.execute("UPDATE code_call SET confidence=0.5 WHERE target=2", [])?;
+        let mut verified = Verified::new(files.iter().map(|(p, _)| p.to_string()).collect());
+        db.execute("UPDATE code_symbol SET is_test=0 WHERE id=3", [])?;
+        let tied = index.neighbors(1, &mut verified, &Scores::new(), Intent::TESTS)?;
+        assert!(tied.iter().all(|link| link.relevance == 0.));
+        assert_eq!(tied[0].id, 3);
         std::fs::write(root.join("suite.rs"), "// stale")?;
         assert_eq!(supported("实现和测试")?, [2]);
         Ok(())

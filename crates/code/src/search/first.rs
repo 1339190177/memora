@@ -121,6 +121,22 @@ impl CodeIndex<'_> {
                 .collect();
             // A resolved receiver can distinguish actions in the same
             // high-scoring group. Never lift one out of the lower group.
+            // One eligible edge has no local contrast. Require independent
+            // retrieval support or separation from the full action pool.
+            if let [(score, link)] = choices.as_slice() {
+                let c = &scores[&link.id];
+                if !c.exact && !c.named && c.lexical.is_none() && c.passage.is_none() {
+                    let mut pool = scores
+                        .values()
+                        .filter_map(|c| c.action)
+                        .filter(|v| v.is_finite());
+                    if pool.clone().nth(1).is_none()
+                        || !upper_class(pool.by_ref()).contains(Some(*score))
+                    {
+                        continue;
+                    }
+                }
+            }
             let high = upper_class(choices.iter().map(|c| c.0));
             choices.retain(|c| high.contains(Some(c.0)));
             choices.sort_by(|a, b| {
@@ -345,6 +361,10 @@ mod tests {
             scores.entry(id).or_default().action = Some(action);
         }
         let allow = || Verified::new(files.iter().map(|(path, _)| (*path).to_owned()).collect());
+        scores.get_mut(&3).unwrap().action = Some(1e-6);
+        assert!(index.test_callee(&mut scores, &mut allow())?.is_none());
+        scores.get_mut(&3).unwrap().action = Some(0.61);
+        scores.get_mut(&3).unwrap().lexical = Some(1);
         assert_eq!(index.test_callee(&mut scores, &mut allow())?, Some((1, 3)));
         assert_eq!(scores[&3].via.as_ref().unwrap().name, "test_flow");
         for (path, src) in files {

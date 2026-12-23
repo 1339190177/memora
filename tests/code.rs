@@ -1005,3 +1005,44 @@ fn cli_index_uses_wal_for_local_readers_and_respects_journal_opt_out() -> Result
     assert_eq!(current()?, "updated_target");
     Ok(())
 }
+
+#[test]
+fn exclusions_and_long_document_phrases_survive_retrieval() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("cache.py"),
+        "cacheSize = 11\n\ndef cachePolicy(key):\n    return key\n",
+    )?;
+    fs::write(root.join("cache.rs"), "fn cachePolicy() {}\n")?;
+    let phrase =
+        "orchard river voyage wagon shell monarch glass dawn bridge torch vault pearl apple";
+    let chinese = "任务记录应包含用户查询的完整来源和最终结果";
+    fs::write(root.join("README.md"), format!("{phrase}\n{chinese}\n"))?;
+    git(&root, &["add", "."]);
+    let db = Center::open(":memory:", &root)?;
+    let engine = db.engine();
+    let index = engine.code_index();
+    index.refresh()?;
+    for (q, path) in [
+        ("查实现 cachePolicy，不要 Python", "cache.rs"),
+        ("查实现 cachePolicy，不要 Rust", "cache.py"),
+        ("Show cachePolicy without Rust", "cache.py"),
+        ("Show cachePolicy without Python", "cache.rs"),
+        ("Request\ndefault cacheSize", "cache.py"),
+        (phrase, "README.md"),
+        (phrase.rsplit_once(' ').unwrap().0, "README.md"),
+        (chinese, "README.md"),
+    ] {
+        let result = index.search(q, 1, false, &[])?;
+        assert_eq!(
+            result.hits.first().map(|h| h.location.path.as_str()),
+            Some(path),
+            "{q}"
+        );
+    }
+    fs::write(root.join("README.md"), "changed")?;
+    assert!(index.search(phrase, 3, false, &[])?.hits.is_empty());
+    Ok(())
+}
