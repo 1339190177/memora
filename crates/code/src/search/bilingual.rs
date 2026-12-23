@@ -51,7 +51,7 @@ impl CodeIndex<'_> {
     /// file verification pass, never the allowlist from the previous request.
     /// Use the same single-pass BM25 ranking as the original query.
     pub fn expand_bilingual(&self, first: Results, text: &str, limit: usize) -> Result<Results> {
-        self.expand_branch(first, text, limit, false)
+        self.expand_branch(first, text, limit, None)
     }
 
     fn expand_branch(
@@ -59,7 +59,7 @@ impl CodeIndex<'_> {
         first: Results,
         text: &str,
         limit: usize,
-        task: bool,
+        task: Option<&super::Query<'_>>,
     ) -> Result<Results> {
         let text = text.trim();
         ensure!(
@@ -99,26 +99,38 @@ impl CodeIndex<'_> {
             }
         }
         timer.lap("query.expand.verify", verified.checked.len());
-        let fused = fuse(original, translated, limit, false);
+        let fused = fuse(original, translated, limit, None);
         timer.lap("query.expand.fuse", fused.hits.len());
         Ok(fused)
     }
 }
 
-fn fuse(mut original: Results, translated: Results, limit: usize, task: bool) -> Results {
+fn fuse(
+    mut original: Results,
+    mut translated: Results,
+    limit: usize,
+    task: Option<&super::Query<'_>>,
+) -> Results {
     original.checked.extend(
         translated
             .checked
             .into_iter()
             .filter(|(_, hash)| hash.is_some()),
     );
+    // The translated prompt no longer carries the original exclusions.
+    // Remove ineligible files before they vote or occupy a page slot.
+    if let Some(query) = task {
+        translated
+            .hits
+            .retain(|h| !query.excludes(&h.location.path));
+    }
     let paths = files(&original.hits, &translated.hits)
         .into_iter()
         .take(5)
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let mut pool = original.hits;
-    if task {
+    if task.is_some() {
         // Alternate branches so the file shortlist cannot starve translated
         // symbols when the original query already filled every slot.
         let mut a = pool.into_iter();
@@ -191,8 +203,7 @@ impl CodeIndex<'_> {
         let q = query.retrieval.trim();
         let translation = crate::dictionary::translate(q, result.semantic && !result.offline);
         if let Some(branch) = &translation.branch {
-            result = self.expand_branch(result, branch, limit, true)?;
-            result.hits.retain(|h| !query.excludes(&h.location.path));
+            result = self.expand_branch(result, branch, limit, Some(&query))?;
         }
         #[cfg(feature = "local-model")]
         if allow_rerank
@@ -271,4 +282,39 @@ mod tests {
         assert_eq!(hits[0].location.start, 8);
         assert_eq!(hits[8].location.start, 9);
     }
+}
+
+#[test]
+fn excluded_translation_cannot_consume_a_file_slot() -> Result<()> {
+    use super::literal;
+    let root = tempfile::tempdir()?;
+    let branch = |paths: &[&str]| -> Result<Results> {
+        let mut result = literal::search(root.path(), &["unused.rs".into()], "test", 4)?;
+        result.hits = paths
+            .iter()
+            .map(|p| literal::line_hit(p, "test", 1, "text".into()))
+            .collect();
+        Ok(result)
+    };
+    let paths = ["a.rs", "b.rs", "c.rs", "d.rs"];
+    for text in [
+        "Find cacheSize without Python",
+        "查看 cacheSize，不要 Python",
+    ] {
+        let query = super::Query::parse(text);
+        let page = fuse(
+            branch(&paths)?,
+            branch(&["cache.py"])?,
+            paths.len(),
+            Some(&query),
+        );
+        assert_eq!(
+            page.hits
+                .iter()
+                .map(|h| h.location.path.as_str())
+                .collect::<Vec<_>>(),
+            paths
+        );
+    }
+    Ok(())
 }

@@ -472,16 +472,19 @@ fn project_with_names(task: &str, mut name: impl FnMut(usize, &str)) -> Projecti
             i += 1;
             continue;
         }
-        let token = &text[start..i];
+        // Sentence punctuation must survive masking so a negated name
+        // cannot swallow an affirmative request in the next clause.
+        let end = task[start..i].trim_end_matches(['.', ':']).len() + start;
+        let token = &text[start..end];
         let qualified = token
             .windows(2)
             .any(|p| p == b"::" || (p[0] == b'.' && p[1].is_ascii_alphanumeric()));
         if qualified || token.iter().any(|b| b"_/\\".contains(b)) || text.get(i) == Some(&b'(') {
-            name(start, &task[start..i]);
-            if compound_identifier(&task[start..i]) && text.get(i) != Some(&b'(') {
-                identifiers.push(start..i);
+            name(start, &task[start..end]);
+            if compound_identifier(&task[start..end]) && text.get(end) != Some(&b'(') {
+                identifiers.push(start..end);
             }
-            text[start..i].fill(b' ');
+            text[start..end].fill(b' ');
         }
     }
     Projection {
@@ -514,6 +517,19 @@ mod tests {
             ),
         ] {
             assert_eq!(query(raw), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn punctuation_after_a_name_ends_negation() {
+        for text in [
+            "Do not inspect old_name. Show tests",
+            "Do not inspect old_name: Show tests",
+        ] {
+            let q = Query::parse(text);
+            assert!(q.intent.has(Intent::TESTS), "{text}");
+            assert!(!q.retrieval.contains("old_name"), "{text}");
+            assert!(q.retrieval.contains("Show tests"), "{text}");
         }
     }
 

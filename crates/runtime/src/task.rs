@@ -384,7 +384,7 @@ impl MemoraService {
         let mut history_semantic = false;
         let (mut plan, commits) =
             nav.prepare_task(engine.code_index(), q, request.semantic, |commits| {
-                if intent != "why" {
+                if !requested.history {
                     return None;
                 }
                 history_semantic = request.semantic && engine.code_index().rank_lineage(commits, q);

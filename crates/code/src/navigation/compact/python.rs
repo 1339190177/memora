@@ -384,9 +384,10 @@ impl Plan {
                         .next()
                         .filter(|n| {
                             n.starts_with("test_")
-                                && n.split('_')
-                                    .skip(1)
-                                    .any(|w| w.len() >= 4 && terms.contains(w))
+                                && (terms.contains(n)
+                                    || n.split('_')
+                                        .skip(1)
+                                        .any(|w| w.len() >= 4 && terms.contains(w)))
                         })
                         .map(|name| (name, i + 1));
                 } else if let Some((name, start)) = matched
@@ -548,6 +549,48 @@ class Other:
             limit: 8,
             semantic: false,
             offline: false,
+        }
+    }
+
+    #[test]
+    fn exact_test_name_can_pair_a_default_with_a_verified_read() {
+        for (test, expected) in [("test_custom_mode", true), ("test_custom_modes", false)] {
+            let mut p = plan("");
+            for (path, text) in [
+                (
+                    "reader.py",
+                    "class Reader:\n    mode = 1\n    def emit_frame(self):\n        return self.mode",
+                ),
+                (
+                    "tests/test_reader.py",
+                    "def test_custom_mode():\n    reader.mode = 2\n    assert reader.mode == 2",
+                ),
+            ] {
+                p.files.push(File {
+                    path: path.into(),
+                    hash: String::new(),
+                    lines: text.lines().map(str::to_owned).collect(),
+                });
+            }
+            let read = Seed {
+                file: 0,
+                start: 4,
+                end: 4,
+                symbol: "emit_frame".into(),
+                role: Role::Read,
+                origin: Origin::Companion,
+                score: 1.,
+                confidence: 1.,
+            };
+            p.offer(&read, 4, 4, read.score);
+            p.python_defaults(&format!(
+                "which default does emit_frame read and {test} override?"
+            ));
+            assert_eq!(
+                p.items.iter().any(|e| e.file == 0 && e.start == 2),
+                expected
+            );
+            assert_eq!(p.items.iter().any(|e| e.file == 1 && e.end == 3), expected);
         }
     }
 

@@ -40,7 +40,8 @@ fn end(lines: &[String], start: usize) -> Option<usize> {
 }
 
 // Single-digit aliases come from the pinned ECDICT and Unicode numeric data.
-// Only use complete words or a final digit at the end of a Han phrase.
+// Keep a leading Han digit attached to its noun. Inside prose, require
+// nonnumeric Han neighbors on both sides of a standalone digit.
 // Do not match part of an identifier or a sequence of adjacent digits.
 fn numeric_inputs(query: &str) -> HashSet<&str> {
     let mut numbers = HashSet::new();
@@ -70,11 +71,12 @@ fn numeric_inputs(query: &str) -> HashSet<&str> {
             else {
                 continue;
             };
+            let prose = |c: char| crate::search::han(c) && !digits.contains(c) && !c.is_numeric();
             if token == word
-                || token.strip_suffix(glyph).is_some_and(|prefix| {
-                    prefix.chars().next_back().is_none_or(|c| {
-                        crate::search::han(c) && !digits.contains(c) && !c.is_numeric()
-                    })
+                || token == glyph
+                || token.match_indices(glyph).any(|(i, _)| {
+                    token[..i].chars().next_back().is_some_and(prose)
+                        && token[i + glyph.len()..].chars().next().is_none_or(prose)
                 })
             {
                 numbers.insert(number);
@@ -416,7 +418,10 @@ mod tests {
                 );
             }
         }
-        assert!(numeric_inputs("someone zeroed eight_bit 一些 一二").is_empty());
+        assert!(
+            numeric_inputs("someone zeroed eight_bit 一些 一二 为零一时 x零时 为零_x").is_empty()
+        );
+        assert_eq!(numeric_inputs("值为零时"), HashSet::from(["0"]));
         assert_eq!(
             numeric_inputs("three 数值为17时 为七"),
             HashSet::from(["3", "17", "7"])
@@ -425,7 +430,7 @@ mod tests {
 
     #[test]
     fn matching_numeric_input_breaks_title_ties_even_with_a_tight_file_limit() {
-        for q in ["limit zero", "limit 为零", "limit 0"] {
+        for q in ["limit zero", "limit 为零", "limit 为零时", "limit 0"] {
             let files = vec![
                 file(
                     "test/large.ts",

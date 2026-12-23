@@ -1063,6 +1063,7 @@ fn excluded_assignment_cannot_displace_a_visible_use() -> Result<()> {
     let index = engine.code_index();
     index.refresh()?;
     for (q, expected) in [
+        ("Find cacheSize in reader.rs", "reader.rs"),
         ("Find cacheSize without Python", "reader.rs"),
         ("查看 cacheSize，不要 Python", "reader.rs"),
         ("Find cacheSize without Rust", "settings.py"),

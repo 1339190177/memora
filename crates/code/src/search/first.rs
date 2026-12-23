@@ -90,21 +90,25 @@ impl CodeIndex<'_> {
             .collect::<Vec<_>>();
         seeds.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         seeds.truncate(24);
-        let strong_anchor = upper_class(seeds.iter().map(|&(_, sim)| sim));
+        let mut eligible = Vec::new();
         let mut lookup = self.db.prepare(
             "SELECT f.path,s.qualified,f.digest,s.is_test FROM code_symbol s
              JOIN code_file f ON s.file=f.id WHERE f.project=? AND s.id=?",
         )?;
         for (seed, strength) in seeds {
-            if !strong_anchor.contains(Some(strength)) {
-                break;
-            }
             let (path, name, hash, test): (String, String, String, bool) = lookup
                 .query_row(params![self.project, seed], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })?;
             if !test || !verify(verified, Path::new(self.project), &path, hash)? {
                 continue;
+            }
+            eligible.push((seed, strength, path, name));
+        }
+        let strong_anchor = upper_class(eligible.iter().map(|s| s.1));
+        for (seed, strength, path, name) in eligible {
+            if !strong_anchor.contains(Some(strength)) {
+                break;
             }
             let links = self.neighbors(seed, verified, scores, Intent::IMPLEMENTATION)?;
             let mut choices: Vec<_> = links
@@ -365,6 +369,8 @@ mod tests {
         assert!(index.test_callee(&mut scores, &mut allow())?.is_none());
         scores.get_mut(&3).unwrap().action = Some(0.61);
         scores.get_mut(&3).unwrap().lexical = Some(1);
+        // Production symbols cannot compete for the test anchor.
+        scores.get_mut(&3).unwrap().anchor = Some(0.9);
         assert_eq!(index.test_callee(&mut scores, &mut allow())?, Some((1, 3)));
         assert_eq!(scores[&3].via.as_ref().unwrap().name, "test_flow");
         for (path, src) in files {

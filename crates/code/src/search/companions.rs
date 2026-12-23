@@ -13,7 +13,10 @@ fn identifiers(line: &str) -> impl Iterator<Item = &str> {
 // block comment or multiline string cannot turn text into code. Only keep
 // positions of requested names. A syntax hit does not establish binding.
 #[derive(Default)]
-struct Uses(HashMap<String, Vec<(usize, bool)>>);
+struct Uses {
+    sites: HashMap<String, Vec<(usize, bool)>>,
+    guarded_returns: Vec<usize>,
+}
 
 impl Uses {
     fn parse(path: &Path, src: &str, keys: &HashSet<&str>) -> Option<Self> {
@@ -24,12 +27,28 @@ impl Uses {
         let mut uses = Self::default();
         loop {
             let node = cursor.node();
-            if crate::parse::identifier_token(node.kind()) && !node.is_missing() {
+            if matches!(node.kind(), "return_expression" | "return_statement") {
+                let mut parent = node.parent();
+                while let Some(ancestor) = parent {
+                    if crate::parse::function_boundary(ancestor) {
+                        break;
+                    }
+                    if ancestor.child_by_field_name("condition").is_some() {
+                        uses.guarded_returns.push(node.start_position().row + 1);
+                        break;
+                    }
+                    parent = ancestor.parent();
+                }
+            }
+            if (crate::parse::identifier_token(node.kind())
+                || matches!(node.kind(), "constant" | "simple_identifier"))
+                && !node.is_missing()
+            {
                 let name = &src[node.byte_range()];
                 if keys.contains(name)
                     && let Some(decision) = use_context(node)
                 {
-                    uses.0
+                    uses.sites
                         .entry(name.to_owned())
                         .or_default()
                         .push((node.start_position().row + 1, decision));
@@ -46,8 +65,15 @@ impl Uses {
         }
     }
 
+    // A conditional exit in the same passage breaks ties between uses.
+    // It does not prove that this particular value controls the exit.
+    fn guarded_return(&self, start: usize, end: usize) -> bool {
+        let at = self.guarded_returns.partition_point(|&n| n < start);
+        self.guarded_returns.get(at).is_some_and(|&n| n <= end)
+    }
+
     fn in_range(&self, key: &str, start: usize, end: usize) -> Option<bool> {
-        let sites = self.0.get(key)?;
+        let sites = self.sites.get(key)?;
         sites[sites.partition_point(|s| s.0 < start)..]
             .iter()
             .take_while(|s| s.0 <= end)
@@ -188,6 +214,7 @@ impl CodeIndex<'_> {
                         .any(|h| h.location.path == loc.path && h.location.start == loc.start),
                     hits.iter().any(|h| h.location.path == loc.path),
                     decision,
+                    files[&loc.path].guarded_return(start, end),
                 );
                 if best.as_ref().is_some_and(|(s, _)| *s >= score) {
                     continue;
@@ -290,6 +317,45 @@ mod tests {
             );
         }
         Ok(dir)
+    }
+
+    #[test]
+    fn only_real_conditional_exits_break_ties() {
+        for (path, source) in [
+            (
+                "lib.rs",
+                "fn f() { log(LIMIT); /* if x { return; } */\nif ready() { return; }\nreturn; }",
+            ),
+            (
+                "lib.py",
+                "def f():\n    log(LIMIT) # if ready: return\n    if ready: return\n    return",
+            ),
+            (
+                "lib.js",
+                "function f() { log('if (ready) return');\nif (ready) return;\nreturn; }",
+            ),
+        ] {
+            let uses = Uses::parse(Path::new(path), source, &HashSet::from(["LIMIT"])).unwrap();
+            let end = source.lines().count();
+            assert!(!uses.guarded_return(1, end - 2), "{path}");
+            assert!(uses.guarded_return(end - 1, end - 1), "{path}");
+            assert!(!uses.guarded_return(end, end), "{path}");
+        }
+    }
+
+    #[test]
+    fn companion_uses_include_language_specific_identifiers() {
+        for (path, source) in [
+            ("lib.rb", "def read\n  LIMIT\nend"),
+            ("lib.swift", "func read() -> Int { return LIMIT }"),
+            ("lib.kt", "fun read(): Int { return LIMIT }"),
+        ] {
+            let uses = Uses::parse(Path::new(path), source, &HashSet::from(["LIMIT"])).unwrap();
+            assert!(
+                uses.in_range("LIMIT", 1, source.lines().count()).is_some(),
+                "{path}"
+            );
+        }
     }
 
     #[test]

@@ -1248,7 +1248,10 @@ impl CodeIndex<'_> {
             }
             // An explicitly scoped lookup asks for the use in that file.
             // Do not inject a global default from a different module.
-            if scoped && location.kind == "constant" && !scores[&id].named {
+            if scoped
+                && matches!(location.kind.as_str(), "constant" | "variable")
+                && !scores[&id].named
+            {
                 continue;
             }
             if !verify(&mut verified, root, &location.path, row.get(5)?)? {
