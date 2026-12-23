@@ -123,20 +123,10 @@ pub(super) fn ranked(
                 .and_modify(|v| *v = None)
                 .or_insert(target);
         }
-        let mut direct = BTreeSet::new();
-        structural::coupled(layouts, file, &sites, 0, &mut direct);
-        // A caller far down the result list must not reroute the page.
-        // Require the two independently leading definitions to corroborate
-        // the same data flow before admitting their siblings.
-        if !direct.contains(&1) {
-            continue;
-        }
-        // Other consumers of the same intermediate share its provenance.
-        // Follow only the direct peers in this caller, never the whole graph.
-        for &peer in &direct {
-            structural::coupled(layouts, file, &sites, peer, &mut peers);
-        }
-        peers.extend(direct);
+        let leading_caller = ranked.first().is_some_and(|d| {
+            plan.files[d.file].path == caller.path && d.declaration == (caller.start, caller.end)
+        });
+        peers.extend(structural::coupled(layouts, file, &sites, leading_caller));
     }
     if !peers.is_empty() {
         for (next, i) in (1..).zip(peers.into_iter().filter(|&i| i != 0)) {
