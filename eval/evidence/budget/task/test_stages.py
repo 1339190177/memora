@@ -21,6 +21,13 @@ class EnvironmentTest(unittest.TestCase):
             self.assertEqual(json.loads(settings), overrides)
             self.assertEqual(env, dict(os.environ, MEMORA_TASK_TRACE="0"))
 
+    def test_unrecorded_flags_and_secrets_never_reach_capture(self):
+        with patch.dict(os.environ, dict(MEMORA_CODE_EXPANSION="0", MEMORA_PARTIAL_FUSION="1",
+                                        MEMORA_API_KEY="secret", MEMORA_TASK_TRACE="1"), clear=True):
+            env, settings = stages.run_environment(False)
+            self.assertEqual(env, {"MEMORA_TASK_TRACE": "0"})
+            self.assertEqual(settings, "{}")
+
     def test_matching_only_passes_lengths_from_the_requested_suite(self):
         from types import SimpleNamespace
         recorded = [

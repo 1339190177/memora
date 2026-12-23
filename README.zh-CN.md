@@ -200,7 +200,7 @@ codex plugin add memora@memora-local
 
 使用 Cursor Agent 时，跳过两条 Codex 命令，在目标仓库运行 `"$MEMORA_AGENT"`。启动脚本在临时插件副本里解析指南路径，将参数原样传给 `agent`，沿用现有权限。
 
-如需让 Agent 主动选择分析模式，可在目标仓库安装一次 [Cursor 规则](plugins/memora/rules/repository-analysis.mdc)，之后直接提问。
+在目标仓库安装一次 [Cursor 规则](plugins/memora/rules/repository-analysis.mdc) 即可提供可选的分析指引。该规则不会强制应用到每个请求。
 
 ```sh
 "$MEMORA_AGENT" --install-rule

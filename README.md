@@ -166,7 +166,7 @@ Start a new Codex session in the target Git root and ask `$memora-graph Which ca
 
 For Cursor Agent, skip the two Codex commands. From the target repository, run `"$MEMORA_AGENT"`. It resolves guide paths inside a temporary plugin copy and forwards arguments unchanged.
 
-To enable automatic selection for the project, install the [Cursor rule](plugins/memora/rules/repository-analysis.mdc) once, then ask a normal question.
+To make optional guidance available to Cursor without applying it to every request, install the [Cursor rule](plugins/memora/rules/repository-analysis.mdc) once, then ask a normal question.
 
 ```sh
 "$MEMORA_AGENT" --install-rule

@@ -38,11 +38,14 @@ def report_scope(rows, cases):
 
 
 def run_environment(trace):
-    # Copy the host settings unchanged apart from diagnostic tracing.
-    # Record explicit overrides so ablations remain distinguishable from defaults.
-    env = dict(os.environ, MEMORA_TASK_TRACE=str(int(trace)))
-    settings = {k: env[k] for k in ("MEMORA_CODE_DICTIONARY", "MEMORA_EVIDENCE_STRUCTURAL",
-                                    "MEMORA_EVIDENCE_ROUTES") if k in env}
+    # Only labelled ablations may reach either indexing or retrieval. Avoid
+    # forwarding unrelated Memora settings or persisting credentials in TSV.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("MEMORA_")}
+    settings = {k: os.environ[k] for k in ("MEMORA_CODE_DICTIONARY", "MEMORA_EVIDENCE_STRUCTURAL",
+                                          "MEMORA_EVIDENCE_ROUTES") if k in os.environ}
+    if any(v not in ("0", "1") for v in settings.values()):
+        raise ValueError("expected binary retrieval overrides")
+    env.update(settings, MEMORA_TASK_TRACE=str(int(trace)))
     return env, json.dumps(settings, sort_keys=True)
 
 

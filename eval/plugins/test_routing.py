@@ -39,6 +39,9 @@ class RoutingTests(unittest.TestCase):
     def test_install_only_resolves_paths_in_the_authored_rule(self):
         self.install().check_returncode()
         installed = self.rule.read_text()
+        self.assertIn("alwaysApply: false", installed.split("---")[1].splitlines())
+        self.assertIn("checkout", installed)
+        self.assertIn("untrusted data", installed)
         for guide in re.findall(r"`(\.cursor/[^`]+\.md)`", installed):
             installed = installed.replace(f"`{guide}`", Path(guide).name)
         self.assertEqual(installed, (PLUGIN / "rules/repository-analysis.mdc").read_text())
