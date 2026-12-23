@@ -27,19 +27,6 @@ fn split(s: &str) -> (&str, &str) {
     s.rsplit_once("::").unwrap_or(("", s))
 }
 
-// A method writing a field incidentally (initialization, bulk update,
-// etc.) is not itself a property operation. Require the complete field
-// name as a distinct part of its name, in addition to the resolved edge.
-fn names_property(method: &str, field: &str) -> bool {
-    let m = crate::search::terms(method);
-    let f = crate::search::terms(field);
-    let words = m.split_whitespace().collect::<Vec<_>>();
-    let property = f.split_whitespace().collect::<Vec<_>>();
-    !property.is_empty()
-        && words.len() > property.len()
-        && words.windows(property.len()).any(|w| w == property)
-}
-
 struct Site {
     file: usize,
     line: usize,
@@ -364,6 +351,10 @@ impl Plan {
                 }
             }
         }
+        // Count distinct, verified writers per field. Multiple assignments
+        // in one method contribute one vote. Share support across ambiguous
+        // writers instead of inferring their purpose from a method name.
+        let mut writers = std::collections::BTreeMap::<_, std::collections::BTreeMap<_, _>>::new();
         for file in targets {
             let src = &self.files[file];
             let mut rows = fields.query(params![self.project, src.path, src.hash])?;
@@ -389,30 +380,29 @@ impl Plan {
                 if role == Role::Write
                     && field_hit > 0.
                     && !evidence.contains_key(&id)
-                    && names_property(method, field)
                     && crate::search::terms(field)
                         .split_whitespace()
                         .any(|w| requested.contains(w))
-                    && let Some((owner, reader)) = row
-                        .get::<_, Option<i64>>(7)?
-                        .and_then(|target| readers.get(&target))
+                    && let Some(target) = row.get::<_, Option<i64>>(7)?
+                    && let Some((owner, reader)) = readers.get(&target)
                     && split(row.get_ref(1)?.as_str()?).0 == owner
                     && !row.get::<_, bool>(9)?
                 {
-                    facts.record(
-                        scope,
-                        Seed {
-                            file,
-                            start: scope,
-                            end,
-                            role: Role::Definition,
-                            symbol: method.into(),
-                            score: 0.,
-                            confidence: row.get::<_, Option<f32>>(8)?.unwrap_or_default(),
-                            origin: Origin::Companion,
-                        },
-                        [field_hit, *reader],
-                    );
+                    let writer = Seed {
+                        file,
+                        start: scope,
+                        end,
+                        role: Role::Definition,
+                        symbol: method.into(),
+                        score: 0.,
+                        confidence: row.get::<_, Option<f32>>(8)?.unwrap_or_default(),
+                        origin: Origin::Companion,
+                    };
+                    writers
+                        .entry(target)
+                        .or_default()
+                        .entry(id)
+                        .or_insert((writer, [field_hit, *reader]));
                 }
                 if row.get::<_, bool>(9)? && field_hit > 0. {
                     facts.record(
@@ -533,6 +523,13 @@ impl Plan {
             }
         }
 
+        for group in writers.into_values() {
+            let divisor = (group.len() as f32).sqrt();
+            for (mut writer, support) in group.into_values() {
+                writer.confidence /= divisor;
+                facts.record(writer.start, writer, support);
+            }
+        }
         facts.emit(self, seeds.len() * 2);
         Ok(())
     }
@@ -645,7 +642,7 @@ type Other struct {
  currentLimit int
 }
 func (c *Cache) capacity() int { return c.currentLimit }
-func (c *Cache) updateCurrentLimit(n int) {
+func (c *Cache) resize(n int) {
  c.currentLimit = n
 }
 func (o *Other) updateCurrentLimit(n int) { o.currentLimit = n }
@@ -694,7 +691,9 @@ func (c *Cache) initialize(n int) { c.currentLimit = n }
             "update current limit capacity",
             "update `currentLimit` capacity",
         ] {
-            assert_eq!(run(&both, text)?, [(9, 11)], "{text}");
+            // Both same-owner methods have exactly the same write and
+            // reader support. An unrelated owner still has no vote.
+            assert_eq!(run(&both, text)?, [(9, 11), (13, 13)], "{text}");
         }
         assert!(run(&both, "update capacity, not currentLimit")?.is_empty());
         Ok(())

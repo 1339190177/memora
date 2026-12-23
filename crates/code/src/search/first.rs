@@ -270,6 +270,17 @@ fn separates(a: f32, b: f32) -> bool {
     a.is_finite() && b.is_finite() && a - b > f32::EPSILON
 }
 
+// Compare only candidates with evidence from both channels. A candidate
+// with a weaker lexical rank cannot veto a challenger just by having the
+// highest similarity among all hits. Conflicting winners remain neutral.
+fn agreement<T>(eligible: impl Iterator<Item = (T, usize, f32)> + Clone) -> Option<T> {
+    let min_rank = eligible.clone().map(|(_, r, _)| r).min()?;
+    let max_sim = eligible.clone().map(|(_, _, v)| v).fold(0., f32::max);
+    let mut winners = eligible.filter(|&(_, r, v)| r == min_rank && !separates(max_sim, v));
+    let (id, _, _) = winners.next()?;
+    winners.next().is_none().then_some(id)
+}
+
 // Pareto dominance on the verified shortlist. Keep the existing winner
 // unless one function beats it in both retrieval channels; among such
 // challengers the lexical order decides (see tests). File and graph
@@ -300,14 +311,7 @@ pub(super) fn consensus(
             && rank < top.lexical.unwrap_or(usize::MAX))
         .then_some((id, rank, value))
     });
-    let Some(min_rank) = eligible.clone().map(|(_, r, _)| r).min() else {
-        return;
-    };
-    let max_sim = eligible.clone().map(|(_, _, v)| v).fold(0., f32::max);
-    let mut winners = eligible.filter(|&(_, r, v)| r == min_rank && !separates(max_sim, v));
-    if let Some((id, _, _)) = winners.next()
-        && winners.next().is_none()
-    {
+    if let Some(id) = agreement(eligible) {
         promote(ranked, id);
     }
 }
@@ -329,43 +333,33 @@ pub(super) fn prefer_nested(hits: &mut [Hit]) {
     {
         return;
     }
-    let mut children: Vec<_> = rest
-        .iter()
-        .enumerate()
-        .filter_map(|(i, hit)| {
-            let loc = &hit.location;
-            let sim = hit.similarity?;
-            let rank = hit.lexical_rank?;
-            (loc.kind == "function"
-                && loc.path == parent.path
-                && loc.start > parent.start
-                && loc.end <= parent.end
-                && loc.name.rsplit_once("::")?.0 == parent.name
-                && separates(sim, score.max(0.))
-                && score.is_finite())
-            .then_some((i + 1, sim, rank))
-        })
-        .collect();
-    children.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let Some(&(winner, best, rank)) = children.first() else {
+    let limit = head.lexical_rank.unwrap_or(usize::MAX);
+    let eligible = rest.iter().enumerate().filter_map(|(i, hit)| {
+        let loc = &hit.location;
+        let rank = hit.lexical_rank?;
+        let sim = hit.similarity?;
+        (loc.kind == "function"
+            && rank < limit
+            && score.is_finite()
+            && separates(sim, score.max(0.)))
+        .then_some((i + 1, rank, sim))
+    });
+    // Compare against the whole page before considering a local refinement.
+    // A stronger unrelated result precludes a nested promotion. No sibling
+    // inherits the winner's evidence.
+    let Some(winner) = agreement(eligible) else {
         return;
     };
-    let limit = head.lexical_rank.unwrap_or(usize::MAX);
-    // A lexical winner must not hide a semantically stronger sibling.
-    if rank >= limit || children.get(1).is_some_and(|x| !separates(best, x.1)) {
-        return;
-    }
-    // Keep other independently supported siblings ahead of their container,
-    // preserving their relative order and all remaining candidates.
-    let mut siblings: Vec<_> = children
-        .into_iter()
-        .filter_map(|(i, _, r)| (i != winner && r < limit).then_some(i))
-        .collect();
-    siblings.sort_unstable();
-    hits[..=winner].rotate_right(1);
-    for (offset, i) in siblings.into_iter().enumerate() {
-        let end = i + usize::from(i < winner);
-        hits[offset + 1..=end].rotate_right(1);
+    let loc = &hits[winner].location;
+    if loc.path == parent.path
+        && loc.start > parent.start
+        && loc.end <= parent.end
+        && loc
+            .name
+            .rsplit_once("::")
+            .is_some_and(|(owner, _)| owner == parent.name)
+    {
+        hits[..=winner].rotate_right(1);
     }
 }
 
@@ -423,6 +417,26 @@ mod tests {
         let mut page = [outer.clone(), inner.clone()];
         prefer_nested(&mut page);
         assert_eq!(page[0].location.start, 10);
+        let mut sibling = inner.clone();
+        sibling.location.name = "viewer::pan".into();
+        sibling.location.start = 30;
+        sibling.location.end = 40;
+        sibling.lexical_rank = Some(4);
+        sibling.similarity = Some(0.9);
+        let mut page = [outer.clone(), sibling.clone(), inner.clone()];
+        prefer_nested(&mut page);
+        assert_eq!(page.map(|h| h.location.start), [10, 1, 30]);
+        sibling.lexical_rank = Some(2);
+        sibling.similarity = Some(0.7);
+        let mut page = [outer.clone(), sibling.clone(), inner.clone()];
+        prefer_nested(&mut page);
+        assert_eq!(page.map(|h| h.location.start), [10, 1, 30]);
+        let mut external = inner.clone();
+        external.location.path = "other.js".into();
+        external.similarity = Some(0.95);
+        let mut page = [outer.clone(), external, sibling];
+        prefer_nested(&mut page);
+        assert_eq!(page[0].location.start, 1);
         for i in 0..6 {
             let mut page = [outer.clone(), inner.clone()];
             match i {
