@@ -312,6 +312,63 @@ pub(super) fn consensus(
     }
 }
 
+// A large enclosing function can match through several unrelated passages.
+// Resolve its own nested declarations only when both retrieval channels
+// prefer the more specific implementation. Preserve the caller on ties.
+pub(super) fn prefer_nested(hits: &mut [Hit]) {
+    let Some((head, rest)) = hits.split_first() else {
+        return;
+    };
+    let parent = &head.location;
+    let Some(score) = head.similarity else { return };
+    if parent.kind != "function"
+        || head.implementation_basis.is_some()
+        || head.identifier.is_some()
+        || !head.references.is_empty()
+        || (parent.start == head.snippet_start && parent.end == head.snippet_end)
+    {
+        return;
+    }
+    let mut children: Vec<_> = rest
+        .iter()
+        .enumerate()
+        .filter_map(|(i, hit)| {
+            let loc = &hit.location;
+            let sim = hit.similarity?;
+            let rank = hit.lexical_rank?;
+            (loc.kind == "function"
+                && loc.path == parent.path
+                && loc.start > parent.start
+                && loc.end <= parent.end
+                && loc.name.rsplit_once("::")?.0 == parent.name
+                && separates(sim, score.max(0.))
+                && score.is_finite())
+            .then_some((i + 1, sim, rank))
+        })
+        .collect();
+    children.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let Some(&(winner, best, rank)) = children.first() else {
+        return;
+    };
+    let limit = head.lexical_rank.unwrap_or(usize::MAX);
+    // A lexical winner must not hide a semantically stronger sibling.
+    if rank >= limit || children.get(1).is_some_and(|x| !separates(best, x.1)) {
+        return;
+    }
+    // Keep other independently supported siblings ahead of their container,
+    // preserving their relative order and all remaining candidates.
+    let mut siblings: Vec<_> = children
+        .into_iter()
+        .filter_map(|(i, _, r)| (i != winner && r < limit).then_some(i))
+        .collect();
+    siblings.sort_unstable();
+    hits[..=winner].rotate_right(1);
+    for (offset, i) in siblings.into_iter().enumerate() {
+        let end = i + usize::from(i < winner);
+        hits[offset + 1..=end].rotate_right(1);
+    }
+}
+
 impl super::Results {
     /// Only trust the leading implementation when both independent orders
     /// agree. Require a second semantic measurement and reject near ties.
@@ -349,6 +406,38 @@ impl super::Results {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nested_owner_needs_independent_lexical_and_semantic_support() {
+        let mut outer = literal::line_hit("x.js", "viewer", 1, "function viewer() {".into());
+        outer.location.kind = "function".into();
+        outer.location.name = "viewer".into();
+        outer.location.end = 100;
+        outer.lexical_rank = Some(3);
+        outer.similarity = Some(0.5);
+        let mut inner = outer.clone();
+        inner.location.name = "viewer::zoom".into();
+        inner.location.start = 10;
+        inner.location.end = 20;
+        inner.similarity = Some(0.8);
+        inner.lexical_rank = Some(1);
+        let mut page = [outer.clone(), inner.clone()];
+        prefer_nested(&mut page);
+        assert_eq!(page[0].location.start, 10);
+        for i in 0..6 {
+            let mut page = [outer.clone(), inner.clone()];
+            match i {
+                0 => page[1].similarity = Some(0.5 + f32::EPSILON),
+                1 => page[1].location.path = "other.js".into(),
+                2 => page[1].location.name = "viewers::zoom".into(),
+                3 => page[1].location.end = 101,
+                4 => page[0].implementation_basis = Some("dispatch"),
+                _ => page[1].lexical_rank = Some(4),
+            }
+            prefer_nested(&mut page);
+            assert_eq!(page[0].location.start, 1);
+        }
+    }
+
     #[test]
     fn budget_agreement_requires_competing_scores_and_implementation_intent() -> Result<()> {
         let dir = tempfile::tempdir()?;

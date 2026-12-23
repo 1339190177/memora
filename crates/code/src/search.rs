@@ -1472,6 +1472,18 @@ impl CodeIndex<'_> {
             hits.retain(|hit| !query.excludes(&hit.location.path));
         }
         query.resolve(&mut hits, root, &verified.checked)?;
+        if prose
+            && semantic
+            && !exact
+            && !scoped
+            && preferred.is_none()
+            && behavior.is_none()
+            && goal.anchor.is_none()
+            && intent.implementation_only_or_general()
+            && !scores.values().any(|c| c.exact)
+        {
+            first::prefer_nested(&mut hits);
+        }
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]
         if let Some(tx) = lexical_snapshot {
