@@ -1526,3 +1526,126 @@ fn compact_task_round_trips_independent_source_coordinates() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn demoted_approved_passage_is_not_reintroduced_by_task_providers() -> Result<()> {
+    use memora::runtime::{EvidenceSource, TaskEvidenceOptions};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    let locus = root.join("manifest.rs");
+    fs::write(&locus, "pub fn docket_limit() -> usize { 4 }\n")?;
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "manifest lifecycle fixture"]);
+    let mut db = MemoraService::open(":memory:", root)?;
+    let query = "marina tariff beacon overnight hold sequence";
+    let tail = "marina tariff beacon overnight hold sequence: amber cargo waits for docket review.";
+    let text = format!(
+        "Old dispatch manual\n{}\n{tail}\n{}",
+        "Neutral archived listing. ".repeat(182),
+        "Historical appendix. ".repeat(24)
+    );
+    let old = db.propose("owner", proposal(text.trim()), 1)?;
+    db.review(old, Review::Approve, "owner", 2)?;
+    db.bind_locus(
+        old,
+        &memora::CodeLocus {
+            path: "manifest.rs".into(),
+            symbol_name: "docket_limit".into(),
+            ..Default::default()
+        },
+    )?;
+    // Other reviewed evidence is already present before any drift. It can
+    // fill the same recall budget when the long first-ranked record is demoted.
+    let mut others = Vec::new();
+    for n in 0..12 {
+        let mut entry = format!("Marina tariff beacon overnight vessel log, entry {n:02}. ");
+        entry.push_str(&"Independent current observations. ".repeat(14));
+        entry.truncate(399);
+        let id = db.propose("owner", proposal(entry.trim()), 1)?;
+        db.review(id, Review::Approve, "owner", 2)?;
+        others.push(id);
+    }
+    db.knowledge_build(3)?;
+    let linked: Vec<_> = db
+        .knowledge()?
+        .nodes(false, 3)?
+        .into_iter()
+        .filter(|node| node.memory_id == Some(old))
+        .map(|node| node.id)
+        .collect();
+    assert!(
+        !linked.is_empty(),
+        "build the approved memory's Domain IR projection"
+    );
+    let fetch = |now| -> Result<serde_json::Value> {
+        Ok(serde_json::to_value(db.task_evidence(
+            TaskRequest {
+                query,
+                intent: "should",
+                budget: 4096,
+                sessions: false,
+                semantic: false,
+                workspace: "default",
+            },
+            TaskEvidenceOptions {
+                sources: &[EvidenceSource::ApprovedMemory, EvidenceSource::Knowledge],
+                expected_head: None,
+                review_base: None,
+            },
+            &mut NavigationSession::default(),
+            now,
+            Some(4096),
+        )?)?)
+    };
+    let before = fetch(4)?;
+    let old_ref = old.to_string();
+    assert!(
+        before["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["ref"]["record"] == old_ref
+                && row["ref"]["anchor"]["type"] == "bytes"
+                && row["excerpt"]["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(tail))),
+        "{before}"
+    );
+
+    fs::remove_file(locus)?;
+    let roomy = db.recall(&memora::ContextRequest::new(query, 16384), 5)?;
+    assert!(
+        roomy.demotions.iter().any(|item| item.id == old
+            && item.demotion > 0
+            && item.reasons.iter().any(|reason| reason.contains("missing"))),
+        "{roomy:?}"
+    );
+    // Demotion is a ranking penalty, not a revocation: the roomy response
+    // may still include it, but competition can then displace it at 4 KiB.
+    assert!(roomy.selected.contains(&old), "{roomy:?}");
+    let tight = db.recall(&memora::ContextRequest::new(query, 4096), 6)?;
+    assert!(
+        tight.over_budget.contains(&old) && !tight.selected.contains(&old),
+        "{tight:?}"
+    );
+    let after = fetch(7)?;
+    let evidence = after["evidence"].as_array().unwrap();
+    assert!(
+        evidence
+            .iter()
+            .any(|row| row["ref"]["provider"] == "approved_memory"
+                && row["ref"]["record"]
+                    .as_str()
+                    .and_then(|record| record.parse::<i64>().ok())
+                    .is_some_and(|id| others.contains(&id))),
+        "{after}"
+    );
+    assert!(
+        evidence.iter().all(|row| row["ref"]["record"] != old_ref
+            && !linked.iter().any(|node| row["ref"]["record"] == *node)),
+        "{after}"
+    );
+    assert!(!after.to_string().contains(tail), "{after}");
+    Ok(())
+}

@@ -52,3 +52,19 @@ The opt-in contract is **not** ready to replace low-budget legacy retrieval. For
 ## Before claiming better Agent answers or lower spend
 
 Keep a separate, frozen holdout. Run three arms (raw repository discovery, shared plain-text brief, versioned Memora), with the same model, permitted local tools and source commits, independently in cold and warm conditions. Record returned evidence and actual answers separately. Score exact rule/implementation/test, false citations, abstention on no-answer requests, and completeness against independent labels. Record model/endpoint/tokenizer, uncached and cache-hit/billed tokens, index cost, elapsed time and tool calls. Keep cost and traffic authorization separate from this lexical replay. The tests above are not evidence of live answer quality, throughput, concurrency isolation, or cloud cost savings.
+
+## Follow-up after #227: pre-pack coverage and memory lifecycle
+
+This is an independent single-line fixture, not a TinyDB ranking adjustment. On the same tracked `pier_receipt_guard` source, 8192 bytes returned the code while 1024 bytes could not materialize its only ranked line. Before the fix both this tight match and a truly absent identifier reported `no_match`. The native MCP smoke now verifies these states and the count-only stderr trace:
+
+| Fixture | Ranked → materialized lines | Public code state | Pre-pack omitted lines | Final omitted candidate items |
+| --- | ---: | --- | ---: | ---: |
+| Known identifier, roomy | 1 → 1 | `available` | 0 | 0 |
+| Same identifier, tight | 1 → 0 | `budget_limited` | 1 | 0 |
+| Absent identifier | 0 → 0 | `no_match` | 0 | 0 |
+
+The line count represents positions in the ranked working-tree sequence, not candidate intervals. The versioned code-only preview prices the extra field before materialization. No ranking weights or legacy output fields changed.
+
+With the merged #227 lifecycle logic, a separate approved long record initially contributes its exact byte passage. Removing its bound source file causes the real `missing` demotion; roomy recall still correctly explains and returns it, but the same query's 4096-byte recall returns competing approved records instead. Typed approved-memory uses that bounded selection and does not reinsert the demoted passage. Its previously built Domain IR projection does not bypass the knowledge-only boundary. This deliberately distinguishes ranking demotion from revocation.
+
+The original 48 **legacy** TinyDB masks were replayed after #227 and remained identical to #222 (9 / 13 / 15 complete of 16 at 2K / 4K / 8K). The compact comparison above is from the preceding compact-wire change; the follow-up does not declare a new compact coverage gain.

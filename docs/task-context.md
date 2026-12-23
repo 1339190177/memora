@@ -86,7 +86,9 @@ memora task-context retry_payment --sources code,history,knowledge,approved_memo
 
 证据引用包含提供方、记录、版本、定位、来源和可选读取句柄。在同一 MCP 连接使用 `code.read` 回读代码。代码引用的 BLAKE3 摘要针对所返回的区间文本，句柄另绑定完整源文件摘要；普通查询可能读取带未提交改动的工作树。记忆的 byte 区间指向被批准的原始记录，而不是带省略标记的返回摘录。`expected_head` 是精确 HEAD 比对，不会检出其他提交。
 
-各提供方保留本地排名，按任务意图轮流分配整个 JSON 共用的 byte/token 预算，不混比异构相似度分数。`providers` 的 `candidates` 是该提供方到达装配边界的候选数，等于 `selected + deduplicated + budget_omitted + filtered_unverifiable`（最后一项为零时省略）。`available` 表示有可验证候选，不保证预算选中；`no_match` 表示本次没有候选；`unverifiable` 表示匹配到了领域记录，但当前原文无法验证；`unavailable` 表示提供方失败，例如 Domain IR 未构建。没有匹配不代表不存在规则。只返回能核对原始 UTF-8 文件摘要的领域节点；知识来源不会绕过记忆的显式选择，已审批记忆需单独请求。该模式还不接受外部记录或多工作区请求；其他入口和现有离线回退不变。
+各提供方保留本地排名，按任务意图轮流分配整个 JSON 共用的 byte/token 预算，不混比异构相似度分数。`providers` 的 `candidates` 是该提供方到达装配边界的候选数，等于 `selected + deduplicated + budget_omitted + filtered_unverifiable`（最后一项为零时省略）。`available` 表示有可验证候选，不保证预算选中；`no_match` 表示本次没有候选；`unverifiable` 表示匹配到了领域记录，但当前原文无法验证；`budget_limited` 表示存在已排序的工作树行，但预备预算没有物化任何可送入装配的代码候选；`unavailable` 表示提供方失败，例如 Domain IR 未构建。没有匹配不代表不存在规则。只返回能核对原始 UTF-8 文件摘要的领域节点；知识来源不会绕过记忆的显式选择，已审批记忆需单独请求。该模式还不接受外部记录或多工作区请求；其他入口和现有离线回退不变。
+
+`code.ranked_unmaterialized_lines` 单独统计工作树排序序列中未进入候选页的行数（为零则省略）。这是预备 byte/token 预算或区间上限造成的截断，在后续审查路径过滤、候选去重和共享装配之前计数。不包括尚未召回或未进入短名单的文件，也不统计 Git/领域图补检区间。`budget_omitted` 仍只数已进入共享装配但落选的**候选项**，不能与行数相加。有候选可用但源码页不完整时仍为 `available`，并报告非零行数。
 
 当任务意图为 `what` 或 `should`，同时启用 `code,knowledge` 时，会尝试 Domain IR → 代码/测试的一跳补检。使用查询命中的已审批领域节点、已审批的实现/约束/断言关系，以及当前 Git 中的精确路径与稳定符号 ID；不把同名符号作为替代。边证据落选时，已选代码仍要复核原来的关系和两端。缺少索引或关系时，单独的代码检索仍可工作。
 

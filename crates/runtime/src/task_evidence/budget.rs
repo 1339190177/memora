@@ -54,7 +54,7 @@ impl BudgetAllocator {
         canonical.format = EvidenceFormat::ExpandedProbe;
         let head = canonical.head.as_deref();
         let baseline = self
-            .source_usage(&[], &canonical, exact_single)?
+            .source_usage(&[], &canonical, exact_single, source.lines())?
             .unwrap_or_default();
         source.prioritize_functions(
             self.bytes.saturating_sub(baseline.0),
@@ -82,13 +82,14 @@ impl BudgetAllocator {
     ) -> Result<(Range<usize>, Vec<Candidate>)> {
         let head = output.head.as_deref();
         let measure = |plan: &TaskPlan, range: Range<usize>| -> Result<_> {
+            let unmaterialized = plan.lines() - range.len();
             let records = records(plan.page(range)?, head);
             // Mirrors the navigation session's hard interval safety limit.
             if records.len() > 256 {
                 return Ok(None);
             }
             Ok(self
-                .source_usage(&records, output, exact_single)?
+                .source_usage(&records, output, exact_single, unmaterialized)?
                 .map(|cost| (records, cost)))
         };
         // Native tail packing rotates the plan's remaining blocks. Only the
@@ -148,6 +149,7 @@ impl BudgetAllocator {
         items: &[Candidate],
         output: &ContextEnvelope,
         exact_single: bool,
+        unmaterialized: usize,
     ) -> Result<Option<(usize, usize)>> {
         let head = output.head.as_deref();
         let wire = if exact_single {
@@ -155,6 +157,7 @@ impl BudgetAllocator {
             let mut coverage = ProviderResult::new(
                 EvidenceSource::Code,
                 Ok((vec![], head.map(str::to_owned), 0)),
+                unmaterialized,
             )
             .coverage;
             if !items.is_empty() {

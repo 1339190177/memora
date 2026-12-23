@@ -145,6 +145,7 @@ struct Candidate {
 enum ProviderState {
     Available,
     NoMatch,
+    BudgetLimited,
     Unverifiable,
     Unavailable,
 }
@@ -157,6 +158,8 @@ struct Coverage {
     selected: usize,
     deduplicated: usize,
     budget_omitted: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    ranked_unmaterialized_lines: usize,
     #[serde(skip_serializing_if = "is_zero")]
     filtered_unverifiable: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -173,13 +176,15 @@ struct ProviderResult {
 }
 
 impl ProviderResult {
-    fn new(source: EvidenceSource, result: Batch) -> Self {
+    fn new(source: EvidenceSource, result: Batch, ranked_unmaterialized_lines: usize) -> Self {
         // Error text may contain local paths or query material. Only emit the
         // provider identity and a distinct unavailable state.
-        let (state, items, revision, rejected) = match result {
+        let (state, items, revision, rejected, ranked_unmaterialized_lines) = match result {
             Ok((items, revision, rejected)) => (
                 if !items.is_empty() {
                     ProviderState::Available
+                } else if ranked_unmaterialized_lines > 0 {
+                    ProviderState::BudgetLimited
                 } else if rejected > 0 {
                     ProviderState::Unverifiable
                 } else {
@@ -188,8 +193,9 @@ impl ProviderResult {
                 items,
                 revision,
                 rejected,
+                ranked_unmaterialized_lines,
             ),
-            Err(_) => (ProviderState::Unavailable, Vec::new(), None, 0),
+            Err(_) => (ProviderState::Unavailable, Vec::new(), None, 0, 0),
         };
         Self {
             coverage: Coverage {
@@ -199,6 +205,7 @@ impl ProviderResult {
                 selected: 0,
                 deduplicated: 0,
                 budget_omitted: 0,
+                ranked_unmaterialized_lines,
                 filtered_unverifiable: rejected,
                 revision,
             },
@@ -247,6 +254,7 @@ fn write_trace(code: &Option<CodeTrace>, output: &ContextEnvelope, verification:
             "source":p.source,"state":p.state,"candidates":p.candidates,
             "selected":p.selected,"deduplicated":p.deduplicated,
             "budget_omitted":p.budget_omitted,"filtered_unverifiable":p.filtered_unverifiable,
+            "ranked_unmaterialized_lines":p.ranked_unmaterialized_lines,
         })).collect::<Vec<_>>(),
         "used_bytes": output.used_bytes,
         "protected_pairs": output.protected_pairs,
@@ -394,6 +402,7 @@ impl MemoraService {
 
         let trace_enabled = evidence_trace_enabled();
         let mut trace = None;
+        let mut code_unmaterialized = 0;
         let code: Batch = if plan.uses(EvidenceSource::Code) {
             (|| {
                 let q = review.as_ref().map(|r| r.source_query(plan.q));
@@ -452,6 +461,10 @@ impl MemoraService {
                 for (i, item) in items.iter_mut().enumerate() {
                     item.rank = i + 1;
                 }
+                // Count positions in the ranked working-tree line sequence,
+                // before candidate scope checks, dedup or shared packing.
+                // No attempt to count undiscovered or unshortlisted source.
+                code_unmaterialized = source.lines() - selection.len();
                 source.issue(&mut pending, selection)?;
                 Ok((items, head.clone(), 0))
             })()
@@ -620,7 +633,12 @@ impl MemoraService {
                     Ok((items, Some(revision.to_string()), rejected))
                 })(),
             };
-            batches.push(ProviderResult::new(*source, result));
+            let unmaterialized = if *source == EvidenceSource::Code {
+                code_unmaterialized
+            } else {
+                0
+            };
+            batches.push(ProviderResult::new(*source, result, unmaterialized));
         }
 
         budget.pack(&mut output, &mut batches)?;

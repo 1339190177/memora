@@ -1,5 +1,6 @@
 """Exercise the compiled stdio server in an isolated, synthetic project."""
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -38,9 +39,11 @@ def run(binary, root, server=None):
                                  input="", capture_output=True, text=True, timeout=5)
         assert refused.returncode and "--code-only" in refused.stderr, refused
 
-    def configured(flags, check, project_base=base):
+    def configured(flags, check, project_base=base, trace=None):
+        env = dict(os.environ, MEMORA_TASK_TRACE="0", MEMORA_TASK_EVIDENCE_TRACE="1") if trace else None
         proc = subprocess.Popen([server or binary, *project_base[1:], "mcp", *flags],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=trace,
+                                env=env, text=True)
         def send(method, **params):
             msg = dict(jsonrpc="2.0", method=method, params=params)
             if not method.startswith("notifications/"):
@@ -392,6 +395,50 @@ def run(binary, root, server=None):
             assert call("code.task", **{**pinned, "expected_head": None})["isError"]
         configured(["--code", "--workspace", f"other={projects[1]}",
                     "--workspace", f"branch={projects[2]}"], workspaces, args)
+
+    # A real match on one deliberately oversized line is budget-limited,
+    # unlike an absent identifier. Neither case has packed intervals.
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile(mode="w+") as trace:
+        project = pathlib.Path(tmp) / "manifest"
+        project.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+        (project / "berth.rs").write_text(
+            "pub fn pier_receipt_guard() -> bool { /* " + "weathered ledger mark " * 57
+            + "*/ true }\n", encoding="utf-8")
+        subprocess.run(["git", "add", "berth.rs"], cwd=project, check=True)
+        project_base = [binary, "--db", str(project.parent / "coverage.sqlite3"), "--project", str(project)]
+        states = ("available", "budget_limited", "no_match")
+
+        def checked_coverage(catalog, call, find):
+            for (q, cap), state, count in zip(
+                    (("pier_receipt_guard", 8192), ("pier_receipt_guard", 1024),
+                     ("azurite_cartographer_absent_222", 1024)), states, (0, 1, 0)):
+                result = call("code.task", query=q, lexical=True, sources=["code"], budget_bytes=cap)
+                assert not result.get("isError"), result
+                wire = result["content"][0]["text"]
+                pack = json.loads(wire)
+                assert len(wire.encode()) == pack["used_bytes"] <= cap
+                coverage = pack["providers"][0]
+                assert coverage["state"] == state, pack
+                assert coverage.get("ranked_unmaterialized_lines", 0) == count, pack
+                assert coverage["budget_omitted"] == 0, pack
+                assert coverage["candidates"] == len(pack["evidence"]) == int(cap == 8192), pack
+
+        configured(["--code", "--pin-tool", "code.task"], checked_coverage, project_base, trace=trace)
+        trace.seek(0)
+        payloads = []
+        for line in trace:
+            if line.startswith("memora.task_evidence "):
+                assert "berth.rs" not in line and "pier_receipt_guard" not in line, line
+                payloads.append(json.loads(line.removeprefix("memora.task_evidence ")))
+        assert len(payloads) == 3, payloads
+        for item, state, ranked, materialized in zip(payloads, states, (1, 1, 0), (1, 0, 0)):
+            assert item["verification"] == "passed", item
+            assert item["code"]["ranked_lines"] == ranked, item
+            assert item["code"]["materialized_lines"] == materialized, item
+            provider = item["providers"][0]
+            assert provider["state"] == state and provider["budget_omitted"] == 0, item
+            assert provider["ranked_unmaterialized_lines"] == ranked - materialized, item
 
     def grouped(catalog, call, find):
         initial = catalog()
