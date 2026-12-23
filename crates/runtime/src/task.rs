@@ -325,6 +325,9 @@ impl TaskContext {
             .try_source(plan, selection.clone(), reserved)?
             .ok_or_else(|| anyhow::anyhow!("task context exceeds budget"))?;
         let tokens = self.limit_tokens.map(|_| remaining);
+        if self.intent == "what" && reserved == 0 && plan.sufficient(selection.clone()) {
+            return Ok(selection);
+        }
         let packed = plan.pack_tail_with_cost(
             selection.clone(),
             self.limit_bytes - self.used_bytes,

@@ -147,6 +147,33 @@ fn dominant(bytes: usize, tokens: Option<usize>, used: (usize, usize)) -> u128 {
 }
 
 impl TaskPlan {
+    /// Once all retrieved definitions and their supporting graph, test
+    /// and explicit ranges are covered, further supplemental text cannot
+    /// add another verified target. Never stop on a partial declaration.
+    pub fn sufficient(&self, selection: Range<usize>) -> bool {
+        if !self.functions.first().is_some_and(|d| d.consensus) {
+            return false;
+        }
+        let Some(coords) = self.order.get(selection) else {
+            return false;
+        };
+        let covered: HashSet<_> = coords.iter().copied().collect();
+        let includes = |file, start, end| {
+            end >= start
+                && end - start < covered.len()
+                && (start..=end).all(|n| covered.contains(&(file, n)))
+        };
+        self.functions
+            .iter()
+            .all(|d| includes(d.file, d.declaration.0, d.declaration.1))
+            && self
+                .plan
+                .items
+                .iter()
+                .filter(|e| e.origin != Origin::Supplement)
+                .all(|e| includes(e.file, e.start, e.end))
+    }
+
     /// Run a smaller serialization trial on this verified snapshot. Retain
     /// only *complete* declarations, never arbitrary lines or partial arms.
     /// The trial may reorder coordinates but cannot issue handles.
@@ -446,6 +473,30 @@ mod tests {
             symbols: vec![],
             source_first: false,
         }
+    }
+
+    #[test]
+    fn stopping_requires_full_declarations_and_dependency_ranges() {
+        let mut p = task();
+        p.order.sort_unstable();
+        p.functions.truncate(3);
+        assert!(!p.sufficient(0..6));
+        p.functions[0].consensus = true;
+        assert!(!p.sufficient(0..5));
+        assert!(p.sufficient(0..6));
+        p.plan.items.push(Evidence {
+            file: 0,
+            start: 7,
+            end: 7,
+            symbol: "guard".into(),
+            role: Role::Call,
+            origin: Origin::Graph,
+            confidence: 1.,
+            score: 1.,
+            cost: 0,
+        });
+        assert!(!p.sufficient(0..6));
+        assert!(p.sufficient(0..7));
     }
 
     #[test]
