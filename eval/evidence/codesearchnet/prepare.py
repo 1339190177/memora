@@ -71,7 +71,7 @@ for group, repo in [("dev", "apache/airflow"), ("blind", "PyCQA/pylint")]:
     for path, lines in modules.items():
         p = root / path
         p.parent.mkdir(exist_ok=True, parents=True)
-        p.write_text("\n".join(lines))
+        p.write_text("\n".join(lines), encoding="utf-8")
     counts = collections.Counter(c["q"] for c in candidates)
     corpus = "\n".join("\n".join(lines) for lines in modules.values())
     cases = sorted(

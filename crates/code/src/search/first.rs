@@ -439,6 +439,27 @@ mod tests {
     }
 
     #[test]
+    fn explicit_parent_wins_over_a_stronger_nested_hit() -> Result<()> {
+        let mut parent = literal::line_hit("x.js", "viewer::zoom", 1, "function zoom() {".into());
+        parent.location.kind = "function".into();
+        parent.location.end = 90;
+        parent.lexical_rank = Some(2);
+        parent.similarity = Some(0.5);
+        let mut child = parent.clone();
+        child.location.name = "viewer::zoom::inner".into();
+        child.location.start = 20;
+        child.location.end = 25;
+        child.lexical_rank = Some(1);
+        child.similarity = Some(0.8);
+        let mut hits = vec![parent, child];
+        prefer_nested(&mut hits);
+        assert_eq!(hits[0].location.start, 20);
+        Query::parse("Read `viewer::zoom`").resolve(&mut hits, Path::new("."), &HashMap::new())?;
+        assert_eq!(hits[0].location.start, 1);
+        Ok(())
+    }
+
+    #[test]
     fn budget_agreement_requires_competing_scores_and_implementation_intent() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut page = literal::search(dir.path(), &["unused.rs".into()], "test", 4)?;

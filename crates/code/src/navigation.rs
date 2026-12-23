@@ -173,6 +173,20 @@ fn section(src: &str, start: usize, end: usize) -> String {
         .join("\n")
 }
 
+// Literal search and indexed previews can read source before planning.
+// Share the Python binding check for files containing quoted keys.
+pub(crate) fn safe_mapping(path: &str, src: &str) -> bool {
+    if !path.ends_with(".py") || !src.contains(':') {
+        return true;
+    }
+    let lower = src.to_ascii_lowercase();
+    !memora_storage::CREDENTIAL_KEYS.iter().any(|key| {
+        lower
+            .match_indices(key)
+            .any(|(i, _)| lower[i + key.len()..].starts_with(['\'', '"']))
+    }) || credentials::safe_python(src)
+}
+
 pub(crate) fn admissible(path: &str, src: &str) -> bool {
     !memora_storage::sensitive(path)
         && (if path.ends_with(".py") {
@@ -624,6 +638,29 @@ impl CodeIndex<'_> {
 #[cfg(test)]
 mod admission_tests {
     use super::admissible;
+
+    #[test]
+    fn python_mapping_credentials_require_reference_values() {
+        for src in [
+            r#"cfg = {"password": "fixture_only"}"#,
+            r#"connect(proxy_password=value, options={"password": "fixture_only"})"#,
+            r#"cfg = {"options": [{'remote_API_KEY': f"{value}"}]}"#,
+            r#"cfg = { 'password' : ("hidden",) }"#,
+        ] {
+            assert!(!admissible("client.py", src), "{src}");
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            std::fs::write(root.join("client.py"), src).unwrap();
+            assert!(crate::read(&root, "client.py").unwrap().is_none());
+        }
+        for src in [
+            r#"cfg = {"password": self.password, "api_key": config.key}"#,
+            r#"cfg = {"password_hint": "fixture_only"}"#,
+            r#"cfg = {"password": None}"#,
+        ] {
+            assert!(admissible("client.py", src), "{src}");
+        }
+    }
 
     #[test]
     fn python_keyword_references_are_not_credentials() {

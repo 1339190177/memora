@@ -147,6 +147,12 @@ impl CodeIndex<'_> {
     }
 }
 
+/// Preserve identifier boundaries until tokenization, including inline
+/// code names, while omitting negated spans and Markdown examples.
+pub(crate) fn requested_terms(raw: &str) -> String {
+    terms(&Query::parse(raw).prose)
+}
+
 // Normalize only conventional type-qualified names. A path, extension or
 // arbitrary receiver expression should still go through ordinary retrieval.
 fn qualified_method(token: &str) -> Option<String> {
@@ -1471,7 +1477,6 @@ impl CodeIndex<'_> {
         if !exact && !query.excluded_languages.is_empty() {
             hits.retain(|hit| !query.excludes(&hit.location.path));
         }
-        query.resolve(&mut hits, root, &verified.checked)?;
         if prose
             && semantic
             && !exact
@@ -1484,6 +1489,8 @@ impl CodeIndex<'_> {
         {
             first::prefer_nested(&mut hits);
         }
+        // Explicit targets, exclusions and execution constraints are final.
+        query.resolve(&mut hits, root, &verified.checked)?;
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]
         if let Some(tx) = lexical_snapshot {

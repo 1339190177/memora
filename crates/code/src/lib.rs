@@ -189,7 +189,7 @@ fn read(root: &Path, path: &str) -> Result<Option<String>> {
     }
     Ok(String::from_utf8(std::fs::read(file)?)
         .ok()
-        .filter(|s| !s.contains('\0')))
+        .filter(|s| !s.contains('\0') && navigation::safe_mapping(path, s)))
 }
 fn digest(src: &str) -> String {
     // v8 indexes Rust operation facts alongside the call graph.

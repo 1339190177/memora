@@ -63,6 +63,12 @@ fn safe_bindings(root: Node<'_>, lower: &str) -> bool {
     let mut nodes = vec![root];
     while let Some(n) = nodes.pop() {
         let pair = match n.kind() {
+            "pair"
+                if n.child_by_field_name("key")
+                    .is_some_and(|k| matches!(k.kind(), "string" | "concatenated_string")) =>
+            {
+                Some(("key", "value"))
+            }
             "assignment" | "augmented_assignment" => Some(("left", "right")),
             "typed_default_parameter" | "default_parameter" | "named_expression" => {
                 Some(("name", "value"))
@@ -102,7 +108,10 @@ pub(super) fn safe_python(src: &str) -> bool {
             let rest = &lower[offset + key.len()..];
             let trimmed = rest.trim_start_matches([' ', '\t']);
             let assignment = trimmed.starts_with('=') && !trimmed.starts_with("==");
-            if !assignment && !trimmed.starts_with([':', ',']) {
+            // A quoted key ends before its colon. Let the syntax tree
+            // distinguish mapping entries from comments and ordinary strings.
+            let quoted = rest.starts_with(['\'', '"']);
+            if !assignment && !quoted && !trimmed.starts_with([':', ',']) {
                 continue;
             }
             if tree.is_none() {

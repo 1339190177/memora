@@ -136,7 +136,7 @@ impl Plan {
         let mut evidence = HashMap::<i64, f32>::new();
         let mut receiver_fields = HashMap::<(i64, usize), f32>::new();
         let mut resolved_sites = HashMap::<i64, Vec<(usize, usize, usize, f32)>>::new();
-        let normalized = crate::search::terms(&prose);
+        let normalized = crate::search::requested_terms(q);
         let requested = crate::search::query_terms(&normalized).collect::<HashSet<_>>();
         let mut readers = HashMap::<i64, (String, f32)>::new();
         let mut data = index.db.prepare_cached(
@@ -639,17 +639,17 @@ mod regression {
         let path = "store.go";
         let src = "package store
 type Cache struct {
- limit int
+ currentLimit int
 }
 type Other struct {
- limit int
+ currentLimit int
 }
-func (c *Cache) capacity() int { return c.limit }
-func (c *Cache) updateLimit(n int) {
- c.limit = n
+func (c *Cache) capacity() int { return c.currentLimit }
+func (c *Cache) updateCurrentLimit(n int) {
+ c.currentLimit = n
 }
-func (o *Other) updateLimit(n int) { o.limit = n }
-func (c *Cache) initialize(n int) { c.limit = n }
+func (o *Other) updateCurrentLimit(n int) { o.currentLimit = n }
+func (c *Cache) initialize(n int) { c.currentLimit = n }
 ";
         std::fs::write(root.join(path), src)?;
         for args in [&["init", "-q"][..], &["add", "."]] {
@@ -678,11 +678,25 @@ func (c *Cache) initialize(n int) { c.limit = n }
                 .collect())
         };
         let q = "update capacity limit";
-        let both = [seed(0, "limit", 3, 3), seed(0, "capacity", 8, 8)];
-        assert!(run(&[seed(0, "limit", 3, 3)], q)?.is_empty());
-        assert!(run(&[seed(0, "limit", 6, 6), seed(0, "capacity", 8, 8)], q)?.is_empty());
+        let both = [seed(0, "currentLimit", 3, 3), seed(0, "capacity", 8, 8)];
+        assert!(run(&[seed(0, "currentLimit", 3, 3)], q)?.is_empty());
+        assert!(
+            run(
+                &[seed(0, "currentLimit", 6, 6), seed(0, "capacity", 8, 8)],
+                q
+            )?
+            .is_empty()
+        );
         assert!(run(&both, "update capacity")?.is_empty());
-        assert_eq!(run(&both, q)?, [(9, 11)]);
+        for text in [
+            q,
+            "update currentLimit capacity",
+            "update current limit capacity",
+            "update `currentLimit` capacity",
+        ] {
+            assert_eq!(run(&both, text)?, [(9, 11)], "{text}");
+        }
+        assert!(run(&both, "update capacity, not currentLimit")?.is_empty());
         Ok(())
     }
 

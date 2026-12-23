@@ -55,7 +55,7 @@ with open(group + "." + tag + ".jsonl", "w") as out:
             covered = set()
             for e in task["evidence"]:
                 if e.get("path") == c["path"]:
-                    lines = (root / c["path"]).read_text().splitlines()
+                    lines = (root / c["path"]).read_text(encoding="utf-8").splitlines()
                     assert lines[e["start"] - 1 : e["end"]] == e["excerpt"].split(
                         chr(10)
                     ), (e["start"], e["end"], repr(e["excerpt"][-20:]))
